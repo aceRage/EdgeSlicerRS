@@ -411,6 +411,9 @@ pub struct Sliced {
     /// Objects with layers nothing is laid on between those that print.
     /// They are not fit to print; whoever slices says so, or refuses them.
     pub empty_layers: Vec<crate::EmptyLayers>,
+    /// Objects that are not whole: their mesh has a hole too wide to
+    /// close, and what is behind it is not printed.
+    pub open_outlines: Vec<crate::OpenOutlines>,
     /// The calibration sliced for, which the G-code changes from layer
     /// to layer.
     pub calibration: Option<crate::calib::CalibParams>,
@@ -1194,9 +1197,6 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if let Some(reads) = &reads {
         job.settings.noted_by(reads);
     }
-    if trial {
-        crate::followed::make_room_for_a_rim(&mut job)?;
-    }
     let mut sliced = slice_once(job, watch)?;
     sliced.map_mode = Some(mode);
     Ok(sliced)
@@ -1439,15 +1439,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             match crate::object_towers::hindered(&settings)? {
                 Some(why) => no_own_towers = Some(why),
                 None => {
-                    let view = crate::nozzle_process::tower_view(&settings, &used)?;
-                    let place = match groups_onto_nozzles(&settings) {
-                        true => &settings,
-                        false => view.as_ref().unwrap_or(&settings),
-                    };
-                    let mut tower = TowerSettings::from_settings(place, plate)?;
-                    tower.several();
-                    // What it does without is said once they are laid.
-                    crate::object_towers::settle(&mut tower, &mut Vec::new());
+                    let tower = crate::object_towers::settings_for(&settings, plate, &used)?;
                     let wishes: Vec<crate::object_towers::Wish> = (copies_at.iter())
                         .map(|at| tower_wish(&settings, &own, &bodies, &painted, *at, layer_height))
                         .collect();
@@ -2159,6 +2151,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             own_set,
         )?;
 
+        let open = layers.iter().any(|layer| layer.open_chains > 0);
+
         // Overhangs are made printable by growing the layers under them
         // (`make_overhang_printable`), before anything else is done to the
         // layers as cut; `crate::printable` has the rest.
@@ -2210,6 +2204,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut painted_outlines: Vec<Vec<Vec<ExPolygon>>> = Vec::new();
         // And which those objects are: their size is not compensated.
         let mut as_cut: Vec<Option<usize>> = Vec::new();
+        // And which regions what is painted lies over, by object.
+        let mut painted_over: Vec<(Option<usize>, crate::resin_wells::PaintedOver)> = Vec::new();
         if !painted.is_empty() {
             paint_notes.clone_from(&asked.notes);
             let z: Vec<[f64; 2]> = (0..planes.len())
@@ -2319,6 +2315,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // The colours that print as what they are laid over does.
                 let mut same = colours.clone();
                 let mut becomes = crate::paint::Becomes::new();
+                let mut over = crate::resin_wells::PaintedOver::new();
                 for (under, own_sparse) in under {
                     for &colour in &colours {
                         let key = regions.painted(
@@ -2332,10 +2329,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         }
                         if key != under {
                             same.remove(&colour);
+                            over.insert(key, under);
                         }
                         laid_in.entry(colour).or_default().insert(key);
                     }
                 }
+                painted_over.push((object.object, over));
                 // A colour from a nozzle of another size, or with settings
                 // of its own, is laid with that nozzle's walls: what of it
                 // is too small to print, and how far it keeps from the
@@ -2714,27 +2713,22 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             elephant_layers,
         };
         let slice_time = started.elapsed();
-
-        // What of an object lies on its rim's layers is a region of its own
-        // (`crate::resin_rim`).
-        let rims = crate::resin_rim::split(
-            &mut layers,
-            &crate::resin_rim::Plate {
-                planes: &planes,
-                heights: &heights,
-                making,
-                own: &own,
-                bodies,
-                body_keys: &body_keys,
-                settings: plate_settings,
-                wall_loops,
-                modelled: &modelled,
-                name: &|at| {
-                    (instance_labels.get(at)).map_or(String::new(), |label| label.name.clone())
-                },
+        let cutting = crate::conflicts::Cutting {
+            places: places.to_vec(),
+            planes: planes.clone(),
+            making,
+            simplify,
+            largest_from: largest_from.clone(),
+            contour: scaled(xy_contour),
+            hole: scaled(xy_hole),
+            as_cut: match as_cut.contains(&None) {
+                true => places.to_vec(),
+                false => as_cut.into_iter().flatten().collect(),
             },
-            regions,
-        )?;
+            elephant_foot,
+            elephant_layers,
+            under: 0,
+        };
 
         // What the plate prints in, and the filament changes set at its
         // layers: from a change up every layer is printed in the filament it
@@ -2761,12 +2755,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let (switches, code_notes) =
             crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments, names);
+        // By layer, what each region is where they are changed.
+        let mut turned: Vec<std::collections::BTreeMap<usize, usize>> = Vec::new();
         if let ([own], false) = (object_filaments.as_slice(), switches.is_empty()) {
             let tops: Vec<f64> = (0..layers.len())
                 .map(|index| lift + heights.top_of(index))
                 .collect();
             let by_layer = crate::layer_codes::filament_by_layer(&switches, *own, &tops);
             if by_layer.iter().any(|filament| filament != own) && !regions.any() {
+                turned = (by_layer.iter())
+                    .map(|filament| [(*own, *filament)].into())
+                    .collect();
                 for (layer, filament) in layers.iter_mut().zip(by_layer) {
                     layer.by_filament = vec![(filament, layer.regions.clone())];
                     layer.cut_by_filament = vec![(filament, layer.regions.clone())];
@@ -2776,15 +2775,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // each keeping its own settings.
                 let single = body_keys.first().copied().unwrap_or(*own);
                 for (layer, filament) in layers.iter_mut().zip(by_layer) {
+                    let mut now = std::collections::BTreeMap::new();
                     for shares in [&mut layer.by_filament, &mut layer.cut_by_filament] {
                         if shares.is_empty() {
                             *shares = vec![(single, layer.regions.clone())];
                         }
                         for (key, _) in shares.iter_mut() {
-                            *key = regions.in_filament(*key, plate_settings, filament);
+                            let was = *key;
+                            *key = regions.in_filament(was, plate_settings, filament);
+                            now.insert(was, *key);
                         }
                         shares.sort_by_key(|(key, _)| *key);
                     }
+                    turned.push(now);
                 }
             }
         }
@@ -2803,6 +2806,24 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect();
         keys.sort_unstable();
         keys.dedup();
+        // The wall of a border round resin wells is laid in the part's own
+        // filament, though all of the part be painted over.
+        let bordered = |key: &usize| {
+            let settings = regions
+                .own(*key)
+                .map_or(plate_settings, |own| &*own.settings);
+            crate::resin_wells::Mode::of(settings)
+        };
+        let mut hidden = Vec::new();
+        for (_, over) in &painted_over {
+            for key in crate::resin_wells::hidden(&keys, over) {
+                if bordered(&key)? == crate::resin_wells::Mode::Border {
+                    keys.push(key);
+                    hidden.push(key);
+                }
+            }
+        }
+        keys.sort_unstable();
         let mut shares: Vec<Vec<Vec<ExPolygon>>> = if keys.is_empty() {
             keys = vec![body_keys.first().copied().unwrap_or(1)];
             Vec::new()
@@ -2834,7 +2855,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut used: Vec<usize> = keys.iter().map(|key| regions.filament(*key)).collect();
         // Nozzles of two sizes where the larger one lays several layers as
         // one (`crate::slabs`), and what is not done with that yet.
-        let printed: Vec<(usize, Vec<usize>)> = (keys.iter().zip(&used))
+        let mut printed: Vec<(usize, Vec<usize>)> = (keys.iter().zip(&used))
             .map(|(key, walls)| (*walls, regions.features(*key).lines().to_vec()))
             .collect();
         let merging = crate::nozzle_process::merging_regions(
@@ -2845,18 +2866,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             names,
         )?;
         let laying_remarks = merging.notes;
-        let layings = merging.layings;
+        let mut layings = merging.layings;
         if let Some(layings) = &layings {
             let not_done = |what: &str| {
                 crate::nozzle_process::not_with_slabs(layings, &used, layer_height, what, names)
             };
-            for (is, what) in [
-                (zaa.zaa.is_some(), "Z contouring"),
-                (!rims.is_empty(), "a resin rim"),
-            ] {
-                if is {
-                    return Err(not_done(what));
-                }
+            if zaa.zaa.is_some() {
+                return Err(not_done("Z contouring"));
             }
         }
         // No layer is higher than a nozzle that prints it.
@@ -2911,16 +2927,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 None => Ok(plate_stages.clone()),
             })
             .collect::<Result<_, _>>()?;
-        // Where a slot is a rim's region, the walls it gets, whatever is
-        // asked for elsewhere.
-        let rim_loops: Vec<Option<usize>> = (keys.iter())
-            .map(|key| crate::resin_rim::loops_of(regions, *key))
-            .collect();
-        for (own, loops) in stages.iter_mut().zip(&rim_loops) {
-            if let Some(loops) = loops {
-                own.walls.wall_loops = *loops;
-            }
-        }
         // Round outlines and holes are resized by what the filament prints
         // them off by, and round holes that run up through the part are made
         // polygons of few sides (`enable_circle_compensation`,
@@ -2934,8 +2940,82 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 None => Ok(holes.polyholes),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let circle_marks =
+        let mut circle_marks =
             crate::holes::apply(&holes, &mut layers, &mut shares, &used, &polyholes)?;
+
+        // Resin wells are made last of all that changes the outlines
+        // (PrintObjectSlice.cpp, `make_resin_wells`). Objects nested in one
+        // another's bounds are told apart where one of them has any.
+        let mut asked_wells =
+            crate::resin_wells::plate::asked(plate_settings, regions, &keys, &stages)?;
+        let asks = (asked_wells.iter()).any(|own| own.mode != crate::resin_wells::Mode::Off);
+        let apart = match middles.len() > 1 && asks {
+            true => Some(crate::conflicts::Apart::new(&cutting, bodies, &middles)?),
+            false => None,
+        };
+        // The walls of an object's last layer are laid as such, whatever
+        // stands higher beside it (PerimeterGenerator.cpp, no
+        // `upper_slices`): how many layers those of a layer are told of.
+        let ends = Ends::new(objects, &middles_up);
+        let mut wells = crate::resin_wells::plate::make(
+            &crate::resin_wells::plate::Group {
+                plate: plate_settings,
+                own: &own,
+                regions,
+                keys: &keys,
+                stages: &stages,
+                bodies,
+                body_keys: &body_keys,
+                places,
+                owner: &|piece, layer| {
+                    if middles.len() < 2 {
+                        return Ok(0);
+                    }
+                    let nested = match &apart {
+                        Some(apart) => apart.owner(piece, layer)?,
+                        None => None,
+                    };
+                    Ok(nested
+                        .unwrap_or_else(|| crate::resin_wells::plate::owner_of(&middles, piece)))
+                },
+                counts: match ends.last.is_empty() {
+                    true => vec![layers.len()],
+                    false => ends.last.iter().map(|last| last + 1).collect(),
+                },
+                planes: &planes,
+                heights: &heights,
+                turned: &turned,
+                painted: &painted_over,
+                vase,
+            },
+            &asked_wells,
+            &mut crate::resin_wells::plate::Layers {
+                whole: &mut layers,
+                shares: &mut shares,
+                modelled: &mut modelled,
+                marks: &mut circle_marks,
+            },
+        )?;
+        // A part painted all over that got no wall is no region.
+        let bare_slots: Vec<usize> = (shares.iter().enumerate())
+            .filter(|(slot, own)| hidden.contains(&keys[*slot]) && own.iter().all(Vec::is_empty))
+            .map(|(slot, _)| slot)
+            .collect();
+        if !bare_slots.is_empty() {
+            for slot in bare_slots.iter().rev() {
+                keys.remove(*slot);
+                used.remove(*slot);
+                printed.remove(*slot);
+                stages.remove(*slot);
+                shares.remove(*slot);
+                asked_wells.remove(*slot);
+                if let Some(layings) = &mut layings {
+                    layings.remove(*slot);
+                }
+            }
+            circle_marks.without(&bare_slots);
+            wells.without(&bare_slots);
+        }
 
         // The part's outlines as modelled: what supports, brim and skirt stand
         // off, and what neighbouring layers are compared by, so a first layer
@@ -3026,10 +3106,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // them is its own.
         //
         // One in a slab on a layer has its own walls alone there, and the
-        // others go on with theirs (Layer.cpp `make_perimeters`). One that
-        // is a resin rim has its own on every layer.
+        // others go on with theirs (Layer.cpp `make_perimeters`).
         let groups = crate::regions::wall_groups(&keys, &used, regions, plate_settings, &|slot| {
-            rim_loops[slot].is_some()
+            asked_wells[slot].loops
         });
         let regions_ref: &crate::regions::Regions = regions;
         let members = |slot: usize, index: usize| -> Vec<usize> {
@@ -3101,10 +3180,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             Ok(found)
         };
         let count = layers.len();
-        // The walls of an object's last layer are laid as such, whatever
-        // stands higher beside it (PerimeterGenerator.cpp, no
-        // `upper_slices`): how many layers those of a layer are told of.
-        let ends = Ends::new(objects, &middles_up);
         let layers_for = |index: usize, last: bool| match last {
             true => index + 1,
             false => layers.len(),
@@ -3131,6 +3206,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(found)
         };
+        // The islands along a layer's resin wells are laid first, with the
+        // walls those get, then the rest (LayerRegion.cpp `make_perimeters`).
+        let beside_wells =
+            |index: usize| -> Result<Option<edge_clip::Nearby>, edge_clip::ClipError> {
+                let wells = wells.on(index).filter(|own| !own.wells.is_empty());
+                wells.map(crate::resin_wells::Wells::beside).transpose()
+            };
+        let told = crate::resin_wells::told_apart;
         #[expect(clippy::type_complexity, reason = "one use, taken apart below")]
         let walled: Vec<(
             Perimeters,
@@ -3154,6 +3237,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let (mut all, mut thin) = (Perimeters::default(), Vec::new());
                     let fuzzy_areas = fuzzy_within(&[filament], index)?;
                     let fuzzy_configs: Vec<_> = fuzzy_areas.iter().map(|own| own.config).collect();
+                    let own_walls = &stages[filament].walls;
+                    let beside_wells = beside_wells(index).map_err(|e| e.to_string())?;
+                    let well_walls = (beside_wells.as_ref())
+                        .map(|_| asked_wells[filament].walls_along(own_walls));
                     for slab in &laid.slabs {
                         // One on the bed in the first layer's outline.
                         let whole = match slab.bottom {
@@ -3161,10 +3248,22 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             _ => edge_clip::intersection(share(filament, index), &slab.area)
                                 .map_err(|e| e.to_string())?,
                         };
-                        for (last, area) in ends.runs(&whole, index) {
+                        let runs: Vec<_> = (ends.runs(&whole, index))
+                            .map(|(last, area)| Ok((last, told(&beside_wells, area)?)))
+                            .collect::<Result<_, edge_clip::ClipError>>()
+                            .map_err(|e| e.to_string())?;
+                        for (last, along, area) in runs
+                            .into_iter()
+                            .flat_map(|(last, told)| told.map(|(along, area)| (last, along, area)))
+                        {
+                            let area = &*area;
                             if area.is_empty() {
                                 continue;
                             }
+                            let walls = match (&well_walls, along) {
+                                (Some(walls), true) => walls,
+                                _ => own_walls,
+                            };
                             // One on the bed is the part's first layer, only
                             // thicker (LayerRegion.cpp `make_perimeters`).
                             let (number, of) = match (slab.bottom, last) {
@@ -3172,10 +3271,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 (0, false) => (0, layers.len()),
                                 _ => (index, layers_for(index, last)),
                             };
-                            let mut params = (stages[filament].walls)
+                            let mut params = walls
                                 .params_at(slab.height, number, of)
                                 .map_err(|e| e.to_string())?;
-                            (stages[filament].walls).roughen(&mut params, number, &fuzzy_configs);
+                            walls.roughen(&mut params, number, &fuzzy_configs);
                             if let Some(fuzzy) = &mut params.fuzzy {
                                 fuzzy.slice_z =
                                     heights.top_of(index) - heights.height_of(index) / 2.0;
@@ -3187,9 +3286,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             if slab.bottom < index
                                 && let Some(over_air) = &mut params.over_air
                             {
-                                over_air.flow = params
-                                    .inner
-                                    .bridging(stages[filament].walls.bridge_flow, false);
+                                over_air.flow = params.inner.bridging(walls.bridge_flow, false);
                             }
                             let lower = match slab.bottom.checked_sub(1) {
                                 Some(below) => Some(
@@ -3208,7 +3305,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 lower: lower.as_deref(),
                                 fuzzy: &fuzzy_areas,
                             });
-                            let walls = &stages[filament].walls;
                             thin.extend(look(
                                 walls,
                                 area,
@@ -3309,7 +3405,25 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let fuzzy_configs: Vec<_> = fuzzy_areas.iter().map(|own| own.config).collect();
                 let mut made = Perimeters::default();
                 let (mut bridged, mut thin) = (Vec::new(), Vec::new());
-                for (last, regions) in ends.runs(regions, index) {
+                let own_walls = walls;
+                let beside_wells = beside_wells(index).map_err(|e| e.to_string())?;
+                let well_walls =
+                    (beside_wells.as_ref()).map(|_| asked_wells[lays].walls_along(own_walls));
+                let runs: Vec<_> = (ends.runs(regions, index))
+                    .map(|(last, regions)| Ok((last, told(&beside_wells, regions)?)))
+                    .collect::<Result<_, edge_clip::ClipError>>()
+                    .map_err(|e| e.to_string())?;
+                let runs = (runs.into_iter())
+                    .flat_map(|(last, told)| told.map(|(along, regions)| (last, along, regions)));
+                for (last, along, regions) in runs {
+                    let regions = &*regions;
+                    if regions.is_empty() && beside_wells.is_some() {
+                        continue;
+                    }
+                    let walls = match (&well_walls, along) {
+                        (Some(walls), true) => walls,
+                        _ => own_walls,
+                    };
                     let mut params = walls
                         .params_at(height, index, layers_for(index, last))
                         .map_err(|e| e.to_string())?;
@@ -3345,16 +3459,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let own_above;
                     let upper = if interfaces && index + 1 < layers.len() {
                         // What of the same share lies on the layer above.
-                        // A rim on it is the same region's in the reference.
-                        let above: Vec<ExPolygon> = (0..used.len())
-                            .filter(|slot| {
-                                group.contains(slot)
-                                    || rim_loops[*slot].is_some()
-                                        && (group.iter()).any(|member| {
-                                            regions_ref.share_an_object(keys[*slot], keys[*member])
-                                        })
-                            })
-                            .flat_map(|slot| share(slot, index + 1).iter().cloned())
+                        let above: Vec<ExPolygon> = (group.iter())
+                            .flat_map(|slot| share(*slot, index + 1).iter().cloned())
                             .collect();
                         own_above = edge_clip::union_ex(&above).map_err(|e| e.to_string())?;
                         own_above.as_slice()
@@ -3462,6 +3568,23 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             walls_by.push(walls);
             bored_by.push(bored);
         }
+        // Walls along a resin well are closed (`Layer::borders_resin_well`).
+        if wells.any() {
+            for layers in &mut walls_by {
+                (layers.par_iter_mut().enumerate())
+                    .try_for_each(|(index, walls)| {
+                        let Some(wells) = wells.on(index).filter(|own| !own.band.is_empty()) else {
+                            return Ok(());
+                        };
+                        let band = edge_clip::Nearby::new(&wells.band);
+                        for wall in &mut walls.loops {
+                            wall.no_seam_gap = band.crossed_by(&wall.polygon.points, true)?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(|error: edge_clip::ClipError| error.to_string())?;
+            }
+        }
         // Each region of a group keeps what of the area inside the walls is
         // its own (Layer.cpp `split_fill_surfaces_by_region`).
         for leader in (0..used.len()).filter(|slot| groups[*slot] == *slot) {
@@ -3501,40 +3624,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
         }
-        for rim in &rims {
-            rim.check_walls(&walls_by, &|slot, index| {
-                let walls = &stages[slot].walls;
-                let params = walls.params_at(heights.height_of(index), index, layers.len())?;
-                Ok(params.outer.scaled_width()
-                    + walls.wall_loops.saturating_sub(1) as Coord * params.inner.scaled_spacing())
-            })?;
-        }
-        // Nothing is filled inside a rim (Layer.cpp `make_perimeters`), and
-        // what is under it is a top surface: tops, bottoms and shells are
-        // told by the outlines without the rims.
-        for (own, loops) in walls_by.iter_mut().zip(&rim_loops) {
-            if loops.is_some() {
-                for layer in own {
-                    layer.infill.clear();
-                    layer.infill_no_overlap.clear();
-                }
-            }
-        }
-        let without_rims: Vec<Cow<'_, [ExPolygon]>> = (0..layers.len())
-            .map(|index| {
-                let rims: Vec<ExPolygon> = (0..used.len())
-                    .filter(|slot| rim_loops[*slot].is_some())
-                    .flat_map(|slot| share(slot, index).iter().cloned())
-                    .collect();
-                if rims.is_empty() {
-                    return Ok(Cow::Borrowed(outlines[index]));
-                }
-                let rims =
-                    edge_clip::offset(&rims, crate::neighbours::SAFETY, edge_clip::Join::MITER)?;
-                edge_clip::difference(outlines[index], &rims).map(Cow::Owned)
-            })
-            .collect::<Result<_, edge_clip::ClipError>>()?;
-        let shelled: Vec<&[ExPolygon]> = without_rims.iter().map(|own| &**own).collect();
         let perimeter_time = started.elapsed();
 
         let started = Instant::now();
@@ -3683,9 +3772,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mates = |slot: usize| -> Vec<usize> {
             (0..used.len())
                 .filter(|other| {
-                    *other == slot
-                        || rim_loops[*other].is_none()
-                            && regions_ref.share_an_object(keys[slot], keys[*other])
+                    *other == slot || regions_ref.share_an_object(keys[slot], keys[*other])
                 })
                 .collect()
         };
@@ -3762,13 +3849,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let faces_of: Vec<Vec<edge_infill::Faces>> = (0..used.len())
             .into_par_iter()
             .map(|slot| {
-                if interfaces || mates_of[slot].len() < 2 || rim_loops[slot].is_some() {
+                if interfaces || mates_of[slot].len() < 2 {
                     return Ok(Vec::new());
                 }
                 let slices: Vec<&[ExPolygon]> =
                     (0..layers.len()).map(|index| share(slot, index)).collect();
                 let over_support = over_support_of[slot].as_ref();
-                edge_infill::shell_faces(&slices, &shelled, &shells_of[slot], over_support)
+                edge_infill::shell_faces(&slices, &outlines, &shells_of[slot], over_support)
             })
             .collect::<Result<_, edge_clip::ClipError>>()?;
         // Filament by filament side by side, each over its layers.
@@ -3795,13 +3882,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 } else {
                     None
                 };
-                if rim_loops[filament].is_some() {
-                    // Nothing of a rim is a top or a bottom, nor filled.
-                    let sheltered = slices.iter().map(|own| own.to_vec()).collect();
-                    return Ok((sheltered, vec![Vec::new(); layers.len()]));
-                }
                 let sheltered =
-                    edge_infill::internal(&slices, &shelled, shells, over_support.as_ref())
+                    edge_infill::internal(&slices, &outlines, shells, over_support.as_ref())
                         .map_err(|e| e.to_string())?;
                 let beside: Vec<&[edge_infill::Faces]> = (mates.iter())
                     .filter(|slot| **slot != filament)
@@ -3812,7 +3894,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // what the whole part has above and below it.
                 let mut surfaces = edge_infill::classify_over(
                     &slices,
-                    &shelled,
+                    &outlines,
                     inside_walls,
                     match &own_inside {
                         Some(own) => own,
@@ -3922,6 +4004,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             anchored_by.push(anchored);
         }
+        // The floors of resin wells, solid whatever the shells are
+        // (PrintObject.cpp `prepare_infill`, `solidify_resin_well_floors`).
+        wells.solidify(
+            &|slot| crate::resin_wells::TopShell::of(&stages[slot].infill),
+            &mut anchored_by,
+            &heights,
+        )?;
         // What each layer gives the next to rest on, whatever the filament.
         let beneath: Vec<edge_infill::Beneath> = (0..layers.len())
             .into_par_iter()
@@ -3956,26 +4045,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     heights.height_of(index)
                 })?;
         }
-        let cutting = crate::conflicts::Cutting {
-            places: places.to_vec(),
-            planes: planes.clone(),
-            making,
-            simplify,
-            largest_from: largest_from.clone(),
-            contour: scaled(xy_contour),
-            hole: scaled(xy_hole),
-            as_cut: match as_cut.contains(&None) {
-                true => places.to_vec(),
-                false => as_cut.into_iter().flatten().collect(),
-            },
-            elephant_foot,
-            elephant_layers,
-            under: 0,
-        };
-        let apart = if support.enabled || raft.is_some() {
-            crate::conflicts::Apart::new(&cutting, bodies, &middles)?
-        } else {
-            Default::default()
+        let apart = match apart {
+            Some(apart) => apart,
+            None if support.enabled || raft.is_some() => {
+                crate::conflicts::Apart::new(&cutting, bodies, &middles)?
+            }
+            None => Default::default(),
         };
         let (
             edge_support::Supports {
@@ -4012,6 +4087,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             };
             let mut warnings = Vec::new();
+            for (at, summary) in wells.summaries() {
+                let (object, name) = named(at);
+                let wells = *summary;
+                warnings.push((object, Warning::ResinWells { name, wells }));
+            }
             for (at, layers) in thin_of.iter().enumerate() {
                 let (object, name) = named(at);
                 let notice = crate::warnings::thin(&name, layers, &top)?;
@@ -4286,6 +4366,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         );
         // What laying a layer's fill needs. A sparse pattern is laid
         // through the middle of the object it fills, as in the reference.
+        // What is laid full under resin wells.
+        let closed_by: Vec<Option<std::sync::Arc<edge_infill::Closed>>> = (0..layers.len())
+            .map_while(|index| wells.on(index))
+            .map(|wells| {
+                (!wells.floors.is_empty() || !wells.solid.is_empty()).then(|| {
+                    std::sync::Arc::new(edge_infill::Closed {
+                        floors: wells.floors.clone(),
+                        solid: wells.solid.clone(),
+                    })
+                })
+            })
+            .collect();
         let params_of = |filament: usize,
                          index: usize,
                          height: f64,
@@ -4306,6 +4398,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             if index > 0 && params.air.asks_below() {
                 params.air.below = Some(std::sync::Arc::new(outlines[index - 1].to_vec()));
             }
+            params.closed = (closed_by.get(index)).and_then(|closed| closed.clone());
             params.z = lift + heights.top_of(index);
             // The trees stand on the object's foot, on a raft as on
             // the bed.
@@ -4729,10 +4822,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             surfaces_by.push(surfaces);
             fills_by.push(fills);
         }
-        // Before ironing, which could hide that there is none.
-        for rim in &rims {
-            rim.check_floor(&surfaces_by, &fills_by)?;
-        }
         // Ironing: the surfaces `ironing_type` names are gone over again
         // once everything else in their island is down (Fill.cpp
         // `Layer::make_ironing`, which the reference runs after all the fill
@@ -4769,7 +4858,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slices: Vec<&[ExPolygon]> = (0..layers.len())
                     .map(|index| share(filament, index))
                     .collect();
-                let faces = edge_infill::exposed(&slices, &shelled, &shells_of[filament])?;
+                let faces = edge_infill::exposed(&slices, &outlines, &shells_of[filament])?;
                 let surfaces = &surfaces_by[filament];
                 ironed_in[filament] = vec![Vec::new(); layers.len()];
                 for (laid_in, over) in turns {
@@ -4779,12 +4868,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .map(|index| {
                             let solid = fill_turns[filament].solid.as_ref();
                             let own = own.turned_with(solid.map(|solid| solid[index]));
-                            let ends_here = |point: Point2| {
-                                // Under a rim the floor is the last to be
-                                // filled, whatever stands on it.
-                                (rims.iter().find_map(|rim| rim.floor_at(point)))
-                                    .map_or_else(|| ends.at(point, index), |floor| floor == index)
-                            };
+                            let ends_here = |point: Point2| ends.at(point, index);
                             let landed = match &over_support_of[filament] {
                                 Some(over) if index > 0 => {
                                     over.split(index, &faces[index].1)
@@ -4807,6 +4891,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     // and ironing is kept back from that.
                                     outline: outlines[index],
                                     ends_here: &ends_here,
+                                    well_floors: (wells.on(index))
+                                        .map_or(&[], |wells| &wells.floors),
                                 },
                                 &own,
                                 &over,
@@ -4924,6 +5010,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &sublayers,
             &thick,
         );
+        // Not in an object with resin wells, whose walls and floors stay in
+        // their layer, nor is that contoured (PrintObject.cpp
+        // `need_z_contouring`, LayerRegion.cpp `generate_perimeters`).
+        let at_of = |body: &Body| -> usize {
+            (body.object)
+                .and_then(|object| places.iter().position(|place| *place == object))
+                .unwrap_or(0)
+        };
         // Every other wall half a layer up, by each region's own setting.
         crate::brick::raise(
             &(keys.iter())
@@ -4931,6 +5025,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect::<Vec<_>>(),
             bodies,
             &planes,
+            &|body: &Body| wells.has(at_of(body)),
             &mut walls_by,
         )?;
         // Z contouring: every layer's walls, top surfaces and ironing laid
@@ -4946,7 +5041,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         edge_contour::ZaaSettings::read(theirs).map(|asked| asked.zaa)
                     })
                     .collect::<Result<Vec<_>, _>>()?,
-                bodies,
+                bodies.iter().filter(|body| !wells.has(at_of(body))),
                 &planes,
                 &heights,
                 min[2].into(),
@@ -4968,6 +5063,39 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect()
         };
+        // Whose mesh it is that is open: looked for only if one is.
+        let mut open_in = Vec::new();
+        // A plate that lists no objects is one.
+        let listed = places.len().max(1);
+        for at in 0..if open { listed } else { 0 } {
+            let slice = |mesh: &Mesh, cut: Option<&edge_mesh::SlicingMesh>| match cut {
+                Some(cut) => edge_slice::slice_cut(cut, &planes),
+                None => edge_slice::slice(mesh, &planes),
+            };
+            let mut cuts = Vec::new();
+            let theirs = match places.is_empty() {
+                true => (0..bodies.len()).collect(),
+                false => bodies_of(at),
+            };
+            for body in theirs.into_iter().map(|body| borrowed[body]) {
+                cuts.push(slice(body.solid, body.cut.map(|(cut, _)| cut)));
+                cuts.extend(
+                    body.negative
+                        .map(|negative| slice(negative, body.cut.and_then(|(_, cut)| cut))),
+                );
+            }
+            open_in.extend(crate::open_outlines::Found::of(at, false, &cuts, &heights));
+            let modifiers: Vec<_> = (own.iter())
+                .filter(|of| places.get(at).is_none_or(|place| of.object == *place))
+                .flat_map(|of| &of.volumes)
+                .filter(|volume| volume.kind == edge_3mf::PartKind::Modifier)
+                .map(|volume| slice(&volume.mesh, volume.cut.as_ref()))
+                .collect();
+            open_in.extend(crate::open_outlines::Found::of(
+                at, true, &modifiers, &heights,
+            ));
+        }
+
         let raised;
         let found = crate::empty_layers::Group {
             heights: match &raft {
@@ -5020,6 +5148,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let ground = slabs.ground(&outlines)?;
         let stage = ObjectStage {
             found,
+            open: open_in,
             planes,
             heights,
             first_layers: vec![first_layer],
@@ -5080,8 +5209,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let crossed;
     let mut conflict_time;
     let empty_layers;
+    let open_outlines;
     let ObjectStage {
         found: _,
+        open: _,
         planes: _,
         heights,
         first_layers,
@@ -5184,9 +5315,32 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             (instance_labels.get(place))
                 .map_or_else(|| "The object".into(), |label| label.name.clone())
         };
-        if let Some(refusal) = crate::empty_layers::refusal(&found, name) {
+        // Each once for all copies of an object.
+        let mut open: Vec<crate::OpenOutlines> = Vec::new();
+        for one in stages.iter().flat_map(|stage| &stage.open) {
+            let one = one.clone().named(name(one.place));
+            if !open.contains(&one) {
+                open.push(one);
+            }
+        }
+        if let Some(mut refusal) = crate::empty_layers::refusal(&found, name) {
+            // An open mesh is the likely reason.
+            for one in &open {
+                refusal = format!("{refusal}\n{one}");
+            }
             return Err(refusal.into());
         }
+        // That a trial's block has no room for a well says nothing of a model.
+        let wells = (stages.iter().flat_map(|stage| &stage.warnings)).filter_map(|(_, warning)| {
+            match warning {
+                Warning::ResinWells { wells, .. } => Some(wells),
+                _ => None,
+            }
+        });
+        if let (Some(refusal), false) = (crate::resin_wells::check(wells), trial) {
+            return Err(refusal.into());
+        }
+        open_outlines = open;
         let mut said: Vec<crate::EmptyLayers> = Vec::new();
         for one in found {
             let one = crate::EmptyLayers {
@@ -6539,7 +6693,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             (object.name.as_str(), set)
         }),
     )?);
-    order_notes.extend(crate::resin_rim::object_notes(&settings, &own));
     regions.note_nozzles(&settings, &keys, &mut own_set);
     order_notes.extend(crate::regions::unfollowed(&own_set));
     // What a region's own settings ask of its walls and fill that is not
@@ -8278,6 +8431,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         warnings: crate::warnings::once_each(warnings),
         conflict,
         empty_layers,
+        open_outlines,
         calibration,
         timings: Timings {
             slice: slice_time,
@@ -8365,6 +8519,8 @@ pub(crate) struct OverRaft {
 pub(crate) struct ObjectStage {
     /// The objects with nothing on some layer.
     pub(crate) found: Vec<crate::empty_layers::Found>,
+    /// The objects with a mesh open too wide.
+    pub(crate) open: Vec<crate::open_outlines::Found>,
     /// What is laid in thinner layers, by slot (`crate::sublayers`).
     pub(crate) rises: crate::sublayers::Rises,
     pub(crate) planes: Vec<f64>,
@@ -10005,7 +10161,7 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
 /// that is set to have none (PrintObject.cpp `object_wall_filament_ids`,
 /// which asks every region: a modifier's, a height range's and a painted
 /// one's too).
-fn wall_filaments(
+pub(crate) fn wall_filaments(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
@@ -10121,7 +10277,10 @@ fn mixed_in_use(
 }
 
 /// What a modifier or a height range prints in filaments of its own.
-fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Vec<usize> {
+pub(crate) fn named_filaments(
+    filament: Option<usize>,
+    settings: &[(String, String)],
+) -> Vec<usize> {
     const FEATURES: [&str; 7] = [
         "wall_filament",
         "outer_wall_filament",
@@ -10174,7 +10333,7 @@ fn all_filaments<'a>(
 
 /// The copies at `places` among `objects`, as printing them one after another
 /// looks at them; `across` is how much wider they were made for what shrinks.
-fn as_copies<'a>(
+pub(crate) fn as_copies<'a>(
     places: &[usize],
     labels: &'a [crate::load::InstanceLabel],
     objects: &'a [Mesh],
@@ -10213,7 +10372,7 @@ fn own_grounds<'a>(
 
 /// What the prime tower of the object at `place` depends on, as its model
 /// and settings have it (Print.cpp `plan_object_towers`, `object_filaments`).
-fn tower_wish(
+pub(crate) fn tower_wish(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
@@ -10300,7 +10459,7 @@ pub(crate) fn body_features(plate: &Settings, own: &[crate::OwnObject], body: &B
 /// filaments of their own, colour painted on, supports and rafts in a
 /// filament chosen for them, which start on the bed, and the prime tower
 /// where a filament is set for it. A sunk object is measured from the bed.
-fn printing(
+pub(crate) fn printing(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
@@ -11242,6 +11401,7 @@ mod tests {
                 widths: Vec::new(),
                 clockwise: false,
                 circle_compensation: false,
+                no_seam_gap: false,
                 polygon: square(low, high),
                 role: edge_extrusion::Role::Brim,
                 is_hole: false,

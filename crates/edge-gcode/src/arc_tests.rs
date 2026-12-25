@@ -34,6 +34,7 @@ fn round_wall(cx: f64, cy: f64, r: f64, depth: usize) -> ExtrusionLoop {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        no_seam_gap: false,
         polygon: Polygon { points },
         role: if depth == 0 {
             Role::ExternalPerimeter

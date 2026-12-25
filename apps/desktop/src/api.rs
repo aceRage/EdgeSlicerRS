@@ -25,6 +25,8 @@ mod filaments;
 mod flushing;
 mod gcode_pictures;
 mod layout;
+mod max_flow;
+mod measure;
 mod menu;
 mod mesh;
 mod mixed;
@@ -36,7 +38,9 @@ mod presets;
 mod save;
 mod scene;
 mod setup;
+mod shaping;
 mod svg;
+mod texture;
 mod ticks;
 
 use std::{
@@ -83,10 +87,15 @@ pub struct Session {
     cut_preview: Mutex<edit::Previews>,
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
+    step: Mutex<step::Held>,
     /// The fonts the Text tool offers, found once a run, and those read.
     fonts: Mutex<emboss::Fonts>,
     /// The SVG tool's last drawing.
     svg: svg::Last,
+    /// The features of the meshes "Measure" and "Assemble" looked at last.
+    surfaces: measure::Known,
+    /// The same for "Edit".
+    looks: shaping::Known,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -138,6 +147,8 @@ struct State {
     /// Whether the favourites were followed through the vendors' renames
     /// this run (FavoriteFilamentsUI.cpp `fav_migrate_once`), by kind.
     favorites_migrated: [bool; 2],
+    /// What the last max flowrate result saved changed, for its "Undo".
+    max_flow_undo: Option<max_flow::Undo>,
 }
 
 /// One open project.
@@ -188,6 +199,8 @@ struct Project {
     /// The plate's process last put in the place of one made for another
     /// nozzle size: told while the project is on it.
     replaced: Option<nozzles::Replaced>,
+    /// The process settings the last change of printer took along.
+    taken: printers::taken::Taken,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -482,7 +495,9 @@ pub mod i18n;
 mod print_host;
 mod printers;
 mod settings;
+mod step;
 mod store;
+mod towers;
 
 /// The build plates the engine knows the bed temperature of, each with the
 /// name the reference shows it by (PrintConfig.cpp `curr_bed_type`).
@@ -637,6 +652,7 @@ impl Project {
             kept_gaps: BTreeSet::new(),
             dropped: Vec::new(),
             replaced: None,
+            taken: printers::taken::Taken::default(),
         }
     }
 
@@ -1195,6 +1211,7 @@ impl Session {
                 arrange_align: None,
                 backups_left,
                 favorites_migrated: [false; 2],
+                max_flow_undo: None,
             }),
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
@@ -1203,7 +1220,10 @@ impl Session {
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
             svg: svg::Last::default(),
+            surfaces: measure::Known::default(),
+            looks: shaping::Known::default(),
             mesh_jobs: Mutex::default(),
+            step: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
                 queue: crate::hosts::queue::Queue::default(),
@@ -1265,6 +1285,7 @@ impl Session {
             name if paint::BYTES.contains(&name) => self.paint_bytes(name, args),
             name if edit::BYTES.contains(&name) => self.edit_bytes(name, args),
             name if mesh::BYTES.contains(&name) => self.mesh_bytes(name, args),
+            name if texture::BYTES.contains(&name) => self.texture_bytes(name, args),
             other => Err(format!(
                 "there is no call named {other} that answers in bytes"
             )),
@@ -1368,11 +1389,16 @@ impl Session {
             "project_new" => Ok(self.project_new()),
             "calibrate" => self.calibrate(args),
             "calib_vfa_check" => self.calib_vfa_check(args),
+            "max_flow_plan" => self.max_flow_plan(args),
+            "max_flow_tests" => self.max_flow_tests(args),
+            "max_flow_result" => self.max_flow_result(args),
+            "max_flow_save" => self.max_flow_save(args),
+            "max_flow_undo" => self.max_flow_undo(args),
             "calib_printer" => self.calib_printer(),
             "calib_stringing" => self.calib_stringing(args),
             "project_open" => {
                 let path = Path::new(needed(args, "path")?);
-                let answer = self.project_open(path)?;
+                let answer = self.project_open(path, args)?;
                 // A project file opened is the latest of the recent ones.
                 if answer.get("id").is_some() && answer.get("already").is_none() {
                     self.note_recent(path);
@@ -1497,6 +1523,7 @@ impl Session {
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
+            name if towers::JSON.contains(&name) => self.object_towers(args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)
@@ -1513,8 +1540,12 @@ impl Session {
             }
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
+            name if step::JSON.contains(&name) => self.step_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
+            name if measure::JSON.contains(&name) => self.measure_json(name, args),
+            name if shaping::JSON.contains(&name) => self.shape_json(name, args),
+            name if texture::JSON.contains(&name) => self.texture_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)
             }
@@ -1663,7 +1694,7 @@ impl Session {
     /// `open_project`): a file that is open already is shown; a new,
     /// untouched project takes the file itself; otherwise it goes in a new
     /// project next to the one shown, unless the window is full.
-    fn project_open(&self, path: &Path) -> Result<Value, String> {
+    fn project_open(&self, path: &Path, args: &Value) -> Result<Value, String> {
         // Before the file is read, which may take a while, and again after.
         let place = |state: &mut State| -> Option<Value> {
             if let Some(id) = state.holding(path) {
@@ -1677,7 +1708,10 @@ impl Session {
         if let Some(answer) = place(&mut lock(&self.state)) {
             return Ok(answer);
         }
-        let (file, repaired) = self.with_flushing_read(read(path)?)?;
+        let opened = self.open_model(path, args)?;
+        let notice = step::notice(opened.notes());
+        let model = Model::from(opened.as_window_opens_it());
+        let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
         if let Some(answer) = place(&mut state) {
@@ -1692,7 +1726,10 @@ impl Session {
         state.projects[at].load(file);
         let id = state.projects[at].id;
         if !repaired {
-            return Ok(state.listing_with(json!({ "id": id })));
+            return Ok(match notice {
+                Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
+                None => state.listing_with(json!({ "id": id })),
+            });
         }
         // It differs from its file now, and new projects on its printer
         // start with the volumes as they are.
@@ -1801,6 +1838,9 @@ impl Session {
                 choices.from_presets = false;
                 choices.flushing = flushing::Multiplier::Own;
                 choices.nozzles = nozzles::Nozzles::default();
+                if let Some(own) = project.taken.own() {
+                    choices.over.clone_from(own);
+                }
             }
             Some(other) => return Err(format!("source cannot be {other}")),
         }
@@ -1922,6 +1962,9 @@ impl Session {
         if choices.machine != project.choices.machine {
             project.dropped.clear();
             project.replaced = None;
+        }
+        if !choices.from_presets {
+            project.taken = printers::taken::Taken::default();
         }
         project.choices = choices;
         // The choices a project starts with are not a change to it.
@@ -2535,16 +2578,7 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
             filament - 1
         )
     }));
-    let leaky = sliced
-        .layers
-        .iter()
-        .filter(|layer| layer.open_chains > 0)
-        .count();
-    if leaky > 0 {
-        problems.push(format!(
-            "{leaky} layers have open contours; the mesh is not watertight there."
-        ));
-    }
+    problems.extend(sliced.open_outlines.iter().map(ToString::to_string));
     problems.extend((sliced.warnings.iter()).map(|warning| warning.said_in(&i18n::tr)));
     let skipped: usize = sliced
         .walls_by

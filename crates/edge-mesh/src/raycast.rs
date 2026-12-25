@@ -306,6 +306,13 @@ fn box_hit(node: &Node, origin: [f64; 3], inverse: [f64; 3], near: f64, far: f64
     true
 }
 
+/// How far past its edges a triangle is still met, as a part of it. Two that
+/// share an edge round a line through it each their own way, and without
+/// this both may let it by: it falls through the mesh. (The reference has it
+/// from compilers that join a product and a sum, AABBTreeIndirect.hpp
+/// `ray_tri_dot`; from far off it happens without.)
+const SLACK: f64 = 1e-9;
+
 /// Möller–Trumbore.
 fn triangle_hit(corners: &[[f64; 3]; 3], origin: [f64; 3], direction: [f64; 3]) -> Option<f64> {
     let e1 = sub(corners[1], corners[0]);
@@ -318,12 +325,12 @@ fn triangle_hit(corners: &[[f64; 3]; 3], origin: [f64; 3], direction: [f64; 3]) 
     let inv = 1.0 / det;
     let s = sub(origin, corners[0]);
     let u = dot(s, p) * inv;
-    if !(0.0..=1.0).contains(&u) {
+    if !(-SLACK..=1.0 + SLACK).contains(&u) {
         return None;
     }
     let q = cross(s, e1);
     let v = dot(direction, q) * inv;
-    if v < 0.0 || u + v > 1.0 {
+    if v < -SLACK || u + v > 1.0 + SLACK {
         return None;
     }
     Some(dot(e2, q) * inv)
@@ -429,6 +436,33 @@ mod tests {
             }
         }
         Mesh::from_triangle_soup(soup)
+    }
+
+    #[test]
+    fn nothing_falls_through_where_triangles_meet() {
+        // A disc of 96 triangles about its middle, looked at aslant along
+        // the lines between them.
+        let rim = |side: usize| {
+            let turn = std::f32::consts::TAU * side as f32 / 96.0;
+            [12.0 * turn.cos(), 12.0 * turn.sin(), 15.0]
+        };
+        let disc = (0..96).map(|side| [[0.0, 0.0, 15.0], rim(side), rim(side + 1)]);
+        let mesh = Mesh::from_triangle_soup(disc.collect::<Vec<_>>());
+        let tree = Tree::new(&mesh);
+        let mut fallen = 0;
+        for side in 0..96 {
+            let end = rim(side).map(f64::from);
+            for step in 1..200 {
+                let part = f64::from(step) / 200.0;
+                let on = [end[0] * part, end[1] * part, 15.0];
+                for way in [[0.0, 0.71, -0.7], [0.01, 0.3, -0.95], [-0.4, 0.2, -0.9]] {
+                    let from = std::array::from_fn(|axis| on[axis] - 900.0 * way[axis]);
+                    let hit = tree.hit(from, way, (0.0, f64::INFINITY), &|_| true);
+                    fallen += usize::from(hit.is_none());
+                }
+            }
+        }
+        assert_eq!(fallen, 0, "of {}", 96 * 199 * 3);
     }
 
     #[test]

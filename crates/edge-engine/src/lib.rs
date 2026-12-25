@@ -50,6 +50,7 @@ mod layering;
 mod load;
 mod missing_filaments;
 mod mixed;
+mod open_outlines;
 pub use mixed::kinds as filament_kinds;
 mod model;
 mod names;
@@ -64,6 +65,7 @@ mod order;
 pub mod orient;
 mod paint;
 mod pipeline;
+mod planned_towers;
 mod plate_warnings;
 mod presets;
 mod preview;
@@ -76,7 +78,7 @@ mod reach;
 mod refusal;
 mod regions;
 mod reserved;
-mod resin_rim;
+mod resin_wells;
 mod scene;
 pub mod seam_paint;
 mod sequential;
@@ -87,6 +89,7 @@ mod skirt_nozzles;
 mod slabs;
 pub mod sliced_file;
 mod spiral;
+mod step;
 mod sublayers;
 mod support_bridges;
 mod support_filaments;
@@ -108,7 +111,7 @@ pub use edge_3mf::{Band, Gap, GapUse, HeightPattern};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
-    RecipeKind, RecipeSheet, TextConfiguration, TextVolume, gcode_md5,
+    RecipeKind, RecipeSheet, TextConfiguration, TextVolume, TextureLayer, Textures, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
 pub use edge_gcode::{PlannedSeam, Seam};
@@ -131,8 +134,11 @@ pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};
 pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlateInfo, open};
 pub use model::SettingChange;
+pub use model::edited;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
+pub use model::measure;
+pub use model::textured;
 pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
@@ -155,12 +161,15 @@ pub use nozzle_process::{
     plate_replacement,
 };
 pub use object_towers::{OwnTower, Trouble};
+pub use open_outlines::OpenOutlines;
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
+pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
+pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
 pub use toolpath::{Feature, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
 pub use warnings::{Motion, ThinKind, ThinNotice, Warning};
 

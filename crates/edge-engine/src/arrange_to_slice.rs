@@ -60,6 +60,8 @@ pub struct ToSlice {
     /// The model as arranged, when it was: what a sliced file of the
     /// plate holds.
     pub model: Option<Model>,
+    /// What of the file does not fit together ([`Opened::notes`]).
+    pub notes: Vec<String>,
 }
 
 /// What arranging a model before slicing it did.
@@ -90,6 +92,7 @@ pub fn open_to_slice(
     overrides: &Overrides,
 ) -> Result<ToSlice, Failure> {
     let opened = crate::open(path, None)?;
+    let notes = opened.notes.clone();
     let own_kind = match &opened.held {
         Held::Model(_) => false,
         Held::Project { project, .. } => project.is_reference_project(),
@@ -120,6 +123,7 @@ pub fn open_to_slice(
             plate: taken,
             arranged: None,
             model: None,
+            notes,
         });
     };
     // A project's plate, when it has any; else everything on new plates.
@@ -155,6 +159,7 @@ pub fn open_to_slice(
             zero_size: arranged.zero_size,
         }),
         model: Some(model),
+        notes,
     })
 }
 
@@ -195,6 +200,7 @@ fn take_plate(opened: Opened, plate: Option<u32>) -> Result<Opened, Failure> {
                     project,
                     plate: index,
                 },
+                notes: opened.notes,
             })
         }
         Held::Model(_) if plate.is_some() => Err("--plate only applies to 3MF files".into()),

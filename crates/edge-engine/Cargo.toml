@@ -23,13 +23,18 @@ edge-mesh.workspace = true
 edge-paint.workspace = true
 edge-perimeter.workspace = true
 edge-slice.workspace = true
+edge-step.workspace = true
 edge-support.workspace = true
+edge-measure.workspace = true
 edge-svg.workspace = true
 edge-text.workspace = true
+edge-edit.workspace = true
+edge-texture.workspace = true
 edge-tower.workspace = true
 flate2.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 edge-extrusion.workspace = true

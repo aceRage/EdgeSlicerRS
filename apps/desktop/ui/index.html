@@ -505,6 +505,43 @@
   </form>
 </dialog>
 
+<!-- What a STEP file is cut into triangles by, before it is opened (step.js). -->
+<dialog id="step-dialog" aria-labelledby="step-title">
+  <form id="step-form" method="dialog">
+    <h2 id="step-title">Step file import parameters</h2>
+    <p class="hint">Smaller linear and angular deflections result in higher-quality transformations but increase the processing time.</p>
+    <a id="step-wiki" href="https://github.com/SoftFever/OrcaSlicer/wiki/stl-transformation">View Wiki for more information</a>
+    <div class="step-row">
+      <label for="step-linear">Linear Deflection</label>
+      <input type="range" id="step-linear-slide" min="0.001" max="0.1" step="0.001" aria-labelledby="step-title">
+      <input type="text" id="step-linear" inputmode="decimal" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="step-row">
+      <label for="step-angular">Angle Deflection</label>
+      <input type="range" id="step-angular-slide" min="0.01" max="1" step="0.01" aria-labelledby="step-title">
+      <input type="text" id="step-angular" inputmode="decimal" autocomplete="off" spellcheck="false">
+    </div>
+    <p class="error" id="step-error" role="alert" hidden></p>
+    <label class="tick"><input type="checkbox" id="step-split"><span>Split compound and compsolid into multiple objects</span></label>
+    <p class="step-facets"><span>Number of triangular facets</span> <output id="step-count" aria-live="polite"></output></p>
+    <label class="tick"><input type="checkbox" id="step-quiet"><span>Don't show again</span></label>
+    <div class="row end">
+      <button type="submit" id="step-ok" class="primary">OK</button>
+      <button type="button" id="step-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="step-names" aria-labelledby="step-names-title">
+  <form method="dialog">
+    <h2 id="step-names-title">Attention!</h2>
+    <p>Name of components inside step file is not UTF8 format!</p>
+    <p>The name may show garbage characters!</p>
+    <label class="tick"><input type="checkbox" id="step-names-quiet"><span>Remember my choice.</span></label>
+    <div class="row end"><button type="submit" class="primary">OK</button></div>
+  </form>
+</dialog>
+
 <!-- Copies: "Clone" and "Fill bed with copies" (laying-out.js). -->
 <dialog id="clone-dialog" aria-labelledby="clone-title">
   <form id="clone-form" method="dialog">

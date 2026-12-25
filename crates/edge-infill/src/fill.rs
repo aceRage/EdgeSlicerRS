@@ -210,6 +210,44 @@ pub struct FillParams {
     pub loops: crate::Loops,
     /// Bridges over air (`bridge_pattern`, `cantilever_bridge_pattern`).
     pub air: AirBridges,
+    /// What of the layer is laid full whatever density is set; none for
+    /// nothing.
+    pub closed: Option<std::sync::Arc<Closed>>,
+}
+
+/// What of a layer is under a resin well, and laid full so that the well
+/// does not leak (Fill.cpp `touches_resin_well`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Closed {
+    /// The floors of wells (`Layer::resin_well_floors`): a top surface that
+    /// touches one is.
+    pub floors: Vec<ExPolygon>,
+    /// What is solid below them (`Layer::resin_well_solid`): a bottom, a
+    /// bridge over air and solid fill inside the part are, and none of them
+    /// is laid sparse where `infill_instead_top_bottom_surfaces` asks for
+    /// that.
+    pub solid: Vec<ExPolygon>,
+}
+
+impl Closed {
+    fn touches(area: &ExPolygon, of: &[ExPolygon]) -> Result<bool, ClipError> {
+        if of.is_empty() {
+            return Ok(false);
+        }
+        let shared = edge_clip::intersection_near(std::slice::from_ref(area), of, SAFETY_OFFSET)?;
+        Ok(!shared.is_empty())
+    }
+
+    fn holds(&self, surface: &Surface) -> Result<bool, ClipError> {
+        match surface.kind {
+            SurfaceKind::Top => Self::touches(&surface.area, &self.floors),
+            SurfaceKind::Bottom
+            | SurfaceKind::OverSupport
+            | SurfaceKind::Bridge
+            | SurfaceKind::InternalSolid => Self::touches(&surface.area, &self.solid),
+            SurfaceKind::Sparse | SurfaceKind::InternalBridge => Ok(false),
+        }
+    }
 }
 
 /// How a kind of solid fill is laid.
@@ -382,6 +420,27 @@ impl FillParams {
                 Pattern::AlignedLines => FRAC_PI_2,
                 _ => 0.0,
             }
+    }
+
+    /// The same with every solid surface at full density, bridges over air
+    /// at no less.
+    fn full(&self) -> Self {
+        Self {
+            top_density: 1.0,
+            bottom_density: 1.0,
+            bridge_spacing: self.bridge_spacing.min(self.bridge.spacing),
+            elephant_foot_density: 1.0,
+            closed: None,
+            ..self.clone()
+        }
+    }
+
+    /// Whether [`Self::full`] lays any solid surface of a layer otherwise.
+    fn thins(&self, layer_index: usize) -> bool {
+        self.top_density < 1.0
+            || self.bottom_density < 1.0
+            || self.bridge_spacing > self.bridge.spacing
+            || self.solid_density(layer_index) < 1.0
     }
 
     /// How closely solid fill inside the part is laid on a layer, from 0
@@ -723,10 +782,36 @@ pub fn fill_within(
         return fill_with_the_model(surfaces, layer_index, params, frame_of, no_overlap);
     }
     if let Some(locked) = params.locked.as_ref().filter(|locked| locked.all) {
-        if params.density <= 0.0 {
-            return Ok(Vec::new());
+        // "the solid floors of resin wells stay solid"
+        // (`Layer::set_outlook_range`).
+        let (mut under_wells, mut rest) = (Vec::new(), Vec::new());
+        for surface in surfaces {
+            let stays = match &params.closed {
+                Some(closed) if surface.kind != SurfaceKind::Sparse => {
+                    Closed::touches(&surface.area, &closed.solid)?
+                }
+                _ => false,
+            };
+            match stays {
+                true => under_wells.push(surface.clone()),
+                false => rest.push(surface.clone()),
+            }
         }
-        let (whole, solid) = crate::locked_zag::all_sparse(surfaces)?;
+        let under_wells = match under_wells.is_empty() {
+            true => Vec::new(),
+            false => {
+                let own = FillParams {
+                    locked: None,
+                    ..params.clone()
+                };
+                fill_within(&under_wells, layer_index, &own, frame_of, no_overlap)?
+            }
+        };
+        if params.density <= 0.0 {
+            return Ok(under_wells);
+        }
+        let (whole, solid) = crate::locked_zag::all_sparse(&rest)?;
+        let after = whole.len() as u32;
         let mut paths = Vec::new();
         for (number, surface) in whole.iter().enumerate() {
             let mut frame = frame_of(surface);
@@ -750,6 +835,10 @@ pub fn fill_within(
                 )
             })?);
         }
+        paths.extend(under_wells.into_iter().map(|path| ExtrusionPath {
+            part: path.part + after,
+            ..path
+        }));
         return Ok(paths);
     }
     let turned = |alternate: bool| {
@@ -840,7 +929,14 @@ pub fn fill_within(
         })
         .collect();
     let sweep_angles: Vec<f64> = sweeps.iter().map(|sweep| sweep.0).collect();
+    let full = (params.closed.as_ref())
+        .filter(|_| params.thins(layer_index))
+        .map(|closed| (closed, params.full()));
     for (number, surface) in surfaces.iter().enumerate() {
+        let params = match &full {
+            Some((closed, full)) if closed.holds(surface)? => full,
+            _ => params,
+        };
         // Each surface's lines are one part, laid together.
         let part = number as u32 + 1;
         let first_path = paths.len();
@@ -2967,6 +3063,37 @@ mod tests {
         at
     }
 
+    /// A top that is thinned, or not laid at all, is laid full where it is
+    /// what a resin well ends on, and only there.
+    #[test]
+    fn a_wells_floor_is_laid_full() {
+        let top = surface(SurfaceKind::Top, 20.0);
+        let length = |density: f64, closed: Option<&Surface>| -> f64 {
+            let mut own = params(Pattern::Lines, 0.2);
+            own.top_density = density;
+            own.closed = closed.map(|floor| {
+                std::sync::Arc::new(Closed {
+                    floors: vec![floor.area.clone()],
+                    solid: Vec::new(),
+                })
+            });
+            let paths = fill(std::slice::from_ref(&top), 5, &own).unwrap();
+            paths.iter().map(ExtrusionPath::length_mm).sum()
+        };
+        let whole = length(1.0, None);
+        assert!(whole > 700.0, "{whole}");
+        assert_eq!(length(0.0, None), 0.0);
+        assert!(length(0.4, None) < 0.6 * whole);
+        for density in [0.0, 0.4, 1.0] {
+            assert_eq!(length(density, Some(&top)), whole, "{density}");
+        }
+        let mut beside = top.clone();
+        for point in &mut beside.area.contour.points {
+            point.x += edge_geom::scaled(30.0);
+        }
+        assert_eq!(length(0.0, Some(&beside)), 0.0);
+    }
+
     #[test]
     fn several_lines_side_by_side_lie_as_many_times_further_apart() {
         // A fifth of full density in one direction: a line every five
@@ -3187,6 +3314,7 @@ mod tests {
         let flow = Flow::new(0.45, 0.2, 0.4).unwrap();
         let top = Flow::new(0.4, 0.2, 0.4).unwrap();
         FillParams {
+            closed: None,
             solid: flow,
             bottom: flow,
             bridge: flow,

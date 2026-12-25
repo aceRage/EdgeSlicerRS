@@ -1353,6 +1353,7 @@ pub fn arachne(
                         widths,
                         clockwise: false,
                         circle_compensation: false,
+                        no_seam_gap: false,
                         brick: Default::default(),
                     };
                     if is_hole {
@@ -1825,6 +1826,7 @@ fn push_loops(loops: &mut Vec<ExtrusionLoop>, shells: &[ExPolygon], depth: usize
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,
+            no_seam_gap: false,
             polygon: polygon.clone(),
             role,
             is_hole,

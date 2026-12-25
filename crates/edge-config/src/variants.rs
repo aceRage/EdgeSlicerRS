@@ -198,6 +198,12 @@ fn flow_support(preset: &BTreeMap<&str, &Value>) -> Vec<String> {
     own.unwrap_or_else(|| vec!["standard".into()])
 }
 
+/// The flows a filament preset has values for (`filament_flow_support`), in
+/// the order its flow-variant lists hold them.
+pub fn flows_of(filament: &Settings) -> Vec<String> {
+    flow_support(&table(filament))
+}
+
 /// BambuFlowSupport.cpp `variant_names_standard_high_flow`: "<type>
 /// Standard" then "<type> High Flow", where a TPU or E3D high-flow nozzle
 /// is a variant of its own.

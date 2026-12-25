@@ -164,7 +164,8 @@ fn similar<'a>(
     }
 }
 
-/// The process a project is put on when it goes to a printer: the one
+/// The process a project is put on when it goes to a printer and what it
+/// brings along ([`taken`]) names none that fits: the one
 /// last used with that printer; else the one it is on, if that fits;
 /// else one of the same name cut for this printer; else the printer's
 /// usual one; else the first (PresetBundle.cpp `update_selections`, then
@@ -554,7 +555,10 @@ impl Session {
     /// filaments and the bed type that go with it. `initial` is the
     /// printer a project starts with, which is not a change to it;
     /// `selected` is a printer that was picked, which is the one the next
-    /// project starts with.
+    /// project starts with. `along` takes the process settings to it
+    /// ([`taken`]), as every change of printer does but the one that comes
+    /// of adding and removing printers (WebGuideDialog.cpp `run`,
+    /// `load_selections`): there only what was set by hand stays.
     pub(super) fn put_on(
         &self,
         id: u32,
@@ -562,6 +566,7 @@ impl Session {
         machine: &str,
         initial: bool,
         selected: bool,
+        along: bool,
     ) -> Result<(), String> {
         let shelf = self.shelf(vendor)?;
         let inside = {
@@ -577,7 +582,7 @@ impl Session {
             .ok_or_else(|| format!("{vendor} has no printer preset {machine}"))?;
         let base = self.system_printer(machine);
         let model = self.located(vendor, machine).map(|(model, _)| model);
-        let (current, saved, count, kept, kept_bed, file) = {
+        let (current, saved, count, kept, kept_bed, file, taken) = {
             let state = lock(&self.state);
             let at = state
                 .index_of(id)
@@ -614,6 +619,7 @@ impl Session {
                 // `Sidebar::update_all_preset_comboboxes`).
                 (state.store.data.printers.get(machine)).and_then(|kept| kept.bed_type.clone()),
                 project.file.clone(),
+                project.taken.clone(),
             )
         };
         // Filaments put on nozzles by hand were for the printer it was on.
@@ -687,13 +693,27 @@ impl Session {
                 }
             };
         let kept = kept.unwrap_or_default();
-        let process = pick_process(
-            &shelf,
-            &offered,
-            &base,
-            process_now.as_deref(),
-            kept.process.as_deref(),
-        );
+        let printer_now = match &saved {
+            Some(settings) => settings.text("printer_settings_id").map(str::to_owned),
+            None => current.machine.clone(),
+        };
+        let leaving = (along && printer_now.as_deref() != Some(machine))
+            .then(|| {
+                let process = process_now.as_deref();
+                self.leaving(&current, file.as_deref(), process, printer_now, &taken)
+            })
+            .flatten();
+        let process = (leaving.as_ref())
+            .and_then(|leaving| leaving.process_on(machine, &offered))
+            .or_else(|| {
+                pick_process(
+                    &shelf,
+                    &offered,
+                    &base,
+                    process_now.as_deref(),
+                    kept.process.as_deref(),
+                )
+            });
         let filaments: Vec<String> = (0..count)
             .filter_map(|slot| {
                 // A filament past the last chosen prints with the last.
@@ -708,6 +728,22 @@ impl Session {
             })
             .collect();
         let bed_type = bed_type_for(&printer, vendor, model.as_ref(), kept_bed.as_deref());
+        let (over, taken) = match leaving {
+            Some(leaving) => {
+                let to = Choices {
+                    from_presets: true,
+                    vendor: Some(vendor.to_owned()),
+                    machine: Some(machine.to_owned()),
+                    process: process.clone(),
+                    filaments: filaments.clone(),
+                    bed_type: Some(bed_type.clone()),
+                    inside: current.inside.clone(),
+                    ..Choices::default()
+                };
+                self.arriving(leaving, &to, file.as_deref())?
+            }
+            None => (current.over.clone(), taken),
+        };
 
         let mut state = lock(&self.state);
         let at = state
@@ -738,6 +774,7 @@ impl Session {
             process,
             filaments,
             bed_type: Some(bed_type),
+            over,
             ..project.choices.clone()
         };
         if !choices.settle_as(&project.choices) {
@@ -748,6 +785,7 @@ impl Session {
             project.replaced = None;
         }
         project.choices = choices.clone();
+        project.taken = taken;
         if other_nozzles && let Some(file) = &project.file {
             let mut model = file.model.clone();
             if model.clear_filament_nozzles() {
@@ -1164,7 +1202,7 @@ impl Session {
             if id == target
                 && let Some((vendor, machine)) = &preferred
             {
-                self.put_on(id, vendor, machine, choices.machine.is_none(), true)?;
+                self.put_on(id, vendor, machine, choices.machine.is_none(), true, false)?;
                 continue;
             }
             // On a printer that is no longer added: the reference goes to
@@ -1180,7 +1218,7 @@ impl Session {
                 .iter()
                 .any(|known| known.vendor == model.vendor && known.model == model.model);
             if gone && let Some((to_vendor, to)) = &fallback {
-                self.put_on(id, to_vendor, to, false, false)?;
+                self.put_on(id, to_vendor, to, false, false, false)?;
                 switched.push(json!({ "project": id, "name": name, "from": machine, "to": to }));
             }
         }
@@ -1264,7 +1302,7 @@ impl Session {
             _ => return Err("vendor and model are given together".into()),
         };
         if let Some((vendor, machine)) = target {
-            self.put_on(id, &vendor, &machine, initial, !initial)?;
+            self.put_on(id, &vendor, &machine, initial, !initial, !initial)?;
         }
         let state = lock(&self.state);
         let at = state
@@ -1273,6 +1311,8 @@ impl Session {
         Ok(state.projects[at].detail())
     }
 }
+
+pub(super) mod taken;
 
 #[cfg(test)]
 mod tests {

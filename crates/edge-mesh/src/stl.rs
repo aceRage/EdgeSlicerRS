@@ -19,20 +19,23 @@ pub fn load(path: impl AsRef<Path>) -> Result<Mesh, StlError> {
     parse(&fs::read(path)?)
 }
 
+/// Triangles that face the wrong way are turned ([`crate::orient`]).
 pub fn parse(bytes: &[u8]) -> Result<Mesh, StlError> {
     // Binary files may begin with the word "solid" too, so the declared
     // triangle count matching the file size is the only reliable test.
-    if is_binary(bytes) {
-        Ok(Mesh::from_triangle_soup(
+    let mut mesh = if is_binary(bytes) {
+        Mesh::from_triangle_soup(
             bytes[HEADER_LEN..]
                 .as_chunks::<RECORD_LEN>()
                 .0
                 .iter()
                 .map(binary_record),
-        ))
+        )
     } else {
-        Ok(Mesh::from_triangle_soup(parse_ascii(bytes)?))
-    }
+        Mesh::from_triangle_soup(parse_ascii(bytes)?)
+    };
+    crate::orient::orient(&mut mesh);
+    Ok(mesh)
 }
 
 pub fn to_binary(mesh: &Mesh) -> Vec<u8> {

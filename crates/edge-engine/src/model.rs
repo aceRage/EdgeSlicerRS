@@ -68,14 +68,23 @@ mod cut;
 #[path = "mesh_boolean.rs"]
 mod mesh_boolean;
 
+#[path = "assembled.rs"]
+mod assembled;
 #[path = "emboss.rs"]
 pub mod emboss;
+#[path = "measure.rs"]
+pub mod measure;
+
+#[path = "edited.rs"]
+pub mod edited;
 
 #[path = "orient_job.rs"]
 mod orient_job;
 
 #[path = "mesh_ops.rs"]
 mod mesh_ops;
+#[path = "textured.rs"]
+pub mod textured;
 pub use arrange::{ArrangeOptions, ArrangeScope, Arranged, FillLayout, FillOptions, FillPlan};
 pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{
@@ -222,6 +231,19 @@ impl Shape {
     fn new(parts: Vec<Part>) -> Arc<Self> {
         let ids = parts.iter().map(|_| fresh()).collect();
         Self::keeping(parts, ids)
+    }
+
+    /// A tree of boxes round each printed part's triangles, for what a
+    /// line of sight meets; none for the parts that are not printed.
+    fn trees(&self) -> &[Option<edge_mesh::raycast::Tree>] {
+        self.trees.get_or_init(|| {
+            (self.parts.iter())
+                .map(|part| {
+                    (part.kind == PartKind::Normal)
+                        .then(|| edge_mesh::raycast::Tree::new(&part.mesh))
+                })
+                .collect()
+        })
     }
 
     /// A shape of these parts, each keeping the number it had.
@@ -1078,22 +1100,29 @@ impl Model {
     /// turned or sized (GLCanvas3D.cpp `do_rotate`, `do_scale`): a copy
     /// that stood on the bed before stands on it after, and one left in
     /// the air is brought down. Only a copy that reached under the bed
-    /// before and still does is left sunk, as it was read.
+    /// before and still does is left sunk, as it was read, and one whose
+    /// object has "Auto-Drop" off stays at the height it is given.
     fn stand_in_scene(&mut self, bed: Option<&Bed>, copy: u64, scene: Transform) {
         let Some(at) = self.find(copy) else { return };
-        let shape = self.objects[at.0].shape.clone();
         let stood = self.objects[at.0].copies[at.1]
             .reach
             .is_none_or(|[low, _]| low[2] >= SINKING);
         let mut scene = scene;
-        let mut reach = shape.reach(&scene);
-        if let Some([low, _]) = reach
+        if let Some([low, _]) = self.objects[at.0].shape.reach(&scene)
+            && self.objects[at.0].auto_drop()
             && (stood || low[2] > SINKING)
             && low[2] != 0.0
         {
             scene = scene.then(&Transform::translation([0.0, 0.0, -low[2]]));
-            reach = shape.reach(&scene);
         }
+        self.stand_just_there(bed, copy, scene);
+    }
+
+    /// Stands a copy where a transform puts it in the scene, over the bed
+    /// or into it too, on the plate it reaches.
+    fn stand_just_there(&mut self, bed: Option<&Bed>, copy: u64, scene: Transform) {
+        let Some(at) = self.find(copy) else { return };
+        let reach = self.objects[at.0].shape.reach(&scene);
         let was = self.plate_of(copy);
         let count = self.plates.len();
         let on = |plate: usize| match (bed, &reach) {

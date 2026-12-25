@@ -30,7 +30,13 @@
     const add = el('button', { type: 'button', textContent: t('Add row') });
     const unread = el('p', { className: 'set-note warns', hidden: true });
     unread.setAttribute('role', 'status');
-    input.append(unread, grid, add);
+    const fromTest = el('button', { type: 'button', textContent: `${t('From a test')}…`, title: t('Adds the result of a Calibration > Max flowrate print, for the layer height it was printed with.') });
+    // The preset changes there, which shows these rows anew.
+    fromTest.addEventListener('click', () => attempt(async () => {
+      await MaxFlow.open({ slot: book.filament });
+      if (fromTest.isConnected) fromTest.focus();
+    }));
+    input.append(unread, grid, el('div', { className: 'row' }, add, fromTest));
     let rows = [];     // [{ cells: [input], remove }]
     let shown = [];    // the texts of each row, as the session gave them
     let asked = 0;

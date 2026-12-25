@@ -14,6 +14,7 @@
 # language until a pin bump brings catalogs that have them.
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
+Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707
 The current layer height is 0.1 mm or below. Enabling Subdivide Mixing Layers may cause the subdivided layer height to fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:2841
 Subdivide Mixing Layers is enabled. At a layer height of 0.1 mm or below, the subdivided layer height may fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:3075
 Cannot enable both Variable Layer Height and Subdivide Mix Layer.	GUI/Plater.cpp:22433
@@ -907,6 +908,40 @@ A saved set of support settings. Applying one copies its values into the current
 - none -	GUI/Tab.cpp:4890
 Name for this support set:	GUI/Tab.cpp:4936
 
+# "Max flowrate" and "Save max flowrate result" (calib.js, max-flow.js,
+# flow-curves.js, src/api/max_flow.rs).
+Save max flowrate result	GUI/MaxFlowResultDialog.cpp:67
+Save to filament	GUI/MaxFlowResultDialog.cpp:97
+Measure from the bed to where the wall first turns rough, thin or gappy.	GUI/MaxFlowResultDialog.cpp:100
+Height where the wall starts to fail	GUI/MaxFlowResultDialog.cpp:101
+The very last line always thins out. That is how the wall ends, not a failure.	GUI/MaxFlowResultDialog.cpp:104
+The wall is good up to the top	GUI/MaxFlowResultDialog.cpp:105
+Saved below the flow where the wall fails. The first bad spot is easy to miss, and spools, temperature and long prints vary.	GUI/MaxFlowResultDialog.cpp:108
+Safety margin	GUI/MaxFlowResultDialog.cpp:110
+Stock preset, save as	GUI/MaxFlowResultDialog.cpp:127
+There is no max flowrate test to save yet. Start one with Calibration > Max flowrate and print it first.	GUI/MaxFlowResultDialog.cpp:202
+This wall is %1% mm high.	GUI/MaxFlowResultDialog.cpp:279
+ (%1% mm/s for a %2% mm line)	GUI/MaxFlowResultDialog.cpp:285
+Good up to at least %1%%2%	GUI/MaxFlowResultDialog.cpp:287
+Fails at %1%, saves %2%%3%	GUI/MaxFlowResultDialog.cpp:288
+The printer was the limit here, not the filament, so the filament may take more.	GUI/MaxFlowResultDialog.cpp:290
+The filament may take more. A test with a higher end shows how much.	GUI/MaxFlowResultDialog.cpp:291
+Also raise Max volumetric speed to this (it is %1% and still applies)	GUI/MaxFlowResultDialog.cpp:298
+Also lower Max volumetric speed to this (it is %1%)	GUI/MaxFlowResultDialog.cpp:299
+As the only row it applies at every layer height. A second test at another height adds the next row.	GUI/MaxFlowResultDialog.cpp:306
+%1% already has a row for %2% mm layers: %3%. Replace it with %4%?	GUI/MaxFlowResultDialog.cpp:339
+%1% could not be saved.	GUI/MaxFlowResultDialog.cpp:394
+Saved to %1%: at least %2% at %3% mm layers	GUI/MaxFlowResultDialog.cpp:400
+Saved to %1%: %2% at %3% mm layers	GUI/MaxFlowResultDialog.cpp:400
+The flow rises with the height of the wall. Print it at two or three layer heights, for example 0.08, 0.2 and 0.28 mm. Where the filament cannot keep up, the wall turns rough and thin, with gaps or a dull surface. Measure the height where that starts, from the bed.	GUI/calib_dlg.cpp:639
+Already printed?	GUI/calib_dlg.cpp:651
+Save result	GUI/calib_dlg.cpp:652
+The layer height must be between %1% and %2% mm.	GUI/calib_dlg.cpp:693
+At %1% mm layers this printer reaches about %2% mm³/s. Choose a lower start.	GUI/calib_dlg.cpp:757
+At %1% mm layers this printer reaches about %2% mm³/s. The test stops there.	GUI/calib_dlg.cpp:757
+At %1% mm layers this printer reaches about %2% mm³/s.	GUI/calib_dlg.cpp:761
+From a test	GUI/FlowTableField.cpp:141
+Adds the result of a Calibration > Max flowrate print, for the layer height it was printed with.	GUI/FlowTableField.cpp:143
 # "Max flow by layer height" and "Flow Compensation Model"
 # (flow-curves.js, src/api/settings/flow_curves.rs).
 Speed at %1% mm line	GUI/FlowTableField.cpp:158
@@ -1038,12 +1073,144 @@ The printer profile has no load/unload time; 60 s per change is assumed.	GUI/Giz
 %1% changes, ~%2% g purge, ~%3% swapping	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1888
 Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
 Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:260
+Step file import parameters	GUI/StepMeshDialog.cpp:76
+Smaller linear and angular deflections result in higher-quality transformations but increase the processing time.	GUI/StepMeshDialog.cpp:119
+View Wiki for more information	GUI/StepMeshDialog.cpp:121
+Linear Deflection	GUI/StepMeshDialog.cpp:137
+Please input a valid value (0.001 < linear deflection < 0.1)	GUI/StepMeshDialog.cpp:158
+Angle Deflection	GUI/StepMeshDialog.cpp:190
+Please input a valid value (0.01 < angle deflection < 1.0)	GUI/StepMeshDialog.cpp:211
+Split compound and compsolid into multiple objects	GUI/StepMeshDialog.cpp:243
+Number of triangular facets	GUI/StepMeshDialog.cpp:250
+Calculating, please wait...	GUI/StepMeshDialog.cpp:349
+
+# "Measure" and "Assemble" (src/api/measure.rs, ui/measure.js) and
+# "Auto-Drop".
+Warning: please select a Plane or Circle feature.	GUI/Gizmos/GLGizmoMeasure.cpp:2022
+Select 1 mesh triangle on each object and \n make them assemble together.	GUI/Gizmos/GLGizmoMeasure.cpp:1946
+Triangle and triangle assembly	GUI/Gizmos/GLGizmoAssembly.cpp:108
+Warning: please select a mesh triangle.	GUI/Gizmos/GLGizmoMeasure.cpp:2026
+Curve and curve assembly	GUI/Gizmos/GLGizmoAssembly.cpp:223
+Curve	GUI/Gizmos/GLGizmoMeasure.cpp:1960
+Select 1 curved surface patch on each object and \n make them assemble together.	GUI/Gizmos/GLGizmoMeasure.cpp:1948
+Warning: please select a curved surface patch.	GUI/Gizmos/GLGizmoMeasure.cpp:2028
+Curved patch	GUI/Gizmos/GLGizmoMeasure.cpp:56
+Point on curved patch	GUI/Gizmos/GLGizmoMeasure.cpp:69
+Point on triangle	GUI/Gizmos/GLGizmoMeasure.cpp:68
+Coincide points	GUI/Gizmos/GLGizmoAssembly.cpp:118
+Auto-fit	GUI/Gizmos/GLGizmoAssembly.cpp:138
+Merge parts	GUI/Gizmos/GLGizmoAssembly.cpp:143
+Adjust part 2 (live)	GUI/Gizmos/GLGizmoMeasure.cpp:3469
+Rotate (Part)	GUI/Gizmos/GLGizmoMeasure.cpp:3476
+Rotate (Part): spins part 2 about the mating axis (the normal of the picked faces).	GUI/Gizmos/GLGizmoMeasure.cpp:3522
+Offset	GUI/Gizmos/GLGizmoMeasure.cpp:3476
+Offset: slides part 2 along the mating axis, relative to where it is now.	GUI/Gizmos/GLGizmoMeasure.cpp:3532
+Parallel distance: the exact gap between the two parallel faces. The box accepts any value.	GUI/Gizmos/GLGizmoMeasure.cpp:3547
+Orbit: moves part 2 in a circle around the other part (about its centre, along the mating axis).	GUI/Gizmos/GLGizmoMeasure.cpp:3568
+Auto-Drop	GUI/GUI_Factories.cpp:3510
+Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.	GUI/GUI_Factories.cpp:3511
+Auto-Drop is now off for "%1%", so it stays where %2% put it. Turn it back on from the right-click menu to put it on the bed.	GUI/Plater.cpp:31858
 
 # The SVG tool (src/api/svg.rs, ui/svg.js).
 SVG file is too large to be loaded (limit %1% MB) (%2%).	GUI/Gizmos/GLGizmoSVG.cpp:570
 SVG file is too complex to be loaded, it has too many shapes or points (%1%). Simplify it in a vector editor and try again.	GUI/Gizmos/GLGizmoSVG.cpp:564
 Wrap the shape onto the curved surface under it. As a part it stands Depth out of the surface.	GUI/Gizmos/GLGizmoSVG.cpp:2490
 Wrap the shape onto the curved surface under it. As a modifier or cut it reaches Depth into the object, following the surface (a modifier on another filament colours the surface it covers).	GUI/Gizmos/GLGizmoSVG.cpp:2491
+
+# "Texture displacement" (src/api/texture.rs, ui/texture.js).
+Could not load the selected texture.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:3638
+Maximum number of texture displacement layers reached.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:3576
+Nothing is painted, there is nothing to bake.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:5482
+The bake produced no displacement, so nothing was changed and the paint was kept. Check that the painted layer has a texture and a non-zero depth.	GUI/Jobs/TextureDisplacementBakeJob.cpp:111
+The triangle budget limited the detail: this resolution needs %1% triangles, the budget kept %2%. Raise Budget or use a coarser Resolution for the full detail.	GUI/Jobs/TextureDisplacementBakeJob.cpp:264
+Texture displacement	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:431
+Texture layers	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6474
+Layer %1%	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:2519
+not painted	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6609
+Move up - applied earlier	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6636
+Move up	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6636
+Move down - applied later	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6643
+Move down	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6643
+Remove this layer	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6651
+Add layer	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7175
+All %1% layers used	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7174
+Triplanar (blended)	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6809
+Triplanar - projects the texture from all three axes at once and blends between them, so a patch wrapping around a sharp edge has no seam.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6810
+Cylindrical - wraps the texture around the painted area's own center, for round shapes.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6813
+Cylindrical	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6812
+Pick a different image for this layer. The paint, depth and tiling stay as they are.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6601
+Height of the relief: how far white in the texture lifts the surface, in millimetres. Black does not move it at all, unless Midlevel says otherwise.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6660
+How wide one copy of the texture is on the model. Smaller repeats the pattern more often and makes its detail finer; with Tile off, this is the size of the single copy.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6671
+Tile size	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6667
+Spherical - wraps the texture around the painted area's own center in both directions.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6815
+Spherical	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6814
+Turns the texture on the surface, in degrees - for lining a pattern up with an edge of the model.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6676
+Fewer settings	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7033
+More settings	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7033
+Midlevel	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6692
+Which gray stays where the surface already is. At 0 the texture only pushes outwards; at 0.5 mid-gray stays put, so darker grays cut in and lighter ones still push out - one image both embosses and engraves.\n\nWhat cuts in has to fit: inside a sharp corner or through a thin wall, a deep cut can pass through the other side.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6693
+Deep inward displacement may self-intersect.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6700
+Blurs the image before it is used, which rounds off hard steps and removes speckle from a noisy photo. Raise it if the relief looks harsh or grainy; it costs fine detail.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6705
+Invert	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6724
+Turns the relief inside out: what stood out is cut in, and the other way round. The same as using a negative of the image.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6725
+Repeats the texture across the painted area. Off places one copy, like a decal, at the size set by Tile size.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6945
+Tile	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6944
+Mirrored repeat - every other tile is flipped, so edges meet seamlessly	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6957
+Mirrored repeat	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6957
+Repeat	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6951
+Turn Tile on to choose how the texture repeats.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6949
+Mapping	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6799
+Blend	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6968
+The base layer has nothing beneath it to combine with, so it always adds.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7004
+What this layer does where it overlaps the ones below. Add and Subtract pile relief on or carve it away. Override replaces them, so only this layer's relief is left where it is painted. Multiply and Divide scale what is underneath, which turns this layer into a mask over it - there, Depth acts as a strength, and 1 mm leaves white areas untouched.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7005
+Override	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6972
+Subtract	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6973
+Divide	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6975
+Multiply	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6974
+Select whole model - paint every face of the model with the active layer	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6336
+Select whole model	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6335
+Erase whole model - clear the active layer's paint from every face	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6340
+Erase whole model	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6339
+On: the resolution follows the size of the model and the budget is left at its default. Untick to set both yourself - worth doing for a texture much finer or much coarser than the part it sits on.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7551
+How fine the mesh is made under the paint, in millimetres. It has to be smaller than the detail you want out of the texture - a 0.5 mm groove needs triangles well under 0.5 mm. Smaller costs triangles fast: halving it needs four times as many, and once they no longer fit the budget the bake simplifies back down and the detail goes with it.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7564
+Budget	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7434
+Nothing is painted yet.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7657
+Turn the painted height maps into real geometry. The mesh is remeshed to an even density and refined where the texture bends first, so the detail has vertices to land on - all in one step.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7661
+Model: %1% triangles - the bake refines to the resolution above, up to its budget	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7670
+Width clamped to %1% mm: the faces next to the selection are too small for the value you asked for.	GUI/Gizmos/GLGizmoEdit.cpp:92
+Face tolerance	GUI/Gizmos/GLGizmoEdit.cpp:66
+Curvature per step	GUI/Gizmos/GLGizmoEdit.cpp:67
+Click a face on the part to select it, then drag the arrow or type a distance.	GUI/Gizmos/GLGizmoEdit.cpp:80
+ (closed loop)	GUI/Gizmos/GLGizmoEdit.cpp:118
+Selected: %1% edges%2%	GUI/Gizmos/GLGizmoEdit.cpp:117
+Selected: %1% triangles, %2% mm2	GUI/Gizmos/GLGizmoEdit.cpp:116
+Total curvature	GUI/Gizmos/GLGizmoEdit.cpp:68
+Edge angle	GUI/Gizmos/GLGizmoEdit.cpp:64
+An edge counts as an edge when the two faces meeting at it turn by more than this.	GUI/Gizmos/GLGizmoEdit.cpp:65
+Click a face: the whole flat face is selected.	GUI/Gizmos/GLGizmoEdit.cpp:61
+Click a face: a gently curved face is selected whole instead of one triangle at a time.	GUI/Gizmos/GLGizmoEdit.cpp:62
+Curved face	GUI/Gizmos/GLGizmoEdit.cpp:59
+Push / pull	GUI/Gizmos/GLGizmoEdit.cpp:69
+Drag the arrow to push the face along its normal.	GUI/Gizmos/GLGizmoEdit.cpp:115
+Clear selection	GUI/Gizmos/GLGizmoEdit.cpp:74
+Edge chain	GUI/Gizmos/GLGizmoEdit.cpp:60
+Hover an edge: the whole edge chain lights up. Select it to chamfer or bevel it.	GUI/Gizmos/GLGizmoEdit.cpp:63
+Pushing a face keeps painted supports, seams, colours and fuzzy skin: it moves points and adds no triangles.	GUI/Gizmos/GLGizmoEdit.cpp:114
+Bevel	GUI/Gizmos/GLGizmoEdit.cpp:83
+Chamfer	GUI/Gizmos/GLGizmoEdit.cpp:87
+Profile	GUI/Gizmos/GLGizmoEdit.cpp:86
+Round	GUI/Gizmos/GLGizmoEdit.cpp:88
+Segments	GUI/Gizmos/GLGizmoEdit.cpp:85
+A chamfer is a single flat band, so the segment count does not apply to it.	GUI/Gizmos/GLGizmoEdit.cpp:91
+Apply bevel	GUI/Gizmos/GLGizmoEdit.cpp:89
+Nothing is selected.	GUI/Gizmos/GLGizmoEdit.cpp:122
+That selection is the whole part. Use the Move gizmo to move a whole part.	GUI/Gizmos/GLGizmoEdit.cpp:121
+That distance is larger than the part, so it was not applied.	GUI/Gizmos/GLGizmoEdit.cpp:120
+That push would make the part intersect itself, so it was not applied. Try a smaller distance.	GUI/Gizmos/GLGizmoEdit.cpp:119
+That selection contains an edge shared by more than two faces, which cannot be bevelled. Repair the part first.	GUI/Gizmos/GLGizmoEdit.cpp:95
+Those edges are too flat to bevel.	GUI/Gizmos/GLGizmoEdit.cpp:97
+The width does not fit anywhere on this selection. Try a smaller value.	GUI/Gizmos/GLGizmoEdit.cpp:96
+The bevel did not produce a valid solid, so nothing was changed. Try a smaller width or fewer segments.	GUI/Gizmos/GLGizmoEdit.cpp:99
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -1098,7 +1265,7 @@ Zoom to the objects [Z]
 # the C++, left as they are (not passed through t): shown in English in
 # every language. Where a value goes in, the source's template is given.
 Not printed yet: which nozzle of the rack a filament prints from is settled while slicing, so every nozzle prints with the plate's process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.
-Path of an STL, OBJ or 3MF file on this machine
+Path of an STL, OBJ, STEP or 3MF file on this machine
 Path of the folder of vendor profiles
 Path of the folder to export the presets to
 Save the G-code as (a full path)
@@ -1403,3 +1570,5 @@ other settings
 An object made by a cut cannot fill the plate.
 An object that is not printable cannot fill the plate.
 There is no room for another copy on this plate.
+This file does not fit together everywhere
+A browser does not tell where a dropped file is. Add it with Import instead.

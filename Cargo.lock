@@ -392,6 +392,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-edit"
+version = "0.0.0"
+dependencies = [
+ "edge-measure",
+ "edge-mesh",
+]
+
+[[package]]
 name = "edge-engine"
 version = "0.0.0"
 dependencies = [
@@ -401,25 +409,30 @@ dependencies = [
  "edge-clip",
  "edge-config",
  "edge-contour",
+ "edge-edit",
  "edge-extrusion",
  "edge-fuzzy",
  "edge-gcode",
  "edge-geom",
  "edge-group",
  "edge-infill",
+ "edge-measure",
  "edge-medial",
  "edge-mesh",
  "edge-paint",
  "edge-perimeter",
  "edge-slice",
+ "edge-step",
  "edge-support",
  "edge-svg",
  "edge-text",
+ "edge-texture",
  "edge-time",
  "edge-tower",
  "flate2",
  "rayon",
  "rustc-hash",
+ "serde_json",
  "tempfile",
  "zip",
 ]
@@ -489,6 +502,13 @@ dependencies = [
  "edge-slice",
  "rayon",
  "thiserror",
+]
+
+[[package]]
+name = "edge-measure"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
 ]
 
 [[package]]
@@ -562,6 +582,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-step"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
+ "rayon",
+ "rustc-hash",
+ "thiserror",
+]
+
+[[package]]
 name = "edge-support"
 version = "0.0.0"
 dependencies = [
@@ -602,6 +632,16 @@ dependencies = [
  "edge-geom",
  "thiserror",
  "ttf-parser",
+]
+
+[[package]]
+name = "edge-texture"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
+ "edge-visibility",
+ "flate2",
+ "rayon",
 ]
 
 [[package]]

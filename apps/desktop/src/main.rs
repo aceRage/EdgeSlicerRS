@@ -65,10 +65,10 @@ fn pick(app: tauri::AppHandle, what: String, suggested: Option<String>) -> Optio
     let dialog = app.dialog().file();
     let picked = match what.as_str() {
         "model" => dialog
-            .add_filter("Models", &["3mf", "stl", "obj"])
+            .add_filter("Models", &["3mf", "stl", "obj", "step", "stp"])
             .blocking_pick_file(),
         "import" => dialog
-            .add_filter("Models", &["3mf", "stl", "obj", "svg"])
+            .add_filter("Models", &["3mf", "stl", "obj", "step", "stp", "svg"])
             .blocking_pick_file(),
         "svg" => dialog
             .set_title("Choose SVG file for emboss:")

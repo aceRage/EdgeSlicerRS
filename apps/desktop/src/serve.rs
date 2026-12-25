@@ -41,11 +41,12 @@ const GL: [(&str, &str); 10] = [
 /// The files of the tools that change what stands on the plates (the
 /// painting tools among them), the list of filaments, and the settings
 /// of an object, a part or a height range.
-const EDIT: [(&str, &str); 28] = [
+const EDIT: [(&str, &str); 33] = [
     ("filaments.js", include_str!("../ui/filaments.js")),
     ("mixed.js", include_str!("../ui/mixed.js")),
     ("objsettings.js", include_str!("../ui/objsettings.js")),
     ("paint.js", include_str!("../ui/paint.js")),
+    ("texture.js", include_str!("../ui/texture.js")),
     ("cut.js", include_str!("../ui/cut.js")),
     ("connectors.js", include_str!("../ui/connectors.js")),
     ("curved.js", include_str!("../ui/curved.js")),
@@ -54,8 +55,12 @@ const EDIT: [(&str, &str); 28] = [
     ("boolean.js", include_str!("../ui/boolean.js")),
     ("text.js", include_str!("../ui/text.js")),
     ("svg.js", include_str!("../ui/svg.js")),
+    ("measure.js", include_str!("../ui/measure.js")),
+    ("shaping.js", include_str!("../ui/shaping.js")),
     ("ears.js", include_str!("../ui/ears.js")),
+    ("own-towers.js", include_str!("../ui/own-towers.js")),
     ("shapes.js", include_str!("../ui/shapes.js")),
+    ("step.js", include_str!("../ui/step.js")),
     ("laying-out.js", include_str!("../ui/laying-out.js")),
     ("flow-curves.js", include_str!("../ui/flow-curves.js")),
     ("gcode-box.js", include_str!("../ui/gcode-box.js")),
@@ -94,10 +99,11 @@ const PRESETS: [(&str, &str); 4] = [
 ];
 /// The menu bar: what its entries do and its keys, and the bar itself in
 /// a browser.
-const MENU: [(&str, &str); 5] = [
+const MENU: [(&str, &str); 6] = [
     ("menu.js", include_str!("../ui/menu.js")),
     // The Calibration menu's dialogs (calib.rs).
     ("calib.js", include_str!("../ui/calib.js")),
+    ("max-flow.js", include_str!("../ui/max-flow.js")),
     ("calib.css", include_str!("../ui/calib.css")),
     // Preferences (prefs.rs).
     ("prefs.js", include_str!("../ui/prefs.js")),

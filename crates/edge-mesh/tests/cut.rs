@@ -446,3 +446,39 @@ fn a_sphere_on_planes_at_random_and_through_its_rings() {
         sound(&mesh, &cut);
     }
 }
+
+#[test]
+fn a_cut_through_a_small_hole_is_capped() {
+    // A box whose front wall is in upright strips 1 mm wide, one or three
+    // of them gone.
+    let boxed = |gone: std::ops::Range<usize>| {
+        let mut soup: Vec<_> = primitives::cuboid([0.0; 3], [10.0; 3])
+            .into_iter()
+            .filter(|triangle| !triangle.iter().all(|p| p[1] == 0.0))
+            .collect();
+        for i in (0..10).filter(|i| !gone.contains(i)) {
+            let (a, b) = (i as f32, i as f32 + 1.0);
+            soup.push([[a, 0.0, 0.0], [b, 0.0, 0.0], [b, 0.0, 10.0]]);
+            soup.push([[a, 0.0, 0.0], [b, 0.0, 10.0], [a, 0.0, 10.0]]);
+        }
+        Mesh::from_triangle_soup(soup)
+    };
+    let (to, back) = plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]);
+    let cap = |half: &Mesh| -> f64 {
+        (0..half.triangles.len())
+            .map(|at| half.triangle(at).map(|p| p.map(f64::from)))
+            .filter(|t| t.iter().all(|p| (p[2] - 5.0).abs() < 1e-6))
+            .map(|[a, b, c]| {
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0
+            })
+            .sum()
+    };
+    let one = cut::cut(&boxed(4..5), &to, [0.0, 0.0], &back);
+    assert_eq!(one.open, 0);
+    for half in [&one.upper.mesh, &one.lower.mesh] {
+        assert!((cap(half) - 100.0).abs() < 1e-6);
+    }
+    let three = cut::cut(&boxed(4..7), &to, [0.0, 0.0], &back);
+    assert_eq!(three.open, 1);
+    assert_eq!(cap(&three.upper.mesh), 0.0);
+}

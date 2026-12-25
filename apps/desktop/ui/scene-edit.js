@@ -58,6 +58,9 @@
     seam: { name: t('Seam painting'), key: 'p', one: true, paint: 'seam', icon: 'M8,1.5a6.5,6.5,0,1,0,0.01,0ZM8,1.5v13' },
     fuzzy_skin: { name: t('Paint-on fuzzy skin'), key: 'h', one: true, paint: 'fuzzy_skin', icon: 'M2,13.5l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1M3.5,8.5l7-7l3,3l-7,7' },
     color: { name: t('Color Painting'), key: 'n', one: true, paint: 'color', icon: 'M9.5,1.5l5,5l-7,7l-5-5ZM2.5,8.5l-1,6h6M6,5l5,5' },
+    // GLGizmoTextureDisplacement.cpp: painted like these, a layer at a time;
+    // no key, as there; texture.js.
+    texture: { name: t('Texture displacement'), one: true, paint: 'texture', icon: 'M1.5,5l2-2.5l3,3l3-3l3,3l2-2.5M1.5,9l2-2.5l3,3l3-3l3,3l2-2.5M1.5,13.5h13' },
     // GLGizmoBrimEars.cpp: on one whole copy; ears.js.
     ears: { name: t('Brim Ears'), key: 'e', one: true, ears: true, icon: 'M4,4h8v8h-8ZM4,1.5a2.5,2.5,0,1,0,0.01,0M12,9.5a2.5,2.5,0,1,0,0.01,0' },
     // GLGizmoEmboss.cpp: on a text part, or adding one to the object
@@ -67,6 +70,13 @@
     // GLGizmoSVG.cpp: on a part made of a drawing, opened from its menu and
     // when one is added; no button, as there; svg.js.
     svg: { name: t('SVG'), svg: true },
+    // GLGizmoEdit.cpp: on any part there is, the one that is pointed at; no
+    // key, as there; shaping.js.
+    shape: { name: t('Edit'), shape: true, icon: 'M1.5,6.5l6-2.5l6,2.5l-6,2.5ZM1.5,6.5v5l6,3l6-3v-5M7.5,9v5.5M7.5,6v-4.5M5.5,3l2-2l2,2' },
+    // GLGizmoMeasure.cpp and GLGizmoAssembly.cpp: on anything there is, with
+    // nothing selected too; measure.js.
+    measure: { name: t('Measure'), key: 'u', measure: true, icon: 'M1.5,11l9.5-9.5l3.5,3.5l-9.5,9.5ZM4,8.5l1.5,1.5M6.5,6l2,2M9,3.5l1.5,1.5' },
+    assemble: { name: t('Assemble'), key: 'y', measure: true, icon: 'M1.5,8.5h13v6h-13ZM4.5,1.5h7v4h-7ZM8,5.5v3M6.5,7l1.5,1.5l1.5-1.5' },
   };
   const ICONS = {
     add: 'M1.5,12.5v-9a1,1,0,0,1,1-1h3l1.5,2h6.5a1,1,0,0,1,1,1v7a1,1,0,0,1-1,1h-11A1,1,0,0,1,1.5,12.5ZM8,7v4M6,9h4',
@@ -168,6 +178,8 @@
       if (GL.mesher) GL.mesher.init(host, this);
       if (GL.texter) GL.texter.init(host, this);
       if (GL.svger) GL.svger.init(host, this);
+      if (GL.measurer) GL.measurer.init(host, this);
+      if (GL.shaper) GL.shaper.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
       if (GL.ears) GL.ears.init(host, this);
       if (GL.painter) {
@@ -210,13 +222,13 @@
         redo: button('redo', t('Redo'), `${t('Redo')} [Ctrl+Y]`, ICONS.redo, () => this.step('redo')),
       };
       for (const [tool, { name, key, icon }] of Object.entries(TOOLS).filter(([, each]) => each.icon)) {
-        this.buttons[tool] = button(tool, name, `${name} [${key.toUpperCase()}]`, icon, () => this.setTool(this.tool === tool ? null : tool));
+        this.buttons[tool] = button(tool, name, key ? `${name} [${key.toUpperCase()}]` : name, icon, () => this.setTool(this.tool === tool ? null : tool));
         this.buttons[tool].setAttribute('aria-pressed', 'false');
       }
       const b = this.buttons;
       this.bar = el('div', { className: 'toolbar', id: 'edit-bar' },
-        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, gap(),
-        b.supports, b.seam, b.fuzzy_skin, b.color, b.ears, b.text, gap(), b.undo, b.redo);
+        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, b.shape, gap(),
+        b.supports, b.seam, b.fuzzy_skin, b.color, b.texture, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Prepare'));
       this.buttons.arrange.setAttribute('aria-pressed', 'false');
@@ -393,7 +405,66 @@
       // A drawing is an object of its own that stays one (Plater.cpp
       // `import_svg_files`).
       if (/\.svg$/i.test(path)) { await GL.svger.add('part', null, null, { path }); return; }
-      if (await this.commit({ op: 'add', path }, { select: true })) this.host.remembered.set('model', path);
+      await this.addFile(path);
+    },
+
+    // A model's file put on the plate; a STEP file asks first what it is
+    // cut by (step.js).
+    async addFile(path) {
+      const how = await window.StepFiles.options(path);
+      if (!how) return;
+      if (await this.commit({ op: 'add', path, ...how }, { select: true })) this.host.remembered.set('model', path);
+    },
+
+    // Files dropped on the window, by their paths (Plater.cpp
+    // `load_files`): in the order of their names, the first project file
+    // before all, then the other project files' models, then the rest. One
+    // that fails or is called off does not keep back the others, and what
+    // went wrong is said when all are done: the status holds one message,
+    // and the next file's would take its place.
+    async takeFiles(paths) {
+      const { say } = this.host;
+      if (this.taking || !this.editing() || document.querySelector('dialog[open]')) return;
+      this.taking = true;
+      try {
+        const name = (path) => path.split(/[\\/]/).pop();
+        const order = (a, b) => (name(a) < name(b) ? -1 : Number(name(a) > name(b)));
+        const files = [...paths].sort(order);
+        const is3mf = (path) => /\.3mf$/i.test(path);
+        const [project, ...others] = files.filter(is3mf);
+        const failed = [];
+        const each = async (work) => {
+          say('');
+          await attempt(work);
+          const status = $('status');
+          if (status.className === 'error') failed.push(status.textContent);
+        };
+        if (project) await each(() => this.takeProject(project, name(project)));
+        for (const path of [...others, ...files.filter((path) => !is3mf(path))]) await each(() => this.addFile(path));
+        if (failed.length) say(failed.join('; '), true);
+      } finally {
+        this.taking = false;
+      }
+    },
+
+    // A project file dropped (`open_3mf_file`): opened, and asked about when
+    // there is something in the project already, which is the reference's
+    // "Load Behaviour" as it comes ("Ask When Relevant"). What was chosen is
+    // offered first the next time (`import_project_action`). Opened, it is a
+    // project of its own here and does not take the place of the one shown.
+    // Not here: "Import with object settings".
+    async takeProject(path, name) {
+      const data = this.data();
+      let action = 0;
+      if (data && data.objects.length) {
+        const { remembered } = this.host;
+        action = await confirmBox(t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'),
+          [t('Open as project'), t('Import geometry only')], remembered.get('project-action') === 'geometry' ? 1 : 0);
+        if (action === null) return;
+        remembered.set('project-action', action === 1 ? 'geometry' : 'open');
+      }
+      if (action === 1) await this.addFile(path);
+      else await openProject(path);
     },
 
     // The one object what is selected is of, or null (Plater.cpp
@@ -555,6 +626,7 @@
         return chosen.copies.length === 1;
       }
       if (TOOLS[tool].svg) return Boolean(GL.svger && GL.svger.selected());
+      if (TOOLS[tool].measure || TOOLS[tool].shape) return Boolean(this.data() && this.data().placings.length);
       const one = Boolean(chosen) && (!TOOLS[tool].one || (chosen.copies.length === 1 && !this.partMode()));
       if (!one || !TOOLS[tool].boolean) return one;
       const object = this.data().objects[chosen.copies[0].object];
@@ -587,6 +659,9 @@
       const texter = GL.texter;
       if (texter && texter.active() && tool !== 'text') texter.close();
       if (GL.svger && GL.svger.active() && tool !== 'svg') GL.svger.close();
+      const { measurer } = GL;
+      if (measurer && measurer.active() && tool !== this.tool) measurer.close();
+      if (GL.shaper && GL.shaper.active() && tool !== 'shape') GL.shaper.close();
       if (GL.ears && GL.ears.active() && tool !== 'ears') GL.ears.close();
       if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
@@ -597,6 +672,8 @@
       this.stage.frame();
       if (opening && texter) texter.start();
       if (tool === 'svg' && !GL.svger.active()) GL.svger.start();
+      if (tool && TOOLS[tool].measure && !measurer.active()) measurer.start(tool);
+      if (tool === 'shape' && !GL.shaper.active()) GL.shaper.start();
     },
 
     // Escape closes the tool that is open before it lets go of what is
@@ -609,6 +686,9 @@
         this.stage.frame();
         return true;
       }
+      // Esc lets go of the last pick first ("Cancel a feature until exit").
+      if (GL.measurer && GL.measurer.active() && GL.measurer.back()) return true;
+      if (GL.shaper && GL.shaper.active() && GL.shaper.back()) return true;
       if (this.tool) {
         this.setTool(null);
         return true;
@@ -627,6 +707,8 @@
       if (!data || !selection.size) return;
       const copies = data.placings.filter((placing) => selection.has(placing.id));
       const printable = copies.every((copy) => copy.printable);
+      const objects = [...new Set(copies.map((copy) => data.objects[copy.object].id))];
+      const drops = copies.every((copy) => data.objects[copy.object].auto_drop);
       // Plater.cpp `can_mirror`: what is selected is of one instance.
       const one = copies.length === 1 ? copies[0] : null;
       const mirror = (axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis });
@@ -683,6 +765,11 @@
         // GUI_Factories.cpp `append_menu_item_fill_bed`.
         [t('Fill bed with copies'), () => window.attempt(() => window.LayingOut.fill()), { disabled: window.LayingOut.fillable() === null, title: t('Fill the remaining area of bed with copies of the selected object') }],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
+        // GUI_Factories.cpp `append_menu_item_auto_drop`: checked when it
+        // is on for all of them; a click sets all to the other.
+        [t('Auto-Drop'), () => this.commit({ op: 'auto_drop', objects, value: !drops }), { checked: drops, title: t('Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.') }],
+        // `append_menu_item_merge_to_multipart_object`.
+        ...(copies.length > 1 ? [[t('Assemble'), () => this.commit({ op: 'assemble', copies: [...selection] }, { select: true }), { title: t('Assemble the selected objects to an object with multiple parts') }]] : []),
         // GUI_Factories.cpp `create_extra_object_menu`.
         [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
@@ -745,8 +832,9 @@
     // of the object (GUI_ObjectList.cpp `load_subobject`).
     async addPart(object, copy, kind) {
       const path = await this.host.pick('model', this.host.remembered.get('model') || '');
-      if (!path) return;
-      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path }, { part: true })) this.host.remembered.set('model', path);
+      const how = path && await window.StepFiles.options(path);
+      if (!how) return;
+      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path, ...how }, { part: true })) this.host.remembered.set('model', path);
     },
 
     // The menu of the parts selected (GUI_Factories.cpp
@@ -853,6 +941,7 @@
       if (GL.cutter && GL.cutter.active() && GL.cutter.key(event)) { event.preventDefault(); return; }
       // Delete is not in every system's menu bar (menu.rs).
       if (GL.ears && GL.ears.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.ears.removeChosen()); return; }
+      if (GL.measurer && GL.measurer.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.measurer.reset()); return; }
       if (command) {
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
         return;
@@ -895,6 +984,8 @@
     sceneChanged() {
       if (GL.texter && GL.texter.active()) GL.texter.follow();
       if (GL.svger && GL.svger.active()) GL.svger.follow();
+      if (GL.measurer && GL.measurer.active()) GL.measurer.follow();
+      if (GL.shaper && GL.shaper.active()) GL.shaper.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
       if (GL.meshTools) GL.meshTools.follow();
@@ -1080,6 +1171,8 @@
 
     hover(x, y) {
       if (GL.ears && GL.ears.active()) { GL.ears.hover(x, y); return false; }
+      if (GL.measurer && GL.measurer.active()) { GL.measurer.hover(x, y); return false; }
+      if (GL.shaper && GL.shaper.active()) { GL.shaper.hover(x, y); return false; }
       const chosen = this.tool && !this.busy ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       const hot = handle ? handle.id : null;
@@ -1105,6 +1198,10 @@
       if (this.tool === 'boolean') return GL.mesher && !(event.ctrlKey || event.metaKey) ? GL.mesher.grab(x, y) : null;
       // "Brim Ears" takes the press to put an ear, or an ear itself.
       if (this.tool === 'ears') return GL.ears.grab(x, y, event);
+      // "Measure" and "Assemble" take clicks; a drag turns the view.
+      if (this.tool && TOOLS[this.tool].measure) return null;
+      // So does "Edit", but for its arrow.
+      if (this.tool === 'shape') return GL.shaper.grab(x, y);
       const chosen = this.tool ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       if (handle && handle.kind === 'face') {
@@ -1118,7 +1215,7 @@
       if (event.ctrlKey || event.metaKey || event.shiftKey) return null;
       const frame = this.stage.matrices();
       const hit = this.stage.scene.pick(this.stage.camera, frame, x, y, { plates: false });
-      if (!hit || hit.placing === undefined) return null;
+      if (!hit || hit.placing === undefined) return GL.towers ? GL.towers.grab(x, y) : null;
       const placing = this.data().placings[hit.placing];
       // With Alt the part under the pointer is taken, and moved within
       // its object (GLCanvas3D.cpp `on_mouse`, the volume mode).
@@ -1193,6 +1290,8 @@
       if (grab.cancelled) return;
       if (grab.kind === 'cut') { GL.cutter.drag(grab, x, y, event); return; }
       if (grab.kind === 'ears') { GL.ears.drag(grab, x, y); return; }
+      if (grab.kind === 'tower') { GL.towers.drag(grab, x, y); return; }
+      if (grab.kind === 'shape') { this.held = grab; GL.shaper.drag(grab, x, y); return; }
       if (!grab.begun && !this.begin(grab)) { grab.cancelled = true; return; }
       const set = (matrixOf) => {
         for (const start of grab.starts) {
@@ -1285,6 +1384,8 @@
       this.held = null;
       if (grab.kind === 'cut') { GL.cutter.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
+      if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
+      if (grab.kind === 'shape') { GL.shaper.drop(grab, done); this.stage.frame(); return; }
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
       if (!done) {
         this.revert(grab);
@@ -1339,6 +1440,8 @@
       if (window.ColorPattern) window.ColorPattern.draw(frame);
       if (GL.painter && GL.painter.active()) { GL.painter.draw(frame); return; }
       if (GL.meshTools && GL.meshTools.active()) GL.meshTools.draw(frame);
+      if (GL.measurer && GL.measurer.active()) { if (this.editing()) GL.measurer.draw(frame); return; }
+      if (GL.shaper && GL.shaper.active()) { if (this.editing()) GL.shaper.draw(frame); return; }
       const chosen = this.tool && this.editing() ? this.chosen() : null;
       if (!chosen) return;
       const r = this.stage.renderer;
@@ -1474,7 +1577,7 @@
     showFields(live = false) {
       // A painting tool has its own panel (paint.js), and so has "Cut"
       // (cut.js).
-      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
+      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].measure && !TOOLS[this.tool].shape && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
       this.panel.hidden = !chosen;
       if (!chosen) return;
       const { el } = this.host;

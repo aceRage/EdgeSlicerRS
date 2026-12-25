@@ -115,6 +115,7 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
         for index in 0..layers.len() {
             let areas = edge_infill::ironing_areas(
                 &IronedLayer {
+                    well_floors: &[],
                     slices: slices[index],
                     faces: &faces[index],
                     on_bed: index == 0,

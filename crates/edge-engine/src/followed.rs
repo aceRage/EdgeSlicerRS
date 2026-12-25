@@ -83,27 +83,6 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
     }
 }
 
-/// Makes the block as much taller as a resin rim and the whole top shell it
-/// needs under it (`crate::resin_rim`): that the block is too low for them
-/// says nothing of a model.
-pub(crate) fn make_room_for_a_rim(job: &mut crate::Job) -> Result<(), Failure> {
-    let rim = crate::resin_rim::asked(&job.settings)?;
-    if rim == 0 {
-        return Ok(());
-    }
-    let shell = (job.settings.integer("top_shell_layers")?).map_or(0, |layers| layers.max(0));
-    let layers = rim as f64 + shell as f64;
-    let thickness = job.settings.float("top_shell_thickness")?.unwrap_or(0.0);
-    let more = (layers * job.layer_height.0 + thickness.max(0.0)).min(100.0) as f32;
-    let (min, mut max) = job.loaded.bounds;
-    max[2] += more;
-    job.loaded.bounds = (min, max);
-    for body in &mut job.loaded.bodies {
-        body.solid = Mesh::from_triangle_soup(primitives::cuboid(min, max));
-    }
-    Ok(())
-}
-
 /// What the engine does with the settings a model would be sliced with:
 /// the presets chosen, what is set over them, and a project's own
 /// settings under both, exactly as [`crate::prepare`] takes them.
@@ -129,7 +108,6 @@ pub fn followed_in(
         // a project's settings say nothing of where this one would be.
         job.is_project = false;
         job.trial = true;
-        make_room_for_a_rim(&mut job)?;
         let sliced = crate::slice(job, &Unwatched)?;
         notes = sliced.gaps();
         sliced.gcode("")?;

@@ -12,6 +12,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-geom` | Fixed-point 2D geometry (nanometre `i64`, same scale as libslic3r): points, polygons, regions, convex hull |
 | `crates/edge-mesh` | Indexed triangle mesh, transforms, STL read/write; the triangle selector (`selector`: paint on a mesh's triangles, split as finely as a stroke needs, and the codes a project stores them as, a port of the reference's `TriangleSelector`) and a tree of boxes for what a line of sight meets (`raycast`), which the desktop app's painting tools work with; the Airbrush's field of sprayed colour and its bake into paint (`airbrush`); a mesh cut in two by a plane (`cut`: both halves closed, each capped over the edges the cut opened by ear cutting that keeps every corner and refuses no outline, one that crosses itself by a hair included, the reference's `cut_mesh` made watertight), and the shapes of a cut's connectors (`connector`: prisms, frustums, a dowel's two cones, a snap, solids of revolution and prisms over an outline, which the engine's push-fit pin, `edge_engine::pushfit`, is made of), which the desktop app's "Cut" works with; corners a hair apart welded into one with the mesh kept closed (`tidy`); solid booleans (`boolean`: union, difference, intersection of two closed meshes, and `csg` for a model's parts in order, through the Manifold library's pure-Rust port `manifold-rust`, which only this module names). An operand must bound a volume: not empty, finite, closed and consistently wound (welded along open edges first, turned outward if inside out); one that is not is refused ("does not bound a volume"). Shells that cross one another are united first; a shell that crosses itself is taken (or refused, on request) and the result then checked against its complement by volume. A result is always closed, consistently wound and free of zero-area triangles in single precision, or an error; the same input gives the same bytes. Where two parts of a result only touch, or a sliver is thinner than single precision, the library's exact test can still find the result touching itself, by no more than the rounding |
 | `crates/edge-config` | Vendor presets resolved through `inherits`, `include` and `renamed_from`; a person's own presets (`user`), read, written, renamed and deleted in the reference's layout and format (`<data>/user/default/{machine,filament,process}/<name>.json` with `.info`, only what differs from the parent) and resolved through their chain into the vendor's; preset bundles imported and exported as the reference's "Import Configs" and "Export Preset Bundle" do (`bundle`: `.json`, `.zip`, `.orca_printer`, `.orca_filament`); the reference's defaults for every setting, and the text form it writes settings in |
+| `crates/edge-step` | STEP files (ISO 10303-21; the exact shapes of AP203, AP214 and AP242, and AP242's ready triangles) read and cut into meshes, without Open CASCADE or any other library: units, products and assemblies, every elementary surface, splines, extrusions, revolutions and offsets, each edge cut once so that a closed solid is a closed mesh. See "STEP files" |
 | `crates/edge-3mf` | 3MF projects: objects, parts and their roles, instances, plates, project settings, and colours painted onto triangles; and writing a project back in the reference's own layout (`write`), keeping what was read and not changed (every kind of paint, per-object and per-part settings, layer ranges and heights, cut information and the recipes of cuts kept editable, a plate's settings and pictures, every other entry) and leaving out print-host addresses and keys; the G-code set at each plate's layers (pauses, custom G-code, filament changes), read and written as the reference does |
 | `crates/edge-fuzzy` | Fuzzy skin: walls roughened by moving their points or changing their width, with the noise it is drawn from (a port of the reference's FuzzySkin and of the libnoise modules it uses) |
 | `crates/edge-avoid` | Travel routed round the inside of a part's walls where a straight move would cross them: what a layer's moves are routed by, and the way round for each (a port of the reference's AvoidCrossingPerimeters) |
@@ -31,11 +32,14 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-infill` | Top, bottom, bridge, solid, bridged-over-infill and sparse surfaces, and the lines that fill them, with loops for the narrow parts of solid fill; and ironing: which areas are gone over again, and the lines that do it |
 | `crates/edge-text` | Text as flat shapes from a TrueType font, as the reference's embosser makes them (Emboss.cpp `text2shapes`): outlines read with `ttf-parser` and flattened as the pin's stb_truetype flattens them (checked point for point against it), laid out by advance widths with no kerning, united and healed; a character the font lacks taken from the fallback symbol font, else left out. For the ironing flow calibration's labels and the Text tool; with the style's gaps, boldness and skew, and a scan of a font file that reads only its names (`scan_file`) |
 | `crates/edge-svg` | An SVG drawing as flat shapes, as the reference's reader and embosser make them (nanosvg.h, NSVGUtils.cpp): shapes with their transforms and styles, fills by the drawing's rule, strokes with joins, ends and dashes, and what of it is not made as drawn. A reader of its own, bounded in size, shapes and points; nothing in a file is run or fetched |
+| `crates/edge-measure` | What can be picked on a mesh and measured, and how one part is put to another, as the reference's Measure and Assemble tools do it (Measure.cpp, UltraFitGeometry.hpp): corners, edges, circles, flat faces and curved patches; distances and angles between them; and the turns and moves that lay a face on a face, with the roll that fits their outlines |
+| `crates/edge-edit` | A part's mesh edited by its faces and edges, as the reference's Edit tool does (MeshEdit.cpp): the flat or gently curved face a triangle is of, the chain an edge is of, a face pushed or pulled, and a chain cut or rounded. The reference sews strips and corner patches into the surface; here one body is laid along the chain and taken off by the exact boolean, or put to the part in an inside corner, which the reference leaves alone |
+| `crates/edge-texture` | Relief from images, as the reference's Texture displacement bakes it (TextureDisplacement.cpp, TextureBake/): the painted surface cut finely enough, each corner moved out by how bright the layers' images are there, and the triangles it can do without taken away again. Images laid from three sides, round a cylinder or round a sphere, tiled, turned, blended; a reader and writer of its own for the height images (PNG), bounded in size |
 | `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts, with the reference's functions (`one_of`, `digits`, `random`, `interpolate_table` …), lists and regular expressions |
 | `crates/edge-time` | How long a G-code file takes, with acceleration: the file is read as a printer reads it and planned as the reference's estimator plans, or as Klipper does |
 | `crates/edge-tower` | The prime tower a nozzle is primed on after a tool change |
 | `crates/edge-slice` | Mesh to per-layer contours, with the model's corners and not its triangles', then to regions with holes; parallel across layers. Elephant foot compensation of the first layers; round holes made polygons of few sides, and round outlines and holes resized by what the filament prints them off by; the last layers' heights tuned so a part comes out its exact height, and layers grown downward under overhangs so they can be printed |
-| `crates/edge-engine` | The whole pipeline behind one call, for whatever drives it: open a model and list its plates, settle its settings, slice with progress and cancel, G-code, a layer's lines for drawing, a vendor's presets by printer, arranging the plates (`arrange.rs`), auto orient (`orient.rs`, the reference's Orient.cpp with its cost and weights, and `orient_job.rs`, what its OrientJob orients and how the turn is put back), and its printer models with the presets, picture and sizes of each; and, for a set of settings, which of them a slice reads and what it notes (`followed`); where a setting may be set for one object, part or height range and whether it is followed there (`settable`), and the regions a plate is shared out among (`regions.rs`); the model's cuts (`cut.rs`: by a plane, a dovetail, with connectors and push-fit pins (`pushfit`), by a curved surface (`curved`) and by a surface swept along a line drawn on the model (`drawn`, a port of the reference's DrawCut.cpp), with the fork's print-in-place Flexi joints (`flexi`, FlexiJoint.cpp) and its TAC Joint (`tac`, TacJoint.cpp, its reference meshes in `tac_data.rs`), each kept editable in the project's recipe); and text made into a part (`emboss.rs`, the reference's Emboss tool), raised flat or, with "Use surface", following the surface it stands on (`emboss_surface.rs`: the reference's CutSurface.cpp, the model's surface cut along the text's outline by one boolean through `edge_mesh::boolean` and made a solid as its `cut2model` does); and an SVG drawing made into a part the same way (`emboss_svg.rs`, GLGizmoSVG.cpp), kept editable in the project |
+| `crates/edge-engine` | The whole pipeline behind one call, for whatever drives it: open a model and list its plates, settle its settings, slice with progress and cancel, G-code, a layer's lines for drawing, a vendor's presets by printer, arranging the plates (`arrange.rs`), auto orient (`orient.rs`, the reference's Orient.cpp with its cost and weights, and `orient_job.rs`, what its OrientJob orients and how the turn is put back), its printer models with the presets, picture and sizes of each; picks that stay on their part, parts and objects put together by them (`measure.rs`) and several objects made one (`assembled.rs`); and, for a set of settings, which of them a slice reads and what it notes (`followed`); where a setting may be set for one object, part or height range and whether it is followed there (`settable`), and the regions a plate is shared out among (`regions.rs`); the model's cuts (`cut.rs`: by a plane, a dovetail, with connectors and push-fit pins (`pushfit`), by a curved surface (`curved`) and by a surface swept along a line drawn on the model (`drawn`, a port of the reference's DrawCut.cpp), with the fork's print-in-place Flexi joints (`flexi`, FlexiJoint.cpp) and its TAC Joint (`tac`, TacJoint.cpp, its reference meshes in `tac_data.rs`), each kept editable in the project's recipe); and text made into a part (`emboss.rs`, the reference's Emboss tool), raised flat or, with "Use surface", following the surface it stands on (`emboss_surface.rs`: the reference's CutSurface.cpp, the model's surface cut along the text's outline by one boolean through `edge_mesh::boolean` and made a solid as its `cut2model` does); and an SVG drawing made into a part the same way (`emboss_svg.rs`, GLGizmoSVG.cpp), kept editable in the project; and texture on a part (`textured.rs`): its layers and their paint, kept in the project as the reference keeps them, and the bake that makes relief of them, what else is painted staying where it was |
 | `crates/edge-cli` | The `edge` command line |
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
@@ -61,7 +65,7 @@ cargo run --release -p edge-cli -- slice reference/EdgeSlicer/resources/handy_mo
 cargo run --release -p edge-cli -- slice model.stl --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1" --bed-type "Textured PEI Plate" --gcode model.gcode
 cargo run --release -p edge-cli -- preset Snapmaker process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)"
-# slice arranges a model that is not a project of the reference's kind (an STL or OBJ, a 3MF
+# slice arranges a model that is not a project of the reference's kind (an STL, OBJ or STEP file, a 3MF
 # another program wrote or one without printer settings) before slicing it, as the reference's
 # command line does; --arrange 0 leaves it where the file has it (--arrange takes the reference's
 # 0 off, 1 on, else as it decides). The pile goes where the printer would rather have it
@@ -259,7 +263,10 @@ The Calibration menu (`edge_engine::calib`, `edge_gcode::calib`,
 their own: Temperature, Pressure advance (PA Tower, PA Line, PA Pattern),
 Flow rate (Pass 1, Pass 2 and the two YOLO tests, each tile an object with
 its own flow ratio), the Retraction test, and the vase-mode tests Max
-flowrate (the outer wall's speed rising with the height), VFA (its speed
+flowrate (the outer wall's speed rising with the height, at any layer
+height the nozzle prints, up to what the printer reaches; the height the
+wall fails at is saved as the filament's flow for that layer height,
+`filament_adaptive_flow_table`), VFA (its speed
 stepped block by block), Input Shaping (frequency and damping: Klipper
 `SET_INPUT_SHAPER`, RepRapFirmware and Marlin 2 `M593`) and Cornering
 (`M205 J`, or the jerk: `SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY`,
@@ -273,8 +280,7 @@ layer by layer, on a Klipper and a Marlin printer (and a Bambu Lab one
 where its form differs); the flow rate tiles and the vase-mode projects,
 saved here, were also sliced by the reference as plain prints, with the
 same layers and extruded lengths. Max flowrate's model is the
-reference's STEP file as the pin's own reader tessellates it (this engine
-reads no STEP), kept in `crates/edge-engine/calib`. The stringing grid is
+reference's STEP file as the pin's own reader tessellates it, kept in `crates/edge-engine/calib`. The stringing grid is
 made of boxes as the reference makes it. Ironing flow (`calib/ironing_flow.rs`)
 is a plate with two raised bands, a ruler marked with the flows and the
 filament's name, the text cut from the reference's own font
@@ -315,16 +321,26 @@ Working:
   object, its modifiers and negative parts too, and not above a vase's
   bottom. Deterministic across thread
   counts. Every 3MF in the reference repository slices with no open contours.
-  Where two parts of one object overlap, the later one has the overlap, or
-  with `enable_order_independent_overlap_carving` the one whose box holds
-  less, wherever it stands in the object (PrintObjectSlice.cpp
-  `slices_to_regions`): a block inside a plate and listed before it is then
-  printed, where it was lost. On such a part (`tools/make_fixture.py`,
-  `inside`, block and plate in two filaments) both slicers write 24
-  tool commands on the U1 with it and 4 without, and lay 287.8 mm of filament in
-  the outer walls with it and 74.4 without. With height ranges the
-  reference takes the box of what lies in the range; here it is the whole
-  part's.
+  Where a mesh is not closed (a missing triangle, a seam that is off,
+  corners that are not shared), the pieces of its outlines are joined as
+  the reference joins them: on the mesh's own edges and corners first, then
+  over gaps under 2 mm, first the way they run and then turned round
+  (TriangleMeshSlicer.cpp `make_loops`). Pieces that end on one spot are
+  joined before any gap is closed, and a short piece is not closed on
+  itself while another fits it, so a 3MF whose triangles share no corners
+  is printed (the reference's print of it is empty). Triangles that face
+  the wrong way are turned first, the fewer of each shell, or a hole with
+  some of its walls turned would be filled; the reference does that to an
+  STL as it reads it, and so does this, and slicing does it for any other
+  file. Of 104 small files (52 meshes, most of them bad in one way, each as
+  STL and 3MF) filament is within 0.1 % of the reference on 81; on the
+  others the reference loses the part, fills it or moves its corners, but
+  for two shells overlapping with one inside out (+0.5 %, sparse infill)
+  and a triangle standing by itself, which it takes out of an STL (-1.0 %,
+  the part stands elsewhere). What a hole 2 mm wide or wider leaves open is
+  not printed there either; here the object and the heights are named. The
+  corners the reference moves together on reading an STL, up to the mesh's
+  shortest edge apart, are left where they are.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled
@@ -519,19 +535,22 @@ Working:
   and project it opens); a note says so of a project that asks for it.
   `machine_prepare_time` counts in the time the
   print is said to take, not in the file's own figure, as there.
-- Resin rim (`resin_well_mode` at `lower_highest`, `resin_rim_layers`,
-  `resin_rim_wall_loops`; `edge_engine`'s
-  `resin_rim`): an object's last layers are walls alone, as many as asked
-  for, closed without a seam gap and with nothing between them, and the
-  layer under them is its top surface, with the shell under that, ironed
-  as a topmost layer is. Set on the plate or on an object. A rim that would
-  not hold (a hole or a step in it, a floor that hangs over, walls that
-  leave no opening, a top that is not solid) stops the slice with the
-  reference's message, which names the object. This is what the reference
-  had before its resin wells (ResinWells.cpp), which cut each flat top for
-  itself, leave out what cannot hold resin and may be set on a part: the
-  other modes, and what is set on a part, are not followed yet, and a note
-  says so. A project from before the mode keeps its rim, as there.
+- Resin wells (`resin_well_mode`, `resin_rim_layers`,
+  `resin_rim_wall_loops`; `edge_engine`'s `resin_wells`): flat tops are cut
+  down by a number of layers, all but a wall round each, for resin to be
+  poured in. The highest tops, those of the backdrop or all of them are
+  lowered, a recess the model has is sealed as it is, or a border is put up
+  round what stands on a backdrop; on the plate, an object, a part, a
+  modifier or a height range. The walls along a well are as many as asked
+  for and closed without a seam gap, the floor under it is solid and full
+  whatever the shells are, and is ironed as a topmost layer is. A top that
+  is too narrow, slopes, is too thin for a floor or drains through a hole is
+  left out, and a warning counts them; a plate that asks for wells and gets
+  none is refused with the reference's words. An object with wells is not
+  contoured (`zaa_enabled`) nor laid in offset layers, and says so; a vase
+  has none. On nozzles of two sizes the larger one's walls go by its own
+  process, where the wells are off unless an object or part sets them, as
+  there.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -3027,7 +3046,10 @@ object: to the right, left, behind or in front, as far from the others as
 there is room, or where it was dragged to (`prime_tower_offset_x`, `_y`);
 `object_prime_tower` turns it off for one object. Object and tower count as
 one for the clearance between objects and for their order; brims and skirts
-go round both. Where one has no room the reference's words say so. On the
+go round both. Arranging, by the button or the command line, places an
+object and its tower as one piece (ModelArrange.cpp
+`reserve_object_prime_tower`), as the reference does to 0.03 mm; "Fill bed
+with copies" keeps no room for towers, there or here. Where one has no room the reference's words say so. On the
 U1, Centauri Carbon, X1C and H2D (100 plates: two to six objects, brims,
 rafts, supports, heights to 60 mm, dragged and opted out) the towers stand
 where the reference's do to 0.01 mm and take its plastic to 0.1 %, where the
@@ -3038,6 +3060,11 @@ placed clear of that; with `wipe_tower_no_sparse_layers` every layer is
 laid, as the head would go down beside the finished object; the check for
 crossing paths takes the towers in; and two copies of one object are each
 printed once (the reference prints both in each one's turn).
+In the app Prepare draws each tower where it is planned
+(`planned_towers.rs`, the call `object_towers`), red where one was dragged
+to and has no room; it moves along with its object. Dropped elsewhere, its
+offset is kept on the object (`tower_move`), and its menu's "Reset
+Position" gives it back to the plan, which the reference has only undo for.
 
 **The way to the prime tower, and the retractions round it** (2026-11-13,
 `edge-parity`). The reference's own tower (WipeTower2) lays its frame,
@@ -4605,23 +4632,23 @@ being split differently, not these walls. Not a port of the whole of
 - The check of a diagram that needs exact arithmetic
   (`is_voronoi_diagram_planar_angle`) is not here.
 
-### Resin rim
+### Resin wells
 
-`resin_rim_layers`, the reference at cff428bd5b (before it had resin wells)
-against this engine, a 20 mm cube with the 0.4 mm presets (`tools/make_fixture.py`):
+`resin_well_mode`, the reference at 6ebfe26d14 against this engine: small
+parts of boxes, 3 layers deep at 0.2 mm, compared by layer, tool and kind of
+line (length, filament, and how far the lines reach). A line is off when its
+length is off by more than 3 mm and either its filament by more than 3 % or
+its reach by more than 0.15 mm. The cube of 30 mm with its highest top
+lowered takes 1006.4 mm of filament in both.
 
-| Printer, walls, rim | Off by more than 0.3 mm, features by layer | Path, m |
-|---|---|---|
-| U1 and Centauri Carbon, classic and Arachne, 3 layers | none | 36.62 / 36.62 (U1, classic) |
-| Centauri Carbon, classic, 5 layers of 4 walls, `alternate_extra_wall` on, tops ironed | none | 44.55 / 44.55 |
-| U1, classic, 3 layers, `interface_shells` and one wall on tops, topmost ironed | none | 39.18 / 39.18 |
-| U1, two cubes, one with 6 layers of 3 walls, topmost ironed | none | 78.70 / 78.70 |
-| Centauri Carbon, 4 layers, supports, a scarf seam, denser fill below tops | none | 36.91 / 36.91 |
-| X1 Carbon, Arachne, 3 layers of 1 wall, solid fill ironed | 19, as many as without a rim | 60.73 / 60.72 |
-
-Twenty-two settings and shapes a rim may or may not stand on were refused
-or sliced alike, each with the same words. Not with layers merged for a
-second nozzle size, which is an error here.
+| Printer and parts | Slices | With lines off | Filament, off by at most |
+|---|---|---|---|
+| U1, every mode on a cube, steps, a top with a hole, a plaque with a letter in one and two filaments, a tray, an inlay, a bar, thin plates | 29, and 13 refused by both | none | 0.02 % |
+| U1, one setting more each: ironing, one wall on tops, fuzzy skin, a raft, both wall generators, Z contouring, offset layers, elephant foot, no top shell or density, locked zag, seam gap, scarf seam, compensations, supports, a prime tower and others | 52 | 4, all in internal bridges or fuzzy walls | 0.11 % |
+| U1, wells on one of two objects, a part, a modifier, a height range; two objects nested; by object; a vase | 12 | 1, an internal bridge | 0.02 % |
+| Centauri Carbon, X1 Carbon and H2D, five modes on four parts | 21 | none | 0.03 % |
+| U1 and H2D with a 0.8 and a 0.4 mm nozzle, layers of 0.2 mm, and of 0.1 and 0.12 mm in slabs | 46 | 7, in internal bridges and what lies beside them | 0.27 % |
+| U1, faces painted in a second filament or a mixed one, parts in a mixed one | 24, and 3 refused by both | none | 0.01 % |
 
 ### Fine detail
 
@@ -7339,6 +7366,77 @@ two directions cost exactly the same (a T on either side, a box on its top
 or its bottom), where the reference's pick is the order of its hash map and
 this engine takes the first found. Benchy is oriented in about 18 ms here
 (56 ms on one thread); the reference's command line takes about 150 ms.
+
+### STEP files
+
+`edge-step` reads STEP files and cuts their solids into triangles. The
+reference has Open CASCADE 7.6 do that (Format/STEP.cpp); nothing of the
+library is here. What is the same: a body for each product with a shape,
+named and split as `getNamedSolids` does, and the two deflections (0.003 mm
+and 0.5 rad), edges cut twice as fine as faces. The triangles are others.
+`edge slice`, `edge save` and `edge_engine::open` open .step and .stp as
+the reference's command line does (Snapmaker_Orca.cpp l.2407): one object
+named after the file, a part for each body, stood on the bed, at the
+defaults above. The app asks for the deflections and the split first
+(the reference's "Step file import parameters"), counts the triangles as
+they change, and keeps what was chosen.
+
+Read: units (metric, inch, degrees), assemblies (occurrences and mapped
+items), names in every encoding of the format; planes, cylinders, cones,
+spheres, tori (spindles too), splines, extrusions, revolutions, offsets and
+trimmed surfaces; lines, conics, splines, trimmed, composite and offset
+curves and curves drawn on a surface; faceted solids and AP242's triangles.
+Not read, and an error that names the entity: solids of construction
+(blocks, booleans, extruded areas), a loop that winds around a torus both
+ways, a surface that is torn or folds back on itself, a face of more than a
+million triangles, edges more than 0.05 mm (and 5 %) beside their curve or
+surface. A shell that is not closed is opened with a note. Colours are not
+read, nor does the reference.
+
+`tools/make_step.py` writes 38 files, one for each kind of surface, unit
+and assembly, with their volume and area by formula. At the defaults, every
+one is closed and within 0.13 % of its volume (what chords cut off):
+
+| | formula mm³ | here | triangles | reference | triangles |
+| --- | --- | --- | --- | --- | --- |
+| `cylinder_seam` | 942.5 | -0.040 % | 512 | -0.040 % | 512 |
+| `cone_cut` | 217.8 | -0.028 % | 4700 | -0.063 % | 3240 |
+| `sphere_seam` | 904.8 | -0.064 % | 23352 | -0.073 % | 19950 |
+| `sphere_bitten` | 469.1 | -0.071 % | 15602 | -88.413 % | 2788 |
+| `torus_seams` | 1421.2 | -0.065 % | 38714 | -0.084 % | 38196 |
+| `apple` | 1537.7 | -0.063 % | 27482 | -3.783 % | 47532 |
+| `spheroid` | 603.2 | -0.096 % | 16046 | -0.048 % | 68248 |
+| `sphere_spline` | 904.8 | -0.060 % | 24314 | -0.043 % | 42748 |
+| `sphere_offset` | 904.8 | -0.062 % | 23990 | +3.117 % | 900 |
+| `window` | 1686.0 | -0.011 % | 3182 | -0.015 % | 1400 |
+| `bracket` | 6127.8 | +0.001 % | 1672 | +0.001 % | 1672 |
+| `assembly` | 1426.2 | -0.015 % | 660 | -0.015 % | 660 |
+
+The reference's `apple` (a torus wider than its ring), `sphere_offset` and
+`sphere_bitten` (a cut sphere without a seam) are wrong meshes that say
+nothing. Bodies without a formula agree to 0.01 %: a plate with 1600 holes,
+a coil of splines, a cross-drilled bar. Of real files only three programs'
+were at hand: the reference's own SpeedTestStructure from Rhino 7 (`.stp`,
+3 187 276 mm³ here, 3 187 271 there with 22 open sides) and from Autodesk's
+Translation Framework (`.step`), and two of Euclid's from Open CASCADE's
+sources; all are read. No file known to come from Fusion, SolidWorks,
+Onshape, FreeCAD or Creo was: how those write is covered only by the files
+made here.
+
+Sliced by both from the .step file (U1, 0.20mm Standard, Snapmaker PLA),
+filament in mm of line, here and there: `bracket` 1594.3 and 1595.0,
+`window` 686.8 and 686.7, `lofted` 262.9 in both, `assembly` 413.3 in both,
+`countersunk` 521.9 and 521.5, `elbow` 110.5 and 110.4, Euclid's screw
+837.5 and 837.2, a cross-drilled bar 1413.1 and 1413.7. Layers are the same
+and so is every kind of line, to less than a mm, but for gap infill in
+walls of just 2 mm (a strainer: 434.9 and 445.4), where the corners of the
+two meshes decide; with one mesh for both it is the same.
+
+A file of 73 MB (30 solids, 17 160 faces) takes 2.4 s on four threads, 1.1 s of it
+reading; one of 33 MB (420 bodies, 4.1 million triangles) 2.1 s, and 71 s
+in the reference. A face with very many holes is slow: 1600 take 1.1 s, 10 000 take
+45 s. Files cut short or garbled (560 000 tried) end in a mesh or an
+error, none in a panic, the slowest in under 20 s.
 
 ### Simplify and Repair/Remesh
 

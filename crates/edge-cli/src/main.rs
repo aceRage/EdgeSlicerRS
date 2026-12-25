@@ -54,7 +54,7 @@ enum Command {
 
 #[derive(Args)]
 struct ArrangeArgs {
-    /// STL (binary or ASCII) or 3MF file.
+    /// STL (binary or ASCII), OBJ, STEP or 3MF file.
     model: PathBuf,
     /// The project file to write.
     #[arg(long)]
@@ -85,7 +85,7 @@ struct ArrangeArgs {
 
 #[derive(Args)]
 struct OrientArgs {
-    /// STL (binary or ASCII) or 3MF file.
+    /// STL (binary or ASCII), OBJ, STEP or 3MF file.
     model: PathBuf,
     /// The project file to write.
     #[arg(long)]
@@ -108,7 +108,7 @@ struct OrientArgs {
 
 #[derive(Args)]
 struct SaveArgs {
-    /// STL (binary or ASCII) or 3MF file.
+    /// STL (binary or ASCII), OBJ, STEP or 3MF file.
     model: PathBuf,
     /// The project file to write.
     #[arg(long)]
@@ -150,7 +150,7 @@ struct ProfilesArgs {
 
 #[derive(Args)]
 struct SliceArgs {
-    /// STL (binary or ASCII) or 3MF file.
+    /// STL (binary or ASCII), OBJ, STEP or 3MF file.
     model: PathBuf,
     /// Plate number to slice from a 3MF; defaults to plate 1 when the file has plates.
     #[arg(long)]
@@ -232,7 +232,7 @@ struct SliceArgs {
     /// Arrange the objects on the bed before slicing, as the reference's
     /// `--arrange`: 0 never, 1 always, anything else (the default) as the
     /// reference decides, which arranges a model that is not a project of
-    /// its own kind (an STL, an OBJ, or a 3MF without its plates and
+    /// its own kind (an STL, an OBJ, a STEP file, or a 3MF without its plates and
     /// printer settings) and leaves a project where it stands.
     #[arg(long, default_value_t = 2, allow_negative_numbers = true)]
     arrange: i64,
@@ -773,6 +773,9 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         &chosen,
         &overrides,
     )?;
+    for note in &opened.notes {
+        println!("note: {note}");
+    }
     if let Some(arranged) = &opened.arranged {
         if arranged.plate_alone && args.arrange == 1 {
             println!("the plate arranged as the reference's command line arranges one");
@@ -833,6 +836,9 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
     }
     // The reference's command line writes nothing then either, unless it is
     // told not to check (Snapmaker_Orca.cpp, `no_check`).
+    for open in &sliced.open_outlines {
+        eprintln!("warning: {open}");
+    }
     for empty in &sliced.empty_layers {
         if !args.no_check {
             return Err(empty.to_string().into());
@@ -893,11 +899,6 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
             .sum::<usize>(),
         regions().map(ExPolygon::area_mm2).sum::<f64>(),
     );
-    let leaky = layers.iter().filter(|l| l.open_chains > 0).count();
-    if leaky > 0 {
-        println!("warning: {leaky} layers have open contours; the mesh is not watertight there");
-    }
-
     for warning in &sliced.warnings {
         println!("warning: {warning}");
     }

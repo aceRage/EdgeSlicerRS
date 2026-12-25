@@ -19,6 +19,8 @@ use crate::Failure;
 
 #[path = "fill_bed.rs"]
 mod fill_bed;
+#[path = "arrange_towers.rs"]
+mod towers;
 pub use fill_bed::{FillLayout, FillOptions, FillPlan};
 
 /// The options the reference offers beside its Arrange button
@@ -815,7 +817,7 @@ impl Model {
         let curr_bed_type = config.text("curr_bed_type");
 
         let mut selected: Vec<Gathered> = Vec::new();
-        let mut fixed: Vec<Piece> = Vec::new();
+        let mut fixed: Vec<(usize, Piece)> = Vec::new();
         let mut outcome = Arranged::default();
         let mut locked_chosen = false;
         for o in 0..self.objects.len() {
@@ -858,7 +860,7 @@ impl Model {
                     // What else stands on a plate arranged onto stays.
                     let mut piece = self.piece_of((o, c), &config, &bed_type);
                     piece.bed = bin as i32;
-                    fixed.push(piece);
+                    fixed.push((o, piece));
                 }
             }
         }
@@ -891,6 +893,30 @@ impl Model {
         if selected.is_empty() {
             return Ok(outcome);
         }
+
+        // Printed by object with a prime tower each, a copy and its tower are
+        // arranged as one. The command line counts the copies it arranges,
+        // the application all there are.
+        let printable = match command_line {
+            true => selected.len(),
+            false => (self.objects.iter())
+                .flat_map(|object| &object.copies)
+                .filter(|copy| copy.printable)
+                .count(),
+        };
+        let printed: BTreeSet<usize> = (selected.iter().map(|g| &g.piece))
+            .chain(fixed.iter().map(|(_, piece)| piece))
+            .flat_map(|piece| &piece.filaments)
+            .filter_map(|filament| usize::try_from(*filament).ok())
+            .collect();
+        let printed: Vec<usize> = printed.into_iter().collect();
+        if let Some(reserve) = towers::Reserve::of(&config, &bed, is_seq, printable, &printed)? {
+            let theirs = (selected.iter_mut()).map(|g| (g.at.0, &mut g.piece));
+            for (object, piece) in theirs.chain(fixed.iter_mut().map(|(at, piece)| (*at, piece))) {
+                reserve.beside(self, &self.objects[object], piece)?;
+            }
+        }
+        let mut fixed: Vec<Piece> = fixed.into_iter().map(|(_, piece)| piece).collect();
 
         let pieces: Vec<Piece> = selected.iter().map(|g| g.piece.clone()).collect();
         let mut params = self.params_for(&config, options, only, is_seq, &pieces, command_line);

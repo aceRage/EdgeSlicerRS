@@ -95,8 +95,8 @@ async function attempt(work) {
 // A file or folder from the person: the system's own dialog in the app,
 // a typed path in a browser, which may not see the disk for itself.
 const asking = {
-  model: 'Path of an STL, OBJ or 3MF file on this machine',
-  import: 'Path of an STL, OBJ, 3MF or SVG file on this machine',
+  model: 'Path of an STL, OBJ, STEP or 3MF file on this machine',
+  import: 'Path of an STL, OBJ, STEP, 3MF or SVG file on this machine',
   svg: t('Choose SVG file for emboss:'),
   svg_save: t('Save SVG file'),
   folder: 'Path of the folder of vendor profiles',
@@ -147,14 +147,14 @@ async function inform(title, text) {
 }
 
 // A question with two answers; with `options`, one of them is picked too
-// (its index comes back, or null).
-async function confirmBox(title, text, ok, cancel, options = null) {
+// (its index comes back, or null), the one numbered `first` to begin with.
+async function confirmBox(title, text, ok, cancel, options = null, first = 0) {
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   $('confirm-ok').textContent = ok;
   $('confirm-cancel').textContent = cancel;
   $('confirm-list').replaceChildren(...(options || []).map((option, index) => el('li', {},
-    el('label', {}, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === 0 }), option))));
+    el('label', {}, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === first }), option))));
   const yes = await modal($('confirm'));
   if (!options) return yes;
   const picked = $('confirm-list').querySelector('input:checked');
@@ -1530,10 +1530,12 @@ async function newProject() {
 async function openProject(path = null) {
   const file = path || await pick('model', remembered.get('model') || '');
   if (!file) return;
-  let listing = await call('project_open', { path: file });
+  const how = await window.StepFiles.options(file);
+  if (!how) return;
+  let listing = await call('project_open', { path: file, ...how });
   if (listing.full) {
     if (!(await makeRoom(listing))) return;
-    listing = await call('project_open', { path: file });
+    listing = await call('project_open', { path: file, ...how });
     if (listing.full) return;
   }
   remembered.set('model', file);

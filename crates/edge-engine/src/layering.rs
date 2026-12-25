@@ -1441,6 +1441,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     first.support.unsupported = unsupported;
     ObjectStage {
         found: Vec::new(),
+        open: Vec::new(),
         rises,
         heights: shared_heights.unwrap_or_else(|| {
             crate::layer_heights::LayerHeights::tops(

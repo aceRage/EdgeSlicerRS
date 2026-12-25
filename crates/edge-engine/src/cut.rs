@@ -611,16 +611,7 @@ impl Model {
             .in_scene(bed, copy)
             .ok_or_else(|| refused(format!("there is no copy {copy}")))?;
         let shape = &self.objects[at].shape;
-        let trees = shape.trees.get_or_init(|| {
-            shape
-                .parts
-                .iter()
-                .map(|part| {
-                    (part.kind == PartKind::Normal)
-                        .then(|| edge_mesh::raycast::Tree::new(&part.mesh))
-                })
-                .collect()
-        });
+        let trees = shape.trees();
         let mut best: Option<(f64, FaceHit)> = None;
         for (part, tree) in shape.parts.iter().zip(trees) {
             let Some(tree) = tree else { continue };

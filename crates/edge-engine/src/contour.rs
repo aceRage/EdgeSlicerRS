@@ -32,16 +32,19 @@ pub(crate) fn plane(
 /// `walls_by` and `fills_by` are, then by layer. `zaa` has each region's
 /// own settings (`Layer::make_contour_z`: "if (!config().zaa_enabled)
 /// continue"), none for one that is laid flat.
-pub(crate) fn apply(
+///
+/// `bodies` are those of the objects that are contoured: what stands under
+/// no surface of theirs is laid flat.
+pub(crate) fn apply<'a>(
     zaa: &[Option<ZaaSettings>],
-    bodies: &[Body],
+    bodies: impl IntoIterator<Item = &'a Body>,
     planes: &[f64],
     heights: &LayerHeights,
     floor: f64,
     walls_by: &mut [Vec<Perimeters>],
     fills_by: &mut [Vec<Vec<ExtrusionPath>>],
 ) -> Vec<Vec<LayerProfiles>> {
-    let surface = Surface::new(bodies.iter().map(|body| &body.solid));
+    let surface = Surface::new(bodies.into_iter().map(|body| &body.solid));
     walls_by
         .iter_mut()
         .zip(fills_by.iter_mut())

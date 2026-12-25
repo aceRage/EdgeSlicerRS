@@ -21,6 +21,7 @@ edge-avoid = { path = "crates/edge-avoid" }
 edge-clip = { path = "crates/edge-clip" }
 edge-config = { path = "crates/edge-config" }
 edge-contour = { path = "crates/edge-contour" }
+edge-edit = { path = "crates/edge-edit" }
 edge-engine = { path = "crates/edge-engine" }
 edge-extrusion = { path = "crates/edge-extrusion" }
 edge-fuzzy = { path = "crates/edge-fuzzy" }
@@ -33,10 +34,13 @@ edge-medial = { path = "crates/edge-medial" }
 edge-paint = { path = "crates/edge-paint" }
 edge-perimeter = { path = "crates/edge-perimeter" }
 edge-slice = { path = "crates/edge-slice" }
+edge-step = { path = "crates/edge-step" }
 edge-support = { path = "crates/edge-support" }
+edge-measure = { path = "crates/edge-measure" }
 edge-svg = { path = "crates/edge-svg" }
 edge-template = { path = "crates/edge-template" }
 edge-text = { path = "crates/edge-text" }
+edge-texture = { path = "crates/edge-texture" }
 edge-time = { path = "crates/edge-time" }
 edge-visibility = { path = "crates/edge-visibility" }
 edge-tower = { path = "crates/edge-tower" }

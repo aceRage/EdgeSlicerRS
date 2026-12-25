@@ -19,7 +19,9 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-use edge_engine::{Bed, LAST_LAYER, LayerSequence, Model, PartKind, PlateSettings, Transform};
+use edge_engine::{
+    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, Transform,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -1257,6 +1259,28 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Rename Object".into();
             }
+            "auto_drop" => {
+                let value = args
+                    .get("value")
+                    .and_then(Value::as_bool)
+                    .ok_or("value was not given")?;
+                model
+                    .set_auto_drop(bed, &ids(args, "objects")?, value)
+                    .map_err(failed)?;
+                outcome.name = if value {
+                    "Turn Auto-Drop on"
+                } else {
+                    "Turn Auto-Drop off"
+                }
+                .into();
+            }
+            // "Assemble the selected objects to an object with multiple
+            // parts" (GUI_ObjectList.cpp `merge`).
+            "assemble" => {
+                let made = model.assemble(bed, &ids(args, "copies")?).map_err(failed)?;
+                outcome.made = vec![made];
+                outcome.name = "Assemble".into();
+            }
             "printable" => {
                 let value = args
                     .get("value")
@@ -1296,6 +1320,9 @@ impl Session {
                         "{aside} of the objects added did not fit on the plate and stand beside the plates."
                     ));
                 }
+            }
+            "tower_move" => {
+                outcome.name = super::towers::moved(model, bed, args)?.into();
             }
             "brim_ears" => {
                 model
@@ -1810,13 +1837,15 @@ impl Session {
         let bed = stage.bed();
         // A file to add is read before anything is changed, with the
         // session free to answer other calls.
+        let mut notice = None;
+        let mut taken = |path: &str| -> Result<Opened, String> {
+            let opened = self.open_model(Path::new(path), args)?;
+            notice = super::step::notice(opened.notes());
+            Ok(opened)
+        };
         let added = match (needed(args, "op")?, text(args, "path")) {
-            ("add", Some(path)) => {
-                Some(Model::open_to_add(Path::new(path)).map_err(|e| e.to_string())?)
-            }
-            ("part_add", Some(path)) => {
-                Some(Model::open(Path::new(path)).map_err(|e| e.to_string())?)
-            }
+            ("add", Some(path)) => Some(Model::from(taken(path)?.as_added())),
+            ("part_add", Some(path)) => Some(Model::from(taken(path)?)),
             ("add", None) => return Err("path was not given".into()),
             _ => None,
         };
@@ -1982,10 +2011,11 @@ impl Session {
                 project.plate = Some(show);
             }
         }
-        self.edited(
-            stage.id,
-            json!({ "done": outcome.name, "made": outcome.made, "note": outcome.note, "part": outcome.part, "recipe": outcome.recipe }),
-        )
+        let mut answer = json!({ "done": outcome.name, "made": outcome.made, "note": outcome.note, "part": outcome.part, "recipe": outcome.recipe });
+        if let Some(notice) = notice {
+            answer["notice"] = notice;
+        }
+        self.edited(stage.id, answer)
     }
 
     /// A curved cut's preview (the reference's cut face while the surface
