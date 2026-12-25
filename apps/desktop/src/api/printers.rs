@@ -219,7 +219,7 @@ fn pick_filament(
         return kept
             .filter(|name| all.contains(name))
             .map(str::to_owned)
-            .or(usual)
+            .or_else(|| usual.filter(|name| all.contains(&name.as_str())))
             .or_else(|| offered.filaments.first().cloned())
             .or_else(|| offered.user_filaments.first().cloned());
     };

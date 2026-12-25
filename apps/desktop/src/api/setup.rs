@@ -379,12 +379,10 @@ impl Session {
             let Ok(shelf) = self.shelf(vendor) else {
                 continue;
             };
-            // One of the shared library's ticked for another printer may
-            // go with this one too.
-            let ticked_among = |names: Vec<&str>| names.iter().any(|name| section.contains(*name));
-            let served = ticked_among(shelf.filaments_for(machine))
-                || section.iter().any(|name| shelf.is_shared(name))
-                    && ticked_among(shelf.shared_filaments_for(machine));
+            // One of the shared library's ticked for another printer does
+            // not stand for its own (it may be an ABS alone); the reference
+            // takes it for enough.
+            let served = (shelf.filaments_for(machine).iter()).any(|name| section.contains(*name));
             if !served {
                 section.extend(self.usual_filaments(&shelf, vendor, machine));
             }

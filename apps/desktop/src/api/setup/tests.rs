@@ -2330,7 +2330,7 @@ fn a_printer_added_without_its_filaments_gets_its_usual_ones() {
 fn a_new_printer_starts_with_a_filament_ticked() {
     let dir = tempfile::tempdir().unwrap();
     let session = session(dir.path());
-    let models = json!([{ "vendor": "Elegoo", "model": "Elegoo Centauri Carbon" }]);
+    let models = json!([{ "vendor": "BBL", "model": "Bambu Lab A1 mini" }]);
     let page = ask(&session, "filament_selection", json!({ "models": models }));
     let petg = (page["filaments"].as_array().unwrap().iter())
         .find(|row| row["type"] == "PETG")
@@ -2421,6 +2421,22 @@ fn a_printer_without_filaments_of_its_own_gets_the_shared_ones() {
     assert_eq!(sorted(on_biqu(None)), usual);
     let u1 = BTreeSet::from(["Snapmaker PLA @U1".to_owned()]);
     assert_eq!(sorted(on_biqu(Some(u1))), usual);
+    // They go with other printers too, but do not stand for the usual ones
+    // of a printer that has its own.
+    let mini = json!([
+        { "vendor": "BIQU", "model": "BIQU B1" },
+        { "vendor": "BBL", "model": "Bambu Lab A1 mini" },
+    ]);
+    ask(&session, "printers_save", json!({ "models": mini }));
+    let project = ask(&session, "project", Value::Null);
+    let filaments = strings(&project["choices"]["filaments"]);
+    assert!(
+        filaments
+            .iter()
+            .all(|name| name.contains("PLA") && name.contains("@BBL A1M")),
+        "{filaments:?}"
+    );
+    ask(&session, "printers_save", json!({ "models": models }));
     // The Filament manager has them too, to untick or tick.
     let manager = ask(&session, "filament_manager", Value::Null);
     assert!(manager.to_string().contains("Generic PLA @System"));
