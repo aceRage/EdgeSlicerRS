@@ -76,13 +76,14 @@ mod orient_job;
 
 #[path = "mesh_ops.rs"]
 mod mesh_ops;
-pub use arrange::{ArrangeOptions, ArrangeScope, Arranged};
+pub use arrange::{ArrangeOptions, ArrangeScope, Arranged, FillLayout, FillOptions, FillPlan};
 pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
     FaceHit, Groove, Prepared, connector_mesh,
 };
+pub use edge_arrange::FILL_CAP;
 pub use filaments::{FlushBasis, MAX_FILAMENTS, NEXT_COLOURS};
 pub use height_pattern::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,
@@ -396,6 +397,11 @@ pub struct ModelObject {
 }
 
 impl ModelObject {
+    /// Whether a cut made it (`ModelObject::is_cut`).
+    pub fn is_cut(&self) -> bool {
+        (self.kept.as_deref()).is_some_and(|kept| kept.cut_id().is_some())
+    }
+
     /// A number that stays this object's through every edit.
     pub fn id(&self) -> u64 {
         self.id
@@ -2302,6 +2308,46 @@ impl Model {
                 copies: vec![seated],
                 kept: kept.clone(),
             });
+        }
+        Ok(added)
+    }
+
+    /// Makes a new object of each copy named, `count` times over, each
+    /// where that copy stands but on `plate`: for a plate that is arranged
+    /// next. Answers the new copies.
+    pub fn clone_in_place(
+        &mut self,
+        bed: Option<&Bed>,
+        copies: &[u64],
+        count: usize,
+        plate: u32,
+    ) -> Result<Vec<u64>, Failure> {
+        let onto = self
+            .plate_index(plate)
+            .ok_or_else(|| refused(format!("there is no plate {plate}")))?;
+        self.settle(bed);
+        let of: Vec<(usize, usize)> = copies
+            .iter()
+            .map(|copy| self.copy_at(*copy))
+            .collect::<Result<_, _>>()?;
+        let mut added = Vec::new();
+        for _ in 0..count {
+            for at in &of {
+                let held = &self.objects[at.0];
+                let copy = ModelCopy {
+                    id: fresh(),
+                    ..held.copies[at.1].clone()
+                };
+                let (id, local) = (copy.id, copy.local);
+                self.objects.push(ModelObject {
+                    id: fresh(),
+                    copies: vec![copy],
+                    ..held.clone()
+                });
+                self.assign(id, Some(onto));
+                self.stand((self.objects.len() - 1, 0), Some(onto), local);
+                added.push(id);
+            }
         }
         Ok(added)
     }

@@ -296,8 +296,14 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
     ),
     (
         "Slicing",
-        // Preferences.cpp l.2946 on.
+        // Preferences.cpp l.2945 on.
         &[
+            flag(
+                "auto_arrange",
+                "Auto arrange plate after cloning",
+                "Auto arrange plate after object cloning",
+                true,
+            ),
             flag(
                 ASKS_SIZE,
                 "Show options when adding a primitive",

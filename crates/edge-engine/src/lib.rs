@@ -134,11 +134,12 @@ pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
-    EAR_RADIUS, FIRST_LATER_LAYER, FaceHit, FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME,
-    LayerSequence, Look, MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject,
-    ModelPlate, NEXT_COLOURS, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES,
-    PlateSettings, PlateStamp, Prepared, Reach, Saved, Saving, Shape, connector_mesh, open_edges,
-    own_settings, primitive_size, project_settings,
+    EAR_RADIUS, FILL_CAP, FIRST_LATER_LAYER, FaceHit, FillLayout, FillOptions, FillPlan,
+    FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
+    MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
+    ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
+    Saved, Saving, Shape, connector_mesh, open_edges, own_settings, primitive_size,
+    project_settings,
 };
 pub use model::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,

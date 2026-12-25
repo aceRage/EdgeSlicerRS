@@ -32,11 +32,13 @@ use super::{
 };
 
 pub(super) mod ears;
+mod fill_bed;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 15] = [
+pub(super) const JSON: [&str; 16] = [
     "scene_edit",
+    "fill_bed",
     "undo",
     "redo",
     "scene_faces",
@@ -898,6 +900,39 @@ struct Outcome {
     recipe: Option<Value>,
 }
 
+/// The most copies the window "Clone" makes at once (CloneDialog.cpp).
+const MOST_CLONES: usize = 1000;
+
+/// Arranges with the options beside the Arrange button and the settings the
+/// project is sliced with; answers what there is to say of it.
+fn arranged(
+    model: &mut Model,
+    bed: Option<&Bed>,
+    global: Option<&edge_config::Settings>,
+    options: Option<&edge_engine::ArrangeOptions>,
+    scope: edge_engine::ArrangeScope<'_>,
+) -> Result<Option<String>, String> {
+    use super::i18n::{fill, tr};
+    let options = options.cloned().unwrap_or_default();
+    let arranged = model
+        .arrange_with(bed, global, &options, scope)
+        .map_err(|error| tr(&error.to_string()))?;
+    let mut notes: Vec<String> = (arranged.zero_size.iter())
+        .map(|name| {
+            fill(
+                &tr("Object %s has zero size and can't be arranged."),
+                &[name],
+            )
+        })
+        .collect();
+    if !arranged.unplaced.is_empty() {
+        notes.push(tr(
+            "Arranging is done but there are unpacked items. Reduce spacing and try again.",
+        ));
+    }
+    Ok((!notes.is_empty()).then(|| notes.join("\n")))
+}
+
 /// "Mesh Boolean": `source` and `tool` (part numbers) of `object` made one
 /// by `operation` ("union", "difference", "intersection"), the tool
 /// deleted when `delete_input` (always for a union). Answers the part
@@ -1287,9 +1322,43 @@ impl Session {
                 outcome.name = "Add Primitive".into();
             }
             "clone" => {
-                outcome.made = model
-                    .clone_copies(bed, &ids(args, "copies")?, plate(args))
-                    .map_err(failed)?;
+                // CloneDialog.cpp: "Number of copies" and "Auto arrange
+                // plate after cloning", the plate they are cloned on.
+                let of = ids(args, "copies")?;
+                let count = match args.get("count") {
+                    None | Some(Value::Null) => 1,
+                    Some(_) => usize::try_from(whole(args, "count")?)
+                        .ok()
+                        .filter(|count| (1..=MOST_CLONES).contains(count))
+                        .ok_or("count is out of range")?,
+                };
+                let onto = plate(args)
+                    .or_else(|| {
+                        let first = of.first()?;
+                        let holds = |held: &&edge_engine::ModelPlate| held.copies().contains(first);
+                        model.plates().iter().find(holds).map(|held| held.id())
+                    })
+                    .or(shown);
+                let locked =
+                    (model.plates().iter()).any(|held| Some(held.id()) == onto && held.locked());
+                let then = args.get("arrange").and_then(Value::as_bool) == Some(true);
+                if let Some(onto) = onto.filter(|_| then && !locked) {
+                    outcome.made = model
+                        .clone_in_place(bed, &of, count, onto)
+                        .map_err(failed)?;
+                    let scope = edge_engine::ArrangeScope::Plate(onto);
+                    outcome.note = arranged(model, bed, global, arrange, scope)?;
+                } else {
+                    for _ in 0..count {
+                        let made = model.clone_copies(bed, &of, plate(args)).map_err(failed)?;
+                        outcome.made.extend(made);
+                    }
+                    if then {
+                        outcome.note = Some(super::i18n::tr(
+                            "This plate is locked.\nCannot auto-arrange on this plate.",
+                        ));
+                    }
+                }
                 outcome.name = text(args, "name")
                     .filter(|name| *name == "Paste From Clipboard")
                     .unwrap_or("Clone")
@@ -1334,23 +1403,7 @@ impl Session {
                         plate(args).or(shown).ok_or("plate was not given")?,
                     ),
                 };
-                let options = arrange.cloned().unwrap_or_default();
-                let arranged = model
-                    .arrange_with(bed, global, &options, scope)
-                    .map_err(|error| super::i18n::tr(&error.to_string()))?;
-                let mut notes = Vec::new();
-                for name in &arranged.zero_size {
-                    notes.push(super::i18n::fill(
-                        &super::i18n::tr("Object %s has zero size and can't be arranged."),
-                        &[name],
-                    ));
-                }
-                if !arranged.unplaced.is_empty() {
-                    notes.push(super::i18n::tr(
-                        "Arranging is done but there are unpacked items. Reduce spacing and try again.",
-                    ));
-                }
-                outcome.note = (!notes.is_empty()).then(|| notes.join("\n"));
+                outcome.note = arranged(model, bed, global, arrange, scope)?;
                 outcome.name = "Arrange".into();
             }
             "orient" => {
@@ -1746,6 +1799,7 @@ impl Session {
                     .map_err(|e| e.to_string())?;
                 Ok(json!({ "distance": distance }))
             }
+            "fill_bed" => self.fill_bed(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -1802,7 +1856,12 @@ impl Session {
         } else {
             Vec::new()
         };
-        let (global, arrange) = if needed(args, "op")? == "arrange" {
+        let arranges = match needed(args, "op")? {
+            "arrange" | "fill_bed" => true,
+            "clone" => args.get("arrange").and_then(Value::as_bool) == Some(true),
+            _ => false,
+        };
+        let (global, arrange) = if arranges {
             let (options, global) = self.arrange_choice(stage.id)?;
             (Some(global), Some(options))
         } else if items::OPS.contains(&needed(args, "op")?) {
@@ -1824,6 +1883,30 @@ impl Session {
                 name: name.unwrap_or_default().to_owned(),
                 note,
                 unchanged: name.is_none(),
+                ..Outcome::default()
+            }
+        } else if op == "fill_bed" {
+            let (Some(global), Some(options)) = (&global, &arrange) else {
+                return Err("no printer is chosen".into());
+            };
+            let kept = self.fill_kept();
+            let made = fill_bed::apply(
+                &mut model,
+                bed.as_ref(),
+                stage.plate,
+                args,
+                global,
+                options,
+                &kept,
+            )?;
+            self.fill_keep(args)?;
+            let none = made.is_empty();
+            Outcome {
+                name: "Arrange".into(),
+                note: none
+                    .then(|| super::i18n::tr("There is no room for another copy on this plate.")),
+                unchanged: none,
+                made,
                 ..Outcome::default()
             }
         } else if color_pattern::OPS.contains(&op) {
@@ -1851,7 +1934,7 @@ impl Session {
         if outcome.unchanged {
             return self.edited(
                 stage.id,
-                json!({ "done": null, "made": [], "note": null, "part": null }),
+                json!({ "done": null, "made": [], "note": outcome.note, "part": null }),
             );
         }
         let next = Arc::new(File::of(model));

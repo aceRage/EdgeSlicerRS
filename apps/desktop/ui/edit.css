@@ -137,6 +137,18 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 .shape-size { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .shape-size .unit { width: 132px; }
 
+/* ---- copies: "Clone", "Fill bed with copies" (laying-out.js) ---- */
+
+#clone-dialog { width: min(360px, calc(100vw - 32px)); }
+#fill-dialog { width: min(420px, calc(100vw - 32px)); }
+#clone-dialog .aside { margin-right: auto; }
+#clone-count { width: 96px; }
+.fill-fields { display: flex; flex-direction: column; gap: var(--space-2); }
+dialog label.fill-row { display: flex; flex-direction: row; align-items: center; color: var(--text); justify-content: space-between; gap: var(--space-3); }
+.fill-row .unit { width: 132px; }
+.fill-said { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-3); }
+.fill-said p { margin: 0; }
+
 /* ---- a plate as a plate (plates.js) ---- */
 
 /* The plate's own tools beside the plate shown, at its far right corner,

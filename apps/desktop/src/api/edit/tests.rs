@@ -2704,3 +2704,130 @@ fn brim_ears_are_put_on_a_copy_and_printed() {
     edit(&session, gone);
     assert!(!brim(&session));
 }
+
+#[test]
+fn the_bed_is_filled_with_what_the_window_says() {
+    let session = Arc::new(Session::new(None));
+    let project = open(&session, THREE_PLATES);
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let others = placings_on(&scene, 1).len();
+    let copy = placings_on(&scene, 1)[0].0;
+    let window = |args: Value| {
+        let mut all = json!({ "project": project, "copy": copy });
+        for (key, value) in args.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        ask(&session, "fill_bed", all)
+    };
+    // As it opens first: Arrange's own spacing, packed, nothing kept clear.
+    let first = window(json!({}));
+    assert_eq!(first["values"]["grid"], false);
+    assert_eq!(first["values"]["keep_front"], false);
+    assert_eq!(first["values"]["front"], 40.0);
+    assert!(
+        first["copies"]
+            .as_str()
+            .unwrap()
+            .starts_with("Estimated copies: ")
+    );
+
+    // A grid says how many exactly, and that many stand there after.
+    let values = json!({ "grid": true, "gap": 4.0, "edge": 2.0 });
+    let said = window(json!({ "values": values }));
+    let far = window(json!({ "values": { "edge": 400.0 } }));
+    assert_eq!(far["values"]["edge"], 50.0, "no more than the window takes");
+    let count: usize = said["copies"]
+        .as_str()
+        .and_then(|text| text.strip_prefix("Copies: "))
+        .and_then(|count| count.parse().ok())
+        .unwrap();
+    assert!(count > 1, "{count}");
+    let filled = edit(
+        &session,
+        json!({ "op": "fill_bed", "copy": copy, "values": values }),
+    );
+    let made = filled["made"].as_array().unwrap().len();
+    assert_eq!(made, count - 1);
+    assert_eq!(placings_on(&filled["scene"], 1).len(), others + made);
+    // What it was filled with is offered next, under the reference's keys.
+    assert_eq!(window(json!({}))["values"]["gap"], 4.0);
+    assert_eq!(
+        lock(&session.state).store.data.fill_bed.get("layout"),
+        Some(&"grid".to_owned())
+    );
+    // Full now: said, and no step.
+    let again = edit(&session, json!({ "op": "fill_bed", "copy": copy }));
+    assert_eq!(again["done"], Value::Null);
+    assert_eq!(
+        again["note"],
+        "There is no room for another copy on this plate."
+    );
+    let back = ask(&session, "undo", json!({}));
+    assert_eq!(placings_on(&back["scene"], 1).len(), others);
+
+    // Not with an object that does not print.
+    edit(
+        &session,
+        json!({ "op": "printable", "copies": [copy], "value": false }),
+    );
+    let why = refused(
+        &session,
+        "fill_bed",
+        json!({ "project": project, "copy": copy }),
+    );
+    assert!(why.contains("not printable"), "{why}");
+}
+
+#[test]
+fn several_clones_are_one_step_and_arranged_when_asked() {
+    let session = Arc::new(Session::new(None));
+    let project = open(&session, THREE_PLATES);
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let before = placings_on(&scene, 1);
+    let copy = before[0].0;
+    let plain = edit(
+        &session,
+        json!({ "op": "clone", "copies": [copy], "count": 3 }),
+    );
+    assert_eq!(plain["made"].as_array().unwrap().len(), 3);
+    // What was there stands where it stood.
+    let after = placings_on(&plain["scene"], 1);
+    assert!(before.iter().all(|held| after.contains(held)));
+    let back = ask(&session, "undo", json!({}));
+    assert_eq!(placings_on(&back["scene"], 1), before);
+
+    let laid = edit(
+        &session,
+        json!({ "op": "clone", "copies": [copy], "count": 2, "arrange": true }),
+    );
+    assert_eq!(laid["done"], "Clone");
+    let made: Vec<u64> = (laid["made"].as_array().unwrap().iter())
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    let stand: Vec<_> = placings_on(&laid["scene"], 1)
+        .into_iter()
+        .filter(|(id, _)| made.contains(id) || *id == copy)
+        .collect();
+    assert_eq!(stand.len(), 3, "all on the plate they were cloned on");
+    assert!(stand[0].1 != stand[1].1 && stand[1].1 != stand[2].1);
+    assert!(
+        !refused(
+            &session,
+            "scene_edit",
+            json!({ "op": "clone", "copies": [copy], "count": 1001 })
+        )
+        .is_empty()
+    );
+
+    // A locked plate is not arranged; the clones are made all the same.
+    edit(
+        &session,
+        json!({ "op": "plate_lock", "plate": 1, "value": true }),
+    );
+    let locked = edit(
+        &session,
+        json!({ "op": "clone", "copies": [copy], "arrange": true }),
+    );
+    assert_eq!(locked["made"].as_array().unwrap().len(), 1);
+    assert!(locked["note"].as_str().unwrap().contains("locked"));
+}

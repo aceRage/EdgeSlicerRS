@@ -744,6 +744,29 @@ No problems found	GUI/EditGCodeDialog.cpp:405
 %1% error(s), %2% warning(s). Line %3%: %4%	GUI/EditGCodeDialog.cpp:409
 Click to go to the first problem. Saving is never blocked.	GUI/EditGCodeDialog.cpp:413
 
+# "Fill bed with copies" (FillBedDialog.cpp).
+Allow rotation	GUI/FillBedDialog.cpp:134
+Compact nestles copies into whatever pocket the packer finds - denser for awkward outlines, but the result looks irregular and it is capped at a few hundred copies. Grid tiles the bed with the part's bounding box at the exact gap, tries both orientations when rotation is allowed, and skips the cells that hit an exclusion region, the wipe tower or an object already on the plate.	GUI/FillBedDialog.cpp:148
+Compact	GUI/FillBedDialog.cpp:158
+Copies: %d	GUI/FillBedDialog.cpp:349
+Distance from the front edge	GUI/FillBedDialog.cpp:220
+Estimated copies: %d	GUI/FillBedDialog.cpp:350
+Fill bed with instances	GUI/CloneDialog.cpp:55
+Fills around existing objects on this plate	GUI/FillBedDialog.cpp:240
+Grid layout will be used above %d copies.	GUI/FillBedDialog.cpp:377
+Ignore support clearance	GUI/FillBedDialog.cpp:181
+Keep every copy at least this far from all four bed edges.	GUI/FillBedDialog.cpp:198
+Keep the front edge clear	GUI/FillBedDialog.cpp:211
+Layout	GUI/FillBedDialog.cpp:155
+Let copies be turned to pack more of them in. Off keeps every copy in the template's own orientation.	GUI/FillBedDialog.cpp:138
+Minimum distance from bed edge	GUI/FillBedDialog.cpp:195
+Minimum gap between copies	GUI/FillBedDialog.cpp:124
+Printers run first-layer calibration along the front of the bed - flow dynamics purge lines, extrusion calibration patches, a purge strip - and a copy placed there collides with those extrusions even though the bed shape says the area is printable. Tick this and set how much of the front strip to keep clear. It never brings a copy closer to the front than the general edge distance above.	GUI/FillBedDialog.cpp:203
+Printing by object: the gap will be raised to the extruder clearance where it is smaller.	GUI/FillBedDialog.cpp:355
+The clear distance left between neighbouring copies, measured between their outlines. Sequential printing and tree supports may raise it to keep the extruder and the brims clear.	GUI/FillBedDialog.cpp:126
+The fill keeps copies at least a support clearance apart - 6 mm for normal supports, 24 mm for tree supports - so neighbouring supports cannot collide. Tick this to pack at exactly the gap above instead. Only safe when the copies will not actually grow supports that wide.	GUI/FillBedDialog.cpp:175
+The template's support clearance is %.1f mm, so the gap used will be at least that much. Tick "Ignore support clearance" to pack at the gap above.	GUI/FillBedDialog.cpp:367
+
 # "Color Pattern..." (color-pattern.js, src/api/settings/color_pattern.rs).
 (used in this order; the whole sequence is repeated)	GUI/HeightPatternDialog.cpp:564
 , about %.1f g of purge	GUI/HeightPatternDialog.cpp:817
@@ -1333,3 +1356,6 @@ bands too thin for the layers left out: %1%
 last band cut short by the top of the object
 last repeat cut off at the object top after filament %1% (of %2% planned bands)
 other settings
+An object made by a cut cannot fill the plate.
+An object that is not printable cannot fill the plate.
+There is no room for another copy on this plate.
