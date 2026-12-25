@@ -526,13 +526,14 @@ Working:
   round what stands on a backdrop; on the plate, an object, a part, a
   modifier or a height range. The walls along a well are as many as asked
   for and closed without a seam gap, the floor under it is solid and full
-  whatever the shells are, and is ironed as a topmost layer is. A top that is too narrow, slopes, is too thin
-  for a floor or drains through a hole is left out, and a warning counts
-  them; a plate that asks for wells and gets none is refused with the
-  reference's words. An object with wells is not contoured
-  (`zaa_enabled`) nor laid in offset layers, and says so; a vase has none.
-  On nozzles of two sizes the larger one's walls go by its own process,
-  where the wells are off unless an object or part sets them, as there.
+  whatever the shells are, and is ironed as a topmost layer is. A top that
+  is too narrow, slopes, is too thin for a floor or drains through a hole is
+  left out, and a warning counts them; a plate that asks for wells and gets
+  none is refused with the reference's words. An object with wells is not
+  contoured (`zaa_enabled`) nor laid in offset layers, and says so; a vase
+  has none. On nozzles of two sizes the larger one's walls go by its own
+  process, where the wells are off unless an object or part sets them, as
+  there.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind

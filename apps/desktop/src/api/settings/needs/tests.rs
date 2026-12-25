@@ -191,6 +191,23 @@ fn what_is_changed_without_a_word() {
         ),
         ["fill_multiline=1"]
     );
+    // Resin wells chosen where the depth is still the 0 that was off.
+    for (json, set) in [
+        (
+            r#"{"resin_well_mode": "lower_all", "resin_rim_layers": "0"}"#,
+            &["resin_rim_layers=3"][..],
+        ),
+        (
+            r#"{"resin_well_mode": "lower_all", "resin_rim_layers": "5"}"#,
+            &[],
+        ),
+        (
+            r#"{"resin_well_mode": "off", "resin_rim_layers": "0"}"#,
+            &[],
+        ),
+    ] {
+        assert_eq!(changes(json, "resin_well_mode", &[]), set, "{json}");
+    }
     // A named level of fine detail and its two values.
     assert_eq!(
         changes(r#"{"fine_detail": "fine_text"}"#, "fine_detail", &[]),
