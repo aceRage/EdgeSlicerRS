@@ -235,3 +235,31 @@ fn what_a_layer_says_is_read_whatever_it_says() {
     );
     assert!(layer_of(&says(json!({ "projection_method": 5 }))).is_none());
 }
+
+#[test]
+fn a_part_renamed_or_moved_is_the_one_a_bake_was_begun_on_but_not_one_painted_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, object, part) = block(dir.path());
+    model
+        .set_textures(Some(&BED), object, part, layers(&[json!({})]))
+        .unwrap();
+    let codes = top(&model, "4");
+    paint(&mut model, object, part, PaintKind::Texture(0), codes);
+    let work = model.texturing(object, part).unwrap();
+    let still = |model: &Model| model.still_textured_as(object, part, &work).unwrap();
+    assert!(still(&model));
+
+    let mut renamed = model.clone();
+    renamed.rename(Some(&BED), object, "other").unwrap();
+    assert!(still(&renamed));
+
+    let mut painted = model.clone();
+    let codes = top(&model, "8");
+    paint(&mut painted, object, part, PaintKind::Color, codes);
+    assert!(!still(&painted));
+
+    let mut deeper = model.clone();
+    let deep = layers(&[json!({ "depth_mm": 2.0 })]);
+    deeper.set_textures(Some(&BED), object, part, deep).unwrap();
+    assert!(!still(&deeper));
+}

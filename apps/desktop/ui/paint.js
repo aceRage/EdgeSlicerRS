@@ -352,7 +352,7 @@
       this.open = null;
       this.stroke = null;
       this.waiting = [];
-      if (open.kind === 'texture') GL.texturer.closed(open);
+      if (open.kind === 'texture') GL.texturer.closed();
       const r = this.stage.renderer;
       r.drop(open.base);
       for (const block of open.blocks.values()) r.drop(block);

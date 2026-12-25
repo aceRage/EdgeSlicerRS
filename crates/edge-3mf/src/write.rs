@@ -764,7 +764,7 @@ pub(crate) fn extras_of(part: &Part) -> Option<&Arc<Extras>> {
     kept.extras.as_ref()
 }
 
-fn same_extras(a: Option<&Arc<Extras>>, b: Option<&Arc<Extras>>) -> bool {
+pub(crate) fn same_extras(a: Option<&Arc<Extras>>, b: Option<&Arc<Extras>>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,

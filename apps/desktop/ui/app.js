@@ -1110,6 +1110,7 @@ async function selectTab(tab) {
   // resets its gizmos.
   const { editor } = window.EdgeGL;
   if (editor.tool) editor.setTool(null);
+  if (editor.arrangeOpen) editor.closeArrangeMenu();
   state.tab = tab;
   showTabs();
   if (tab === 'device') {
@@ -2431,7 +2432,13 @@ stage3d.init({
 // the object list (objects.js). An edit answers with the project as it
 // then is, which `editApplied` puts on the rest of the page.
 function editApplied(project) {
-  if (project.id !== activeId()) return;
+  if (project.id !== activeId()) {
+    // A bake done after another project was gone to.
+    const other = kept(project.id);
+    other.plateViews.clear();
+    Object.assign(other, { summary: null, shown: null });
+    return;
+  }
   const before = state.project;
   state.project = project;
   const mine = here();

@@ -319,7 +319,11 @@ impl Session {
 
     /// "Bake": relief of every layer that is painted, one step of the
     /// history (`TextureDisplacementBakeJob`). `mesh_progress` says how far
-    /// it is, `mesh_cancel` calls it off.
+    /// it is, `mesh_cancel` calls it off. The project may be worked on
+    /// meanwhile, as in the reference: the relief goes into the part as it
+    /// then is. A part whose own mesh, layers or paint are others by then
+    /// is left alone, where the reference puts the relief of the old ones in
+    /// their place.
     fn texture_bake(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let file = stage.file.as_ref().ok_or("the project has no model")?;
@@ -337,6 +341,11 @@ impl Session {
         let made = made.ok().flatten().ok_or_else(|| {
             tr("The bake produced no displacement, so nothing was changed and the paint was kept. Check that the painted layer has a texture and a non-zero depth.")
         })?;
+        let stage = self.stage_of(args)?;
+        let file = stage.file.as_ref().ok_or("the project has no model")?;
+        if !(file.model.still_textured_as(object, part, &work)).unwrap_or(false) {
+            return Err("The part was changed while it was baked, so nothing was baked.".into());
+        }
         let (before, after) = (file.model.mesh_of_part(object, Some(part)), made.mesh());
         let before = before.map_err(fail)?.1.triangles.len();
         let counts = format!("{before} → {}", after.triangles.len());

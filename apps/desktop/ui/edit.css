@@ -192,8 +192,9 @@ dialog label.fill-row { display: flex; flex-direction: row; align-items: center;
 
 /* The plate's own tools beside the plate shown, at its far right corner,
    where the reference draws its icons: placed by plates.js as the scene
-   is drawn. */
-.plate-tools { position: absolute; z-index: var(--z-overlay); }
+   is drawn. Of the scene as they are there, so a tool's panel lies over
+   them. */
+.plate-tools { position: absolute; z-index: calc(var(--z-overlay) - 1); }
 .plate-tools[hidden] { display: none; }
 /* A plate with settings of its own: a dot of the accent on its tool, the
    mark of what is set by hand. */

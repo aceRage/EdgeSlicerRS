@@ -325,6 +325,22 @@ impl Model {
         Ok(Texturing { part, placed })
     }
 
+    /// Whether a part is still what `work` was begun on: its mesh, its
+    /// layers and its paint. Where it stands may have changed.
+    pub fn still_textured_as(
+        &self,
+        object: u64,
+        part: u64,
+        work: &Texturing,
+    ) -> Result<bool, Failure> {
+        let at = self.object_at(object)?;
+        let index = self.part_at(at, part)?;
+        let (now, then) = (&self.objects[at].shape.parts[index], &work.part);
+        Ok(Arc::ptr_eq(&now.mesh, &then.mesh)
+            && now.textures() == then.textures()
+            && now.painted_as(then))
+    }
+
     /// Puts what a bake made in a part's place, with what was painted on
     /// it. The layers stay, to be painted with again; a text or a drawing
     /// is a plain part from here on, as it no longer has that shape.
