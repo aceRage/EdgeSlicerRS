@@ -227,6 +227,19 @@ impl Bounds {
         Self::of(regions.iter().flat_map(|region| &region.contour.points))
     }
 
+    fn grown(self, by: Coord) -> Self {
+        Self {
+            low: Point2 {
+                x: self.low.x - by,
+                y: self.low.y - by,
+            },
+            high: Point2 {
+                x: self.high.x + by,
+                y: self.high.y + by,
+            },
+        }
+    }
+
     fn overlaps(&self, other: &Self) -> bool {
         self.low.x <= other.high.x
             && other.low.x <= self.high.x
@@ -388,8 +401,8 @@ fn beside(cuts: &[Cut], bottom: f64, top: f64) -> &[Cut] {
 }
 
 /// Which object of a group each piece of a layer is a part of, where their
-/// bounds do not tell: objects nested in one another's bounds, each cut by
-/// itself.
+/// bounds do not tell: objects that touch or are nested in one another's
+/// bounds, each cut by itself.
 #[derive(Default)]
 pub(crate) struct Apart {
     /// By object of the group, its outlines by layer, for those whose bounds
@@ -399,14 +412,16 @@ pub(crate) struct Apart {
 }
 
 impl Apart {
-    /// `objects` are the group's, by bounds and middle.
+    /// `objects` are the group's, by bounds and middle; `reach` is how far
+    /// out of its bounds a piece of one may lie.
     pub(crate) fn new(
         how: &Cutting,
         bodies: &[edge_3mf::Body],
         objects: &[(Point2, Point2, Point2)],
+        reach: Coord,
     ) -> Result<Self, Failure> {
         let bounds: Vec<Bounds> = (objects.iter())
-            .map(|&(low, high, _)| Bounds { low, high })
+            .map(|&(low, high, _)| Bounds { low, high }.grown(reach))
             .collect();
         let mut own = BTreeMap::new();
         for (at, place) in how.places.iter().enumerate().take(bounds.len()) {
@@ -417,6 +432,11 @@ impl Apart {
             }
         }
         Ok(Self { own, bounds })
+    }
+
+    /// Whether any two of the objects stand that close.
+    pub(crate) fn crowded(&self) -> bool {
+        !self.own.is_empty()
     }
 
     /// The object whose outline on `layer` has the most of `piece`, of those

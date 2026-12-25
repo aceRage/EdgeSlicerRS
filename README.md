@@ -320,9 +320,10 @@ Working:
   with their holes clockwise, overlapping parts united, negative parts
   subtracted from their own object, and cracks between flush parts closed by
   `slice_closing_radius` as the reference does. Objects that touch or overlap
-  a little keep an outline and walls each, as there; left to do: where
-  `xy_contour_compensation` has them overlap by more than it takes off, they
-  are one. An object has the layers it has alone beside a taller one too: one
+  a little, as modelled or made larger by `xy_contour_compensation`, keep an
+  outline and walls each, as there: modifiers, paint, printable overhangs,
+  the size compensation and the elephant foot are done to each one's own
+  (`crate::owners`). An object has the layers it has alone beside a taller one too: one
   whose top is the middle of a layer has none there. `slicing_mode` says what of
   a part's shells is material: by the way they run, "Even-odd" (models made
   of shells through one another) or "Close holes"; for a plate or one
@@ -614,7 +615,8 @@ Working:
   outlines are moved out and holes made larger by what is set, or in
   and smaller, growing first and shrinking after, as the reference does
   it (`_shrink_contour_holes`). On a layer in several filaments the layer
-  is resized as a whole and each filament keeps its share of it. Not
+  is resized as a whole and each filament keeps its share of it, the
+  object's first part what two would both grow over. Not
   used on an object with colour painted on it, and a note says so, as in
   the reference; the others on its plate are resized. A brim lies against
   the outline so resized.

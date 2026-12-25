@@ -659,25 +659,35 @@ pub(crate) fn owner_of(objects: &[(Point2, Point2, Point2)], point: Point2) -> u
         .unwrap_or(0)
 }
 
-/// The islands of each layer by the object each belongs to ([`owner_of`]).
+/// The islands of each layer by the object each belongs to, out of whose
+/// bounds they may be `grown`.
 fn islands_by_object(
     layers: &[&[ExPolygon]],
     objects: &[(Point2, Point2, Point2)],
+    grown: Coord,
 ) -> Vec<Vec<Vec<ExPolygon>>> {
     let mut by = vec![vec![Vec::new(); layers.len()]; objects.len()];
     for (index, layer) in layers.iter().enumerate() {
         for island in layer.iter() {
-            if let Some(&first) = island.contour.points.first() {
-                by[owner_of(objects, first)][index].push(island.clone());
+            if !island.contour.points.is_empty() {
+                let owner = crate::owners::of_island(objects, island, grown);
+                by[owner][index].push(island.clone());
             }
         }
     }
     by
 }
 
-/// Whether the boxes of any two objects touch, as seen from above.
-fn touch(objects: &[Mesh]) -> bool {
+/// Whether the boxes of any two objects touch, as seen from above, grown by
+/// `reach` mm.
+fn touch(objects: &[Mesh], reach: f32) -> bool {
     let mut boxes: Vec<_> = objects.iter().filter_map(Mesh::bounds).collect();
+    for (low, high) in &mut boxes {
+        for axis in 0..2 {
+            low[axis] -= reach;
+            high[axis] += reach;
+        }
+    }
     boxes.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]));
     (boxes.iter().enumerate()).any(|(at, (low, high))| {
         (boxes[at + 1..].iter())
@@ -690,6 +700,8 @@ fn touch(objects: &[Mesh]) -> bool {
 /// that is some object's last may be an inner one of a taller object.
 struct Ends {
     objects: Vec<(Point2, Point2, Point2)>,
+    /// How far out of them an island may lie.
+    grown: Coord,
     last: Vec<usize>,
     count: usize,
 }
@@ -698,9 +710,15 @@ impl Ends {
     /// Of a print of `count` layers, where `layers_of` says how many the
     /// object at a place has, given the top its mesh has. A bare model is
     /// one object, and ends with the print.
-    fn new(objects: &[Mesh], count: usize, layers_of: impl Fn(usize, f32) -> usize) -> Self {
+    fn new(
+        objects: &[Mesh],
+        grown: Coord,
+        count: usize,
+        layers_of: impl Fn(usize, f32) -> usize,
+    ) -> Self {
         let mut ends = Self {
             objects: Vec::with_capacity(objects.len()),
+            grown,
             last: Vec::with_capacity(objects.len()),
             count,
         };
@@ -746,8 +764,13 @@ impl Ends {
         islands: &'a [ExPolygon],
         layer: usize,
     ) -> impl Iterator<Item = (bool, &'a [ExPolygon])> {
-        let ends = |island: &ExPolygon| {
-            (island.contour.points.first()).is_some_and(|&point| self.at(point, layer))
+        // By the whole of an island: a corner of an object that touches
+        // another may be in the other's bounds as well.
+        let ends = |island: &ExPolygon| match self.last.is_empty() {
+            true => layer + 1 == self.count,
+            false => {
+                self.last[crate::owners::of_island(&self.objects, island, self.grown)] == layer
+            }
         };
         let runs: Vec<(bool, &'a [ExPolygon])> = if self.some_end_below(layer) {
             (islands.chunk_by(|a, b| ends(a) == ends(b)))
@@ -836,13 +859,11 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 /// `center_offset`; TreeSupport.cpp and TreeSupport3D.cpp work in that
 /// frame). Each island of every layer, and each enforcer and blocker, goes
 /// with the object it is a part of, told by `apart` where objects stand
-/// within one another's bounds and by [`owner_of`] elsewhere: objects stood
-/// against one another, which this engine unites, are supported as the one
-/// that has the most of their island. With one object or none, the plate is one, about
-/// `middle` when there is no object. On a raft the layers under the
-/// objects come first (`edge_support::generate_with`). `nozzles` are each
-/// object's, where the plate is printed from two sizes. With them, the
-/// object each line holds up.
+/// within one another's bounds and by [`owner_of`] elsewhere. With one object
+/// or none, the plate is one, about `middle` when there is no object. On a
+/// raft the layers under the objects come first
+/// (`edge_support::generate_with`). `nozzles` are each object's, where the
+/// plate is printed from two sizes. With them, the object each line holds up.
 #[allow(clippy::too_many_arguments)]
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
@@ -1003,12 +1024,15 @@ pub(crate) fn shrink_contour_holes(
     edge_clip::union_ex(&made)
 }
 
-/// Applies the XY size compensation to one layer: its regions, and each
-/// filament's share of them.
+/// Applies the XY size compensation to one object's layer: its regions, and
+/// each filament's share of them. What two shares would both reach is that
+/// of the one first in `order`, or first on the layer where that names
+/// neither.
 fn compensate_size(
     layer: &mut edge_slice::LayerRegions,
     contour: i64,
     hole: i64,
+    order: &[usize],
 ) -> Result<(), edge_clip::ClipError> {
     use edge_clip::Join;
     let (grow, shrink) = (contour.max(hole), contour.min(hole));
@@ -1028,7 +1052,9 @@ fn compensate_size(
         layer.regions = shrink_contour_holes(contour.max(0), hole.max(0), &layer.regions)?;
         let mut taken: Vec<ExPolygon> = Vec::new();
         let last = layer.by_filament.len() - 1;
-        for (at, (_, own)) in layer.by_filament.iter_mut().enumerate() {
+        let mut shares: Vec<_> = layer.by_filament.iter_mut().collect();
+        shares.sort_by_key(|(key, _)| order.iter().position(|of| of == key).unwrap_or(usize::MAX));
+        for (at, (_, own)) in shares.into_iter().enumerate() {
             let mut reached = edge_clip::intersection(
                 &edge_clip::offset(own, grow, Join::MITER)?,
                 &layer.regions,
@@ -1048,68 +1074,6 @@ fn compensate_size(
             *own = edge_clip::intersection(own, &layer.regions)?;
         }
     }
-    Ok(())
-}
-
-/// [`compensate_size`] for all of a layer but the islands `painted` objects
-/// lie on, which stay as modelled (PrintObjectSlice.cpp
-/// `drop_xy_compensation`, object by object there).
-fn compensate_beside(
-    layer: &mut edge_slice::LayerRegions,
-    painted: &[ExPolygon],
-    contour: i64,
-    hole: i64,
-) -> Result<(), edge_clip::ClipError> {
-    let split = |pieces: Vec<ExPolygon>, by: &[ExPolygon]| {
-        let (mut held, mut free) = (Vec::new(), Vec::new());
-        for piece in pieces {
-            match kept_inside(std::slice::from_ref(&piece), by)?.is_empty() {
-                true => free.push(piece),
-                false => held.push(piece),
-            }
-        }
-        Ok::<_, edge_clip::ClipError>((held, free))
-    };
-    let (held, free) = split(std::mem::take(&mut layer.regions), painted)?;
-    if held.is_empty() {
-        layer.regions = free;
-        return compensate_size(layer, contour, hole);
-    }
-    if free.is_empty() {
-        layer.regions = held;
-        return Ok(());
-    }
-    let mut rest = edge_slice::LayerRegions {
-        z: layer.z,
-        regions: free,
-        by_filament: Vec::new(),
-        cut_by_filament: Vec::new(),
-        open_chains: 0,
-    };
-    let mut stay = Vec::with_capacity(layer.by_filament.len());
-    for (key, own) in layer.by_filament.drain(..) {
-        let (own, theirs) = split(own, &held)?;
-        if !theirs.is_empty() {
-            rest.by_filament.push((key, theirs));
-        }
-        stay.push((key, own));
-    }
-    compensate_size(&mut rest, contour, hole)?;
-    // Grown, they stop at what is painted.
-    let clear = |own: Vec<ExPolygon>| match kept_inside(&own, &held)?.is_empty() {
-        true => Ok(own),
-        false => edge_clip::difference(&own, &held),
-    };
-    let mut theirs: std::collections::BTreeMap<_, _> = rest.by_filament.into_iter().collect();
-    for (key, mut own) in stay {
-        own.extend(clear(theirs.remove(&key).unwrap_or_default())?);
-        if !own.is_empty() {
-            layer.by_filament.push((key, own));
-        }
-    }
-    let mut regions = clear(rest.regions)?;
-    regions.splice(0..0, held);
-    layer.regions = regions;
     Ok(())
 }
 
@@ -2177,6 +2141,81 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &largest_from,
             simplify,
         )?;
+        // What is done to the outlines from here on is done to each object's
+        // own where objects touch or overlap (`crate::owners`), or come to
+        // as they are made larger, or are so near that the first layers'
+        // closing would join them.
+        let (contour, hole) = (
+            scaled(settings.float("xy_contour_compensation")?.unwrap_or(0.0)),
+            scaled(settings.float("xy_hole_compensation")?.unwrap_or(0.0)),
+        );
+        let resized = contour != 0 || hole != 0;
+        let elephant_foot = match raft {
+            Some(_) => 0.0,
+            None => settings.float("elefant_foot_compensation")?.unwrap_or(0.0),
+        };
+        let elephant_layers = if elephant_foot > 0.0 {
+            usize::try_from(
+                settings
+                    .integer("elefant_foot_compensation_layers")?
+                    .unwrap_or(1),
+            )
+            .unwrap_or(0)
+        } else {
+            0
+        }
+        .min(layers.len());
+        let mut cutting = crate::conflicts::Cutting {
+            places: places.to_vec(),
+            planes: planes.clone(),
+            making,
+            simplify,
+            largest_from: largest_from.clone(),
+            contour,
+            hole,
+            as_cut: Vec::new(),
+            elephant_foot,
+            elephant_layers,
+            under: 0,
+        };
+        let grown = contour.max(0);
+        let closed = scaled(closing_radius * 1.5);
+        let single = body_keys.first().copied().unwrap_or(1);
+        // Whether anything is done that would unite two: beams between the
+        // materials of an object, slopes under its overhangs, ...
+        let asks = |key: &str| -> Result<bool, Failure> {
+            let of = |settings: &Settings| settings.flag(key).map(|on| on == Some(true));
+            let mut on = of(settings)?;
+            for key in &body_keys {
+                on |= regions
+                    .own(*key)
+                    .map_or(Ok(false), |own| of(&own.settings))?;
+            }
+            Ok(on)
+        };
+        let joins = asks("make_overhang_printable")? || asks("interlocking_beam")?;
+        let laid_over = (own.iter()).any(|object| {
+            !object.ranges.is_empty()
+                || (object.volumes.iter()).any(|part| part.kind == crate::PartKind::Modifier)
+        });
+        let owners = match middles.len() > 1
+            && (resized
+                || joins
+                || laid_over
+                || !painted.is_empty()
+                || !fuzzy_painted.is_empty()
+                || elephant_layers > 0 && body_keys.iter().any(|key| *key != single))
+        {
+            true => Some(crate::owners::Owners::new(
+                &cutting,
+                bodies,
+                &middles,
+                places,
+                grown + closed,
+            )?),
+            false => None,
+        };
+        let crowded = owners.as_ref().filter(|owners| owners.crowded());
         // Height ranges and modifiers lay their settings over what of an
         // object's parts they take (`crate::regions`).
         crate::regions::lay_over_parts(
@@ -2189,6 +2228,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             regions,
             plate_settings,
             own_set,
+            crowded,
         )?;
 
         let open = layers.iter().any(|layer| layer.open_chains > 0);
@@ -2213,6 +2253,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             !painted.is_empty(),
             body_keys.first().copied().unwrap_or(1),
             &|key| growing.get(&key) == Some(&true),
+            crowded,
         )?);
         let cut_time = started.elapsed();
         let painting = Instant::now();
@@ -2522,10 +2563,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .par_iter_mut()
                 .enumerate()
                 .try_for_each(|(index, layer)| {
-                    let painted: Vec<_> = (shares.iter().zip(&weighed))
+                    let shares: Vec<_> = (shares.iter().zip(&weighed))
                         .map(|(object, (_, becomes, ..))| (object[index].as_slice(), becomes))
                         .collect();
-                    crate::paint::apply(layer, &painted, base)
+                    let Some(owners) = crowded else {
+                        return crate::paint::apply(layer, &shares, base);
+                    };
+                    let mut own = owners.split(layer, index)?;
+                    for (object, share) in painted.iter().zip(shares) {
+                        let at = object
+                            .object
+                            .and_then(|place| owners.at(place))
+                            .unwrap_or(0);
+                        crate::paint::apply(&mut own[at], &[share], base)?;
+                    }
+                    crate::owners::together(layer, own, base)
                 })?;
         }
 
@@ -2613,14 +2665,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     })
                     .collect(),
             };
-            crate::interlocking::lay(
-                &mut layers,
-                &beams,
-                &objects,
-                &|point| owner_of(&middles, point),
-                regions,
-                plate_settings,
-            )?;
+            let lay = |layers: &mut [edge_slice::LayerRegions],
+                       objects: &[crate::interlocking::Object],
+                       owner: &(dyn Fn(Point2) -> usize + Sync)| {
+                crate::interlocking::lay(layers, &beams, objects, owner, regions, plate_settings)
+            };
+            match crowded {
+                Some(owners) => owners.each(&mut layers, single, |at, layers| {
+                    lay(layers, &objects[at..=at], &|_| 0)
+                })?,
+                None => lay(&mut layers, &objects, &|point| owner_of(&middles, point))?,
+            }
         }
 
         // Outlines and holes are made larger or smaller by what the profile
@@ -2630,29 +2685,56 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // `PrintObject::slice_volumes`). Growing is done first and shrinking
         // after. On a layer in several filaments the layer is grown as a
         // whole and each filament takes what its own share grown reaches of
-        // it, the first to come keeping what two would both reach; shrinking
-        // trims every share to the layer shrunk.
+        // it, the first to come keeping what two would both reach (that of
+        // the object's first part: regions are numbered as they are met,
+        // PrintApply.cpp `generate_print_object_regions`); shrinking trims
+        // every share to the layer shrunk.
+        //
+        // Each object by itself, as there: objects that touch, or that
+        // growing has touch or overlap, keep an outline each.
         //
         // As the reference has it, none of it is done to an object with
         // colour or fuzzy skin painted on: they cannot be combined. A note
         // says so.
-        let xy_contour = settings.float("xy_contour_compensation")?.unwrap_or(0.0);
-        let xy_hole = settings.float("xy_hole_compensation")?.unwrap_or(0.0);
+        let as_cut: Vec<usize> = match as_cut.contains(&None) {
+            true => places.to_vec(),
+            false => as_cut.into_iter().flatten().collect(),
+        };
         let mut size_notes = Vec::new();
-        if xy_contour != 0.0 || xy_hole != 0.0 {
-            if painted_outlines.is_empty() {
-                let (contour, hole) = (scaled(xy_contour), scaled(xy_hole));
-                layers.par_iter_mut().try_for_each(|layer| {
-                    compensate_size(layer, contour, hole).map_err(|e| e.to_string())
-                })?;
-            } else {
-                let (contour, hole) = (scaled(xy_contour), scaled(xy_hole));
-                (layers.par_iter_mut().enumerate()).try_for_each(|(index, layer)| {
-                    let painted: Vec<ExPolygon> = (painted_outlines.iter())
-                        .flat_map(|object| object[index].iter().cloned())
-                        .collect();
-                    compensate_beside(layer, &painted, contour, hole).map_err(|e| e.to_string())
-                })?;
+        if resized {
+            // The regions of each object's parts, in the order of the parts.
+            let orders: Vec<Vec<usize>> = (0..middles.len().max(1))
+                .map(|at| {
+                    (bodies.iter().zip(&body_keys))
+                        .filter(|(body, _)| {
+                            middles.len() < 2 || body.object.as_ref() == places.get(at)
+                        })
+                        .map(|(_, key)| *key)
+                        .collect()
+                })
+                .collect();
+            let painted_on = |at: usize| match middles.len() < 2 {
+                true => !as_cut.is_empty(),
+                false => (places.get(at)).is_some_and(|place| as_cut.contains(place)),
+            };
+            (layers.par_iter_mut().enumerate())
+                .try_for_each(|(index, layer)| {
+                    let Some(owners) = &owners else {
+                        return match painted_on(0) {
+                            true => Ok(()),
+                            false => compensate_size(layer, contour, hole, &orders[0]),
+                        };
+                    };
+                    let mut own = owners.split(layer, index)?;
+                    for (at, own) in own.iter_mut().enumerate() {
+                        if !own.regions.is_empty() && !painted_on(at) {
+                            compensate_size(own, contour, hole, &orders[at])?;
+                        }
+                    }
+                    crate::owners::together(layer, own, single)
+                })
+                .map_err(|e| e.to_string())?;
+            if !painted_outlines.is_empty() {
                 for (what, is) in [
                     ("colour", !painted.is_empty()),
                     ("fuzzy skin", fuzzy_regions),
@@ -2680,24 +2762,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // closed or not, is what the layer counts as modelled.
         //
         // The reference decides between the two for each object by its count
-        // of regions; here a layer on which more than one filament has a share
-        // is treated as the second kind, whichever object the shares are in.
+        // of regions, as is done here where objects touch: closed together
+        // they would not be shrunk where they meet. Where none do, a layer on
+        // which more than one filament has a share is treated as the second
+        // kind, whichever object the shares are in.
         // A part on a raft is left as modelled.
-        let elephant_foot = match raft {
-            Some(_) => 0.0,
-            None => settings.float("elefant_foot_compensation")?.unwrap_or(0.0),
-        };
-        let elephant_layers = if elephant_foot > 0.0 {
-            usize::try_from(
-                settings
-                    .integer("elefant_foot_compensation_layers")?
-                    .unwrap_or(1),
-            )
-            .unwrap_or(0)
-        } else {
-            0
-        }
-        .min(layers.len());
         let mut modelled: Vec<Vec<ExPolygon>> = Vec::with_capacity(elephant_layers);
         // By the first region's outer wall (`m_regions.front()->flow`).
         let first_walls = match body_keys.first().and_then(|key| regions.own(*key)) {
@@ -2718,28 +2787,39 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // Regions stay in the order they were in: islands are printed in
             // an order worked out from it. The reference unites what was
             // shrunk again, which here would only shuffle regions that
-            // cannot have come to overlap.
-            let several = layer.by_filament.len() > 1
-                || fuzzy_regions && fuzzy_paint.get(index).is_some_and(|own| !own.is_empty());
-            let (whole, shrunk) = if several {
-                let whole = edge_clip::closing(
-                    &layer.regions,
-                    scaled(closing_radius * 1.5),
-                    edge_clip::Join::MITER,
-                )?;
-                let shrunk = kept_inside(&layer.regions, &compensate(&whole)?)?;
-                (whole, shrunk)
-            } else {
-                let shrunk = compensate(&layer.regions)?;
-                (std::mem::take(&mut layer.regions), shrunk)
+            // cannot have come to overlap. What the layer was comes back.
+            let foot = |regions: &mut Vec<ExPolygon>, several: bool| {
+                let (whole, shrunk) = if several {
+                    let whole = edge_clip::closing(regions, closed, edge_clip::Join::MITER)?;
+                    let shrunk = kept_inside(regions, &compensate(&whole)?)?;
+                    (whole, shrunk)
+                } else {
+                    let shrunk = compensate(regions)?;
+                    (std::mem::take(regions), shrunk)
+                };
+                *regions = shrunk;
+                Ok::<_, edge_clip::ClipError>(whole)
             };
-            layer.regions = shrunk;
-            modelled.push(whole);
+            let fuzzy = fuzzy_regions && fuzzy_paint.get(index).is_some_and(|own| !own.is_empty());
+            let Some(owners) = crowded else {
+                let several = layer.by_filament.len() > 1 || fuzzy;
+                modelled.push(foot(&mut layer.regions, several)?);
+                continue;
+            };
+            let mut own = owners.split(layer, index)?;
+            let mut wholes = Vec::new();
+            for (own, place) in own.iter_mut().zip(places) {
+                let several = own.by_filament.len() > 1 || fuzzy && as_cut.contains(place);
+                wholes.extend(foot(&mut own.regions, several)?);
+                for (_, share) in &mut own.by_filament {
+                    *share = edge_clip::intersection(share, &own.regions)?;
+                }
+            }
+            crate::owners::together(layer, own, single)?;
+            modelled.push(edge_slice::apart(wholes)?);
         }
-        let as_cut: Vec<usize> = match as_cut.contains(&None) {
-            true => places.to_vec(),
-            false => as_cut.into_iter().flatten().collect(),
-        };
+        let trimmed = crowded.is_some();
+        cutting.as_cut.clone_from(&as_cut);
         let first_layer = FirstLayerMade {
             group: 0,
             on_raft: raft.is_some(),
@@ -2747,8 +2827,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             planes: planes.clone(),
             heights: heights.clone(),
             making,
-            resized: (scaled(xy_contour), scaled(xy_hole)),
-            as_cut: as_cut.clone(),
+            resized: (contour, hole),
+            as_cut,
             shrunk: if elephant_layers > 0 {
                 let outer = first_walls.params(heights.height_of(0), true)?.outer;
                 Some((scaled(outer.width + outer.spacing), scaled(elephant_foot)))
@@ -2759,19 +2839,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             elephant_layers,
         };
         let slice_time = started.elapsed();
-        let cutting = crate::conflicts::Cutting {
-            places: places.to_vec(),
-            planes: planes.clone(),
-            making,
-            simplify,
-            largest_from: largest_from.clone(),
-            contour: scaled(xy_contour),
-            hole: scaled(xy_hole),
-            as_cut,
-            elephant_foot,
-            elephant_layers,
-            under: 0,
-        };
 
         // What the plate prints in, and the filament changes set at its
         // layers: from a change up every layer is printed in the filament it
@@ -2893,8 +2960,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 .find(|(of, _)| of == filament)
                                 .map_or(&[][..], |(_, regions)| regions.as_slice());
                             // The first layers are shrunk as a whole; each
-                            // share keeps what is left of it.
-                            if index < elephant_layers {
+                            // share keeps what is left of it, object by
+                            // object already where they touch.
+                            if index < elephant_layers && !trimmed {
                                 edge_clip::intersection(own, &layer.regions)
                                     .map_err(|e| e.to_string())
                             } else {
@@ -3002,14 +3070,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut asked_wells =
             crate::resin_wells::plate::asked(plate_settings, regions, &keys, &stages)?;
         let asks = (asked_wells.iter()).any(|own| own.mode != crate::resin_wells::Mode::Off);
-        let apart = match middles.len() > 1 && asks {
-            true => Some(crate::conflicts::Apart::new(&cutting, bodies, &middles)?),
-            false => None,
-        };
+        let mut apart = owners.map(crate::owners::Owners::into_apart);
+        if apart.is_none() && middles.len() > 1 && asks {
+            let made = crate::conflicts::Apart::new(&cutting, bodies, &middles, grown)?;
+            apart = Some(made);
+        }
         // The walls of an object's last layer are laid as such, whatever
         // stands higher beside it (PerimeterGenerator.cpp, no
         // `upper_slices`): how many layers those of a layer are told of.
-        let ends = Ends::new(objects, planes.len(), |at, seen| {
+        let ends = Ends::new(objects, grown, planes.len(), |at, seen| {
             let of = |body: &&Body| body.object.is_some() && body.object.as_ref() == places.get(at);
             layers_to(top_of(bodies.iter().filter(of), seen))
         });
@@ -4150,7 +4219,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let apart = match apart {
             Some(apart) => apart,
             None if support.enabled || raft.is_some() => {
-                crate::conflicts::Apart::new(&cutting, bodies, &middles)?
+                crate::conflicts::Apart::new(&cutting, bodies, &middles, grown)?
             }
             None => Default::default(),
         };
@@ -4224,7 +4293,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let each: Vec<Vec<&[ExPolygon]>> = if middles.len() < 2 {
                     vec![outlines.iter().map(|layer| &layer[..]).collect()]
                 } else {
-                    split = islands_by_object(&outlines, &middles);
+                    split = islands_by_object(&outlines, &middles, grown);
                     (split.iter())
                         .map(|layers| layers.iter().map(Vec::as_slice).collect())
                         .collect()
@@ -5519,6 +5588,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let mut matching_notes;
     let crossed;
+    let reach;
     let mut conflict_time;
     let empty_layers;
     let open_outlines;
@@ -5670,6 +5740,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         conflict_time = checking.elapsed();
         matching_notes =
             crate::support_matching::apply(&mut stages, &regions, sequence.is_some(), names)?;
+        // How far the size compensation has any object out of its bounds.
+        reach = (stages.iter())
+            .map(|stage| stage.cutting.contour.max(0))
+            .max()
+            .map_or(0.0, |grown| edge_geom::unscaled(grown) as f32);
         crate::layering::lay_together(stages)
     };
     quality_notes.append(&mut matching_notes);
@@ -5685,7 +5760,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // what lies under a layer is one outline, however many objects it is.
     let mut below = below;
     let mut under_touching = Vec::new();
-    if touch(&objects) {
+    if touch(&objects, reach) {
         let united = |layer: &[ExPolygon]| edge_clip::union_ex(layer);
         if let Some(below) = &mut below {
             for layer in below {
@@ -6531,7 +6606,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         open_chains: 0,
                     };
                     if !made.as_cut.contains(&object) {
-                        compensate_size(&mut layer, made.resized.0, made.resized.1)?;
+                        compensate_size(&mut layer, made.resized.0, made.resized.1, &[])?;
                     }
                     Ok(layer.regions)
                 });
@@ -11607,33 +11682,6 @@ mod tests {
         );
     }
 
-    /// PrintObjectSlice.cpp `drop_xy_compensation`: a painted object stays
-    /// as modelled, and the others on its layer do not.
-    #[test]
-    fn a_painted_object_alone_keeps_its_size() {
-        let block = |x0: f64, x1: f64| ExPolygon {
-            contour: rect(x0, 0.0, x1, 20.0),
-            holes: Vec::new(),
-        };
-        let mut layer = edge_slice::LayerRegions {
-            z: 0.1,
-            regions: vec![block(0.0, 20.0), block(30.0, 50.0)],
-            by_filament: vec![
-                (1, vec![block(0.0, 10.0), block(30.0, 50.0)]),
-                (2, vec![block(10.0, 20.0)]),
-            ],
-            cut_by_filament: Vec::new(),
-            open_chains: 0,
-        };
-        compensate_beside(&mut layer, &[block(0.0, 20.0)], scaled(0.1), 0).unwrap();
-        assert_eq!(layer.regions[0], block(0.0, 20.0));
-        assert_eq!(layer.by_filament[1], (2, vec![block(10.0, 20.0)]));
-        assert_eq!(layer.by_filament[0].1[0], block(0.0, 10.0));
-        let other = |regions: &[ExPolygon]| area(&regions[1..]);
-        assert!((other(&layer.regions) - 20.2 * 20.2).abs() < 1e-3);
-        assert!((other(&layer.by_filament[0].1) - 20.2 * 20.2).abs() < 1e-3);
-    }
-
     #[test]
     fn a_layer_in_two_filaments_is_resized_as_a_whole() {
         // Two halves of a 20 mm square, one in each filament.
@@ -11652,14 +11700,20 @@ mod tests {
         // and the seam between them has not moved in the first one's
         // favour by more than it reached.
         let mut grown = layer();
-        compensate_size(&mut grown, scaled(0.1), 0).unwrap();
+        compensate_size(&mut grown, scaled(0.1), 0, &[]).unwrap();
         assert!((area(&grown.regions) - 20.2 * 20.2).abs() < 1e-3);
         let shares: f64 = grown.by_filament.iter().map(|(_, own)| area(own)).sum();
         assert!((shares - area(&grown.regions)).abs() < 1e-3);
         assert!(area(&grown.by_filament[0].1) > area(&grown.by_filament[1].1));
+        // What both reach is that of the part that comes first.
+        let mut turned = layer();
+        compensate_size(&mut turned, scaled(0.1), 0, &[2, 1]).unwrap();
+        for (share, wide) in turned.by_filament.iter().zip([10.0, 10.2]) {
+            assert!((area(&share.1) - wide * 20.2).abs() < 1e-3);
+        }
         // Shrunk: every share is trimmed to the layer shrunk.
         let mut shrunk = layer();
-        compensate_size(&mut shrunk, scaled(-0.1), 0).unwrap();
+        compensate_size(&mut shrunk, scaled(-0.1), 0, &[]).unwrap();
         assert!((area(&shrunk.regions) - 19.8 * 19.8).abs() < 1e-3);
         for (_, own) in &shrunk.by_filament {
             assert!((area(own) - 9.9 * 19.8).abs() < 1e-3);
