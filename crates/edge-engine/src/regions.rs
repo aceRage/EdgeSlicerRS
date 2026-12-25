@@ -2875,6 +2875,16 @@ pub(crate) mod tests {
         ranges: Vec<edge_3mf::LayerRange>,
         process: &str,
     ) -> Sliced {
+        laid(loaded_two(cube, object, part, extra, ranges), process)
+    }
+
+    fn loaded_two(
+        cube: &dyn Fn(f32) -> Mesh,
+        object: &[(&str, &str)],
+        part: &[(&str, &str)],
+        extra: Vec<OwnVolume>,
+        ranges: Vec<edge_3mf::LayerRange>,
+    ) -> Loaded {
         let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
             list.iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -2890,7 +2900,7 @@ pub(crate) mod tests {
             cut: None,
         }];
         volumes.extend(extra);
-        let loaded = Loaded {
+        Loaded {
             pictures: Default::default(),
             bodies: vec![
                 edge_3mf::Body {
@@ -2947,8 +2957,7 @@ pub(crate) mod tests {
             lone: false,
             on_bed: false,
             custom_gcode: None,
-        };
-        laid(loaded, process)
+        }
     }
 
     /// The same two cubes with nothing set for either: known by their places
@@ -4082,6 +4091,62 @@ pub(crate) mod tests {
         // The modifier's five layers, where its fill is the denser.
         assert_eq!(slowed("60%"), 5);
         assert_eq!(slowed("5%"), 0);
+    }
+
+    /// Layer.cpp `make_perimeters`: regions that share their walls are grown
+    /// by the safety offset to become one. A bar that sticks out of a block
+    /// at a slant meets it where no whole nanometre lies on its edge, and
+    /// what of the block it leaves is a hair off it: the walls went into
+    /// that crack and out again, right through the block. In a U1 plate of
+    /// such parts, 2143.6 mm of filament for the reference's 2130.8.
+    #[test]
+    fn walls_two_parts_share_do_not_go_in_between_them() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 1.0]))
+        };
+        let process = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "only_one_wall_top": "0", "detect_thin_wall": "0"}"#;
+        let length = |turn: f32, density: &str| -> f64 {
+            let (sin, cos) = turn.to_radians().sin_cos();
+            let turned =
+                |[x, y, z]: [f32; 3]| [17.0 + x * cos - y * sin, 5.0 + x * sin + y * cos, z];
+            let flat = primitives::cuboid([-6.0, -1.5, 0.0], [5.0, 1.5, 1.0]);
+            let bar = Mesh::from_triangle_soup(
+                flat.into_iter()
+                    .map(|own| own.map(turned))
+                    .collect::<Vec<_>>(),
+            );
+            let mut loaded = loaded_two(&block, &[], &[], Vec::new(), Vec::new());
+            loaded.bodies.push(edge_3mf::Body {
+                solid: bar.clone(),
+                part: Some((0, 1)),
+                ..loaded.bodies[1].clone()
+            });
+            loaded.own[0].volumes.push(OwnVolume {
+                placed: None,
+                kind: PartKind::Normal,
+                name: "bar".into(),
+                filament: Some(1),
+                settings: vec![("sparse_infill_density".into(), density.into())],
+                mesh: Mesh::default(),
+                cut: None,
+            });
+            let sliced = laid(loaded, process);
+            (sliced.walls_by.iter().flatten())
+                .flat_map(|walls| &walls.loops)
+                .map(|wall| {
+                    let points = &wall.polygon.points;
+                    (points.iter().zip(points.iter().cycle().skip(1)))
+                        .map(|(a, b)| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64) * 1e-6)
+                        .sum::<f64>()
+                })
+                .sum()
+        };
+        for turn in [7.0, 19.0, 23.0, 31.0, 37.0, 41.0] {
+            // As one region the two are joined as they are cut.
+            let (one, two) = (length(turn, "15%"), length(turn, "5%"));
+            assert!((one - two).abs() < 0.05, "at {turn}: {one} and {two}");
+        }
     }
 
     /// Where a modifier lies half over another, its two regions share their

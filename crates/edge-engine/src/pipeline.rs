@@ -3082,6 +3082,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let of = |body: &&Body| body.object.is_some() && body.object.as_ref() == places.get(at);
             layers_to(top_of(bodies.iter().filter(of), seen))
         });
+        // Which of the objects a piece of a layer is of.
+        let owner_on = |piece: &ExPolygon, layer: usize| -> Result<usize, edge_clip::ClipError> {
+            if middles.len() < 2 {
+                return Ok(0);
+            }
+            let nested = match &apart {
+                Some(apart) => apart.owner(piece, layer)?,
+                None => None,
+            };
+            Ok(nested.unwrap_or_else(|| crate::resin_wells::plate::owner_of(&middles, piece)))
+        };
         let mut wells = crate::resin_wells::plate::make(
             &crate::resin_wells::plate::Group {
                 plate: plate_settings,
@@ -3092,17 +3103,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 bodies,
                 body_keys: &body_keys,
                 places,
-                owner: &|piece, layer| {
-                    if middles.len() < 2 {
-                        return Ok(0);
-                    }
-                    let nested = match &apart {
-                        Some(apart) => apart.owner(piece, layer)?,
-                        None => None,
-                    };
-                    Ok(nested
-                        .unwrap_or_else(|| crate::resin_wells::plate::owner_of(&middles, piece)))
-                },
+                owner: &|piece, layer| Ok(owner_on(piece, layer)?),
                 counts: match ends.last.is_empty() {
                     true => vec![layers.len()],
                     false => ends.last.iter().map(|last| last + 1).collect(),
@@ -3466,16 +3467,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let present: Vec<usize> = (group.iter().copied())
                     .filter(|member| !share(*member, index).is_empty())
                     .collect();
-                let united;
+                let beside_one_another;
                 let (lays, regions) = match present.as_slice() {
                     [] => (filament, share(filament, index)),
                     [one] => (*one, share(*one, index)),
                     several => {
-                        let all: Vec<ExPolygon> = (several.iter())
+                        beside_one_another = (several.iter())
                             .flat_map(|member| share(*member, index).iter().cloned())
-                            .collect();
-                        united = edge_clip::union_ex(&all).map_err(|e| e.to_string())?;
-                        (densest_of(several), united.as_slice())
+                            .collect::<Vec<_>>();
+                        (densest_of(several), beside_one_another.as_slice())
                     }
                 };
                 // What of the other regions the walls are laid round too, and
@@ -3517,17 +3517,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     lent = edge_clip::union_ex(&lent).map_err(|e| e.to_string())?;
                 }
-                let with_lent;
-                let regions = if lent.is_empty() {
+                let united;
+                let regions = if present.len() < 2 && lent.is_empty() {
                     regions
                 } else {
-                    with_lent = edge_clip::offset(
-                        &[regions, &lent[..]].concat(),
-                        crate::neighbours::SAFETY,
-                        edge_clip::Join::MITER,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    with_lent.as_slice()
+                    let mut own: Vec<&[ExPolygon]> =
+                        present.iter().map(|member| share(*member, index)).collect();
+                    own.push(&lent);
+                    united = crate::neighbours::as_one(&own, &|piece| owner_on(piece, index))
+                        .map_err(|e| e.to_string())?;
+                    united.as_slice()
                 };
                 let height = heights.height_of(index);
                 let walls = &stages[lays].walls;

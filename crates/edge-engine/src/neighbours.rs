@@ -11,6 +11,8 @@
 //! `neighbours_along_overhangs`, `make_perimeters`, since
 //! aceRage/EdgeSlicer#1194).
 
+use std::collections::BTreeMap;
+
 use edge_clip::{ClipError, Join};
 use edge_geom::{Coord, ExPolygon, scaled};
 use rayon::prelude::*;
@@ -225,6 +227,37 @@ pub(crate) fn along_bridges(
     Ok(kept)
 }
 
+/// The pieces of a layer several regions have (`by_region`) as the walls
+/// they share go round them. The walls of an object with pieces of more
+/// than one are laid round all of them grown by [`SAFETY`] to become one
+/// (Layer.cpp `make_perimeters`): where a corner of one region lies on
+/// another's slanting edge, rounding leaves a crack of a nanometre between
+/// them, which would be walled on both sides. Those of an object with one
+/// region alone go round it as it is. `owner` is the object a piece is of.
+pub(crate) fn as_one(
+    by_region: &[&[ExPolygon]],
+    owner: &dyn Fn(&ExPolygon) -> Result<usize, ClipError>,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    // Each object's pieces, the first region it has and whether it has more.
+    let mut objects: BTreeMap<usize, (Vec<ExPolygon>, usize, bool)> = BTreeMap::new();
+    for (region, pieces) in by_region.iter().enumerate() {
+        for piece in *pieces {
+            let (own, first, several) =
+                (objects.entry(owner(piece)?)).or_insert_with(|| (Vec::new(), region, false));
+            own.push(piece.clone());
+            *several |= *first != region;
+        }
+    }
+    let mut united = Vec::new();
+    for (own, _, several) in objects.into_values() {
+        united.extend(match several {
+            true => edge_clip::offset(&own, SAFETY, JOIN)?,
+            false => own,
+        });
+    }
+    Ok(united)
+}
+
 #[cfg(test)]
 mod tests {
     use edge_geom::{Point2, Polygon};
@@ -248,6 +281,35 @@ mod tests {
 
     fn same(found: f64, wanted: f64) {
         assert!((found - wanted).abs() < 1e-3, "{found} for {wanted}");
+    }
+
+    #[test]
+    fn walls_are_laid_round_one_object_at_a_time() {
+        let halves = [block(0.0, 0.0, 5.0, 10.0), block(5.0, 0.0, 10.0, 10.0)];
+        // Another object that stands against the first, all of one region.
+        let beside = block(10.0, 0.0, 20.0, 10.0);
+        let owner = |piece: &ExPolygon| {
+            let middle = piece
+                .contour
+                .points
+                .iter()
+                .map(|point| point.x)
+                .sum::<Coord>()
+                / 4;
+            Ok(usize::from(middle > scaled(10.0)))
+        };
+        let first = [halves[0].clone(), beside.clone()];
+        let made = as_one(&[&first, &halves[1..]], &owner).unwrap();
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[1], beside);
+        let grown = 1e-6 * SAFETY as f64;
+        let wanted = (10.0 + 2.0 * grown).powi(2);
+        assert!((made[0].area_mm2() - wanted).abs() < 1e-7);
+        // One region alone is left as it is, whatever the other object has.
+        assert_eq!(
+            as_one(&[&halves[..1], std::slice::from_ref(&beside)], &owner).unwrap(),
+            first
+        );
     }
 
     const WALL: Coord = 500_000;
