@@ -3006,8 +3006,9 @@ one for the clearance between objects and for their order; brims and skirts
 go round both. Where one has no room the reference's words say so. On the
 U1, Centauri Carbon, X1C and H2D (100 plates: two to six objects, brims,
 rafts, supports, heights to 60 mm, dragged and opted out) the towers stand
-where the reference's do to 0.01 mm and take its plastic to 0.1 %, with its
-changes in its order. Not as the reference: a tower that would stand in its
+where the reference's do to 0.01 mm and take its plastic to 0.1 %, where the
+filaments are changed in the same order (they are but where they differ
+without the towers too). Not as the reference: a tower that would stand in its
 own object's supports or raft, or whose skirt would leave the bed, is
 placed clear of that; with `wipe_tower_no_sparse_layers` every layer is
 laid, as the head would go down beside the finished object; the check for
