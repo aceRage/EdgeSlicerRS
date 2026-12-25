@@ -58,6 +58,9 @@
     seam: { name: t('Seam painting'), key: 'p', one: true, paint: 'seam', icon: 'M8,1.5a6.5,6.5,0,1,0,0.01,0ZM8,1.5v13' },
     fuzzy_skin: { name: t('Paint-on fuzzy skin'), key: 'h', one: true, paint: 'fuzzy_skin', icon: 'M2,13.5l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1M3.5,8.5l7-7l3,3l-7,7' },
     color: { name: t('Color Painting'), key: 'n', one: true, paint: 'color', icon: 'M9.5,1.5l5,5l-7,7l-5-5ZM2.5,8.5l-1,6h6M6,5l5,5' },
+    // GLGizmoTextureDisplacement.cpp: painted like these, a layer at a time;
+    // no key, as there; texture.js.
+    texture: { name: t('Texture displacement'), one: true, paint: 'texture', icon: 'M1.5,5l2-2.5l3,3l3-3l3,3l2-2.5M1.5,9l2-2.5l3,3l3-3l3,3l2-2.5M1.5,13.5h13' },
     // GLGizmoBrimEars.cpp: on one whole copy; ears.js.
     ears: { name: t('Brim Ears'), key: 'e', one: true, ears: true, icon: 'M4,4h8v8h-8ZM4,1.5a2.5,2.5,0,1,0,0.01,0M12,9.5a2.5,2.5,0,1,0,0.01,0' },
     // GLGizmoEmboss.cpp: on a text part, or adding one to the object
@@ -67,6 +70,9 @@
     // GLGizmoSVG.cpp: on a part made of a drawing, opened from its menu and
     // when one is added; no button, as there; svg.js.
     svg: { name: t('SVG'), svg: true },
+    // GLGizmoEdit.cpp: on any part there is, the one that is pointed at; no
+    // key, as there; shaping.js.
+    shape: { name: t('Edit'), shape: true, icon: 'M1.5,6.5l6-2.5l6,2.5l-6,2.5ZM1.5,6.5v5l6,3l6-3v-5M7.5,9v5.5M7.5,6v-4.5M5.5,3l2-2l2,2' },
     // GLGizmoMeasure.cpp and GLGizmoAssembly.cpp: on anything there is, with
     // nothing selected too; measure.js.
     measure: { name: t('Measure'), key: 'u', measure: true, icon: 'M1.5,11l9.5-9.5l3.5,3.5l-9.5,9.5ZM4,8.5l1.5,1.5M6.5,6l2,2M9,3.5l1.5,1.5' },
@@ -173,6 +179,7 @@
       if (GL.texter) GL.texter.init(host, this);
       if (GL.svger) GL.svger.init(host, this);
       if (GL.measurer) GL.measurer.init(host, this);
+      if (GL.shaper) GL.shaper.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
       if (GL.ears) GL.ears.init(host, this);
       if (GL.painter) {
@@ -215,13 +222,13 @@
         redo: button('redo', t('Redo'), `${t('Redo')} [Ctrl+Y]`, ICONS.redo, () => this.step('redo')),
       };
       for (const [tool, { name, key, icon }] of Object.entries(TOOLS).filter(([, each]) => each.icon)) {
-        this.buttons[tool] = button(tool, name, `${name} [${key.toUpperCase()}]`, icon, () => this.setTool(this.tool === tool ? null : tool));
+        this.buttons[tool] = button(tool, name, key ? `${name} [${key.toUpperCase()}]` : name, icon, () => this.setTool(this.tool === tool ? null : tool));
         this.buttons[tool].setAttribute('aria-pressed', 'false');
       }
       const b = this.buttons;
       this.bar = el('div', { className: 'toolbar', id: 'edit-bar' },
-        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, gap(),
-        b.supports, b.seam, b.fuzzy_skin, b.color, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
+        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, b.shape, gap(),
+        b.supports, b.seam, b.fuzzy_skin, b.color, b.texture, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Prepare'));
       this.buttons.arrange.setAttribute('aria-pressed', 'false');
@@ -619,7 +626,7 @@
         return chosen.copies.length === 1;
       }
       if (TOOLS[tool].svg) return Boolean(GL.svger && GL.svger.selected());
-      if (TOOLS[tool].measure) return Boolean(this.data() && this.data().placings.length);
+      if (TOOLS[tool].measure || TOOLS[tool].shape) return Boolean(this.data() && this.data().placings.length);
       const one = Boolean(chosen) && (!TOOLS[tool].one || (chosen.copies.length === 1 && !this.partMode()));
       if (!one || !TOOLS[tool].boolean) return one;
       const object = this.data().objects[chosen.copies[0].object];
@@ -654,6 +661,7 @@
       if (GL.svger && GL.svger.active() && tool !== 'svg') GL.svger.close();
       const { measurer } = GL;
       if (measurer && measurer.active() && tool !== this.tool) measurer.close();
+      if (GL.shaper && GL.shaper.active() && tool !== 'shape') GL.shaper.close();
       if (GL.ears && GL.ears.active() && tool !== 'ears') GL.ears.close();
       if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
@@ -665,6 +673,7 @@
       if (opening && texter) texter.start();
       if (tool === 'svg' && !GL.svger.active()) GL.svger.start();
       if (tool && TOOLS[tool].measure && !measurer.active()) measurer.start(tool);
+      if (tool === 'shape' && !GL.shaper.active()) GL.shaper.start();
     },
 
     // Escape closes the tool that is open before it lets go of what is
@@ -679,6 +688,7 @@
       }
       // Esc lets go of the last pick first ("Cancel a feature until exit").
       if (GL.measurer && GL.measurer.active() && GL.measurer.back()) return true;
+      if (GL.shaper && GL.shaper.active() && GL.shaper.back()) return true;
       if (this.tool) {
         this.setTool(null);
         return true;
@@ -975,6 +985,7 @@
       if (GL.texter && GL.texter.active()) GL.texter.follow();
       if (GL.svger && GL.svger.active()) GL.svger.follow();
       if (GL.measurer && GL.measurer.active()) GL.measurer.follow();
+      if (GL.shaper && GL.shaper.active()) GL.shaper.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
       if (GL.meshTools) GL.meshTools.follow();
@@ -1161,6 +1172,7 @@
     hover(x, y) {
       if (GL.ears && GL.ears.active()) { GL.ears.hover(x, y); return false; }
       if (GL.measurer && GL.measurer.active()) { GL.measurer.hover(x, y); return false; }
+      if (GL.shaper && GL.shaper.active()) { GL.shaper.hover(x, y); return false; }
       const chosen = this.tool && !this.busy ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       const hot = handle ? handle.id : null;
@@ -1188,6 +1200,8 @@
       if (this.tool === 'ears') return GL.ears.grab(x, y, event);
       // "Measure" and "Assemble" take clicks; a drag turns the view.
       if (this.tool && TOOLS[this.tool].measure) return null;
+      // So does "Edit", but for its arrow.
+      if (this.tool === 'shape') return GL.shaper.grab(x, y);
       const chosen = this.tool ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       if (handle && handle.kind === 'face') {
@@ -1277,6 +1291,7 @@
       if (grab.kind === 'cut') { GL.cutter.drag(grab, x, y, event); return; }
       if (grab.kind === 'ears') { GL.ears.drag(grab, x, y); return; }
       if (grab.kind === 'tower') { GL.towers.drag(grab, x, y); return; }
+      if (grab.kind === 'shape') { this.held = grab; GL.shaper.drag(grab, x, y); return; }
       if (!grab.begun && !this.begin(grab)) { grab.cancelled = true; return; }
       const set = (matrixOf) => {
         for (const start of grab.starts) {
@@ -1370,6 +1385,7 @@
       if (grab.kind === 'cut') { GL.cutter.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
+      if (grab.kind === 'shape') { GL.shaper.drop(grab, done); this.stage.frame(); return; }
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
       if (!done) {
         this.revert(grab);
@@ -1425,6 +1441,7 @@
       if (GL.painter && GL.painter.active()) { GL.painter.draw(frame); return; }
       if (GL.meshTools && GL.meshTools.active()) GL.meshTools.draw(frame);
       if (GL.measurer && GL.measurer.active()) { if (this.editing()) GL.measurer.draw(frame); return; }
+      if (GL.shaper && GL.shaper.active()) { if (this.editing()) GL.shaper.draw(frame); return; }
       const chosen = this.tool && this.editing() ? this.chosen() : null;
       if (!chosen) return;
       const r = this.stage.renderer;
@@ -1560,7 +1577,7 @@
     showFields(live = false) {
       // A painting tool has its own panel (paint.js), and so has "Cut"
       // (cut.js).
-      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].measure && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
+      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].measure && !TOOLS[this.tool].shape && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
       this.panel.hidden = !chosen;
       if (!chosen) return;
       const { el } = this.host;

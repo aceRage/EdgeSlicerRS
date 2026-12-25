@@ -25,6 +25,7 @@ mod recipe;
 mod sliced;
 mod svg;
 mod text;
+mod texture;
 mod tower_flush;
 pub use tower_flush::{FLUSH_VOLUMES, zero_flush_volumes};
 mod write;
@@ -67,6 +68,7 @@ pub use text::{
     DescriptorType, EmbossBend, EmbossShape, HorizontalAlign, TextConfiguration, TextVolume,
     VerticalAlign, g17,
 };
+pub use texture::{TextureLayer, Textures};
 pub use write::{
     Layout, REFERENCE_VERSION, SECRETS, Save, Written, identify_numbers, losses, own_settings_text,
     settings_text, write, write_as, write_sliced, write_sliced_to, write_to, write_to_as,
@@ -597,6 +599,7 @@ impl Project {
         }
         airbrush::attach(&mut objects, &mut kept_files);
         svg::attach(&mut objects, &mut kept_files);
+        texture::attach(&mut objects, &mut kept_files);
         let mut kept_plates = std::mem::take(&mut kept_settings.plates).into_iter();
 
         let plates = model_settings

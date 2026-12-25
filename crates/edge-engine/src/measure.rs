@@ -368,7 +368,7 @@ impl Model {
     }
 
     /// The part an anchor is on and where it stands in the scene.
-    fn measure_part(
+    pub(super) fn measure_part(
         &self,
         bed: Option<&Bed>,
         anchor: &Anchor,

@@ -76,3 +76,28 @@
 .paint-pick .unit input { width: 100%; min-width: 0; font-size: var(--size-small); }
 .paint-cost { margin: 0; padding-top: var(--space-2); border-top: 1px solid var(--line-1); color: var(--text-2); font-size: var(--size-small); font-variant-numeric: tabular-nums; }
 .paint-status:empty { display: none; }
+
+/* ---- "Texture displacement" (texture.js) ---- */
+
+.texture-layers { display: grid; gap: 2px; }
+.texture-item { display: flex; align-items: center; gap: 2px; }
+.texture-layer { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; height: auto; padding: 3px; border-color: transparent; background: transparent; text-align: left; }
+.texture-layer[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.texture-layer img, .texture-tile img { display: block; border-radius: var(--radius-s); background: var(--fill-hover); object-fit: cover; }
+.texture-layer img { flex: none; width: 28px; height: 28px; }
+.texture-layer img:not([src]), .texture-tile img:not([src]) { visibility: hidden; }
+.texture-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.texture-bare { flex: none; color: var(--text-3); font-size: var(--size-small); }
+.texture-item > .icon { flex: none; width: 22px; height: 24px; }
+.texture-gallery { flex: none; display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--space-1); max-height: 188px; overflow-y: auto; }
+.texture-tile { width: auto; height: auto; padding: 0; aspect-ratio: 1; overflow: hidden; }
+.texture-tile img { width: 100%; height: 100%; }
+.texture-tile[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.texture-pick { justify-self: end; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* What it is all for stays in sight while the rest scrolls. */
+.texture-end { position: sticky; bottom: calc(-1 * var(--space-3)); display: grid; gap: var(--space-2); margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-2) var(--space-3) var(--space-3); border-top: 1px solid var(--line-1); background: var(--surface-float); }
+.texture-whole { flex-wrap: wrap; }
+.texture-whole button { white-space: nowrap; }
+.texture-bake { display: flex; align-items: center; gap: var(--space-2); }
+.texture-bake .edit-hint { flex: 1; }
+.texture-bake progress { flex: 1; min-width: 0; accent-color: var(--accent); }

@@ -182,6 +182,14 @@ fn converted_project(project: &Project, ctx: &Context, report: &mut Report) -> P
                 own.entries =
                     converted_entries(&own.entries, ctx, report, &format!("part {part_name}"));
                 part.kept = Some(Arc::new(own));
+                // Texture is this app's own, what is painted with it too
+                // (bbs_3mf.cpp l.9326).
+                *part = (0..crate::PaintKind::TEXTURES as u8)
+                    .map(crate::PaintKind::Texture)
+                    .filter(|kind| part.has_paint(*kind))
+                    .fold(part.with_textures(None), |part, kind| {
+                        part.with_paint(kind, &[])
+                    });
             }
         }
     }

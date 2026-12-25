@@ -26,7 +26,7 @@ pub(super) const JSON: [&str; 3] = ["measure_pick", "measure", "measure_edit"];
 
 /// The most triangles of a face the page is sent to show; a larger one is
 /// shown by its edges.
-const MOST_SHOWN: usize = 4000;
+pub(super) const MOST_SHOWN: usize = 4000;
 
 /// Plater.cpp `turn_off_auto_drop_after_lift`.
 const LIFTED: &str = "Auto-Drop is now off for \"%1%\", so it stays where %2% put it. Turn it back on from the right-click menu to put it on the bed.";
@@ -35,7 +35,7 @@ fn fail(why: impl std::fmt::Display) -> String {
     why.to_string()
 }
 
-fn number(args: &Value, name: &str) -> Result<f64, String> {
+pub(super) fn number(args: &Value, name: &str) -> Result<f64, String> {
     args.get(name)
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite())
@@ -62,7 +62,7 @@ fn take_of(args: &Value) -> Result<Take, String> {
     }
 }
 
-fn anchor_json(anchor: &Anchor) -> Value {
+pub(super) fn anchor_json(anchor: &Anchor) -> Value {
     json!({
         "copy": anchor.copy,
         "part": anchor.part,
@@ -83,7 +83,7 @@ fn anchor_json(anchor: &Anchor) -> Value {
     })
 }
 
-fn anchor_of(args: &Value, name: &str) -> Result<Anchor, String> {
+pub(super) fn anchor_of(args: &Value, name: &str) -> Result<Anchor, String> {
     let of = args
         .get(name)
         .filter(|of| of.is_object())

@@ -110,7 +110,7 @@ pub use edge_3mf::{Band, Gap, GapUse, HeightPattern};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
-    RecipeKind, RecipeSheet, TextConfiguration, TextVolume, gcode_md5,
+    RecipeKind, RecipeSheet, TextConfiguration, TextVolume, TextureLayer, Textures, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
 pub use edge_gcode::{PlannedSeam, Seam};
@@ -133,9 +133,11 @@ pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};
 pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlateInfo, open};
 pub use model::SettingChange;
+pub use model::edited;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
 pub use model::measure;
+pub use model::textured;
 pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,

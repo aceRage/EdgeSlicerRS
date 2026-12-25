@@ -181,7 +181,7 @@ impl Session {
 
     /// Starts an operation: the one under way is called off. Answers its
     /// number, the flag that calls it off and where its progress goes.
-    fn mesh_start(&self) -> (u64, Arc<AtomicBool>, Arc<AtomicI32>) {
+    pub(super) fn mesh_start(&self) -> (u64, Arc<AtomicBool>, Arc<AtomicI32>) {
         let mut jobs = lock(&self.mesh_jobs);
         if let Some(running) = jobs.running.take() {
             running.cancel.store(true, Ordering::Relaxed);
@@ -195,6 +195,16 @@ impl Session {
             progress: progress.clone(),
         });
         (jobs.asked, cancel, progress)
+    }
+
+    /// An operation that keeps nothing here is done; whether it was called
+    /// off, or another was asked for meanwhile.
+    pub(super) fn mesh_ended(&self, id: u64, cancel: &AtomicBool) -> Result<(), String> {
+        self.mesh_finish(id, None, cancel).ok();
+        match cancel.load(Ordering::Relaxed) || lock(&self.mesh_jobs).asked != id {
+            true => Err("stopped".into()),
+            false => Ok(()),
+        }
     }
 
     /// Keeps what an operation made, unless it was called off or a later

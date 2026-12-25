@@ -75,11 +75,16 @@ pub mod emboss;
 #[path = "measure.rs"]
 pub mod measure;
 
+#[path = "edited.rs"]
+pub mod edited;
+
 #[path = "orient_job.rs"]
 mod orient_job;
 
 #[path = "mesh_ops.rs"]
 mod mesh_ops;
+#[path = "textured.rs"]
+pub mod textured;
 pub use arrange::{ArrangeOptions, ArrangeScope, Arranged, FillLayout, FillOptions, FillPlan};
 pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{

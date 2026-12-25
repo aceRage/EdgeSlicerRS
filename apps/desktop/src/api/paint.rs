@@ -39,7 +39,7 @@ use edge_engine::{
     Mesh, PaintKind, PartKind, Shape, Sprayed,
     raycast::Tree,
     selector::{
-        Affine, Clip, Cursor, Selector, Shape as Brush, Topology,
+        Affine, Clip, Cursor, Selector, Shape as Brush, Topology, code,
         spread::{Params, Spread},
     },
 };
@@ -101,6 +101,8 @@ pub(super) struct Painter {
     project: u32,
     object: u64,
     kind: PaintKind,
+    /// The one part that is painted; none for all of them.
+    only: Option<u64>,
     /// The highest state the tool keeps: what is painted above it is read
     /// as unpainted (`deserialize` with `max_ebt`).
     max_state: u8,
@@ -143,6 +145,8 @@ fn kind_of(name: &str) -> Result<PaintKind, String> {
         "seam" => PaintKind::Seam,
         "color" => PaintKind::Color,
         "fuzzy_skin" => PaintKind::FuzzySkin,
+        // A layer of texture: "texture" with its slot.
+        "texture" => return Err("slot was not given".into()),
         other => return Err(format!("kind cannot be {other}")),
     })
 }
@@ -312,7 +316,7 @@ impl Painter {
                 });
             }
         }
-        best
+        best.filter(|met| (self.only).is_none_or(|only| self.parts[met.part].id == only))
     }
 }
 
@@ -483,7 +487,14 @@ impl Session {
     fn paint_open(&self, args: &Value) -> Result<Value, String> {
         let started = Instant::now();
         let stage = self.stage_of(args)?;
-        let kind = kind_of(needed(args, "kind")?)?;
+        // Which layer of texture, and of which part: another part of the
+        // object has layers of its own.
+        let slot = (args.get("slot").and_then(Value::as_u64))
+            .filter(|slot| *slot < PaintKind::TEXTURES as u64);
+        let (kind, only) = match (needed(args, "kind")?, slot) {
+            ("texture", Some(slot)) => (PaintKind::Texture(slot as u8), Some(whole(args, "part")?)),
+            (kind, _) => (kind_of(kind)?, None),
+        };
         let copy = whole(args, "copy")?;
         let file = stage
             .file
@@ -506,7 +517,7 @@ impl Session {
         let max_state = match kind {
             PaintKind::Supports => 3,
             PaintKind::Seam => 2,
-            PaintKind::FuzzySkin => 1,
+            PaintKind::FuzzySkin | PaintKind::Texture(_) => 1,
             PaintKind::Color => filaments,
         };
         let parts = self.painted_parts(&file.model, object, kind, max_state);
@@ -521,6 +532,7 @@ impl Session {
             project: stage.id,
             object: object.id(),
             kind,
+            only,
             max_state,
             shape: object.shape().clone(),
             parts,
@@ -612,6 +624,7 @@ impl Session {
     /// - `commit`, `name`: puts the paint into the model as one step of the
     ///   undo history named `name` (`LeftUp`, `RightUp`); with `all`,
     ///   every block is sent again.
+    /// - `paint_all`, `state`, `name`: "Select whole model".
     /// - `erase_all`, `name`: "Erase all painting" (the step "Reset
     ///   selection", as every gizmo names it).
     /// - `gap`, `area` (null to stop): marks what "Gap fill" would fill;
@@ -968,6 +981,21 @@ impl Session {
                     part.selector.unmark_fill();
                 }
                 painter.fill_part = None;
+            }
+            "paint_all" => {
+                let state = u8::try_from(whole(args, "state")?).map_err(|_| "state is too high")?;
+                if state > painter.max_state {
+                    return Err(format!("state {state} is not one this tool paints"));
+                }
+                let code = code::write(&[code::Node::Leaf(state)]);
+                let only = painter.only;
+                for part in &mut painter.parts {
+                    if only.is_none_or(|only| part.id == only) {
+                        let all = 0..part.mesh.triangles.len() as u32;
+                        (part.selector).load_all(all.map(|t| (t, code.as_str())), state);
+                    }
+                }
+                committed = Some(needed(args, "name")?.to_owned());
             }
             "erase_all" => {
                 for part in &mut painter.parts {
