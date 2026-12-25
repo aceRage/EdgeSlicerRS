@@ -39,6 +39,7 @@ fn line(a: (f64, f64), b: (f64, f64), role: Role) -> ExtrusionPath {
 
 fn skirt(x0: f64, y0: f64, x1: f64, y1: f64, role: Role) -> ExtrusionLoop {
     ExtrusionLoop {
+        starts: None,
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,

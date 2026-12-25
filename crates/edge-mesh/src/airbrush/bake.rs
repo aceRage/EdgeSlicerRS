@@ -14,10 +14,7 @@ use super::{
     noise::{hash, threshold},
     paint_hash, sub,
 };
-use crate::{
-    Mesh,
-    selector::code::{self, Node},
-};
+use crate::{Mesh, selector::code};
 
 /// Above about this much covered, specks read as a tone
 /// (`AIRBRUSH_TONE_COVERAGE`).
@@ -247,41 +244,8 @@ impl Cell {
     }
 }
 
-/// A triangle cut in four, `depth` times over, in the order a code has the
-/// pieces when it is written back to front (`image_fill_subdivide`).
-fn leaves_of(corners: [V3; 3], depth: u32, out: &mut Vec<[V3; 3]>) {
-    if depth == 0 {
-        out.push(corners);
-        return;
-    }
-    for child in code::split_corners(corners, 3, 0) {
-        leaves_of(child, depth - 1, out);
-    }
-}
-
 fn middle([a, b, c]: [V3; 3]) -> V3 {
     add(add(a, b), c).map(|v| v / 3.0)
-}
-
-/// The code of leaves cut evenly, those alike put back together
-/// (`encode_collapsed`); none for a triangle left bare.
-fn encoded(states: &[u8]) -> Option<String> {
-    fn push(states: &[u8], out: &mut Vec<Node>) {
-        if states.iter().all(|state| *state == states[0]) {
-            out.push(Node::Leaf(states[0]));
-            return;
-        }
-        out.push(Node::Split {
-            sides: 3,
-            special: 0,
-        });
-        for child in states.chunks(states.len() / 4).rev() {
-            push(child, out);
-        }
-    }
-    let mut nodes = Vec::new();
-    push(states, &mut nodes);
-    (nodes != [Node::Leaf(0)]).then(|| code::write(&nodes))
 }
 
 /// The painted pieces of one triangle, to find a point in.
@@ -565,7 +529,7 @@ pub fn bake(
                 return Vec::new();
             };
             let mut cut = Vec::with_capacity(1 << (2 * depth[at]));
-            leaves_of(mesh.triangle(at), depth[at], &mut cut);
+            code::cut_evenly(mesh.triangle(at), depth[at], &mut cut);
             let mut met = false;
             let mut out: Vec<Leaf> = (cut.iter())
                 .map(|corners| {
@@ -652,7 +616,7 @@ pub fn bake(
             }
             let pieces = Pieces::of(base_of.get(&(at as u32)).copied(), corners);
             let mut cut = Vec::new();
-            leaves_of(corners, depth[at], &mut cut);
+            code::cut_evenly(corners, depth[at], &mut cut);
             let out = (cut.into_iter())
                 .map(|corners| {
                     let p = middle(corners);
@@ -701,14 +665,14 @@ pub fn bake(
                 let baked = if merged.same && was.is_some() {
                     own(was)
                 } else {
-                    encoded(&merged.pure)
+                    code::evenly(&merged.pure)
                 };
                 made.baked.extend(baked.map(|text| (index, text)));
             }
             let paint = if merged.same {
                 now_text
             } else {
-                encoded(&merged.states)
+                code::evenly(&merged.states)
             };
             out.extend(paint.map(|text| (index, text)));
             continue;
@@ -735,7 +699,11 @@ pub fn bake(
             .collect();
         // One it reaches and gives nothing keeps its paint as it is, and is
         // the airbrush's too, so that what is painted there later is known.
-        let baked = if any { encoded(&states) } else { under.clone() };
+        let baked = if any {
+            code::evenly(&states)
+        } else {
+            under.clone()
+        };
         made.owned.push(index);
         made.under.extend(under.map(|text| (index, text)));
         made.baked
@@ -793,8 +761,8 @@ impl Touched {
             fine_depth = depth.max((wanted as u32).min(depth + 2).min(6));
         }
         let (mut fine, mut coarse) = (Vec::new(), Vec::new());
-        leaves_of(corners, fine_depth, &mut fine);
-        leaves_of(corners, depth, &mut coarse);
+        code::cut_evenly(corners, fine_depth, &mut fine);
+        code::cut_evenly(corners, depth, &mut coarse);
         Touched {
             fine,
             coarse,

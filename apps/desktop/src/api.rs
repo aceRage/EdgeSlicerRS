@@ -24,6 +24,7 @@ mod export;
 mod filaments;
 mod flushing;
 mod gcode_pictures;
+mod image_fill;
 mod layout;
 mod max_flow;
 mod measure;
@@ -99,6 +100,8 @@ pub struct Session {
     looks: shaping::Known,
     /// The part that is being sculpted.
     hands: sculpting::Known,
+    /// The picture chosen last for "Apply image fill".
+    image_fill: image_fill::Chosen,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -1226,6 +1229,7 @@ impl Session {
             surfaces: measure::Known::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
+            image_fill: image_fill::Chosen::default(),
             mesh_jobs: Mutex::default(),
             step: Mutex::default(),
             hosts: Hosts {
@@ -1552,6 +1556,7 @@ impl Session {
             name if shaping::JSON.contains(&name) => self.shape_json(name, args),
             name if sculpting::JSON.contains(&name) => self.sculpt_json(name, args),
             name if texture::JSON.contains(&name) => self.texture_json(name, args),
+            name if image_fill::JSON.contains(&name) => self.image_fill_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)
             }

@@ -31,6 +31,7 @@ fn round_wall(cx: f64, cy: f64, r: f64, depth: usize) -> ExtrusionLoop {
     let mut points = on_circle(cx, cy, r, half, 360.0 + half, 128);
     points.pop();
     ExtrusionLoop {
+        starts: None,
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,

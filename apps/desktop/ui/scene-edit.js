@@ -736,6 +736,7 @@
             ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], [t('SVG'), () => this.addSvg(kind, one, x, y)]] : []),
           ],
         }]);
+      const printed = object && object.part_list.find((part) => part.kind === 'part');
       const items = [
         [t('Split'), null, {
           disabled: !target || !target.split.objects,
@@ -756,6 +757,9 @@
         }],
         [`${t('Delete')} Del`, () => this.remove()],
         null,
+        // An object of one part never shows the part menu, and one of several
+        // has its first part filled from here (`Plater::apply_image_fill`).
+        this.imageFill(object && object.id, printed && printed.id, Boolean(printed)),
         // GUI_Factories.cpp `append_menu_item_merge_parts_to_single_part`
         // (`create_extra_object_menu`; the part menu shown,
         // `create_bbl_part_menu`, has none).
@@ -843,6 +847,15 @@
       if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path, ...how }, { part: true })) this.host.remembered.set('model', path);
     },
 
+    // "Apply image fill..." of a part (GUI_Factories.cpp
+    // `append_menu_item_image_fill`; the window is image-fill.js).
+    imageFill(object, part, on) {
+      return [t('Apply image fill...'), () => attempt(() => ImageFills.open(this.host.project().id, object, part)), {
+        disabled: !on || !this.filamentCount(),
+        title: t('Put an image or a gradient on this part, printed with the filaments you allow'),
+      }];
+    },
+
     // The menu of the parts selected (GUI_Factories.cpp
     // `create_bbl_part_menu`, the one the object list shows, and
     // `part_menu`). What the model cannot do yet is left out:
@@ -897,6 +910,7 @@
             [t('To parts'), () => this.split(false), { disabled: !part, title: t('Split the selected object into multiple parts') }],
           ],
         }],
+        this.imageFill(object, ids[0], items.length === 1 && items[0].part.kind === 'part'),
         null,
         [t('Change type'), null, {
           disabled: items.length !== 1,

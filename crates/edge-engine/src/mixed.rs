@@ -19,10 +19,27 @@ use edge_config::{ConfigError, Settings};
 use edge_geom::{ExPolygon, unscaled};
 use edge_paint::Share;
 
+use crate::features::Features;
+
 /// The highest number a filament of the plate has, a mixed one's included.
 pub(crate) fn numbers(plate: &Settings) -> usize {
     let loaded = crate::regions::filaments_in(plate);
     Mixed::read(plate).map_or(loaded, |mixed| mixed.count().max(loaded))
+}
+
+/// The filaments of `features` as [`Features::used`] has them, with the part's
+/// own where one of them is laid by a picture: what the picture leaves bare is
+/// in that ([`crate::picture`]).
+pub(crate) fn used_in(plate: &Settings, features: &Features) -> Vec<usize> {
+    let mut used = features.used();
+    let mixed = Mixed::read(plate).unwrap_or_default();
+    let by_picture =
+        |number: &usize| (mixed.row(*number)).is_some_and(|row| row.turns == Taking::Picture);
+    if used.iter().any(by_picture) && !used.contains(&features.given()) {
+        used.push(features.given());
+        used.sort_unstable();
+    }
+    used
 }
 
 /// The loaded filaments that `filaments` are laid in, each once, lowest first.
@@ -502,11 +519,6 @@ pub(crate) fn notes(
                 .map(|with| format!(" with {with}"))
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));
-        }
-        if row.turns == Taking::Picture {
-            notes.push(format!(
-                "{name}: its picture (ir) is not followed: its filaments are laid in turns"
-            ));
         }
         if bias && (row.inset_a != 0.0 || row.inset_b != 0.0) {
             notes.push(format!(

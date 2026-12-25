@@ -798,7 +798,6 @@ mod tests {
             "has_filament_switcher",
             "host_type",
             "image_fill_detail",
-            "image_fill_params",
             "notes",
             "nozzle_flush_dataset",
             "nozzle_hrc",

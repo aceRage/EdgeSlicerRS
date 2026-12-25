@@ -19,6 +19,7 @@ pub(crate) fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
         Role::Perimeter
     };
     ExtrusionLoop {
+        starts: None,
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,

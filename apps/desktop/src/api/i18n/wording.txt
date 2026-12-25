@@ -1116,6 +1116,47 @@ SVG file is too large to be loaded (limit %1% MB) (%2%).	GUI/Gizmos/GLGizmoSVG.c
 SVG file is too complex to be loaded, it has too many shapes or points (%1%). Simplify it in a vector editor and try again.	GUI/Gizmos/GLGizmoSVG.cpp:564
 Wrap the shape onto the curved surface under it. As a part it stands Depth out of the surface.	GUI/Gizmos/GLGizmoSVG.cpp:2490
 Wrap the shape onto the curved surface under it. As a modifier or cut it reaches Depth into the object, following the surface (a modifier on another filament colours the surface it covers).	GUI/Gizmos/GLGizmoSVG.cpp:2491
+# "Apply image fill" (src/api/image_fill.rs, ui/image-fill.js).
+This image could not be read.	GUI/ImageFillDialog.cpp:367
+(none)	GUI/ImageFillDialog.cpp:92
+The whole part	GUI/ImageFillDialog.cpp:167
+Only where filament %1% is painted	GUI/ImageFillDialog.cpp:169
+Image fill applied: %1% facets, %2% filaments.	GUI/Plater.cpp:33798
+Tick at least one filament.	GUI/ImageFillDialog.cpp:628
+Choose an image, or pick a gradient.	GUI/ImageFillDialog.cpp:630
+%1% filaments in use\n%2% facets at most (subdivision level %3%)	GUI/ImageFillDialog.cpp:633
+Apply image fill	GUI/ImageFillDialog.cpp:61
+Image file	GUI/ImageFillDialog.cpp:83
+Gradient, two colours	GUI/ImageFillDialog.cpp:84
+Gradient, three colours	GUI/ImageFillDialog.cpp:85
+Choose image...	GUI/ImageFillDialog.cpp:91
+Projection	GUI/ImageFillDialog.cpp:111
+Flat, along an axis	GUI/ImageFillDialog.cpp:99
+Wrapped around an axis	GUI/ImageFillDialog.cpp:100
+On all six sides (box)	GUI/ImageFillDialog.cpp:103
+Axis	GUI/ImageFillDialog.cpp:119
+Faces	GUI/ImageFillDialog.cpp:136
+Only the faces it points at	GUI/ImageFillDialog.cpp:126
+Project through (both sides)	GUI/ImageFillDialog.cpp:127
+From the negative side of the axis	GUI/ImageFillDialog.cpp:138
+Mirror so it reads from outside (box)	GUI/ImageFillDialog.cpp:145
+Offset (%)	GUI/ImageFillDialog.cpp:222
+How much of the part the picture covers: 100 % fills the part's box along the image.	GUI/ImageFillDialog.cpp:219
+Scale (%)	GUI/ImageFillDialog.cpp:225
+Keep proportions	GUI/ImageFillDialog.cpp:231
+Repeat	GUI/ImageFillDialog.cpp:235
+Filaments the image may use	GUI/ImageFillDialog.cpp:181
+Apply to	GUI/ImageFillDialog.cpp:178
+Detail (mm)	GUI/ImageFillDialog.cpp:201
+How small a facet the image is allowed to decide, in millimetres. Smaller means more detail and more triangles. 0 keeps the model's own triangles.	GUI/ImageFillDialog.cpp:199
+Nozzle-resolution colour	GUI/ImageFillDialog.cpp:248
+Side walls	GUI/ImageFillDialog.cpp:251
+Side wall method	GUI/ImageFillDialog.cpp:281
+Colour runs along each layer	GUI/ImageFillDialog.cpp:268
+Layer stripes (experimental)	GUI/ImageFillDialog.cpp:269
+Stripe width swing (%)	GUI/ImageFillDialog.cpp:287
+Apply image fill...	GUI/GUI_Factories.cpp:3366
+Put an image or a gradient on this part, printed with the filaments you allow	GUI/GUI_Factories.cpp:3366
 
 # "Texture displacement" (src/api/texture.rs, ui/texture.js).
 Could not load the selected texture.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:3638

@@ -14,6 +14,7 @@ mod row;
 mod share;
 mod split;
 
+pub use colour::blended;
 pub use curve::{Curve, Stop};
 pub use row::{Row, Turns, Way};
 pub use share::{Owed, Part, Pass, share_out};

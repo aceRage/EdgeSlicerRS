@@ -338,6 +338,8 @@ pub(crate) struct Placed {
     /// starts at or beside (see [`Candidate::unsupported`]); without
     /// end where nothing is known of the layer beneath.
     pub(crate) unsupported: f32,
+    /// Whether it goes by where the nozzle was.
+    pub(crate) by_nozzle: bool,
 }
 
 /// The slope a wall may hang out by and still be a good place for a
@@ -897,6 +899,15 @@ impl Plan {
     ) -> Option<Placed> {
         let points = &wall.polygon.points;
         let count = points.len();
+        if let Some(settled) = wall.starts.filter(|start| !start.by_nozzle) {
+            let (edge, start) = seam::project(points, settled.at);
+            return Some(Placed {
+                edge,
+                start: opened_at(points, edge, start),
+                unsupported: settled.unsupported,
+                by_nozzle: false,
+            });
+        }
         let (object, perimeter) = match self.walls.get(&(layer, address(wall))) {
             Some(&(object, perimeter)) => (object as usize, perimeter as usize),
             None => {
@@ -948,6 +959,7 @@ impl Plan {
                 (index, seams.points[index].position)
             }
         };
+        let by_nozzle = perimeter.finalized.is_none() && self.frames[object].seam == Seam::Nearest;
         let candidate = &seams.points[seam_index];
         let unsupported = candidate.unsupported;
         let on_bed = |x: f32, y: f32| Point2 {
@@ -955,28 +967,12 @@ impl Plan {
             y: (f64::from(y) / 1e-6) as i64 + centre.y,
         };
         let seam_point = on_bed(position[0], position[1]);
-        // The loop is opened at one of its own points where the place
-        // is within 1.5 microns of it (`ExtrusionLoop::split_at_vertex`:
-        // "Because the G-code export has 1um resolution, don't generate
-        // segments shorter than 1.5 microns").
         let placed = |(edge, start): (usize, Point2)| {
-            let apart =
-                |corner: Point2| ((corner.x - start.x) as f64).hypot((corner.y - start.y) as f64);
-            let ends = [points[edge], points[(edge + 1) % count]];
-            let nearer = if apart(ends[0]) <= apart(ends[1]) {
-                0
-            } else {
-                1
-            };
-            let start = if apart(ends[nearer]) < 1500.0 {
-                ends[nearer]
-            } else {
-                start
-            };
             Some(Placed {
                 edge,
-                start,
+                start: opened_at(points, edge, start),
                 unsupported,
+                by_nozzle,
             })
         };
         if wall.depth == 0 {
@@ -1044,6 +1040,25 @@ impl Plan {
             (edge, start) = seam::advance(points, edge, start, f64::from(depth) / 1e-6, turned);
         }
         placed((edge, start))
+    }
+}
+
+/// Where a loop is opened for a start on one of its edges: at one of its own
+/// points where that is within 1.5 microns of it
+/// (`ExtrusionLoop::split_at_vertex`: "Because the G-code export has 1um
+/// resolution, don't generate segments shorter than 1.5 microns").
+fn opened_at(points: &[Point2], edge: usize, start: Point2) -> Point2 {
+    let apart = |corner: Point2| ((corner.x - start.x) as f64).hypot((corner.y - start.y) as f64);
+    let ends = [points[edge], points[(edge + 1) % points.len()]];
+    let nearer = if apart(ends[0]) <= apart(ends[1]) {
+        ends[0]
+    } else {
+        ends[1]
+    };
+    if apart(nearer) < 1500.0 {
+        nearer
+    } else {
+        start
     }
 }
 

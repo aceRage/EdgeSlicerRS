@@ -80,7 +80,7 @@ use edge_avoid::Kind;
 use edge_config::FloatOrPercent;
 use edge_extrusion::tower_marks::{LAST_LOOP, PACE_END, PACE_START};
 use edge_extrusion::{
-    Brick, ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, SwapMove, TowerStroke,
+    Brick, ExtrusionLoop, ExtrusionPath, Flow, Landing, Role, SwapMove, TowerStroke, WallStart,
 };
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
@@ -344,6 +344,39 @@ pub struct Layer<'a> {
     /// height (`shared_pass.rs`): their entries, a filament's together and
     /// the lowest layer's first, make one layer of the file.
     pub pass: Option<Pass>,
+}
+
+impl Layer<'static> {
+    /// A layer with nothing on it, its top `z` mm up and `height` mm thick.
+    pub fn empty(z: f64, height: f64) -> Self {
+        Self {
+            z,
+            height,
+            filament: 0,
+            ram: None,
+            enter: &[],
+            before: None,
+            wipe: None,
+            tower: &[],
+            tower_z: None,
+            tower_first: false,
+            time_tower: None,
+            visits: &[],
+            around: &[],
+            support: &[],
+            support_own: &[],
+            support_of: &[],
+            support_islands: &[],
+            loops: &[],
+            islands: &[],
+            paths: &[],
+            shelter: &[],
+            below: &[],
+            landing: None,
+            region: None,
+            pass: None,
+        }
+    }
 }
 
 impl Layer<'_> {
@@ -777,6 +810,86 @@ pub fn planned_seams(
     let (groups, _) = physical(layers, &first.plate.by_object);
     let (plan, _) = seam_plan::Plan::timed(layers, &groups, settings, scene)?;
     Ok(plan.outer_seams(object))
+}
+
+/// A wall as it is laid from where it is opened round to that place again: in
+/// one piece, or in pieces end to end, each of one width, where its width
+/// changes along it. It goes the way its points do.
+pub fn opened(wall: &ExtrusionLoop, start: Point2) -> Vec<ExtrusionPath> {
+    let points = &wall.polygon.points;
+    if points.len() < 3 {
+        return Vec::new();
+    }
+    let (edge, start) = seam::project(points, start);
+    let path = seam::open_at(points, edge, start);
+    if wall.widths.is_empty() {
+        return vec![ExtrusionPath {
+            points: path,
+            role: wall.role,
+            flow: wall.flow,
+            in_turn: false,
+            part: 0,
+        }];
+    }
+    let widths: Vec<f64> = wall.widths.iter().map(|&width| width as f64).collect();
+    let widths = seam::open_widths_at(points, &widths, edge, start);
+    let line = edge_medial::ThickPolyline {
+        points: path,
+        widths: widths
+            .windows(2)
+            .flat_map(|pair| [pair[0], pair[1]])
+            .collect(),
+        open_ends: (true, true),
+    };
+    edge_medial::varying_width(&line, wall.role, &wall.flow)
+}
+
+/// Where each loop of `layers` is opened, layer by layer: what the file
+/// written of the same would do. The corner nearest the nozzle is the one
+/// nearest the bed's, as in [`planned_seams`]. None for a loop too short to
+/// have a seam, and in spiral vase mode, whose loops start where the last
+/// ended.
+pub fn wall_starts(
+    layers: &[Layer<'_>],
+    scene: &SeamScene<'_>,
+    settings: &[PrintSettings],
+) -> Result<Vec<Vec<Option<WallStart>>>, GcodeError> {
+    let Some(first) = layers
+        .first()
+        .and_then(|layer| settings.get(layer.filament))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut starts: Vec<Vec<Option<WallStart>>> = (layers.iter())
+        .map(|layer| vec![None; layer.loops.len()])
+        .collect();
+    if first.spiral.is_some() {
+        return Ok(starts);
+    }
+    let walls = simplify::Thinned::walls(layers, settings, &[]);
+    let layers = &walls.layers(layers, 0)[..];
+    let (groups, _) = physical(layers, &first.plate.by_object);
+    let (plan, _) = seam_plan::Plan::timed(layers, &groups, settings, scene)?;
+    for (at, group) in groups.into_iter().enumerate() {
+        for entry in group {
+            let s = &settings[layers[entry].filament];
+            for (wall, start) in layers[entry].loops.iter().zip(&mut starts[entry]) {
+                if wall.polygon.points.len() < 3 {
+                    continue;
+                }
+                let turned = wall_turned(s, wall);
+                *start =
+                    (plan.place(at, wall, turned, None, s.staggered_inner_seams)).map(|placed| {
+                        WallStart {
+                            at: placed.start,
+                            unsupported: placed.unsupported,
+                            by_nozzle: placed.by_nozzle,
+                        }
+                    });
+            }
+        }
+    }
+    Ok(starts)
 }
 
 /// [`write_timed`] once over; nothing is written where the layers are only
@@ -6975,7 +7088,7 @@ impl Writer<'_> {
         // there, chained with the rest (Fill.cpp `make_fills` gives each
         // of a region's `thin_fills` a collection of its own among its
         // `fills`, which `extrude_infill` chains together).
-        let fill = |path: &ExtrusionPath| path.part != 0 || path.role == Role::GapFill;
+        let fill = |path: &ExtrusionPath| path.of_an_area() || path.role == Role::GapFill;
         // Supports go down together, bodies and dense layers alike, where
         // they are of one filament (`extrude_support` with `erMixed`).
         let support =

@@ -381,7 +381,8 @@ impl ExtrusionPath {
     /// order but each only from its first point: a sparse grid, whose
     /// lines the reference marks as not to be turned (Fill.cpp
     /// `make_fills`, `params.can_reverse = false` for `ipGrid`, and
-    /// FillBase.cpp `set_reverse`).
+    /// FillBase.cpp `set_reverse`). By itself on a stretch of a wall that is
+    /// laid in several, each the way round the wall goes.
     pub const KEPT_WAY: u32 = 1 << 30;
     /// Set on the part number of a bridge laid in waves, each line held by
     /// the one before it: laid before the walls of its island, which hold
@@ -395,6 +396,11 @@ impl ExtrusionPath {
     /// ([`Self::LOOPED`]).
     pub fn looped(&self) -> bool {
         self.part >= Self::LOOPED
+    }
+
+    /// Whether the path is of a numbered area.
+    pub fn of_an_area(&self) -> bool {
+        self.part & !Self::KEPT_WAY != 0
     }
 
     /// Whether the path is laid only from its first point when the lines
@@ -520,6 +526,22 @@ pub struct ExtrusionLoop {
     pub no_seam_gap: bool,
     /// How the wall is laid among others half a layer up.
     pub brick: Brick,
+    /// Where it starts, where that was settled before it is written: beside
+    /// walls that were opened and cut, which say no more where a seam would
+    /// go. None for where the seams are planned to be.
+    pub starts: Option<WallStart>,
+}
+
+/// Where a wall is opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WallStart {
+    pub at: Point2,
+    /// How far the outer wall's line hangs out at the seam the wall starts at
+    /// or beside, in mm; without end where nothing is known of that.
+    pub unsupported: f32,
+    /// Only for want of knowing where the nozzle comes from: a wall that is
+    /// laid whole starts at the corner nearest that after all.
+    pub by_nozzle: bool,
 }
 
 /// A wall laid as one of a course of bricks (`offset_layers`): how far
@@ -685,6 +707,7 @@ mod tests {
                 .to_vec(),
         };
         let wall = ExtrusionLoop {
+            starts: None,
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,

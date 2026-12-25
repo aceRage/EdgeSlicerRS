@@ -47,6 +47,7 @@ impl Followed {
 pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
     let (min, max) = ([0.0; 3], [12.0, 12.0, 2.4]);
     Loaded {
+        pictures: Default::default(),
         bodies: vec![Body {
             solid: Mesh::from_triangle_soup(primitives::cuboid(min, max)),
             negative: None,

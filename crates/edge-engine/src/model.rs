@@ -50,6 +50,8 @@ pub(crate) mod filament_nozzles;
 
 #[path = "height_pattern.rs"]
 mod height_pattern;
+#[path = "image_fill.rs"]
+pub mod image_fill;
 #[path = "item_settings.rs"]
 mod item_settings;
 
@@ -2344,6 +2346,7 @@ impl Model {
                 kept: object.kept.clone(),
             });
         }
+        self.bring_pictures(other);
         Ok(added)
     }
 
