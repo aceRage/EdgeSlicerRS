@@ -503,6 +503,13 @@ pub(crate) fn notes(
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));
         }
+        // `preserve_extruder_order` (ToolOrdering.cpp `collect_extruders`,
+        // l.1346-1370).
+        if mixed.is_grouped(*number) {
+            notes.push(format!(
+                "{name}: its pattern gives each wall turns of its own (mixed_filament_definitions): a layer's filaments are laid in the order that flushes least, where the reference lays the outermost wall's first"
+            ));
+        }
         if row.turns == Taking::Picture {
             notes.push(format!(
                 "{name}: its picture (ir) is not followed: its filaments are laid in turns"

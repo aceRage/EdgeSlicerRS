@@ -142,9 +142,12 @@ fn walls_and_features_take_their_own_turns() {
     let mut model = blocks(&[2.0], "1,2,1,1,50,0,12,21;1,3,1,50");
     let block = ids(&model)[0];
     model.set_filament(None, block, 4).unwrap();
-    let (gcode, _) = sliced(&model, "{}");
+    let (gcode, said) = sliced(&model, "{}");
     let both: BTreeSet<usize> = [1, 2].into();
     assert!(layers(&gcode)[0].iter().all(|layer| *layer == both));
+    // Which of the two goes first is not the pattern's, and that is said.
+    let first = "the outermost wall's first";
+    assert!(said.iter().any(|note| note.contains(first)), "{said:?}");
 
     // Given no filament, it prints in the features' own.
     let model = blocks(&[4.0], "1,2,1,1,50,0,12,21;1,3,1,50");

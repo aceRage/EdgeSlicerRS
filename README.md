@@ -1069,7 +1069,8 @@ Working:
   they look like one colour, numbered after the loaded ones. An object, a
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
-  wall), by height, or as a gradient over the object's height. Adding or
+  wall; which filament a layer starts with is then worked out, not the
+  outermost wall's as in the reference, and noted), by height, or as a gradient over the object's height. Adding or
   deleting a filament moves the rows and what prints in them. With
   `enable_mixed_color_sublayer` (`crates/edge-engine/src/sublayers.rs`,
   MixedSublayer.cpp) every layer has a thinner one of each filament over the
