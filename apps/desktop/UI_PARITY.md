@@ -3082,6 +3082,7 @@ the stroke one step, "Sculpt".
 | "Protect bed contact", "Protect sharp edges" with "Edge angle", the mask with "Clear mask" | `refresh_masks`, MeshSculpt.cpp | **added**; what is held is tinted. **differs**: the side on the bed is the one that is there as the part stands, where the reference takes the lowest side in the part's own frame, so that a turned part has the wrong one; the mask is kept through undo and redo as long as the triangles are the same |
 | "%1% triangles", whether the mesh is fine enough for the brush, "Subdivide to %1% triangles" up to 2,000,000 | `do_subdivide` | **added**, one step ("Subdivide for sculpting"); what is painted is carried over exactly |
 | Painted supports, seams, colours and fuzzy skin stay | `end_stroke` | **added** |
+| A text or an SVG drawing sculpted | `end_stroke` | a plain part from then on, as with "Edit"; undone, it is a text again |
 | "Quad remesh..." | `on_render_input_window` | **not yet**: it needs QuadriFlow |
 
 **Seen** in the page (`--serve`): every brush on a block of 49,152 triangles,
@@ -3090,7 +3091,7 @@ those of the model's own mesh (to a millionth of a millimetre); the mask, the
 bed and the sharp edges held; the keys, the wheel, F and Shift+F, Esc within a
 stroke and a cancelled pointer; undo and redo; a part turned, mirrored, scaled
 unevenly and painted; two copies of one object, two objects of one mesh, two
-parts of one object, a second plate; a part of 502,600 triangles (a stroke of
+parts of one object, a text, a second plate; a part of 502,600 triangles (a stroke of
 twenty steps in 0.25 s, 0.5 s to put it into the model). **Not tried**: the app's own window, a pen, other languages.
 
 ### Repair/Remesh, and the object list's mesh warning
