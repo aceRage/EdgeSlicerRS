@@ -2034,6 +2034,8 @@ Known gap: typed settings (values are text until a stage needs them).
   sharp corner instead, `painted` one wherever the project has a brim ear
   put by hand (the desktop app's "Brim Ears"), whole in a hole too, where
   the reference cuts it to `brim_width`. No brim is laid on the first layer of supports or rafts,
+  nor inside a line of support that closes round it (the foot of a ball
+  gets none, held up from close by, as in the reference),
   on ground the printer keeps clear or off the bed. An
   automatic brim is reckoned with the plate's speeds and for an object as
   a whole; the reference takes speeds set on the object, and each group of
