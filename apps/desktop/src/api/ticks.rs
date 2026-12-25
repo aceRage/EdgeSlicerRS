@@ -370,6 +370,7 @@ impl Session {
                 return Err("the project changed meanwhile; nothing was done".into());
             }
             project.file = Some(next);
+            project.changed += 1;
             project.results.remove(&slot(plate));
             project.failures.remove(&slot(plate));
             if let Some(work) = &project.work

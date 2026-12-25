@@ -1114,6 +1114,11 @@ When scrubbing the layer slider in the sliced preview, render the layers below t
 Dimmed layer brightness	GUI/Preferences.cpp:2658
 %	GUI/Preferences.cpp:2658
 How brightly the dimmed layers are rendered when "Dim lower layers" is on: 99% is barely darkened, 0% renders them black.	GUI/Preferences.cpp:2659
+Reopen the open projects at the next start	GUI/Preferences.cpp:2527
+When EdgeSlicer closes with several projects in the project strip, they come back at the next start as they were, unsaved changes included.	GUI/Preferences.cpp:2528
+Auto slice after changes	GUI/Preferences.cpp:2891
+If enabled, EdgeSlicer slices again by itself whenever a slicing-related setting changes.	GUI/Preferences.cpp:2892
+Delay in seconds before auto slicing starts, allowing multiple edits to be grouped. Use 0 to slice immediately.	GUI/Preferences.cpp:2893
 median	GUI/GCodeViewer.cpp:4148
 Within 2 s of median	GUI/GCodeViewer.cpp:4153
 Layers counted	GUI/GCodeViewer.cpp:4157
@@ -1527,6 +1532,8 @@ Left nozzle only area
 Right nozzle only area
 Collapse all groups
 Drag to widen or narrow the sidebar; double-click for its usual width
+Delay
+"%s" could not be reopened: %s. Its copy is kept: %s
 EdgeSlicerRS
 Expand all groups
 Filaments on this nozzle: %s

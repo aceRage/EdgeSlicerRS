@@ -120,7 +120,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   Preview. New, open, switch (a click, Ctrl+PgDn / Ctrl+PgUp), drag to
   reorder, close; a dot on a project whose choices would be lost, a tick
   on one that is sliced. A slice goes on while another project is looked
-  at or sliced.
+  at or sliced. With "Reopen the open projects at the next start"
+  (Preferences, off unless asked for) the app starts with the projects
+  that were open when it was closed.
 - **Prepare**: the printer, picked as in the C++ application from the
   printers added (one row for each model, its nozzles under "Diameter"),
   or the project's own; a filament preset for each filament the file
@@ -139,7 +141,8 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   object, one of its parts, or a plate. Objects and their parts are
   edited there as in the C++ application (moved, turned, scaled,
   mirrored, split, deleted, renamed, given filaments; parts changed in
-  kind and added; section 13 of `UI_PARITY.md`). An STL or a 3MF opens
+  kind and added; copies made objects of their own; section 13 of
+  `UI_PARITY.md`). An STL or a 3MF opens
   as a project; "Save Project" and "Save Project as..." write it as a
   3MF the C++ application opens as its own, asking first about anything
   its file held that would not be kept (section 15).
@@ -157,7 +160,8 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   presets' prices; and, kept apart,
   what is wrong with this print, what was settled without being asked,
   and the settings the profile turns on that this engine does not follow
-  yet. "Slice plate" or "Slice all", and the print button: "Export
+  yet. "Slice plate" or "Slice all", or by itself a while after each
+  change ("Auto slice after changes"); and the print button: "Export
   G-code file", which writes the file the command line writes, or
   "Print", which sends those same bytes to the printer ("Upload" or
   "Upload and Print", and the "Print host upload queue").

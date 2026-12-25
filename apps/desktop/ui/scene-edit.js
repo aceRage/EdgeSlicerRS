@@ -848,6 +848,9 @@
         [t('Color Pattern...'), () => window.ColorPattern.show([...new Set(copies.map((copy) => data.objects[copy.object].id))]), { title: t('Color bands of the object by height: start, band height, gap, repeat and a filament sequence') }],
         null,
         [`${t('Clone')} Ctrl+K`, () => window.LayingOut.clone([...selection])],
+        // GUI_Factories.cpp `append_menu_item_instance_to_object`, for
+        // copies of an object that has more than one.
+        ...this.apart(copies),
         // GUI_Factories.cpp `append_menu_item_fill_bed`.
         [t('Fill bed with copies'), () => window.attempt(() => window.LayingOut.fill()), { disabled: window.LayingOut.fillable() === null, title: t('Fill the remaining area of bed with copies of the selected object') }],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
@@ -1032,6 +1035,17 @@
       }
       menu.push(...window.SupportGroups.menuItem(object, items, sets));
       this.host.menu(x, y, menu);
+    },
+
+    // Copies of one object made an object of their own, or, all of them,
+    // one each (GUI_ObjectList.cpp `split_instances`).
+    apart(copies) {
+      const [first] = copies;
+      if (!first || copies.some((copy) => copy.object !== first.object)) return [];
+      const all = this.data().placings.filter((copy) => copy.object === first.object).length;
+      if (all < 2) return [];
+      const label = copies.length === all ? t('Set as individual objects') : t('Set as an individual object');
+      return [[label, () => this.commit({ op: 'set_apart', copies: copies.map((copy) => copy.id) })]];
     },
 
     // "Convert from inches" and its fellows (GUI_Factories.cpp

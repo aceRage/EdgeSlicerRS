@@ -42,6 +42,7 @@ mod prefs;
 mod preset_files;
 mod presets;
 mod reloading;
+mod reopening;
 mod save;
 mod scene;
 mod sculpting;
@@ -193,6 +194,8 @@ struct Project {
     view: Value,
     /// Counts its slices, so a late answer is not taken for a new one.
     run: u64,
+    /// Counts the changes to what it would be sliced with.
+    changed: u64,
     /// Its slice, running or last run.
     work: Option<Arc<Work>>,
     /// The plates sliced, by number; 0 for a file without plates.
@@ -668,6 +671,7 @@ impl Project {
             tab: "prepare",
             view: json!({}),
             run: 0,
+            changed: 0,
             work: None,
             results: BTreeMap::new(),
             failures: BTreeMap::new(),
@@ -788,6 +792,7 @@ impl Project {
 
     /// Lets go of every slice: what it would be sliced with has changed.
     fn forget(&mut self) {
+        self.changed += 1;
         if let Some(work) = &self.work {
             work.cancel.store(true, Ordering::Relaxed);
         }
@@ -816,6 +821,7 @@ impl Project {
             "tab": self.tab,
             // Counts the edits to its model, for what is drawn of it.
             "revision": self.history.revision(),
+            "changed": self.changed,
             "slicing": self.slicing(),
             "plates_with_objects": sliceable.len(),
             "plates_sliced": sliceable
@@ -1570,6 +1576,7 @@ impl Session {
             name if menu::JSON.contains(&name) => self.menu_json(name, args),
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
+            name if reopening::JSON.contains(&name) => self.reopening_json(name),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
             name if towers::JSON.contains(&name) => self.object_towers(args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),

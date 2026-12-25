@@ -285,7 +285,7 @@ does with each option.
 | Its first tile: "Slice all" with sliced/total while some are not sliced, then "All Plates" / "Stats", which opens "Statistics of All Plates" (each filament's use, "Total time:", "Total cost") | l.11656–11730, `render_all_plates_stats` l.3295 | **added**: the tile in both states; the statistics list each plate's filament and time and their totals, then each filament's use over the plates and "Total cost:", which opens as "Cost:" does |
 | Canvas warnings: paths beyond the plate, beyond the height, conflicting paths | GLCanvas3D.cpp l.12998 | **differs**: the engine refuses to write G-code with toolpaths off the bed; the reason is shown under "About this print" |
 | Printing a plate whose paths cross | the reference only shows it in red over the canvas (`_set_warning_notification`, `GCodeConflict`) and prints | **differs** (the owner's choice): "Print" in all its forms, and exporting the G-code or a sliced 3MF, first ask with OK and Cancel, Cancel the default, naming the two objects, or the prime tower, the layer and its height. The session asks (`src/api/crossing.rs`): `export`, `export_sliced`, `bambu_connect_send`, `bambu_send` and `print_send` answer `{ crossing }` until they are given its `slice`, a number each slice has of its own |
-| "Auto slice after changes" | Preferences.cpp l.2135 | **not yet** |
+| "Auto slice after changes", with its delay in seconds | Preferences.cpp l.2891; Plater.cpp `schedule_auto_reslice_if_needed` l.17740 | **added** (`auto-slice.js`; off until asked for): while Preview is shown, the plate shown is sliced again when something it is sliced with has changed (`changed` in the strip's lines counts that), changes within the delay making one slice; a slice still running is given up first. **better**: a pause or a filament change set on the layer slider, and Undo, count as changes too; the C++ goes by the settings alone |
 | "Dim lower layers in the G-code preview", "Dimmed layer brightness" | Preferences.cpp l.2656 | **added** in 3D (section 10) |
 | "Export Toolpaths as OBJ" | MainFrame.cpp l.4417 | **not yet** |
 
@@ -878,7 +878,7 @@ Read from `ProjectStrip.cpp/.hpp`, `ProjectSessions.hpp` and their uses in
 | The right edge is dragged to widen the strip: 88 to 200, names alone at least 120; remembered | `StripLayout`, `on_motion`, `project_strip_width` | **added**, remembered by the page |
 | The chevron folds the strip to a 24 wide rail: New and Open stacked, a mark for each project (filled for the active one, a ring when sliced, the unsaved dot); remembered | `set_collapsed`, `on_paint` | **added** |
 | Closing the window with several projects open: one dialog, "Unsaved projects", "These projects have unsaved changes. Save the ticked ones before closing?", every unsaved one ticked, "Save" / "Don't save" / "Cancel"; with one project, "EdgeSlicer - Save": "The current project has unsaved changes, save it before continue?" (Yes / No / Cancel) | `confirm_close_all`, MainFrame.cpp l.604, Plater.cpp `close_with_confirm` l.25050 | **added** in the window: it is held open while a project is unsaved (`unsaved`), the page asks in these words ("EdgeSlicerRS - Save"), saves what is ticked and then closes it. **not yet**: "Remember my choice."; in a browser (`--serve`) nothing is asked, the session outliving the page |
-| "Reopen the open projects at the next start" (off unless asked for): the projects written out at exit and read back | `save_session_for_restart`, `restore_session`, `SessionManifest` | **not yet**: projects can be written now (section 15); the preference and the manifest are not built. Reloading the page (`--serve`) does find every project as it was, the session being the server's |
+| "Reopen the open projects at the next start" (off unless asked for): the projects written out at exit and read back | `save_session_for_restart`, `restore_session`, `SessionManifest` | **added** (`reopening.rs`): as the window closes, every project with something in it is written to `session` beside the settings, unsaved changes and all; the next start opens them as they were (name, the file it saves to, whether changed, plate, order, the one shown) and lets go of the copies. The plates slice again, as there. A project opened meanwhile stays in front. **better**: one project alone comes back too (the C++ wants two); a copy that cannot be opened is named and left where it is (there: a line in the log, and the copy is deleted). Not with `--serve`, which nothing closes |
 | Project files opened from Explorer / Finder go into the strip ("Open project files from Explorer / Finder in": "New project tab" / "The current project") | `open_files_from_shell`, GUI_App.cpp l.9202 | **added** for a file named when the app is started (`startup`, **had**). **not yet**: a file handed to an app that is already running |
 
 ## 6. Shortcuts
@@ -2453,6 +2453,7 @@ undo history.
 | `rename` | `object`, `name` | | "Rename Object" |
 | `printable` | `copies: [id]`, `value` | | "Set Printable" / "Set Unprintable" |
 | `reorder` | `object`, `to`; `part?` | the object to the place of object `to`, which is on the same plate; with `part`, that part to the place of the object's part `to`, of the same type | "Object order changed" |
+| `set_apart` | `copies: [id]`, of one object with several | they become an object of their own, where they stand; all of them named, each after the first its own | "Instances to Separated Objects" |
 | `auto_drop` | `objects: [id]`, `value` | "Auto-Drop" of the objects; turned on, what hangs over the bed is stood on it | "Turn Auto-Drop on" / "Turn Auto-Drop off" |
 | `drop` | `copies: [id]`, `parts?: [id]` (of the one copy named), `shift?` | "Drop": the copies, or the parts within their object, move along Z together until the lowest point of them touches the bed, also with "Auto-Drop" off; `shift` for the list's mark | "Move Object" / "Shift objects to bed" |
 | `assemble` | `copies: [id]` | the objects of the copies made one, "Assembly", each part where it stood; an object of a cut is refused | "Assemble" |
@@ -2531,7 +2532,7 @@ sequence is not the project's, as the reference does (ArrangeJob.cpp
 | Del or Backspace deletes what is selected | `Plater::remove_selected` l.25120, GUI_ObjectList.cpp l.4586 | **added** |
 | The list and the canvas show one selection | `ObjectList::update_selections`, `update_selections_on_canvas` | **added**, both ways, parts as well as objects |
 | Selection modes: instances or volumes, one at a time; Alt picks the volume mode for a click (`set_volume_selection_mode(evt.AltDown() ? Volume : Instance)`), Alt+Shift adds a volume of the same instance or takes it away | GLCanvas3D.cpp l.6444–6510, `Selection::add_volumes` | **added**: Alt with a click selects the part under the pointer (picked by drawing that copy's parts each in a colour of its own), Alt+Shift adds or takes away a part of the same copy, a click without Alt selects the object again. The part is marked as the object is, its outline and the corners of its box. Parts are of one object; while they are selected, nothing else is |
-| The right button: the object's menu ("Delete", "Clone", "Printable", "Rename", "Fill bed with copies", "Set as an individual object", "Mirror", "Split", the settings…) | `GUI_Factories.cpp` l.649–1181 | **added**: "Delete" [Del], "Clone" [Ctrl+K], "Printable", "Rename", "Fill bed with copies", and the "Split" and "Mirror" sub-menus (below); "Repair/Remesh" and "Simplify Model" (section 13, "Repair/Remesh" and "Simplify"). **not yet**: the rest (see "Left for later") |
+| The right button: the object's menu ("Delete", "Clone", "Printable", "Rename", "Fill bed with copies", "Set as an individual object", "Mirror", "Split", the settings…) | `GUI_Factories.cpp` l.649–1181 | **added**: "Delete" [Del], "Clone" [Ctrl+K], "Set as an individual object" ("Set as individual objects" with every copy selected) for copies of an object that has more than one, as a project file can bring them; there it is the menu of a copy, "Printable", "Rename", "Fill bed with copies", and the "Split" and "Mirror" sub-menus (below); "Repair/Remesh" and "Simplify Model" (section 13, "Repair/Remesh" and "Simplify"). **not yet**: the rest (see "Left for later") |
 | Ctrl+C / Ctrl+V copy and paste objects; Ctrl+K "Clone" asks how many | `Plater::copy_selection_to_clipboard` l.29941, `paste_from_clipboard`, `clone_selection` l.29965 | **added**: Ctrl+C keeps what is selected as it is then, objects or parts of one; Ctrl+X takes it away besides; Ctrl+V puts the objects on the plate shown, or the parts into the object selected. **differs**: the clipboard is the session's, one for all its open projects, so that objects and parts go from one to another (in the reference each project's view has its own); several copies of one object are pasted beside each other, not all in one place; parts pasted into an object that is turned or sized stand beside it, not off by its turn |
 | A clone or a paste is put on a free place found by the arranger | `Plater::find_new_position` l.16128, `Selection::paste_objects_from_clipboard` l.3384 | **differs**: the free place nearest what it was made of, by the boxes round the copies, 6 mm apart; beside the plates when the plate has no room |
 
@@ -3491,7 +3492,6 @@ calls `brim_ears` and the edits of that name.
 | "Lay on face": its second mode, "Face under cursor" (any flat face under the pointer, recessed ones too, and Alt to use it for a moment), and laying one part of an object on a face | the first needs the page to grow a flat face from the triangle under the pointer (`grow_flat_face`) and to warn of a recessed one; the second, the faces of one part (`scene_faces` for a part) and a turn of the part within its object |
 | "Split" > "By painted colour" ("Convert the part's colour painting into separate parts, one per filament") | cutting a mesh along its painted borders, which the engine does only layer by layer while slicing |
 | The other instances of an object taking a mirror or a turn of the object too | instances kept alike, which no tool here does yet (a part's edits are every instance's, as in the C++) |
-| "Set as an individual object" | nothing; copying and pasting parts: **added** (`paste`). A modifier's and a part's own settings are set on their pages (eighteenth pass) |
 | "Center" and "Drop" for an object; "Hide" / "Show" of a part | nothing; not built in this pass |
 | Saving the project with its edits | **added**: section 15 |
 | The glow round what is selected, the red background while something is over the edge, the ticks of the rotate ring | nothing; they are looks, left for a pass on the stage's own drawing |
@@ -4614,9 +4614,6 @@ run from here), Bambu Connect taking the URL, the window's `hand_off` (not click
 
 - The project's own cover picture when it is saved (pictures are drawn
   for the sliced file only).
-- Reading back, or keeping, what a project is saved with beyond the file:
-  "Reopen the open projects at the next start", recent projects, crash
-  backups.
 
 ### Errors found in the C++
 
@@ -5209,7 +5206,8 @@ nothing).
 | General / Layerling, Model browser | | not shown |
 | General / Project | "Load Behaviour" | **added**: what a project file dropped, or imported, is taken for |
 | General / Project | "Open project files from Explorer / Finder in" | not yet: files from Finder are not opened |
-| | "Reopen the open projects at the next start", "Maximum open projects" | not yet: the strip is not kept between runs; at most `MAX_OPEN` (section 5) |
+| | "Reopen the open projects at the next start" (`project_strip_restore_session`, off) | built (section 5): `session_keep` as the window closes (how many were `kept`, and the names of those that `failed`, with why), `session_reopen` at the start (the strip, the ids `reopened`, and of each that `failed` its name, the error and where its copy is) |
+| | "Maximum open projects" | not yet: at most `MAX_OPEN` (section 5) |
 | | "Maximum recent files" (`max_recent_count`, 0 to 10000) | built: the recent list holds at most this many, cut at once when it is lowered (`set_max_recent_count`) |
 | | "Add model files (stl/step) to recent file list." (`recent_models`) | built: an STL, OBJ or STEP opened as a project goes in the list too |
 | | "Clear my choice on the unsaved projects.", "No warnings when loading 3MF with modified G-code" | not shown: no such choice or warning here |

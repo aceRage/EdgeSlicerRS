@@ -2224,6 +2224,57 @@ impl Model {
         Ok(())
     }
 
+    /// Makes some of an object's copies an object of their own; with all of
+    /// them named, each after the first its own (GUI_ObjectList.cpp
+    /// `split_instances`). They stand where they stood, and come last in
+    /// the list and on their plates, as new objects do.
+    pub fn set_apart(&mut self, copies: &[u64]) -> Result<(), Failure> {
+        let mut at = (copies.iter())
+            .map(|copy| self.copy_at(*copy))
+            .collect::<Result<Vec<_>, _>>()?;
+        at.sort_unstable();
+        at.dedup();
+        let Some(&(object, _)) = at.first() else {
+            return Err(refused("nothing was named to set apart"));
+        };
+        if at.iter().any(|(other, _)| *other != object) {
+            return Err(refused("the copies are of several objects"));
+        }
+        let held = &mut self.objects[object];
+        if held.copies.len() < 2 {
+            return Err(refused("the object has one copy"));
+        }
+        let all = at.len() == held.copies.len();
+        let (mut stay, mut leave) = (Vec::new(), Vec::new());
+        for (place, copy) in std::mem::take(&mut held.copies).into_iter().enumerate() {
+            let named = at.iter().any(|(_, named)| *named == place);
+            if named && !(all && place == 0) {
+                leave.push(copy);
+            } else {
+                stay.push(copy);
+            }
+        }
+        held.copies = stay;
+        let held = held.clone();
+        let ids: Vec<u64> = leave.iter().map(|copy| copy.id).collect();
+        let own = if all {
+            leave.into_iter().map(|copy| vec![copy]).collect()
+        } else {
+            vec![leave]
+        };
+        self.objects
+            .extend(own.into_iter().map(|copies| ModelObject {
+                id: fresh(),
+                copies,
+                ..held.clone()
+            }));
+        for plate in &mut self.plates {
+            // The others first, each lot as it was.
+            plate.order.sort_by_key(|copy| ids.contains(copy));
+        }
+        Ok(())
+    }
+
     /// Puts a part at another's place among its object's parts
     /// (GUI_ObjectList.cpp `OnDrop`): both of one kind, since the kinds
     /// keep their places (`can_drop`). Where parts of one kind overlap the

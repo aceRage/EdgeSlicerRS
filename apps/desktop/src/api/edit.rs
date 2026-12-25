@@ -279,6 +279,9 @@ fn settle(project: &mut Project, before: Option<&File>) {
         };
         matches!((of(&was), of(&now)), (Some(a), Some(b)) if a == b)
     };
+    if was != now {
+        project.changed += 1;
+    }
     project.results.retain(|slot, _| same(slot));
     project.failures.retain(|slot, _| same(slot));
     if was != now
@@ -1360,6 +1363,12 @@ impl Session {
                     None => model.move_object(object, to).map_err(failed)?,
                 }
                 outcome.name = "Object order changed".into();
+            }
+            // "Set as an individual object" (GUI_ObjectList.cpp
+            // `split_instances`).
+            "set_apart" => {
+                model.set_apart(&ids(args, "copies")?).map_err(failed)?;
+                outcome.name = "Instances to Separated Objects".into();
             }
             "auto_drop" => {
                 let value = args

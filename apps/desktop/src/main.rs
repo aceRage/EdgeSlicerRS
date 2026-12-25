@@ -235,9 +235,22 @@ fn hand_off(connect: Option<String>, page: Option<String>, studio: Option<String
     }
 }
 
+/// Keeps the open projects for the next start, if Preferences say so.
+fn keep_projects(session: &Arc<Session>) {
+    match session.call("session_keep", &json!({})) {
+        Ok(kept) => {
+            for failed in kept["failed"].as_array().into_iter().flatten() {
+                eprintln!("not kept for the next start: {failed}");
+            }
+        }
+        Err(error) => eprintln!("the open projects were not kept: {error}"),
+    }
+}
+
 /// Closes the window once the page has asked about what is unsaved.
 #[tauri::command]
-fn close_window(window: tauri::Window) {
+fn close_window(window: tauri::Window, session: tauri::State<'_, Arc<Session>>) {
+    keep_projects(&session);
     let _ = window.destroy();
 }
 
@@ -288,6 +301,8 @@ fn main() {
                 if unsaved > 0 {
                     api.prevent_close();
                     let _ = window.emit("close-requested", ());
+                } else {
+                    keep_projects(&asking);
                 }
             }
         })

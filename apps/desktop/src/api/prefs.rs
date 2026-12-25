@@ -351,12 +351,37 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
                 default: "300",
                 under: Some("autosave_switch"),
             },
+            flag(
+                super::reopening::REOPEN,
+                "Reopen the open projects at the next start",
+                "When EdgeSlicer closes with several projects in the project strip, they come back at the next start as they were, unsaved changes included.",
+                false,
+            ),
         ],
     ),
     (
         "Slicing",
-        // Preferences.cpp l.2945 on.
+        // Preferences.cpp l.2891, l.2945 on.
         &[
+            flag(
+                "auto_slice_after_change",
+                "Auto slice after changes",
+                "If enabled, EdgeSlicer slices again by itself whenever a slicing-related setting changes.",
+                false,
+            ),
+            Pref {
+                key: "auto_slice_change_delay_seconds",
+                label: "Delay",
+                tip: "Delay in seconds before auto slicing starts, allowing multiple edits to be grouped. Use 0 to slice immediately.",
+                kind: Kind::Number {
+                    least: 0.0,
+                    most: 86_400.0,
+                    whole: true,
+                    unit: "Second",
+                },
+                default: "0",
+                under: Some("auto_slice_after_change"),
+            },
             flag(
                 "auto_arrange",
                 "Auto arrange plate after cloning",

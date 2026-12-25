@@ -1204,6 +1204,7 @@ async function refreshHeld() {
 
 function showButtons() {
   const project = state.project;
+  AutoSlice.look(project);
   const onPlater = state.tab !== 'device';
   const plates = sliceable(project).filter((plate) => !heldBack(plate));
   const busy = slicingNow();
@@ -2921,6 +2922,18 @@ document.addEventListener('keydown', (event) => {
 
 // ---- start ----
 
+// "Reopen the open projects at the next start": those of the run before.
+async function reopenProjects() {
+  const answer = await call('session_reopen');
+  if (answer.reopened.length) {
+    await applyListing(answer);
+    await showProject();
+  }
+  if (answer.failed.length) {
+    say(answer.failed.map(({ name, error, copy }) => fmt(t('"%s" could not be reopened: %s. Its copy is kept: %s'), name, error, copy)).join('\n'), true);
+  }
+}
+
 (async () => {
   showStripShape();
   initPrinters();
@@ -2932,6 +2945,7 @@ document.addEventListener('keydown', (event) => {
     await applyListing(await call('projects'));
     const { model } = await call('startup');
     if (model) await openProject(model);
+    await reopenProjects();
     // With no printer added yet, the printer selection opens by itself.
     await firstRun();
     await Prefs.offerBackups();
