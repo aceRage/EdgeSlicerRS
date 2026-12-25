@@ -3086,12 +3086,12 @@ the stroke one step, "Sculpt".
 
 **Seen** in the page (`--serve`): every brush on a block of 49,152 triangles,
 turned about with Ctrl and with Shift; the triangles shown after each stroke
-those of the model's own mesh (to a millionth of a millimetre); the mask, the bed and the sharp edges held; the keys, the
-wheel, F and Shift+F, Esc within a stroke and a cancelled pointer; undo and
-redo; a part turned, mirrored, scaled unevenly and painted; two copies of one
-object, two objects of one mesh, two parts of one object, a second plate; a
-part of 502,600 triangles (a stroke of twenty steps in 0.25 s, 0.5 s to put it
-into the model). **Not tried**: the app's own window, a pen, other languages.
+those of the model's own mesh (to a millionth of a millimetre); the mask, the
+bed and the sharp edges held; the keys, the wheel, F and Shift+F, Esc within a
+stroke and a cancelled pointer; undo and redo; a part turned, mirrored, scaled
+unevenly and painted; two copies of one object, two objects of one mesh, two
+parts of one object, a second plate; a part of 502,600 triangles (a stroke of
+twenty steps in 0.25 s, 0.5 s to put it into the model). **Not tried**: the app's own window, a pen, other languages.
 
 ### Repair/Remesh, and the object list's mesh warning
 
