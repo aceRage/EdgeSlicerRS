@@ -33,7 +33,7 @@ use edge_3mf::{
     PlateKept, Project,
 };
 use edge_config::Settings;
-use edge_mesh::{Transform, hull::Hull};
+use edge_mesh::{Transform, airbrush::Field, hull::Hull};
 
 #[path = "save.rs"]
 mod save;
@@ -48,6 +48,8 @@ pub(crate) mod filaments;
 #[path = "filament_nozzles.rs"]
 pub(crate) mod filament_nozzles;
 
+#[path = "height_pattern.rs"]
+mod height_pattern;
 #[path = "item_settings.rs"]
 mod item_settings;
 
@@ -74,14 +76,19 @@ mod orient_job;
 
 #[path = "mesh_ops.rs"]
 mod mesh_ops;
-pub use arrange::{ArrangeOptions, ArrangeScope, Arranged};
+pub use arrange::{ArrangeOptions, ArrangeScope, Arranged, FillLayout, FillOptions, FillPlan};
 pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
     FaceHit, Groove, Prepared, connector_mesh,
 };
+pub use edge_arrange::FILL_CAP;
 pub use filaments::{FlushBasis, MAX_FILAMENTS, NEXT_COLOURS};
+pub use height_pattern::{
+    Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,
+    pattern_changes, pattern_clashes, pattern_edits, pattern_owns, pattern_problem,
+};
 pub use item_settings::SettingChange;
 pub use mesh_boolean::{BooleanFailure, ObjectBoolean};
 pub use mesh_ops::{MeshErrors, open_edges};
@@ -390,6 +397,11 @@ pub struct ModelObject {
 }
 
 impl ModelObject {
+    /// Whether a cut made it (`ModelObject::is_cut`).
+    pub fn is_cut(&self) -> bool {
+        (self.kept.as_deref()).is_some_and(|kept| kept.cut_id().is_some())
+    }
+
     /// A number that stays this object's through every edit.
     pub fn id(&self) -> u64 {
         self.id
@@ -541,6 +553,18 @@ pub struct PlateStamp {
     copies: Vec<(u64, [u64; 12])>,
     /// A bare model, which slicing puts in the middle of the bed.
     lone: bool,
+}
+
+/// A part's paint, and with [`Model::set_airbrush`] the field it is of.
+type PaintedPart<'a> = (u64, &'a [(u32, String)], Option<Option<Arc<Field>>>);
+
+/// What the Airbrush leaves on a part ([`Model::set_airbrush`]).
+#[derive(Clone, Debug)]
+pub struct Sprayed {
+    pub part: u64,
+    /// The part's whole paint, the field's specks in it.
+    pub codes: Vec<(u32, String)>,
+    pub field: Option<Arc<Field>>,
 }
 
 /// A part to add to an object: see [`Model::add_part`].
@@ -1465,20 +1489,54 @@ impl Model {
         kind: PaintKind,
         parts: &[(u64, Vec<(u32, String)>)],
     ) -> Result<bool, Failure> {
+        let parts: Vec<_> = (parts.iter())
+            .map(|(id, codes)| (*id, codes.as_slice(), None))
+            .collect();
+        self.paint_parts(bed, object, kind, &parts)
+    }
+
+    /// Paints an object's parts with what the Airbrush made of a field, and
+    /// keeps that field with each (none takes it away)
+    /// (GLGizmoMmuSegmentationAirbrush.cpp `airbrush_commit_bake`,
+    /// `airbrush_clear_fields`). False when nothing changed.
+    pub fn set_airbrush(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        parts: &[Sprayed],
+    ) -> Result<bool, Failure> {
+        let parts: Vec<_> = (parts.iter())
+            .map(|part| (part.part, part.codes.as_slice(), Some(part.field.clone())))
+            .collect();
+        self.paint_parts(bed, object, PaintKind::Color, &parts)
+    }
+
+    fn paint_parts(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        kind: PaintKind,
+        parts: &[PaintedPart<'_>],
+    ) -> Result<bool, Failure> {
         let at = self.object_at(object)?;
         let shape = self.objects[at].shape.clone();
         let mut list = shape.parts.clone();
         let mut changed = false;
-        for (id, codes) in parts {
+        for (id, codes, field) in parts {
             let index = self.part_at(at, *id)?;
             if list[index].kind != PartKind::Normal {
                 return Err(refused("only a part that is printed is painted"));
             }
-            if list[index].paint_codes(kind) == *codes {
-                continue;
+            if list[index].paint_codes(kind) != *codes {
+                list[index] = list[index].with_paint(kind, codes);
+                changed = true;
             }
-            list[index] = list[index].with_paint(kind, codes);
-            changed = true;
+            if let Some(field) = field
+                && list[index].airbrush() != field.as_ref()
+            {
+                list[index] = list[index].with_airbrush(field.clone());
+                changed = true;
+            }
         }
         if !changed {
             return Ok(false);
@@ -2296,6 +2354,46 @@ impl Model {
                 copies: vec![seated],
                 kept: kept.clone(),
             });
+        }
+        Ok(added)
+    }
+
+    /// Makes a new object of each copy named, `count` times over, each
+    /// where that copy stands but on `plate`: for a plate that is arranged
+    /// next. Answers the new copies.
+    pub fn clone_in_place(
+        &mut self,
+        bed: Option<&Bed>,
+        copies: &[u64],
+        count: usize,
+        plate: u32,
+    ) -> Result<Vec<u64>, Failure> {
+        let onto = self
+            .plate_index(plate)
+            .ok_or_else(|| refused(format!("there is no plate {plate}")))?;
+        self.settle(bed);
+        let of: Vec<(usize, usize)> = copies
+            .iter()
+            .map(|copy| self.copy_at(*copy))
+            .collect::<Result<_, _>>()?;
+        let mut added = Vec::new();
+        for _ in 0..count {
+            for at in &of {
+                let held = &self.objects[at.0];
+                let copy = ModelCopy {
+                    id: fresh(),
+                    ..held.copies[at.1].clone()
+                };
+                let (id, local) = (copy.id, copy.local);
+                self.objects.push(ModelObject {
+                    id: fresh(),
+                    copies: vec![copy],
+                    ..held.clone()
+                });
+                self.assign(id, Some(onto));
+                self.stand((self.objects.len() - 1, 0), Some(onto), local);
+                added.push(id);
+            }
         }
         Ok(added)
     }

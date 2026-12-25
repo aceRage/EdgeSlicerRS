@@ -1497,6 +1497,13 @@ impl Session {
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)
             }
+            name if settings::color_pattern::JSON.contains(&name) => {
+                self.color_pattern_json(name, args)
+            }
+            name if settings::gcode_box::JSON.contains(&name) => self.gcode_box_json(name, args),
+            name if settings::support_groups::JSON.contains(&name) => {
+                self.support_groups_json(name, args)
+            }
             name if settings::support_sets::JSON.contains(&name) => {
                 self.support_sets_json(name, args)
             }

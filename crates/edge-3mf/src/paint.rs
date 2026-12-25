@@ -11,7 +11,9 @@
 //! (Model.cpp) and of `TriangleSelector::deserialize` and `perform_split`
 //! (TriangleSelector.cpp).
 
-use edge_mesh::Triangle;
+use std::sync::Arc;
+
+use edge_mesh::{Triangle, airbrush::Field};
 
 /// A triangle of a painted mesh and the filament it is painted for,
 /// counting from 1; 0 where it is left unpainted.
@@ -160,23 +162,48 @@ fn attributes_of(text: &str) -> Vec<(&str, &str)> {
     out
 }
 
+/// The codes of `kind` among what a mesh's triangles carry.
+pub(crate) fn codes_in(extras: &crate::Extras, kind: PaintKind) -> Vec<(u32, String)> {
+    extras
+        .iter()
+        .filter_map(|(triangle, text)| {
+            attributes_of(text)
+                .into_iter()
+                .find(|(key, value)| kind.names(key) && !value.is_empty())
+                .map(|(_, value)| (*triangle, value.to_owned()))
+        })
+        .collect()
+}
+
 impl crate::Part {
     /// The code of `kind` on each triangle of the part's mesh that has one,
     /// by the triangle's place in the mesh, in order. Only what was read or
     /// painted on the mesh the part has now.
     pub fn paint_codes(&self, kind: PaintKind) -> Vec<(u32, String)> {
-        let Some(extras) = crate::write::extras_of(self) else {
-            return Vec::new();
-        };
-        extras
-            .iter()
-            .filter_map(|(triangle, text)| {
-                attributes_of(text)
-                    .into_iter()
-                    .find(|(key, value)| kind.names(key) && !value.is_empty())
-                    .map(|(_, value)| (*triangle, value.to_owned()))
-            })
-            .collect()
+        crate::write::extras_of(self).map_or_else(Vec::new, |extras| codes_in(extras, kind))
+    }
+
+    /// What is sprayed on the part with the Airbrush, while it has the mesh
+    /// that was sprayed on. What was baked of it is ordinary paint
+    /// ([`Part::paint_codes`]).
+    ///
+    /// [`Part::paint_codes`]: crate::Part::paint_codes
+    pub fn airbrush(&self) -> Option<&Arc<Field>> {
+        let (mesh, field) = self.kept.as_deref()?.airbrush.as_ref()?;
+        Arc::ptr_eq(&mesh.0, &self.mesh).then_some(field)
+    }
+
+    /// The part with `field` as what is sprayed on it.
+    pub fn with_airbrush(&self, field: Option<Arc<Field>>) -> crate::Part {
+        let mut part = self.clone();
+        if field.is_none() && self.airbrush().is_none() {
+            return part;
+        }
+        let own = Arc::make_mut(part.kept.get_or_insert_with(Default::default));
+        own.entries
+            .retain(|entry| entry.key() != Some(crate::airbrush::KEY));
+        own.airbrush = field.map(|field| (crate::kept::MeshOf(self.mesh.clone()), field));
+        part
     }
 
     /// Whether any triangle of the part carries `kind`.

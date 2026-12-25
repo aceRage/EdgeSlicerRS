@@ -348,7 +348,12 @@ pub(crate) struct ModelLayering {
 }
 
 impl crate::Model {
-    fn model_layering(&self, settings: &Settings, object: u64) -> Result<ModelLayering, Failure> {
+    fn model_layering(
+        &self,
+        settings: &Settings,
+        object: u64,
+        with_ranges: bool,
+    ) -> Result<ModelLayering, Failure> {
         let at = self.object_at(object)?;
         let held = &self.objects()[at];
         let transform = held
@@ -363,7 +368,8 @@ impl crate::Model {
             vertex[2] -= floor;
         }
         let own = held.settings();
-        let ranges = held.layer_ranges();
+        let mut ranges = held.layer_ranges();
+        ranges.retain(|_| with_ranges);
         let ranges: Vec<RangeOf<'_>> = ranges
             .iter()
             .map(|range| (range.min_z, range.max_z, range.settings.as_slice()))
@@ -402,7 +408,7 @@ impl crate::Model {
             object,
             own_profile,
             ..
-        } = self.model_layering(settings, object)?;
+        } = self.model_layering(settings, object, true)?;
         let params = object.params;
         Ok(ObjectLayers {
             layer_height: params.layer_height,
@@ -424,6 +430,23 @@ impl crate::Model {
         })
     }
 
+    /// The layers an object is laid in without its height ranges: what the
+    /// edges of a "Color Pattern..." are moved to (GUI_ObjectHeightPattern.cpp
+    /// `hpo_geometry`).
+    pub fn pattern_grid(
+        &self,
+        settings: &Settings,
+        object: u64,
+    ) -> Result<crate::PatternGrid, Failure> {
+        let ModelLayering { object, .. } = self.model_layering(settings, object, false)?;
+        let layers = layering::object_layers(&object.params, &object.profile, object.precise_z);
+        Ok(crate::PatternGrid {
+            layer_height: object.params.layer_height,
+            tops: layers.into_iter().map(|(_, top)| top).collect(),
+            height: object.params.height,
+        })
+    }
+
     /// Changes an object's profile as the "Variable layer height" tool
     /// does (GLCanvas3D.cpp `reset_layer_height_profile`,
     /// `adaptive_layer_height_profile`, `smooth_layer_height_profile`,
@@ -440,7 +463,7 @@ impl crate::Model {
             object: held,
             own_profile,
             mesh,
-        } = self.model_layering(settings, object)?;
+        } = self.model_layering(settings, object, true)?;
         let params = held.params;
         let profile = match edit {
             ProfileEdit::Reset => {

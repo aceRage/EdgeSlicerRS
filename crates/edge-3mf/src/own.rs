@@ -11,7 +11,8 @@
 //! it there, so the writer writes what is set as it writes what was read,
 //! and a slice reads it as it reads a file's.
 
-use crate::kept::{Entry, Kept, LayerRange, ObjectKept, PartKept};
+use crate::height_pattern::HeightPattern;
+use crate::kept::{Entry, LayerRange, ObjectKept, PartKept};
 
 /// Sets `key` among `entries` in place, or adds it after the last
 /// metadata (before what is not metadata, such as `mesh_stat`); none takes
@@ -72,6 +73,21 @@ impl ObjectKept {
         let mut object = self.clone();
         object.layer_ranges = (!ranges.is_empty()).then(|| written(ranges));
         object
+    }
+
+    /// The object's records of "Color Pattern...", whose bands are among
+    /// its height ranges.
+    pub fn height_patterns(&self) -> &[HeightPattern] {
+        &self.height_patterns
+    }
+
+    /// The object with these records of "Color Pattern..."; its ranges stay
+    /// as they are.
+    pub fn with_height_patterns(&self, patterns: Vec<HeightPattern>) -> ObjectKept {
+        ObjectKept {
+            height_patterns: patterns,
+            ..self.clone()
+        }
     }
 
     /// The object's variable layer height profile
@@ -145,18 +161,6 @@ impl PartKept {
         let mut part = self.clone();
         set_in(&mut part.entries, key, value);
         part
-    }
-}
-
-impl Kept {
-    /// Whether the file has the height colour patterns of the reference's
-    /// "Color Pattern..." (`Metadata/edgeslicer_height_patterns.json`), whose
-    /// bands are height ranges of their own that this app does not read.
-    pub fn has_height_patterns(&self) -> bool {
-        self.files.iter().any(|file| {
-            file.name
-                .eq_ignore_ascii_case("Metadata/edgeslicer_height_patterns.json")
-        })
     }
 }
 

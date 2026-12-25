@@ -49,7 +49,8 @@ they disagree. Run it after a change to a stage and say in the PR what moved.
   `tools/make_settings_pages.py`, which rewrites the data the desktop
   app draws its process, filament and printer settings pages from, and
   `tools/make_ranges.py`, which rewrites the limits of every setting in
-  `edge-config` (`reference_ranges.txt`).
+  `edge-config` (`reference_ranges.txt`), and `tools/make_placeholders.py`,
+  which rewrites the placeholders "Edit Custom G-code" lists.
   Then run `tools/make_translations.py`, which rewrites the desktop
   app's table of each language (`apps/desktop/src/api/i18n/*.json`)
   from the reference's catalogs (`localization/i18n`), and run the
@@ -60,7 +61,8 @@ they disagree. Run it after a change to a stage and say in the PR what moved.
   back (`crates/edge-config/src/bambu/known.rs`, from the reference's
   `Format/BambuKnownKeys.cpp`, `BambuKeyAliases.cpp`, `BambuUiKeys.cpp`
   and `PrintConfig.cpp`). A setting only Bambu Studio has that a new pin
-  brings fails a test of `bambu/missing.rs` until it is looked at. `--check` on it, `make_ranges.py`, `make_settings_pages.py` and
+  brings fails a test of `bambu/missing.rs` until it is looked at. `--check` on it, `make_ranges.py`, `make_placeholders.py`,
+  `make_settings_pages.py` and
   `make_translations.py` says whether their files are what the pin gives.
 - The C++ application shows its strings through gettext, English
   included: its English catalog changes hundreds of them ("Advance" is

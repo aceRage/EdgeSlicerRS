@@ -7,8 +7,10 @@
 //! Not read yet: painted supports and seams, per-object setting overrides,
 //! and everything about a plate except which instances are on it.
 
+mod airbrush;
 mod bambu;
 mod custom_gcode;
+mod height_pattern;
 mod inside;
 mod kept;
 mod model;
@@ -40,6 +42,7 @@ use rayon::prelude::*;
 
 pub use bambu::write_bambu;
 pub use custom_gcode::{CustomGcode, CustomItem, CustomKind, CustomMode};
+pub use height_pattern::{Band, Gap, GapUse, HeightPattern};
 pub use inside::{InsidePreset, InsideUnread, inside_entries};
 pub use kept::{
     CutConnectorInfo, CutId, Entry, Extras, Kept, LayerRange, Left, MeshStat, ObjectKept, PartKept,
@@ -450,6 +453,7 @@ impl Project {
                     let canonical = [
                         kept::LAYER_HEIGHTS,
                         kept::LAYER_RANGES,
+                        kept::HEIGHT_PATTERNS,
                         kept::BRIM_POINTS,
                         kept::CUT_INFORMATION,
                         kept::CUSTOM_GCODE,
@@ -517,6 +521,7 @@ impl Project {
                 kept.identify = identify;
                 kept.layer_heights = by_place.layer_heights.remove(&index);
                 kept.layer_ranges = by_place.layer_ranges.remove(&index);
+                kept.height_patterns = by_place.height_patterns.remove(&index).unwrap_or_default();
                 kept.brim_points = by_place.brim_points.remove(&index);
                 kept.cut = by_place.cut.remove(&index);
                 if let Some(read) = recipes.remove(&index) {
@@ -536,6 +541,7 @@ impl Project {
             }
             kept::settle_object(object, settings.as_ref());
         }
+        airbrush::attach(&mut objects, &mut kept_files);
         let mut kept_plates = std::mem::take(&mut kept_settings.plates).into_iter();
 
         let plates = model_settings
