@@ -443,7 +443,7 @@ impl Settings {
             let values = list(key)?;
             Ok(values
                 .get(plate)
-                .or(values.last())
+                .or(values.first())
                 .copied()
                 .flatten()
                 .unwrap_or(default))

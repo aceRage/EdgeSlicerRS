@@ -96,7 +96,7 @@ impl Clearance {
                     Some(values) => values,
                     None => defaults.floats(key)?.unwrap_or_default(),
                 };
-                Ok((values.get(filament).or(values.last()).copied().flatten()).unwrap_or(0.0))
+                Ok((values.get(filament).or(values.first()).copied().flatten()).unwrap_or(0.0))
             };
             let (lift, slope) = (entry("z_hop")?.min(5.0), entry("travel_slope")?);
             if lift < EPSILON || slope < EPSILON {

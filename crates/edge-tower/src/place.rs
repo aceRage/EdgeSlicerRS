@@ -163,7 +163,11 @@ fn footprint(
                     .ok()
                     .flatten()
                     .and_then(|volumes| {
-                        volumes.get(*filament).or(volumes.last()).copied().flatten()
+                        volumes
+                            .get(*filament)
+                            .or(volumes.first())
+                            .copied()
+                            .flatten()
                     })
                     .unwrap_or(tower.prime_volume);
                 let own = if settings.text("prime_volume_mode") == Some("Saving") {
@@ -573,7 +577,7 @@ impl Bands {
                     share.ram = 0.25 * numbers.iter().skip(2).sum::<f32>();
                 }
             } else {
-                let own = tower.ramming.get(*new).or(tower.ramming.last());
+                let own = tower.ramming.get(*new).or(tower.ramming.first());
                 share.ram = own.copied().flatten().map_or(0.0, |ram| ram.volume as f32);
             }
             if ground.purge_factor > 1.0 + 1e-9 {
@@ -657,7 +661,7 @@ fn semm_flush_volume(tower: &TowerSettings, count: usize) -> f32 {
         let mut row = f32::MIN;
         for to in 0..n {
             let least = (tower.minimal_purge.get(to))
-                .or(tower.minimal_purge.last())
+                .or(tower.minimal_purge.first())
                 .copied()
                 .unwrap_or(15.0) as f32;
             let volume = (matrix[from * n + to] as f32 * tower.flush_multiplier as f32).max(least);

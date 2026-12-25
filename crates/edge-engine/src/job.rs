@@ -214,7 +214,7 @@ fn project_flows(
 
 /// Sets entry `index` of a setting with a value for each filament or
 /// extruder. A list too short to have that entry is first made long
-/// enough with its last value, which is what a filament past its end reads
+/// enough with its first value, which is what a filament past its end reads
 /// ([`edge_gcode::PrintSettings::for_filament`]), and so is one shorter than
 /// `count`, which is how many there are: no other entry reads anything new.
 /// Nothing here is noted as read: the list is not asked for,
@@ -236,8 +236,8 @@ fn set_entry(settings: &mut Settings, key: &str, index: usize, count: usize, val
         list.push(own.clone());
     }
     while list.len() < count.max(index + 1) {
-        let last = list.last().cloned().unwrap_or_default();
-        list.push(last);
+        let first = list.first().cloned().unwrap_or_default();
+        list.push(first);
     }
     list[index] = own;
     settings.insert(key, Value::Many(list));

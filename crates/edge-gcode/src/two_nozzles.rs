@@ -346,7 +346,7 @@ pub(crate) fn flush_volume(s: &PrintSettings, map: &NozzleMap, from: usize, to: 
 pub(crate) fn set_ec_retraction(variables: &mut Variables, filament: usize) {
     let entry = |variables: &Variables, name: &str| -> Option<String> {
         let list = variables.list(name)?;
-        let value = list.get(filament).or(list.last())?.to_string();
+        let value = list.get(filament).or(list.first())?.to_string();
         let value = value.trim().to_owned();
         (value != "nil" && !value.is_empty()).then_some(value)
     };
@@ -371,7 +371,7 @@ pub(crate) fn set_cut_retraction(variables: &mut Variables, filament: usize) {
         let list = variables.list(name)?;
         Some(
             list.get(filament)
-                .or(list.last())?
+                .or(list.first())?
                 .to_string()
                 .trim()
                 .to_owned(),

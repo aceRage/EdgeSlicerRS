@@ -53,11 +53,12 @@ fn has_tools(settings: &Settings, bambu: bool) -> Result<bool, ConfigError> {
         && settings.text("wipe_tower_type") != Some("type1"))
 }
 
-/// The `index`th filament's entry of a list, or the last.
+/// The `index`th filament's entry of a list, or the first (as Config.hpp
+/// `ConfigOptionVector::get_at`).
 fn entry(settings: &Settings, key: &str, index: usize) -> Result<Option<f64>, ConfigError> {
     Ok(settings
         .floats(key)?
-        .and_then(|values| values.get(index).or(values.last()).copied().flatten()))
+        .and_then(|values| values.get(index).or(values.first()).copied().flatten()))
 }
 
 impl TowerCooling {

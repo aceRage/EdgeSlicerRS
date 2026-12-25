@@ -1275,7 +1275,7 @@ impl PrintSettings {
         let first = |key: &str| -> Result<Option<f64>, ConfigError> {
             Ok(settings
                 .floats(key)?
-                .and_then(|values| values.get(index).or(values.last()).copied().flatten()))
+                .and_then(|values| values.get(index).or(values.first()).copied().flatten()))
         };
         // The machine's limits are listed for its normal and quiet modes,
         // not per filament.
@@ -1290,7 +1290,7 @@ impl PrintSettings {
         let template = |key: &str| -> Option<String> {
             settings
                 .texts(key)
-                .and_then(|texts| texts.get(index).or(texts.last()))
+                .and_then(|texts| texts.get(index).or(texts.first()))
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| unescaped(text))
         };
@@ -1324,7 +1324,7 @@ impl PrintSettings {
                 });
             }
         };
-        let first_text = |key: &str| settings.texts(key).and_then(|v| v.get(index).or(v.last()));
+        let first_text = |key: &str| settings.texts(key).and_then(|v| v.get(index).or(v.first()));
         let lift = match first_text("z_hop_types").map(String::as_str) {
             None | Some("Slope Lift") => Lift::Slope,
             Some("Normal Lift") => Lift::Normal,
@@ -1645,7 +1645,7 @@ impl PrintSettings {
         let wait_dip = if even.is_some() && !bambu && print_mode.is_none() {
             let rate = |key: &str| -> Result<f64, ConfigError> {
                 let rates = settings.floats(key)?.unwrap_or_default();
-                Ok((rates.get(index).or(rates.last()).copied().flatten()).unwrap_or(0.0))
+                Ok((rates.get(index).or(rates.first()).copied().flatten()).unwrap_or(0.0))
             };
             crate::even::WaitDip::of(
                 number("nozzle_temperature", defaults.nozzle_temperature)?,
@@ -2074,7 +2074,7 @@ impl PrintSettings {
                 Some("Disabled") => false,
                 Some("Auto") => settings
                     .texts("filament_metal_stickiness")
-                    .and_then(|texts| texts.get(index).or(texts.last()))
+                    .and_then(|texts| texts.get(index).or(texts.first()))
                     .is_none_or(|sticks| matches!(sticks.as_str(), "" | "None" | "Low")),
                 Some(other) => {
                     return Err(ConfigError::BadValue {
@@ -2255,12 +2255,12 @@ impl PrintSettings {
             )?,
             change_in_shared_hotend: {
                 let kind = (settings.texts("filament_type"))
-                    .and_then(|kinds| kinds.get(index).or(kinds.last()));
+                    .and_then(|kinds| kinds.get(index).or(kinds.first()));
                 let printers = |key: &str, default: f64| -> Result<f64, ConfigError> {
                     let list = listed.floats(key)?.unwrap_or_default();
                     Ok(list
                         .get(index)
-                        .or(list.last())
+                        .or(list.first())
                         .copied()
                         .flatten()
                         .unwrap_or(default))
@@ -4702,6 +4702,26 @@ mod tests {
     /// printer's place for it, and `nil` leaves the printer's
     /// (PrintApply.cpp `print_config_diffs`, PrintConfig.cpp
     /// `m_extruder_retract_keys`).
+    /// A list with fewer entries than filaments gives its first to those it
+    /// has none for (Config.hpp `ConfigOptionVector::get_at`).
+    #[test]
+    fn a_filament_past_a_list_s_end_reads_its_first_entry() {
+        let settings = Settings::from_json(
+            r#"{"nozzle_temperature": ["210", "240"], "filament_flow_ratio": ["0.9", "1.1"],
+                "filament_start_gcode": ["; A", "; B"], "retraction_length": ["0.8"],
+                "filament_retraction_length": ["0.4", "1.6"]}"#,
+        )
+        .unwrap();
+        let read = |filament: usize| {
+            let s = PrintSettings::for_filament(&settings, filament).unwrap();
+            let start = s.filament_start_gcode.clone().unwrap_or_default();
+            (s.nozzle_temperature, s.retraction_length, start)
+        };
+        assert_eq!(read(1).1, 1.6);
+        assert_ne!(read(0), read(1));
+        assert_eq!(read(2), read(0));
+    }
+
     #[test]
     fn a_filaments_own_retraction_takes_the_printers_place() {
         let settings = Settings::from_json(

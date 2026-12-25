@@ -10361,7 +10361,7 @@ impl Writer<'_> {
                 let template = match self.all.get(filament) {
                     Some(own) => own.filament_end_gcode.clone(),
                     None => (s.variables.list("filament_end_gcode"))
-                        .and_then(|all| all.get(filament).or(all.last()))
+                        .and_then(|all| all.get(filament).or(all.first()))
                         .map(ToString::to_string)
                         .filter(|template| !template.trim().is_empty()),
                 };

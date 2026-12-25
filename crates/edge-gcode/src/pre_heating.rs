@@ -102,7 +102,7 @@ impl PreHeating {
         let at = |values: &[Option<f64>], index: usize, default: f64| {
             values
                 .get(index)
-                .or(values.last())
+                .or(values.first())
                 .copied()
                 .flatten()
                 .unwrap_or(default)
