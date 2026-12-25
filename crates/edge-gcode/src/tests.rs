@@ -10230,3 +10230,64 @@ fn waves_go_down_before_the_walls_that_hold_on_to_them() {
     assert_eq!(feed(waves).as_deref(), Some("480"));
     assert_eq!(feed(lines).as_deref(), Some("2400"));
 }
+
+#[test]
+fn an_outer_wall_has_the_lower_acceleration_where_it_slows_for_an_overhang() {
+    let settings = |ramp: Option<f64>| PrintSettings {
+        default_acceleration: 10000.0,
+        outer_wall_acceleration: 5000.0,
+        overhang_ramp: ramp.map(|acceleration| crate::OverhangRamp {
+            acceleration,
+            corner: 9.0,
+        }),
+        ..overhanging()
+    };
+    let plain = wall_over_a_smaller_plate(&settings(None), true);
+    let ramped = wall_over_a_smaller_plate(&settings(Some(1000.0)), true);
+    // What it is laid at, and how long that is; the end of a cut move lies
+    // on it.
+    let laid = |text: &str| {
+        let (mut acceleration, mut at, mut found) = (0.0, (0.0, 0.0), Vec::new());
+        for line in text.lines() {
+            if let Some(set) = word(line, 'S').filter(|_| line.starts_with("M204")) {
+                acceleration = set;
+            } else if line.starts_with("G1 ")
+                && let (Some(x), Some(y)) = (word(line, 'X'), word(line, 'Y'))
+            {
+                let feed = word(line, 'E').unwrap_or(0.0);
+                if feed > 0.0 {
+                    found.push((acceleration, (x - at.0).hypot(y - at.1), feed));
+                }
+                at = (x, y);
+            }
+        }
+        found
+    };
+    let sum = |found: &[(f64, f64, f64)], of: Option<f64>| {
+        (found.iter())
+            .filter(|one| of.is_none_or(|of| of == one.0))
+            .fold((0.0, 0.0), |sum, one| (sum.0 + one.1, sum.1 + one.2))
+    };
+    // What follows finds the acceleration the wall leaves without it.
+    let last = |text: &str| {
+        text.lines()
+            .rfind(|line| line.starts_with("M204"))
+            .map(str::to_owned)
+    };
+    assert!(
+        last(&ramped).is_some_and(|line| line.contains("5000")),
+        "{ramped}"
+    );
+    let (plain, ramped) = (laid(&plain), laid(&ramped));
+    assert_eq!(sum(&plain, Some(1000.0)), (0.0, 0.0));
+    let (all, of_old) = (sum(&ramped, None), sum(&plain, None));
+    assert!((all.0 - of_old.0).abs() < 0.01 && (all.1 - of_old.1).abs() < 1e-3);
+    // Some of it, and not all.
+    let low = sum(&ramped, Some(1000.0)).0;
+    assert!(low > 2.0 && low < 0.9 * all.0, "{low} of {}", all.0);
+    // It has no other where nothing slows it.
+    assert_eq!(
+        wall_over_a_smaller_plate(&settings(Some(1000.0)), false),
+        wall_over_a_smaller_plate(&settings(None), false)
+    );
+}

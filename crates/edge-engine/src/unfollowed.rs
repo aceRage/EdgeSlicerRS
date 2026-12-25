@@ -117,9 +117,6 @@ const SILENT: &[Silent] = &[
     // Geometry.
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
-    // GCode/OverhangRamp.cpp: the outer wall's acceleration where it slows
-    // down for an overhang.
-    silent("overhang_ramp_acceleration", Is("0")),
     // Tool changes.
     // The prime tower: the flush laid in the tower and not dropped at the
     // chute, a tower for each object printed by object, and the nozzle's

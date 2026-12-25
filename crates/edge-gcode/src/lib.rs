@@ -40,6 +40,7 @@ mod labels;
 mod layer_spread;
 mod layer_time;
 mod overhang;
+mod overhang_ramp;
 mod pause;
 mod pre_heating;
 mod priming;
@@ -96,6 +97,7 @@ pub use fan_mover::FanTiming;
 pub use flow_table::FlowTable;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
+pub use overhang_ramp::Asked as OverhangRamp;
 pub use pre_heating::PreHeating;
 pub use priming::{PrimedFilament, PrimedRam, Priming};
 pub use scarf::{Scarf, ScarfSeam};
@@ -1136,6 +1138,7 @@ fn pass(
         },
         inner_wall: None,
         measured: Vec::new(),
+        ramp: None,
         measured_used: 0,
         fits: HashMap::new(),
         off_bed: None,
@@ -2227,6 +2230,8 @@ struct AdvanceState {
     /// The last line's kind, speed and flow.
     role: Option<Role>,
     line: (f64, f64),
+    /// The acceleration near an overhang begins or ends with the next move.
+    ramped: bool,
 }
 
 /// How fast a line is laid and how hard the printer may accelerate into it.
@@ -2329,6 +2334,9 @@ struct Writer<'a> {
     /// it apart, and how many of them the pass being written has used: a
     /// layer laid out a second time, slower, measures nothing again.
     measured: Vec<(Measured, Vec<Run>)>,
+    /// The outer wall being laid where it has an acceleration of its own
+    /// near its overhangs.
+    ramp: Option<overhang_ramp::Ramp>,
     measured_used: usize,
     /// The arcs of the layers being written, fitted ahead of laying
     /// them: for each wall loop and line, by where it is kept and, for a
@@ -6623,11 +6631,40 @@ impl Writer<'_> {
             average: Some(self.laid_per_mm(wall.role, &wall.flow)),
             ..self.state.advance
         };
+        let at = (edge, start);
+        let round = |this: &mut Self| {
+            this.wall_round(layer, own, wall, turned, path.clone(), at, unsupported)
+        };
+        let width = if wall.role == Role::ExternalPerimeter {
+            self.ramped(true, round)?
+        } else {
+            round(self)?
+        };
+        if let Some(width) = width {
+            self.wipe_after_wall(wall, turned, width, printed)?;
+        }
+        Ok(())
+    }
+
+    /// Lays a wall from its seam round to it, `path`, and says how wide it
+    /// is where it ends; nothing where the seam gap leaves nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn wall_round(
+        &mut self,
+        layer: &Layer<'_>,
+        own: &[ExtrusionLoop],
+        wall: &ExtrusionLoop,
+        turned: bool,
+        mut path: Vec<Point2>,
+        (edge, start): (usize, Point2),
+        unsupported: Option<f32>,
+    ) -> io::Result<Option<f64>> {
+        let s = self.settings;
+        let points = &wall.polygon.points;
         // Joined with a scarf, the loop is laid whole and its start
         // on a slope (`scarf.rs`); otherwise it stops short of it.
         if self.scarf_wall(layer, own, wall, turned, &path, (edge, start), unsupported)? {
-            self.wipe_after_wall(wall, turned, wall.flow.width, printed)?;
-            return Ok(());
+            return Ok(Some(wall.flow.width));
         }
         let whole = (!wall.widths.is_empty()).then(|| path.clone());
         if !self.spiral_layer {
@@ -6649,8 +6686,7 @@ impl Writer<'_> {
                 )?,
                 None => self.path(&path, wall.role, &wall.flow, false, true)?,
             }
-            self.wipe_after_wall(wall, turned, wall.flow.width, printed)?;
-            return Ok(());
+            return Ok(Some(wall.flow.width));
         };
         // A wall whose width changes is laid from its seam as pieces
         // end to end, each of one width (the reference's
@@ -6662,7 +6698,7 @@ impl Writer<'_> {
         }
         let widths = seam::clip_widths(&whole, &widths, &path);
         if path.len() < 2 {
-            return Ok(());
+            return Ok(None);
         }
         let line = edge_medial::ThickPolyline {
             widths: widths
@@ -6693,8 +6729,7 @@ impl Writer<'_> {
         }
         // The nozzle is wiped along the whole wall, not its last piece.
         self.state.wipe_path = line.points;
-        self.wipe_after_wall(wall, turned, width, printed)?;
-        Ok(())
+        Ok(Some(width))
     }
 
     /// Open lines, ordered as the reference orders them: the lines of an
@@ -6749,63 +6784,81 @@ impl Writer<'_> {
                 if reversed {
                     members.reverse();
                 }
-                for path in members {
-                    let mut points: Vec<Point2> = path.points.clone();
-                    if reversed {
-                        points.reverse();
-                    }
-                    // By the way the move takes, where it is routed
-                    // (GCode.cpp `travel_to` asks `needs_retraction`
-                    // again of the travel it planned).
-                    let mut sheltered = false;
-                    let asked = if self.state.routing.kind == Kind::Support {
-                        path.role == Role::Support
-                    } else {
-                        self.settings.reduce_infill_retraction
-                    };
-                    if asked && let Some(at) = self.state.position {
-                        // A straight move as a way round: the areas
-                        // sorted into cells answer as the plain test
-                        // does, without going over every edge of the
-                        // layer for each line.
-                        let way = self.way(points[0]);
-                        sheltered = self.way_sheltered(shelter, at, &way);
-                    }
-                    // A short move of solid fill gets less plastic
-                    // (`small_area_infill_flow_compensation`).
-                    let thinned = self.settings.small_area.as_ref();
-                    self.state.short_lines = thinned.is_some_and(|model| model.applies(path));
-                    self.state.waves = path.waves();
-                    self.contour(Some(address(path)));
-                    // Arcs are fitted to the line as it was made and turned
-                    // about with it, as in the reference, where fitting
-                    // comes before the order lines are laid in is chosen.
-                    match self.fit_line(path) {
-                        Some(mut fitted) => {
-                            if reversed {
-                                fitted.reverse();
-                            }
-                            self.path_parts(
-                                &fitted.points,
-                                Some(&fitted.parts),
-                                path.role,
-                                &path.flow,
-                                sheltered,
-                                false,
-                            )?;
-                        }
-                        None => self.path(&points, path.role, &path.flow, sheltered, false)?,
-                    }
-                    self.state.short_lines = false;
-                    self.state.waves = false;
-                    self.contour(None);
-                    // A wipe would drag the nozzle back along a soft line
-                    // that hangs in the air, after a line of a bridge laid
-                    // in a set order (GCode.cpp `extrude_infill`).
-                    if path.role == Role::BridgeInfill && path.keeps_way() {
-                        self.state.wipe_path.clear();
-                    }
+                let outer = (members.iter()).any(|path| path.role == Role::ExternalPerimeter);
+                let lay = |this: &mut Self| this.open_run(&members, reversed, shelter);
+                if outer {
+                    self.ramped(false, lay)?;
+                } else {
+                    lay(self)?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Lays open lines one after another, each the other way round where
+    /// `reversed`.
+    fn open_run(
+        &mut self,
+        members: &[&ExtrusionPath],
+        reversed: bool,
+        shelter: &[ExPolygon],
+    ) -> io::Result<()> {
+        for &path in members {
+            let mut points: Vec<Point2> = path.points.clone();
+            if reversed {
+                points.reverse();
+            }
+            // By the way the move takes, where it is routed
+            // (GCode.cpp `travel_to` asks `needs_retraction`
+            // again of the travel it planned).
+            let mut sheltered = false;
+            let asked = if self.state.routing.kind == Kind::Support {
+                path.role == Role::Support
+            } else {
+                self.settings.reduce_infill_retraction
+            };
+            if asked && let Some(at) = self.state.position {
+                // A straight move as a way round: the areas
+                // sorted into cells answer as the plain test
+                // does, without going over every edge of the
+                // layer for each line.
+                let way = self.way(points[0]);
+                sheltered = self.way_sheltered(shelter, at, &way);
+            }
+            // A short move of solid fill gets less plastic
+            // (`small_area_infill_flow_compensation`).
+            let thinned = self.settings.small_area.as_ref();
+            self.state.short_lines = thinned.is_some_and(|model| model.applies(path));
+            self.state.waves = path.waves();
+            self.contour(Some(address(path)));
+            // Arcs are fitted to the line as it was made and turned
+            // about with it, as in the reference, where fitting
+            // comes before the order lines are laid in is chosen.
+            match self.fit_line(path) {
+                Some(mut fitted) => {
+                    if reversed {
+                        fitted.reverse();
+                    }
+                    self.path_parts(
+                        &fitted.points,
+                        Some(&fitted.parts),
+                        path.role,
+                        &path.flow,
+                        sheltered,
+                        false,
+                    )?;
+                }
+                None => self.path(&points, path.role, &path.flow, sheltered, false)?,
+            }
+            self.state.short_lines = false;
+            self.state.waves = false;
+            self.contour(None);
+            // A wipe would drag the nozzle back along a soft line
+            // that hangs in the air, after a line of a bridge laid
+            // in a set order (GCode.cpp `extrude_infill`).
+            if path.role == Role::BridgeInfill && path.keeps_way() {
+                self.state.wipe_path.clear();
             }
         }
         Ok(())
@@ -8184,6 +8237,16 @@ impl Writer<'_> {
         flow: &Flow,
         motion: Motion,
     ) -> io::Result<()> {
+        let pairs = || (points.windows(2)).filter(|pair| distance(pair[0], pair[1]) >= 1e-4);
+        if self.ramp.is_some() {
+            let long = pairs().map(|pair| distance(pair[0], pair[1])).sum();
+            if self.ramp_cuts(long) {
+                for pair in pairs() {
+                    self.extrude(pair[1], role, flow, motion)?;
+                }
+                return Ok(());
+            }
+        }
         for part in parts {
             match &part.kind {
                 arc::Kind::Line => {
@@ -8215,6 +8278,7 @@ impl Writer<'_> {
                 }
             }
         }
+        self.ramp_goes_on();
         Ok(())
     }
 
@@ -8611,13 +8675,27 @@ impl Writer<'_> {
             return;
         }
         let state = &mut self.state.advance;
+        let ramped = std::mem::take(&mut state.ramped);
         let turned = state.role.replace(role) != Some(role);
         let due = std::mem::take(&mut state.due) || turned;
         let before = std::mem::replace(&mut state.line, (motion.speed, own));
+        let over_air = role == Role::OverhangPerimeter;
+        // The acceleration near an overhang begins or ends here, and the
+        // wall goes on at the speed it has.
+        if ramped && !due {
+            let mark = adaptive::Mark {
+                tool: self.state.tool,
+                flow: state.average.filter(|_| !within).unwrap_or(own),
+                acceleration: motion.acceleration.round(),
+                bridge: over_air || role == Role::BridgeInfill,
+                begins: false,
+                slow: false,
+            };
+            self.out.extend_from_slice(mark.line().as_bytes());
+        }
         if !due && (!within || before == state.line) {
             return;
         }
-        let over_air = role == Role::OverhangPerimeter;
         let mark = adaptive::Mark {
             tool: self.state.tool,
             flow: state.average.filter(|_| due).unwrap_or(own),
@@ -9219,7 +9297,7 @@ impl Writer<'_> {
 
     /// One extruding move to `to`: straight, or round `turn`, an arc
     /// that starts where the nozzle is and ends there.
-    fn lay(
+    fn lay_move(
         &mut self,
         to: Point2,
         turn: Option<&arc::Arc>,

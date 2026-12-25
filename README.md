@@ -1912,6 +1912,19 @@ Known gap: typed settings (values are text until a stage needs them).
     more and at up to two cuts beside the ends of such a line, and
     nowhere else; a line goes at the slower of its two ends, and a
     speed within 1 mm/s of the last one written is not written.
+    With `overhang_ramp_acceleration` an outer wall has that lower
+    acceleration, no lower than 500 mm/s², where it slows down for an
+    overhang and where it speeds up again (`overhang_ramp.rs`;
+    GCode/OverhangRamp.cpp): over the length the change of speed takes at
+    it and a quarter more, ended by a corner that is taken no faster than
+    the overhang. The wall's line, flow and speeds stay as they are. Three
+    parts with a leaning side, on the U1, with either wall generator, arcs,
+    a scarf seam and jerks, against the reference 6ebfe26d14: the outer
+    wall laid at each acceleration within 0.1 mm of 4 to 9 m, as many
+    changes of acceleration (265 to 735), and at 99.8 % of the way or more
+    the same one in the same place.
+    One of them on the H2D: the same lengths, 743
+    changes there and 741 here, two of them there without the setting too.
     Bridges, overhang walls and stretches past `overhang_fan_threshold`
     get `overhang_fan_speed` where that is more than the layer's fan;
     a layer that ends on one leaves the fan as it is for the next to set;

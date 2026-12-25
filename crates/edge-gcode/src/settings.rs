@@ -4,6 +4,7 @@ use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 use edge_geom::Point2;
 use edge_template::{Value, Variables};
 
+use crate::overhang_ramp::{Asked as OverhangRamp, LEAST_ACCELERATION};
 use crate::{
     even::{ConsistentLayerTime, Wait},
     fan_mover::FanTiming,
@@ -495,6 +496,10 @@ pub struct PrintSettings {
     /// (`prime_tower_acceleration`), rounded; 0 for the default one.
     pub prime_tower_acceleration: f64,
     pub outer_wall_acceleration: f64,
+    /// What an outer wall goes at where it slows down for an overhang and
+    /// speeds up again (`overhang_ramp_acceleration`); none where it is no
+    /// lower than the wall's own.
+    pub overhang_ramp: Option<OverhangRamp>,
     pub inner_wall_acceleration: f64,
     pub initial_layer_acceleration: f64,
     /// What travel goes at on the first layer where that is set apart
@@ -997,6 +1002,7 @@ impl Default for PrintSettings {
             default_acceleration: 0.0,
             prime_tower_acceleration: 0.0,
             outer_wall_acceleration: 0.0,
+            overhang_ramp: None,
             inner_wall_acceleration: 0.0,
             initial_layer_acceleration: 0.0,
             first_layer_travel_acceleration: 0.0,
@@ -2131,6 +2137,12 @@ impl PrintSettings {
             default_acceleration: number("default_acceleration", 0.0)?,
             prime_tower_acceleration: (number("prime_tower_acceleration", 0.0)? + 0.5).floor(),
             outer_wall_acceleration: number("outer_wall_acceleration", 0.0)?,
+            overhang_ramp: overhang_ramp(
+                settings,
+                &number,
+                &listed_share,
+                [defaults.bridge_acceleration, FloatOrPercent::Value(0.0)],
+            )?,
             inner_wall_acceleration: number("inner_wall_acceleration", 0.0)?,
             initial_layer_acceleration: number("initial_layer_acceleration", 0.0)?,
             first_layer_travel_acceleration: match number("initial_layer_travel_acceleration", 0.0)?
@@ -2827,6 +2839,50 @@ impl AccelerationForm {
             (Self::Single, _) => format!("M204 S{acceleration:.0}\n"),
         }
     }
+}
+
+/// GCode.cpp `plan_overhang_ramp`, what does not change from wall to wall.
+fn overhang_ramp(
+    settings: &Settings,
+    number: &dyn Fn(&str, f64) -> Result<f64, ConfigError>,
+    share: &dyn Fn(&str, FloatOrPercent) -> Result<FloatOrPercent, ConfigError>,
+    [bridge, none]: [FloatOrPercent; 2],
+) -> Result<Option<OverhangRamp>, ConfigError> {
+    let asked = share("overhang_ramp_acceleration", none)?;
+    let default = number("default_acceleration", 0.0)?;
+    let outer = number("outer_wall_acceleration", 0.0)?;
+    let wall = if outer > 0.0 { outer } else { default };
+    let acceleration = asked.resolve(wall);
+    let spiral = settings.flag("spiral_mode")? == Some(true);
+    if acceleration <= 0.0 || default <= 0.0 || spiral {
+        return Ok(None);
+    }
+    let bridge = share("bridge_acceleration", bridge)?.resolve(outer);
+    let own = wall.max(if bridge > 0.0 { bridge } else { default });
+    let acceleration = (acceleration.max(LEAST_ACCELERATION) + 0.5).floor();
+    if acceleration >= own {
+        return Ok(None);
+    }
+    let machine = |key: &'static str| -> Result<Vec<f64>, ConfigError> {
+        Ok((settings.floats(key)?.unwrap_or_default().into_iter())
+            .flatten()
+            .collect())
+    };
+    let jerk = number("default_jerk", 0.0)?;
+    let deviation = machine("machine_max_junction_deviation")?;
+    let corner = match deviation.first() {
+        Some(&deviation) if deviation > 0.0 && settings.text("gcode_flavor") == Some("marlin2") => {
+            (own * deviation / (2f64.sqrt() - 1.0)).sqrt()
+        }
+        _ if jerk > 0.0 => jerk.max(number("outer_wall_jerk", 0.0)?),
+        _ => (machine("machine_max_jerk_x")?.into_iter())
+            .chain(machine("machine_max_jerk_y")?)
+            .fold(0.0, f64::max),
+    };
+    Ok(Some(OverhangRamp {
+        acceleration,
+        corner,
+    }))
 }
 
 /// The jerks of a process with a default jerk (GCode.cpp `_extrude`,
@@ -4623,6 +4679,33 @@ mod tests {
         assert_eq!(
             advances(r#"["1", "0"]"#),
             [(Some(0.03), true), (None, false)]
+        );
+    }
+
+    #[test]
+    fn the_acceleration_near_overhangs_is_the_walls_share_and_no_higher() {
+        let read = |more: &str| {
+            let json = format!(
+                r#"{{"default_acceleration": ["10000"], "outer_wall_acceleration": ["5000"], "machine_max_jerk_x": ["9", "12"], {more}}}"#
+            );
+            PrintSettings::from_settings(&Settings::from_json(&json).unwrap())
+                .unwrap()
+                .overhang_ramp
+                .map(|ramp| (ramp.acceleration, ramp.corner))
+        };
+        let asked = |value: &str| read(&format!(r#""overhang_ramp_acceleration": ["{value}"]"#));
+        assert_eq!(asked("0"), None);
+        assert_eq!(asked("30%"), Some((1500.0, 12.0)));
+        assert_eq!(asked("2000"), Some((2000.0, 12.0)));
+        assert_eq!(asked("30"), Some((500.0, 12.0)));
+        assert_eq!(asked("6000"), None);
+        let two = r#""overhang_ramp_acceleration": ["2000"]"#;
+        assert_eq!(read(&format!(r#"{two}, "spiral_mode": "1""#)), None);
+        assert_eq!(
+            read(&format!(
+                r#"{two}, "default_jerk": ["7"], "outer_wall_jerk": ["8"]"#
+            )),
+            Some((2000.0, 8.0))
         );
     }
 }

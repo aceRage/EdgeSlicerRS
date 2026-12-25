@@ -657,32 +657,35 @@ pub(crate) struct Slope {
     /// The stretch's length and how much of it is laid, in mm.
     total: f64,
     done: f64,
+    /// What is still to come of a move that was cut, whose flow is that of
+    /// its end.
+    pub(crate) ahead: f64,
     /// The layer's thickness in mm.
     height: f64,
 }
 
 impl Slope {
     /// How far through the stretch the nozzle is, from 0 to 1.
-    fn along(&self) -> f64 {
+    fn along(&self, done: f64) -> f64 {
         // Whatever the sum of its moves comes to, the stretch ends
         // exactly where it was to.
-        if self.total <= 0.0 || self.done >= self.total - 1e-6 {
+        if self.total <= 0.0 || done >= self.total - 1e-6 {
             1.0
         } else {
-            (self.done / self.total).clamp(0.0, 1.0)
+            (done / self.total).clamp(0.0, 1.0)
         }
     }
 
     /// How far below the layer's own height the nozzle is, in mm: never
     /// more than the layer is thick, so never under the layer.
     fn drop(&self) -> f64 {
-        let share = lerp(self.from.0, self.to.0, self.along()).clamp(0.0, 1.0);
+        let share = lerp(self.from.0, self.to.0, self.along(self.done)).clamp(0.0, 1.0);
         (1.0 - share) * self.height
     }
 
     /// The share of the line's flow laid where the nozzle is.
     fn flow(&self) -> f64 {
-        lerp(self.from.1, self.to.1, self.along()).clamp(0.0, 1.0)
+        lerp(self.from.1, self.to.1, self.along(self.done + self.ahead)).clamp(0.0, 1.0)
     }
 }
 
@@ -1027,6 +1030,7 @@ impl Writer<'_> {
             to: stretch.to,
             total: length(&points) / UNITS_PER_MM,
             done: 0.0,
+            ahead: 0.0,
             height,
         });
         let laid = self.lay_path(&points, None, role, &stretch.flow, true);
