@@ -892,10 +892,11 @@ fn under(outline: &mut Vec<Corner>, from: P2, around: Option<f64>) -> Result<(us
     let next = (side + 1) % count;
     let foot = [from[0], y];
     let place = |k: usize, by: f64| [outline[k].at[0] + by, outline[k].at[1]];
-    // The end of the side that is nearer, unless other corners stand in the
-    // way: then the one that turns least from straight down.
+    // The end of the side that turns least from straight down, or another
+    // corner that stands in the way of it. Never the nearer end as such: a
+    // bridge that runs level can lie on the lowest side of its own hole.
     let (start, end) = (place(side, by), place(next, by));
-    let ends = if (from[0] - start[0]).abs() <= (end[0] - from[0]).abs() {
+    let ends = if slant(from, start) <= slant(from, end) {
         [(side, start), (next, end)]
     } else {
         [(next, end), (side, start)]
@@ -970,10 +971,82 @@ fn under(outline: &mut Vec<Corner>, from: P2, around: Option<f64>) -> Result<(us
     Ok((at, by))
 }
 
+/// How far from straight down a place is seen; endless for one not below.
 fn slant(from: P2, to: P2) -> f64 {
-    (to[0] - from[0]).abs() / (from[1] - to[1]).abs().max(1e-300)
+    if to[1] >= from[1] {
+        return f64::INFINITY;
+    }
+    (to[0] - from[0]).abs() / (from[1] - to[1])
 }
 
 fn distance2(a: P2, b: P2) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn maker(surface: &Arc<Surface>) -> Maker<'_> {
+        Maker {
+            surface,
+            fine: Fineness::default(),
+            periods: [None; 2],
+            poles: vec![],
+            own: vec![],
+            bridges: 0,
+        }
+    }
+
+    /// Two sides that cross away from their ends.
+    fn crossing(outline: &[Corner]) -> Option<(P2, P2, P2, P2)> {
+        let count = outline.len();
+        let side = |k: usize| (outline[k].at, outline[(k + 1) % count].at);
+        for i in 0..count {
+            for j in i + 1..count {
+                let ((a, b), (c, d)) = (side(i), side(j));
+                let small = 1e-9;
+                if turn(a, b, c) * turn(a, b, d) < -small && turn(c, d, a) * turn(c, d, b) < -small {
+                    return Some((a, b, c, d));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn many_holes_in_a_grid_are_joined_without_crossing() {
+        let plane = Arc::new(Surface::Plane(crate::math::Frame::new([0.0; 3], None, None)));
+        for (n, count) in [(3usize, 84u32), (6, 81), (7, 82), (8, 83), (9, 84), (12, 115), (6, 13), (6, 14)] {
+            let wide = 5.0 * n as f64 + 1.0;
+            let mut id = 0;
+            let mut corner = |at: P2| {
+                id += 1;
+                Corner {
+                    id,
+                    at,
+                    pole: None,
+                    side: Side::Edge,
+                }
+            };
+            let mut outline: Vec<Corner> = [[0.0, 0.0], [wide, 0.0], [wide, wide], [0.0, wide]]
+                .map(&mut corner)
+                .to_vec();
+            let holes: Vec<Vec<Corner>> = (0..n * n)
+                .map(|k| {
+                    let (x, y) = (3.0 + 5.0 * (k / n) as f64, 3.0 + 5.0 * (k % n) as f64);
+                    (0..count)
+                        .map(|k| {
+                            let turn = -std::f64::consts::TAU * f64::from(k) / f64::from(count);
+                            corner([x + 2.0 * turn.cos(), y + 2.0 * turn.sin()])
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut maker = maker(&plane);
+            maker.take_in(&mut outline, holes, None).unwrap();
+            assert_eq!(crossing(&outline), None, "{n} {count}");
+            assert_eq!(crate::clip::clip(&outline, [1.0, 1.0]).forced, 0, "{n} {count}");
+        }
+    }
 }
