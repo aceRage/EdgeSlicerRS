@@ -520,11 +520,6 @@ pub(crate) fn notes(
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));
         }
-        if row.turns == Taking::Picture {
-            notes.push(format!(
-                "{name}: its picture (ir) is not followed: its filaments are laid in turns"
-            ));
-        }
         if bias && (row.inset_a != 0.0 || row.inset_b != 0.0) {
             notes.push(format!(
                 "{name}: mixed_filament_component_bias_enabled moves the surface in where each filament is laid; that is not done yet, and it stays where it is"

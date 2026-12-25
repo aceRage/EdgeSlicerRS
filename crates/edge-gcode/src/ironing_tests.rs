@@ -27,6 +27,7 @@ fn flow() -> Flow {
 /// A square outer wall with its lower-left corner at `(x, y)`.
 fn wall(x: f64, y: f64, side: f64) -> ExtrusionLoop {
     ExtrusionLoop {
+        starts: None,
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,

@@ -176,6 +176,7 @@ mod tests {
             y: scaled(y + dy),
         };
         ExtrusionLoop {
+            starts: None,
             polygon: Polygon {
                 points: vec![at(0.0, 0.0), at(side, 0.0), at(side, side), at(0.0, side)],
             },

@@ -752,6 +752,7 @@ pub fn brim(
         from_parts.reverse();
         loops.extend(from_outside.into_iter().chain(from_parts).map(
             |(polygon, is_hole, depth)| ExtrusionLoop {
+                starts: None,
                 widths: Vec::new(),
                 clockwise: false,
                 circle_compensation: false,
@@ -935,6 +936,7 @@ pub fn skirt(
         };
         used += region.contour.perimeter_mm() * per_mm;
         loops.push(ExtrusionLoop {
+            starts: None,
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,

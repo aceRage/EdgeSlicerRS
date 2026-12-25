@@ -891,8 +891,10 @@ pub(crate) struct Regions {
     /// Those of them whose layers are laid as thinner ones, which each object
     /// has by its own layers (`crate::sublayers`).
     split: BTreeSet<usize>,
-    /// Those of them that are laid by a picture.
+    /// Those of them that are laid by a picture, and whether one is painted
+    /// with, which then lies on each part its own way wherever that is.
     pictures: BTreeSet<usize>,
+    pictures_painted: bool,
 }
 
 /// The plate's settings with `pairs` laid over them, each kept a list
@@ -1011,9 +1013,8 @@ impl Regions {
     ) -> usize {
         let features = Features::of(filament, overrides);
         let pictured = part.filter(|_| {
-            [features.outer_wall(), features.solid]
-                .iter()
-                .any(|own| self.pictures.contains(own))
+            let own = [features.outer_wall(), features.solid];
+            self.pictures_painted || own.iter().any(|own| self.pictures.contains(own))
         });
         let home = object.filter(|_| self.apart);
         let mixed = self.mixed.row(filament).map(|_| filament);
@@ -1116,7 +1117,8 @@ impl Regions {
     pub(crate) fn laid(&self, key: usize) -> Features {
         let features = self.features(key);
         match self.own(key) {
-            Some(region) => features.laid_by(&region.settings),
+            Some(region) => (features.laid_by(&region.settings))
+                .beside_a_picture(|own| self.pictures.contains(&own)),
             None => features,
         }
     }
@@ -1176,8 +1178,10 @@ impl Regions {
         self.split = numbers;
     }
 
-    /// Which mixed filaments are laid by a picture, before any region is made.
-    pub(crate) fn set_pictures(&mut self, numbers: BTreeSet<usize>) {
+    /// Which mixed filaments are laid by a picture, `painted` being those that
+    /// are painted with, before any region is made.
+    pub(crate) fn set_pictures(&mut self, numbers: BTreeSet<usize>, painted: &[usize]) {
+        self.pictures_painted = painted.iter().any(|number| numbers.contains(number));
         self.pictures = numbers;
     }
 

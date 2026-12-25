@@ -190,6 +190,7 @@ mod tests {
         let bodies = [body(0.0, 1.0, 0), body(20.0, 2.0, 1)];
         let planes: Vec<f64> = (0..10).map(|index| 0.1 + 0.2 * index as f64).collect();
         let wall = |x: f64, depth: usize| ExtrusionLoop {
+            starts: None,
             polygon: Polygon {
                 points: vec![Point2::from_mm(x + 1.0, 1.0)],
             },

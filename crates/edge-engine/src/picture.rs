@@ -19,6 +19,7 @@ use std::sync::Arc;
 use edge_config::Settings;
 use edge_config::mixed::{Mixed, Turns};
 use edge_extrusion::{ExtrusionPath, Role};
+use edge_geom::Point2;
 
 use self::lay::Laid;
 use self::params::{Params, Rgb};
@@ -49,8 +50,14 @@ pub(crate) struct Pictures {
 /// What is laid by a picture in one region.
 #[derive(Clone, Debug)]
 pub(crate) struct OnRegion {
-    /// On its solid infill.
+    /// On its solid infill, and on its walls.
     solid: Option<Side>,
+    walls: Option<Side>,
+    /// The filament the walls are said to be in: the row's number.
+    pub(crate) row: usize,
+    /// How far apart the walls are looked at on each layer, in mm: as wide as
+    /// the outer one is laid.
+    pub(crate) spacing: Vec<f32>,
     /// The filament of what the picture leaves bare, which may be a mixed one.
     pub(crate) base: usize,
     colours: Arc<Vec<Rgb>>,
@@ -128,6 +135,11 @@ impl Pictures {
             } else if params.gradient.is_none() {
                 say(&format!("it names no picture: {BARE}"));
             }
+            if params.stripes && (params.walls || !params.tops) {
+                notes.push(format!(
+                    "{name}: its walls are to be laid whole, wider where the picture has more of a layer's filament (wm); that is not done yet, and they are laid in short stretches of its filaments"
+                ));
+            }
             rows.insert(
                 *number,
                 Row {
@@ -165,9 +177,12 @@ impl Pictures {
                 filaments: row.filaments.clone(),
             })
         };
-        let solid = side(features.solid);
-        solid.is_some().then(|| OnRegion {
+        let (solid, walls) = (side(features.solid), side(features.outer_wall()));
+        (solid.is_some() || walls.is_some()).then(|| OnRegion {
             solid,
+            walls,
+            row: features.outer_wall(),
+            spacing: Vec::new(),
             base: features.given(),
             colours: Arc::clone(&self.colours),
         })
@@ -242,5 +257,96 @@ impl OnRegion {
                 })
                 .collect(),
         )
+    }
+
+    /// Whether walls are laid by a picture.
+    pub(crate) fn has_walls(&self) -> bool {
+        self.walls.is_some()
+    }
+
+    /// Whether the picture is laid on a wall so many from the outside that is
+    /// in its row: on the outer one and the one behind it, which shines
+    /// through. What is further in is in the part's own filament.
+    pub(crate) fn takes(&self, depth: usize) -> bool {
+        self.has_walls() && depth <= 1
+    }
+
+    /// A wall, its lines end to end from where it is opened, in as many
+    /// pieces as the picture asks for, each with its filament. Material is on
+    /// the left of the lines; `z` is the top of layer `layer` on the plate as
+    /// the parts stand on it, in mm, `seen` whether a place is seen from
+    /// above, and `base` the loaded filament of what the picture leaves bare.
+    pub(crate) fn wall(
+        &self,
+        lines: &[ExtrusionPath],
+        (layer, z): (usize, f64),
+        base: usize,
+        seen: impl Fn([f64; 2]) -> bool,
+    ) -> Vec<(usize, Vec<ExtrusionPath>)> {
+        let whole = || vec![(base, lines.to_vec())];
+        let Some(side) = &self.walls else {
+            return whole();
+        };
+        const UP: [f64; 3] = [0.0, 0.0, 1.0];
+        // A row that says nothing of where it goes is laid on the walls it is
+        // named for.
+        let (tops, walls) = (side.laid.params.tops, side.laid.params.walls);
+        let walls = walls || !tops;
+        let spacing = (self.spacing.get(layer).copied())
+            .filter(|width| *width > 0.05)
+            .unwrap_or(0.4);
+        let mut points: Vec<Point2> = Vec::new();
+        for line in lines {
+            points.extend(&line.points[usize::from(!points.is_empty())..]);
+        }
+        let ways: Vec<[f64; 3]> = (points.windows(2))
+            .map(|ends| {
+                let along = [ends[1].x - ends[0].x, ends[1].y - ends[0].y].map(|by| by as f64);
+                let long = along[0].hypot(along[1]).max(1.0);
+                [along[1] / long, -along[0] / long, 0.0]
+            })
+            .collect();
+        let samples = lay::samples(&points, spacing, |[x, y], stretch| {
+            let at = [x, y, z];
+            // The rim of a surface that has the picture goes on with it.
+            if tops && side.laid.lands(at, UP) && seen([x, y]) {
+                return side.laid.colour(at, UP);
+            }
+            let way = *ways.get(stretch)?;
+            (walls && side.laid.lands(at, way))
+                .then(|| side.laid.colour(at, way))
+                .flatten()
+        });
+        let runs = lay::runs(&samples, &side.filaments, spacing, Some(self.bare(base)));
+        if runs.is_empty() {
+            return whole();
+        }
+        let mut pieces: Vec<(usize, Vec<ExtrusionPath>)> =
+            runs.iter().map(|run| (run.filament, Vec::new())).collect();
+        let places = lay::ends(&runs);
+        let (mut at, mut before) = (0, 0.0);
+        for line in lines {
+            let long = line.length_mm();
+            let within: Vec<f64> = (places[at..].iter())
+                .take_while(|place| **place < before + long)
+                .map(|place| place - before)
+                .collect();
+            let cut = lay::cut(&line.points, &within);
+            for (nth, points) in cut.into_iter().enumerate() {
+                if points.is_empty() {
+                    continue;
+                }
+                let theirs = &mut pieces[at + nth].1;
+                theirs.push(ExtrusionPath {
+                    points,
+                    in_turn: !theirs.is_empty(),
+                    ..line.clone()
+                });
+            }
+            at += within.len();
+            before += long;
+        }
+        pieces.retain(|(_, lines)| !lines.is_empty());
+        pieces
     }
 }

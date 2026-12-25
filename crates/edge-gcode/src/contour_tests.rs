@@ -54,6 +54,7 @@ fn contoured() -> (ExtrusionPath, Arc<Profile>, ExtrusionLoop, Arc<Profile>) {
     let mut round = corners.clone();
     round.push(corners[0]);
     let wall = ExtrusionLoop {
+        starts: None,
         polygon: edge_geom::Polygon { points: corners },
         role: Role::ExternalPerimeter,
         is_hole: false,

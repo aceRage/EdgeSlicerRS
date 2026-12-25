@@ -424,6 +424,7 @@ mod tests {
     /// A 10 mm square from its corner at 0, 0, counter-clockwise.
     fn square(at: f64) -> ExtrusionLoop {
         ExtrusionLoop {
+            starts: None,
             polygon: block(at, 0.0, at + 10.0, 10.0).contour,
             role: Role::ExternalPerimeter,
             is_hole: false,

@@ -50,6 +50,7 @@ fn circle(radius: f64, sides: usize, turn: f64) -> Polygon {
 fn wall(polygon: Polygon, depth: usize, is_hole: bool) -> ExtrusionLoop {
     let width = if depth == 0 { 0.42 } else { 0.45 };
     ExtrusionLoop {
+        starts: None,
         polygon,
         role: if depth == 0 {
             Role::ExternalPerimeter

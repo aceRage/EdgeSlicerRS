@@ -1898,7 +1898,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     regions.set_split(thinner.rows().clone());
     let (pictures, picture_notes) =
         crate::picture::Pictures::read(&settings, &mixed, &mixed_used, &picture_files);
-    regions.set_pictures(pictures.numbers());
+    regions.set_pictures(pictures.numbers(), &mixed_painted);
     remarks.extend(picture_notes);
     if two_nozzles {
         if support_asked {
@@ -4918,7 +4918,75 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let sublayers = crate::sublayers::Sublayers::new(
             &thinner, &mixed, regions, &keys, &shares, &whole, &cut,
         )?;
-        let keys_now = keys.clone();
+        let mut pictured = crate::features::Pictured {
+            regions: Default::default(),
+            tops: (0..layers.len())
+                .map(|index| f64::from(min[2]) + heights.top_of(index))
+                .collect(),
+        };
+        for (key, stage) in keys.iter().zip(&stages) {
+            let on = regions.pictured(*key).and_then(|on| {
+                let part = own.get(on.part.0)?.volumes.get(on.part.1)?;
+                pictures.on(&regions.laid(*key), part)
+            });
+            let Some(mut on) = on else {
+                continue;
+            };
+            on.spacing = (0..layers.len())
+                .map(|index| {
+                    let walls = stage.walls.params(heights.height_of(index), index == 0)?;
+                    Ok(walls.outer.width as f32)
+                })
+                .collect::<Result<_, Failure>>()?;
+            pictured.regions.insert(*key, on);
+        }
+        // Walls are cut from their seams on: those are planned here, on the
+        // walls still whole, and every wall keeps the one it has.
+        if pictured.regions.values().any(|on| on.has_walls()) {
+            let filaments = used.iter().copied().max().unwrap_or(1);
+            let prints: Vec<PrintSettings> = (0..filaments)
+                .map(|filament| {
+                    let nozzle =
+                        (nozzle_sizes.as_ref()).and_then(|sizes| sizes.get(filament).copied());
+                    let mut own = print.clone();
+                    own.nozzle_diameter = nozzle.unwrap_or(own.nozzle_diameter);
+                    own.plate.by_object = Vec::new();
+                    own
+                })
+                .collect();
+            let there: Vec<(usize, usize)> = (0..layers.len())
+                .flat_map(|index| (0..used.len()).map(move |slot| (index, slot)))
+                .filter(|&(index, slot)| {
+                    !walls_by[slot][index].loops.is_empty() || !fills_by[slot][index].is_empty()
+                })
+                .collect();
+            let plan: Vec<edge_gcode::Layer<'_>> = (there.iter())
+                .map(|&(index, slot)| edge_gcode::Layer {
+                    filament: used[slot] - 1,
+                    loops: &walls_by[slot][index].loops,
+                    paths: &fills_by[slot][index],
+                    below: match index {
+                        0 => &[],
+                        _ => &layers[index - 1].regions,
+                    },
+                    ..edge_gcode::Layer::empty(tops[index], thick[index])
+                })
+                .collect();
+            let mut outlines: Vec<usize> = there.iter().map(|(index, _)| *index).collect();
+            outlines.dedup();
+            let outlines: Vec<&[ExPolygon]> = (outlines.into_iter())
+                .map(|index| layers[index].regions.as_slice())
+                .collect();
+            let starts = seams.scene(&outlines, part_joints, None, |scene| {
+                edge_gcode::wall_starts(&plan, scene, &prints)
+            })?;
+            drop(plan);
+            for ((index, slot), starts) in there.into_iter().zip(starts) {
+                for (wall, start) in walls_by[slot][index].loops.iter_mut().zip(starts) {
+                    wall.starts = start;
+                }
+            }
+        }
         let rises = crate::features::part_out(
             &mut crate::features::Slots {
                 keys: &mut keys,
@@ -4935,18 +5003,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &turns,
             &sublayers,
             &thick,
-            &crate::features::Pictured {
-                regions: (keys_now.iter())
-                    .filter_map(|key| {
-                        let (object, volume) = regions.pictured(*key)?.part;
-                        let part = own.get(object)?.volumes.get(volume)?;
-                        Some((*key, pictures.on(&regions.laid(*key), part)?))
-                    })
-                    .collect(),
-                tops: (0..layers.len())
-                    .map(|index| f64::from(min[2]) + heights.top_of(index))
-                    .collect(),
-            },
+            &pictured,
         );
         // Every other wall half a layer up, by each region's own setting.
         crate::brick::raise(
@@ -11267,6 +11324,7 @@ mod tests {
         let grounds: Vec<&[ExPolygon]> = (footprints.iter().map(|own| own.1.as_slice())).collect();
         let round = |low: f64, high: f64| {
             let line = ExtrusionLoop {
+                starts: None,
                 widths: Vec::new(),
                 clockwise: false,
                 circle_compensation: false,

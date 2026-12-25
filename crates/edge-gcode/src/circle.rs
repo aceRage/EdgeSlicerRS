@@ -103,6 +103,7 @@ mod tests {
     /// circle's.
     fn wall(x: f64, side: f64, circle: bool) -> ExtrusionLoop {
         ExtrusionLoop {
+            starts: None,
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: circle,

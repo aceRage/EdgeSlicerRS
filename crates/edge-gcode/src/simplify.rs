@@ -313,6 +313,7 @@ mod tests {
 
     fn wall(points: Vec<Point2>) -> ExtrusionLoop {
         ExtrusionLoop {
+            starts: None,
             polygon: Polygon { points },
             role: Role::ExternalPerimeter,
             is_hole: false,

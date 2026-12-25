@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use edge_config::{FloatOrPercent, Settings, Value};
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
+use edge_geom::Point2;
 use edge_infill::IronedSurface;
 
 use crate::regions::{Regions, StageSettings};
@@ -233,19 +234,11 @@ impl Features {
         keeps: impl Fn(usize) -> bool,
     ) -> Self {
         let kept = |own: usize, other: usize| if keeps(own) { own } else { other };
-        // The surfaces follow the outer wall, but not into its picture.
-        let surfaces = if keeps(self.outer_wall()) {
-            filament
-        } else {
-            0
-        };
         Self {
             wall: kept(self.wall, filament),
             outer: kept(self.outer, 0),
             sparse: if own_sparse { self.sparse } else { filament },
             solid: kept(self.solid, filament),
-            top: surfaces,
-            bottom: surfaces,
             ironing: self.ironing,
             ..Self::all_in(filament)
         }
@@ -281,6 +274,21 @@ impl Features {
     /// The same, of a part given `filament` where that is not its walls'.
     pub(crate) fn given_as(mut self, filament: usize) -> Self {
         self.given = filament;
+        self
+    }
+
+    /// Surfaces follow the outer wall, but not into its picture, `is` being
+    /// what tells one: that would have them in whichever of its filaments'
+    /// turn the layer is, as the reference has them.
+    pub(crate) fn beside_a_picture(mut self, is: impl Fn(usize) -> bool) -> Self {
+        let filament = self.given;
+        if is(self.outer_wall()) {
+            for own in [&mut self.top, &mut self.bottom] {
+                if *own == 0 {
+                    *own = filament;
+                }
+            }
+        }
         self
     }
 
@@ -576,11 +584,38 @@ pub(crate) fn part_out(
             let into = filaments_of(&features, walls, fills, ironing);
             let of_walls = walls.over_air.len() + walls.gap_fill.len();
             let roles = picture.map(|_| roles_of(of_walls, fills, ironing.len()));
+            // What a picture leaves bare is in the part's own filament.
+            let base = picture.map(|picture| turns.at(picture.base, home, index));
+            let on_layer = (index, pictures.tops.get(index).copied().unwrap_or_default());
+            let seen = |at: [f64; 2]| {
+                let at = Point2::from_mm(at[0], at[1]);
+                (layers.get(index + 1)).is_none_or(|above| {
+                    !(above.regions.iter()).any(|region| crate::support_bridges::holds(region, at))
+                })
+            };
             for (at, path) in std::mem::take(fills).into_iter().enumerate() {
-                let pieces = picture.zip(roles.as_ref()).and_then(|(picture, roles)| {
-                    let base = turns.at(picture.base, home, index);
-                    picture.fill(&path, roles[at]?, pictures.tops[index], base)
-                });
+                let pieces =
+                    picture
+                        .zip(roles.as_ref())
+                        .zip(base)
+                        .and_then(|((picture, roles), base)| match roles[at] {
+                            Some(role) => picture.fill(&path, role, on_layer.1, base),
+                            // A wall that is no loop.
+                            None if picture.has_walls() && into[at] == picture.row => {
+                                let line = std::slice::from_ref(&path);
+                                Some(match path.role {
+                                    Role::ExternalPerimeter => {
+                                        (picture.wall(line, on_layer, base, seen).into_iter())
+                                            .flat_map(|(filament, lines)| {
+                                                lines.into_iter().map(move |line| (filament, line))
+                                            })
+                                            .collect()
+                                    }
+                                    _ => vec![(base, path.clone())],
+                                })
+                            }
+                            None => None,
+                        });
                 if let Some(pieces) = pieces {
                     for (filament, piece) in pieces {
                         if filament == stays {
@@ -634,10 +669,42 @@ pub(crate) fn part_out(
                 own if own != features.wall => turns.at(own, home, index),
                 own => turns.at_wall(own, home, index, line.depth),
             };
+            // The filament each loop is laid in. The walls a picture is laid on
+            // are cut where it changes, from where they start
+            // (`edge_gcode::wall_starts`), and are none; one the picture has
+            // all in one filament stays a loop.
+            let by_picture = picture.zip(base).filter(|(own, _)| own.has_walls());
+            let mut laid_in: Vec<Option<usize>> = Vec::with_capacity(walls.loops.len());
+            for line in &walls.loops {
+                let own = features.wall_at(line.depth);
+                let Some((picture, base)) = by_picture.filter(|(by, _)| by.row == own) else {
+                    laid_in.push(Some(of(line)));
+                    continue;
+                };
+                let start = line.starts.filter(|_| picture.takes(line.depth));
+                let pieces = start.map_or_else(Vec::new, |start| {
+                    let lines = edge_gcode::opened(line, start.at);
+                    picture.wall(&lines, on_layer, base, seen)
+                });
+                if let [] | [_] = &pieces[..] {
+                    laid_in.push(Some(pieces.first().map_or(base, |(filament, _)| *filament)));
+                    continue;
+                }
+                laid_in.push(None);
+                for (filament, lines) in pieces {
+                    if filament == stays {
+                        fills.extend(lines);
+                    } else {
+                        layer_of(&mut taken, filament, layers.len(), index)
+                            .1
+                            .extend(lines);
+                    }
+                }
+            }
             let loops = std::mem::take(&mut walls.loops);
             let islands = std::mem::take(&mut walls.islands);
             for island in islands {
-                let theirs = &loops[island];
+                let (theirs, laid_in) = (&loops[island.clone()], &laid_in[island]);
                 // All the walls of an island a pass lays, as one island.
                 if let Some(passes) = theirs.iter().find_map(split) {
                     for (pass, (filament, rise)) in passes.iter().zip(rises_of(passes)) {
@@ -651,15 +718,19 @@ pub(crate) fn part_out(
                         layer_in(&mut lies, filament, layers.len())[index] = Some(rise);
                     }
                 }
-                let whole = || theirs.iter().filter(|line| split(line).is_none());
+                let whole = || {
+                    (theirs.iter().zip(laid_in))
+                        .filter(|(line, _)| split(line).is_none())
+                        .filter_map(|(line, own)| Some((line, (*own)?)))
+                };
                 let mut filaments: Vec<usize> = Vec::new();
-                for filament in whole().map(of) {
+                for (_, filament) in whole() {
                     if !filaments.contains(&filament) {
                         filaments.push(filament);
                     }
                 }
                 for filament in filaments {
-                    let lines = whole().filter(|line| of(line) == filament);
+                    let lines = (whole().filter(|(_, own)| *own == filament)).map(|(line, _)| line);
                     if filament == stays {
                         add_island(walls, lines);
                     } else {

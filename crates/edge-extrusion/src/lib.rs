@@ -516,6 +516,22 @@ pub struct ExtrusionLoop {
     pub circle_compensation: bool,
     /// How the wall is laid among others half a layer up.
     pub brick: Brick,
+    /// Where it starts, where that was settled before it is written: beside
+    /// walls that were opened and cut, which say no more where a seam would
+    /// go. None for where the seams are planned to be.
+    pub starts: Option<WallStart>,
+}
+
+/// Where a wall is opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WallStart {
+    pub at: Point2,
+    /// How far the outer wall's line hangs out at the seam the wall starts at
+    /// or beside, in mm; without end where nothing is known of that.
+    pub unsupported: f32,
+    /// Only for want of knowing where the nozzle comes from: a wall that is
+    /// laid whole starts at the corner nearest that after all.
+    pub by_nozzle: bool,
 }
 
 /// A wall laid as one of a course of bricks (`offset_layers`): how far
@@ -681,6 +697,7 @@ mod tests {
                 .to_vec(),
         };
         let wall = ExtrusionLoop {
+            starts: None,
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,

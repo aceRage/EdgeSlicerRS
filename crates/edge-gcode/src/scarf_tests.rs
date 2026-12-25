@@ -322,6 +322,7 @@ fn a_loop_with_a_sharp_corner_is_not_smooth() {
 
 fn wall(points: Vec<Point2>, depth: usize, is_hole: bool) -> ExtrusionLoop {
     ExtrusionLoop {
+        starts: None,
         polygon: Polygon { points },
         role: if depth == 0 {
             Role::ExternalPerimeter

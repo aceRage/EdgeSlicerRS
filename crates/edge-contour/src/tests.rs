@@ -161,6 +161,7 @@ fn a_wall_loop_is_lowered_never_raised_and_comes_back_closed() {
     };
     let flow = Flow::new(0.45, 0.2, 0.4).unwrap();
     let mut loops = vec![ExtrusionLoop {
+        starts: None,
         polygon: square,
         role: Role::ExternalPerimeter,
         is_hole: false,

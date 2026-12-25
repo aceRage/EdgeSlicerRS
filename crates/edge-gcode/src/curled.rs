@@ -547,6 +547,7 @@ mod tests {
     #[test]
     fn a_wall_curls_by_its_own_layers_height() {
         let square = |out: f64| ExtrusionLoop {
+            starts: None,
             polygon: Polygon {
                 points: [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                     .map(|(x, y)| Point2::from_mm(x * (10.0 + out), y * (10.0 + out)))
