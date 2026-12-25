@@ -31,7 +31,8 @@
 //!   (`fix_3mf_tr`) when it was read from a project.
 //!
 //! Text that follows the surface ("Use surface", CutSurface.cpp) is made
-//! in `emboss_surface.rs`.
+//! in `emboss_surface.rs`; SVG drawings, raised and placed the same way,
+//! in `emboss_svg.rs`.
 //!
 //! Not here yet, each refused in words rather than made otherwise: text
 //! placed letter by letter ("Per glyph"), curved text (EmbossBend.cpp), and
@@ -40,9 +41,11 @@
 
 use std::sync::Arc;
 
-use edge_3mf::{EmbossShape, HorizontalAlign, Part, TextConfiguration, TextVolume, VerticalAlign};
+use edge_3mf::{
+    EmbossShape, HorizontalAlign, Part, SvgVolume, TextConfiguration, TextVolume, VerticalAlign,
+};
 use edge_geom::Coord;
-use edge_mesh::{Mesh, Transform};
+use edge_mesh::{Mesh, Transform, primitives::FlatRegion};
 use edge_text::Font;
 
 use super::{Bed, Model, PartKind, Shape, fresh, refused};
@@ -50,6 +53,8 @@ use crate::Failure;
 
 #[path = "emboss_surface.rs"]
 mod surface;
+#[path = "emboss_svg.rs"]
+pub mod svg;
 pub use surface::{NO_SURFACE, Surface, SurfaceKey, emboss_on_surface, moved_in_frame};
 
 /// How far a text's solid reaches past its surface, in mm (EmbossJob.cpp
@@ -75,10 +80,51 @@ pub struct TextFonts<'a> {
     pub fallback: Option<&'a Font>,
 }
 
-/// A text made, ready to go into a model: its description, solid and name.
+/// What a part raised from a flat shape is made of: a text, or an SVG
+/// drawing (`ModelVolume::emboss_shape`, with a `text_configuration` or
+/// without).
 #[derive(Clone, Debug)]
-pub struct NewText {
-    pub volume: TextVolume,
+pub enum Embossed {
+    Text(Arc<TextVolume>),
+    Svg(Arc<SvgVolume>),
+}
+
+impl Embossed {
+    /// How the shape was raised.
+    pub fn shape(&self) -> &EmbossShape {
+        match self {
+            Embossed::Text(text) => &text.shape,
+            Embossed::Svg(svg) => &svg.shape,
+        }
+    }
+
+    pub fn shape_mut(&mut self) -> &mut EmbossShape {
+        match self {
+            Embossed::Text(text) => &mut Arc::make_mut(text).shape,
+            Embossed::Svg(svg) => &mut Arc::make_mut(svg).shape,
+        }
+    }
+
+    /// What of `part` it is, when it is either.
+    pub fn of(part: &Part) -> Option<Embossed> {
+        let text = part.text.clone().map(Embossed::Text);
+        text.or_else(|| part.svg.clone().map(Embossed::Svg))
+    }
+
+    /// A part's own two places for it.
+    fn into_part(self) -> (Option<Arc<TextVolume>>, Option<Arc<SvgVolume>>) {
+        match self {
+            Embossed::Text(text) => (Some(text), None),
+            Embossed::Svg(svg) => (None, Some(svg)),
+        }
+    }
+}
+
+/// A text or a drawing made, ready to go into a model: its description,
+/// solid and name.
+#[derive(Clone, Debug)]
+pub struct NewEmboss {
+    pub volume: Embossed,
     pub mesh: Mesh,
     pub name: String,
 }
@@ -152,7 +198,7 @@ pub fn emboss(
     config: &TextConfiguration,
     depth: f64,
     kind: PartKind,
-) -> Result<NewText, Failure> {
+) -> Result<NewEmboss, Failure> {
     if is_text_empty(&config.text) {
         return Err(refused("Embossed text cannot contain only white spaces."));
     }
@@ -166,16 +212,27 @@ pub fn emboss(
     if shape.is_empty() {
         return Err(refused("Font doesn't have any shape for given text."));
     }
-    // `ProjectZ`: the shape at 0, its copy `depth` further on, scaled with
-    // the shape and moved by the offset; each corner in single precision.
-    let outside = kind == PartKind::Normal;
-    let offset = if outside {
-        -SAFE_SURFACE_OFFSET
-    } else {
-        SAFE_SURFACE_OFFSET - depth
+    let mesh = raise(&shape, scale, depth, kind)?;
+    let volume = TextVolume {
+        text: config.clone(),
+        shape: EmbossShape {
+            scale,
+            unhealed: !healed,
+            depth,
+            ..EmbossShape::default()
+        },
     };
+    Ok(NewEmboss {
+        name: text_name(&config.text),
+        volume: Embossed::Text(Arc::new(volume)),
+        mesh,
+    })
+}
+
+/// A flat shape's regions in mm, each corner in single precision.
+fn regions_mm(shape: &[edge_geom::ExPolygon], scale: f64) -> Vec<FlatRegion> {
     let mm = |p: &edge_geom::Point2| [(p.x as f64 * scale) as f32, (p.y as f64 * scale) as f32];
-    let regions: Vec<edge_mesh::primitives::FlatRegion> = shape
+    shape
         .iter()
         .map(|region| {
             (
@@ -187,26 +244,28 @@ pub fn emboss(
                     .collect(),
             )
         })
-        .collect();
+        .collect()
+}
+
+/// A flat shape raised `depth` mm for a part of `kind` (`ProjectZ`): the
+/// shape at 0, its copy `depth` further on, scaled with the shape and
+/// moved by the offset.
+fn raise(
+    shape: &[edge_geom::ExPolygon],
+    scale: f64,
+    depth: f64,
+    kind: PartKind,
+) -> Result<Mesh, Failure> {
+    let offset = if kind == PartKind::Normal {
+        -SAFE_SURFACE_OFFSET
+    } else {
+        SAFE_SURFACE_OFFSET - depth
+    };
     let depth_units = depth / scale;
     let z0 = offset as f32;
     let z1 = (depth_units * scale + offset) as f32;
-    let mesh = edge_mesh::primitives::prism(&regions, z0, z1)
-        .ok_or_else(|| refused("the text's shape could not be closed into a solid"))?;
-    let volume = TextVolume {
-        text: config.clone(),
-        shape: EmbossShape {
-            scale,
-            unhealed: !healed,
-            depth,
-            ..EmbossShape::default()
-        },
-    };
-    Ok(NewText {
-        name: text_name(&config.text),
-        volume,
-        mesh,
-    })
+    edge_mesh::primitives::prism(&regions_mm(shape, scale), z0, z1)
+        .ok_or_else(|| refused("the shape could not be closed into a solid"))
 }
 
 type Vec3 = [f64; 3];
@@ -363,7 +422,7 @@ impl Model {
     /// in the scene; without it the text goes below the copy's box. The
     /// style's angle and distance are applied (`apply_transformation`).
     #[allow(clippy::too_many_arguments)]
-    pub fn add_text(
+    pub fn add_emboss(
         &mut self,
         bed: Option<&Bed>,
         object: u64,
@@ -372,13 +431,15 @@ impl Model {
         angle: Option<f64>,
         distance: Option<f64>,
         kind: PartKind,
-        text: NewText,
+        made: NewEmboss,
     ) -> Result<u64, Failure> {
         if !matches!(
             kind,
             PartKind::Normal | PartKind::Negative | PartKind::Modifier
         ) {
-            return Err(refused("text is a part, a negative part or a modifier"));
+            return Err(refused(
+                "what is embossed is a part, a negative part or a modifier",
+            ));
         }
         let at = self.object_at(object)?;
         if self.copy_at(copy)?.0 != at {
@@ -398,7 +459,7 @@ impl Model {
                 // the bed, in the copy's unturned frame.
                 let [low, high] =
                     reach.ok_or_else(|| refused("the object has nothing printed in it"))?;
-                let size = text.mesh.bounds().map_or([0.0; 3], |(lo, hi)| {
+                let size = made.mesh.bounds().map_or([0.0; 3], |(lo, hi)| {
                     std::array::from_fn(|i| f64::from(hi[i] - lo[i]))
                 });
                 let offset = [
@@ -417,24 +478,26 @@ impl Model {
         let own = (kind == PartKind::Normal)
             .then_some(self.objects[at].filament)
             .flatten();
-        let made = Part {
+        let (text, svg) = made.volume.into_part();
+        let part = Part {
             kept: None,
-            name: Some(text.name),
+            name: Some(made.name),
             kind,
             filament: own.unwrap_or(self.objects[at].default_filament()),
             own_filament: own,
-            mesh: Arc::new(text.mesh),
+            mesh: Arc::new(made.mesh),
             paint: None,
             seam: None,
             transform,
             decoration: true,
-            text: Some(Arc::new(text.volume)),
+            text,
+            svg,
         };
         let shape = self.objects[at].shape.clone();
         let mut list = shape.parts.clone();
         let mut ids = shape.ids.clone();
         let id = fresh();
-        list.push(made);
+        list.push(part);
         ids.push(id);
         self.reshape(bed, at, list, ids);
         Ok(id)
@@ -442,9 +505,9 @@ impl Model {
 
     /// Where a text added to copy `copy` of `object` at `hit` (a point and
     /// the face's normal there, in the scene) stands in the object, with
-    /// the style's angle and distance: the frame [`Model::add_text`] gives
+    /// the style's angle and distance: the frame [`Model::add_emboss`] gives
     /// it, worked out ahead so the text can be cut from the surface there.
-    pub fn text_frame_on(
+    pub fn emboss_frame_on(
         &mut self,
         bed: Option<&Bed>,
         copy: u64,
@@ -467,31 +530,33 @@ impl Model {
     /// middle when none), and answers its copy (`CreateObjectJob`). The
     /// style's angle turns it about the world's Z; its distance is not
     /// used.
-    pub fn add_text_object(
+    pub fn add_emboss_object(
         &mut self,
         bed: Option<&Bed>,
         plate: usize,
         near: Option<(f64, f64)>,
         angle: Option<f64>,
-        text: NewText,
+        made: NewEmboss,
     ) -> Result<u64, Failure> {
         if plate > self.plates.len().saturating_sub(1) && !self.plates.is_empty() {
             return Err(refused(format!("there is no plate {}", plate + 1)));
         }
         self.settle(bed);
-        let name = text.name.clone();
+        let name = made.name.clone();
+        let (text, svg) = made.volume.into_part();
         let part = Part {
             kept: None,
-            name: Some(text.name),
+            name: Some(made.name),
             kind: PartKind::Normal,
             filament: 1,
             own_filament: None,
-            mesh: Arc::new(text.mesh),
+            mesh: Arc::new(made.mesh),
             paint: None,
             seam: None,
             transform: Transform::IDENTITY,
             decoration: true,
-            text: Some(Arc::new(text.volume)),
+            text,
+            svg,
         };
         let shape = Shape::new(vec![part]);
         let turned = apply_angle_distance(&Transform::IDENTITY, angle, None);
@@ -515,6 +580,13 @@ impl Model {
         Ok(self.objects[at].shape.parts[index].text.clone())
     }
 
+    /// The drawing a part is made of, when it is one.
+    pub fn svg_of(&self, object: u64, part: u64) -> Result<Option<Arc<SvgVolume>>, Failure> {
+        let at = self.object_at(object)?;
+        let index = self.part_at(at, part)?;
+        Ok(self.objects[at].shape.parts[index].svg.clone())
+    }
+
     /// Whether a part is its object's only printed part
     /// (`ModelVolume::is_the_only_one_part`): "Use surface" is not for it.
     pub fn is_only_printed_part(&self, object: u64, part: u64) -> Result<bool, Failure> {
@@ -533,11 +605,11 @@ impl Model {
     /// a text read from a project whose reference centred its mesh, the
     /// matrix that puts the text's frame back (`update_volume` with the
     /// shape's `fix_3mf_tr`).
-    pub fn text_frame(&self, object: u64, part: u64) -> Result<Transform, Failure> {
+    pub fn emboss_frame(&self, object: u64, part: u64) -> Result<Transform, Failure> {
         let at = self.object_at(object)?;
         let index = self.part_at(at, part)?;
         let held = &self.objects[at].shape.parts[index];
-        let fix = held.text.as_ref().and_then(|text| text.shape.fix);
+        let fix = Embossed::of(held).and_then(|made| made.shape().fix);
         Ok(match fix.and_then(|fix| fix.inverse()) {
             Some(unfix) => unfix
                 .then(&Transform::translation(centre(&held.mesh)))
@@ -548,23 +620,27 @@ impl Model {
 
     /// Makes a text part again from a new description (`UpdateJob`): its
     /// mesh, name and description, standing in its own frame
-    /// ([`Model::text_frame`]) or at `frame` when given; of `kind` when
+    /// ([`Model::emboss_frame`]) or at `frame` when given; of `kind` when
     /// given (GLGizmoEmboss.cpp `draw_model_type`). What was painted on
     /// it goes with its old triangles; its settings and filament stay.
-    pub fn set_text(
+    pub fn set_emboss(
         &mut self,
         bed: Option<&Bed>,
         object: u64,
         part: u64,
-        text: NewText,
+        made: NewEmboss,
         frame: Option<Transform>,
         kind: Option<PartKind>,
     ) -> Result<(), Failure> {
         let at = self.object_at(object)?;
         let index = self.part_at(at, part)?;
         let shape = self.objects[at].shape.clone();
-        if shape.parts[index].text.is_none() {
-            return Err(refused("that part is not text"));
+        let was = Embossed::of(&shape.parts[index]);
+        match (&was, &made.volume) {
+            (Some(Embossed::Text(_)), Embossed::Text(_))
+            | (Some(Embossed::Svg(_)), Embossed::Svg(_)) => {}
+            (_, Embossed::Text(_)) => return Err(refused("that part is not text")),
+            (_, Embossed::Svg(_)) => return Err(refused("that part is not an SVG drawing")),
         }
         if let Some(kind) = kind
             && kind != PartKind::Normal
@@ -580,7 +656,7 @@ impl Model {
         }
         let frame = match frame {
             Some(frame) => frame,
-            None => self.text_frame(object, part)?,
+            None => self.emboss_frame(object, part)?,
         };
         self.settle(bed);
         let mut list = shape.parts.clone();
@@ -590,12 +666,12 @@ impl Model {
             .kept
             .as_deref()
             .map(|kept| Arc::new(kept.with_new_mesh(stat)));
-        held.mesh = Arc::new(text.mesh);
+        held.mesh = Arc::new(made.mesh);
         held.paint = None;
         held.seam = None;
-        held.name = Some(text.name);
+        held.name = Some(made.name);
         held.transform = frame;
-        held.text = Some(Arc::new(text.volume));
+        (held.text, held.svg) = made.volume.into_part();
         held.decoration = true;
         if let Some(kind) = kind {
             held.kind = kind;
@@ -638,7 +714,7 @@ impl Model {
     /// nearest surface, positive when the text stands off it. None when
     /// no surface is met, when it is nearer than 0.01 mm, or further than
     /// twice the text's depth or √10 mm, whichever is more.
-    pub fn text_distance(
+    pub fn emboss_distance(
         &self,
         bed: Option<&Bed>,
         object: u64,
@@ -655,7 +731,7 @@ impl Model {
         };
         let shape = &self.objects[at].shape;
         let held = &shape.parts[index];
-        let world = self.text_frame(object, part)?.then(&scene);
+        let world = self.emboss_frame(object, part)?.then(&scene);
         let point = world.apply([0.0; 3]);
         let dir = normalized(world.rows[2]).map(|c| -c);
         let trees = shape.trees.get_or_init(|| {
@@ -715,7 +791,7 @@ impl Model {
     /// and with `keep_up` its up put back as its face suggests and its
     /// turn about Z kept. `frame` is its frame in its object.
     #[allow(clippy::too_many_arguments)]
-    pub fn text_facing(
+    pub fn emboss_facing(
         &self,
         bed: Option<&Bed>,
         object: u64,
@@ -766,7 +842,12 @@ impl Model {
         if out.rows.iter().flatten().any(|v| !v.is_finite()) {
             return Ok(*frame);
         }
-        Ok(apply_angle_distance(&out, current_angle, None))
+        // Turned as it stands in the scene, so that a mirrored or unevenly
+        // scaled frame turns the way it shows and is not sheared.
+        match current_angle {
+            Some(angle) => self.emboss_turned(bed, copy, &out, angle),
+            None => Ok(out),
+        }
     }
 }
 

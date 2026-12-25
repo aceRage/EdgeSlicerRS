@@ -3200,6 +3200,9 @@ pub struct Plate {
     /// handed to the writer that are its own. Empty for a print laid
     /// layer by layer.
     pub by_object: Vec<ObjectRun>,
+    /// The copies' own prime towers are asked for (`prime_tower_per_object`),
+    /// so that there is none of the plate's, whether any copy has one or not.
+    pub own_towers: bool,
     /// On a Bambu Lab printer of two nozzles (the H2D), which nozzle each
     /// filament prints from, as the filament grouping worked it out
     /// (edge-engine `grouping`). None on a printer of one nozzle, and
@@ -3282,6 +3285,43 @@ pub struct ObjectRun {
     /// Its entries among the layers handed to the writer, every one of
     /// them its own and nothing of any other copy's.
     pub entries: std::ops::Range<usize>,
+    /// Its own prime tower, which its changes of filament are made on.
+    pub tower: Option<OwnTower>,
+}
+
+/// How the prime tower of one copy stands (`prime_tower_per_object`), as
+/// the fields of [`PrintSettings`] of like names say it of the plate's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnTower {
+    /// Its corner, as [`Plate::tower_at`].
+    pub at: Point2,
+    pub envelope: Option<[f64; 4]>,
+    pub turned: Option<(f64, f64)>,
+    pub footprint: Option<[f64; 4]>,
+    pub mesh_bottom: Option<[f64; 4]>,
+}
+
+impl OwnTower {
+    /// The ground it takes, its brim included.
+    pub(crate) fn ground(&self) -> Option<[f64; 4]> {
+        self.mesh_bottom.or(self.footprint)
+    }
+
+    /// `all`, the plate's settings by filament, for the copy it stands
+    /// beside.
+    pub(crate) fn settings(&self, all: &[PrintSettings]) -> Vec<PrintSettings> {
+        (all.iter().cloned())
+            .map(|mut own| {
+                own.prime_tower = true;
+                own.tower_envelope = self.envelope;
+                own.tower_turned = self.turned;
+                own.tower_footprint = self.footprint;
+                own.tower_mesh_bottom = self.mesh_bottom;
+                own.plate.tower_at = Some(self.at);
+                own
+            })
+            .collect()
+    }
 }
 
 /// One copy on the plate as the file labels it, so a printer can cancel

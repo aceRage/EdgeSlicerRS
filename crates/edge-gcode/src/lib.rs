@@ -110,7 +110,7 @@ pub use seam_plan::{
 };
 pub use settings::{
     AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectLabel, ObjectRun,
-    OverAirWidth, OverhangFan, OwnLayers, Plate, PrintSettings, PurgeDrop, Timelapse,
+    OverAirWidth, OverhangFan, OwnLayers, OwnTower, Plate, PrintSettings, PurgeDrop, Timelapse,
     TowerInterface, WallDirection, WallOrder, gcode_template, own_speed_limit,
 };
 pub use shared_pass::Pass;
@@ -982,7 +982,10 @@ fn pass(
         .filter(|pair| pair[0].filament != pair[1].filament)
         .count();
     variables.set("total_toolchanges", Value::Int(changes as i64));
-    let tower = (layers.iter()).any(|layer| !layer.tower.is_empty() || !layer.visits.is_empty());
+    // A copy's own is the G-code's between copies and at a change to know of
+    // ([`Writer::beside_tower`]), not the start's.
+    let tower = !plate.own_towers
+        && (layers.iter()).any(|layer| !layer.tower.is_empty() || !layer.visits.is_empty());
     variables.set("has_wipe_tower", Value::Bool(tower));
     variables.set(
         "has_single_extruder_multi_material_priming",
@@ -1069,6 +1072,10 @@ fn pass(
     let paths =
         (plate.nozzles.as_ref()).and_then(|map| two_nozzles::Paths::new(settings, map, &used));
     let shelves = (paths.as_ref()).map_or(settings.len(), two_nozzles::Paths::count);
+    // What a copy with a prime tower of its own is written by.
+    let beside: Vec<Option<Vec<PrintSettings>>> = (plate.by_object.iter())
+        .map(|run| run.tower.as_ref().map(|tower| tower.settings(settings)))
+        .collect();
     let mut writer = Writer {
         out: Vec::new(),
         all: settings,
@@ -1329,6 +1336,8 @@ fn pass(
                     output.layer(layer, smoother.rest());
                 }
                 output.flush();
+                writer.of_plate(settings);
+                writer.beside_tower(plate.own_towers, runs[run].tower.as_ref());
                 writer.next_object(run, &layers[group.start])?;
                 if let Some(smoother) = &mut writer.smoother {
                     smoother.pass(&writer.out);
@@ -1336,6 +1345,14 @@ fn pass(
                 writer.clock.remember(&writer.out);
                 output.outside(&writer.out, writer.state.tool);
                 writer.out.clear();
+            }
+            if number == 0 {
+                if index == 0 {
+                    writer.beside_tower(plate.own_towers, runs[run].tower.as_ref());
+                }
+                if let Some(own) = &beside[run] {
+                    writer.of_plate(own);
+                }
             }
             writer.object_layer = Some((number, run_layers[run]));
             writer.current_run = Some(run);
@@ -1366,8 +1383,9 @@ fn pass(
                     ),
                 );
                 writer.state.blocks.unused = unused;
-                // A change on the tower is outside every block.
-                if towered {
+                // A change on the tower is outside every block, on a copy's
+                // own as on the plate's.
+                if towered && (!plate.own_towers || runs[run].tower.is_some()) {
                     writer.state.blocks.outside_from = 0;
                 }
             }
@@ -1443,6 +1461,9 @@ fn pass(
         writer.state.summary.seconds += smoother.longer;
         output.layer(layer, smoother.rest());
     }
+    // The end G-code sees the plate as the start G-code did.
+    writer.of_plate(settings);
+    writer.beside_tower(plate.own_towers, None);
     if writer
         .even
         .as_ref()
@@ -2076,7 +2097,11 @@ fn change_path(s: &PrintSettings) -> [[f64; 2]; 3] {
     let cutter_y = cutter[2][1] + 2.0;
     let mut from_left = true;
     let mut spans: Vec<(f64, f64)> = Vec::new();
-    for [min_x, min_y, max_x, _] in &s.plate.objects {
+    // And past each copy's own prime tower, no taller than the copy.
+    let towers: Vec<[f64; 4]> = (s.plate.by_object.iter())
+        .filter_map(|run| run.tower.as_ref()?.ground())
+        .collect();
+    for [min_x, min_y, max_x, _] in s.plate.objects.iter().chain(&towers) {
         if *min_x < start_x && *min_y < cutter_y {
             from_left = false;
         }
@@ -2786,6 +2811,15 @@ struct State {
     bed_set: Option<f64>,
 }
 
+impl<'a> Writer<'a> {
+    /// What follows is written by `all`, the settings of each filament: the
+    /// plate's, or those of a copy with a prime tower of its own.
+    fn of_plate(&mut self, all: &'a [PrintSettings]) {
+        self.all = all;
+        self.settings = &all[self.state.tool];
+    }
+}
+
 impl Writer<'_> {
     /// How the copies are labelled for cancelling, where they are and
     /// there are copies to label.
@@ -2985,6 +3019,24 @@ impl Writer<'_> {
             self.out.extend_from_slice(start.as_bytes());
         }
         Ok(())
+    }
+
+    /// Tells the G-code to come of `tower`, the prime tower of the copy it is
+    /// for, on a plate that asks for one to each copy (GCode.cpp
+    /// `set_object_tower_placeholders`).
+    fn beside_tower(&mut self, asked: bool, tower: Option<&OwnTower>) {
+        if !asked {
+            return;
+        }
+        (self.variables).set("has_wipe_tower", Value::Bool(tower.is_some()));
+        (self.variables).set("enable_prime_tower", Value::Bool(tower.is_some()));
+        let stop = tower
+            .and_then(|own| bambu_vars::HeatingBoxes::new(&self.variables, own.mesh_bottom))
+            .map(|boxes| boxes.at_start());
+        let [x, y] = stop.unwrap_or([0.0; 2]);
+        (self.variables).set("wipe_tower_center_pos_valid", Value::Bool(stop.is_some()));
+        (self.variables).set("wipe_tower_center_pos_x", Value::Float(x));
+        (self.variables).set("wipe_tower_center_pos_y", Value::Float(y));
     }
 
     /// How far the filament is pulled back.

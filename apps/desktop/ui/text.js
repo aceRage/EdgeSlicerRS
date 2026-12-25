@@ -155,7 +155,7 @@
       let info;
       try {
         await this.loadFonts();
-        info = await this.call('text_part', { object: objectId, part });
+        info = await this.call('text_part', { object: objectId, part, copy });
       } catch (error) {
         this.host.say(error.message, true);
         this.editor.setTool(null);

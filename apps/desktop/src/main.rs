@@ -67,6 +67,18 @@ fn pick(app: tauri::AppHandle, what: String, suggested: Option<String>) -> Optio
         "model" => dialog
             .add_filter("Models", &["3mf", "stl", "obj"])
             .blocking_pick_file(),
+        "import" => dialog
+            .add_filter("Models", &["3mf", "stl", "obj", "svg"])
+            .blocking_pick_file(),
+        "svg" => dialog
+            .set_title("Choose SVG file for emboss:")
+            .add_filter("SVG files", &["svg"])
+            .blocking_pick_file(),
+        "svg_save" => dialog
+            .set_title("Save SVG file")
+            .add_filter("SVG files", &["svg"])
+            .set_file_name(suggested.unwrap_or_else(|| "drawing.svg".into()))
+            .blocking_save_file(),
         "folder" | "stl_folder" | "preset_folder" => dialog.blocking_pick_folder(),
         "gcode" => dialog
             .add_filter("G-code", &["gcode"])

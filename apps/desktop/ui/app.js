@@ -96,6 +96,9 @@ async function attempt(work) {
 // a typed path in a browser, which may not see the disk for itself.
 const asking = {
   model: 'Path of an STL, OBJ or 3MF file on this machine',
+  import: 'Path of an STL, OBJ, 3MF or SVG file on this machine',
+  svg: t('Choose SVG file for emboss:'),
+  svg_save: t('Save SVG file'),
   folder: 'Path of the folder of vendor profiles',
   gcode: 'Save the G-code as (a full path)',
   gcode3mf: 'Save the sliced file as (a full path)',

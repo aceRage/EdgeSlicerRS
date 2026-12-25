@@ -1063,6 +1063,13 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
                 sliced.changes.iter().sum::<usize>(),
             );
         }
+        for own in sliced.own_towers() {
+            let [a, b, c, d] = own.ground;
+            println!(
+                "prime tower of {} from {a:.1} x {b:.1} to {c:.1} x {d:.1} mm, on {} layer(s), for {} tool change(s)",
+                own.name, own.layers, own.changes,
+            );
+        }
         // Written whole or not at all: a file cut short by an error must
         // never be left where it could be sent to a printer.
         let gcode = sliced.gcode_with(&edge_engine::timestamp(), !args.no_filament_prices)?;

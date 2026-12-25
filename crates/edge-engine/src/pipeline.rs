@@ -180,6 +180,67 @@ pub(crate) struct Entry {
     pub(crate) laid: usize,
 }
 
+impl Entry {
+    /// The turn of a filament in use, by its place among them, that lays
+    /// nothing on a prime tower.
+    pub(crate) fn bare(layer: usize, filament: usize) -> Self {
+        Self {
+            rise: None,
+            layer,
+            filament,
+            flushes: false,
+            lines: Vec::new(),
+            before: Vec::new(),
+            first_speed: (false, false),
+            ram: None,
+            enter: Vec::new(),
+            cool: None,
+            wipe: None,
+            laid: 0,
+            visits: Vec::new(),
+        }
+    }
+
+    /// `layer`, this turn as the writer takes it, with what it lays on the
+    /// prime tower, whose left and right on the layer are `sides`; `banded`
+    /// says whether the tower keeps a band to each kind of material.
+    pub(crate) fn on_tower<'a>(
+        &'a self,
+        sides: Option<[f64; 2]>,
+        banded: bool,
+        layer: edge_gcode::Layer<'a>,
+    ) -> edge_gcode::Layer<'a> {
+        edge_gcode::Layer {
+            ram: self.ram.as_ref().map(|ram| edge_gcode::Ram {
+                lines: &ram.lines,
+                speed: ram.speed,
+                moves: &ram.moves,
+                park: ram.park,
+            }),
+            enter: &self.enter,
+            before: (!self.before.is_empty()).then_some(edge_gcode::TowerBefore {
+                lines: &self.before,
+                first_speed: self.first_speed.0,
+                own_way: banded
+                    && (self.before.iter()).any(|line| line.part == ExtrusionPath::TOWER_WALL),
+            }),
+            wipe: self.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
+                cool: self.cool,
+                start: wipe.start,
+                load: &wipe.load,
+                strokes: &wipe.strokes,
+                flow: wipe.flow,
+                wipe_path: &wipe.wipe_path,
+                sides,
+            }),
+            tower: &self.lines[self.laid..],
+            tower_first: self.first_speed.1,
+            visits: &self.visits,
+            ..layer
+        }
+    }
+}
+
 /// A model sliced: every layer's walls, fill, supports and what goes
 /// round them, ready to be written as G-code or drawn.
 pub struct Sliced {
@@ -326,6 +387,11 @@ pub struct Sliced {
     /// Tool changes on each layer.
     pub changes: Vec<usize>,
     pub tower: Tower,
+    /// Whether the plate asks for a prime tower to each copy, printed object
+    /// by object, and those there are, in the order they are printed
+    /// (`crate::object_towers`).
+    pub(crate) own_towers: bool,
+    pub(crate) object_towers: Vec<crate::object_towers::ObjectTower>,
     /// What the profile asks of the order of tools that is not followed.
     pub(crate) order_notes: Vec<String>,
     /// What the profile asks of painted colours that is not followed.
@@ -1345,28 +1411,64 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Printing object by object: whether the copies clear one another and
     // the order they are printed in (`crate::sequential`), by their place
     // among the copies as the file labels them (object by object in the
-    // project's order, each one's copies in theirs).
+    // project's order, each one's copies in theirs); and where each copy's
+    // own prime tower goes, where the plate asks for them
+    // (`crate::object_towers`).
+    let mut copies_at: Vec<usize> = (0..instance_labels.len().min(objects.len())).collect();
+    copies_at.sort_by_key(|at| (instance_labels[*at].object, instance_labels[*at].copy));
+    let across = stretch.as_ref().map_or(1.0, |stretch| stretch.across);
+    let mut own_towers: Option<crate::object_towers::Plan> = None;
+    let mut no_own_towers: Option<&'static str> = None;
+    // What they were planned by, to do it again beside supports.
+    let mut planned_by = None;
     let sequence = {
-        let mut at: Vec<usize> = (0..instance_labels.len().min(objects.len())).collect();
-        at.sort_by_key(|at| (instance_labels[*at].object, instance_labels[*at].copy));
-        let copies: Vec<crate::sequential::Copy<'_>> = at
-            .iter()
-            .map(|at| crate::sequential::Copy {
-                name: &instance_labels[*at].name,
-                mesh: &objects[*at],
-                lift: lifts[*at],
-                grown: (
-                    stretch.as_ref().map_or(1.0, |stretch| stretch.across),
-                    crate::load::middle_of(&object_middles, *at, &objects[*at]).unwrap_or_default(),
-                ),
-            })
-            .collect();
+        let copies = as_copies(
+            &copies_at,
+            &instance_labels,
+            &objects,
+            &lifts,
+            &object_middles,
+            across,
+        );
+        let used = on_plate().used;
+        if copies.len() > 1 && crate::object_towers::requested(&settings, used.len())? {
+            let mut plan = crate::object_towers::Plan::default();
+            match crate::object_towers::hindered(&settings)? {
+                Some(why) => no_own_towers = Some(why),
+                None => {
+                    let view = crate::nozzle_process::tower_view(&settings, &used)?;
+                    let place = match groups_onto_nozzles(&settings) {
+                        true => &settings,
+                        false => view.as_ref().unwrap_or(&settings),
+                    };
+                    let mut tower = TowerSettings::from_settings(place, plate)?;
+                    tower.several();
+                    // What it does without is said once they are laid.
+                    crate::object_towers::settle(&mut tower, &mut Vec::new());
+                    let wishes: Vec<crate::object_towers::Wish> = (copies_at.iter())
+                        .map(|at| tower_wish(&settings, &own, &bodies, &painted, *at, layer_height))
+                        .collect();
+                    plan = crate::object_towers::plan(
+                        &settings,
+                        &tower,
+                        &copies,
+                        &wishes,
+                        first_layer_height,
+                    )?;
+                    planned_by = Some((settings.clone(), tower, wishes));
+                }
+            }
+            own_towers = Some(plan);
+        }
+        let towers =
+            (own_towers.as_ref()).map_or_else(Vec::new, |plan| plan.outlines(copies.len()));
         // One copy is printed the same either way.
-        crate::sequential::validate(&settings, &copies, calibration.is_some())?
+        crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
             .filter(|order| order.len() > 1)
     };
-    // Several copies printed object by object have no prime tower, and
-    // the file's settings say so.
+    // Several copies printed object by object have no prime tower of the
+    // plate's, and the file's settings say so; those of the copies' own are
+    // told apart from here on.
     if sequence.is_some() && crate::sequential::tower_off(&mut settings)? {
         print = read(&settings)?;
     }
@@ -1379,6 +1481,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // is nothing to load; here such a plate is sliced.
     if settings.flag("preload_all_filaments")? == Some(true)
         && settings.flag("enable_prime_tower")? != Some(true)
+        && own_towers.is_none()
     {
         return Err(PRELOAD_WITHOUT_TOWER.into());
     }
@@ -7109,65 +7212,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
         .collect();
 
-    // Skirt and brim, per layer, in the order they are printed.
-    // The prime tower's ground, brim included: no brim is laid on it,
-    // and the skirt goes round it.
-    let square = |[min_x, min_y, max_x, max_y]: [f64; 4]| {
-        [
-            (min_x, min_y),
-            (max_x, min_y),
-            (max_x, max_y),
-            (min_x, max_y),
-        ]
-        .map(|(x, y)| Point2::from_mm(x, y))
-        .to_vec()
-    };
-    let outline = tower.outline.as_ref();
-    let tower_ground: Vec<ExPolygon> = (tower.footprint.into_iter())
-        .map(|ground| ExPolygon {
-            contour: match outline {
-                Some(outline) => outline.ground.clone(),
-                None => Polygon {
-                    points: square(ground),
-                },
-            },
-            holes: Vec::new(),
-        })
-        .collect();
-    let mut tower_corners = match outline {
-        Some(outline) => outline.corners.points.clone(),
-        None => match &tower.corners {
-            Some(corners) => corners.points.clone(),
-            None => tower.footprint.map_or(Vec::new(), square),
-        },
-    };
-    // Nor where a purge runs in from outside it, also above the first layer,
-    // where a skirt as tall as the print would stand in its way.
-    tower_corners.extend(tower.run_ins.iter().flat_map(|side| &side.points));
-    // Nor on the first layer of supports and rafts, nor off the bed.
-    let mut taken = tower_ground;
-    taken.extend(tower.run_ins.iter().map(|side| ExPolygon {
-        contour: side.clone(),
-        holes: Vec::new(),
-    }));
-    if any_brim {
-        taken.extend(crate::brim_ground::under_supports(
-            supports.first().map_or(&[], Vec::as_slice),
-            support_islands.first().map_or(&[], Vec::as_slice),
-        )?);
-        taken.extend(crate::brim_ground::off_the_bed(&settings)?);
-    }
-    // Each object's brim goes with the first filament that prints the
-    // object on the first layer (GCode.cpp `process_layer`, on the first
-    // visit to it), or with the one chosen for it, in that one's turn,
-    // whole, and are not shared out by the walls
-    // (GCode.cpp `generate_object_brim`). A line is the object's it goes
-    // round. Not as the reference where brims of objects with different
-    // filaments run together: it lays each object's own over the other's,
-    // and here the ground is shared.
     let layer_by_layer = sequence.is_none();
-    let bounds = footprint_bounds(&footprints);
-    let starts = (orders.first()).and_then(|order| Some(used[*order.first()?]));
     // The objects' places in the order the file labels their copies in.
     let mut labelled: Vec<usize> = (0..own_brims.len()).collect();
     if instance_labels.len() == labelled.len() {
@@ -7223,15 +7268,25 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect()
     };
+    let with_towers = (own_towers.as_ref())
+        .is_some_and(|plan| plan.towers.iter().any(|tower| tower.at.is_some()));
     // Printing object by object, what prints on each object's own layers, by
     // the plate's: on one of nothing but supports any that begins it.
-    let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some() && by_nozzle {
+    let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some()
+        && (by_nozzle || with_towers)
+    {
         true => {
             let mut on: Vec<Vec<crate::by_object::Turns>> =
                 vec![vec![Default::default(); layers.len()]; middles.len().max(1)];
             for (index, turns) in (0..layers.len()).map(prints_there).enumerate() {
                 for (filament, objects) in &turns {
-                    for object in objects {
+                    // A brim in a filament chosen for it has its turn too.
+                    let brims = (brims_in.iter().enumerate())
+                        .filter(|(_, own)| with_towers && index == 0 && **own == Some(*filament))
+                        .map(|(object, _)| object)
+                        .filter(|object| !objects.contains(object) && *object < on.len());
+                    let brims: Vec<usize> = brims.collect();
+                    for object in objects.iter().chain(&brims) {
                         on[*object][index].tools.push(filament - 1);
                     }
                 }
@@ -7247,13 +7302,48 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         false => Vec::new(),
     };
-    // The filament each object begins with there: it goes by what the object
-    // before ended with (`crate::by_object`), and its brim is cut for it.
-    let begin_with: BTreeMap<usize, usize> = match &sequence {
-        Some(sequence) if by_nozzle => {
-            let places: Vec<usize> = (sequence.iter())
-                .map(|label| labelled.get(*label).copied().unwrap_or(*label))
-                .collect();
+    // A tower that would stand in its copy's supports is placed anew, clear
+    // of them, and the copies are put in order again.
+    let mut sequence = sequence;
+    if let (Some(plan), Some((asked, tower, mut wishes))) = (&mut own_towers, planned_by) {
+        let place_of: Vec<Option<usize>> = (0..labelled.len())
+            .map(|place| labelled.iter().position(|own| *own == place))
+            .collect();
+        let mut held: Vec<Vec<Vec<Point2>>> = vec![Vec::new(); wishes.len()];
+        for line in supports.iter().flatten() {
+            let copy = (line.points.first())
+                .and_then(|at| place_of.get(owner(*at)).copied().flatten())
+                .and_then(|copy| held.get_mut(copy));
+            if let Some(own) = copy {
+                own.push(line.points.clone());
+            }
+        }
+        // Nor is it where it was planned if the model was moved to the middle
+        // of the bed since.
+        if plan.in_supports(&held, &mut wishes)? || centred.is_some() {
+            let copies = as_copies(
+                &copies_at,
+                &instance_labels,
+                &objects,
+                &lifts,
+                &object_middles,
+                across,
+            );
+            *plan =
+                crate::object_towers::plan(&asked, &tower, &copies, &wishes, first_layer_height)?;
+            let towers = plan.outlines(copies.len());
+            sequence = crate::sequential::validate(&asked, &copies, &towers, false)?
+                .filter(|order| order.len() > 1);
+        }
+    }
+    // The turns of each copy, in the order they are printed: they go by what
+    // the one before ended with (`crate::by_object`).
+    let places: Vec<usize> = (sequence.iter().flatten())
+        .map(|label| labelled.get(*label).copied().unwrap_or(*label))
+        .collect();
+    let copy_turns: Vec<crate::object_towers::CopyTurns> = match printed_on.is_empty() {
+        true => Vec::new(),
+        false => {
             let copies: Vec<&[crate::by_object::Turns]> = (places.iter())
                 .map(|place| printed_on.get(*place).map_or(&[][..], Vec::as_slice))
                 .collect();
@@ -7261,13 +7351,190 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 &settings,
                 (settings.texts("filament_diameter")).map_or(0, <[String]>::len),
             )?;
-            (places.iter())
-                .zip(crate::by_object::begins_with(&copies, &fixed))
-                .filter_map(|(place, first)| Some((*place, first? + 1)))
-                .collect()
+            // On the first layer of its tower a filament that washes out goes
+            // first where there is one, so that it is not wiped on the bed
+            // (ToolOrdering.cpp `ToolOrdering::reorder_extruders`).
+            let soluble = settings.texts("filament_soluble").unwrap_or_default();
+            let washes = |copy: usize, order: &[usize]| {
+                let label = sequence.as_ref()?.get(copy)?;
+                let mut towers = own_towers.iter().flat_map(|plan| &plan.towers);
+                towers.find(|tower| tower.copy == *label && tower.at.is_some())?;
+                let washes = |filament: &usize| {
+                    (soluble.get(*filament)).is_some_and(|own| matches!(own.trim(), "1" | "true"))
+                };
+                order.iter().copied().find(washes)
+            };
+            crate::by_object::turns_of(&copies, &fixed, &washes)
         }
-        _ => BTreeMap::new(),
     };
+    // The filament each object begins with there: its brim is cut for it.
+    let begin_with: BTreeMap<usize, usize> = (places.iter().zip(&copy_turns))
+        .filter(|_| by_nozzle)
+        .filter_map(|(place, turns)| Some((*place, turns.first()?.1.first()? + 1)))
+        .collect();
+    // Each copy's own prime tower, as it is laid.
+    let mut object_towers: Vec<crate::object_towers::ObjectTower> = Vec::new();
+    let copy_named = |copy: usize| {
+        (labelled.get(copy))
+            .and_then(|place| instance_labels.get(*place))
+            .map_or(String::new(), |label| label.name.clone())
+    };
+    let without = |copy: usize, why: crate::object_towers::Trouble| {
+        let name = copy_named(copy);
+        (0, crate::warnings::Warning::OwnTower { name, why })
+    };
+    if let Some(plan) = &own_towers {
+        let said = plan.warnings.iter().cloned();
+        warnings.extend(said.map(|(copy, why)| without(copy, why)));
+        // Nor does the reference, which does not say so.
+        if settings.flag("preload_all_filaments")? == Some(true) && groups_onto_nozzles(&settings) {
+            order_notes.push(
+                "preload_all_filaments: not done with a prime tower for each object; each \
+                 filament is loaded where it is first printed"
+                    .to_owned(),
+            );
+        }
+    }
+    let hindered = no_own_towers.map(crate::warnings::Warning::NoOwnTowers);
+    warnings.extend(hindered.map(|warning| (0, warning)));
+    if let Some(plan) = own_towers.as_ref().filter(|_| with_towers) {
+        if !rises.is_empty() {
+            let why = crate::object_towers::SUBLAYERS;
+            warnings.push((0, crate::warnings::Warning::NoOwnTowers(why)));
+        } else if raised_first_layer || !beds.slabs.is_empty() || in_slabs.contains(&true) {
+            order_notes.push(
+                "prime_tower_per_object: not done yet beside what a larger nozzle lays in slabs \
+                 of several layers; the objects print without prime towers"
+                    .to_owned(),
+            );
+        } else {
+            let mut towered = settings.clone();
+            towered.insert("enable_prime_tower", edge_config::Value::One("1".into()));
+            crate::nozzle_set::check_height(&towered, &tools, first_layer_height, true)?;
+            crate::nozzle_set::check_height(&towered, &tools, layer_height, false)?;
+            let view = crate::nozzle_process::tower_view(&towered, &tools)?;
+            let source = view.as_ref().unwrap_or(&towered);
+            let mut laid_by = TowerSettings::from_settings(source, plate)?;
+            if view.is_some() {
+                laid_by.filament_nozzles = crate::nozzle_process::tower_nozzles(&towered)?;
+            }
+            laid_by.several();
+            crate::object_towers::settle(&mut laid_by, &mut order_notes);
+            let ladder = tower_ladder(&settings, None)?;
+            let laying = crate::object_towers::Laying {
+                source,
+                plate,
+                tower: &laid_by,
+                nozzles: nozzles.as_ref(),
+                tops: &tops,
+                ladder: &ladder,
+                slot: &|filament| {
+                    (used.iter())
+                        .position(|own| *own == filament + 1)
+                        .unwrap_or(0)
+                },
+            };
+            for (label, turns) in sequence.iter().flatten().zip(copy_turns) {
+                let placed = plan.towers.iter().find(|tower| tower.copy == *label);
+                let Some((placed, at)) = placed.and_then(|own| Some((own, own.at?))) else {
+                    continue;
+                };
+                let own = match crate::object_towers::lay(&laying, *label, at, turns) {
+                    Ok(Some(own)) => own,
+                    Ok(None) => continue,
+                    Err(why) => {
+                        let why = crate::object_towers::Trouble::NotLaid(why.to_string());
+                        warnings.push(without(*label, why));
+                        continue;
+                    }
+                };
+                if let Some((ground, _)) = own.ground()
+                    && !plan.takes(placed, &ground)?
+                {
+                    warnings.push(without(*label, crate::object_towers::Trouble::Larger));
+                    continue;
+                }
+                let name = copy_named(*label);
+                object_towers.push(crate::object_towers::ObjectTower { name, ..own });
+            }
+        }
+    }
+
+    // Skirt and brim, per layer, in the order they are printed.
+    // The prime tower's ground, brim included: no brim is laid on it,
+    // and the skirt goes round it.
+    let square = |[min_x, min_y, max_x, max_y]: [f64; 4]| {
+        [
+            (min_x, min_y),
+            (max_x, min_y),
+            (max_x, max_y),
+            (min_x, max_y),
+        ]
+        .map(|(x, y)| Point2::from_mm(x, y))
+        .to_vec()
+    };
+    let outline = tower.outline.as_ref();
+    let tower_ground: Vec<ExPolygon> = (tower.footprint.into_iter())
+        .map(|ground| ExPolygon {
+            contour: match outline {
+                Some(outline) => outline.ground.clone(),
+                None => Polygon {
+                    points: square(ground),
+                },
+            },
+            holes: Vec::new(),
+        })
+        .collect();
+    let mut tower_corners = match outline {
+        Some(outline) => outline.corners.points.clone(),
+        None => match &tower.corners {
+            Some(corners) => corners.points.clone(),
+            None => tower.footprint.map_or(Vec::new(), square),
+        },
+    };
+    // Nor where a purge runs in from outside it, also above the first layer,
+    // where a skirt as tall as the print would stand in its way.
+    tower_corners.extend(tower.run_ins.iter().flat_map(|side| &side.points));
+    // Nor on the first layer of supports and rafts, nor off the bed.
+    let mut taken = tower_ground;
+    // The copies' own towers likewise, each by itself.
+    let mut own_corners: Vec<Vec<Point2>> = Vec::new();
+    for own in &object_towers {
+        let run_ins = &own.tower.run_ins;
+        if let Some((ground, mut corners)) = own.ground() {
+            corners
+                .points
+                .extend(run_ins.iter().flat_map(|side| &side.points));
+            own_corners.push(corners.points);
+            taken.extend(
+                ([ground].into_iter().chain(run_ins.iter().cloned())).map(|contour| ExPolygon {
+                    contour,
+                    holes: Vec::new(),
+                }),
+            );
+        }
+    }
+    taken.extend(tower.run_ins.iter().map(|side| ExPolygon {
+        contour: side.clone(),
+        holes: Vec::new(),
+    }));
+    if any_brim {
+        taken.extend(crate::brim_ground::under_supports(
+            supports.first().map_or(&[], Vec::as_slice),
+            support_islands.first().map_or(&[], Vec::as_slice),
+        )?);
+        taken.extend(crate::brim_ground::off_the_bed(&settings)?);
+    }
+    // Each object's brim goes with the first filament that prints the
+    // object on the first layer (GCode.cpp `process_layer`, on the first
+    // visit to it), or with the one chosen for it, in that one's turn,
+    // whole, and are not shared out by the walls
+    // (GCode.cpp `generate_object_brim`). A line is the object's it goes
+    // round. Not as the reference where brims of objects with different
+    // filaments run together: it lays each object's own over the other's,
+    // and here the ground is shared.
+    let bounds = footprint_bounds(&footprints);
+    let starts = (orders.first()).and_then(|order| Some(used[*order.first()?]));
     // The filament of the first turn that prints each of `footprints`, its
     // supports with the turn that lays them.
     let first_in: Vec<Option<usize>> = {
@@ -7531,7 +7798,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let copies = (islands.iter().zip(&brims).zip(&held))
             .map(|((islands, brim), held)| edge_adhesion::occupied(&[islands], brim, &[held]))
             .collect::<Result<Vec<_>, _>>()?;
-        let tower = [tower_corners.clone()];
+        let tower: Vec<Vec<Point2>> = std::iter::once(tower_corners.clone())
+            .chain(own_corners.iter().cloned())
+            .collect();
         let kinds = match two_sizes {
             true => (tools.iter().map(|filament| skirt_of(*filament))).collect::<Result<_, _>>()?,
             false => vec![skirt_like.clone()],
@@ -7540,6 +7809,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } else {
         let mut all = edge_adhesion::occupied(beside, &brim, &supports_beside)?;
         all.extend(&tower_corners);
+        all.extend(own_corners.iter().flatten());
         vec![(Vec::new(), all)]
     };
     // Object by object, a skirt round several copies would stand in the way
@@ -7675,7 +7945,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             rounds: &reached,
             first: &islands,
             brim: &brim,
-            tower: &tower_corners,
+            tower: &(tower_corners.iter().chain(own_corners.iter().flatten()))
+                .copied()
+                .collect::<Vec<_>>(),
             objects: &middles,
         },
         &skirt_like,
@@ -7787,74 +8059,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         if turns.is_empty() {
             continue;
         }
-        let mut blocks = tower.layers[index].changes.iter();
-        let laid_tower = &tower.layers[index];
-        let mut finish = Some(&laid_tower.finish);
-        let any_change = changes[index] > 0;
-        // How many of the layer's changes are made.
-        let mut made = 0usize;
-        // Bambu's: the visits that change nothing (a smooth timelapse's
-        // wall, a layer with no change) go to the layer's first turn, each
-        // change's to the turn it starts.
-        let mut visits = bambu_visits.get(index).into_iter().flatten().peekable();
-        for (turn, (layer, filament, flushes)) in turns.iter().enumerate() {
-            let mut lines = Vec::new();
-            let (mut ram, mut enter, mut wipe, mut laid) = (None, Vec::new(), None, 0);
-            let mut cool = None;
-            let mut mine: Vec<edge_gcode::TowerVisit> = Vec::new();
-            let mut before = Vec::new();
-            if turn == 0 {
-                while let Some(visit) = visits.next_if(|visit| !visit.tool_change) {
-                    mine.push(visit.clone());
-                }
-            }
-            let switched = Some(tool_of[*filament]) != held;
-            if switched {
-                if let Some(visit) = visits.next_if(|visit| visit.tool_change) {
-                    mine.push(visit.clone());
-                }
-                if let Some(block) = blocks.next() {
-                    lines.extend(block.lines.iter().cloned());
-                    ram = block.ram.clone();
-                    enter = block.enter.clone();
-                    cool = block.cool;
-                    wipe = block.wipe.clone();
-                    if wipe.is_some() {
-                        laid = block.lines.len();
-                    }
-                    lines.extend(block.fill.iter().cloned());
-                }
-                if made == 0 {
-                    before.clone_from(&laid_tower.before);
-                    // The wall laid before the first change, by the tool
-                    // then put away.
-                    if laid_tower.finish_after.is_none()
-                        && bambu_visits.is_empty()
-                        && let Some(finish) = finish.take()
-                    {
-                        before.extend(finish.iter().cloned());
-                    }
-                }
-                made += 1;
-                held = Some(tool_of[*filament]);
-            }
-            let mine_to_lay = !any_change
-                || (switched
-                    && laid_tower
-                        .finish_after
-                        .is_none_or(|after| after + 1 == made));
-            if mine_to_lay && let Some(finish) = finish.take() {
-                lines.extend(finish.iter().cloned());
-                // A layer the tower lays move by move (WipeTower.cpp's).
-                if !any_change && let Some(sparse) = &tower.layers[index].sparse {
-                    wipe = Some(sparse.clone());
-                    laid = lines.len();
-                }
-            }
-            // Bambu's tower lays only what its visits say.
-            if !mine.is_empty() {
-                laid = lines.len();
-            }
+        let mut parts = crate::object_towers::Parts::of(
+            &tower.layers[index],
+            (!bambu_visits.is_empty()).then(|| bambu_visits[index].as_slice()),
+            changes[index] > 0,
+        );
+        for (layer, filament, flushes) in &turns {
+            let part = parts.turn(Some(tool_of[*filament]) != held);
+            held = Some(tool_of[*filament]);
             entries.push(Entry {
                 // What a change is flushed into is as thick as the layer.
                 rise: (rises.get(filament).filter(|_| !*flushes))
@@ -7863,17 +8075,34 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 layer: *layer,
                 filament: *filament,
                 flushes: *flushes,
-                lines,
-                before,
-                first_speed: (laid_tower.first_speed > 0, made < laid_tower.first_speed),
-                ram,
-                enter,
-                cool,
-                wipe,
-                laid,
-                visits: mine,
+                lines: part.lines,
+                before: part.before,
+                first_speed: part.first_speed,
+                ram: part.ram,
+                enter: part.enter,
+                cool: part.cool,
+                wipe: part.wipe,
+                laid: part.laid,
+                visits: part.visits,
             });
         }
+    }
+
+    // A copy's own tower may be on a layer, over the gap of a raft, or have a
+    // filament's turn there, that lays nothing else.
+    for (layer, filament) in (object_towers.iter())
+        .flat_map(|own| &own.turns)
+        .flat_map(|(layer, order)| order.iter().map(|filament| (*layer, *filament)))
+    {
+        let slot = (used.iter())
+            .position(|own| *own == filament + 1)
+            .unwrap_or(0);
+        let of = |entry: &Entry| entry.layer == layer && used[entry.filament] == used[slot];
+        if entries.iter().any(of) {
+            continue;
+        }
+        let at = entries.partition_point(|entry| entry.layer <= layer);
+        entries.insert(at, Entry::bare(layer, slot));
     }
 
     // The turn the skirt is laid in where it is not each layer's first.
@@ -8043,7 +8272,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             heights: &heights,
             walls,
         };
-        let on_tower = crate::conflicts::with_tower(&entries, &plate)?;
+        let mut on_tower = crate::conflicts::with_tower(&entries, &plate)?;
+        for own in &object_towers {
+            if let Some(met) = crate::conflicts::with_tower(&own.entries, &plate)?
+                && on_tower.is_none_or(|(layer, _)| met.0 < layer)
+            {
+                on_tower = Some(met);
+            }
+        }
         let name = |place: usize| -> String {
             (instance_labels.get(place)).map_or_else(String::new, |label| label.name.clone())
         };
@@ -8107,6 +8343,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         support,
         adhesion,
         tower_settings,
+        own_towers: own_towers.is_some(),
+        object_towers,
         centred,
         elephant_foot,
         elephant_layers,
@@ -8499,6 +8737,7 @@ fn plate_facts(
     };
     Ok(edge_gcode::Plate {
         labels: Vec::new(),
+        own_towers: false,
         brim_flow: Vec::new(),
         outer_first: Vec::new(),
         tower_at: None,
@@ -8928,6 +9167,24 @@ impl Sliced {
             || (self.fills_by.iter()).any(|layers| layers.iter().enumerate().any(thicker))
     }
 
+    /// The prime towers that stand each beside a copy, printed object by
+    /// object, in the order they are printed.
+    pub fn own_towers(&self) -> Vec<crate::object_towers::OwnTower> {
+        (self.object_towers.iter())
+            .filter_map(|own| {
+                let laid = own.tower.layers.iter();
+                Some(crate::object_towers::OwnTower {
+                    name: own.name.clone(),
+                    ground: own.tower.footprint?,
+                    layers: (laid.clone())
+                        .filter(|layer| !layer.finish.is_empty() || !layer.changes.is_empty())
+                        .count(),
+                    changes: laid.map(|layer| layer.changes.len()).sum(),
+                })
+            })
+            .collect()
+    }
+
     /// What the settings asked for that is not done, each with what is
     /// done instead.
     pub fn notes(&self) -> impl Iterator<Item = &String> {
@@ -9218,6 +9475,14 @@ impl Sliced {
             if let Some((plate, x, y)) = self.tower_moved_to {
                 state_tower_place(&mut print.config, plate, x, y);
             }
+            if self.own_towers {
+                // Turned off within for the plate's own alone.
+                for (_, value) in
+                    (print.config.iter_mut()).filter(|(key, _)| key == "enable_prime_tower")
+                {
+                    *value = "1".to_owned();
+                }
+            }
             if self.flushes_zeroed {
                 for (_, value) in (print.config.iter_mut())
                     .filter(|(key, _)| edge_3mf::FLUSH_VOLUMES.contains(&key.as_str()))
@@ -9369,44 +9634,21 @@ impl Sliced {
                     Some(rise) => (self.top_of(index) - rise.under, rise.height),
                     None => (self.top_of(index), self.height_of(index)),
                 };
-                edge_gcode::Layer {
+                let layer = edge_gcode::Layer {
+                    ram: None,
+                    enter: &[],
+                    before: None,
+                    wipe: None,
+                    tower: &[],
+                    tower_first: false,
+                    visits: &[],
                     z,
                     height,
                     filament: self.slots[*filament] - 1,
-                    ram: turn.ram.as_ref().map(|ram| edge_gcode::Ram {
-                        lines: &ram.lines,
-                        speed: ram.speed,
-                        moves: &ram.moves,
-                        park: ram.park,
-                    }),
-                    enter: &turn.enter,
-                    before: (!turn.before.is_empty()).then_some(edge_gcode::TowerBefore {
-                        lines: &turn.before,
-                        first_speed: turn.first_speed.0,
-                        own_way: self.tower.banded
-                            && (turn.before.iter())
-                                .any(|line| line.part == ExtrusionPath::TOWER_WALL),
-                    }),
-                    wipe: turn.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
-                        cool: turn.cool,
-                        start: wipe.start,
-                        load: &wipe.load,
-                        strokes: &wipe.strokes,
-                        flow: wipe.flow,
-                        wipe_path: &wipe.wipe_path,
-                        sides: self
-                            .tower
-                            .layers
-                            .get(anchor)
-                            .and_then(|layer| layer.sides(self.tower_settings.turned)),
-                    }),
-                    tower: &turn.lines[turn.laid..],
                     tower_z: self.tower.layers.get(anchor).and_then(|layer| layer.z),
-                    tower_first: turn.first_speed.1,
                     time_tower: (self.tower.timed
                         && !(turn.visits.is_empty() && turn.lines.is_empty()))
                     .then(|| (rates.get(index).copied().flatten().or(least)).unwrap_or(0.0)),
-                    visits: &turn.visits,
                     around: match shared.get(entry) {
                         Some((around, _)) => around,
                         None if lays_around => &self.around[index],
@@ -9446,7 +9688,10 @@ impl Sliced {
                         }),
                         false => self.pass_of(index),
                     },
-                }
+                };
+                let sides = (self.tower.layers.get(anchor))
+                    .and_then(|layer| layer.sides(self.tower_settings.turned));
+                turn.on_tower(sides, self.tower.banded, layer)
             })
             .collect();
         // Each entry's contoured lines, where there are any.
@@ -9507,7 +9752,8 @@ impl Sliced {
                         &self.settings,
                         (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
                     )?,
-                ))
+                    &self.object_towers,
+                )?)
             }
             None => None,
         };
@@ -9516,12 +9762,13 @@ impl Sliced {
             None => (0..self.entries.len()).collect(),
         };
         let plan: Vec<edge_gcode::Layer<'_>> = match &split {
-            Some(split) => split.plan(&base),
+            Some(split) => split.plan(&base, &self.object_towers),
             None => base.clone(),
         };
         if let Some(split) = &split {
             for print in &mut prints {
                 print.plate.by_object = split.runs.clone();
+                print.plate.own_towers = self.own_towers;
             }
         }
         // Where each entry starts a copy, printing object by object.
@@ -9641,6 +9888,10 @@ impl Sliced {
                     reach.check_tower(on, &[layer.filament as u32], tower)?;
                 }
             }
+            for (layer, tower) in own_grounds(split.as_ref(), &plan) {
+                let on = map.extruder(layer.filament);
+                reach.check_tower(on, &[layer.filament as u32], tower)?;
+            }
         }
         if let Some(reach) = &heads {
             let head = |filament: usize| self.head_of(filament);
@@ -9649,6 +9900,9 @@ impl Sliced {
                 for layer in plan.iter().filter(|layer| !layer.tower.is_empty()) {
                     reach.check_tower(head(layer.filament), &[layer.filament as u32], tower)?;
                 }
+            }
+            for (layer, tower) in own_grounds(split.as_ref(), &plan) {
+                reach.check_tower(head(layer.filament), &[layer.filament as u32], tower)?;
             }
         }
         if split.is_none()
@@ -9992,33 +10246,127 @@ fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Ve
         .collect()
 }
 
-/// The filaments anything on the plate prints in. What only a modifier or a
+/// The filaments anything on the plate prints in, or of it the object at the
+/// place `only`. What only a modifier or a
 /// height range prints in counts, and an object's own support filament,
 /// which is refused on nozzles with processes of their own; of a mixed one
 /// those it is made of.
-fn all_filaments(
+fn all_filaments<'a>(
     plate: &Settings,
     own: &[crate::OwnObject],
-    bodies: &[Body],
-    painted: &[edge_3mf::Painted],
+    only: Option<usize>,
+    bodies: impl Iterator<Item = &'a Body>,
+    painted: impl Iterator<Item = &'a edge_3mf::Painted>,
 ) -> std::collections::BTreeSet<usize> {
-    let painted = (painted.iter())
+    // A body names its object by the place in all of `own`.
+    let of = || (own.iter()).filter(|own| only.is_none_or(|only| own.object == only));
+    let painted = painted
         .flat_map(|object| &object.facets)
         .map(|facet| usize::from(facet.filament));
-    let supports = (own.iter()).flat_map(|own| support_filaments(plate, Some(own)));
-    let within = (own.iter()).flat_map(|own| {
+    let supports = of().flat_map(|own| support_filaments(plate, Some(own)));
+    let within = of().flat_map(|own| {
         let modifiers = (own.volumes.iter())
             .filter(|volume| volume.kind == edge_3mf::PartKind::Modifier)
             .flat_map(|volume| named_filaments(volume.filament, &volume.settings));
         let ranges = (own.ranges.iter()).flat_map(|range| named_filaments(None, &range.settings));
         modifiers.chain(ranges)
     });
-    let named = (bodies.iter())
+    let named = bodies
         .flat_map(|body| body_filaments(plate, own, body))
         .chain(painted)
         .chain(supports)
         .chain(within);
     crate::mixed::loaded_of(plate, named).into_iter().collect()
+}
+
+/// The copies at `places` among `objects`, as printing them one after another
+/// looks at them; `across` is how much wider they were made for what shrinks.
+fn as_copies<'a>(
+    places: &[usize],
+    labels: &'a [crate::load::InstanceLabel],
+    objects: &'a [Mesh],
+    lifts: &[f64],
+    middles: &[[i64; 2]],
+    across: f64,
+) -> Vec<crate::sequential::Copy<'a>> {
+    (places.iter())
+        .map(|at| crate::sequential::Copy {
+            name: &labels[*at].name,
+            mesh: &objects[*at],
+            lift: lifts[*at],
+            grown: (
+                across,
+                crate::load::middle_of(middles, *at, &objects[*at]).unwrap_or_default(),
+            ),
+        })
+        .collect()
+}
+
+/// The entries of `plan` that lay something on their copy's own prime tower,
+/// and the ground it takes, by `split`, the plate shared out copy by copy.
+fn own_grounds<'a>(
+    split: Option<&crate::by_object::Split>,
+    plan: &'a [edge_gcode::Layer<'a>],
+) -> Vec<(&'a edge_gcode::Layer<'a>, [f64; 4])> {
+    let runs = split.map_or(&[][..], |split| &split.runs);
+    (runs.iter())
+        .filter_map(|run| Some((run, run.tower.as_ref()?.footprint?)))
+        .flat_map(|(run, ground)| {
+            (plan.get(run.entries.clone()).into_iter().flatten()).map(move |layer| (layer, ground))
+        })
+        .filter(|(layer, _)| !layer.tower.is_empty() || !layer.visits.is_empty())
+        .collect()
+}
+
+/// What the prime tower of the object at `place` depends on, as its model
+/// and settings have it (Print.cpp `plan_object_towers`, `object_filaments`).
+fn tower_wish(
+    plate: &Settings,
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+    place: usize,
+    layer_height: f64,
+) -> crate::object_towers::Wish {
+    let theirs = own.iter().find(|own| own.object == place);
+    let text = |key: &str| -> Option<&str> {
+        (theirs.and_then(|own| own.settings.iter().find(|(name, _)| name == key)))
+            .map(|(_, value)| value.as_str())
+            .or_else(|| plate.text(key))
+    };
+    let number = |key: &str| text(key).and_then(|value| value.trim().parse::<f64>().ok());
+    let brim = match text("brim_type") {
+        Some("no_brim") => 0.0,
+        _ => number("brim_width").unwrap_or(0.0).max(0.0),
+    };
+    let mut filaments = all_filaments(
+        plate,
+        own,
+        Some(place),
+        (bodies.iter()).filter(|body| body.object.unwrap_or(0) == place),
+        (painted.iter()).filter(|painted| painted.object.unwrap_or(0) == place),
+    );
+    let supports = support_filaments(plate, theirs);
+    filaments.extend(crate::mixed::loaded_of(plate, supports));
+    // A brim in a filament of its own changes tools on the first layer too.
+    if brim > 0.0
+        && let Some(chosen) = number("brim_filament_id").filter(|id| *id >= 1.0)
+    {
+        filaments.insert(chosen as usize);
+    }
+    let count = crate::regions::filaments_in(plate);
+    crate::object_towers::Wish {
+        wanted: number("object_prime_tower") != Some(0.0),
+        filaments: (filaments.into_iter())
+            .filter(|filament| (1..=count).contains(filament))
+            .map(|filament| filament - 1)
+            .collect(),
+        layer_height: number("layer_height").unwrap_or(layer_height),
+        brim,
+        offset: ["prime_tower_offset_x", "prime_tower_offset_y"]
+            .map(|key| number(key).unwrap_or(0.0)),
+        propped: None,
+    }
 }
 
 /// Whether anything on the plate prints from a nozzle whose process is not
@@ -10030,7 +10378,7 @@ fn prints_otherwise(
     bodies: &[Body],
     painted: &[edge_3mf::Painted],
 ) -> bool {
-    (all_filaments(plate, own, bodies, painted).into_iter())
+    (all_filaments(plate, own, None, bodies.iter(), painted.iter()).into_iter())
         .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
         .any(|own| !own.is_empty())
 }

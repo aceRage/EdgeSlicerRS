@@ -76,7 +76,10 @@ use edge_mesh::{Mesh, Transform};
 use rustc_hash::FxHashMap;
 
 use super::super::{Model, refused};
-use super::{NewText, SAFE_SURFACE_OFFSET, TextFonts, is_text_empty, text_name, text_shape};
+use super::{
+    Embossed, NewEmboss, SAFE_SURFACE_OFFSET, TextFonts, is_text_empty, regions_mm, text_name,
+    text_shape,
+};
 use crate::Failure;
 
 type Vec3 = [f64; 3];
@@ -226,7 +229,7 @@ pub fn emboss_on_surface(
     depth: f64,
     kind: PartKind,
     surface: &Surface,
-) -> Result<NewText, Failure> {
+) -> Result<NewEmboss, Failure> {
     if is_text_empty(&config.text) {
         return Err(refused("Embossed text cannot contain only white spaces."));
     }
@@ -240,6 +243,32 @@ pub fn emboss_on_surface(
     if shape.is_empty() {
         return Err(refused("Font doesn't have any shape for given text."));
     }
+    let mesh = raise_on_surface(&shape, scale, depth, kind, surface)?;
+    Ok(NewEmboss {
+        name: text_name(&config.text),
+        volume: Embossed::Text(Arc::new(TextVolume {
+            text: config.clone(),
+            shape: EmbossShape {
+                scale,
+                unhealed: !healed,
+                depth,
+                use_surface: true,
+                ..EmbossShape::default()
+            },
+        })),
+        mesh,
+    })
+}
+
+/// A flat shape raised `depth` mm off `surface`, following it, for a part
+/// of `kind`.
+pub(super) fn raise_on_surface(
+    shape: &[ExPolygon],
+    scale: f64,
+    depth: f64,
+    kind: PartKind,
+    surface: &Surface,
+) -> Result<Mesh, Failure> {
     // `create_emboss_projection`: how far the surface is moved along the
     // text's Z for the solid's front and back.
     let (front, back) = if kind == PartKind::Normal {
@@ -247,25 +276,12 @@ pub fn emboss_on_surface(
     } else {
         (SAFE_SURFACE_OFFSET, -depth)
     };
-    let mm = |p: &edge_geom::Point2| [(p.x as f64 * scale) as f32, (p.y as f64 * scale) as f32];
-    let regions: Vec<edge_mesh::primitives::FlatRegion> = shape
-        .iter()
-        .map(|region| {
-            (
-                region.contour.points.iter().map(mm).collect(),
-                region
-                    .holes
-                    .iter()
-                    .map(|hole| hole.points.iter().map(mm).collect())
-                    .collect(),
-            )
-        })
-        .collect();
+    let regions = regions_mm(shape, scale);
     let z0 = (surface.low + back - 1.0) as f32;
     let z1 = (surface.high + front + 1.0) as f32;
     let prism = edge_mesh::primitives::prism(&regions, z0, z1)
-        .ok_or_else(|| refused("the text's shape could not be closed into a solid"))?;
-    let prism = Solid::new(&prism).map_err(|e| refused(format!("the text's shape {e}")))?;
+        .ok_or_else(|| refused("the shape could not be closed into a solid"))?;
+    let prism = Solid::new(&prism).map_err(|e| refused(format!("the shape {e}")))?;
     let fail = |e: edge_mesh::boolean::BooleanError| refused(format!("{NO_SURFACE} ({e})"));
     // The model near the text, a millimetre past the text's box.
     let reach = regions
@@ -301,20 +317,7 @@ pub fn emboss_on_surface(
     if mesh.triangles.is_empty() {
         return Err(refused(NO_SURFACE));
     }
-    Ok(NewText {
-        name: text_name(&config.text),
-        volume: TextVolume {
-            text: config.clone(),
-            shape: EmbossShape {
-                scale,
-                unhealed: !healed,
-                depth,
-                use_surface: true,
-                ..EmbossShape::default()
-            },
-        },
-        mesh,
-    })
+    Ok(mesh)
 }
 
 /// The cosine of the steepest a face may be to the text's Z and still be
@@ -555,13 +558,13 @@ impl Model {
         part: Option<u64>,
         frame: &Transform,
     ) -> Result<Option<Surface>, Failure> {
-        Ok(self.text_surface_key(object, part, frame)?.surface())
+        Ok(self.emboss_surface_key(object, part, frame)?.surface())
     }
 
     /// What [`Model::text_surface`] is made from, to tell whether a
     /// surface made before can be used again: the same parts' meshes,
     /// placed the same way, under the same frame.
-    pub fn text_surface_key(
+    pub fn emboss_surface_key(
         &self,
         object: u64,
         part: Option<u64>,
@@ -586,7 +589,7 @@ impl Model {
     /// meets on the object's other parts either way, or when it meets none
     /// the nearest point of them; none when that is nearer than the
     /// reference's `EPSILON` squared.
-    pub fn text_surface_offset(
+    pub fn emboss_surface_offset(
         &self,
         object: u64,
         part: u64,

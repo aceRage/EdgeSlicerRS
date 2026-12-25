@@ -18,7 +18,7 @@
 
 use edge_clip::Join;
 use edge_config::Settings;
-use edge_geom::{ExPolygon, Point2, convex_hull, scaled};
+use edge_geom::{ExPolygon, Point2, Polygon, convex_hull, scaled, unscaled};
 use edge_mesh::Mesh;
 
 use crate::Failure;
@@ -80,9 +80,7 @@ fn object_skirt_offset(
             .flatten())
         .fold(0.0, f64::max))
     };
-    let flow = skirt.skirt_flow(settings.float("initial_layer_print_height")?.unwrap_or(0.2))?;
-    let wide = flow.width + (skirt.skirt_loops - 1) as f64 * flow.spacing;
-    let reach = skirt.skirt_distance + wide;
+    let reach = skirt_reach(settings)?;
     Ok(if short {
         reach
     } else if skirt.shield || skirt.skirt_height as f64 * most("max_layer_height")? > nozzle_height
@@ -100,6 +98,88 @@ fn on_excluded(name: &str) -> String {
     format!("{name} is too close to exclusion area, there may be collisions when printing.")
 }
 
+/// Across the bed: `points` in mm as one hull.
+fn hull_of(points: impl Iterator<Item = (f64, f64)>) -> Polygon {
+    convex_hull(points.map(|(x, y)| Point2::from_mm(x, y)))
+}
+
+impl Copy<'_> {
+    /// Its outline across the bed as it is printed.
+    fn outline(&self) -> Polygon {
+        hull_of((self.mesh.vertices.iter()).map(|v| (f64::from(v[0]), f64::from(v[1]))))
+    }
+
+    /// Its outline as it was placed, not made larger for its plastic to
+    /// shrink: whether copies clear one another goes by that (Print.cpp
+    /// takes the hull of the model), so that copies arranged with just the
+    /// room they need are not refused for a filament that shrinks.
+    pub(crate) fn placed(&self) -> Polygon {
+        let (across, middle) = self.grown;
+        let at = |v: &[f32; 3], c: usize| middle[c] + (f64::from(v[c]) - middle[c]) / across;
+        hull_of((self.mesh.vertices.iter()).map(|v| (at(v, 0), at(v, 1))))
+    }
+
+    /// How tall it is, without what lifts it.
+    pub(crate) fn tall(&self) -> f64 {
+        (self.mesh.bounds()).map_or(0.0, |(lo, hi)| f64::from(hi[2]) - f64::from(lo[2]))
+    }
+
+    /// How far over the bed it ends (`PrintObject::print_z_max`).
+    pub(crate) fn top(&self) -> f64 {
+        self.mesh.bounds().map_or(0.0, |_| self.lift + self.tall())
+    }
+}
+
+/// A copy and its own prime tower as the head has to clear them: the hull
+/// of both (Print.cpp `object_tower_unit`).
+pub(crate) fn unit(copy: Polygon, tower: Option<&Polygon>) -> Polygon {
+    match tower {
+        Some(tower) => convex_hull(copy.points.into_iter().chain(tower.points.iter().copied())),
+        None => copy,
+    }
+}
+
+/// How far each copy is grown to tell whether they clear one another, in
+/// mm, and how far of that a skirt round each asks for (Print.cpp
+/// `object_tower_unit_distance`).
+pub(crate) fn distance(copies: &[Copy<'_>], settings: &Settings) -> Result<(f64, f64), Failure> {
+    let nozzle_height = settings.float("nozzle_height")?.unwrap_or(2.5);
+    // `Print::is_all_objects_are_short`.
+    let short = copies.iter().all(|copy| copy.top() < nozzle_height);
+    let skirt = object_skirt_offset(settings, short, nozzle_height)?;
+    Ok((
+        if short {
+            (0.5 * MAX_OUTER_NOZZLE_DIAMETER).max(skirt) - 0.1
+        } else {
+            0.5 * clearance_radius(settings)? + skirt - 0.1
+        },
+        skirt,
+    ))
+}
+
+/// `outline` grown by `by` mm.
+pub(crate) fn grown(outline: Polygon, by: f64) -> Result<Vec<ExPolygon>, Failure> {
+    let outline = [ExPolygon {
+        contour: outline,
+        holes: Vec::new(),
+    }];
+    let join = Join::Round {
+        tolerance: scaled(0.1),
+    };
+    Ok(edge_clip::offset(&outline, scaled(by), join)?)
+}
+
+/// How far a skirt round each copy reaches from what it goes round, in mm;
+/// 0 without one.
+pub(crate) fn skirt_reach(settings: &Settings) -> Result<f64, Failure> {
+    let skirt = edge_adhesion::AdhesionSettings::from_settings(settings)?;
+    if skirt.skirt_loops == 0 || !skirt.skirt_per_object {
+        return Ok(0.0);
+    }
+    let flow = skirt.skirt_flow(settings.float("initial_layer_print_height")?.unwrap_or(0.2))?;
+    Ok(skirt.skirt_distance + flow.width + (skirt.skirt_loops - 1) as f64 * flow.spacing)
+}
+
 /// What the check knows of one copy (`print_instance_info`).
 struct Info {
     /// Its outline grown by the clearance, and its box across the bed.
@@ -115,7 +195,13 @@ struct Info {
 /// (which is the project's order, object by object and each one's copies
 /// in theirs), or the reference's words for why they cannot be printed
 /// one after another (Print.cpp `sequential_print_clearance_valid`).
-pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usize>, Failure> {
+/// `towers` are the outlines of those copies' own prime towers that have
+/// one, by the copies' places: a copy and its tower are cleared as one.
+pub(crate) fn order(
+    copies: &[Copy<'_>],
+    towers: &[Option<Polygon>],
+    settings: &Settings,
+) -> Result<Vec<usize>, Failure> {
     let rod = settings
         .float("extruder_clearance_height_to_rod")?
         .unwrap_or(40.0);
@@ -123,57 +209,19 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
         .float("extruder_clearance_height_to_lid")?
         .unwrap_or(120.0);
     let printable_height = settings.float("printable_height")?.unwrap_or(100.0);
-    let nozzle_height = settings.float("nozzle_height")?.unwrap_or(2.5);
-    let heights: Vec<f64> = copies
-        .iter()
-        .map(|copy| {
-            copy.mesh.bounds().map_or(0.0, |(lo, hi)| {
-                copy.lift + f64::from(hi[2]) - f64::from(lo[2])
-            })
-        })
-        .collect();
-    // `Print::is_all_objects_are_short`.
-    let short = heights.iter().all(|height| *height < nozzle_height);
-    let skirt = object_skirt_offset(settings, short, nozzle_height)?;
-    let distance = if short {
-        (0.5 * MAX_OUTER_NOZZLE_DIAMETER).max(skirt) - 0.1
-    } else {
-        0.5 * clearance_radius(settings)? + skirt - 0.1
-    };
+    let heights: Vec<f64> = copies.iter().map(Copy::top).collect();
+    let (distance, _) = distance(copies, settings)?;
     let points = settings.texts("bed_exclude_area").unwrap_or_default();
     let excluded = crate::excluded::areas(&crate::excluded::points(points))?;
     let mut said: Vec<String> = Vec::new();
     let mut infos: Vec<Info> = Vec::with_capacity(copies.len());
     for (at, copy) in copies.iter().enumerate() {
-        let hull = convex_hull(
-            copy.mesh
-                .vertices
-                .iter()
-                .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
-        );
+        let tower = towers.get(at).and_then(Option::as_ref);
         let outline = vec![ExPolygon {
-            contour: hull,
+            contour: unit(copy.outline(), tower),
             holes: Vec::new(),
         }];
-        // Whether copies clear one another goes by them as they were placed,
-        // not by what they are made larger for their plastic to shrink
-        // (Print.cpp takes the hull of the model): copies arranged with just
-        // the room they need are not refused for a filament that shrinks.
-        let (across, middle) = copy.grown;
-        let placed = vec![ExPolygon {
-            contour: convex_hull(copy.mesh.vertices.iter().map(|v| {
-                let at = |c: usize| middle[c] + (f64::from(v[c]) - middle[c]) / across;
-                Point2::from_mm(at(0), at(1))
-            })),
-            holes: Vec::new(),
-        }];
-        let grown = edge_clip::offset(
-            &placed,
-            scaled(distance),
-            Join::Round {
-                tolerance: scaled(0.1),
-            },
-        )?;
+        let grown = grown(unit(copy.placed(), tower), distance)?;
         if !excluded.is_empty() && !edge_clip::intersection(&excluded, &outline)?.is_empty() {
             said.push(on_excluded(copy.name));
         }
@@ -202,6 +250,13 @@ pub(crate) fn order(copies: &[Copy<'_>], settings: &Settings) -> Result<Vec<usiz
             for corner in corners {
                 let y = f64::from(corner[1]);
                 above = Some(above.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))));
+            }
+        }
+        // Its tower is never taller, but may stand in front of or behind it.
+        if let (Some((lo, hi)), Some(tower)) = (&mut above, tower) {
+            for corner in &tower.points {
+                *lo = lo.min(unscaled(corner.y));
+                *hi = hi.max(unscaled(corner.y));
             }
         }
         infos.push(Info {
@@ -324,16 +379,13 @@ pub(crate) fn tower_off(settings: &mut Settings) -> Result<bool, Failure> {
 pub(crate) fn validate(
     settings: &Settings,
     copies: &[Copy<'_>],
+    towers: &[Option<Polygon>],
     calibration: bool,
 ) -> Result<Option<Vec<usize>>, Failure> {
     if !by_object(settings) {
         // Print.cpp `layered_print_cleareance_valid`: the first one alone.
         for copy in copies {
-            let hull = convex_hull(
-                (copy.mesh.vertices.iter())
-                    .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
-            );
-            if crate::excluded::meets(settings, hull)? {
+            if crate::excluded::meets(settings, copy.outline())? {
                 return Err(on_excluded(copy.name).into());
             }
         }
@@ -345,7 +397,7 @@ pub(crate) fn validate(
                 .into(),
         );
     }
-    let order = order(copies, settings)?;
+    let order = order(copies, towers, settings)?;
     // The prime tower is not refused: the reference's refusal is switched
     // off (`#if 0`) and it turns the tower off instead where several
     // copies are printed (`normalize_fdm_2`), as `crate::pipeline` does.
@@ -408,7 +460,7 @@ mod tests {
                 grown: (1.0, [0.0; 2]),
             })
             .collect();
-        order(&copies, settings).map_err(|e| e.to_string())
+        order(&copies, &[], settings).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -455,7 +507,7 @@ mod tests {
                 lift: 0.0,
                 grown: (1.0, [0.0; 2]),
             };
-            validate(&settings, &[copy], false).map_err(|err| err.to_string())
+            validate(&settings, &[copy], &[], false).map_err(|err| err.to_string())
         };
         assert_eq!(place(18.5), Ok(None));
         assert_eq!(place(17.0), Err(on_excluded("A")));
@@ -506,7 +558,7 @@ mod tests {
             })
             .collect();
         let refused = |extra: &str, calibration: bool| {
-            validate(&u1(extra), &copies, calibration)
+            validate(&u1(extra), &copies, &[], calibration)
                 .err()
                 .map(|e| e.to_string())
         };
@@ -525,7 +577,7 @@ mod tests {
         assert!(!tower_off(&mut with_tower).unwrap());
         assert!(refused("", true).is_some());
         let by_layer = Settings::from_json(r#"{"print_sequence": "by layer"}"#).unwrap();
-        assert!(validate(&by_layer, &copies, true).unwrap().is_none());
+        assert!(validate(&by_layer, &copies, &[], true).unwrap().is_none());
     }
 
     /// Two blocks, a tall one at x 20 listed first and a short one at

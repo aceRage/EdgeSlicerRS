@@ -2178,6 +2178,7 @@ fn connector_parts(
         transform,
         decoration: false,
         text: None,
+        svg: None,
         kept: Some(Arc::new(PartKept::of_connector(info))),
         ..template.clone()
     };

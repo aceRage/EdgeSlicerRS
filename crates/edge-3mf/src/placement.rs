@@ -61,6 +61,7 @@ pub fn lone_cut(mesh: &Mesh, offset: [f64; 3]) -> SlicingMesh {
             transform: Transform::IDENTITY,
             decoration: false,
             text: None,
+            svg: None,
             kept: None,
         }],
         instances: vec![Instance {
@@ -194,6 +195,7 @@ mod tests {
             transform: Transform::IDENTITY,
             decoration: false,
             text: None,
+            svg: None,
             kept: None,
         }
     }

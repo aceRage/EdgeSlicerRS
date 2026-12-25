@@ -528,6 +528,33 @@ fn beside_a_prime_tower_every_block_leaves_the_filament_as_it_found_it() {
     }
 }
 
+/// Printed object by object with a prime tower each: a copy's changes are
+/// made on its own tower, outside its blocks.
+#[test]
+fn beside_its_own_prime_tower_every_block_leaves_the_filament_as_it_found_it() {
+    for (printer, one_nozzle) in [(&X1C, true), (&H2D, false)] {
+        for blocks in [
+            [(1, 2, 0.8), (1, 2, 0.8), (1, 2, 1.0)],
+            // One that needs no tower first, between and last.
+            [(1, 1, 1.0), (1, 2, 1.0), (1, 2, 1.0)],
+            [(1, 2, 1.0), (2, 2, 1.0), (1, 2, 1.0)],
+            [(1, 2, 1.0), (1, 2, 1.0), (1, 1, 1.0)],
+        ] {
+            let text = gcode(
+                printer,
+                &blocks,
+                10.0,
+                &format!(
+                    r#"{{{PLAIN_CHANGE}, "enable_prime_tower": "1", "print_sequence": "by object",
+                        "prime_tower_per_object": "1"}}"#
+                ),
+            );
+            assert!(text.contains("; FEATURE: Prime tower"));
+            skipped(&text, one_nozzle, same_print);
+        }
+    }
+}
+
 /// A plate in one filament has a prime tower for the photos of a smooth
 /// timelapse and for the time a layer lacks, which the head leaves the last
 /// copy's block for.

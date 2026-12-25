@@ -1869,6 +1869,7 @@ impl Model {
                 kept: held.kept.as_deref().map(|kept| Arc::new(kept.piece())),
                 // A piece of a text is no text (`text_configuration` reset).
                 text: None,
+                svg: None,
                 decoration: false,
                 ..held.clone()
             })
@@ -1959,6 +1960,7 @@ impl Model {
             transform: part.transform,
             decoration: false,
             text: None,
+            svg: None,
         };
         let shape = self.objects[at].shape.clone();
         let mut list = shape.parts.clone();
@@ -2538,6 +2540,7 @@ impl From<Opened> for Model {
                     transform: Transform::IDENTITY,
                     decoration: false,
                     text: None,
+                    svg: None,
                     kept: None,
                 }]);
                 let reach = shape.reach(&Transform::IDENTITY);
