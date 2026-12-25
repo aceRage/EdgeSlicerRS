@@ -3431,11 +3431,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 over_air.flow = params.inner.bridging(walls.bridge_flow, false);
                             }
                             let lower = match slab.bottom.checked_sub(1) {
-                                Some(below) => Some(
-                                    slabs
-                                        .carried(below, outlines[below])
-                                        .map_err(|e| e.to_string())?,
-                                ),
+                                Some(below) => {
+                                    let carried = (slabs.carried(below, outlines[below]))
+                                        .map_err(|e| e.to_string())?;
+                                    let held = edge_perimeter::printable_slices(
+                                        &carried,
+                                        walls.unprintable(vase),
+                                    )
+                                    .map_err(|e| e.to_string())?;
+                                    Some(held.unwrap_or(carried))
+                                }
                                 None => None,
                             };
                             let upper = match interfaces && index + 1 < layers.len() {
@@ -3596,19 +3601,26 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     } else {
                         outlines.get(index + 1).copied().unwrap_or(&[])
                     };
+                    // "less what the lower layer could not print"
+                    // (LayerRegion.cpp `make_perimeters`).
+                    let lower = index.checked_sub(1).map(|below| outlines[below]);
+                    let held = match lower {
+                        Some(lower) => {
+                            edge_perimeter::printable_slices(lower, walls.unprintable(vase))
+                                .map_err(|e| e.to_string())?
+                        }
+                        None => None,
+                    };
+                    let lower = held.as_deref().or(lower);
                     let around = Some(edge_perimeter::Around {
                         upper,
-                        lower: index.checked_sub(1).map(|below| outlines[below]),
+                        lower,
                         fuzzy: &fuzzy_areas,
                     });
-                    let bores = match (&walls.counterbore, index.checked_sub(1)) {
-                        (Some(bore), Some(below)) => Some(
+                    let bores = match (&walls.counterbore, lower) {
+                        (Some(bore), Some(lower)) => Some(
                             edge_perimeter::split_counterbores(
-                                regions,
-                                outlines[below],
-                                &params,
-                                bore,
-                                &turned_at,
+                                regions, lower, &params, bore, &turned_at,
                             )
                             .map_err(|e| e.to_string())?,
                         ),
@@ -9837,6 +9849,28 @@ impl Sliced {
         settings
     }
 
+    /// How thin a part of the layer below each slot's walls take not to have
+    /// been printed (`edge_perimeter::WallSettings::unprintable`); None where
+    /// overhanging walls are not told apart. `smallest` is the printer's
+    /// smallest nozzle.
+    fn unprintable(&self, smallest: Option<f64>) -> Result<Vec<Option<f64>>, Failure> {
+        let vase = crate::spiral::on(&self.settings)?;
+        let of = |settings: &Settings| -> Result<Option<f64>, Failure> {
+            let mut walls = WallSettings::from_settings(settings)?;
+            if let Some(smallest) = smallest {
+                walls.set_smallest_nozzle(smallest);
+            }
+            Ok((walls.detect_overhang_wall).then(|| walls.unprintable(vase)))
+        };
+        let plate = of(&self.settings)?;
+        (self.keys.iter())
+            .map(|key| match self.regions.own(*key) {
+                Some(region) => of(&region.settings),
+                None => Ok(plate),
+            })
+            .collect()
+    }
+
     /// How much plastic a second the slowest of each layer's outer walls
     /// takes at its set speed, in mm³/s; none for a layer without a wall
     /// (Print.cpp `consistent_layer_time_conditioning`).
@@ -10234,6 +10268,27 @@ impl Sliced {
             }
             false => Vec::new(),
         };
+        // What lies under each entry, and what of it holds its walls up.
+        let beneath: Vec<&[ExPolygon]> = (self.entries.iter())
+            .map(|turn| {
+                let (index, filament) = (turn.layer, turn.filament);
+                match (&self.below, self.ground.get(filament)) {
+                    (_, Some(ground)) if ground[index].is_some() => {
+                        ground[index].as_deref().unwrap_or(&[])
+                    }
+                    (Some(below), _) => &below[index],
+                    (None, _) if !self.under_touching.is_empty() => &self.under_touching[index],
+                    (None, _) if index > 0 => outlines[index - 1],
+                    (None, _) => &[],
+                }
+            })
+            .collect();
+        let held = crate::held::Held::of(
+            &(self.entries.iter().zip(&beneath))
+                .map(|(turn, beneath)| (turn.filament, *beneath))
+                .collect::<Vec<_>>(),
+            &self.unprintable(smallest_nozzle)?,
+        )?;
         let base: Vec<edge_gcode::Layer<'_>> = self
             .entries
             .iter()
@@ -10287,15 +10342,8 @@ impl Sliced {
                         false => &self.fills_by[*filament][index],
                     },
                     shelter: &self.shelter[index],
-                    below: match (&self.below, self.ground.get(*filament)) {
-                        (_, Some(ground)) if ground[index].is_some() => {
-                            ground[index].as_deref().unwrap_or(&[])
-                        }
-                        (Some(below), _) => &below[index],
-                        (None, _) if !self.under_touching.is_empty() => &self.under_touching[index],
-                        (None, _) if index > 0 => outlines[index - 1],
-                        (None, _) => &[],
-                    },
+                    below: beneath[entry],
+                    held_by: held.under(entry),
                     slabs: (self.ground.get(*filament))
                         .is_some_and(|ground| ground[index].is_some()),
                     hanging: hanging.get(index).map_or(&[], Vec::as_slice),
