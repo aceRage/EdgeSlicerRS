@@ -147,6 +147,7 @@ pub use model::SettingChange;
 pub use model::edited;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
+pub use model::file_colours::{ColourGroups, colours_of};
 pub use model::image_fill::{
     ImageFill, ImageFillNow, ImageFillPreview, ImageFilled, Picture, Projecting,
 };

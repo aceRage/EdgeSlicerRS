@@ -24,6 +24,7 @@ mod edit;
 mod emboss;
 mod export;
 mod filaments;
+mod file_colours;
 mod flushing;
 mod gcode_pictures;
 mod image_fill;

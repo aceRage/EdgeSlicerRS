@@ -30,11 +30,12 @@ use super::flushing::{self, Multiplier};
 use super::i18n::tr;
 use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
-use super::{matching, mixed};
+use super::{file_colours, matching, mixed};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 6] = [
+pub(super) const JSON: [&str; 7] = [
     "filament_edit",
+    "file_colours",
     "filament_uses",
     "flush_volumes",
     "flush_calc",
@@ -411,6 +412,7 @@ impl Session {
     pub(super) fn filaments_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "filament_edit" => self.filament_edit(args),
+            "file_colours" => self.file_colours(args),
             "filament_uses" => self.filament_uses(args),
             "flush_volumes" => self.flush_volumes(args),
             "flush_calc" => self.flush_calc(args),
@@ -798,6 +800,9 @@ impl Session {
     ///   what printed in it prints in `into`.
     /// - `colour` (`filament`, `colour` "#RRGGBB").
     /// - `apply_all` (`preset`): "Apply All", that preset for every one.
+    /// - `file_colours` (`object`, `count`, `filaments`): an object
+    ///   printed in the colours of its file, in filaments of the project's
+    ///   and new ones ([`file_colours`]).
     /// - `flush` (`matrix`, `multiplier`): the "Flushing volumes" dialog's
     ///   OK: the volumes before the multiplier, n × n, and the multiplier.
     ///
@@ -835,12 +840,17 @@ impl Session {
             _ => self.worked_out_flushing(&choices, stage.file.as_deref(), &model),
         };
         // How many there are once "add" is done: one more, or `upto`.
+        let asked = (op == "file_colours")
+            .then(|| file_colours::Asked::of(args, count))
+            .transpose()?;
+        let new = (asked.as_ref()).map_or_else(Vec::new, file_colours::Asked::new_ones);
         let upto = match args.get("upto") {
+            _ if asked.is_some() => count + new.len(),
             Some(_) => (whole(args, "upto")? as usize).max(count + 1),
             None => count + 1,
         };
         let basis = match op {
-            "add" => Some(self.flush_basis(&choices, stage.file.as_deref(), upto)),
+            "add" | "file_colours" => Some(self.flush_basis(&choices, stage.file.as_deref(), upto)),
             "colour" if self.preferred("auto_calculate") => {
                 Some(self.flush_basis(&choices, stage.file.as_deref(), count))
             }
@@ -868,7 +878,7 @@ impl Session {
         // What the dialog sets the multiplier to is kept with the printer.
         let mut set_multiplier = None;
         let done = match op {
-            "add" => {
+            "add" | "file_colours" => {
                 // Only the mixed filaments have another number for it.
                 let more = upto - count;
                 let numbers = model.renumbered_by_adding().len();
@@ -877,8 +887,9 @@ impl Session {
                         .map(|old| if old > count { old + more } else { old })
                         .collect()
                 });
-                for _ in 0..more {
-                    let colour = match args.get("colour").and_then(Value::as_str) {
+                for at in 0..more {
+                    let asked = new.get(at).map(String::as_str);
+                    let colour = match asked.or(args.get("colour").and_then(Value::as_str)) {
                         Some(colour) => colour.to_owned(),
                         None => {
                             used_colours += 1;
@@ -896,7 +907,20 @@ impl Session {
                     wanted.over.resize_with(count, BTreeMap::new);
                     wanted.over.resize(upto, last);
                 }
-                "Add one filament"
+                match &asked {
+                    None => "Add one filament",
+                    Some(asked) => {
+                        model
+                            .print_in_colours(
+                                bed.as_ref(),
+                                asked.object,
+                                asked.count,
+                                &asked.numbers(count),
+                            )
+                            .map_err(|e| e.to_string())?;
+                        "Obj file Import color"
+                    }
+                }
             }
             "remove_last" | "delete" | "merge" => {
                 let gone = if op == "remove_last" {
@@ -1029,7 +1053,7 @@ impl Session {
             // filament was added.
             let map = |old: usize| match old.checked_sub(1).and_then(|at| table.get(at)) {
                 Some(new) => *new,
-                None if op == "add" => old,
+                None if matches!(op, "add" | "file_colours") => old,
                 None => 0,
             };
             let process = self.process_preset(&choices, stage.file.as_deref());

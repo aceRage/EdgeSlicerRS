@@ -703,6 +703,9 @@ impl Session {
                     // mesh, where its triangles are in the object's mesh
                     // (the first and how many), whether "Split" can be done
                     // to it, and how many settings of its own it carries.
+                    // Whether its file came with colours that were not
+                    // asked about yet.
+                    "coloured": !object.file_looks().is_empty(),
                     "part_list": object.shape().parts().iter().enumerate().map(|(at, part)| {
                         let rows = part.transform.rows;
                         json!({

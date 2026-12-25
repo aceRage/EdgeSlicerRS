@@ -1064,6 +1064,7 @@ Filaments.init();
 Mixes.init();
 ImageFills.init();
 Matching.init();
+FileColours.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
   const to = $('process').value;
@@ -1578,7 +1579,10 @@ async function openProject(path = null) {
   if (state.tab === 'device') state.tab = 'prepare';
   state.project = null;
   await applyListing(listing);
-  if (!listing.already) await window.ColorPattern.check();
+  if (!listing.already) {
+    await window.ColorPattern.check();
+    await FileColours.check();
+  }
 }
 
 async function selectProject(id) {

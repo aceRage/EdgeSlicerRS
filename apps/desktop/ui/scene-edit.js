@@ -436,9 +436,12 @@
       }
       if (!files.length || !project) return;
       const begun = await this.host.call('bring_begin', { project: project.id, files });
+      const had = (this.data()?.objects || []).map((object) => object.id);
       const brought = await bringing(begun);
-      if (brought !== null && await this.commit({ op: 'add', brought }, { select: true })) this.host.remembered.set('model', files[0].path);
+      const added = brought !== null && await this.commit({ op: 'add', brought }, { select: true });
+      if (added) this.host.remembered.set('model', files[0].path);
       if (begun.failed.length) this.host.say(begun.failed.join('; '), true);
+      if (added) await window.FileColours.check(had);
     },
 
     // Files dropped on the window, by their paths (Plater.cpp
@@ -1320,16 +1323,19 @@
           const h = [0, 1, 2].map((axis) => (local[1][axis] - local[0][axis]) / 2);
           const at = (x, y, z) => M.point(m, [c[0] + x * h[0], c[1] + y * h[1], c[2] + z * h[2]]);
           const pivot = at(0, 0, 0);
+          // What stays where it is with one side scaled: across from the
+          // grip, in the object's own coordinates and in the scene.
+          const far = (x, y, z) => ({ hold: [c[0] - x * h[0], c[1] - y * h[1], c[2] - z * h[2]], far: at(-x, -y, z === 0 ? -1 : -z) });
           return [
-            ...[[0, -1, 0, 0], [0, 1, 0, 0], [1, 0, -1, 0], [1, 0, 1, 0]].map(([axis, x, y]) => ({ kind: 'scale', id: `scale-${axis}${x + y}`, axis, at: at(x, y, -1), pivot })),
-            { kind: 'scale', id: 'scale-2', axis: 2, at: at(0, 0, 1), pivot },
-            ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ kind: 'scale', id: `scale-all${x}${y}`, axis: null, at: at(x, y, -1), pivot })),
+            ...[[0, -1, 0, 0], [0, 1, 0, 0], [1, 0, -1, 0], [1, 0, 1, 0]].map(([axis, x, y]) => ({ kind: 'scale', id: `scale-${axis}${x + y}`, axis, at: at(x, y, -1), pivot, ...far(x, y, 0) })),
+            { kind: 'scale', id: 'scale-2', axis: 2, at: at(0, 0, 1), pivot, ...far(0, 0, 1) },
+            ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ kind: 'scale', id: `scale-all${x}${y}`, axis: null, at: at(x, y, -1), pivot, ...far(x, y, 0) })),
           ];
         }
         // Several: all of them at once, about their middle.
         const [low, high] = chosen.box;
         return [[low[0], low[1]], [high[0], low[1]], [high[0], high[1]], [low[0], high[1]]].map(([x, y], at) => ({
-          kind: 'scale', id: `scale-all${at}`, axis: null, at: [x, y, low[2]], pivot: chosen.centre,
+          kind: 'scale', id: `scale-all${at}`, axis: null, at: [x, y, low[2]], pivot: chosen.centre, far: [low[0] + high[0] - x, low[1] + high[1] - y, low[2]],
         }));
       }
       return [];
@@ -1410,7 +1416,9 @@
         this.layOn(chosen.copies[0], handle.face);
         return { kind: 'face', cancelled: true, x, y };
       }
-      if (handle) return { kind: handle.kind, handle, x, y };
+      // With Ctrl a scale leaves the far side where it is ("Single sided
+      // scaling").
+      if (handle) return { kind: handle.kind, handle, x, y, side: event.ctrlKey || event.metaKey };
       // With Ctrl or Shift a click adds to what is selected; it is no drag.
       if (event.ctrlKey || event.metaKey || event.shiftKey) return null;
       const frame = this.stage.matrices();
@@ -1453,7 +1461,9 @@
         if (!turn) return false;
         grab.from = turn.angle;
       } else if (grab.kind === 'scale') {
-        grab.pivot = grab.handle.pivot;
+        // One side goes twice as far as with both: measured from the other
+        // (GLGizmoScale.cpp `calc_ratio`, `constraint_position`).
+        grab.pivot = grab.side && grab.handle.axis !== null ? grab.handle.far : grab.handle.pivot;
         grab.at = grab.handle.at;
         grab.sizes = grab.starts.length === 1 ? turnOf(grab.starts[0].matrix).sizes : null;
       }
@@ -1552,9 +1562,13 @@
         ratio = Math.max(ratio, 0.01);
         const axis = grab.handle.axis;
         if (grab.starts.length === 1 && grab.starts[0].local) {
-          set((start) => this.sized(start.matrix, start.local, axis === null || this.fields.uniform ? [ratio, ratio, ratio] : UNIT[axis].map((on) => (on ? ratio : 1))));
+          // A corner with Ctrl leaves the height as it is, too
+          // (`do_scale_uniform`).
+          const all = axis === null && grab.side ? [ratio, ratio, 1] : [ratio, ratio, ratio];
+          const by = axis === null || this.fields.uniform ? all : UNIT[axis].map((on) => (on ? ratio : 1));
+          set((start) => this.sized(start.matrix, start.local, by, grab.side ? grab.handle.hold : null));
         } else {
-          const grow = about(grab.pivot, M.scaling(ratio, ratio, ratio));
+          const grow = about(grab.side ? grab.handle.far : grab.pivot, M.scaling(ratio, ratio, ratio));
           set((start) => M.multiply(grow, start.matrix));
         }
         grab.said = `${round(ratio * 100, 1)}%`;
@@ -1564,12 +1578,12 @@
     },
 
     // A matrix with each of the object's own axes `by` times as long, the
-    // middle of the object's box staying where it is.
-    sized(matrix, local, by) {
+    // middle of the object's box staying where it is, or `hold`.
+    sized(matrix, local, by, hold = null) {
       const out = matrix.slice();
       for (let c = 0; c < 3; c += 1) for (let r = 0; r < 3; r += 1) out[4 * c + r] *= by[c];
-      const middle = M.centre(local);
-      const [was, now] = [M.point(matrix, middle), M.point(out, middle)];
+      const stays = hold || M.centre(local);
+      const [was, now] = [M.point(matrix, stays), M.point(out, stays)];
       for (let r = 0; r < 3; r += 1) out[12 + r] += was[r] - now[r];
       return out;
     },
@@ -1882,7 +1896,10 @@
           ...row(t('Scale'), m.scale, { unit: '%', key: 'scale', min: 0.01 }),
           reset(t('Reset'), () => this.typed('scale-reset'), m.one && m.scale.some((value) => Math.abs(value - 100) > 1e-6)),
           ...row(t('Size'), m.size, { unit: 'mm', key: 'size', min: 0.001 }), el('span'));
-        foot = [el('label', { className: 'edit-check' }, uniform, ` ${t('uniform scale')}`)];
+        // The keys of a drag (`show_scale_tooltip_information`).
+        const keys = [[t('Shift+'), t('Fixed step drag')], [t('Ctrl+'), t('Single sided scaling')]];
+        foot = [el('label', { className: 'edit-check' }, uniform, ` ${t('uniform scale')}`),
+          ...keys.map(([key, what]) => el('p', { className: 'edit-hint', textContent: `${key}${t('Left mouse button')}: ${what}` }))];
       }
       // GizmoObjectManipulation.cpp `update_settings_value`: one part is a
       // volume, several a group.

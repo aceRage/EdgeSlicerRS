@@ -228,6 +228,9 @@ pub struct PartKept {
     pub(crate) airbrush: Option<(MeshOf, Arc<Field>)>,
     /// Its layers of texture.
     pub(crate) textures: Option<Arc<crate::Textures>>,
+    /// The colours its mesh came in, of a file read with some: for the
+    /// person to be asked about, and not written.
+    pub(crate) look: Option<Arc<edge_mesh::obj::Look>>,
 }
 
 /// Where a part's mesh was read from (`ModelVolume::Source`): what "Reload
@@ -575,6 +578,7 @@ impl PartKept {
             connector: None,
             airbrush: None,
             textures: self.textures.clone(),
+            look: None,
         }
     }
 
@@ -613,6 +617,7 @@ impl PartKept {
             connector: self.connector.clone(),
             airbrush: None,
             textures: self.textures.clone(),
+            look: None,
         }
     }
 
@@ -645,6 +650,17 @@ impl PartKept {
             key: unit.key().to_owned(),
             value: how.says().to_owned(),
         }));
+        self
+    }
+
+    /// The colours its mesh came in, until they were asked about.
+    pub fn look(&self) -> Option<&Arc<edge_mesh::obj::Look>> {
+        self.look.as_ref()
+    }
+
+    /// The part with a look of its file's, or with none any more.
+    pub fn with_look(mut self, look: Option<Arc<edge_mesh::obj::Look>>) -> PartKept {
+        self.look = look;
         self
     }
 

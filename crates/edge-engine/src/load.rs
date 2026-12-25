@@ -18,6 +18,8 @@ pub struct Opened {
     /// on the bed ([`stand_on_bed`]), for whoever asks how they lie in the
     /// file ([`crate::Model::as_read`]); empty where none was.
     pub(crate) raised: Vec<f64>,
+    /// The colours a mesh came in.
+    pub(crate) look: Option<edge_mesh::obj::Look>,
 }
 
 impl Opened {
@@ -28,6 +30,7 @@ impl Opened {
             held: Held::Model(mesh),
             notes: Vec::new(),
             raised: Vec::new(),
+            look: None,
         }
     }
 
@@ -506,16 +509,18 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         let is_obj = path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("obj"));
-        let solid = if is_obj {
-            edge_mesh::obj::load(path).map_err(|e| named(&e))?
+        let (solid, look) = if is_obj {
+            let read = edge_mesh::obj::load_coloured(path).map_err(|e| named(&e))?;
+            (read.mesh, read.look)
         } else {
-            edge_mesh::stl::load(path).map_err(|e| named(&e))?
+            (edge_mesh::stl::load(path).map_err(|e| named(&e))?, None)
         };
         return Ok(Opened {
             path: path.to_owned(),
             held: Held::Model(solid),
             notes: Vec::new(),
             raised: Vec::new(),
+            look,
         });
     }
 
@@ -543,6 +548,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         },
         notes,
         raised,
+        look: None,
     })
 }
 

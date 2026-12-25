@@ -1,13 +1,14 @@
-//! Wavefront OBJ reading: the geometry only, as the reference reads it
-//! for "Import" (libslic3r/Format/OBJ.cpp `load_obj`, objparser.cpp
-//! `obj_parseline`).
+//! Wavefront OBJ reading: the geometry and its colours, as the reference
+//! reads them for "Import" (libslic3r/Format/OBJ.cpp `load_obj`,
+//! objparser.cpp `obj_parseline`, `mtl_parseline`).
 //!
-//! `v x y z` makes a vertex (a fourth number, or the three or four of a
-//! vertex colour after it, are read past); `f` makes a face of the
-//! vertices it names, by number from 1 or, below 0, counted back from the
-//! last vertex read so far; a face's `/texture/normal` numbers are read
-//! past. Every other statement (`vt`, `vn`, `o`, `g`, `s`, `usemtl`,
-//! `mtllib`, comments) is ignored: colours and materials are not read.
+//! `v x y z` makes a vertex, and three numbers more its colour; `f` makes a
+//! face of the vertices it names, by number from 1 or, below 0, counted
+//! back from the last vertex read so far; a face's `/texture/normal`
+//! numbers are read past. `mtllib` names files of materials, which are
+//! looked for in the OBJ's own folder alone, and `usemtl` the material of
+//! the faces after it. Every other statement (`vt`, `vn`, `o`, `g`, `s`,
+//! comments) is ignored.
 //! A line may end with a carriage return, a line feed or both, and one that
 //! ends with a backslash goes on in the next.
 //!
@@ -27,7 +28,12 @@
 //! silently cut in two and the faces after it are read from the wrong
 //! corners.
 
-use std::{borrow::Cow, fs, io, path::Path};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
 
 use crate::Mesh;
 
@@ -44,14 +50,145 @@ fn malformed(line: usize, what: &str) -> ObjError {
     ObjError::Malformed(format!("line {line}: {what}"))
 }
 
+/// What colour a file gives its surface; none where it gives none.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Colours {
+    /// For each vertex of the mesh.
+    Vertices(Vec<Option<[u8; 3]>>),
+    /// For each triangle of the mesh, by its material.
+    Triangles(Vec<Option<[u8; 3]>>),
+}
+
+impl Colours {
+    pub fn each(&self) -> &[Option<[u8; 3]>] {
+        match self {
+            Colours::Vertices(each) | Colours::Triangles(each) => each,
+        }
+    }
+}
+
+/// What a file says its surface looks like.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub colours: Colours,
+    /// The pictures its materials are covered with, which are not read
+    /// (`map_Kd`).
+    pub pictures: Vec<String>,
+}
+
+/// A mesh and what it looks like, where the file says so.
+#[derive(Clone, Debug)]
+pub struct Coloured {
+    pub mesh: Mesh,
+    pub look: Option<Look>,
+}
+
+/// What a file of materials says of one.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Material {
+    ambient: Option<[f32; 3]>,
+    diffuse: Option<[f32; 3]>,
+    picture: Option<String>,
+}
+
+impl Material {
+    /// The colour it is shown in: what it scatters, with what it gives off
+    /// of the light around where both together are no more than white.
+    fn colour(&self) -> Option<[u8; 3]> {
+        let diffuse = self.diffuse?;
+        let both = self.ambient.map(|ambient| {
+            let mut sum = diffuse;
+            sum.iter_mut().zip(ambient).for_each(|(c, a)| *c += a);
+            sum
+        });
+        Some(rgb(both
+            .filter(|sum| sum.iter().all(|c| *c <= 1.0))
+            .unwrap_or(diffuse)))
+    }
+}
+
+fn rgb(colour: [f32; 3]) -> [u8; 3] {
+    colour.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// A colour's three numbers, or one that stands for all three.
+fn three<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<[f32; 3]> {
+    let mut next = || words.next()?.parse::<f32>().ok().filter(|c| c.is_finite());
+    let first = next()?;
+    Some(match (next(), next()) {
+        (Some(second), Some(third)) => [first, second, third],
+        _ => [first; 3],
+    })
+}
+
+/// Reads a file of materials into `known` (objparser.cpp `mtl_parseline`).
+fn materials(bytes: &[u8], known: &mut HashMap<String, Material>) {
+    let text = String::from_utf8_lossy(bytes);
+    let mut now: Option<String> = None;
+    for (_, line) in lines(&text) {
+        let line = line.trim();
+        let (word, rest) = line.split_once([' ', '\t']).unwrap_or((line, ""));
+        let rest = rest.trim();
+        if word == "newmtl" {
+            known.insert(rest.to_owned(), Material::default());
+            now = Some(rest.to_owned());
+            continue;
+        }
+        let Some(material) = now.as_ref().and_then(|name| known.get_mut(name)) else {
+            continue;
+        };
+        match word {
+            "Ka" => material.ambient = three(rest.split_ascii_whitespace()),
+            "Kd" => material.diffuse = three(rest.split_ascii_whitespace()),
+            // Its options come before its name.
+            "map_Kd" if !rest.is_empty() => material.picture = Some(rest.to_owned()),
+            _ => {}
+        }
+    }
+}
+
+/// Where a file named in an OBJ is: in the OBJ's own folder or under it,
+/// and nowhere else, whatever the name says; one named with another folder
+/// is looked for by its name beside the OBJ (`resolve_external_resource_path`).
+fn beside(dir: &Path, name: &str) -> Option<PathBuf> {
+    let name = name.trim().trim_matches('"').replace('\\', "/");
+    let inside = Path::new(&name);
+    let within = (inside.components())
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+        && !name.contains(':');
+    (within.then(|| dir.join(inside)).into_iter())
+        .chain(name.rsplit(['/', ':']).next().map(|last| dir.join(last)))
+        .find(|path| path.is_file())
+}
+
 pub fn load(path: impl AsRef<Path>) -> Result<Mesh, ObjError> {
     parse(&fs::read(path)?)
 }
 
+/// Reads a file with its colours, the materials it names with it. One whose
+/// materials are not there is read without them.
+pub fn load_coloured(path: impl AsRef<Path>) -> Result<Coloured, ObjError> {
+    let path = path.as_ref();
+    let dir = path.parent().unwrap_or(Path::new(""));
+    read(&fs::read(path)?, &|name| fs::read(beside(dir, name)?).ok())
+}
+
 pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
+    Ok(read(bytes, &|_| None)?.mesh)
+}
+
+/// Reads an OBJ; `file` answers what is in a file of materials it names.
+fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured, ObjError> {
     let text = String::from_utf8_lossy(bytes);
     let mut vertices: Vec<[f32; 3]> = Vec::new();
     let mut triangles: Vec<[u32; 3]> = Vec::new();
+    // The colours of the vertices that have one, and the materials: all
+    // named, the one the faces are of now, and each triangle's.
+    let mut colours: Vec<(usize, [u8; 3])> = Vec::new();
+    let mut known: HashMap<String, Material> = HashMap::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut now: Option<usize> = None;
+    let mut of: Vec<Option<usize>> = Vec::new();
     for (number, line) in lines(&text) {
         let mut words = (line.split('#').next().unwrap_or_default()).split_ascii_whitespace();
         match words.next() {
@@ -65,7 +202,27 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
                         .ok_or_else(|| malformed(number, "a vertex without three numbers"))?
                         as f32;
                 }
+                // One number more is a weight; three are a colour.
+                let more: Vec<&str> = words.collect();
+                if more.len() >= 3
+                    && let Some(colour) = three(more.into_iter())
+                {
+                    colours.push((vertices.len(), rgb(colour)));
+                }
                 vertices.push(corner);
+            }
+            Some("mtllib") => {
+                if let Some(bytes) = file(rest_of(&line, "mtllib")) {
+                    materials(&bytes, &mut known);
+                }
+            }
+            Some("usemtl") => {
+                let name = rest_of(&line, "usemtl");
+                let at = names.iter().position(|known| known == name);
+                now = Some(at.unwrap_or_else(|| {
+                    names.push(name.to_owned());
+                    names.len() - 1
+                }));
             }
             Some("f") => {
                 let mut corners: Vec<u32> = Vec::new();
@@ -106,6 +263,7 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
                         && triangle[2] != triangle[0]
                     {
                         triangles.push(triangle);
+                        of.push(now);
                     }
                 }
             }
@@ -117,6 +275,33 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
             "This OBJ file couldn't be read because it's empty.".into(),
         ));
     }
+    // A file with colours on its vertices goes by them alone.
+    let used: Vec<Option<&Material>> = (names.iter()).map(|name| known.get(name)).collect();
+    let mut pictures: Vec<String> = Vec::new();
+    let colours = if colours.is_empty() {
+        for picture in (used.iter().flatten()).filter_map(|material| material.picture.as_ref()) {
+            if !pictures.contains(picture) {
+                pictures.push(picture.clone());
+            }
+        }
+        let each: Vec<Option<[u8; 3]>> = (of.iter())
+            .map(|material| used[(*material)?]?.colour())
+            .collect();
+        (each.iter().any(Option::is_some)).then_some(Colours::Triangles(each))
+    } else {
+        let mut each = vec![None; vertices.len()];
+        for (at, colour) in colours {
+            each[at] = Some(colour);
+        }
+        // Those of the vertices that stay.
+        let mut stays = vec![false; vertices.len()];
+        for corner in triangles.as_flattened() {
+            stays[*corner as usize] = true;
+        }
+        let mut stays = stays.into_iter();
+        each.retain(|_| stays.next() == Some(true));
+        (each.iter().any(Option::is_some)).then_some(Colours::Vertices(each))
+    };
     let mut mesh = Mesh {
         vertices,
         triangles,
@@ -127,7 +312,15 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
             triangle.swap(1, 2);
         }
     }
-    Ok(mesh)
+    Ok(Coloured {
+        mesh,
+        look: colours.map(|colours| Look { colours, pictures }),
+    })
+}
+
+/// What a line says after its first word.
+fn rest_of<'a>(line: &'a str, word: &str) -> &'a str {
+    (line.trim_start().strip_prefix(word).unwrap_or_default()).trim()
 }
 
 /// The file's lines with their numbers from 1, those joined by a backslash
@@ -208,6 +401,86 @@ mod tests {
         assert_eq!(mesh.triangles[0], [0, 3, 2]);
         assert_eq!(mesh.triangles[1], [0, 2, 1]);
         assert_eq!(mesh.bounds(), Some(([0.0; 3], [10.0; 3])));
+    }
+
+    #[test]
+    fn a_colour_on_each_vertex_is_read_and_stays_with_its_vertex() {
+        // The first vertex is of no face, and the fourth has no colour.
+        let text = "v 9 9 9 1 1 1\nv 0 0 0 1 0 0\nv 1 0 0 0 0.5 0 1\nv 0 1 0\nv 0 0 1 0 0 2\n\
+                    f 2 3 4\nf 2 3 5\n";
+        let read = read(text.as_bytes(), &|_| None).unwrap();
+        assert_eq!(read.mesh.vertices.len(), 4);
+        assert_eq!(
+            read.look.unwrap().colours,
+            Colours::Vertices(vec![
+                Some([255, 0, 0]),
+                Some([0, 128, 0]),
+                None,
+                Some([0, 0, 255]),
+            ])
+        );
+        // A fourth number alone is no colour.
+        let plain = text.replace(" 1 1 1", " 1").replace(" 1 0 0\n", " 1\n");
+        let plain = plain
+            .replace(" 0 0.5 0 1\n", " 1\n")
+            .replace(" 0 0 2\n", "\n");
+        assert_eq!(super::read(plain.as_bytes(), &|_| None).unwrap().look, None);
+    }
+
+    #[test]
+    fn faces_are_of_the_material_named_before_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "mtllib of cube.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\n\
+                    f 1 2 5\nusemtl Red #1\nf 1 2 3 4\nusemtl Gone\nf 2 3 5\nusemtl Wood\nf 3 4 5\n";
+        let path = dir.path().join("cube.obj");
+        fs::write(&path, text).unwrap();
+        // Without the file of materials there are no colours.
+        assert_eq!(load_coloured(&path).unwrap().look, None);
+        fs::write(
+            dir.path().join("of cube.mtl"),
+            "newmtl Red #1\n\tKa 0.2 0 0\n\tKd 0.8 0 0\nnewmtl Wood\nKa 1 1 1\nKd 0.4 0.2 0\nmap_Kd wood.png\n",
+        )
+        .unwrap();
+        let read = load_coloured(&path).unwrap();
+        let (red, wood) = (Some([255, 0, 0]), Some([102, 51, 0]));
+        let look = read.look.unwrap();
+        assert_eq!(
+            look.colours,
+            Colours::Triangles(vec![None, red, red, None, wood])
+        );
+        assert_eq!(look.pictures, ["wood.png"]);
+        let plain = load(&path).unwrap();
+        assert_eq!(read.mesh.vertices, plain.vertices);
+        assert_eq!(read.mesh.triangles, plain.triangles);
+    }
+
+    #[test]
+    fn materials_are_looked_for_beside_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own");
+        fs::create_dir_all(own.join("in")).unwrap();
+        for place in [
+            dir.path().join("a.mtl"),
+            own.join("b.mtl"),
+            own.join("in/c.mtl"),
+        ] {
+            fs::write(place, "").unwrap();
+        }
+        assert_eq!(beside(&own, "../a.mtl"), None);
+        assert_eq!(
+            beside(&own, &dir.path().join("a.mtl").to_string_lossy()),
+            None
+        );
+        assert_eq!(beside(&own, "in\\c.mtl"), Some(own.join("in/c.mtl")));
+        for name in [
+            "b.mtl",
+            "./b.mtl",
+            "/else/where/b.mtl",
+            "C:\\else\\b.mtl",
+            "\\\\host\\share\\b.mtl",
+        ] {
+            assert_eq!(beside(&own, name), Some(own.join("b.mtl")), "{name}");
+        }
     }
 
     #[test]

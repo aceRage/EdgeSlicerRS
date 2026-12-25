@@ -529,6 +529,7 @@ dependencies = [
  "manifold-rust",
  "rayon",
  "rustc-hash",
+ "tempfile",
  "thiserror",
 ]
 

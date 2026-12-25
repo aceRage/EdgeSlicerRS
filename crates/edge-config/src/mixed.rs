@@ -17,7 +17,7 @@ mod split;
 
 pub use colour::blended;
 pub use curve::{Curve, Stop};
-pub use matching::{Match, Matcher, colour_distance};
+pub use matching::{Match, Matcher, colour_distance, lab};
 pub use row::{Row, Turns, Way};
 pub use share::{Owed, Part, Pass, share_out};
 pub use split::{Splitting, Turn};

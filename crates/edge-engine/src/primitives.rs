@@ -137,6 +137,7 @@ impl Model {
             held: Held::Model(mesh),
             notes: Vec::new(),
             raised: Vec::new(),
+            look: None,
         });
         let mut parts = alone.objects[0].shape.parts.clone();
         parts[0].name = Some(shape.to_owned());

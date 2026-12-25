@@ -86,5 +86,6 @@ pub fn step_opened(
         },
         notes,
         raised,
+        look: None,
     })
 }

@@ -145,8 +145,12 @@ fn sized(part: &mut Part, times: f64) {
         mesh: Arc::new(mesh),
         paint: None,
         seam: None,
-        // What was repaired in it was before.
-        kept: (part.kept.as_deref()).map(|kept| Arc::new(kept.with_new_mesh(kept.mesh_stat()))),
+        // What was repaired in it was before, and its triangles are the
+        // same ones, with their colours.
+        kept: (part.kept.as_deref()).map(|kept| {
+            let look = kept.look().cloned();
+            Arc::new(kept.with_new_mesh(kept.mesh_stat()).with_look(look))
+        }),
         ..part.clone()
     };
     *part = (paint.iter()).fold(next, |part, (kind, codes)| part.with_paint(*kind, codes));

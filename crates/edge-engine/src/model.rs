@@ -29,8 +29,8 @@ use std::{
 };
 
 use edge_3mf::{
-    CustomGcode, Instance, InstanceRef, Kept, Object, ObjectKept, PaintKind, Part, PartKind, Plate,
-    PlateKept, Project,
+    CustomGcode, Instance, InstanceRef, Kept, Object, ObjectKept, PaintKind, Part, PartKept,
+    PartKind, Plate, PlateKept, Project,
 };
 use edge_config::Settings;
 use edge_mesh::{Transform, airbrush::Field, hull::Hull};
@@ -77,6 +77,8 @@ mod assembled;
 mod brought_in;
 #[path = "emboss.rs"]
 pub mod emboss;
+#[path = "file_colours.rs"]
+pub mod file_colours;
 #[path = "measure.rs"]
 pub mod measure;
 #[path = "other_bed.rs"]
@@ -2805,6 +2807,7 @@ impl From<Opened> for Model {
         let path = Some(opened.path().to_owned());
         match opened.held {
             Held::Model(mesh) => {
+                let look = opened.look.map(Arc::new);
                 let shape = Shape::new(vec![Part {
                     name: None,
                     kind: PartKind::Normal,
@@ -2817,7 +2820,7 @@ impl From<Opened> for Model {
                     decoration: false,
                     text: None,
                     svg: None,
-                    kept: None,
+                    kept: look.map(|look| Arc::new(PartKept::default().with_look(Some(look)))),
                 }]);
                 let reach = shape.reach(&Transform::IDENTITY);
                 // Named after its file, as the reference names what it

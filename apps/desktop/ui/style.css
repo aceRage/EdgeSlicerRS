@@ -1092,6 +1092,14 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 .mix-row input[type="text"] { grid-column: 2 / 4; font-family: var(--font-mono); }
 .mix-row select { grid-column: 2 / 4; }
 #mix-gradient-row { display: grid; gap: var(--space-2); }
+/* "Obj file Import color" (file-colours.js). */
+.colour-count, .colour-quick { display: flex; align-items: center; gap: var(--space-2); }
+.colour-count input { width: 64px; }
+.colour-held { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.colour-head { display: flex; justify-content: space-between; }
+.colour-rows { display: grid; gap: var(--space-1); margin: 0; padding: 0; max-height: min(320px, 40vh); overflow: auto; list-style: none; }
+.colour-rows > li { display: grid; grid-template-columns: 22px 1fr auto 22px minmax(120px, 180px); align-items: center; gap: var(--space-2); }
+.colour-of { display: flex; align-items: baseline; gap: var(--space-2); font-family: var(--font-mono); }
 /* "Color Mixing Match" (matching.js). */
 dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .match-dialog h3 { margin: 0; }
