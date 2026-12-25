@@ -304,6 +304,13 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
                 "Auto arrange plate after object cloning",
                 true,
             ),
+            // Preferences.cpp l.2795.
+            flag(
+                super::step::ASKS,
+                "Show the step mesh parameter setting dialog.",
+                "If enabled,a parameter settings dialog will appear during STEP file import.",
+                true,
+            ),
             flag(
                 ASKS_SIZE,
                 "Show options when adding a primitive",

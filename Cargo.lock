@@ -413,6 +413,7 @@ dependencies = [
  "edge-paint",
  "edge-perimeter",
  "edge-slice",
+ "edge-step",
  "edge-support",
  "edge-svg",
  "edge-text",
@@ -567,6 +568,16 @@ dependencies = [
  "edge-mesh",
  "rayon",
  "rustc-hash",
+]
+
+[[package]]
+name = "edge-step"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
+ "rayon",
+ "rustc-hash",
+ "thiserror",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-geom` | Fixed-point 2D geometry (nanometre `i64`, same scale as libslic3r): points, polygons, regions, convex hull |
 | `crates/edge-mesh` | Indexed triangle mesh, transforms, STL read/write; the triangle selector (`selector`: paint on a mesh's triangles, split as finely as a stroke needs, and the codes a project stores them as, a port of the reference's `TriangleSelector`) and a tree of boxes for what a line of sight meets (`raycast`), which the desktop app's painting tools work with; the Airbrush's field of sprayed colour and its bake into paint (`airbrush`); a mesh cut in two by a plane (`cut`: both halves closed, each capped over the edges the cut opened by ear cutting that keeps every corner and refuses no outline, one that crosses itself by a hair included, the reference's `cut_mesh` made watertight), and the shapes of a cut's connectors (`connector`: prisms, frustums, a dowel's two cones, a snap, solids of revolution and prisms over an outline, which the engine's push-fit pin, `edge_engine::pushfit`, is made of), which the desktop app's "Cut" works with; corners a hair apart welded into one with the mesh kept closed (`tidy`); solid booleans (`boolean`: union, difference, intersection of two closed meshes, and `csg` for a model's parts in order, through the Manifold library's pure-Rust port `manifold-rust`, which only this module names). An operand must bound a volume: not empty, finite, closed and consistently wound (welded along open edges first, turned outward if inside out); one that is not is refused ("does not bound a volume"). Shells that cross one another are united first; a shell that crosses itself is taken (or refused, on request) and the result then checked against its complement by volume. A result is always closed, consistently wound and free of zero-area triangles in single precision, or an error; the same input gives the same bytes. Where two parts of a result only touch, or a sliver is thinner than single precision, the library's exact test can still find the result touching itself, by no more than the rounding |
 | `crates/edge-config` | Vendor presets resolved through `inherits`, `include` and `renamed_from`; a person's own presets (`user`), read, written, renamed and deleted in the reference's layout and format (`<data>/user/default/{machine,filament,process}/<name>.json` with `.info`, only what differs from the parent) and resolved through their chain into the vendor's; preset bundles imported and exported as the reference's "Import Configs" and "Export Preset Bundle" do (`bundle`: `.json`, `.zip`, `.orca_printer`, `.orca_filament`); the reference's defaults for every setting, and the text form it writes settings in |
+| `crates/edge-step` | STEP files (ISO 10303-21; the exact shapes of AP203, AP214 and AP242, and AP242's ready triangles) read and cut into meshes, without Open CASCADE or any other library: units, products and assemblies, every elementary surface, splines, extrusions, revolutions and offsets, each edge cut once so that a closed solid is a closed mesh. See "STEP files" |
 | `crates/edge-3mf` | 3MF projects: objects, parts and their roles, instances, plates, project settings, and colours painted onto triangles; and writing a project back in the reference's own layout (`write`), keeping what was read and not changed (every kind of paint, per-object and per-part settings, layer ranges and heights, cut information and the recipes of cuts kept editable, a plate's settings and pictures, every other entry) and leaving out print-host addresses and keys; the G-code set at each plate's layers (pauses, custom G-code, filament changes), read and written as the reference does |
 | `crates/edge-fuzzy` | Fuzzy skin: walls roughened by moving their points or changing their width, with the noise it is drawn from (a port of the reference's FuzzySkin and of the libnoise modules it uses) |
 | `crates/edge-avoid` | Travel routed round the inside of a part's walls where a straight move would cross them: what a layer's moves are routed by, and the way round for each (a port of the reference's AvoidCrossingPerimeters) |
@@ -62,7 +63,7 @@ cargo run --release -p edge-cli -- slice reference/EdgeSlicer/resources/handy_mo
 cargo run --release -p edge-cli -- slice model.stl --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1" --bed-type "Textured PEI Plate" --gcode model.gcode
 cargo run --release -p edge-cli -- preset Snapmaker process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)"
-# slice arranges a model that is not a project of the reference's kind (an STL or OBJ, a 3MF
+# slice arranges a model that is not a project of the reference's kind (an STL, OBJ or STEP file, a 3MF
 # another program wrote or one without printer settings) before slicing it, as the reference's
 # command line does; --arrange 0 leaves it where the file has it (--arrange takes the reference's
 # 0 off, 1 on, else as it decides). The pile goes where the printer would rather have it
@@ -274,8 +275,7 @@ layer by layer, on a Klipper and a Marlin printer (and a Bambu Lab one
 where its form differs); the flow rate tiles and the vase-mode projects,
 saved here, were also sliced by the reference as plain prints, with the
 same layers and extruded lengths. Max flowrate's model is the
-reference's STEP file as the pin's own reader tessellates it (this engine
-reads no STEP), kept in `crates/edge-engine/calib`. The stringing grid is
+reference's STEP file as the pin's own reader tessellates it, kept in `crates/edge-engine/calib`. The stringing grid is
 made of boxes as the reference makes it. Ironing flow (`calib/ironing_flow.rs`)
 is a plate with two raised bands, a ruler marked with the flows and the
 filament's name, the text cut from the reference's own font
@@ -7348,6 +7348,77 @@ two directions cost exactly the same (a T on either side, a box on its top
 or its bottom), where the reference's pick is the order of its hash map and
 this engine takes the first found. Benchy is oriented in about 18 ms here
 (56 ms on one thread); the reference's command line takes about 150 ms.
+
+### STEP files
+
+`edge-step` reads STEP files and cuts their solids into triangles. The
+reference has Open CASCADE 7.6 do that (Format/STEP.cpp); nothing of the
+library is here. What is the same: a body for each product with a shape,
+named and split as `getNamedSolids` does, and the two deflections (0.003 mm
+and 0.5 rad), edges cut twice as fine as faces. The triangles are others.
+`edge slice`, `edge save` and `edge_engine::open` open .step and .stp as
+the reference's command line does (Snapmaker_Orca.cpp l.2407): one object
+named after the file, a part for each body, stood on the bed, at the
+defaults above. The app asks for the deflections and the split first
+(the reference's "Step file import parameters"), counts the triangles as
+they change, and keeps what was chosen.
+
+Read: units (metric, inch, degrees), assemblies (occurrences and mapped
+items), names in every encoding of the format; planes, cylinders, cones,
+spheres, tori (spindles too), splines, extrusions, revolutions, offsets and
+trimmed surfaces; lines, conics, splines, trimmed, composite and offset
+curves and curves drawn on a surface; faceted solids and AP242's triangles.
+Not read, and an error that names the entity: solids of construction
+(blocks, booleans, extruded areas), a loop that winds around a torus both
+ways, a surface that is torn or folds back on itself, a face of more than a
+million triangles, edges more than 0.05 mm (and 5 %) beside their curve or
+surface. A shell that is not closed is opened with a note. Colours are not
+read, nor does the reference.
+
+`tools/make_step.py` writes 38 files, one for each kind of surface, unit
+and assembly, with their volume and area by formula. At the defaults, every
+one is closed and within 0.13 % of its volume (what chords cut off):
+
+| | formula mm³ | here | triangles | reference | triangles |
+| --- | --- | --- | --- | --- | --- |
+| `cylinder_seam` | 942.5 | -0.040 % | 512 | -0.040 % | 512 |
+| `cone_cut` | 217.8 | -0.028 % | 4700 | -0.063 % | 3240 |
+| `sphere_seam` | 904.8 | -0.064 % | 23352 | -0.073 % | 19950 |
+| `sphere_bitten` | 469.1 | -0.071 % | 15602 | -88.413 % | 2788 |
+| `torus_seams` | 1421.2 | -0.065 % | 38714 | -0.084 % | 38196 |
+| `apple` | 1537.7 | -0.063 % | 27482 | -3.783 % | 47532 |
+| `spheroid` | 603.2 | -0.096 % | 16046 | -0.048 % | 68248 |
+| `sphere_spline` | 904.8 | -0.060 % | 24314 | -0.043 % | 42748 |
+| `sphere_offset` | 904.8 | -0.062 % | 23990 | +3.117 % | 900 |
+| `window` | 1686.0 | -0.011 % | 3182 | -0.015 % | 1400 |
+| `bracket` | 6127.8 | +0.001 % | 1672 | +0.001 % | 1672 |
+| `assembly` | 1426.2 | -0.015 % | 660 | -0.015 % | 660 |
+
+The reference's `apple` (a torus wider than its ring), `sphere_offset` and
+`sphere_bitten` (a cut sphere without a seam) are wrong meshes that say
+nothing. Bodies without a formula agree to 0.01 %: a plate with 1600 holes,
+a coil of splines, a cross-drilled bar. Of real files only three programs'
+were at hand: the reference's own SpeedTestStructure from Rhino 7 (`.stp`,
+3 187 276 mm³ here, 3 187 271 there with 22 open sides) and from Autodesk's
+Translation Framework (`.step`), and two of Euclid's from Open CASCADE's
+sources; all are read. No file known to come from Fusion, SolidWorks,
+Onshape, FreeCAD or Creo was: how those write is covered only by the files
+made here.
+
+Sliced by both from the .step file (U1, 0.20mm Standard, Snapmaker PLA),
+filament in mm of line, here and there: `bracket` 1594.3 and 1595.0,
+`window` 686.8 and 686.7, `lofted` 262.9 in both, `assembly` 413.3 in both,
+`countersunk` 521.9 and 521.5, `elbow` 110.5 and 110.4, Euclid's screw
+837.5 and 837.2, a cross-drilled bar 1413.1 and 1413.7. Layers are the same
+and so is every kind of line, to less than a mm, but for gap infill in
+walls of just 2 mm (a strainer: 434.9 and 445.4), where the corners of the
+two meshes decide; with one mesh for both it is the same.
+
+A file of 73 MB (30 solids, 17 160 faces) takes 2.4 s on four threads, 1.1 s of it
+reading; one of 33 MB (420 bodies, 4.1 million triangles) 2.1 s, and 71 s
+in the reference. A face with very many holes is slow: 1600 take 1.1 s, 10 000 take
+45 s. Files cut short or garbled (560 000 tried) end in a mesh or an
+error, none in a panic, the slowest in under 20 s.
 
 ### Simplify and Repair/Remesh
 

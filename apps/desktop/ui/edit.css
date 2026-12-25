@@ -159,6 +159,16 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 .shape-size { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .shape-size .unit { width: 132px; }
 
+/* ---- what a STEP file is cut by (step.js) ---- */
+
+#step-dialog { width: min(440px, calc(100vw - 32px)); }
+#step-wiki { color: var(--accent); }
+.step-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) 72px; align-items: center; gap: var(--space-3); }
+.step-row input[type="range"] { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); background: transparent; }
+.step-row input[type="text"] { font-family: var(--font-mono); text-align: right; }
+.step-facets { display: flex; justify-content: space-between; gap: var(--space-3); margin: 0; }
+.step-facets output { font-family: var(--font-mono); text-align: right; }
+
 /* ---- copies: "Clone", "Fill bed with copies" (laying-out.js) ---- */
 
 #clone-dialog { width: min(360px, calc(100vw - 32px)); }

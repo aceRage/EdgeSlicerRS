@@ -95,8 +95,8 @@ async function attempt(work) {
 // A file or folder from the person: the system's own dialog in the app,
 // a typed path in a browser, which may not see the disk for itself.
 const asking = {
-  model: 'Path of an STL, OBJ or 3MF file on this machine',
-  import: 'Path of an STL, OBJ, 3MF or SVG file on this machine',
+  model: 'Path of an STL, OBJ, STEP or 3MF file on this machine',
+  import: 'Path of an STL, OBJ, STEP, 3MF or SVG file on this machine',
   svg: t('Choose SVG file for emboss:'),
   svg_save: t('Save SVG file'),
   folder: 'Path of the folder of vendor profiles',
@@ -1530,10 +1530,12 @@ async function newProject() {
 async function openProject(path = null) {
   const file = path || await pick('model', remembered.get('model') || '');
   if (!file) return;
-  let listing = await call('project_open', { path: file });
+  const how = await window.StepFiles.options(file);
+  if (!how) return;
+  let listing = await call('project_open', { path: file, ...how });
   if (listing.full) {
     if (!(await makeRoom(listing))) return;
-    listing = await call('project_open', { path: file });
+    listing = await call('project_open', { path: file, ...how });
     if (listing.full) return;
   }
   remembered.set('model', file);

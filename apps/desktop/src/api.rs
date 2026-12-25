@@ -84,6 +84,7 @@ pub struct Session {
     cut_preview: Mutex<edit::Previews>,
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
+    step: Mutex<step::Held>,
     /// The fonts the Text tool offers, found once a run, and those read.
     fonts: Mutex<emboss::Fonts>,
     /// The SVG tool's last drawing.
@@ -485,6 +486,7 @@ pub mod i18n;
 mod print_host;
 mod printers;
 mod settings;
+mod step;
 mod store;
 mod towers;
 
@@ -1209,6 +1211,7 @@ impl Session {
             svg: svg::Last::default(),
             surfaces: measure::Known::default(),
             mesh_jobs: Mutex::default(),
+            step: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
                 queue: crate::hosts::queue::Queue::default(),
@@ -1377,7 +1380,7 @@ impl Session {
             "calib_stringing" => self.calib_stringing(args),
             "project_open" => {
                 let path = Path::new(needed(args, "path")?);
-                let answer = self.project_open(path)?;
+                let answer = self.project_open(path, args)?;
                 // A project file opened is the latest of the recent ones.
                 if answer.get("id").is_some() && answer.get("already").is_none() {
                     self.note_recent(path);
@@ -1519,6 +1522,7 @@ impl Session {
             }
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
+            name if step::JSON.contains(&name) => self.step_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
             name if measure::JSON.contains(&name) => self.measure_json(name, args),
@@ -1670,7 +1674,7 @@ impl Session {
     /// `open_project`): a file that is open already is shown; a new,
     /// untouched project takes the file itself; otherwise it goes in a new
     /// project next to the one shown, unless the window is full.
-    fn project_open(&self, path: &Path) -> Result<Value, String> {
+    fn project_open(&self, path: &Path, args: &Value) -> Result<Value, String> {
         // Before the file is read, which may take a while, and again after.
         let place = |state: &mut State| -> Option<Value> {
             if let Some(id) = state.holding(path) {
@@ -1684,7 +1688,10 @@ impl Session {
         if let Some(answer) = place(&mut lock(&self.state)) {
             return Ok(answer);
         }
-        let (file, repaired) = self.with_flushing_read(read(path)?)?;
+        let opened = self.open_model(path, args)?;
+        let notice = step::notice(opened.notes());
+        let model = Model::from(opened.as_window_opens_it());
+        let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
         if let Some(answer) = place(&mut state) {
@@ -1699,7 +1706,10 @@ impl Session {
         state.projects[at].load(file);
         let id = state.projects[at].id;
         if !repaired {
-            return Ok(state.listing_with(json!({ "id": id })));
+            return Ok(match notice {
+                Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
+                None => state.listing_with(json!({ "id": id })),
+            });
         }
         // It differs from its file now, and new projects on its printer
         // start with the volumes as they are.
