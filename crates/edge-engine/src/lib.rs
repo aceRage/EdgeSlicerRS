@@ -134,6 +134,7 @@ pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlateInfo, o
 pub use model::SettingChange;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
+pub use model::measure;
 pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,

@@ -407,6 +407,7 @@ dependencies = [
  "edge-geom",
  "edge-group",
  "edge-infill",
+ "edge-measure",
  "edge-medial",
  "edge-mesh",
  "edge-paint",
@@ -489,6 +490,13 @@ dependencies = [
  "edge-slice",
  "rayon",
  "thiserror",
+]
+
+[[package]]
+name = "edge-measure"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
 ]
 
 [[package]]

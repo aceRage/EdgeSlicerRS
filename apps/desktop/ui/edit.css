@@ -130,6 +130,28 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 #ears-panel .paint-foot button { white-space: nowrap; }
 .ears-box { padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
 
+/* ---- "Measure" and "Assemble" (measure.js) ---- */
+
+/* At the side: what is measured is in the middle. */
+#measure-panel { left: auto; margin-inline: 0; }
+.measure-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-s); }
+.measure-row > .edit-label { flex: 0 0 108px; }
+.measure-row > select { flex: 1; min-width: 0; }
+.measure-row > .unit { flex: 1; min-width: 0; }
+.measure-row > .unit input { width: 90px; }
+.measure-pick, .measure-value { flex: 1; min-width: 0; overflow-wrap: anywhere; font: var(--size-small) var(--font-mono); user-select: text; }
+.measure-pick::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }
+.measure-1::before { background: rgb(64, 191, 191); }
+.measure-2::before { background: rgb(191, 64, 191); }
+.measure-tip { margin: 0; font-size: var(--size-small); color: var(--text-2); }
+.measure-xyz { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-1) var(--space-2); }
+.measure-xyz input { min-width: 0; }
+#measure-panel h4 { margin: 0; font-size: var(--size-label); }
+#measure-panel .paint-foot { flex-wrap: wrap; justify-content: flex-start; }
+#measure-panel .paint-foot button { white-space: nowrap; }
+.measure-label { transform: translate(-50%, -150%); padding: 1px 6px; font: var(--size-small) var(--font-mono); white-space: nowrap; pointer-events: none; }
+.measure-copied { position: fixed; left: -999px; }
+
 /* ---- a generic shape's dimensions (shapes.js) ---- */
 
 #shape-dialog { width: min(340px, calc(100vw - 32px)); }
