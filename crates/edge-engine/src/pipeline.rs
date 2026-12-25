@@ -1906,6 +1906,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     let mut own_set: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         Default::default();
+    let plate_filaments = object_filaments(&settings, &own, bodies.iter(), painted.iter());
     #[allow(clippy::too_many_arguments)]
     let object_stage = |bodies: &[Body],
                         painted: &[edge_3mf::Painted],
@@ -2753,8 +2754,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             crate::mixed::loaded_of(settings, own)
         };
+        // Whether they are done goes by the whole plate and not by the
+        // objects of these layers alone (Print.cpp `object_extruders`).
+        let in_all = match plate_filaments.len() {
+            0 | 1 => &object_filaments,
+            _ => &plate_filaments,
+        };
         let (switches, code_notes) =
-            crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments, names);
+            crate::layer_codes::switches(custom_gcode.as_ref(), settings, in_all, names);
         // By layer, what each region is where they are changed.
         let mut turned: Vec<std::collections::BTreeMap<usize, usize>> = Vec::new();
         if let ([own], false) = (object_filaments.as_slice(), switches.is_empty()) {

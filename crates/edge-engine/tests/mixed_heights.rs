@@ -9,7 +9,9 @@ use std::{
 };
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Bed, Chosen, Model, Overrides, Unwatched};
+use edge_engine::{
+    Bed, Chosen, CustomGcode, CustomItem, CustomKind, CustomMode, Model, Overrides, Unwatched,
+};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 const U1: Bed = Bed {
@@ -523,4 +525,35 @@ fn the_layers_shown_are_the_layers_sliced() {
         assert_eq!(sliced.layers.len(), count, "{height}");
         assert_eq!(shown.layers.len(), count, "{height}");
     }
+}
+
+/// Print.cpp `object_extruders` asks the whole plate, not the objects of one
+/// layer height: with two filaments on it, a filament change set at a layer
+/// is left out for each.
+#[test]
+fn a_filament_change_at_a_layer_is_for_a_plate_in_one_filament() {
+    let changes = |second: usize| {
+        let mut model = two("0.12", 152.0, second);
+        let info = CustomGcode {
+            mode: Some(CustomMode::MultiAsSingle),
+            items: vec![CustomItem {
+                print_z: 1.0,
+                kind: CustomKind::ToolChange,
+                extruder: 3,
+                color: String::new(),
+                extra: String::new(),
+                gcode: String::new(),
+            }],
+        };
+        model.set_custom_gcode(None, info).unwrap();
+        let mut on = u1();
+        on.filaments.push(on.filaments[0].clone());
+        let (text, notes) = sliced_on(&on, &model, r#"{"enable_prime_tower": "0"}"#);
+        let changed = text.lines().any(|line| line == "T2");
+        let said =
+            (notes.iter()).any(|note| note.contains("the plate prints in more than one filament"));
+        (changed, said)
+    };
+    assert_eq!(changes(2), (false, true));
+    assert_eq!(changes(1), (true, false));
 }
