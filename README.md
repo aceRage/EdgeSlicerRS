@@ -2145,20 +2145,26 @@ Known gap: typed settings (values are text until a stage needs them).
     | organic, rectilinear | 725 / 712 | 963 / 939 | 939 / 916 |
     | organic, grid | 728 / 713 | 963 / 940 | 939 / 917 |
     | organic, honeycomb | 656 / 631 | 870 / 839 | 847 / 816 |
-    | slim, default | 345 / 327 | 368 / 346 | 356 / 345 |
-    | slim, rectilinear | 437 / 420 | 462 / 441 | 451 / 437 |
-    | slim, honeycomb | 380 / 354 | 402 / 373 | 392 / 366 |
-    | strong, default | 570 / 585 | 628 / 618 | 588 / 587 |
-    | strong, rectilinear | 641 / 643 | 700 / 701 | 661 / 660 |
-    | strong, honeycomb | 604 / 612 | 646 / 658 | 622 / 630 |
+    | slim, default | 326 / 327 | 345 / 346 | 344 / 345 |
+    | slim, rectilinear | 421 / 420 | 443 / 441 | 437 / 437 |
+    | slim, honeycomb | 355 / 354 | 375 / 373 | 369 / 366 |
+    | strong, default | 584 / 585 | 617 / 618 | 587 / 587 |
+    | strong, rectilinear | 644 / 643 | 703 / 701 | 661 / 660 |
+    | strong, honeycomb | 613 / 612 | 660 / 658 | 631 / 630 |
     | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
     | hybrid, honeycomb | 716 / 716 | 759 / 759 | 738 / 738 |
     | hybrid, hollow | 537 / 537 | 574 / 574 | 554 / 554 |
     | hybrid, lightning | 693 / 656 | 735 / 697 | 715 / 677 |
 
-    What is off with organic and slim trees is off with "default" too:
-    their branches join other neighbours, and which ones hangs on very
-    little. On the U1 the honeycomb was 6 % under the reference and is 4 %
+    The branches of slim and strong trees stand where the reference's do
+    (on the U1 all 1067 loops of the slim tree are within 0.03 mm). Which
+    neighbour a branch joins hangs on the last nanometre, as the tips lie
+    on a grid of even steps: an object whose size is no whole number of
+    micrometres can still grow other branches there and here
+    (a slab of 44.3 by 37.3 mm round a post does).
+
+    What is off with organic trees is off with "default" too: their
+    branches join other neighbours. On the U1 the honeycomb was 6 % under the reference and is 4 %
     over it since line widths are counted in whole nanometres (788, then
     870 mm); branches 0.002 mm thicker or thinner move the reference's own
     filament by up to 2 % (699 to 716 mm, the honeycomb's 836 to 848) and
