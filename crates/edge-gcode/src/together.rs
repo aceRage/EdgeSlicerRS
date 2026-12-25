@@ -203,6 +203,7 @@ impl<'a> Writer<'a> {
         let regions = self.regions;
         let enter = |this: &mut Self, layer: &Layer<'_>| {
             this.settings = (layer.region.and_then(|at| regions.get(at))).unwrap_or(own);
+            this.rests_on(layer);
         };
         for (_, share) in &shares {
             enter(self, share.layer);

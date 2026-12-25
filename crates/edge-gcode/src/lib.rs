@@ -331,6 +331,12 @@ pub struct Layer<'a> {
     /// the first layer, or to leave overhangs alone. For slabs of several
     /// layers, what is under the lowest of them.
     pub below: &'a [ExPolygon],
+    /// What of `below` its walls rest on, where that is not all of it: less
+    /// the parts too thin for a line to have been laid in them
+    /// (PerimeterGenerator.cpp `printable_slices`). How far a wall hangs
+    /// over, which its speed goes by, is still measured against the whole
+    /// (GCode.cpp, `lslices`).
+    pub held_by: Option<&'a [ExPolygon]>,
     /// Whether walls of it are slabs of several layers, laid as one. A wall
     /// higher than `height` says nothing by itself: where objects are of
     /// different layer heights, that is only how far the layer is above the
@@ -388,6 +394,7 @@ impl Layer<'static> {
             paths: &[],
             shelter: &[],
             below: &[],
+            held_by: None,
             slabs: false,
             hanging: &[],
             outline: &[],
@@ -1358,7 +1365,8 @@ fn pass(
             },
         },
         below: None,
-        lain_on: (0, 0),
+        held_by: None,
+        lain_on: ((0, 0), None),
         part_height: None,
         ground: None,
         curled,
@@ -2603,8 +2611,12 @@ struct Writer<'a> {
     file: FileInfo,
     /// The outline of the layer beneath the one being written.
     below: Option<overhang::Below>,
-    /// Where the outline `below` was made of is kept, and its length.
-    lain_on: (usize, usize),
+    /// What of it holds walls up, where that is not all of it
+    /// ([`Layer::held_by`]).
+    held_by: Option<overhang::Below>,
+    /// Where the outlines `below` and `held_by` were made of are kept, and
+    /// their lengths.
+    lain_on: ((usize, usize), Option<(usize, usize)>),
     /// Where the part being written has slabs of several layers laid as one,
     /// how high its layer is: higher walls are slabs.
     part_height: Option<f64>,
@@ -5172,7 +5184,7 @@ impl Writer<'_> {
         self.state.z = z;
         self.state.max_z = self.state.max_z.max(top);
         if own == 0 {
-            (self.below, self.ground) = (None, None);
+            (self.below, self.held_by, self.ground) = (None, None, None);
         } else {
             self.lies_on(layer);
         }
@@ -8322,14 +8334,14 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// The layer beneath and how far beyond it a line's middle has to be
-    /// for the line to hang clear, half the nozzle's width, where such
-    /// walls are told apart (`detect_overhang_wall`) and there is a layer
-    /// beneath: what [`overhang::stretches`] and [`overhang::Below::clear`]
-    /// go by.
+    /// What of the layer beneath holds walls up, and how far beyond it a
+    /// line's middle has to be for the line to hang clear, half the nozzle's
+    /// width, where such walls are told apart (`detect_overhang_wall`) and
+    /// there is a layer beneath: what [`overhang::stretches`] and
+    /// [`overhang::Below::clear`] go by.
     pub(crate) fn clear_of(&self) -> Option<(&overhang::Below, f64)> {
         let s = self.settings;
-        let below = self.below.as_ref()?;
+        let below = self.held_by.as_ref().or(self.below.as_ref())?;
         (s.detect_overhang_wall
             && !self.state.first_layer
             && !self.first_over_raft(Role::Perimeter))
@@ -8355,8 +8367,10 @@ impl Writer<'_> {
             Some((below, by)) => {
                 let mut cut = overhang::stretches_measured(below, by, points);
                 overhang::unhook(&mut cut, s.resolution);
+                // Measured against what the speeds do not go by.
+                let whole = self.held_by.is_none();
                 (cut.into_iter())
-                    .map(|(stretch, known)| (stretch, Some(known), false))
+                    .map(|(stretch, known)| (stretch, whole.then_some(known), false))
                     .collect()
             }
             None => vec![(

@@ -98,6 +98,7 @@ fn print(
         paths: &[],
         shelter: &[],
         below: &[],
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],

@@ -219,11 +219,34 @@ pub struct OneWall {
     pub cut_inner: bool,
 }
 
+/// What of the layer below, `below`, holds up the walls above it: all but
+/// the parts narrower than `width` mm ([`WallSettings::unprintable`]), which
+/// nothing was laid in (PerimeterGenerator.cpp `printable_slices`). None
+/// where that is all of it.
+pub fn printable_slices(below: &[ExPolygon], width: f64) -> Result<Option<Vec<ExPolygon>>, Error> {
+    /// What the reference takes for nothing (`EPSILON`), and what is left
+    /// along an edge by the rounding of an outline taken in and put out
+    /// again, in mm.
+    const NOTHING: f64 = 1e-4;
+    const ROUNDING: f64 = 1e-3;
+    if width <= NOTHING || below.is_empty() {
+        return Ok(None);
+    }
+    let left = edge_clip::opening(below, scaled(width / 2.0), Join::MITER)?;
+    let gone = edge_clip::opening(
+        &edge_clip::difference(below, &left)?,
+        scaled(ROUNDING),
+        Join::MITER,
+    )?;
+    Ok((!gone.is_empty()).then_some(left))
+}
+
 /// The part's outlines on the layers next to the one being walled.
 #[derive(Clone, Copy, Debug)]
 pub struct Around<'a> {
     /// Empty on the part's last layer.
     pub upper: &'a [ExPolygon],
+    /// Less what of it could not be printed ([`printable_slices`]).
     pub lower: Option<&'a [ExPolygon]>,
     /// Where on the layer which fuzzy skin is, on walls laid round several
     /// regions that differ in it; empty where [`Params::fuzzy`] holds all
@@ -1925,6 +1948,26 @@ mod tests {
             contour: rect(x0, y0, x1, y1),
             holes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn what_is_too_thin_to_be_printed_holds_nothing_up() {
+        let part = block(0.0, 0.0, 10.0, 10.0);
+        let kept = |fin: f64, width: f64| {
+            let fin = block(20.0, 0.0, 20.0 + fin, 10.0);
+            printable_slices(&[part.clone(), fin], width).unwrap()
+        };
+        let area = |left: &[ExPolygon]| left.iter().map(ExPolygon::area_mm2).sum::<f64>();
+        let left = kept(0.12, 0.4 / 3.0).unwrap();
+        assert!((area(&left) - 100.0).abs() < 1e-3, "{}", area(&left));
+        // Where nothing goes, the outline stands as it is.
+        assert_eq!(kept(0.14, 0.4 / 3.0), None);
+        assert_eq!(kept(0.12, 0.1), None);
+        assert_eq!(kept(0.12, 0.0), None);
+        // Nothing may be left of it.
+        let all = printable_slices(&[block(0.0, 0.0, 0.1, 9.0)], 0.4 / 3.0).unwrap();
+        assert_eq!(all, Some(Vec::new()));
+        assert_eq!(printable_slices(&[], 0.4 / 3.0).unwrap(), None);
     }
 
     /// Reference defaults on a 0.4 mm nozzle at 0.2 mm layers: every line
