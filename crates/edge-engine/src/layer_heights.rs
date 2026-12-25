@@ -149,8 +149,41 @@ pub(crate) struct Stack<'a> {
     pub(crate) layer_height: f64,
     /// The filaments the bodies are printed in, from 1.
     pub(crate) filaments: &'a [usize],
-    /// The top of each object on the plate, in mm.
-    pub(crate) tops: &'a [f64],
+}
+
+/// What is said of `count` layers that end at `ends` and could not be tuned
+/// to the `wanted` height within `least` to `most` mm a layer.
+fn not_tuned(count: usize, ends: f64, wanted: f64, (least, most): (f64, f64)) -> String {
+    if count <= ADJUSTED_LAYERS {
+        return format!(
+            "precise_z_height \"1\": the print has {count} layer(s) and six are needed to tune the last five; \
+             it ends at {ends:.3} mm where the part is {wanted:.3} mm tall"
+        );
+    }
+    format!(
+        "precise_z_height \"1\": the last five layers cannot take up {:.3} mm between them and stay \
+         within {least} to {most} mm; the print ends at {ends:.3} mm where the part is {wanted:.3} mm tall",
+        (ends - wanted).abs()
+    )
+}
+
+/// The same for an object of `spans` of its own that is `wanted` mm tall,
+/// where they were to be tuned and do not end there.
+pub(crate) fn note_of_own(
+    settings: &Settings,
+    spans: &[(f64, f64)],
+    wanted: f64,
+    layer_height: f64,
+    filaments: &[usize],
+) -> Result<Option<String>, ConfigError> {
+    let Some((_, ends)) = spans.last() else {
+        return Ok(None);
+    };
+    if settings.flag("precise_z_height")? != Some(true) || (ends - wanted).abs() < SAME {
+        return Ok(None);
+    }
+    let limits = limits(settings, layer_height, filaments)?;
+    Ok(Some(not_tuned(spans.len(), *ends, wanted, limits)))
 }
 
 /// The layers' heights for `planes`, the heights each layer is cut at.
@@ -160,10 +193,9 @@ pub(crate) struct Stack<'a> {
 /// (Slicing.cpp `generate_object_layers`). Returned with the heights is
 /// a note for each thing asked that is not done.
 ///
-/// The reference settles each object's layers by that object's height.
-/// Here everything on the plate is cut at the same heights, so it is the
-/// tallest object that is brought to its height; a note says so where
-/// another is not as tall.
+/// As the reference, which settles each object's layers by that object's
+/// height: objects of other heights are sliced apart from these
+/// (`crate::layering::settle`).
 pub(crate) fn settle(
     settings: &Settings,
     planes: &mut [f64],
@@ -182,16 +214,9 @@ pub(crate) fn settle(
     let wanted = top - bottom;
     match edge_slice::align_to_height(&as_set, ends, wanted, min, max) {
         Aligned::Exact => {}
-        Aligned::TooFew => notes.push(format!(
-            "precise_z_height \"1\": the print has {} layer(s) and six are needed to tune the last five; \
-             it ends at {ends:.3} mm where the part is {wanted:.3} mm tall",
-            planes.len()
-        )),
-        Aligned::OutOfRange => notes.push(format!(
-            "precise_z_height \"1\": the last five layers cannot take up {:.3} mm between them and stay \
-             within {min} to {max} mm; the print ends at {ends:.3} mm where the part is {wanted:.3} mm tall",
-            (ends - wanted).abs()
-        )),
+        Aligned::TooFew | Aligned::OutOfRange => {
+            notes.push(not_tuned(planes.len(), ends, wanted, (min, max)));
+        }
         Aligned::Adjusted(last) => {
             let from = planes.len() - ADJUSTED_LAYERS;
             let mut top = heights.top_of(from - 1);
@@ -201,13 +226,6 @@ pub(crate) fn settle(
                 *plane = bottom + top - height / 2.0;
             }
         }
-    }
-    if stack.tops.iter().any(|own| (top - own).abs() >= SAME) {
-        notes.push(
-            "precise_z_height \"1\": everything on the plate is cut at the same heights, so only the \
-             tallest object is brought to its exact height"
-                .to_owned(),
-        );
     }
     Ok((heights, notes))
 }
@@ -332,13 +350,12 @@ mod tests {
             .collect()
     }
 
-    fn stack<'a>(top: f64, tops: &'a [f64]) -> Stack<'a> {
+    fn stack(top: f64) -> Stack<'static> {
         Stack {
             span: (0.0, top),
             first_layer_height: 0.25,
             layer_height: 0.2,
             filaments: &[1],
-            tops,
         }
     }
 
@@ -348,7 +365,7 @@ mod tests {
     #[test]
     fn layers_are_as_set_unless_precise_z_is_asked_for() {
         let mut cut = planes(100);
-        let (heights, notes) = settle(&read("{}"), &mut cut, &stack(20.0, &[20.0])).unwrap();
+        let (heights, notes) = settle(&read("{}"), &mut cut, &stack(20.0)).unwrap();
         assert_eq!(heights, LayerHeights::uniform(0.25, 0.2, 100));
         assert_eq!(cut, planes(100));
         assert!(notes.is_empty());
@@ -358,7 +375,7 @@ mod tests {
         assert_eq!(heights.top_of(99), 0.25 + 99.0 * 0.2);
 
         let off = read(r#"{"precise_z_height": "0"}"#);
-        let (heights, _) = settle(&off, &mut cut, &stack(20.0, &[20.0])).unwrap();
+        let (heights, _) = settle(&off, &mut cut, &stack(20.0)).unwrap();
         assert_eq!(heights, LayerHeights::uniform(0.25, 0.2, 100));
     }
 
@@ -367,7 +384,7 @@ mod tests {
         // 100 layers end at 20.05 mm; the cube is 20 mm.
         let on = read(&format!(r#"{{"precise_z_height": "1", {U1}}}"#));
         let mut cut = planes(100);
-        let (heights, notes) = settle(&on, &mut cut, &stack(20.0, &[20.0])).unwrap();
+        let (heights, notes) = settle(&on, &mut cut, &stack(20.0)).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         for index in 0..95 {
             assert_eq!(
@@ -394,7 +411,7 @@ mod tests {
         let mut cut: Vec<f64> = planes(100).iter().map(|plane| plane + 3.0).collect();
         let lifted = Stack {
             span: (3.0, 23.1),
-            ..stack(0.0, &[23.1])
+            ..stack(0.0)
         };
         let (heights, _) = settle(&on, &mut cut, &lifted).unwrap();
         // 20.1 mm tall: the layers grow by 0.01 mm each.
@@ -408,7 +425,7 @@ mod tests {
         let on = read(&format!(r#"{{"precise_z_height": "1", {U1}}}"#));
         // Five layers: too few.
         let mut cut = planes(5);
-        let (heights, notes) = settle(&on, &mut cut, &stack(1.0, &[1.0])).unwrap();
+        let (heights, notes) = settle(&on, &mut cut, &stack(1.0)).unwrap();
         assert_eq!(heights, LayerHeights::uniform(0.25, 0.2, 5));
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("six are needed"), "{}", notes[0]);
@@ -419,17 +436,24 @@ mod tests {
                 "nozzle_diameter": ["0.4"]}"#,
         );
         let mut cut = planes(100);
-        let (heights, notes) = settle(&narrow, &mut cut, &stack(20.14, &[20.14])).unwrap();
+        let (heights, notes) = settle(&narrow, &mut cut, &stack(20.14)).unwrap();
         assert_eq!(heights, LayerHeights::uniform(0.25, 0.2, 100));
         assert_eq!(cut, planes(100));
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("0.090 mm"), "{}", notes[0]);
 
-        // Two objects, one shorter: only the taller comes out exact.
-        let mut cut = planes(100);
-        let (_, notes) = settle(&on, &mut cut, &stack(20.0, &[20.0, 12.0])).unwrap();
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("tallest object"), "{}", notes[0]);
+        // The same of an object's own layers, where they do not end at its top.
+        let own = |settings, spans: &[(f64, f64)], wanted| {
+            note_of_own(settings, spans, wanted, 0.2, &[1]).unwrap()
+        };
+        let six = [0.25, 0.45, 0.65, 0.85, 1.05, 1.25].map(|top| (top - 0.2, top));
+        assert_eq!(own(&on, &six, 1.25), None);
+        let off = read("{}");
+        assert_eq!(own(&off, &six, 1.16), None);
+        let said = own(&narrow, &six, 1.16).unwrap();
+        assert!(said.contains("0.090 mm"), "{said}");
+        let said = own(&on, &six[..5], 1.0).unwrap();
+        assert!(said.contains("six are needed"), "{said}");
     }
 
     #[test]
@@ -495,7 +519,7 @@ mod tests {
     fn support_lines_on_a_changed_layer_take_its_height() {
         let on = read(&format!(r#"{{"precise_z_height": "1", {U1}}}"#));
         let mut cut = planes(100);
-        let (heights, _) = settle(&on, &mut cut, &stack(20.0, &[20.0])).unwrap();
+        let (heights, _) = settle(&on, &mut cut, &stack(20.0)).unwrap();
         let line = |height: f64| ExtrusionPath {
             points: vec![Point2::from_mm(0.0, 0.0), Point2::from_mm(10.0, 0.0)],
             role: Role::Support,

@@ -2002,11 +2002,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // How thick each layer is. With `precise_z_height` the last five are
         // tuned, and cut where they then lie, so that the print ends at the
         // top of the part; `crate::layer_heights` has the rest.
-        let tops: Vec<f64> = objects
-            .iter()
-            .filter_map(Mesh::bounds)
-            .map(|(_, high)| high[2].into())
-            .collect();
         let (heights, mut quality_notes) = match own_layers {
             None => crate::layer_heights::settle(
                 settings,
@@ -2016,14 +2011,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     first_layer_height,
                     layer_height,
                     filaments: &filaments,
-                    tops: &tops,
                 },
             )?,
             // Tuned for `precise_z_height` already, object by object
             // (`crate::layering`).
             Some(spans) => (
                 crate::layer_heights::LayerHeights::spans(first_layer_height, layer_height, spans),
-                Vec::new(),
+                crate::layer_heights::note_of_own(
+                    settings,
+                    spans,
+                    top - f64::from(min[2]),
+                    layer_height,
+                    &filaments,
+                )?
+                .into_iter()
+                .collect(),
             ),
         };
         // With Z contouring every layer but the first is sliced `zaa_min_z`

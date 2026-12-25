@@ -443,10 +443,17 @@ Working:
   under the 1 mm of the U1's `top_shell_thickness`, so a sixth layer is
   made solid under the cube's top, as in the reference (5.56 m of
   internal solid fill there and 5.57 m here). Noted
-  and not done: a part of fewer than six layers, or a difference the
-  five cannot take up, is left as it was; and everything on a plate is
-  cut at the same heights, so only the tallest object comes out exact
-  (the reference tunes each object).
+  and not done, as in the reference: a part of fewer than six layers, or
+  a difference the five cannot take up, is left as it was. Each object is
+  tuned to its own height (since 2026-12-25; before, only the tallest),
+  so objects of different heights are sliced apart from one another and
+  a prime tower they share has the layers of them all. On 27 projects for
+  the U1, Centauri Carbon, X1 Carbon, P2S and H2D with two to four objects
+  of 0.93 to 7.9 mm (in one filament and in two over a tower, one by one,
+  on a raft, with layer heights of their own) all have the reference's
+  layers, where 23 had up to ten too few, and on each layer as much of
+  every kind of line within 2%, but for the supports of one, which are as
+  far from the reference's without a precise height.
 - Overhangs made printable (`make_overhang_printable`, with
   `make_overhang_printable_angle` and
   `make_overhang_printable_hole_size`): from the top layer down, each
