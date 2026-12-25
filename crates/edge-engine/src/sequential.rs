@@ -80,9 +80,7 @@ fn object_skirt_offset(
             .flatten())
         .fold(0.0, f64::max))
     };
-    let flow = skirt.skirt_flow(settings.float("initial_layer_print_height")?.unwrap_or(0.2))?;
-    let wide = flow.width + (skirt.skirt_loops - 1) as f64 * flow.spacing;
-    let reach = skirt.skirt_distance + wide;
+    let reach = skirt_reach(settings)?;
     Ok(if short {
         reach
     } else if skirt.shield || skirt.skirt_height as f64 * most("max_layer_height")? > nozzle_height
@@ -169,6 +167,17 @@ pub(crate) fn grown(outline: Polygon, by: f64) -> Result<Vec<ExPolygon>, Failure
         tolerance: scaled(0.1),
     };
     Ok(edge_clip::offset(&outline, scaled(by), join)?)
+}
+
+/// How far a skirt round each copy reaches from what it goes round, in mm;
+/// 0 without one.
+pub(crate) fn skirt_reach(settings: &Settings) -> Result<f64, Failure> {
+    let skirt = edge_adhesion::AdhesionSettings::from_settings(settings)?;
+    if skirt.skirt_loops == 0 || !skirt.skirt_per_object {
+        return Ok(0.0);
+    }
+    let flow = skirt.skirt_flow(settings.float("initial_layer_print_height")?.unwrap_or(0.2))?;
+    Ok(skirt.skirt_distance + flow.width + (skirt.skirt_loops - 1) as f64 * flow.spacing)
 }
 
 /// What the check knows of one copy (`print_instance_info`).

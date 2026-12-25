@@ -1419,6 +1419,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     };
                     let mut tower = TowerSettings::from_settings(place, plate)?;
                     tower.several();
+                    // What it does without is said once they are laid.
+                    crate::object_towers::settle(&mut tower, &mut Vec::new());
                     let wishes: Vec<crate::object_towers::Wish> = (copies_at.iter())
                         .map(|at| tower_wish(&settings, &own, &bodies, &painted, *at, layer_height))
                         .collect();
@@ -7202,7 +7204,20 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 &settings,
                 (settings.texts("filament_diameter")).map_or(0, <[String]>::len),
             )?;
-            crate::by_object::turns_of(&copies, &fixed)
+            // On the first layer of its tower a filament that washes out goes
+            // first where there is one, so that it is not wiped on the bed
+            // (ToolOrdering.cpp `ToolOrdering::reorder_extruders`).
+            let soluble = settings.texts("filament_soluble").unwrap_or_default();
+            let washes = |copy: usize, order: &[usize]| {
+                let label = sequence.as_ref()?.get(copy)?;
+                let mut towers = own_towers.iter().flat_map(|plan| &plan.towers);
+                towers.find(|tower| tower.copy == *label && tower.at.is_some())?;
+                let washes = |filament: &usize| {
+                    (soluble.get(*filament)).is_some_and(|own| matches!(own.trim(), "1" | "true"))
+                };
+                order.iter().copied().find(washes)
+            };
+            crate::by_object::turns_of(&copies, &fixed, &washes)
         }
     };
     // The filament each object begins with there: its brim is cut for it.

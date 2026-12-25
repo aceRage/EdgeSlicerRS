@@ -104,11 +104,17 @@ pub(crate) struct Turns {
 
 /// The turns of each of `copies`, in the order they are printed, as
 /// [`Split::new`] will have them: its layers, by their places among the
-/// plate's, with the filaments that print there in their order.
-pub(crate) fn turns_of(copies: &[&[Turns]], fixed: &Fixed) -> Vec<Vec<(usize, Vec<usize>)>> {
+/// plate's, with the filaments that print there in their order. `first` says
+/// which filament a copy starts with if it has it on its first layer, given
+/// the copy and what prints there.
+pub(crate) fn turns_of(
+    copies: &[&[Turns]],
+    fixed: &Fixed,
+    first: &dyn Fn(usize, &[usize]) -> Option<usize>,
+) -> Vec<Vec<(usize, Vec<usize>)>> {
     let mut held = None;
-    (copies.iter())
-        .map(|layers| {
+    (copies.iter().enumerate())
+        .map(|(copy, layers)| {
             let own = (layers.iter().enumerate()).filter(|(_, layer)| !layer.tools.is_empty());
             (own.enumerate())
                 .map(|(at, (index, Turns { tools, any }))| {
@@ -121,6 +127,13 @@ pub(crate) fn turns_of(copies: &[&[Turns]], fixed: &Fixed) -> Vec<Vec<(usize, Ve
                     let turns = in_turn(tools, at, held, fixed);
                     let mut order: Vec<usize> = turns.iter().map(|turn| tools[*turn]).collect();
                     order.dedup();
+                    let begins = (at == 0
+                        && fixed.order(at, tools, |tool| tool as u32 + 1).is_none())
+                    .then(|| first(copy, &order))
+                    .flatten();
+                    if let Some(at) = order.iter().position(|own| Some(*own) == begins) {
+                        order.swap(0, at);
+                    }
                     held = order.last().copied();
                     (index, order)
                 })
@@ -431,7 +444,7 @@ mod tests {
         let other = [on(&[0, 1]), on(&[1])];
         let none = Fixed::from_settings(&Settings::from_json("{}").unwrap(), 2).unwrap();
         let begins_with = |copies: &[&[Turns]], fixed: &Fixed| -> Vec<Option<usize>> {
-            (turns_of(copies, fixed).iter())
+            (turns_of(copies, fixed, &|_, _| None).iter())
                 .map(|turns| turns.first()?.1.first().copied())
                 .collect()
         };

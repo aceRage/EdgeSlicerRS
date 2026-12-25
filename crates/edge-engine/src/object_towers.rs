@@ -107,13 +107,6 @@ pub(crate) struct Placed {
     pub at: Option<[f64; 2]>,
     /// The ground it is thought to take there, brim included.
     pub outline: Polygon,
-    pub size: edge_tower::Size,
-    /// The tower's height, its copy's.
-    pub height: f64,
-    /// The middle of the copy's box, which the offset is measured from.
-    pub middle: [f64; 2],
-    /// Where it was dragged to and is not, for want of room.
-    pub refused: Option<[f64; 2]>,
 }
 
 /// The plate's towers, in the project's order of the copies.
@@ -294,6 +287,11 @@ struct Bed {
 }
 
 impl Bed {
+    /// Whether all of `ground` is on the bed.
+    fn holds(&self, ground: &[ExPolygon]) -> Result<bool, Failure> {
+        Ok(edge_clip::difference(ground, &self.bed)?.is_empty())
+    }
+
     fn of(settings: &Settings) -> Result<Self, Failure> {
         let corners = |texts: &[String]| -> Vec<Point2> {
             (texts.iter())
@@ -334,7 +332,7 @@ impl Bed {
             contour: outline.clone(),
             holes: Vec::new(),
         }];
-        Ok(edge_clip::difference(&outline, &self.bed)?.is_empty()
+        Ok(self.holds(&outline)?
             && (self.excluded.is_empty()
                 || edge_clip::intersection(&self.excluded, &outline)?.is_empty())
             && match &self.shared {
@@ -367,6 +365,7 @@ pub(crate) fn plan(
         .float("extruder_clearance_height_to_rod")?
         .unwrap_or(40.0);
     let (distance, skirt) = crate::sequential::distance(copies, settings)?;
+    let round = crate::sequential::skirt_reach(settings)?;
     let scrape = edge_tower::type1::scrape_reach(settings)?;
     let hulls: Vec<Polygon> = copies.iter().map(Copy::placed).collect();
     let mut plan = Plan {
@@ -467,6 +466,11 @@ pub(crate) fn plan(
             if !bed.takes(&outline, true)? {
                 return Ok(None);
             }
+            // And the skirt round copy and tower on the bed: the reference
+            // does not look, and lays it off the bed.
+            if round > 0.0 && !bed.holds(&grown(outline.clone(), round)?)? {
+                return Ok(None);
+            }
             let wide: Vec<ExPolygon> = (kept_off.iter())
                 .map(|own| ExPolygon {
                     contour: moved(&own.contour),
@@ -505,7 +509,6 @@ pub(crate) fn plan(
         let mm = |p: Point2| [unscaled(p.x), unscaled(p.y)];
         let middle = Box2::of(&hulls[at]).middle();
         let mut placed: Option<(Point2, Polygon)> = None;
-        let mut refused = None;
         if wish.offset.iter().any(|by| by.abs() > 1e-4) {
             let by = Point2::from_mm(wish.offset[0], wish.offset[1]);
             let anchor = Point2 {
@@ -515,7 +518,6 @@ pub(crate) fn plan(
             match clear_at(anchor)? {
                 Some((outline, _)) => placed = Some((anchor, outline)),
                 None => {
-                    refused = Some(mm(anchor));
                     plan.warnings.push(format!(
                         "The prime tower of {name} is not clear where it was moved to (off the \
                          bed, too close to an object, or outside what every nozzle reaches), so \
@@ -577,10 +579,6 @@ pub(crate) fn plan(
             copy: at,
             at: anchor,
             outline,
-            size,
-            height,
-            middle: mm(middle),
-            refused,
         });
     }
     Ok(plan)
