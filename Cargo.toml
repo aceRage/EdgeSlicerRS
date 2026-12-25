@@ -36,6 +36,7 @@ edge-perimeter = { path = "crates/edge-perimeter" }
 edge-slice = { path = "crates/edge-slice" }
 edge-support = { path = "crates/edge-support" }
 edge-measure = { path = "crates/edge-measure" }
+edge-sculpt = { path = "crates/edge-sculpt" }
 edge-svg = { path = "crates/edge-svg" }
 edge-template = { path = "crates/edge-template" }
 edge-text = { path = "crates/edge-text" }

@@ -570,6 +570,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-sculpt"
+version = "0.0.0"
+dependencies = [
+ "edge-measure",
+ "edge-mesh",
+]
+
+[[package]]
 name = "edge-slice"
 version = "0.0.0"
 dependencies = [
