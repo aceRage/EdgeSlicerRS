@@ -2,9 +2,7 @@
 //! within them: what a way round the walls is asked stretch by stretch
 //! when it may go unretracted for staying inside the part.
 
-use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
-
-use crate::grid::Grid;
+use edge_geom::{Coord, ExPolygon, Grid, Point2, Polygon, scaled};
 
 /// Areas a move may stay within.
 pub struct Shelter {

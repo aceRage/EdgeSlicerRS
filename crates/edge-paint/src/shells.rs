@@ -150,12 +150,24 @@ fn shown(
             sunk[facet.filament as usize] |= facet.corners.iter().any(under);
         }
     }
-    let mut patches: Vec<Vec<Vec<Polygon>>> = vec![vec![Vec::new(); count]; colours];
-    for facet in facets {
+    // The first layer a face from `low` may be on, going by the planes, which
+    // lie one above the other: looking up, the last whose plane is below it,
+    // looking down, the first whose plane is not.
+    let first_on = |low: f64| {
+        if up {
+            planes
+                .partition_point(|plane| *plane < low)
+                .saturating_sub(1)
+        } else {
+            planes.partition_point(|plane| *plane < low)
+        }
+    };
+    let slabs_of = |facet: &Facet| {
+        let mut slabs: Vec<(usize, Polygon)> = Vec::new();
         let [a, b, c] = facet.corners.map(|corner| corner.map(f64::from));
         let facing = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
         if (facing > 0.0) != up || facing.abs() / 2.0 < UPRIGHT {
-            continue;
+            return slabs;
         }
         let (low, high) = facet
             .corners
@@ -163,7 +175,7 @@ fn shown(
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), corner| {
                 (low.min(corner[2].into()), high.max(corner[2].into()))
             });
-        for layer in 0..count {
+        for layer in first_on(low)..count {
             // Looking up, a layer has what lies from its plane to the
             // next; looking down, from the plane before to its own.
             let (from, to) = if up {
@@ -182,10 +194,23 @@ fn shown(
                     planes[layer],
                 )
             };
-            if high < from || low > to {
+            if high < from {
+                break;
+            }
+            if low > to {
                 continue;
             }
             if let Some(patch) = slab(&facet.corners, from, to) {
+                slabs.push((layer, patch));
+            }
+        }
+        slabs
+    };
+    let mut patches: Vec<Vec<Vec<Polygon>>> = vec![vec![Vec::new(); count]; colours];
+    for some in facets.chunks(1 << 16) {
+        let slabs: Vec<_> = some.par_iter().map(slabs_of).collect();
+        for (facet, slabs) in some.iter().zip(slabs) {
+            for (layer, patch) in slabs {
                 patches[facet.filament as usize][layer].push(patch);
             }
         }
@@ -681,4 +706,40 @@ fn drop_unprintable(
         })
         .cloned()
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slope_shows_on_the_layers_it_runs_through_and_no_other() {
+        // One face over 10 x 10 mm, rising from 1.0 to 1.8 mm along x, and
+        // a flat one at 0.6 mm beside it.
+        let planes: Vec<f64> = (1..=15).map(|layer| 0.2 * f64::from(layer)).collect();
+        let outlines = vec![&[][..]; planes.len()];
+        let shown = |up: bool| -> Vec<Vec<usize>> {
+            let facet = |mut corners: [[f32; 3]; 3], filament| {
+                if !up {
+                    corners.swap(1, 2);
+                }
+                Facet { corners, filament }
+            };
+            let facets = [
+                facet([[0.0, 0.0, 1.0], [10.0, 0.0, 1.8], [0.0, 10.0, 1.0]], 0),
+                facet([[0.0, 20.0, 0.7], [9.0, 20.0, 0.7], [0.0, 29.0, 0.7]], 1),
+            ];
+            let found = super::shown(&outlines, &planes, &facets, 2, up, None).unwrap();
+            (found.iter())
+                .map(|layers| {
+                    let on = |at: &usize| !layers[*at].is_empty();
+                    (0..layers.len()).filter(on).collect()
+                })
+                .collect()
+        };
+        // The planes from 1.0 to 1.6 are below it somewhere, and looking down
+        // those from 1.2 to 1.8 above it.
+        assert_eq!(shown(true), [vec![4, 5, 6, 7], vec![2]]);
+        assert_eq!(shown(false), [vec![5, 6, 7, 8], vec![3]]);
+    }
 }

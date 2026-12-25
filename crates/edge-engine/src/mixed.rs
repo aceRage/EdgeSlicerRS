@@ -47,7 +47,12 @@ pub(crate) fn loaded_of(
     plate: &Settings,
     filaments: impl IntoIterator<Item = usize>,
 ) -> Vec<usize> {
-    let mixed = Mixed::read(plate).unwrap_or_default();
+    made_of(&Mixed::read(plate).unwrap_or_default(), filaments)
+}
+
+/// [`loaded_of`], for a plate whose mixed filaments have been read: reading
+/// them goes through all of its settings.
+pub(crate) fn made_of(mixed: &Mixed, filaments: impl IntoIterator<Item = usize>) -> Vec<usize> {
     let mut loaded: Vec<usize> = (filaments.into_iter())
         .flat_map(|filament| mixed.made_of(filament))
         .collect();
