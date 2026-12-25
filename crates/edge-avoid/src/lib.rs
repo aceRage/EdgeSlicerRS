@@ -13,7 +13,6 @@
 //! this way could go without the wipe (`need_wipe`), which the reference
 //! works out and then does not use.
 
-mod grid;
 mod route;
 mod shape;
 mod shelter;

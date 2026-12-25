@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
 
-use edge_clip::{ClipError, Join};
+use edge_clip::{ClipError, Join, Nearby};
 use edge_config::FloatOrPercent;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
@@ -437,6 +437,8 @@ pub(crate) fn split(
 
     let mut wide = edge_clip::offset(&edge_clip::union(&covered)?, SAFETY_OFFSET, Join::MITER)?;
     let mut narrow = Vec::new();
+    // A plate full of holes has a piece or more at every one of them.
+    let mut nearby = Nearby::new(&wide);
     for piece in edge_clip::difference(areas, &wide)? {
         // A piece too small for a line of its own goes with the wide
         // part where it touches it: the strokes stop half a spacing
@@ -444,7 +446,8 @@ pub(crate) fn split(
         let one = std::slice::from_ref(&piece);
         if edge_clip::offset(one, -(spacing / 2), Join::MITER)?.is_empty() {
             let around = edge_clip::offset(one, (0.3 * spacing as f64) as Coord, Join::MITER)?;
-            if !edge_clip::intersection(&wide, &around)?.is_empty() {
+            if !nearby.within(&around)?.is_empty() {
+                nearby.add(one);
                 wide.push(piece);
                 continue;
             }

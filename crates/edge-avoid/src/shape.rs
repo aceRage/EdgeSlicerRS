@@ -9,9 +9,7 @@
 use std::f64::consts::PI;
 
 use edge_clip::{ClipError, Join};
-use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
-
-use crate::grid::Grid;
+use edge_geom::{Coord, ExPolygon, Grid, Point2, Polygon, scaled};
 
 /// The reference's `SCALED_EPSILON`: a tenth of a micrometre.
 pub(crate) const EPSILON: Coord = 100;

@@ -1,5 +1,9 @@
 //! Fixed-point 2D geometry shared by every pipeline stage.
 
+mod grid;
+
+pub use grid::Grid;
+
 /// Planar coordinate in nanometres. This is the resolution libslic3r uses, so
 /// contours can be compared against the reference slicer without rescaling.
 pub type Coord = i64;
