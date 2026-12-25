@@ -30,7 +30,7 @@ pub(crate) const BASE: usize = 1 << 20;
 
 /// The settings of the reference's `PrintObjectConfig` (PrintConfig.hpp),
 /// which an object may set for itself, in order of name.
-pub const OBJECT_KEYS: [&str; 237] = [
+pub const OBJECT_KEYS: [&str; 236] = [
     "apply_scarf_seam_on_circles",
     "bridge_acceleration",
     "bridge_no_support",
@@ -134,6 +134,7 @@ pub const OBJECT_KEYS: [&str; 237] = [
     "object_prime_tower",
     "outer_wall_acceleration",
     "outer_wall_jerk",
+    "overhang_ramp_acceleration",
     "paint_depth_mm",
     "paint_depth_mode",
     "paint_depth_solid_interfaces",
@@ -147,8 +148,6 @@ pub const OBJECT_KEYS: [&str; 237] = [
     "raft_first_layer_density",
     "raft_first_layer_expansion",
     "raft_layers",
-    "resin_rim_layers",
-    "resin_rim_wall_loops",
     "seam_position",
     "seam_prefer_part_joints",
     "skirt_start_angle",
@@ -273,7 +272,7 @@ pub const OBJECT_KEYS: [&str; 237] = [
 /// The settings of the reference's `PrintRegionConfig` (PrintConfig.hpp),
 /// which an object, a part, a modifier or a height range may set, in order
 /// of name.
-pub const REGION_KEYS: [&str; 218] = [
+pub const REGION_KEYS: [&str; 224] = [
     "adaptive_infill_gradient",
     "adaptive_infill_interior_density",
     "adaptive_infill_mode",
@@ -301,6 +300,7 @@ pub const REGION_KEYS: [&str; 218] = [
     "bridge_line_width",
     "bridge_pattern",
     "bridge_speed",
+    "cantilever_bridge_pattern",
     "center_of_surface_pattern",
     "counterbore_hole_bridging",
     "detect_overhang_wall",
@@ -414,6 +414,9 @@ pub const REGION_KEYS: [&str; 218] = [
     "precise_outer_wall",
     "print_flow_ratio",
     "relative_bridge_angle",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
+    "resin_well_mode",
     "retract_after_outer_wall",
     "role_based_wipe_speed",
     "scarf_angle_threshold",
@@ -456,6 +459,7 @@ pub const REGION_KEYS: [&str; 218] = [
     "sparse_infill_speed",
     "sparse_infill_strategy",
     "symmetric_infill_y_axis",
+    "thick_wave_bridges",
     "thin_feature_line_width",
     "thin_feature_min_size",
     "top_bottom_infill_wall_overlap",
@@ -481,6 +485,7 @@ pub const REGION_KEYS: [&str; 218] = [
     "wall_infill_order",
     "wall_loops",
     "wall_sequence",
+    "wave_bridge_speed",
     "wipe_before_external_loop",
     "wipe_inward",
     "wipe_inward_distance",
@@ -1314,7 +1319,7 @@ pub(crate) fn part_overrides(
         plate,
         &object.settings,
         |key| scope(key) != Scope::Plate,
-        &format!("object \"{}\"", object.name),
+        &format!("{OBJECT}\"{}\"", object.name),
     );
     lay_over(&mut overrides, &told_from, &volume.settings, |key| {
         scope(key) == Scope::Region
@@ -1362,6 +1367,8 @@ const SAID_OTHERWISE: [&str; 1] = ["hollow_shell_thickness"];
 
 /// How a part is named in what is said of its settings ([`unfollowed`]).
 const PART: &str = "part ";
+/// The same of an object.
+const OBJECT: &str = "object ";
 
 /// How many filaments the plate's settings describe.
 pub(crate) fn filaments_in(plate: &Settings) -> usize {
@@ -1398,9 +1405,8 @@ pub(crate) fn note_set(
 /// `brim_type`, `brim_width`, `brim_object_gap`, `brim_use_efc_outline` and
 /// the `brim_ears_*` from each object's config, GCode.cpp `_extrude`
 /// `brim_flow_ratio`); where its skirt starts (GCode.cpp
-/// `generate_object_skirt_group`); and its resin rim, a region made for it
-/// (`crate::resin_rim`).
-const OBJECT_FOLLOWED: [&str; 16] = [
+/// `generate_object_skirt_group`).
+const OBJECT_FOLLOWED: [&str; 14] = [
     "brim_ears_detection_length",
     "brim_ears_max_angle",
     "brim_ears_outer_only",
@@ -1413,8 +1419,6 @@ const OBJECT_FOLLOWED: [&str; 16] = [
     "flush_into_infill",
     "flush_into_objects",
     "flush_into_support",
-    "resin_rim_layers",
-    "resin_rim_wall_loops",
     "skirt_start_angle",
     // What its supports' body keeps off as it takes a flush
     // (`crate::flush_into_support`).
@@ -1824,6 +1828,18 @@ pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String
             });
             if on.is_empty() {
                 return parts;
+            }
+            // A rim is a whole object's.
+            if crate::resin_rim::KEYS.contains(&key.as_str()) {
+                let on: Vec<&str> = (on.into_iter())
+                    .filter(|on| !on.starts_with(OBJECT) && *on != "an object")
+                    .collect();
+                return (!on.is_empty()).then(|| {
+                    format!(
+                        "{key}: set on {}, not followed there; the object's value is used",
+                        on.join(", ")
+                    )
+                });
             }
             let on = on.join(", ");
             // EdgeSlicer's support groups: a modifier named into one has

@@ -966,7 +966,7 @@ impl ObjectTower {
         let layer = &self.tower.layers[entry.layer];
         edge_gcode::Layer {
             tower_z: layer.z,
-            ..entry.on_tower(layer.sides(self.turned), own)
+            ..entry.on_tower(layer.sides(self.turned), self.tower.banded, own)
         }
     }
 

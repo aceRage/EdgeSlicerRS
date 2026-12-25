@@ -1377,38 +1377,46 @@ pub(crate) fn bridge_direction(bridge: &ExPolygon, beside: &[ExPolygon]) -> f64 
             }
         }
     }
-    let direction = if floating.is_empty() {
-        short_way(bridge)
-    } else {
-        // Each edge's own direction is tried; the one the edges together
-        // run along most wins. Tried in a fixed order, so the choice
-        // between equals is always the same.
-        let mut tried: std::collections::BTreeMap<i64, (f64, f64)> =
-            std::collections::BTreeMap::new();
-        for (dx, dy) in &floating {
-            let length = dx.hypot(*dy);
-            if length > 0.0 {
-                let normal = (-dy / length, dx / length);
-                let key = (normal.1.atan2(normal.0) * 1000.0).ceil() as i64;
-                tried.entry(key).or_insert(normal);
-            }
-        }
-        let mut best = ((1.0, 0.0), f64::MAX);
-        for normal in tried.values() {
-            let across: f64 = floating
-                .iter()
-                .map(|(dx, dy)| (dx * normal.0 + dy * normal.1).abs())
-                .sum();
-            if across < best.1 {
-                best = ((normal.1, -normal.0), across);
-            }
-        }
-        best.0
+    let direction = match least_ends(&floating) {
+        None => short_way(bridge),
+        Some((direction, _)) => direction,
     };
     direction
         .1
         .atan2(direction.0)
         .rem_euclid(std::f64::consts::PI)
+}
+
+/// The way lines have to run for the fewest of them to end on `floating`,
+/// edges with nothing beside them given as steps in mm, and how much of
+/// those they then end on, measured across them. None without any.
+pub(crate) fn least_ends(floating: &[(f64, f64)]) -> Option<((f64, f64), f64)> {
+    if floating.is_empty() {
+        return None;
+    }
+    // Each edge's own direction is tried; the one the edges together
+    // run along most wins. Tried in a fixed order, so the choice
+    // between equals is always the same.
+    let mut tried: std::collections::BTreeMap<i64, (f64, f64)> = std::collections::BTreeMap::new();
+    for (dx, dy) in floating {
+        let length = dx.hypot(*dy);
+        if length > 0.0 {
+            let normal = (-dy / length, dx / length);
+            let key = (normal.1.atan2(normal.0) * 1000.0).ceil() as i64;
+            tried.entry(key).or_insert(normal);
+        }
+    }
+    let mut best = ((1.0, 0.0), f64::MAX);
+    for normal in tried.values() {
+        let across: f64 = floating
+            .iter()
+            .map(|(dx, dy)| (dx * normal.0 + dy * normal.1).abs())
+            .sum();
+        if across < best.1 {
+            best = ((normal.1, -normal.0), across);
+        }
+    }
+    Some(best)
 }
 
 /// The direction across the narrower way of a region: the lesser of the

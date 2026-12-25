@@ -700,6 +700,11 @@
        },
        {
         "keys": [
+         "cantilever_bridge_pattern"
+        ]
+       },
+       {
+        "keys": [
          "bridge_fill_order"
         ]
        },
@@ -721,6 +726,11 @@
        {
         "keys": [
          "thick_internal_bridges"
+        ]
+       },
+       {
+        "keys": [
+         "thick_wave_bridges"
         ]
        },
        {
@@ -856,6 +866,11 @@
        {
         "keys": [
          "top_shell_thickness"
+        ]
+       },
+       {
+        "keys": [
+         "resin_well_mode"
         ]
        },
        {
@@ -1425,6 +1440,11 @@
         ],
         "label": "Bridge",
         "tooltip": "Set speed for external and internal bridges"
+       },
+       {
+        "keys": [
+         "wave_bridge_speed"
+        ]
        }
       ]
      },
@@ -1589,6 +1609,11 @@
        {
         "keys": [
          "bridge_acceleration"
+        ]
+       },
+       {
+        "keys": [
+         "overhang_ramp_acceleration"
         ]
        },
        {
@@ -4324,19 +4349,54 @@
    "bridge_pattern": {
     "label": "External bridge pattern",
     "type": "enum",
-    "tooltip": "Line pattern of external bridges.\n\n- Rectilinear: Straight lines from support to support, in the bridge direction.\n- Contour Concentric: Loops that follow the outer edge of the bridge, interrupted at its holes.\n- Spiral Inset: Loops that follow all the edges of the bridge, joined into a spiral.\n\nThe loops ignore the bridge direction, and each one holds on to the one before it. They suit openings with walls all around, such as round ones.",
+    "tooltip": "Line pattern of external bridges.\n\n- Auto: Rectilinear between supports, and Wave where the bridge is held from one side only, such as a ledge. With supports enabled, Rectilinear everywhere.\n- Rectilinear: Straight lines from support to support, in the bridge direction.\n- One-way Rectilinear: The same lines, each printed on its own and all starting on the same side, so each one has time to cool before the next. The extra travel takes longer.\n- Contour Concentric: Loops that follow the outer edge of the bridge, interrupted at its holes.\n- Spiral Inset: Loops that follow all the edges of the bridge, joined into a spiral.\n- Wave: Lines that spread like waves from where the bridge rests on the layer below. They can also reach out into the air from one side, so an overhang may need no support. The walls are printed after them.\n- Wave Zig Zag: The same lines, joined at their ends.\n\nThe loops ignore the bridge direction, and each one holds on to the one before it. They suit openings with walls all around, such as round ones.\n\nWaves need time to cool: use a very low wave bridge speed and full cooling. With Thick wave bridges, their lines are round and thicker than the layer, whatever Thick external bridges says.",
     "values": [
+     "auto",
      "rectilinear",
+     "onewayrectilinear",
      "contourconcentric",
-     "spiralinset"
+     "spiralinset",
+     "wave",
+     "wavezigzag"
     ],
     "labels": [
+     "Auto",
      "Rectilinear",
+     "One-way Rectilinear",
      "Contour Concentric",
-     "Spiral Inset"
+     "Spiral Inset",
+     "Wave",
+     "Wave Zig Zag"
     ],
     "mode": "advanced",
     "default": "rectilinear"
+   },
+   "cantilever_bridge_pattern": {
+    "label": "Cantilever bridge pattern",
+    "type": "enum",
+    "tooltip": "Line pattern of the external cantilever bridges where lines from support to support would end in the air: ledges held from one side, caps on posts held in the middle, and bridges with holes that nothing holds.\nBy default, it is the same as the external bridge pattern. Auto uses Wave without supports and the external bridge pattern with supports enabled. Wave always uses Wave. The other patterns are those of the external bridge pattern.",
+    "values": [
+     "same",
+     "auto",
+     "rectilinear",
+     "onewayrectilinear",
+     "contourconcentric",
+     "spiralinset",
+     "wave",
+     "wavezigzag"
+    ],
+    "labels": [
+     "Same as external bridge pattern",
+     "Auto",
+     "Rectilinear",
+     "One-way Rectilinear",
+     "Contour Concentric",
+     "Spiral Inset",
+     "Wave",
+     "Wave Zig Zag"
+    ],
+    "mode": "advanced",
+    "default": "same"
    },
    "bridge_fill_order": {
     "label": "External bridge fill order",
@@ -4358,7 +4418,7 @@
    "bridge_global_fill": {
     "label": "External bridge global fill",
     "type": "bool",
-    "tooltip": "Fills each external bridge in a single sweep across its holes, instead of filling the areas around the holes one after the other, so every line is printed next to the one before it. The extra travel takes longer.\nAvailable for the Rectilinear pattern. Contour Concentric already prints this way, and Spiral Inset goes around the holes.",
+    "tooltip": "Fills each external bridge in a single sweep across its holes, instead of filling the areas around the holes one after the other, so every line is printed next to the one before it. The extra travel takes longer.\nAvailable for the Rectilinear pattern. One-way Rectilinear and Contour Concentric already print this way, and Spiral Inset goes around the holes.",
     "mode": "advanced",
     "default": "0"
    },
@@ -4383,6 +4443,13 @@
     "label": "Thick internal bridges",
     "type": "bool",
     "tooltip": "If enabled, internal bridge extrusion uses a line height equal to the nozzle diameter.\nThis increases internal bridge strength and reliability when printed over sparse infill, but may worsen appearance.\nIf disabled, internal bridges may look better but can be less reliable over sparse infill.",
+    "mode": "advanced",
+    "default": "1"
+   },
+   "thick_wave_bridges": {
+    "label": "Thick wave bridges",
+    "type": "bool",
+    "tooltip": "If enabled, waves are round lines thicker than the layer, laid closer than they are wide so that each one melts into the one before it, as in the wave overhang research.\nIf disabled, waves use the same lines as the other external bridges, which follow Thick external bridges.",
     "mode": "advanced",
     "default": "1"
    },
@@ -4602,7 +4669,7 @@
    "top_surface_density": {
     "label": "Top surface density",
     "type": "percent",
-    "tooltip": "Density of top surface layer. A value of 100% creates a fully solid, smooth top layer. Reducing this value results in a textured top surface, according to the chosen top surface pattern. A value of 0% will result in only the walls on the top layer being created. For walls-only layers more than one layer deep, with a real top surface below them, use Resin rim height. Intended for aesthetic or functional purposes, not to fix issues such as over-extrusion.",
+    "tooltip": "Density of top surface layer. A value of 100% creates a fully solid, smooth top layer. Reducing this value results in a textured top surface, according to the chosen top surface pattern. A value of 0% will result in only the walls on the top layer being created. For walls-only layers more than one layer deep, with a real top surface below them, use Resin wells. Intended for aesthetic or functional purposes, not to fix issues such as over-extrusion.",
     "unit": "%",
     "min": 0,
     "max": 100,
@@ -4662,19 +4729,42 @@
     "mode": "simple",
     "default": "0.6"
    },
+   "resin_well_mode": {
+    "label": "Resin wells",
+    "type": "enum",
+    "tooltip": "Make flat areas hold poured resin. The walls around each well are at least two lines wide and have no seam gap, and its floor is solid. Set it on the whole object, or on one part to fill only that part.\nSeal recesses: only tighten the recesses the model already has. Also done with every other choice.\nLower the highest tops: cut a pocket into each flat top at the full height of the object or part, for example the letters.\nLower the backdrop: cut a pocket into each flat top below that. What stands on it stays.\nLower all tops: both.\nBorder: add a wall along the outer edge and around holes, from the backdrop up to the top of the object.\nAreas that can't hold resin are left as they are. Printed walls can still leak: test with water or a thin first coat.",
+    "values": [
+     "off",
+     "seal",
+     "lower_highest",
+     "lower_backdrop",
+     "lower_all",
+     "border"
+    ],
+    "labels": [
+     "Off",
+     "Seal recesses",
+     "Lower the highest tops",
+     "Lower the backdrop",
+     "Lower all tops",
+     "Border"
+    ],
+    "mode": "advanced",
+    "default": "off"
+   },
    "resin_rim_layers": {
-    "label": "Resin rim height",
+    "label": "Well depth",
     "type": "int",
-    "tooltip": "Lower the solid top shell by this many layers and print only walls above it. The object height stays the same. Unlike Top surface density 0%, which leaves only the last layer as walls over ordinary solid infill, the rim can be several layers deep and the layer below it is printed as a real top surface (top pattern, ironing and shell thickness move down with it). Use a flat, uniform top with 100% top surface density. Rim walls use zero seam gap. Check the preview and test for leaks before pouring resin. Set to 0 to disable.",
+    "tooltip": "How many layers the \"Lower\" choices of Resin wells cut into a top. The object keeps its height. A well is cut less deep where fewer than three solid layers would remain below it. 0 uses 3 layers.",
     "unit": "layers",
     "min": 0,
     "mode": "advanced",
-    "default": "0"
+    "default": "3"
    },
    "resin_rim_wall_loops": {
-    "label": "Resin rim wall loops",
+    "label": "Well wall loops",
     "type": "int",
-    "tooltip": "Number of wall loops on the rim only. Set to 0 to use Wall loops. One wall on top surfaces and alternating extra walls do not change the rim.",
+    "tooltip": "Number of walls around a resin well, at least 2. The wall left or added at an outer edge is this many lines wide. Set to 0 to use Wall loops.",
     "min": 0,
     "max": 1000,
     "mode": "advanced",
@@ -5999,6 +6089,17 @@
     "list": true,
     "default": "150%"
    },
+   "wave_bridge_speed": {
+    "label": "Wave bridge",
+    "type": "float_or_percent",
+    "tooltip": "Speed of the external bridges printed as waves. If expressed as a percentage, it will be calculated on the external bridge speed.\nEach line of a wave has to cool before the next one holds on to it, so waves may need a very low speed.\n\nThe resulting speed is limited by the filament's \"Max volumetric speed\".",
+    "unit": "mm/s or %",
+    "min": 1,
+    "ratio_over": "bridge_speed",
+    "mode": "advanced",
+    "list": true,
+    "default": "7"
+   },
    "layer_time_speed_smoothing": {
     "label": "Layer time speed smoothing",
     "type": "enum",
@@ -6316,6 +6417,17 @@
     "mode": "advanced",
     "list": true,
     "default": "50%"
+   },
+   "overhang_ramp_acceleration": {
+    "label": "Acceleration near overhangs",
+    "type": "float_or_percent",
+    "tooltip": "Lower acceleration for the outer wall where it slows down for an overhang and where it speeds up again after it. The printer then changes speed more gently there, which can reduce ripples and uneven extrusion next to overhangs and holes. Speeds do not change. On shiny filament the longer speed change can show as a change in gloss. If the value is expressed as a percentage (e.g. 30%), it will be calculated based on the outer wall acceleration. 0 turns it off. Try 2,000 mm/s². Anything below 500 mm/s² counts as 500 mm/s².",
+    "unit": "mm/s² or %",
+    "min": 0,
+    "ratio_over": "outer_wall_acceleration",
+    "mode": "advanced",
+    "list": true,
+    "default": "0"
    },
    "sparse_infill_acceleration": {
     "label": "Sparse infill",
@@ -9221,11 +9333,13 @@
     "bridge_density",
     "internal_bridge_density",
     "bridge_pattern",
+    "cantilever_bridge_pattern",
     "bridge_fill_order",
     "bridge_global_fill",
     "bridge_expansion_extra",
     "thick_bridges",
     "thick_internal_bridges",
+    "thick_wave_bridges",
     "enable_extra_bridge_layer",
     "dont_filter_internal_bridges",
     "counterbore_hole_bridging",
@@ -9249,6 +9363,7 @@
     "undertop_surface_pattern",
     "top_shell_layers",
     "top_shell_thickness",
+    "resin_well_mode",
     "resin_rim_layers",
     "resin_rim_wall_loops",
     "top_layer_direction",
@@ -9354,11 +9469,13 @@
     "overhang_4_4_speed",
     "bridge_speed",
     "internal_bridge_speed",
+    "wave_bridge_speed",
     "min_layer_time_pause",
     "default_acceleration",
     "outer_wall_acceleration",
     "inner_wall_acceleration",
     "bridge_acceleration",
+    "overhang_ramp_acceleration",
     "sparse_infill_acceleration",
     "internal_solid_infill_acceleration",
     "initial_layer_acceleration",
@@ -9596,9 +9713,11 @@
     "internal_bridge_flow",
     "bridge_density",
     "bridge_pattern",
+    "cantilever_bridge_pattern",
     "bridge_fill_order",
     "bridge_global_fill",
     "bridge_expansion_extra",
+    "thick_wave_bridges",
     "counterbore_hole_bridging",
     "detect_overhang_wall",
     "unsupported_wall_last",
@@ -9618,6 +9737,9 @@
     "undertop_surface_pattern",
     "top_shell_layers",
     "top_shell_thickness",
+    "resin_well_mode",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
     "top_layer_direction",
     "top_surface_expansion",
     "top_surface_expansion_margin",
@@ -9711,6 +9833,7 @@
     "overhang_4_4_speed",
     "bridge_speed",
     "internal_bridge_speed",
+    "wave_bridge_speed",
     "min_layer_time_pause",
     "support_style",
     "support_threshold_angle",
@@ -9813,9 +9936,11 @@
     "internal_bridge_flow",
     "bridge_density",
     "bridge_pattern",
+    "cantilever_bridge_pattern",
     "bridge_fill_order",
     "bridge_global_fill",
     "bridge_expansion_extra",
+    "thick_wave_bridges",
     "counterbore_hole_bridging",
     "detect_overhang_wall",
     "unsupported_wall_last",
@@ -9835,6 +9960,9 @@
     "undertop_surface_pattern",
     "top_shell_layers",
     "top_shell_thickness",
+    "resin_well_mode",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
     "top_layer_direction",
     "top_surface_expansion",
     "top_surface_expansion_margin",
@@ -9928,6 +10056,7 @@
     "overhang_4_4_speed",
     "bridge_speed",
     "internal_bridge_speed",
+    "wave_bridge_speed",
     "min_layer_time_pause",
     "over_support_surfaces",
     "over_support_flow",

@@ -5,8 +5,8 @@ use edge_extrusion::{Feature, FeatureLines, Flow, FlowError, LineWidths};
 use edge_geom::{Coord, scaled};
 
 use crate::{
-    Anchoring, BridgeDirection, Curve, Ensure, FillParams, Follow, InternalBridgeFilter, LoopOrder,
-    Loops, NarrowFill, OverInfill, Shells, WallsAround,
+    AirBridges, AirPattern, Anchoring, BridgeDirection, Curve, Ensure, FillParams, Follow,
+    InternalBridgeFilter, LoopOrder, Loops, NarrowFill, OverInfill, Shells, WallsAround,
 };
 
 /// Sparse fill patterns this engine can lay.
@@ -311,8 +311,14 @@ pub struct InfillSettings {
     pub top_loops: Option<(Follow, LoopOrder)>,
     pub bottom_loops: Option<(Follow, LoopOrder)>,
     pub solid_loops: Option<Follow>,
-    /// The same of a bridge over air (`bridge_pattern`, `bridge_fill_order`).
-    pub bridge_loops: Option<(Follow, LoopOrder)>,
+    /// How a bridge over air is laid that is held on two sides, and one held
+    /// on one alone (`bridge_pattern`, `cantilever_bridge_pattern`), and the
+    /// order its loops go in (`bridge_fill_order`).
+    pub bridge_patterns: [AirPattern; 2],
+    pub bridge_order: LoopOrder,
+    /// Whether the lines of waves are round threads of the nozzle's own width
+    /// whatever `thick_bridges` says (`thick_wave_bridges`).
+    pub thick_waves: bool,
     /// Whether each is laid along a curve instead (`archimedeanchords`,
     /// `octagramspiral`, `hilbertcurve`), and in which order its pieces.
     pub curves: [Option<(Curve, LoopOrder)>; 3],
@@ -539,7 +545,9 @@ impl Default for InfillSettings {
             top_loops: None,
             bottom_loops: None,
             solid_loops: None,
-            bridge_loops: None,
+            bridge_patterns: [AirPattern::Lines; 2],
+            bridge_order: LoopOrder::Inward,
+            thick_waves: true,
             curves: [None; 3],
             flow_calib_order: false,
             across: [false; 3],
@@ -1044,30 +1052,44 @@ impl InfillSettings {
                     ),
                 })
         };
-        // A bridge's loops (Fill.cpp `group_fills`).
-        let bridge_loops = match settings.text("bridge_pattern") {
-            None | Some("rectilinear") => None,
-            Some("contourconcentric") => Some(Follow::Contour),
-            Some("spiralinset") => Some(Follow::Spiral),
-            Some(other) => {
-                return Err(ConfigError::BadValue {
-                    key: "bridge_pattern".into(),
-                    found: other.into(),
-                    expected: "rectilinear, contourconcentric or spiralinset",
-                });
-            }
+        // A bridge over air by what holds it (Fill.cpp `bridge_pattern`).
+        let named = |key: &'static str| match settings.text(key) {
+            None | Some("rectilinear") => Ok(Some(AirPattern::Lines)),
+            Some("onewayrectilinear") => Ok(Some(AirPattern::OneWay)),
+            Some("contourconcentric") => Ok(Some(AirPattern::Loops(Follow::Contour))),
+            Some("spiralinset") => Ok(Some(AirPattern::Loops(Follow::Spiral))),
+            Some("wave") => Ok(Some(AirPattern::Waves { zig_zag: false })),
+            Some("wavezigzag") => Ok(Some(AirPattern::Waves { zig_zag: true })),
+            Some("auto" | "same") => Ok(None),
+            Some(other) => Err(ConfigError::BadValue {
+                key: key.into(),
+                found: other.into(),
+                expected: "auto, rectilinear, onewayrectilinear, contourconcentric, \
+                    spiralinset, wave or wavezigzag",
+            }),
         };
-        let bridge_loops = bridge_loops.map(|follow| {
-            let order = match settings.text("bridge_fill_order") {
-                Some("outward") => LoopOrder::Outward,
-                _ => LoopOrder::Inward,
-            };
-            (follow, order)
-        });
+        let automatic = settings.text("bridge_pattern") == Some("auto");
+        let held = named("bridge_pattern")?.unwrap_or_default();
+        let cantilever = match settings.text("cantilever_bridge_pattern") {
+            None | Some("same") if !automatic => held,
+            // Lines in the air that something else holds up need no waves.
+            _ if automatic && flag("enable_support", false)? => held,
+            Some("auto") if flag("enable_support", false)? => held,
+            _ if automatic => AirPattern::Waves { zig_zag: false },
+            Some("auto") => AirPattern::Waves { zig_zag: false },
+            _ => named("cantilever_bridge_pattern")?.unwrap_or(held),
+        };
+        // Never the order of least travel: with it a loop might be laid in
+        // the air before those that hold it.
+        let bridge_order = match settings.text("bridge_fill_order") {
+            Some("outward") => LoopOrder::Outward,
+            _ => LoopOrder::Inward,
+        };
+        let bridge_lines = [held, cantilever].contains(&AirPattern::Lines);
         let across = [
             across("top_surface_global_fill", "top_surface_pattern")?,
             across("bottom_surface_global_fill", "bottom_surface_pattern")?,
-            flag("bridge_global_fill", false)? && bridge_loops.is_none(),
+            flag("bridge_global_fill", false)? && bridge_lines,
         ];
         let order_of = |key: &str, whole: LoopOrder| match settings.text(key) {
             None | Some("default") => Ok(whole),
@@ -1425,7 +1447,9 @@ impl InfillSettings {
             top_loops,
             bottom_loops,
             solid_loops: solid_lines.loops,
-            bridge_loops,
+            bridge_patterns: [held, cantilever],
+            bridge_order,
+            thick_waves: flag("thick_wave_bridges", defaults.thick_waves)?,
             ensure_vertical_shells,
             elephant_foot_density,
             // Fill.cpp takes it for one where it is set to less.
@@ -1814,6 +1838,20 @@ impl InfillSettings {
         self.sparse_flow(height)
     }
 
+    /// The width of a sparse line past the first layer, in mm, which an
+    /// octree pattern and lightning are spaced for: its own, else the
+    /// common one, else what the nozzle that lays it does by itself
+    /// (PrintRegion.cpp `sparse_infill_width`).
+    fn sparse_layout_width(&self) -> f64 {
+        let widths = self.widths_of(Feature::SparseInfill);
+        let nozzle = widths.nozzle_diameter;
+        [self.sparse_infill_line_width, widths.line_width]
+            .map(|width| width.resolve(nozzle))
+            .into_iter()
+            .find(|width| *width > 0.0)
+            .unwrap_or_else(|| Flow::auto_width(nozzle))
+    }
+
     /// How far apart an octree pattern's lines lie at their closest, where
     /// the sparse fill is one (FillAdaptive.cpp `adaptive_fill_line_spacing`:
     /// the line's width over a third of the density, for three sets of
@@ -1824,16 +1862,9 @@ impl InfillSettings {
             Pattern::SupportCubic => true,
             _ => return None,
         };
-        let nozzle = self.widths_of(Feature::SparseInfill).nozzle_diameter;
-        let set = self.sparse_infill_line_width.resolve(nozzle);
-        let width = if set > 0.0 {
-            set
-        } else {
-            Flow::auto_width(nozzle)
-        };
         let density = self.sparse_infill_density_percent / 100.0;
         (density > 0.0).then(|| crate::OctreeSpacing {
-            lines: width * self.side_by_side as f64 / (density / 3.0),
+            lines: self.sparse_layout_width() * self.side_by_side as f64 / (density / 3.0),
             overhangs_only,
         })
     }
@@ -1847,14 +1878,7 @@ impl InfillSettings {
         if self.pattern != Pattern::Lightning || self.sparse_infill_density_percent <= 0.0 {
             return None;
         }
-        let widths = self.widths_of(Feature::SparseInfill);
-        let nozzle = widths.nozzle_diameter;
-        let width = [self.sparse_infill_line_width, widths.line_width]
-            .map(|width| width.resolve(nozzle))
-            .into_iter()
-            .find(|width| *width > 0.0)
-            .unwrap_or_else(|| Flow::auto_width(nozzle));
-        let whole = edge_geom::scaled(width) as f64 * 100.0;
+        let whole = edge_geom::scaled(self.sparse_layout_width()) as f64 * 100.0;
         let [overhang, prune, straighten] =
             (self.lightning_angles).map(|angle| angle.to_radians().tan());
         Some(crate::LightningHow {
@@ -1927,6 +1951,24 @@ impl InfillSettings {
             self.thick_bridges,
             width(Feature::BottomSurface)?,
         )?;
+        // Lines in the air stay round, and melt into the one beside only when
+        // laid closer than they are wide: 0.15 mm³/mm every 0.35 mm with a
+        // 0.4 mm nozzle, from the research on wave overhangs (Fill.cpp
+        // `group_fills`).
+        let wave = if self.thick_waves {
+            let thread =
+                bottom.bridging_sized(self.bridge_flow, true, width(Feature::BottomSurface)?)?;
+            let width = 1.09 * thread.width;
+            let thread = Flow {
+                width,
+                height: width,
+                spacing: width + (thread.spacing - thread.width),
+                ..thread
+            };
+            (thread, 0.8 * width)
+        } else {
+            (bridge, bridge.spacing)
+        };
         let internal_bridge = solid.bridging_sized(
             self.bridge_flow,
             self.thick_internal_bridges,
@@ -2035,8 +2077,16 @@ impl InfillSettings {
                 top: self.top_loops,
                 bottom: self.bottom_loops,
                 solid: self.solid_loops,
-                bridge: self.bridge_loops,
                 with: loops,
+            },
+            air: AirBridges {
+                held: self.bridge_patterns[0],
+                cantilever: self.bridge_patterns[1],
+                order: self.bridge_order,
+                wave: wave.0,
+                wave_spacing: wave.1,
+                walls: self.wall_loops as f64 * self.line(Feature::InnerWall, layer_height)?.width,
+                below: None,
             },
         })
     }
@@ -2409,7 +2459,11 @@ mod tests {
         // straight lines may be swept whatever the top's are.
         let bridge = |json: &str| {
             let laid = read(json).unwrap().params(0.2, false).unwrap();
-            (laid.loops.bridge, laid.across[2])
+            let order = match laid.air.held {
+                AirPattern::Loops(follow) => Some((follow, laid.air.order)),
+                _ => None,
+            };
+            (order, laid.across[2])
         };
         let (inward, outward) = (LoopOrder::Inward, LoopOrder::Outward);
         let global = r#"{"bridge_global_fill": "1", "bridge_pattern": "contourconcentric"}"#;
@@ -2419,6 +2473,47 @@ mod tests {
         assert_eq!(bridge(global), (Some((Follow::Contour, inward)), false));
         assert_eq!(bridge(spiral), (Some((Follow::Spiral, outward)), false));
         assert!(read(r#"{"bridge_pattern": "gyroid"}"#).is_err());
+        // One that is held on one side alone: as the others, or in waves,
+        // unless supports hold it up.
+        let sides = |json: &str| {
+            let air = read(json).unwrap().params(0.2, false).unwrap().air;
+            (air.held, air.cantilever)
+        };
+        let waves = AirPattern::Waves { zig_zag: false };
+        let zig_zag = AirPattern::Waves { zig_zag: true };
+        for (json, held, cantilever) in [
+            ("{}", AirPattern::Lines, AirPattern::Lines),
+            (r#"{"bridge_pattern": "auto"}"#, AirPattern::Lines, waves),
+            (
+                r#"{"bridge_pattern": "auto", "cantilever_bridge_pattern": "same", "enable_support": "1"}"#,
+                AirPattern::Lines,
+                AirPattern::Lines,
+            ),
+            (r#"{"bridge_pattern": "wave"}"#, waves, waves),
+            (
+                r#"{"bridge_pattern": "onewayrectilinear", "cantilever_bridge_pattern": "wavezigzag"}"#,
+                AirPattern::OneWay,
+                zig_zag,
+            ),
+            (
+                r#"{"cantilever_bridge_pattern": "auto"}"#,
+                AirPattern::Lines,
+                waves,
+            ),
+        ] {
+            assert_eq!(sides(json), (held, cantilever), "{json}");
+        }
+        // Lines of waves are round, whatever the bridges' are, and closer
+        // than they are wide.
+        let thread = |json: &str| {
+            let air = read(json).unwrap().params(0.2, false).unwrap().air;
+            (air.wave.width, air.wave.height, air.wave_spacing)
+        };
+        let (width, height, apart) = thread(r#"{"bridge_pattern": "wave"}"#);
+        assert!((width - 0.436).abs() < 1e-6 && width == height, "{width}");
+        assert!((apart - 0.8 * width).abs() < 1e-9);
+        let (thin, low, _) = thread(r#"{"bridge_pattern": "wave", "thick_wave_bridges": "0"}"#);
+        assert!(low < thin, "{thin} {low}");
         // Straight lines over the holes, but for `monotonic` ones, which
         // the bottom's are where nothing is set.
         for (pattern, over, steady) in [
@@ -3249,8 +3344,13 @@ mod tests {
             assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
             let turning = read(pattern, r#", "sparse_infill_strategy": "non_crossing""#);
             assert!(turning.unsupported.is_empty(), "{:?}", turning.unsupported);
-            // A width of 0 is the nozzle's own.
-            let auto = read(pattern, r#", "sparse_infill_line_width": "0""#);
+            // A width of 0 is the common one, and without that the nozzle's
+            // own.
+            let common = r#", "sparse_infill_line_width": "0", "line_width": "0.5""#;
+            let spacing = read(pattern, common).octree_spacing().unwrap();
+            assert!((spacing.lines - 5.0).abs() < 1e-9, "{spacing:?}");
+            let auto = r#", "sparse_infill_line_width": "0", "line_width": "0""#;
+            let auto = read(pattern, auto);
             let width = Flow::auto_width(0.4);
             assert!((auto.octree_spacing().unwrap().lines - 10.0 * width).abs() < 1e-9);
         }

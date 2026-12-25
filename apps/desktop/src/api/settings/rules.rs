@@ -339,7 +339,14 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
     );
     t.field("bottom_surface_pattern", has_bottom_shell);
     t.field("top_surface_density", has_top_shell_layers);
-    t.line("resin_rim_wall_loops", config.whole("resin_rim_layers") > 0);
+    t.field(
+        "resin_rim_layers",
+        config.among(
+            "resin_well_mode",
+            &["lower_highest", "lower_backdrop", "lower_all"],
+        ),
+    );
+    t.field("resin_rim_wall_loops", !config.is("resin_well_mode", "off"));
     t.field("bottom_surface_density", has_bottom_shell);
     t.field("top_layer_direction", has_top_shell);
     t.field("bottom_layer_direction", has_bottom_shell);
@@ -452,9 +459,27 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
             && can_fill_globally("bottom_surface_pattern", "bottom_surface_fill_order"),
     );
     // A bridge in loops has a direction to fill in; in lines, a sweep.
-    let bridge_loops = centred_fill("bridge_pattern");
-    t.line("bridge_fill_order", bridge_loops);
-    t.line("bridge_global_fill", !bridge_loops);
+    // A ledge has the bridges' pattern where it has none of its own.
+    let bridges = "bridge_pattern";
+    let ledges = if config.is(bridges, "auto") || config.is("cantilever_bridge_pattern", "same") {
+        bridges
+    } else {
+        "cantilever_bridge_pattern"
+    };
+    t.line("cantilever_bridge_pattern", !config.is(bridges, "auto"));
+    t.line(
+        "bridge_fill_order",
+        centred_fill(bridges) || centred_fill(ledges),
+    );
+    t.line(
+        "bridge_global_fill",
+        config.among(bridges, &["auto", "rectilinear"]) || config.is(ledges, "rectilinear"),
+    );
+    let waves = |pattern: &str| config.among(pattern, &["auto", "wave", "wavezigzag"]);
+    t.lines(
+        &["wave_bridge_speed", "thick_wave_bridges"],
+        waves(bridges) || waves(ledges),
+    );
 
     t.fields(
         &[
@@ -504,6 +529,7 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
             "top_surface_acceleration",
             "travel_acceleration",
             "bridge_acceleration",
+            "overhang_ramp_acceleration",
             "sparse_infill_acceleration",
             "internal_solid_infill_acceleration",
         ],
@@ -1990,6 +2016,32 @@ pub(super) mod tests {
         ));
         let lines = with("{}");
         assert!(lines.hidden("bridge_fill_order") && shown(&lines, "bridge_global_fill"));
+        assert!(lines.hidden("wave_bridge_speed") && lines.hidden("thick_wave_bridges"));
+        // Waves have a speed and a thickness; Auto decides for ledges too.
+        for (json, own) in [
+            (r#"{"bridge_pattern": "auto"}"#, false),
+            (r#"{"bridge_pattern": "wavezigzag"}"#, true),
+            (r#"{"cantilever_bridge_pattern": "wave"}"#, true),
+        ] {
+            let waves = with(json);
+            assert!(shown(&waves, "wave_bridge_speed") && shown(&waves, "thick_wave_bridges"));
+            assert_eq!(shown(&waves, "cantilever_bridge_pattern"), own, "{json}");
+        }
+        let ledges = with(
+            r#"{"bridge_pattern": "contourconcentric", "cantilever_bridge_pattern": "rectilinear"}"#,
+        );
+        assert!(shown(&ledges, "bridge_fill_order") && shown(&ledges, "bridge_global_fill"));
+        // A well's depth is for the modes that cut one.
+        for (mode, depth, loops) in [
+            ("off", true, true),
+            ("seal", true, false),
+            ("lower_all", false, false),
+            ("border", true, false),
+        ] {
+            let wells = with(&format!(r#"{{"resin_well_mode": "{mode}"}}"#));
+            assert_eq!(wells.off("resin_rim_layers"), depth, "{mode}");
+            assert_eq!(wells.off("resin_rim_wall_loops"), loops, "{mode}");
+        }
         let loops = with(r#"{"bridge_pattern": "spiralinset"}"#);
         assert!(shown(&loops, "bridge_fill_order") && loops.hidden("bridge_global_fill"));
         // The dip in a long wait needs the wait, the tower and both rates.

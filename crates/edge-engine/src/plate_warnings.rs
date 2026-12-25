@@ -234,6 +234,16 @@ pub(crate) fn softened(
     (!soft.is_empty()).then_some(Warning::Softens(soft))
 }
 
+/// Counterbore holes bridged in strips, which are laid in loops
+/// (Print.cpp `validate`).
+fn strips_in_loops(settings: &Settings) -> bool {
+    first(settings, "counterbore_hole_bridging") == Some("partiallybridge")
+        && matches!(
+            first(settings, "bridge_pattern"),
+            Some("contourconcentric" | "spiralinset")
+        )
+}
+
 /// What there is to say of a plate printed in the filaments `used`, from 1,
 /// with a prime tower or without: each with the object it is said of.
 pub(crate) fn of_plate(
@@ -264,12 +274,13 @@ pub(crate) fn of_plate(
             let volumes = own.volumes.iter().map(|volume| &volume.settings);
             volumes.chain(own.ranges.iter().map(|range| &range.settings))
         });
-        if crosses(object)
-            || parts
-                .into_iter()
-                .any(|own| crosses(&object_settings(object, own)))
-        {
+        let each: Vec<Settings> = parts.map(|own| object_settings(object, own)).collect();
+        let any = |what: fn(&Settings) -> bool| what(object) || each.iter().any(what);
+        if any(crosses) {
             found.push((at, Warning::Crossing { name: name.clone() }));
+        }
+        if any(strips_in_loops) {
+            found.push((at, Warning::BridgedInLoops));
         }
     }
     if tower {

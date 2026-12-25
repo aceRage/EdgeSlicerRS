@@ -356,6 +356,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             let on = silent.off.first_on(value)?;
             Some(note(silent.key, on, silent.off))
         })
+        .chain(crate::resin_rim::note(settings))
         .chain(leveling_note(settings))
         .chain(scripts_note(settings))
         .chain(even_notes(settings, printing))

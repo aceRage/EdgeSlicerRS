@@ -525,7 +525,7 @@ pub(crate) fn loops(
         // The reference's own transition length, whatever the nozzle
         // (`WallToolPathsParams`'s default).
         for wall in walls(piece, spacing, flow.height, nozzle, 0.4)? {
-            lines.extend(wall.laid_from(&mut last_end, narrow.gap(flow)));
+            lines.extend(wall.laid_from(&mut last_end, narrow.gap(flow), None));
         }
         // Each after the one that starts nearest it. The reference
         // orders them by its chain of nearest pairs
@@ -558,8 +558,13 @@ impl Wall {
     /// `last_end`, where the line before it ended, and stops `gap` units
     /// short of where it began; nothing is left of one no longer than
     /// that. The first is begun as near the origin as the reference has
-    /// every one.
-    pub fn laid_from(self, last_end: &mut Point2, gap: f64) -> Option<ThickPolyline> {
+    /// every one. A bridge's is begun where `start` says.
+    pub fn laid_from(
+        self,
+        last_end: &mut Point2,
+        gap: f64,
+        start: Option<&crate::air::LoopStart>,
+    ) -> Option<ThickPolyline> {
         let mut line = self.line;
         if self.closed {
             line.points.pop();
@@ -572,6 +577,7 @@ impl Wall {
                     dx * dx + dy * dy
                 })
                 .unwrap_or(0);
+            let nearest = start.map_or(nearest, |start| start.corner(&line.points, *last_end));
             line.points.rotate_left(nearest);
             line.widths.rotate_left(2 * nearest);
             line.points.push(line.points[0]);

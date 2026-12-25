@@ -383,6 +383,13 @@ impl ExtrusionPath {
     /// `make_fills`, `params.can_reverse = false` for `ipGrid`, and
     /// FillBase.cpp `set_reverse`).
     pub const KEPT_WAY: u32 = 1 << 30;
+    /// Set on the part number of a bridge laid in waves, each line held by
+    /// the one before it: laid before the walls of its island, which hold
+    /// on to it, and at a speed of its own (`wave_bridge_speed`;
+    /// ExtrusionEntityCollection.hpp `print_before_walls`).
+    pub const WAVES: u32 = 1 << 29;
+    /// All that may be set on a part number.
+    pub const PART_FLAGS: u32 = Self::LOOPED | Self::KEPT_WAY | Self::WAVES;
 
     /// Whether the path is one of the loops an area is filled with
     /// ([`Self::LOOPED`]).
@@ -394,6 +401,12 @@ impl ExtrusionPath {
     /// of its area are ordered ([`Self::KEPT_WAY`]).
     pub fn keeps_way(&self) -> bool {
         self.part & Self::KEPT_WAY != 0
+    }
+
+    /// Whether the path is a line of a bridge laid in waves
+    /// ([`Self::WAVES`]).
+    pub fn waves(&self) -> bool {
+        self.part & Self::WAVES != 0
     }
 
     pub fn length_mm(&self) -> f64 {
