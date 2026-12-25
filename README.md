@@ -146,10 +146,12 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
 - **Preview**: going there slices the plate. The print in 3D, read back
   from its G-code as the C++ application's is: every line as wide and
   as high as it is laid, by line type, filament, speed, acceleration,
-  layer height, line width, flow, the time its layer takes, fan speed
-  or temperature, with the legend to hide
-  and show features, travels, wipes, retractions, seams and filament
-  changes; a slider with two thumbs for the layers shown and one along
+  jerk, layer height, line width, flow, the time its layer takes, fan
+  speed, temperature or pressure advance, and by the speed and flow it
+  really gets to between speeding up and slowing down, with the legend
+  to hide and show features, travels, wipes, retractions, seams and
+  filament changes and to say what time and filament each takes; the
+  layers under the one looked at darkened, if asked for; a slider with two thumbs for the layers shown and one along
   the bottom for how far the print has got, with the nozzle and where
   it is; what the print comes to, in filament, time and money at the
   presets' prices; and, kept apart,

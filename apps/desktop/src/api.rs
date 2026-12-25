@@ -366,6 +366,8 @@ struct Done {
     /// The settings set by hand that nothing in this slice read, each
     /// with its value: they changed nothing in the print.
     unread: Vec<(String, String)>,
+    /// Of a calibration's print: Preview's view of what it varies.
+    view: Option<&'static str>,
 }
 
 /// One object on a plate seen from above: its outline in mm where the
@@ -1166,6 +1168,8 @@ fn slice_plate(
         }
     }
     Ok(Done {
+        view: (overrides.calibration.as_ref())
+            .and_then(|calibration| calib::view(calibration.mode)),
         number: crossing::next_slice(),
         sliced,
         gcode,
@@ -2785,6 +2789,7 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
         "first_layer_height": sliced.first_layer_height,
         "bed": print.bed,
         "printer_ready": print.machine_start_gcode.is_some(),
+        "view": done.view,
         "filaments": sliced.used,
         // Their numbers in the project, where they are put on other tools
         // and the G-code goes by the tools'.

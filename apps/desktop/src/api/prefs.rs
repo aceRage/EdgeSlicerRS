@@ -75,34 +75,42 @@ const fn flag(key: &'static str, label: &'static str, tip: &'static str, on: boo
 /// The view types Preview has, by the reference's names for them in
 /// `preview_default_view_type` (GCodeViewer.cpp `view_type_config_map`),
 /// with the page's own names for them, which are message ids.
-pub const VIEW_TYPES: [(&str, &str); 11] = [
+pub const VIEW_TYPES: [(&str, &str); 15] = [
     ("feature_type", "Line Type"),
     ("color_print", "Filament"),
     ("speed", "Speed"),
+    ("actual_speed", "Actual Speed"),
     ("acceleration", "Acceleration"),
+    ("jerk", "Jerk"),
     ("height", "Layer Height"),
     ("width", "Line Width"),
     ("volumetric_flow_rate", "Flow"),
+    ("actual_volumetric_flow_rate", "Actual Flow"),
     ("layer_time_linear", "Layer Time"),
     ("layer_time_logarithmic", "Layer Time (log)"),
     ("fan_speed", "Fan Speed"),
     ("temperature", "Temperature"),
+    ("pressure_advance", "Pressure Advance"),
 ];
 
-const VIEW_CHOICES: [(&str, &str, &str); 13] = [
+const VIEW_CHOICES: [(&str, &str, &str); 17] = [
     ("auto", "Automatic", ""),
     ("last", "Last used", ""),
     ("feature_type", "Line Type", ""),
     ("color_print", "Filament", ""),
     ("speed", "Speed", ""),
+    ("actual_speed", "Actual Speed", ""),
     ("acceleration", "Acceleration", ""),
+    ("jerk", "Jerk", ""),
     ("height", "Layer Height", ""),
     ("width", "Line Width", ""),
     ("volumetric_flow_rate", "Flow", ""),
+    ("actual_volumetric_flow_rate", "Actual Flow", ""),
     ("layer_time_linear", "Layer Time", ""),
     ("layer_time_logarithmic", "Layer Time (log)", ""),
     ("fan_speed", "Fan Speed", ""),
     ("temperature", "Temperature", ""),
+    ("pressure_advance", "Pressure Advance", ""),
 ];
 
 /// "General": the reference's General Settings, Presets, Project, Dark
@@ -171,6 +179,25 @@ pub static GENERAL: [(&str, &[Pref]); 5] = [
                 kind: Kind::Choice(&VIEW_CHOICES),
                 default: "auto",
                 under: None,
+            },
+            flag(
+                "preview_dim_previous_layers",
+                "Dim lower layers in the G-code preview",
+                "When scrubbing the layer slider in the sliced preview, render the layers below the current one darkened so that only the layer being viewed is shown at full brightness.",
+                false,
+            ),
+            Pref {
+                key: "preview_dim_previous_layers_brightness",
+                label: "Dimmed layer brightness",
+                tip: "How brightly the dimmed layers are rendered when \"Dim lower layers\" is on: 99% is barely darkened, 0% renders them black.",
+                kind: Kind::Number {
+                    least: 0.0,
+                    most: 99.0,
+                    whole: true,
+                    unit: "%",
+                },
+                default: "40",
+                under: Some("preview_dim_previous_layers"),
             },
         ],
     ),

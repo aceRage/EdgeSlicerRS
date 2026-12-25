@@ -1103,6 +1103,17 @@ Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
 Acceleration: 	GUI/GCodeViewer.cpp:493
 Acceleration (mm/s²)	GUI/GCodeViewer.cpp:4566
 Spread	GUI/GCodeViewer.cpp:4149
+Actual Speed	GUI/GCodeViewer.cpp:123
+Jerk	GUI/GCodeViewer.cpp:127
+Actual Flow	GUI/GCodeViewer.cpp:135
+Pressure Advance	GUI/GCodeViewer.cpp:146
+Jerk: 	GUI/GCodeViewer.cpp:496
+PA: 	GUI/GCodeViewer.cpp:499
+Dim lower layers in the G-code preview	GUI/Preferences.cpp:2655
+When scrubbing the layer slider in the sliced preview, render the layers below the current one darkened so that only the layer being viewed is shown at full brightness.	GUI/Preferences.cpp:2656
+Dimmed layer brightness	GUI/Preferences.cpp:2658
+%	GUI/Preferences.cpp:2658
+How brightly the dimmed layers are rendered when "Dim lower layers" is on: 99% is barely darkened, 0% renders them black.	GUI/Preferences.cpp:2659
 median	GUI/GCodeViewer.cpp:4148
 Within 2 s of median	GUI/GCodeViewer.cpp:4153
 Layers counted	GUI/GCodeViewer.cpp:4157

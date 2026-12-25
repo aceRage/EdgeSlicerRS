@@ -243,6 +243,36 @@ void main() {
 }`,
   };
 
+  // What colour a value of a range has; for the vertex shader of a print's
+  // lines, and for its fragment shader where the value changes along one.
+  const ranged = `
+// Row 0: a colour for each feature. Row 1: for each filament. Row 2: the
+// eleven colours of a range, least first.
+uniform sampler2D u_palette;
+// Least, greatest, and how many different values there are.
+uniform vec3 u_range;
+
+vec3 palette(int row, int index) {
+  return texelFetch(u_palette, ivec2(index, row), 0).rgb * 255.0;
+}
+
+// libvgcode ColorRange::get_color_at, a linear range.
+vec3 ranged_in(float value, float least, float most) {
+  if (u_range.z < 0.5) return palette(2, 0);
+  value = clamp(value, least, most);
+  float step_size = (most - least) / 10.0;
+  float t = step_size > 0.0 ? (value - least) / step_size : 0.0;
+  int low = clamp(int(t), 0, 10);
+  int high = min(low + 1, 10);
+  float part = t - float(low);
+  return floor((1.0 - part) * palette(2, low) + part * palette(2, high));
+}
+
+vec3 ranged(float value) {
+  return ranged_in(value, u_range.x, u_range.y);
+}
+`;
+
   // The lines of a print and the moves between them: libvgcode's
   // segments shader (src/libvgcode/src/Shaders.hpp). Each move is a box
   // with a rhombus for a cross-section, as wide and as high as the line
@@ -271,6 +301,11 @@ layout(location = 7) in float a_temperature;
 layout(location = 8) in vec4 a_what;
 // What the page has worked out for the move in the view shown.
 layout(location = 9) in float a_value;
+// How fast the move starts, gets and ends, in tenths of a mm/s, and how much
+// of it is behind when it has got to its speed and when it leaves it.
+layout(location = 10) in vec3 a_speeds;
+layout(location = 11) in vec2 a_parts;
+layout(location = 12) in float a_layer;
 uniform mat4 u_view;
 uniform mat4 u_projection;
 uniform vec3 u_camera;
@@ -278,13 +313,12 @@ uniform vec3 u_camera;
 uniform vec3 u_origin;
 // 0 line type, 1 filament, 2 speed, 3 layer height, 4 line width, 5 flow,
 // 6 fan speed, 7 temperature, 8 acceleration, 9 layer time, 10 the same by
-// its logarithm.
+// its logarithm, 11 actual speed, 12 jerk, 13 actual flow, 14 pressure advance.
 uniform int u_view_type;
-// Row 0: a colour for each feature. Row 1: for each filament. Row 2: the
-// eleven colours of a range, least first.
-uniform sampler2D u_palette;
-// Least, greatest, and how many different values there are.
-uniform vec3 u_range;
+// The layers the slider's thumbs are on, and how bright the others are;
+// less than 0 for as bright.
+uniform ivec2 u_lit_layers;
+uniform float u_dim;
 // A bit for each feature that is shown, and for each of the first 32
 // filaments that is hidden.
 uniform int u_features;
@@ -293,9 +327,16 @@ uniform bool u_travels;
 uniform bool u_wipes;
 uniform vec3 u_travel_color;
 uniform vec3 u_wipe_color;
-out vec3 v_color;
-out vec3 v_color_direct;
-
+// The colour, and the light that falls on it. Where the colour changes along
+// the move (w is 1), what it goes by: how far along, the speeds, the parts,
+// and what a speed is times to be the value.
+flat out vec4 v_base;
+out float v_light;
+out float v_along;
+flat out vec3 v_speeds;
+flat out vec2 v_parts;
+flat out vec2 v_scale;
+${ranged}
 const vec3 light_top_dir = vec3(-0.4574957, 0.4574957, 0.7624929);
 const float light_top_diffuse = 0.6 * 0.8;
 const float light_top_specular = 0.6 * 0.25;
@@ -313,26 +354,6 @@ float direct_lighting(vec3 eye_position, vec3 eye_normal) {
   float front_diffuse = light_front_diffuse * max(dot(eye_normal, light_front_dir), 0.0);
   float top_specular = light_top_specular * pow(max(dot(-normalize(eye_position), reflect(-light_top_dir, eye_normal)), 0.0), light_top_shininess);
   return top_diffuse + front_diffuse + top_specular;
-}
-
-vec3 palette(int row, int index) {
-  return texelFetch(u_palette, ivec2(index, row), 0).rgb * 255.0;
-}
-
-// libvgcode ColorRange::get_color_at, a linear range.
-vec3 ranged_in(float value, float least, float most) {
-  if (u_range.z < 0.5) return palette(2, 0);
-  value = clamp(value, least, most);
-  float step_size = (most - least) / 10.0;
-  float t = step_size > 0.0 ? (value - least) / step_size : 0.0;
-  int low = clamp(int(t), 0, 10);
-  int high = min(low + 1, 10);
-  float part = t - float(low);
-  return floor((1.0 - part) * palette(2, low) + part * palette(2, high));
-}
-
-vec3 ranged(float value) {
-  return ranged_in(value, u_range.x, u_range.y);
 }
 
 // The same in even steps of the logarithm.
@@ -439,10 +460,18 @@ void main() {
 
   // What colour the move is (ViewerImpl.cpp get_vertex_color).
   vec3 rgb;
-  if (kind == 1) {
-    rgb = u_view_type == 2 ? ranged(a_feedrate) : (u_view_type == 8 ? ranged(a_value) : (u_view_type == 1 ? palette(1, filament) : u_travel_color));
+  float changes = 0.0;
+  float section = height * (width - height) + 0.7853982 * height * height;
+  if (u_view_type == 11 || (u_view_type == 13 && kind == 2)) {
+    changes = 1.0;
+  } else if (kind != 2 && u_view_type == 2) {
+    rgb = ranged(a_feedrate);
+  } else if (kind != 2 && (u_view_type == 8 || u_view_type == 12)) {
+    rgb = ranged(a_value);
+  } else if (kind == 1) {
+    rgb = u_view_type == 1 ? palette(1, filament) : u_travel_color;
   } else if (kind == 3) {
-    rgb = u_view_type == 2 ? ranged(a_feedrate) : (u_view_type == 8 ? ranged(a_value) : u_wipe_color);
+    rgb = u_wipe_color;
   } else if (u_view_type == 0) {
     rgb = palette(0, feature);
   } else if (u_view_type == 1) {
@@ -456,7 +485,7 @@ void main() {
   } else if (u_view_type == 5) {
     // What a line of this width and height takes for each millimetre of
     // it, times how fast it is laid.
-    rgb = ranged(a_feedrate * (height * (width - height) + 0.7853982 * height * height));
+    rgb = ranged(a_feedrate * section);
   } else if (u_view_type == 6) {
     rgb = ranged(a_what.w);
   } else if (u_view_type == 7) {
@@ -466,17 +495,38 @@ void main() {
   } else {
     rgb = ranged(a_value);
   }
-  vec3 color_base = rgb / 255.0;
-  v_color = color_base * (ambient + emission);
-  v_color_direct = color_base * direct_lighting(eye_position, eye_normal);
+  int layer = int(a_layer + 0.5);
+  float dim = u_dim < 0.0 || layer == u_lit_layers.x || layer == u_lit_layers.y ? 1.0 : u_dim;
+  if (dim < 1.0) rgb = floor(rgb * dim);
+  v_base = vec4(rgb / 255.0, changes);
+  v_light = ambient + emission + direct_lighting(eye_position, eye_normal);
+  v_along = vertex_id < 4 ? 0.0 : 1.0;
+  v_speeds = a_speeds * 0.1;
+  v_parts = a_parts;
+  v_scale = vec2(u_view_type == 13 ? section : 1.0, dim);
   gl_Position = u_projection * vec4(eye_position, 1.0);
 }`,
     fragment: `${head}
-in vec3 v_color;
-in vec3 v_color_direct;
+flat in vec4 v_base;
+in float v_light;
+in float v_along;
+flat in vec3 v_speeds;
+flat in vec2 v_parts;
+flat in vec2 v_scale;
 out vec4 out_color;
+${ranged}
 void main() {
-  out_color = vec4(clamp(v_color + v_color_direct, 0.0, 1.0), 1.0);
+  vec3 base = v_base.rgb;
+  if (v_base.a > 0.5) {
+    // The square of the speed goes evenly along the way.
+    vec3 squares = v_speeds * v_speeds;
+    float along = clamp(v_along, 0.0, 1.0);
+    float square = squares.y;
+    if (along < v_parts.x) square = mix(squares.x, squares.y, along / v_parts.x);
+    else if (along > v_parts.y) square = mix(squares.y, squares.z, (along - v_parts.y) / max(1.0 - v_parts.y, 1e-5));
+    base = ranged(sqrt(max(square, 0.0)) * v_scale.x) / 255.0 * v_scale.y;
+  }
+  out_color = vec4(clamp(base * v_light, 0.0, 1.0), 1.0);
 }`,
   };
 
@@ -490,7 +540,10 @@ layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_at;
 layout(location = 3) in vec2 a_height_width;
 layout(location = 4) in float a_kind;
+layout(location = 5) in float a_layer;
 uniform mat4 u_view;
+uniform ivec2 u_lit_layers;
+uniform float u_dim;
 uniform mat4 u_projection;
 uniform vec3 u_origin;
 uniform float u_scaling;
@@ -526,7 +579,9 @@ void main() {
   // Nearer than the line it is on, so that it shows.
   eye_position.z += 0.1;
   vec3 eye_normal = normalize((u_view * vec4(a_normal / scale, 0.0)).xyz);
-  v_color = u_colors[kind] * lighting(eye_position, eye_normal);
+  int layer = int(a_layer + 0.5);
+  float dim = u_dim < 0.0 || layer == u_lit_layers.x || layer == u_lit_layers.y ? 1.0 : u_dim;
+  v_color = u_colors[kind] * dim * lighting(eye_position, eye_normal);
   gl_Position = u_projection * vec4(eye_position, 1.0);
 }`,
     fragment: `${head}

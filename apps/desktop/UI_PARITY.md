@@ -263,8 +263,8 @@ does with each option.
 | C++ | Where | Here |
 | --- | --- | --- |
 | The sliced toolpaths in 3D over transparent shells of the objects | `Preview::load_print_as_fff` (GUI_Preview.cpp l.659), `GCodeViewer` | **added**, in 3D: section 10, from the moves of the G-code (`toolpath`, `toolpath_moves`). Without WebGL2: one layer from above, drawn from the engine's own lines (`layer`), as before |
-| View type list, in this order: "Line Type", "Filament", "Speed", "Actual Speed", "Acceleration", "Jerk", "Layer Height", "Line Width", "Flow", "Actual Flow", "Layer Time", "Layer Time (log)", "Fan Speed", "Temperature", "Pressure Advance" | `GCodeViewer::update_by_mode` l.1272, `get_view_type_string` l.106 | **added**: "Line Type", "Filament", "Layer Height", "Line Width" (first pass), and in 3D "Speed", "Acceleration", "Flow", "Layer Time", "Layer Time (log)", "Fan Speed", "Temperature" where the print was read back from its G-code (section 10). **not yet**: "Actual Speed", "Jerk", "Actual Flow", "Pressure Advance" |
-| The view type a print opens in: "Automatic" (Filament with several filaments, else Line Type) or "Last used" ("Default preview view type") | `apply_default_view_type` l.1248, Preferences.cpp l.2038 | **differs**: the last one used in that project, kept with it in the session (`view`); a new project starts in "Line Type". **not yet**: the preference |
+| View type list, in this order: "Line Type", "Filament", "Speed", "Actual Speed", "Acceleration", "Jerk", "Layer Height", "Line Width", "Flow", "Actual Flow", "Layer Time", "Layer Time (log)", "Fan Speed", "Temperature", "Pressure Advance" | `GCodeViewer::update_by_mode` l.1272, `get_view_type_string` l.106 | **added**: "Line Type", "Filament", "Layer Height", "Line Width" (first pass), and in 3D the rest, where the print was read back from its G-code (section 10) |
+| The view type a print opens in: "Automatic" (Filament with several filaments, else Line Type) or "Last used" ("Default preview view type") | `apply_default_view_type` l.1248, Preferences.cpp l.2038 | **added**; the one picked in a project stays with it. A calibration opens in the view of what it varies, whatever is chosen (`calibration_view_type`): Pressure Advance, Temperature, Flow ("Max flowrate"), Speed ("VFA") or Jerk ("Cornering") |
 | Legend, top right: fold button, G-code window button, the list | `render_legend` l.4120 | **added**: fold button and list; the G-code window's button (eleventh pass), "On/Off G-code window [C]" as its tooltip, the reference's button having none |
 | "Line Type" rows in the order of the roles, only those in the print, each with the C++ colour; columns "Line Type", "Time", "%", "Usage", "Display"; a click on a row hides or shows it | l.4300–4645, `libvgcode/src/ViewerImpl.cpp` l.302 | **added**: the C++ order and colours (before: this app's own), a "Display" mark on each row, a click on the row toggles it (**had** as checkboxes). **not yet**: "Time", "%" and "Usage" for each feature; the roles the engine never makes ("Ironing", "Custom", "Support transition", "Wall over support", "Bottom surface over support") |
 | "Supported overhangs" / "Unsupported overhangs" overlays | l.4600 | **not yet** |
@@ -285,7 +285,8 @@ does with each option.
 | Its first tile: "Slice all" with sliced/total while some are not sliced, then "All Plates" / "Stats", which opens "Statistics of All Plates" (each filament's use, "Total time:", "Total cost") | l.11656–11730, `render_all_plates_stats` l.3295 | **added**: the tile in both states; the statistics list each plate's filament and time and their totals, then each filament's use over the plates and "Total cost:", which opens as "Cost:" does |
 | Canvas warnings: paths beyond the plate, beyond the height, conflicting paths | GLCanvas3D.cpp l.12998 | **differs**: the engine refuses to write G-code with toolpaths off the bed; the reason is shown under "About this print" |
 | Printing a plate whose paths cross | the reference only shows it in red over the canvas (`_set_warning_notification`, `GCodeConflict`) and prints | **differs** (the owner's choice): "Print" in all its forms, and exporting the G-code or a sliced 3MF, first ask with OK and Cancel, Cancel the default, naming the two objects, or the prime tower, the layer and its height. The session asks (`src/api/crossing.rs`): `export`, `export_sliced`, `bambu_connect_send`, `bambu_send` and `print_send` answer `{ crossing }` until they are given its `slice`, a number each slice has of its own |
-| "Auto slice after changes", "Dim lower layers in the G-code preview" | Preferences.cpp l.2135, l.2046 | **not yet** |
+| "Auto slice after changes" | Preferences.cpp l.2135 | **not yet** |
+| "Dim lower layers in the G-code preview", "Dimmed layer brightness" | Preferences.cpp l.2656 | **added** in 3D (section 10) |
 | "Export Toolpaths as OBJ" | MainFrame.cpp l.4417 | **not yet** |
 
 ## 4. Device
@@ -1057,6 +1058,7 @@ the project is on.
 | `bed_model` (bytes) | `project?` | the vendor's model of the printer's bed, as `scene_mesh` |
 | `bed_texture` (bytes) | `project?` | the vendor's picture of the bed: the SVG or PNG file as it is |
 | `toolpath_moves` (bytes) | `project?`, `plate?`, `from`, `count` | a stretch of moves, `EDGT`: 24 bytes of header, then 32 bytes a move (where it ends, speed, height, width, turn, temperature, layer, what it is, feature, filament, fan) |
+| `toolpath_paces` (bytes) | `project?`, `plate?`, `from`, `count` | how each of a stretch of moves is really made, `EDGP`: a header as `toolpath_moves`', then 16 bytes a move (the speed it starts at, gets to and ends at, and how much of it is behind when it gets there and when it leaves it; jerk; pressure advance). None where the printer's firmware is not known (`toolpath` says `pace: null`) |
 | `toolpath_lines` (bytes) | `project?`, `plate?`, `from`, `count` | the line of the G-code each of a stretch of moves was read from, `EDGL`: 24 bytes of header as `toolpath_moves`', then a `u32` a move (from 1) |
 | `paint_mesh` (bytes) | — | the painted parts' own triangles, unpainted, in the object's coordinates: a `u32` count and a `u32` number of parts, then 48 bytes a triangle (three vertices of `renderer.js`'s 16 bytes: `f32` x, y, z, the normal as three `i8`, a mark: the part's filament) |
 | `overhang_rule` | `project?`, `object`, `angle` and `overlap` (degrees, percent; left out: the settings in force for the object) | what automatic supports would hold up: `{ angle, overlap, effective (a face flatter than this many degrees), by_overlap (whether the overlap counts), source, rule (both in words) }` |
@@ -1389,7 +1391,7 @@ Read from `GCodeViewer.cpp/.hpp`, `LibVGCode/LibVGCodeWrapper.cpp`,
 | A layer is the moves from its first line to the next layer's first line | `libvgcode/src/Layers.cpp` | **added** |
 | A seam is where an outer wall's loop ends within 0.25 mm of where it began | GCodeProcessor.cpp l.3256 | **added**. Like the C++, a loop that starts as an overhang wall gets none |
 | Arcs (G2, G3) | `process_G2_G3` | **added**: cut into half-millimetre moves. The engine writes none; a printer's start G-code may |
-| Times, real speeds, acceleration and jerk of each move; pressure advance | the time estimator | **not yet**: `edge-time` plans the moves but does not hand a time for each back |
+| Times, real speeds, acceleration and jerk of each move; pressure advance | the time estimator | **added**: `edge_time::estimate_speeds` tells how fast each planned move starts, gets and ends (Klipper's own planner for a Klipper printer), `edge_engine::pace` puts that to the moves read back, with the jerk (with a junction deviation what that comes to) and the pressure advance in force (`M900`, `M572`, `SET_PRESSURE_ADVANCE`), and adds the times up by feature and by kind; a wait counts with the move after it. The slice itself plans as before: only the preview asks |
 
 ### How a line is drawn
 
@@ -1416,9 +1418,9 @@ Read from `GCodeViewer.cpp/.hpp`, `LibVGCode/LibVGCodeWrapper.cpp`,
 | A range's legend: eleven values, greatest first (one or two when there are no more), to 2 decimals (0 for speed, fan and temperature) | `append_range` l.3948, `ColorRange::get_values` | **added**. Before: six values |
 | "Acceleration" ("Acceleration (mm/s²)"): the acceleration set when the move is made, of travel, of retractions or of all else, held to the printer's most for such moves; not what the axes make of it. Travel and wipes take the range's colours too | l.1315, l.4564, GCodeProcessor.cpp l.5979 `store_move_vertex`, ViewerImpl.cpp l.1985 | **added** (`edge_time::accelerations`; `toolpath`'s `pace`). Where the printer's firmware is not known there is none of these three views |
 | "Layer Time", "Layer Time (log)": the colour of the time each layer takes, without the start G-code; the second in even steps of the logarithm. Under the legend "Spread:", "Within 2 s of median:", "Layers counted:" | l.1321, l.4063 `append_layer_time_spread`, Layers.cpp `get_layer_print_time`, ColorRange.cpp | **added**: the time planned as the print's total is ("Total time:"), so on a Klipper printer as Klipper plans it, where the reference's own estimate is shorter. **differs**: a layer that takes no time is left out of the logarithm's range (the reference takes the logarithm of nothing and paints everything one colour). **not yet**: the figures of "Consistent layer time" |
-| "Actual Speed", "Jerk", "Actual Flow", "Pressure Advance" | l.1280 | **not yet** |
+| "Actual Speed", "Jerk", "Actual Flow", "Pressure Advance" | l.1280 | **added**. **better**: the C++ cuts a move in up to three where it speeds up and slows down and blends the colours between; here the move stays one and each point of it has the colour of its own speed. How the moves are made is asked for when one of these views is first shown (16 bytes a move); until it has come the lines have the colours of their types |
 | Travel (56, 72, 155), wipe (255, 255, 0), retraction (205, 34, 214), unretraction (73, 173, 207), seam (230, 230, 230), tool change (193, 190, 99) | ViewerImpl.cpp l.329 `DEFAULT_OPTIONS_COLORS` | **added** |
-| Lower layers greyed or dimmed ("Dim lower layers in the G-code preview") | `set_layer_colors` l.1609 | not built, as in the C++: nothing there turns it on (listed with the errors found) |
+| Lower layers greyed or dimmed ("Dim lower layers in the G-code preview") | `set_layer_colors` l.1609 | **added** (off until asked for): the layers a thumb has been moved to keep their colours, the others are as bright as "Dimmed layer brightness" says; with both thumbs at the ends nothing is dark. In the C++ the option does nothing: it hangs on a mode (`seq_top_layer_only`) nothing there turns on. **not built**: the greying of that mode |
 
 ### The legend
 
@@ -1426,7 +1428,8 @@ Read from `GCodeViewer.cpp/.hpp`, `LibVGCode/LibVGCodeWrapper.cpp`,
 | --- | --- | --- |
 | "Line Type" rows for the features in the print, in the order of their numbers; a click hides or shows | l.4312 | **had**; now from the moves, so "Custom" and "Overhang wall" are there when the print has them |
 | Rows "Travel", "Wipe", "Retract", "Unretract", "Seams", "Filament changes" for what the print has, each to show or hide; only seams shown to start with | `append_option_item` l.4497, `libvgcode/src/Settings.hpp` | **added**, under "Options" in the Line Type and Filament views; "Travel" alone in the Speed view, as in the C++. What is shown is kept with the project (`view.shown`) |
-| "Time", "%", "Usage" for each row; "Supported overhangs", "Unsupported overhangs" | l.4578 | **not yet** (section 3) |
+| "Time", "%", "Usage" for each row | l.4578 | **added** in "Line Type": time and its share of the whole, metres and grams of a feature (in and oz with imperial units), the way of travels and wipes, the filament drawn back and given back, and how many there are; the time columns only where the firmware is known |
+| "Supported overhangs", "Unsupported overhangs" | l.4802 | **not yet** (section 3) |
 | The "Filament" view lists each filament's use; it has no eyes | l.4741 | **differs**: each filament can be hidden or shown (**had**) |
 
 ### The sliders and what they show
@@ -1438,7 +1441,7 @@ Read from `GCodeViewer.cpp/.hpp`, `LibVGCode/LibVGCodeWrapper.cpp`,
 | "On/Off one layer mode of the vertical slider" [L], and its button | GUI_Preview.cpp l.538, IMSlider.cpp l.1286 | **added**. Leaving it shows every layer up to the thumb; the C++ goes back to the whole print |
 | "Jump to Layer" [Shift+G] | `render_add_menu` l.1512 | **had**; moves the thumb taken up |
 | The moves slider: along the bottom, how far through the layers shown the print has got; Left / Right step it (five with Shift or Ctrl), Home / End go to its ends; moving a layer thumb puts it back at the end | `update_moves_slider` l.2331, GLCanvas3D.cpp l.5865 | **added** (`MoveSlider`), one thumb, counted in moves. **not yet**: its lower thumb; one stop for each line of G-code (the C++ merges an arc's moves) |
-| At the ends, Left / Right go on into the next layer | GLCanvas3D.cpp l.5880 | **not yet** |
+| At the ends, Left / Right go on into the next layer | GLCanvas3D.cpp l.6167 | **added**: Right at the last move shown goes on with the first of the layer above; Left at the first one, with one layer shown, goes to the end of the layer below. **better**: with several layers shown the C++ jumps back to the first move of them all on Right, and takes a layer off the top on Left |
 | The nozzle while the print is stopped part of the way: the printer's own hotend model, else an arrow, white and half seen through, its tip half a millimetre over the move | GCodeViewer.cpp l.298–341 | **added**: the arrow. **not yet**: a vendor's hotend model |
 | The position window: "X", "Y", "Z" in the axes' colours, "Speed: " and what the view shows ("Height: ", "Width: ", "Flow: ", "Fan: ", "Temperature: ", "Tool: "); unfolded, a table of everything about the move | l.393–791 | **added**: the two lines. **not yet**: the table |
 | The objects under the print, seen through (0.2), in their filaments' colours | `load_shells` l.2752, `render_shells` l.3269 | **added**. Until a plate is sliced they are all that is shown of it |
@@ -5189,7 +5192,7 @@ nothing).
 | | Tool panel opacity, selection highlight | not yet: the tool panels and the selection are drawn one way |
 | | "Orbit speed multiplier" (`camera_orbit_mult`, 0.05 to 2) | built |
 | | "Default preview view type" (`preview_default_view_type`): Automatic, Last used, a view type | built: a project's Preview opens in it (Automatic: Filament for a print in several filaments, Line Type otherwise; Last used: the one last picked, kept as `preview_last_view_type`); one picked by hand stays with the project. Only the view types Preview has are offered |
-| | "Dim lower layers…", "Dimmed layer brightness" | not yet: Preview draws every layer alike |
+| | "Dim lower layers…", "Dimmed layer brightness" | **added** |
 | | "Show splash screen", "Show Tip of the day…", "Check for new versions…", "Update channel", "Sign in to my Snapmaker account…" | not shown: no splash, no tips, no network calls, no account |
 | | "Flushing volumes: Auto-calculate every time when the filament is changed." (`auto_calculate_when_filament_change`, on) | built, under "Presets" with the next (section 2, "Flushing volumes") |
 | | "Multi-device Management…", "Show the step mesh parameter setting dialog." | the second built (section 3, "Import"); the first not shown: no multi-device |

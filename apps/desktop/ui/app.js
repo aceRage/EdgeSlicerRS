@@ -2069,7 +2069,7 @@ function showLegend() {
   // In 3D the legend's rows are the 3D view's own (gl/stage.js).
   const own = stage3d.active ? stage3d.legend(mine, summary, filamentColour) : null;
   const types = own ? own.types : Object.keys(viewTypes);
-  if (mine.viewType === null && summary) mine.viewPicked = mine.viewType = Prefs.defaultViewType((summary.filaments || []).length);
+  if (mine.viewType === null && summary) mine.viewPicked = mine.viewType = Prefs.defaultViewType((summary.filaments || []).length, summary.view);
   // What was picked outlives a slice (GCodeViewer.cpp
   // `apply_default_view_type`): while the new print is still being read
   // there may be no such view, so it is shown again once there is.

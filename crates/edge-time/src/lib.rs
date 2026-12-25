@@ -279,6 +279,37 @@ impl Estimate {
     }
 }
 
+/// How fast one straight move is really made: it speeds up from `entry` to
+/// `cruise`, goes on at that, and slows down to `exit`. An arc is as many as
+/// it is cut into, and they follow one another as the file has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    /// Counting from 1.
+    pub line: u32,
+    /// How long it is, in mm: of the nozzle's way, or of filament where only
+    /// that moves.
+    pub distance: f32,
+    /// In mm/s.
+    pub entry: f32,
+    pub cruise: f32,
+    pub exit: f32,
+    /// How far into it `cruise` is reached and how far it is kept, in mm.
+    pub reached: f32,
+    pub slowing: f32,
+}
+
+/// [`estimate`], and how fast each move is made.
+pub fn estimate_speeds(gcode: &str, limits: &Limits, model: Model) -> (Estimate, Vec<Stretch>) {
+    let mut told = Vec::new();
+    let estimate = planned(
+        std::iter::once((gcode, true)),
+        limits,
+        model,
+        Some(&mut told),
+    );
+    (estimate, told)
+}
+
 /// Something that plans moves and says how long each line took.
 pub(crate) trait Planner {
     /// A move by `delta` (x, y, z, e in mm) at `feed` mm/s, read from `line`.
@@ -310,9 +341,24 @@ pub fn estimate_pieces<T: AsRef<str>>(
     limits: &Limits,
     model: Model,
 ) -> Estimate {
+    planned(pieces, limits, model, None)
+}
+
+fn planned<T: AsRef<str>>(
+    pieces: impl Iterator<Item = (T, bool)>,
+    limits: &Limits,
+    model: Model,
+    told: Option<&mut Vec<Stretch>>,
+) -> Estimate {
     let (mut by_line, firmware) = match model {
-        Model::Reference => reader::read_pieces(pieces, limits, model, marlin::Marlin::new(limits)),
-        Model::Klipper => reader::read_pieces(pieces, limits, model, klipper::Klipper::new(limits)),
+        Model::Reference => {
+            let planner = marlin::Marlin::telling(limits, told);
+            reader::read_pieces(pieces, limits, model, planner)
+        }
+        Model::Klipper => {
+            let planner = klipper::Klipper::telling(limits, told);
+            reader::read_pieces(pieces, limits, model, planner)
+        }
     };
     for (line, seconds) in &firmware {
         by_line[*line] += seconds;
