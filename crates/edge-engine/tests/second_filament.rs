@@ -16,10 +16,6 @@ use edge_mesh::{Mesh, primitives::cuboid};
 /// and why that is no fault.
 const LEFT_OUT: &[(&str, &[&str])] = &[
     (
-        "read by the reference only where rack hotends count as extruders (`handle_hotend_as_extruder`), which is said as not followed",
-        &["min_temperature_when_ec"],
-    ),
-    (
         "names, colours and prices, said in the file's comments alone, and how lists are laid out",
         &[
             "default_filament_colour",
@@ -72,6 +68,7 @@ const LEFT_OUT: &[(&str, &[&str])] = &[
             "filament_ramming_volumetric_speed_nc",
             "filament_retract_length_nc",
             "filament_side_pin",
+            "min_temperature_when_ec",
         ],
     ),
     (

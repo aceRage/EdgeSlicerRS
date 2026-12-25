@@ -166,6 +166,36 @@ impl Tree {
         best.map(|(_, at)| at)
     }
 
+    /// The triangles nearer to a point than `radius`, in order
+    /// (`all_triangles_in_radius`).
+    pub fn within(&self, point: [f64; 3], radius: f64) -> Vec<usize> {
+        let far = radius * radius;
+        let mut found = Vec::new();
+        let mut stack: Vec<u32> = if self.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![0]
+        };
+        while let Some(at) = stack.pop() {
+            let node = self.nodes[at as usize];
+            if box_distance_sqr(&node, point) >= far {
+                continue;
+            }
+            if node.count == 0 {
+                stack.push(node.at);
+                stack.push(at + 1);
+                continue;
+            }
+            for &triangle in &self.order[node.at as usize..(node.at + node.count) as usize] {
+                if point_triangle_distance_sqr(point, &self.corners[triangle as usize]) < far {
+                    found.push(triangle as usize);
+                }
+            }
+        }
+        found.sort_unstable();
+        found
+    }
+
     /// The point of the mesh nearest `point`, the triangle it is on and
     /// that triangle's normal (unit, by its winding); `get_closest_point`.
     pub fn closest_point(&self, point: [f64; 3]) -> Option<([f64; 3], usize, [f64; 3])> {

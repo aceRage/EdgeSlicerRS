@@ -234,7 +234,7 @@ async function itemEdit(op) {
 function showRanges(objectId) {
   const object = sceneObject(objectId);
   const ranges = (object && object.ranges) || [];
-  if (!ranges.length) { showNoPages(OBJECT_WORDS.noRanges); return; }
+  if (!ranges.some((range) => !range.pattern)) { showNoPages(OBJECT_WORDS.noRanges); return; }
   for (const id of ['process-tools', 'process-tabs', 'process-flows', 'process-search', 'process-found', 'process-refused', 'process-none', 'process-reset']) $(id).hidden = true;
   const height = (value, label, commit) => {
     const input = el('input', { type: 'text', className: 'number', value: String(value), autocomplete: 'off', spellcheck: false });
@@ -269,7 +269,8 @@ function showRanges(objectId) {
       tool(OBJECT_WORDS.removeRange, 'M4,8h8', () => itemEdit({ op: 'range_delete', object: objectId, range: at })),
       tool(OBJECT_WORDS.addRange, 'M4,8h8M8,4v8', () => itemEdit({ op: 'range_add', object: objectId, range: at })));
   });
-  $('process-page').replaceChildren(el('div', { className: 'process-page range-page' }, ...rows));
+  // Those a color pattern made are changed with it.
+  $('process-page').replaceChildren(el('div', { className: 'process-page range-page' }, ...rows.filter((_, at) => !ranges[at].pattern)));
 }
 
 // "Height range Modifier" (GUI_Factories.cpp
@@ -278,7 +279,7 @@ function showRanges(objectId) {
 // selected and the section shows "Objects".
 async function heightRange(objectId, ids) {
   const object = sceneObject(objectId);
-  if (object && !(object.ranges || []).length) {
+  if (object && !(object.ranges || []).some((range) => !range.pattern)) {
     const project = state.project;
     window.EdgeGL.edit.take(await call('scene_edit', { project: project.id, op: 'range_add', object: objectId }));
   }

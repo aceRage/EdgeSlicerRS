@@ -8,6 +8,7 @@ pub mod filaments;
 mod legacy;
 pub mod mixed;
 mod preset_options;
+pub mod print_mode;
 mod ranges;
 mod settings;
 pub mod user;
@@ -21,6 +22,7 @@ pub use defaults::{
 };
 pub use legacy::{renamed, settle_nil, stands_for, unread};
 pub use preset_options::preset_options;
+pub use print_mode::{PrintMode, PrintModeKind};
 pub use ranges::{OutOfRange, Range, out_of_range, range_of};
 pub use settings::{FloatOrPercent, Reads, Settings, Value, float_number, plain_number};
 pub use user::{UserPreset, UserPresets};

@@ -2689,7 +2689,6 @@ pub(crate) mod tests {
             fuzzy_painted: Vec::new(),
             settings: None,
             unread: Vec::new(),
-            precise_seams: false,
             own: vec![OwnObject {
                 object: 1,
                 name: "second".into(),
@@ -2741,7 +2740,6 @@ pub(crate) mod tests {
             fuzzy_painted: Vec::new(),
             settings: None,
             unread: Vec::new(),
-            precise_seams: false,
             own: Vec::new(),
             objects: vec![cube(0.0), cube(15.0)],
             middles: Vec::new(),

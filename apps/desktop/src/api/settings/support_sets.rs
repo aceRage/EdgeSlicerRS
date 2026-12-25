@@ -5,8 +5,8 @@
 //! reads and writes. It names the interface's filament by its type, which
 //! becomes a filament of the project when the set is applied.
 //!
-//! Not here: the "Support groups" window, and with it "Apply to Groups".
-//! The reference's list for a second account folder, whose sets are
+//! Parts of an object hold a set's values as a support group
+//! (support_groups.rs). The reference's list for a second account folder, whose sets are
 //! "(shared)", has nothing to list: this app has the one folder.
 
 use std::{
@@ -42,7 +42,7 @@ const VERSION: i64 = 1;
 /// The interface printed with what the part is printed with.
 const SAME: &str = "same";
 const SOLUBLE: &str = "soluble";
-const INTERFACE_FILAMENT: &str = "support_interface_filament";
+pub(super) const INTERFACE_FILAMENT: &str = "support_interface_filament";
 
 /// What a set may hold (`support_set_keys`): the object's and the
 /// regions' settings of the category "Support", without those that do not
@@ -182,8 +182,8 @@ const TYPES: [&str; 12] = [
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Set {
-    name: String,
+pub(in crate::api) struct Set {
+    pub(super) name: String,
     description: String,
     created: String,
     app_version: String,
@@ -366,8 +366,28 @@ fn page_value(key: &str, value: &str) -> Option<String> {
     .ok()
 }
 
-fn missing(name: &str) -> String {
+pub(super) fn missing(name: &str) -> String {
     fill(&tr("There is no support set named \"%1%\"."), &[&name])
+}
+
+/// A set's settings as a project keeps them, with the project's filament
+/// its interface's type stands for (`support_set_apply_to`), and what to
+/// say where it has none of it.
+pub(super) fn resolved(set: &Set, settled: &Settings) -> (Vec<(String, String)>, Option<String>) {
+    let (slot, warning) = interface_filament(&set.interface_filament, settled);
+    let mut wanted: Vec<(String, String)> = (set.values.iter())
+        .filter(|(key, _)| key.as_str() != INTERFACE_FILAMENT)
+        .filter_map(|(key, value)| {
+            let value = match option(key) {
+                Some(option) => stored(option, &page_value(key, value)?),
+                // On no page (`support_interface_loop_pattern`).
+                None => value.clone(),
+            };
+            Some((key.clone(), value))
+        })
+        .collect();
+    wanted.push((INTERFACE_FILAMENT.to_owned(), slot.to_string()));
+    (wanted, warning)
 }
 
 /// A question for the page to ask before the call is made again.
@@ -396,7 +416,7 @@ impl Session {
         (lock(&self.state).users.dir.as_ref()).map(|dir| dir.join(FOLDER))
     }
 
-    fn support_sets_kept(&self) -> Vec<Set> {
+    pub(in crate::api) fn support_sets_kept(&self) -> Vec<Set> {
         (self.support_set_folder()).map_or_else(Vec::new, |folder| sets_in(&folder))
     }
 
@@ -638,7 +658,9 @@ impl Session {
     }
 
     /// Writes the edit window's values back to its set. No project is
-    /// changed.
+    /// changed here: with `apply` ("Apply to Groups"), `applied` is what to
+    /// say once the page has made the `support_group_apply` edit, where the
+    /// project has groups of the set (Tab.cpp `on_support_set_edit`).
     fn support_set_change(&self, args: &Value) -> Result<Value, String> {
         let mut set = self.support_set_named(args)?;
         for (key, value) in args["values"].as_object().into_iter().flatten() {
@@ -656,7 +678,19 @@ impl Session {
         let text = tr(
             "Saved changes to \"%1%\". The current project is unchanged - use Apply to put them to work.",
         );
-        Ok(self.support_sets(Some(fill(&text, &[&set.name]))))
+        let mut answer = self.support_sets(Some(fill(&text, &[&set.name])));
+        if args["apply"].as_bool() == Some(true) {
+            let file = {
+                let state = lock(&self.state);
+                state.projects[state.target(args)?].file.clone()
+            };
+            if file.is_some_and(|file| super::support_groups::has_group(&file.model, &set.name)) {
+                let text =
+                    tr("Saved changes to \"%1%\" and applied them to the groups that use it.");
+                answer["applied"] = json!(fill(&text, &[&set.name]));
+            }
+        }
+        Ok(answer)
     }
 
     /// Deletes a set's file, once that is answered.

@@ -7,10 +7,11 @@
 use edge_config::Settings;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_gcode::TowerVisit;
-use edge_geom::Point2;
+use edge_geom::{Point2, Polygon};
 use edge_tower::{Block, Change, Stand, Tower, TowerLayer, TowerSettings, type1};
 
-use crate::Failure;
+use crate::nozzle_process::Laying;
+use crate::{Failure, Names};
 
 /// The tower planned and laid: its layers, as the other towers give
 /// them, and each layer's visits in the order they are made.
@@ -19,9 +20,62 @@ pub(crate) struct Laid {
     pub visits: Vec<Vec<TowerVisit>>,
 }
 
+/// The tower in slabs of a plate printed in layers of `layer_height`:
+/// `laying` is what each filament's nozzle lays as one, and `beside` whether
+/// anything else prints on its first layer (Print.cpp `_make_wipe_tower`).
+pub(crate) fn slabs(laying: &[Laying], layer_height: f64, beside: bool) -> type1::Slabs {
+    type1::Slabs {
+        grid: layer_height as f32,
+        foundation: beside,
+        ladders: (laying.iter())
+            .map(|own| type1::Ladder {
+                min: own.range.min as f32,
+                max: own.range.max as f32,
+                band: own.size.max(1),
+            })
+            .collect(),
+    }
+}
+
+/// Refuses by its name what the tower is not laid right with in slabs:
+/// `tools` are the filaments (from 1) that print. On a tower that is laid on
+/// every layer, or sunk where nothing changes, the reference has every
+/// nozzle lay each of the plate's layers, however thin (`merged_fill_active`).
+pub(crate) fn check_slabs(
+    settings: &Settings,
+    laying: &[Laying],
+    tools: &[usize],
+    layer_height: f64,
+    names: Names,
+) -> Result<(), Failure> {
+    let all: Vec<usize> = (1..=laying.len()).collect();
+    let types = settings.texts("filament_type").unwrap_or_default();
+    let soft = |tool: &usize| {
+        (tool.checked_sub(1).and_then(|at| types.get(at))).is_some_and(|kind| kind.contains("TPU"))
+    };
+    let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
+    let what = if settings.text("timelapse_type") == Some("1") {
+        "a Bambu Lab prime tower under a smooth timelapse"
+    } else if on("wipe_tower_no_sparse_layers") {
+        "a Bambu Lab prime tower with \"No sparse layers\""
+    } else if tools.iter().any(soft) {
+        "a Bambu Lab prime tower for a TPU filament"
+    } else {
+        return Ok(());
+    };
+    Err(crate::nozzle_process::not_with_slabs(
+        laying,
+        &all,
+        layer_height,
+        what,
+        names,
+    ))
+}
+
 /// The lines a visit lays, in mm on the bed: every extruding move of its
-/// text, an arc by its ends.
-fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow) -> Vec<ExtrusionPath> {
+/// text, an arc by its ends. With `by_tags` they are as wide and high as the
+/// text says, for a tower in slabs, else as `flow` is.
+fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow, by_tags: bool) -> Vec<ExtrusionPath> {
     let word = |line: &str, letter: char| -> Option<f64> {
         line.split_whitespace()
             .skip(1)
@@ -31,7 +85,8 @@ fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow) -> Vec<ExtrusionPath> {
     let mut at: Option<(f64, f64)> = None;
     let mut run: Vec<Point2> = Vec::new();
     let point = |(x, y): (f64, f64)| Point2::from_mm(x + origin[0], y + origin[1]);
-    let close = |run: &mut Vec<Point2>, paths: &mut Vec<ExtrusionPath>| {
+    let (mut flow, mut width) = (flow, flow.width);
+    let close = |run: &mut Vec<Point2>, paths: &mut Vec<ExtrusionPath>, flow: Flow| {
         if run.len() >= 2 {
             paths.push(ExtrusionPath {
                 points: std::mem::take(run),
@@ -44,10 +99,22 @@ fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow) -> Vec<ExtrusionPath> {
         run.clear();
     };
     for line in gcode.lines() {
+        let tag = |name: &str| -> Option<f64> {
+            let value = line.strip_prefix(name).filter(|_| by_tags)?;
+            value.trim().parse().ok().filter(|value| *value > 0.0)
+        };
+        let new_width = tag("; LINE_WIDTH: ");
+        let new_height = tag("; LAYER_HEIGHT: ");
+        if new_width.is_some() || new_height.is_some() {
+            close(&mut run, &mut paths, flow);
+            width = new_width.unwrap_or(width);
+            let height = new_height.unwrap_or(flow.height);
+            flow = Flow::new(width, height, flow.nozzle_diameter).unwrap_or(flow);
+        }
         let code = line.split(';').next().unwrap_or("").trim();
         if !(code.starts_with("G1 ") || code.starts_with("G2 ") || code.starts_with("G3 ")) {
             if line == "[change_filament_gcode]" {
-                close(&mut run, &mut paths);
+                close(&mut run, &mut paths, flow);
                 at = None;
             }
             continue;
@@ -66,11 +133,11 @@ fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow) -> Vec<ExtrusionPath> {
             }
             run.push(point(to));
         } else {
-            close(&mut run, &mut paths);
+            close(&mut run, &mut paths, flow);
         }
         at = Some(to);
     }
-    close(&mut run, &mut paths);
+    close(&mut run, &mut paths, flow);
     paths
 }
 
@@ -83,7 +150,8 @@ fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow) -> Vec<ExtrusionPath> {
 /// onto the other one rams the outgoing filament on the tower first.
 /// `flush`, with `flush_into_prime_tower`, is what each layer's changes from
 /// one filament to another flush, in mm³, which the tower then takes
-/// (Print.cpp `_make_wipe_tower`, `plan_toolchange_flush`).
+/// (Print.cpp `_make_wipe_tower`, `plan_toolchange_flush`). With `slabs`
+/// each nozzle lays it in slabs of its own (`set_multi_diameter_print`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
     settings: &Settings,
@@ -95,6 +163,7 @@ pub(crate) fn plan(
     start_tool: usize,
     nozzles: Option<&edge_gcode::NozzleMap>,
     flush: Option<&[Vec<f32>]>,
+    slabs: Option<type1::Slabs>,
 ) -> Result<Laid, Failure> {
     let count = changes.len();
     let mut tower = Tower {
@@ -117,6 +186,7 @@ pub(crate) fn plan(
     // The tower interface options are left out, said in a note by
     // `TowerSettings::from_settings`.
     t1.edge_interface = false;
+    t1.slabs = slabs;
     // Its loops for the time they take, where one filament prints.
     t1.time_loops = tower_settings.time_loops;
     // Where the pipeline put the tower (moved onto the bed when its
@@ -207,24 +277,23 @@ pub(crate) fn plan(
     // 3 mm right of the tower's first layer, brim included, else 3 mm left
     // of it, within X 100 to 250 (Bambu's numbers for its 350 mm beds),
     // else X 110.
-    let [a, b, c, d] = planned.mesh_bottom()?;
     let (x, y) = (f64::from(t1.x), f64::from(t1.y));
-    tower.mesh_bottom = Some([x + a, y + b, x + c, y + d]);
+    let stands: Vec<(f64, f64)> = (planned.mesh_bottom()?.into_iter())
+        .map(|(along, up)| (x + along, y + up))
+        .collect();
+    tower.mesh_bottom = Some(stands.iter().fold(
+        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+        |[a, b, c, d], (x, y)| [a.min(*x), b.min(*y), c.max(*x), d.max(*y)],
+    ));
+    // The skirt and the first layer's hull go round the same.
+    tower.corners = Some(Polygon {
+        points: (stands.iter())
+            .map(|(x, y)| Point2::from_mm(*x, *y))
+            .collect(),
+    });
     // The brim as laid: whole loops and half a spacing
     // (`m_wipe_tower_brim_width_real`).
-    let brim = {
-        let first = planned
-            .first_layer
-            .min(planned.layers.len().saturating_sub(1));
-        let height = planned.layers.get(first).map_or(0.2, |layer| layer.height);
-        let spacing = planned.line_width - height * (1.0 - std::f32::consts::FRAC_PI_4);
-        let loops = planned.brim_loops(first);
-        if loops > 0 {
-            f64::from(loops as f32 * spacing + spacing / 2.0)
-        } else {
-            0.0
-        }
-    };
+    let brim = f64::from(planned.laid_brim());
     let wipe_avoid_x = {
         let (width, _) = planned.footprint();
         let right = origin[0] + f64::from(width) + brim + 3.0;
@@ -278,8 +347,11 @@ pub(crate) fn plan(
         };
         // A run of layers with no tool change laid as one is as thick as
         // they are together.
-        let height = match t1.combine_sparse {
-            true => f64::from(planned.layers[index].height),
+        let height = match t1.combine_sparse || planned.merged.active {
+            true => {
+                let own = planned.layers[index].height;
+                f64::from(planned.merged.layer_height(index, own))
+            }
             false => heights[index],
         };
         let flow = Flow::new(
@@ -322,10 +394,10 @@ pub(crate) fn plan(
                         "G1 X{} Y{}\n{}",
                         ramming.start_pos.0, ramming.start_pos.1, ramming.gcode
                     );
-                    lines_of(&from, origin, ramming_flow)
+                    lines_of(&from, origin, ramming_flow, t1.slabs.is_some())
                 })
                 .unwrap_or_default();
-            lines.extend(lines_of(&visit.gcode, origin, flow));
+            lines.extend(lines_of(&visit.gcode, origin, flow, t1.slabs.is_some()));
             if visit.is_tool_change {
                 out.changes.push(Block {
                     lines,
@@ -361,14 +433,18 @@ pub(crate) fn plan(
                         start: bed(ramming.start_pos),
                         end: bed(ramming.end_pos),
                         wipe_path: ramming.wipe_path.iter().map(|p| bed(*p)).collect(),
+                        cools: ramming.cools,
                     }
                 }),
             });
         }
     }
-    // The ground it takes: its first layer's lines, out to their edges.
-    let half = f64::from(planned.line_width) / 2.0;
-    let first = (members.get(planned.first_layer).into_iter().flatten())
+    // The ground it takes: its first layer's lines, out to their edges. In
+    // slabs the wall on the bed may be drawn on a layer above.
+    let on_bed = planned.first_layer..=planned.base_wall().unwrap_or(planned.first_layer);
+    let half = planned.wall_widths.get(*on_bed.end()).copied();
+    let half = f64::from(half.unwrap_or(planned.line_width)) / 2.0;
+    let first = (on_bed.filter_map(|index| members.get(index)).flatten())
         .map(|member| &tower.layers[*member]);
     tower.footprint = first
         .flat_map(|layer| {

@@ -64,7 +64,6 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
         settings: project.cloned(),
         unread: Vec::new(),
         custom_gcode: None,
-        precise_seams: false,
         own: Vec::new(),
         objects: Vec::new(),
         middles: Vec::new(),

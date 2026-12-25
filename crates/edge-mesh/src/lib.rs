@@ -1,5 +1,6 @@
 //! Indexed triangle meshes and the file formats that produce them.
 
+pub mod airbrush;
 pub mod boolean;
 pub mod connector;
 pub mod cut;

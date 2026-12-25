@@ -131,6 +131,48 @@ fn an_objects_a_parts_and_a_ranges_settings_are_saved_and_read_back() {
     assert!(std::fs::read(&plain).unwrap() == std::fs::read(&untouched).unwrap());
 }
 
+/// "Color Pattern...": the ranges go in the file as any do, and the record
+/// beside them by its object's place.
+#[test]
+fn a_color_pattern_is_saved_with_its_ranges() {
+    let mut model = twopart();
+    let object = model.objects()[0].id();
+    let pattern = edge_engine::HeightPattern {
+        band: 1.0,
+        repeat: 1,
+        sequence: vec![2, 1],
+        snap: true,
+        ..Default::default()
+    };
+    let grid = edge_engine::PatternGrid {
+        layer_height: 0.2,
+        tops: (1..=20).map(|layer| f64::from(layer) * 0.2).collect(),
+        height: 4.0,
+    };
+    let made = edge_engine::expand_pattern(&pattern, &grid, 2)
+        .unwrap()
+        .made;
+    model
+        .set_height_pattern(None, object, pattern, made)
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pattern.3mf");
+    model.save(&file, &saving(&model), None).unwrap();
+    let again = Model::open(&file).unwrap();
+    let (held, read) = (&model.objects()[0], &again.objects()[0]);
+    assert_eq!(read.layer_ranges(), held.layer_ranges());
+    assert_eq!(read.layer_ranges().len(), 2);
+    assert_eq!(read.height_patterns(), held.height_patterns());
+    assert_eq!(read.height_patterns()[0].id, 1);
+
+    model.remove_height_pattern(None, object, 1, true).unwrap();
+    model.save(&file, &saving(&model), None).unwrap();
+    assert_eq!(
+        entry(&file, "Metadata/edgeslicer_height_patterns.json"),
+        None
+    );
+}
+
 #[test]
 fn a_bare_models_object_given_a_setting_keeps_its_name() {
     let dir = tempfile::tempdir().unwrap();

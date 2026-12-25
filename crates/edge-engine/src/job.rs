@@ -506,12 +506,6 @@ fn prepare_at(
     let mut remarks: Vec<String> = replaced.into_iter().map(str::to_owned).collect();
     remarks.extend(missing.unwrap_or_default());
     remarks.extend(loaded.unread.iter().cloned());
-    if loaded.precise_seams {
-        remarks.push(
-            "the project has Precise Seam parts, which are not followed: their seams are placed as any other's, by seam_position"
-                .to_owned(),
-        );
-    }
     // As many filaments as the model prints in or presets were named for.
     let described = filaments.max(named);
     let filament = chosen.filaments.last().map(|(last, _)| {
@@ -872,26 +866,6 @@ pub fn prepare_noted(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_project_with_precise_seam_parts_says_they_are_not_followed() {
-        let loaded = |precise_seams: bool| {
-            let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
-                [0.0; 3], [10.0; 3],
-            ));
-            let mut loaded = crate::load::lone(std::path::Path::new("cube.3mf"), cube).unwrap();
-            loaded.precise_seams = precise_seams;
-            loaded
-        };
-        let said = |loaded: Loaded| {
-            let job = prepare(loaded, &Chosen::default(), &Overrides::default()).unwrap();
-            (job.remarks.iter())
-                .filter(|remark| remark.contains("Precise Seam"))
-                .count()
-        };
-        assert_eq!(said(loaded(false)), 0);
-        assert_eq!(said(loaded(true)), 1);
-    }
 
     /// A person's own preset is named with the one it inherits, a vendor's
     /// is not, and one not chosen stays as the project has it.

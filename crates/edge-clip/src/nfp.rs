@@ -134,7 +134,10 @@ pub fn nfp_convex(stationary: &Polygon, orbiter: &Polygon) -> Polygon {
 
 /// The places for `orbiter`'s reference vertex that keep it wholly inside
 /// the box `bed` (`[min_x, min_y, max_x, max_y]`): libnest2d's
-/// `nfpInnerRectBed`. None when it is wider or deeper than the bed.
+/// `nfpInnerRectBed`, from its top left corner and clockwise as there: the
+/// corner a free region's outline starts at goes by it, and with that which
+/// side the reference leaves out of its search. None when it is wider or
+/// deeper than the bed.
 pub fn inner_fit_rectangle(bed: [Coord; 4], orbiter: &Polygon) -> Option<Polygon> {
     let reference = reference_vertex(orbiter)?;
     let (mut x0, mut y0, mut x1, mut y1) = (Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN);
@@ -152,19 +155,19 @@ pub fn inner_fit_rectangle(bed: [Coord; 4], orbiter: &Polygon) -> Option<Polygon
         points: vec![
             Point2 {
                 x: bed[0] + left,
-                y: low,
-            },
-            Point2 {
-                x: bed[2] + right,
-                y: low,
+                y: high,
             },
             Point2 {
                 x: bed[2] + right,
                 y: high,
+            },
+            Point2 {
+                x: bed[2] + right,
+                y: low,
             },
             Point2 {
                 x: bed[0] + left,
-                y: high,
+                y: low,
             },
         ],
     })
@@ -250,7 +253,7 @@ mod tests {
         let fit = inner_fit_rectangle([0, 0, 100, 50], &orbiter).unwrap();
         // The reference vertex (20, 10) runs from 20 to 90 across and
         // from 10 to 50 up.
-        assert_eq!(fit, polygon(&[(20, 10), (90, 10), (90, 50), (20, 50)]));
+        assert_eq!(fit, polygon(&[(20, 50), (90, 50), (90, 10), (20, 10)]));
         assert!(inner_fit_rectangle([0, 0, 25, 50], &orbiter).is_none());
     }
 }

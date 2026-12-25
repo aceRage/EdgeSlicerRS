@@ -71,11 +71,13 @@
           if (parts.length > 1) parts.forEach((part, at) => out.push({ object, index, copies: here, child: true, part, number: at + 1 }));
           // Its height ranges under "Layers" (ObjectDataViewModel.cpp
           // `ObjectDataViewModelNode` of `itLayerRoot`, `itLayer`).
+          // Those a "Color Pattern..." made are its row's.
           const ranges = object.ranges || [];
-          if (ranges.length) {
+          if (ranges.some((range) => !range.pattern)) {
             out.push({ object, index, copies: here, child: true, layers: true });
-            ranges.forEach((range, at) => out.push({ object, index, copies: here, child: true, range, number: at }));
+            ranges.forEach((range, at) => { if (!range.pattern) out.push({ object, index, copies: here, child: true, range, number: at }); });
           }
+          for (const pattern of window.ColorPattern.patterns(object.id)) out.push({ object, index, copies: here, child: true, pattern });
           // An object with several copies lists each under it.
           if (all.length > 1) here.forEach((copy) => out.push({ object, index, copies: [copy], child: true, number: all.indexOf(copy) + 1 }));
         });
@@ -150,6 +152,7 @@
       const ids = row.copies.map((copy) => copy.id);
       if (row.part) return this.partRow(row, ids, swatch);
       if (row.layers || row.range) return this.rangeRow(row, ids, swatch);
+      if (row.pattern) return this.patternRow(row, ids);
       const label = row.child ? `Instance ${row.number}` : (row.object.name || project.file || t('Object'));
       const printable = row.copies.every((copy) => copy.printable);
       const eye = el('button', { type: 'button', className: 'icon tool obj-print', title: t('Printable'), textContent: printable ? '●' : '○' });
@@ -206,6 +209,8 @@
       const name = el('button', { type: 'button', className: 'obj-name', title: `${label}\n${kind}` }, icon(KIND_ICONS[part.kind] || KIND_ICONS.part), el('span', { className: 'obj-label', textContent: label }));
       const warn = GL.meshTools ? GL.meshTools.warning(part.errors) : null;
       if (warn) name.prepend(warn);
+      const badge = window.SupportGroups.badge(part);
+      if (badge) name.append(badge);
       const node = el('div', { className: `obj-row child part${part.kind === 'part' ? '' : ' helper'}` }, this.named(name, part.settings, { object: row.object.id, part: part.id }), el('span'));
       name.addEventListener('click', (event) => this.pick(node, event));
       name.addEventListener('dblclick', () => this.renamePart(row.object.id, part.id));
@@ -293,6 +298,25 @@
       node.dataset.copies = ids.join(',');
       node.dataset.object = String(row.object.id);
       node.dataset.range = row.layers ? 'layers' : String(row.number);
+      return node;
+    },
+
+    // A "Color Pattern..." of an object: what it is and what is wrong with
+    // it; selected, the scene shows its bands. Opened with a double click or
+    // Enter, its menu with the right button.
+    patternRow(row, ids) {
+      const { el } = this.host;
+      const { id, label, well } = row.pattern;
+      const name = el('button', { type: 'button', className: `obj-name${well ? '' : ' warned'}`, title: label }, el('span', { className: 'obj-label', textContent: label }));
+      const node = el('div', { className: 'obj-row child pattern' }, name);
+      name.addEventListener('click', () => { this.pickRange({ object: row.object.id, pattern: id }, ids); GL.edit.stage.frame(); });
+      name.addEventListener('dblclick', () => window.ColorPattern.edit(row.object.id, id));
+      name.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); window.ColorPattern.edit(row.object.id, id); } });
+      name.addEventListener('contextmenu', (event) => { event.preventDefault(); window.ColorPattern.menu(event.clientX, event.clientY, row.object.id, row.pattern); });
+      node.setAttribute('role', 'treeitem');
+      node.dataset.copies = ids.join(',');
+      node.dataset.object = String(row.object.id);
+      node.dataset.range = `pattern ${id}`;
       return node;
     },
 
@@ -386,6 +410,8 @@
     // Shows which rows are selected, without drawing them anew.
     mark() {
       if (!this.node || !GL.edit) return;
+      window.SupportGroups.refresh();
+      window.ColorPattern.refresh();
       const selection = GL.edit.stage.selection();
       const parts = GL.edit.stage.parts();
       // A height range stays selected while its object alone is.
@@ -400,7 +426,7 @@
         const ids = row.dataset.copies.split(',').map(Number);
         let on;
         if (row.dataset.range) {
-          on = Boolean(range) && String(range.object) === row.dataset.object && (range.layers ? row.dataset.range === 'layers' : row.dataset.range === String(range.range));
+          on = Boolean(range) && String(range.object) === row.dataset.object && row.dataset.range === (range.layers ? 'layers' : range.pattern ? `pattern ${range.pattern}` : String(range.range));
         } else if (range) {
           on = false;
         } else {

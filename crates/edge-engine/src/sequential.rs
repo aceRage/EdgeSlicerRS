@@ -556,7 +556,6 @@ mod tests {
             fuzzy_painted: Vec::new(),
             settings: None,
             unread: Vec::new(),
-            precise_seams: false,
             own: Vec::new(),
             objects: vec![tall.clone(), short.clone()],
             middles: Vec::new(),

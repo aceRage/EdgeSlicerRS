@@ -413,6 +413,36 @@ fn by_object_on_two_nozzles_each_finds_its_filament_as_it_is_written_for() {
     }
 }
 
+/// Where the change G-code tells the printer how far the filament it goes to
+/// is pulled back, two filaments on one extruder share that, on two each has
+/// its own; and a block that starts after a change ends pulled back by the
+/// change's extra too, which is pushed on inside it.
+#[test]
+fn what_a_change_pulls_back_and_more_is_found_by_the_next_copy() {
+    let change = PLAIN_CHANGE.replace(r"\nG1 Z", r"\n;R[new_extruder_retracted_length]\nG1 Z");
+    assert_ne!(change, PLAIN_CHANGE);
+    let lengths = r#""filament_retract_length_toolchange": ["2", "3"],
+        "filament_retract_restart_extra_toolchange": ["0.2", "0.3"]"#;
+    for blocks in [
+        [(1, 2, 0.8), (1, 2, 0.8), (1, 2, 1.0)],
+        [(1, 2, 1.0), (2, 2, 1.0), (1, 1, 1.0)],
+        [(1, 1, 1.0), (1, 2, 1.0), (2, 2, 1.0)],
+    ] {
+        for (map, shared) in [(["1", "2"], false), (["2", "2"], true)] {
+            for sequence in ["by layer", "by object"] {
+                let set = format!(
+                    r#"{{{change}, {lengths}, "filament_map": ["{}", "{}"],
+                        "filament_map_mode": "Manual", "time_lapse_gcode": "",
+                        "print_sequence": "{sequence}"}}"#,
+                    map[0], map[1],
+                );
+                let text = gcode(&H2D, &blocks, 10.0, &set);
+                skipped(&text, shared, same_print);
+            }
+        }
+    }
+}
+
 /// The order set for a range of layers is each copy's own, and holds from
 /// its own second layer on whatever filament the last one ended in.
 #[test]

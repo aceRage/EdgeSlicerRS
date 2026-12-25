@@ -36,7 +36,7 @@ use std::{
 };
 
 use edge_engine::{
-    Mesh, PaintKind, PartKind, Shape,
+    Mesh, PaintKind, PartKind, Shape, Sprayed,
     raycast::Tree,
     selector::{
         Affine, Clip, Cursor, Selector, Shape as Brush, Topology,
@@ -49,14 +49,16 @@ use super::{File, Session, Work, edit::push_step, lock, needed, whole};
 
 mod auto_seam;
 mod overhang_rule;
+mod spray;
 
 /// The calls answered here as JSON.
-pub(super) const JSON: [&str; 5] = [
+pub(super) const JSON: [&str; 6] = [
     "paint_open",
     "paint_close",
     "overhang_rule",
     "seam_auto",
     "seam_auto_cancel",
+    "spray_cost",
 ];
 /// The calls answered here in bytes.
 pub(super) const BYTES: [&str; 2] = ["paint_mesh", "paint_event"];
@@ -112,6 +114,8 @@ pub(super) struct Painter {
     gap: Option<f32>,
     /// "Spread" while it is held.
     spread: Option<Held>,
+    /// What was sprayed with the Airbrush and is not yet in the model.
+    spray: spray::Spray,
 }
 
 /// A press of "Spread" (`SpreadPress`): the part it grows on, and that
@@ -408,6 +412,7 @@ impl Session {
             }
             "overhang_rule" => self.overhang_rule(args),
             "seam_auto" => self.seam_auto(args),
+            "spray_cost" => self.spray_cost(args),
             "seam_auto_cancel" => {
                 self.seam_auto_cancel();
                 Ok(json!({}))
@@ -522,6 +527,14 @@ impl Session {
             fill_part: None,
             gap: None,
             spread: None,
+            spray: spray::Spray::default(),
+        };
+        let airbrush = match kind {
+            PaintKind::Color => json!({
+                "state": painter.spray_state(),
+                "printer": spray::tidy(self.printer_nozzle(stage.id)),
+            }),
+            _ => Value::Null,
         };
         let auto = match kind {
             PaintKind::Seam => self.seam_auto_start(stage.id, object)?,
@@ -530,6 +543,7 @@ impl Session {
         *lock(&self.paint.painter) = Some(painter);
         Ok(json!({
             "auto": auto,
+            "airbrush": airbrush,
             "project": stage.id,
             "object": object.id(),
             "parts": listed,
@@ -585,6 +599,16 @@ impl Session {
     ///   null where the press missed or nothing is held. `spread_cancel`:
     ///   the paint as it was before (`on_spread_escape`). Any other event
     ///   ends the press, its paint staying.
+    /// - `spray`, `ray`, `state` (0 erases), `t` (seconds), `brush`
+    ///   ([`spray`]): the Airbrush pressed there. Answers `spray: { part,
+    ///   filament, slots }`, null where it missed. `spray_move`, `ray`, `t`
+    ///   and `spray_hold`, `t`: held on. `spray_end`: baked, and into the
+    ///   model as the step "Airbrush"; answers `baked: { tone, above }`.
+    ///   `spray_cancel`: what is not baked goes. `spray_settings`, `brush`:
+    ///   every field baked anew with its grain, mix, seed and nozzle.
+    ///   `spray_reset`: "Reset to spray". The blocks of what is being
+    ///   sprayed have [`spray::OVERLAY`] on their part; `sprays` is false
+    ///   when none are left. `airbrush`: what the panel shows of the fields.
     /// - `commit`, `name`: puts the paint into the model as one step of the
     ///   undo history named `name` (`LeftUp`, `RightUp`); with `all`,
     ///   every block is sent again.
@@ -624,8 +648,11 @@ impl Session {
             painter.shape = object.shape().clone();
             painter.fill_part = None;
             painter.spread = None;
+            painter.spray = spray::Spray::default();
             all = true;
         }
+        // The Airbrush's own events; another tool's end the stroke held.
+        let spraying = op.starts_with("spray");
         // Nothing else may touch the paint a spread grows on.
         if !matches!(op, "spread_grow" | "spread_cancel") {
             painter.spread = None;
@@ -656,6 +683,7 @@ impl Session {
         let mut hit_json = Value::Null;
         let mut gaps_changed = false;
         let mut committed: Option<String> = None;
+        let mut sprayed: Option<Vec<Sprayed>> = None;
 
         // The world's place of a hit, its normal, and the part.
         let hit_value = |painter: &Painter, met: &Met| -> Value {
@@ -911,6 +939,30 @@ impl Session {
                     all = true;
                 }
             }
+            "spray" | "spray_move" => {
+                let rays = args.get("ray").or_else(|| args.get("rays")?.get(0));
+                let (origin, direction) = ray(rays.ok_or("ray was not given")?)?;
+                let met = painter.cast(&worlds, origin, direction, clip);
+                if let Some(met) = &met {
+                    hit_json = hit_value(painter, met);
+                }
+                let t = number("t", 0.0);
+                if op == "spray" {
+                    answer["spray"] = painter.spray_press(args, &worlds, met, eye, t)?;
+                } else {
+                    painter.spray_move(&worlds, met, eye, t);
+                }
+            }
+            "spray_hold" => painter.spray_hold(number("t", 0.0)),
+            "spray_cancel" => painter.spray_drop(),
+            "spray_end" | "spray_settings" | "spray_reset" => {
+                let (parts, said) = self.spray_done(op, args, painter, &worlds, &file.model)?;
+                answer["baked"] = said;
+                if !parts.is_empty() {
+                    committed = Some("Airbrush".into());
+                    sprayed = Some(parts);
+                }
+            }
             "unmark" => {
                 for part in &mut painter.parts {
                     part.selector.unmark_fill();
@@ -920,6 +972,16 @@ impl Session {
             "erase_all" => {
                 for part in &mut painter.parts {
                     part.selector.reset();
+                }
+                // What was sprayed goes with it (`airbrush_clear_fields`).
+                painter.spray = spray::Spray::default();
+                if painter.kind == PaintKind::Color {
+                    let bare = |part: &Painted| Sprayed {
+                        part: part.id,
+                        codes: Vec::new(),
+                        field: None,
+                    };
+                    sprayed = Some(painter.parts.iter().map(bare).collect());
                 }
                 committed = Some(
                     args.get("name")
@@ -972,16 +1034,18 @@ impl Session {
         }
 
         if let Some(name) = committed {
-            let codes: Vec<(u64, Vec<(u32, String)>)> = painter
-                .parts
-                .iter()
-                .map(|part| (part.id, part.selector.serialize()))
-                .collect();
             let mut model = file.model.clone();
             let bed = stage.bed();
-            let changed = model
-                .set_paint(bed.as_ref(), painter.object, painter.kind, &codes)
-                .map_err(|e| e.to_string())?;
+            let changed = match &sprayed {
+                Some(parts) => model.set_airbrush(bed.as_ref(), painter.object, parts),
+                None => {
+                    let codes: Vec<(u64, Vec<(u32, String)>)> = (painter.parts.iter())
+                        .map(|part| (part.id, part.selector.serialize()))
+                        .collect();
+                    model.set_paint(bed.as_ref(), painter.object, painter.kind, &codes)
+                }
+            }
+            .map_err(|e| e.to_string())?;
             if changed {
                 let next = Arc::new(File::of(model));
                 let mut state = lock(&self.state);
@@ -1006,6 +1070,15 @@ impl Session {
                     .find(|object| object.id() == painter.object)
                     .ok_or("the object painted is gone")?;
                 painter.shape = object.shape().clone();
+                // The tool's own paint, as the bake left it.
+                for baked in sprayed.iter().flatten() {
+                    let part = painter.parts.iter_mut().find(|part| part.id == baked.part);
+                    if let Some(part) = part {
+                        let codes = baked.codes.iter().map(|(at, code)| (*at, code.as_str()));
+                        part.selector.reset();
+                        part.selector.load_all(codes, painter.max_state);
+                    }
+                }
                 answer["done"] = json!(name);
                 answer["edited"] = self.edited(stage.id, json!({ "done": name }))?;
             } else {
@@ -1052,6 +1125,7 @@ impl Session {
         );
         answer["marked"] = json!(painter.parts.iter().any(|part| part.selector.has_fill()));
         let mut body = Vec::new();
+        let mut blocks_sprayed = 0;
         for (index, chunk) in &blocks {
             let part = &painter.parts[*index];
             let own: HashMap<usize, u8> = gaps
@@ -1071,7 +1145,22 @@ impl Session {
             let count = part.chunk_bytes(*chunk, &own, zero, &mut body);
             body[start + 8..start + 12].copy_from_slice(&count.to_le_bytes());
         }
-        answer["blocks"] = json!(blocks.len());
+        if painter.kind == PaintKind::Color {
+            if all || spraying || answer.get("done").is_some() {
+                answer["sprays"] = json!(!painter.spray.is_idle());
+            }
+            if all
+                || answer.get("done").is_some()
+                || matches!(
+                    op,
+                    "spray_cancel" | "spray_end" | "spray_settings" | "spray_reset"
+                )
+            {
+                answer["airbrush"] = painter.spray_state();
+            }
+            blocks_sprayed = painter.spray_blocks(all, &mut body);
+        }
+        answer["blocks"] = json!(blocks.len() + blocks_sprayed);
         answer["ms"] = json!(started.elapsed().as_secs_f64() * 1e3);
         let text = answer.to_string().into_bytes();
         let mut out = Vec::with_capacity(4 + text.len() + 3 + body.len());

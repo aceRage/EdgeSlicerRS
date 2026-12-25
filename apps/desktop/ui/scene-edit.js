@@ -525,16 +525,15 @@
       if (ids.length) this.commit({ op: 'delete', copies: ids });
     },
 
-    clone(ids, paste = false) {
+    // "Paste": on the plate shown ("Clone" is laying-out.js).
+    paste(ids) {
       const data = this.data();
       if (!data) return;
       const there = new Set(data.placings.map((placing) => placing.id));
       const copies = ids.filter((id) => there.has(id));
       if (!copies.length) return;
       const project = this.host.project();
-      // Pasted, they go on the plate shown; cloned, beside what they are of.
-      const args = paste ? { name: 'Paste From Clipboard', plate: project.plate ?? undefined } : {};
-      this.commit({ op: 'clone', copies, ...args }, { select: true });
+      this.commit({ op: 'clone', copies, name: 'Paste From Clipboard', plate: project.plate ?? undefined }, { select: true });
     },
 
     // Whether a tool can be opened for what is selected. "Lay on face" is
@@ -592,7 +591,7 @@
     // Escape closes the tool that is open before it lets go of what is
     // selected. True when it did something.
     escape() {
-      if (GL.painter && GL.painter.cancelSpread()) return true;
+      if (GL.painter && GL.painter.cancelHeld()) return true;
       if (this.held) {
         this.revert(this.held);
         this.held.cancelled = true;
@@ -665,9 +664,15 @@
         // GUI_Factories.cpp `append_menu_item_layers_editing`, and "Edit
         // Process Settings" (`append_menu_item_edit_process`): objsettings.js.
         [window.ObjectSettings.WORDS.heightRange, () => window.ObjectSettings.heightRange(object.id, copies.filter((copy) => copy.object === one.object).map((copy) => copy.id)), { disabled: !object }],
+        // With it (`append_menu_item_layers_editing`), for the objects selected.
+        [t('Color Pattern...'), () => window.ColorPattern.show([...new Set(copies.map((copy) => data.objects[copy.object].id))]), { title: t('Color bands of the object by height: start, band height, gap, repeat and a filament sequence') }],
         null,
-        [`${t('Clone')} Ctrl+K`, () => this.clone([...selection])],
+        [`${t('Clone')} Ctrl+K`, () => window.LayingOut.clone([...selection])],
+        // GUI_Factories.cpp `append_menu_item_fill_bed`.
+        [t('Fill bed with copies'), () => window.attempt(() => window.LayingOut.fill()), { disabled: window.LayingOut.fillable() === null, title: t('Fill the remaining area of bed with copies of the selected object') }],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
+        // GUI_Factories.cpp `create_extra_object_menu`.
+        [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
         // GUI_Factories.cpp `append_menu_item_per_object_settings`.
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
@@ -728,7 +733,9 @@
     // `part_menu`). What the model cannot do yet is left out:
     // "Separate", "Reload from disk" and the rest (UI_PARITY.md,
     // section 13).
-    partMenu(x, y) {
+    async partMenu(x, y) {
+      // Read from their folder each time, as the reference does.
+      const sets = await window.SupportGroups.sets();
       const items = this.partItems();
       const data = this.data();
       if (!items.length || !data) return;
@@ -793,6 +800,7 @@
           ],
         }]);
       }
+      menu.push(...window.SupportGroups.menuItem(object, items, sets));
       this.host.menu(x, y, menu);
     },
 
@@ -1301,6 +1309,7 @@
     draw(frame) {
       // The plate's own tools stand beside the plate shown.
       if (GL.plateTools) GL.plateTools.place(frame);
+      if (window.ColorPattern) window.ColorPattern.draw(frame);
       if (GL.painter && GL.painter.active()) { GL.painter.draw(frame); return; }
       if (GL.meshTools && GL.meshTools.active()) GL.meshTools.draw(frame);
       const chosen = this.tool && this.editing() ? this.chosen() : null;

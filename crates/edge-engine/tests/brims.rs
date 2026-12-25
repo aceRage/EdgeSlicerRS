@@ -510,3 +510,115 @@ fn copies_that_clear_one_another_do_so_made_larger_for_shrinkage() {
     let near = slice(&blocks(dir.path(), &[60.0, 142.0]), shrinks);
     assert!(near.is_err_and(|error| error.contains("too close to others")));
 }
+
+/// A support reaches past its object, up to where another one is nearer.
+/// It is still its own object's: labelled so, for whoever skips one of the
+/// two at the printer, and nothing of the other's for its brim to go with.
+#[test]
+fn a_support_near_another_object_stays_its_own_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let ball = edge_mesh::primitives::sphere(13.5);
+    let ball = (ball.triangles.iter()).map(|corners| {
+        corners.map(|at| {
+            let [x, y, z] = ball.vertices[at as usize];
+            [x + 110.0, y + 154.5, z]
+        })
+    });
+    let low = (ball.clone().flatten()).fold(f32::MAX, |low, at| low.min(at[2]));
+    let ball = ball.map(|corners| corners.map(|[x, y, z]| [x, y, z - low]));
+    let soup = cuboid([100.0, 120.0, 0.0], [124.0, 135.0, 4.0]);
+    let path = dir.path().join("both.stl");
+    // A slab as wide as this one is begun with.
+    let slab = cuboid([30.0, 20.0, 0.0], [110.0, 100.0, 1.0]);
+    let mesh = Mesh::from_triangle_soup(soup.into_iter().chain(ball).chain(slab));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let whole = model.objects()[0].id();
+    model.split_to_objects(Some(&U1), whole).unwrap();
+    // The ball in the first filament, held up; the block in the second,
+    // with a brim; the slab in the third.
+    let ids: Vec<(u64, u64)> = (model.objects().iter())
+        .map(|object| (object.id(), object.copies()[0].id()))
+        .collect();
+    assert_eq!(ids.len(), 3);
+    for (id, copy) in ids {
+        let bounds = model.in_scene(Some(&U1), copy).unwrap().1.unwrap();
+        let (set, filament) = match bounds[1][2] - bounds[0][2] {
+            tall if tall > 10.0 => (Some(("enable_support", "1")), 1),
+            low if low < 2.0 => (None, 3),
+            _ => (Some(("brim_type", "outer_only")), 2),
+        };
+        if let Some((key, value)) = set {
+            let set = [(key.to_owned(), Some(value.to_owned()))];
+            model.set_object_settings(Some(&U1), id, &set).unwrap();
+        }
+        model.set_filament(Some(&U1), id, filament).unwrap();
+    }
+    let set = r#"{"brim_width": "3", "skirt_loops": "0", "brim_type": "no_brim",
+        "support_type": "normal(auto)", "support_threshold_angle": "44",
+        "enable_prime_tower": "0", "exclude_object": "1", "gcode_label_objects": "1"}"#;
+    let sliced = slice_in(3, model.place(None).unwrap(), set).unwrap();
+    let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+    // What is laid under each label on the first layer, and by which tool.
+    let (mut tool, mut kind, mut label, mut layer) = (0, "", None, 0);
+    let mut found = std::collections::BTreeSet::new();
+    let mut blocks = Vec::new();
+    for line in text.lines() {
+        if let Some(to) = line.strip_prefix('T').and_then(|to| to.parse().ok()) {
+            tool = to;
+        } else if let Some(name) = line.strip_prefix(";TYPE:") {
+            kind = name;
+        } else if line.starts_with(";LAYER_CHANGE") {
+            layer += 1;
+        } else if let Some(name) = line.strip_prefix("EXCLUDE_OBJECT_START NAME=") {
+            label = Some(name);
+        } else if line.starts_with("EXCLUDE_OBJECT_END") {
+            label = None;
+        } else if let Some(defined) = line.strip_prefix("EXCLUDE_OBJECT_DEFINE NAME=") {
+            let (name, rest) = defined.split_once(" CENTER=").unwrap();
+            let y: f64 = (rest.split([',', ' ']).nth(1).unwrap()).parse().unwrap();
+            blocks.push((name, y));
+        } else if line.starts_with("G1 X")
+            && line.contains(" E")
+            && !line.contains(" E-")
+            && layer == 1
+        {
+            found.insert((kind.starts_with("Support"), kind == "Brim", label, tool));
+        }
+    }
+    blocks.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let [_, (block, _), (ball, _)] = blocks[..] else {
+        panic!("{blocks:?}")
+    };
+    let of = |support: bool, brim: bool| -> Vec<(Option<&str>, i32)> {
+        (found.iter())
+            .filter(|own| (own.0, own.1) == (support, brim))
+            .map(|own| (own.2, own.3))
+            .collect()
+    };
+    // The slab's filament comes first and lays the support, which may be in
+    // any; it has nothing to lay of the block.
+    assert_eq!(of(true, false), [(Some(ball), 2)]);
+    assert_eq!(of(false, true), [(Some(block), 1)]);
+}
+
+/// Between the foot of a ball and the support that closes round it there
+/// is room for a line or two of brim, but none is laid there.
+#[test]
+fn a_foot_in_a_ring_of_support_has_no_brim() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ball.stl");
+    let ball = edge_mesh::primitives::sphere(13.5);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&ball)).unwrap();
+    let model = Model::open(&path).unwrap();
+    let brims = |supported: &str| {
+        let set = format!(
+            r#"{{"brim_type": "outer_only", "brim_width": "5", "skirt_loops": "0",
+                "support_type": "normal(auto)", "support_threshold_angle": "44",
+                "enable_support": "{supported}"}}"#
+        );
+        of(&slice(&model, &set).unwrap(), 0, Role::Brim).len()
+    };
+    assert!(brims("0") >= 5, "{}", brims("0"));
+    assert_eq!(brims("1"), 0);
+}

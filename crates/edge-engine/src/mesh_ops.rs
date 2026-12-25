@@ -139,7 +139,9 @@ impl Model {
                 painted |= !kinds.is_empty();
                 kinds
                     .into_iter()
-                    .fold(part.clone(), |part, kind| part.with_paint(kind, &[]))
+                    .fold(part.with_airbrush(None), |part, kind| {
+                        part.with_paint(kind, &[])
+                    })
             })
             .collect();
         for (index, (_, mesh, stat)) in places.into_iter().zip(meshes) {

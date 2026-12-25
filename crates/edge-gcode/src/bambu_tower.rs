@@ -68,6 +68,17 @@ pub struct TowerVisit {
     pub wipe_avoid_x: f64,
 }
 
+/// How a hotend put away with nothing to ram cools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cools {
+    /// With no move, its heater left to the printer or the pre-heating of
+    /// the file (`heater_off_only`).
+    HeaterOff,
+    /// On the way over the rows the next filament purges
+    /// (`zero_flush_idle_cooling`).
+    Travelling,
+}
+
 /// The ramming of the filament put away before a change onto another
 /// nozzle (WipeTower.cpp `ramming`, `NozzleChangeResult`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -79,6 +90,8 @@ pub struct TowerRamming {
     pub end: Point2,
     /// Where the nozzle wipes after it, on the bed.
     pub wipe_path: Vec<Point2>,
+    /// It rams nothing and only cools the hotend put away.
+    pub cools: Option<Cools>,
 }
 
 /// A word's number in a G-code line.
@@ -212,12 +225,12 @@ impl Writer<'_> {
         layer: usize,
         low: Option<f64>,
     ) -> Result<(), GcodeError> {
+        if let Some(cools) = ramming.cools {
+            return self.hotend_cools(cools, ramming, origin, low);
+        }
         if self.state.primed {
             self.retract(false)?;
-            // `GCode::retract`'s own lift: straight up.
-            if self.state.pending_lift.is_some() {
-                self.state.pending_lift = Some(crate::Lift::Normal);
-            }
+            self.lift_straight();
         }
         self.tower_route(ramming.start, self.state.position)?;
         self.travel(ramming.start, false, None)?;
@@ -248,6 +261,44 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// `GCode::retract`'s own lift: straight up.
+    fn lift_straight(&mut self) {
+        if self.state.pending_lift.is_some() {
+            self.state.pending_lift = Some(crate::Lift::Normal);
+        }
+    }
+
+    /// The hotend put away cools with the part fan at full, its filament
+    /// pulled back at the model as far as the change asks and not laid
+    /// again: where it stands, or on the way over the tower
+    /// (`heater_off_only`, `zero_flush_idle_cooling`).
+    fn hotend_cools(
+        &mut self,
+        cools: Cools,
+        ramming: &TowerRamming,
+        origin: [f64; 2],
+        low: Option<f64>,
+    ) -> Result<(), GcodeError> {
+        self.retract_for_change(self.change_retraction())?;
+        self.lift_straight();
+        writeln!(self.out, "M106 S255")?;
+        if cools == Cools::Travelling {
+            self.tower_route(ramming.start, self.state.position)?;
+            self.travel(ramming.start, false, None)?;
+            if let Some(tower) = low {
+                self.lower_to_tower(tower)?;
+            }
+        }
+        for line in ramming.gcode.lines() {
+            self.tower_text(line, origin)?;
+        }
+        if cools == Cools::Travelling {
+            self.state.position = Some(ramming.end);
+            self.state.wipe_path.clear();
+        }
+        Ok(())
+    }
+
     /// The change of filament inside a visit (`append_tcr`, the
     /// `[change_filament_gcode]` placeholder): the filament pulled back by
     /// the change's length, the printer's change G-code, the head to
@@ -271,7 +322,7 @@ impl Writer<'_> {
                 self.state.retracted = true;
                 self.state.retracted_length = length;
             }
-            self.state.restart_extra = s.retract_restart_extra_toolchange;
+            self.owe_change_extra();
         }
         self.out.extend_from_slice(crate::CHANGE_MARK);
         writeln!(self.out, "T{to} S{:.0}", self.temperature(to, layer == 0))?;
@@ -400,6 +451,15 @@ impl Writer<'_> {
             self.nozzle_photo(z, Some(to), false)?;
             self.inserted_photo();
         }
+        // The filament to push on is the one in the new path, not the one
+        // just put away in the old: the way to the tower pulls it back too,
+        // where the change left it as it was (GCode.cpp `append_tcr`,
+        // `retraction_per_path`).
+        let by_path = self.state.paths.is_some();
+        if by_path {
+            self.park(from, to);
+            self.state.wipe_path.clear();
+        }
         // To where the purge starts, and the filament pushed back
         // ("Move to start pos", `unretract`).
         self.settings = &self.all[to];
@@ -412,11 +472,11 @@ impl Writer<'_> {
         } else {
             self.push_on(visit, to)?;
         }
-        // Each nozzle keeps its own filament's retraction: the reference
-        // takes the new filament's up only after the travel and the push
-        // back, which are the outgoing one's (`append_tcr` asks the writer
-        // for the tool command last).
-        if !s.single_nozzle {
+        // Where the change G-code does not tell the printer how far the
+        // incoming filament is pulled back, the travel and the push back are
+        // the outgoing one's, as such a change G-code has it, and the new
+        // filament's is taken up after them.
+        if !by_path && !s.single_nozzle {
             self.park(from, to);
         }
         Ok(())
