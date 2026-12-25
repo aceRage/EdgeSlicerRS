@@ -79,6 +79,8 @@ mod brought_in;
 pub mod emboss;
 #[path = "file_colours.rs"]
 pub mod file_colours;
+#[path = "import_mode.rs"]
+pub mod import_mode;
 #[path = "measure.rs"]
 pub mod measure;
 #[path = "other_bed.rs"]

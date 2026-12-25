@@ -12,6 +12,16 @@
 # The C++ application's own words (`_L`), newer than its catalog: they
 # go through t() / tr() like any message id, and read in English in every
 # language until a pin bump brings catalogs that have them.
+# What of a project file comes along (bringing.rs).
+Import project file	GUI/Plater.cpp:26279
+Import with object settings	GUI/Plater.cpp:26347
+Adds only the models to the current project. Settings set on an object or on one of its parts (and on modifiers) are not kept, so the models follow the current project's settings. The file's printer, filament and process settings are not imported.	GUI/Plater.cpp:26340
+Adds the models to the current project and keeps the settings set on each object, each part and each modifier (including height-range settings). Scripts, host addresses and similar settings are removed, and filaments the current project does not have become filament 1. The file's printer, filament and process settings are not imported.	GUI/Plater.cpp:26341
+Replaces the current project with this one. Its printer, filament and process settings and all its objects come in.	GUI/Plater.cpp:26339
+Post-processing scripts and similar settings from "%1%" were removed.	GUI/Plater.cpp:15989
+"%1%" uses filament %2%, but this project has %3% filament(s). Everything assigned to a missing filament now uses filament 1.	GUI/Plater.cpp:15992
+Should printer/filament/process settings be loaded when opening a .3mf? "Load Geometry Only" adds the models without their object settings; "Load Geometry With Object Settings" adds the models and keeps the settings set on each object, part and modifier.	GUI/Preferences.cpp:2782
+Load Geometry With Object Settings	GUI/Preferences.cpp:2780
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
 Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707

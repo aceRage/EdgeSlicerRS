@@ -22,11 +22,27 @@ pub(super) const JSON: [&str; 3] = ["bring_begin", "bring_answer", "bring_drop"]
 
 /// "Auto-Drop imported models" (Preferences.cpp l.2793).
 pub(super) const AUTO_DROP: &str = "auto_drop_on_import";
+/// "Load Behaviour" (Preferences.cpp l.2782).
+pub(super) const LOAD_BEHAVIOUR: &str = "project_load_behaviour";
+
+/// The two ways a project file is imported, and what is said of each
+/// (Plater.cpp `ProjectDropDialog`).
+const GEOMETRY: (&str, &str) = (
+    "Import geometry only",
+    "Adds only the models to the current project. Settings set on an object or on one of its parts (and on modifiers) are not kept, so the models follow the current project's settings. The file's printer, filament and process settings are not imported.",
+);
+const SETTINGS: (&str, &str) = (
+    "Import with object settings",
+    "Adds the models to the current project and keeps the settings set on each object, each part and each modifier (including height-range settings). Scripts, host addresses and similar settings are removed, and filaments the current project does not have become filament 1. The file's printer, filament and process settings are not imported.",
+);
 
 /// What is asked or told next; the numbers are of a file, and then of an
 /// object of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Next {
+    /// What of the project files' settings comes along: "Import project
+    /// file".
+    Settings,
     /// "Objects with zero volume removed".
     Empty(usize),
     /// "maybe in meters or inches".
@@ -64,6 +80,12 @@ pub(super) struct Brought {
     pub(super) notice: Option<Value>,
     /// The files that could not be read, and why.
     failed: Vec<String>,
+    /// How many filaments there are where they are brought to.
+    filaments: usize,
+    /// Whether "Import with object settings" was chosen last.
+    last: bool,
+    /// What was changed of the settings that came along, for the person.
+    pub(super) said: Vec<String>,
 }
 
 /// Several files' notices as one, under the first one's title.
@@ -89,6 +111,12 @@ fn as_opened(opened: Opened) -> Model {
         model.note_sources();
     }
     model
+}
+
+fn name_of(path: &Path) -> String {
+    (path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn is_3mf(path: &Path) -> bool {
@@ -118,6 +146,47 @@ impl Brought {
             empty: Vec::new(),
             notice: None,
             failed: Vec::new(),
+            filaments: 1,
+            last: false,
+            said: Vec::new(),
+        }
+    }
+
+    /// The names of the project files that have settings on their objects.
+    fn with_settings(&self) -> Vec<String> {
+        (self.files.iter().zip(&self.paths))
+            .filter(|(file, path)| is_3mf(path) && file.has_object_settings())
+            .map(|(_, path)| name_of(path))
+            .collect()
+    }
+
+    /// The project files with the settings of their objects or without them
+    /// (CustomModels.cpp `apply_project_import_mode`).
+    fn settle_settings(&mut self, keep: bool) {
+        for (file, path) in self.files.iter_mut().zip(&self.paths) {
+            if !is_3mf(path) {
+                continue;
+            }
+            if !keep {
+                file.leave_settings();
+                continue;
+            }
+            let name = name_of(path);
+            let fit = file.fit_settings(self.filaments);
+            if fit.removed > 0 {
+                self.said.push(
+                    tr("Post-processing scripts and similar settings from \"%1%\" were removed.")
+                        .replace("%1%", &name),
+                );
+            }
+            if let Some(highest) = fit.missing {
+                self.said.push(
+                    tr("\"%1%\" uses filament %2%, but this project has %3% filament(s). Everything assigned to a missing filament now uses filament 1.")
+                        .replace("%2%", &highest.to_string())
+                        .replace("%3%", &self.filaments.to_string())
+                        .replace("%1%", &name),
+                );
+            }
         }
     }
 
@@ -130,6 +199,22 @@ impl Brought {
         };
         loop {
             match self.next {
+                Next::Settings => {
+                    let label = match &self.with_settings()[..] {
+                        [one] => one.clone(),
+                        several => format!("{} files", several.len()),
+                    };
+                    return Some(json!({
+                        "title": tr("Import project file"),
+                        "text": format!("{}: {label}", tr("Please select an action")),
+                        "options": [
+                            { "name": tr(GEOMETRY.0), "tip": tr(GEOMETRY.1) },
+                            { "name": tr(SETTINGS.0), "tip": tr(SETTINGS.1) },
+                        ],
+                        "first": usize::from(self.last),
+                        "yes": tr("OK"), "no": tr("Cancel"),
+                    }));
+                }
                 Next::Empty(at) if at >= self.files.len() => {
                     // Nothing more is asked of a file with nothing in it.
                     let mut paths = std::mem::take(&mut self.paths).into_iter();
@@ -154,9 +239,7 @@ impl Brought {
                 }
                 Next::Unit(at) => {
                     if self.files[at].small_unit().is_some() {
-                        let name = (self.paths[at].file_name())
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_default();
+                        let name = name_of(&self.paths[at]);
                         return yes_no(
                             "Object too small",
                             tr("The object from file %s is too small, and maybe in meters or inches.\n Do you want to scale to millimeters?")
@@ -213,10 +296,15 @@ impl Brought {
         }
     }
 
-    /// Puts an answer to what was asked last.
+    /// Puts an answer to what was asked last; to a choice, that the second
+    /// was picked.
     fn answer(&mut self, yes: bool) {
         self.changed |= yes;
         self.next = match self.next {
+            Next::Settings => {
+                self.settle_settings(yes);
+                Next::Empty(0)
+            }
             Next::Empty(at) => {
                 self.changed = true;
                 Next::Unit(at)
@@ -354,7 +442,36 @@ impl Session {
             return Err(brought.failed.join("\n"));
         }
         brought.notice = together(notices);
+        if !opening {
+            let text = |key: &str| args.get(key).and_then(Value::as_str);
+            brought.last = text("last") == Some("settings");
+            if let Some(file) = &stage.file {
+                brought.filaments = super::mixed::colours(&file.model).len().max(1);
+            }
+            let asked = match text("settings") {
+                Some("keep") => Some(true),
+                Some("leave") => Some(false),
+                _ => self.keeps_settings(),
+            };
+            match asked {
+                Some(keep) => brought.settle_settings(keep),
+                None if brought.with_settings().is_empty() => {}
+                None => brought.next = Next::Settings,
+            }
+        }
         Ok(brought)
+    }
+
+    /// Whether the objects of a project file keep their settings when it is
+    /// imported, by "Load Behaviour"; none to ask
+    /// (`decide_import_project_choice`).
+    fn keeps_settings(&self) -> Option<bool> {
+        let how = prefs::text(&lock(&self.state).store.data.prefs, LOAD_BEHAVIOUR);
+        match how.as_str() {
+            "load_all" | "load_geometry_only" => Some(false),
+            "load_geometry_with_settings" => Some(true),
+            _ => None,
+        }
     }
 
     /// Keeps what was read until it is asked for, in place of what was
@@ -387,7 +504,10 @@ impl Session {
         match name {
             // Answers `{ id, ask, nothing, failed }`: `ask` is what to ask
             // first (`title`, `text`, `yes`, `no`, without `no` something
-            // to be told), null when nothing is.
+            // to be told; with `options` one of two to pick, the second
+            // answered with `yes`), null when nothing is. `settings`:
+            // whether a project file's objects "keep" theirs or "leave"
+            // them, else it is asked, `last` what was chosen last.
             "bring_begin" => {
                 let brought = self.bring(args)?;
                 Ok(self.hold(brought))

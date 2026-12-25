@@ -427,7 +427,7 @@
     // what it is cut by (step.js), then the session what else there is to
     // ask (app.js `bringing`). What of them cannot be read is said when the
     // others are in.
-    async addFiles(paths) {
+    async addFiles(paths, settings = 'ask') {
       const project = this.host.project();
       const files = [];
       for (const path of paths) {
@@ -435,7 +435,7 @@
         if (how) files.push({ path, ...how });
       }
       if (!files.length || !project) return;
-      const begun = await this.host.call('bring_begin', { project: project.id, files });
+      const begun = await this.host.call('bring_begin', { project: project.id, files, settings, last: this.host.remembered.get('project-action') });
       const had = (this.data()?.objects || []).map((object) => object.id);
       const brought = await bringing(begun);
       const added = brought !== null && await this.commit({ op: 'add', brought }, { select: true });
@@ -468,31 +468,35 @@
           if (status.className === 'error') failed.push(status.textContent);
         };
         if (project) await each(() => this.takeProject(project, name(project)));
-        for (const some of [others, files.filter((path) => !is3mf(path))]) if (some.length) await each(() => this.addFiles(some));
+        for (const some of [others, files.filter((path) => !is3mf(path))]) if (some.length) await each(() => this.addFiles(some, 'leave'));
         if (failed.length) say(failed.join('; '), true);
       } finally {
         this.taking = false;
       }
     },
 
-    // A project file dropped (`open_3mf_file`): opened, and asked about when
-    // there is something in the project already, which is the reference's
-    // "Load Behaviour" as it comes ("Ask When Relevant"). What was chosen is
-    // offered first the next time (`import_project_action`). Opened, it is a
-    // project of its own here and does not take the place of the one shown.
-    // Not here: "Import with object settings".
+    // A project file dropped (`open_3mf_file`, `determine_load_type`): what
+    // is done with it goes by "Load Behaviour", which asks when there is
+    // something in the project already as it comes ("Ask When Relevant").
+    // What was chosen is offered first the next time
+    // (`import_project_action`). Opened, it is a project of its own here and
+    // does not take the place of the one shown.
     async takeProject(path, name) {
-      const data = this.data();
-      let action = 0;
-      if (data && data.objects.length) {
+      const actions = ['open', 'geometry', 'settings'];
+      const how = Prefs.get('project_load_behaviour');
+      let action = { load_geometry_only: 1, load_geometry_with_settings: 2 }[how] || 0;
+      if (how === 'always_ask' || (how === 'ask_when_relevant' && this.data()?.objects.length)) {
         const { remembered } = this.host;
-        action = await confirmBox(t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'),
-          [t('Open as project'), t('Import geometry only')], remembered.get('project-action') === 'geometry' ? 1 : 0);
+        action = await confirmBox(t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'), [
+          { name: t('Open as project'), tip: t('Replaces the current project with this one. Its printer, filament and process settings and all its objects come in.') },
+          { name: t('Import geometry only'), tip: t('Adds only the models to the current project. Settings set on an object or on one of its parts (and on modifiers) are not kept, so the models follow the current project\'s settings. The file\'s printer, filament and process settings are not imported.') },
+          { name: t('Import with object settings'), tip: t('Adds the models to the current project and keeps the settings set on each object, each part and each modifier (including height-range settings). Scripts, host addresses and similar settings are removed, and filaments the current project does not have become filament 1. The file\'s printer, filament and process settings are not imported.') },
+        ], Math.max(0, actions.indexOf(remembered.get('project-action'))));
         if (action === null) return;
-        remembered.set('project-action', action === 1 ? 'geometry' : 'open');
+        remembered.set('project-action', actions[action]);
       }
-      if (action === 1) await this.addFiles([path]);
-      else await openProject(path);
+      if (action === 0 || !this.host.project()) await openProject(path);
+      else await this.addFiles([path], action === 2 ? 'keep' : 'leave');
     },
 
     // The one object what is selected is of, or null (Plater.cpp

@@ -954,6 +954,85 @@ impl ObjectKept {
     }
 }
 
+impl ObjectKept {
+    /// The object without its settings and its height ranges, those of a
+    /// "Color Pattern..." among them: its name and filament stay.
+    pub fn without_settings(&self) -> ObjectKept {
+        ObjectKept {
+            layer_ranges: None,
+            height_patterns: Vec::new(),
+            ..self.without(&|_, _| true).0
+        }
+    }
+
+    /// The object without the settings, its height ranges' among them, for
+    /// which `out` says so, and how many went.
+    pub fn without(&self, out: &dyn Fn(&str, &str) -> bool) -> (ObjectKept, usize) {
+        let (entries, mut gone) = sifted(&self.entries, out);
+        let layer_ranges = (self.layer_ranges.as_deref()).map(|ranges| {
+            let (left, more) = sifted_ranges(ranges, out);
+            gone += more;
+            left
+        });
+        let object = ObjectKept {
+            entries,
+            layer_ranges,
+            ..self.clone()
+        };
+        (object, gone)
+    }
+}
+
+impl PartKept {
+    /// The part without the settings for which `out` says so, and how many
+    /// went.
+    pub fn without(&self, out: &dyn Fn(&str, &str) -> bool) -> (PartKept, usize) {
+        let (entries, gone) = sifted(&self.entries, out);
+        let part = PartKept {
+            entries,
+            ..self.clone()
+        };
+        (part, gone)
+    }
+}
+
+/// The entries but the settings `out` names, and how many those were.
+fn sifted(entries: &[Entry], out: &dyn Fn(&str, &str) -> bool) -> (Vec<Entry>, usize) {
+    let left: Vec<Entry> = (entries.iter())
+        .filter(|entry| {
+            !matches!(entry, Entry::Meta { key, value } if is_setting(key) && out(key, value))
+        })
+        .cloned()
+        .collect();
+    let gone = entries.len() - left.len();
+    (left, gone)
+}
+
+/// Height ranges without the settings `out` names, and how many those were.
+fn sifted_ranges(text: &str, out: &dyn Fn(&str, &str) -> bool) -> (String, usize) {
+    const START: &str = "<option opt_key=\"";
+    const END: &str = "</option>";
+    let (mut left, mut gone) = (String::with_capacity(text.len()), 0);
+    let mut rest = text;
+    while let Some(start) = rest.find(START) {
+        let Some(length) = rest[start..].find(END) else {
+            break;
+        };
+        let element = &rest[start..start + length + END.len()];
+        let key = element[START.len()..].split('"').next().unwrap_or_default();
+        let value_at = element.find('>').map_or(0, |at| at + 1);
+        if out(key, &element[value_at..length.max(value_at)]) {
+            left.push_str(&rest[..start]);
+            gone += 1;
+        } else {
+            left.push_str(&rest[..start + element.len()]);
+        }
+        rest = &rest[start + element.len()..];
+    }
+    left.push_str(rest);
+    (left, gone)
+}
+
 /// One height range of an object: a band of its height with settings of
 /// its own (the reference's `t_layer_config_ranges`, "height range" in
 /// its object list).

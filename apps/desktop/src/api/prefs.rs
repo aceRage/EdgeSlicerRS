@@ -207,6 +207,24 @@ pub static GENERAL: [(&str, &[Pref]); 5] = [
         "Project",
         &[
             Pref {
+                key: super::bringing::LOAD_BEHAVIOUR,
+                label: "Load Behaviour",
+                tip: "Should printer/filament/process settings be loaded when opening a .3mf? \"Load Geometry Only\" adds the models without their object settings; \"Load Geometry With Object Settings\" adds the models and keeps the settings set on each object, part and modifier.",
+                kind: Kind::Choice(&[
+                    ("load_all", "Load All", ""),
+                    ("ask_when_relevant", "Ask When Relevant", ""),
+                    ("always_ask", "Always Ask", ""),
+                    ("load_geometry_only", "Load Geometry Only", ""),
+                    (
+                        "load_geometry_with_settings",
+                        "Load Geometry With Object Settings",
+                        "",
+                    ),
+                ]),
+                default: "ask_when_relevant",
+                under: None,
+            },
+            Pref {
                 key: "max_recent_count",
                 label: "Maximum recent files",
                 tip: "Maximum count of recent files",
@@ -492,6 +510,13 @@ pub fn on(kept: &std::collections::BTreeMap<String, String>, key: &str) -> bool 
         .map(String::as_str)
         .or_else(|| find(key).map(|pref| pref.default));
     matches!(value, Some("true" | "1"))
+}
+
+/// What a setting is, from what is kept and its default.
+pub fn text(kept: &std::collections::BTreeMap<String, String>, key: &str) -> String {
+    (kept.get(key).cloned())
+        .or_else(|| find(key).map(|pref| pref.default.to_owned()))
+        .unwrap_or_default()
 }
 
 /// A whole number setting, from what is kept and its default.

@@ -151,6 +151,7 @@ pub use model::file_colours::{ColourGroups, colours_of};
 pub use model::image_fill::{
     ImageFill, ImageFillNow, ImageFillPreview, ImageFilled, Picture, Projecting,
 };
+pub use model::import_mode::MadeFit;
 pub use model::measure;
 pub use model::sculpted;
 pub use model::textured;

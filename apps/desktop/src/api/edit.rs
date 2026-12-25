@@ -1965,6 +1965,8 @@ impl Session {
         // A file to add is read before anything is changed, with the
         // session free to answer other calls.
         let mut notice = None;
+        // What was changed of the files brought in.
+        let mut said: Vec<String> = Vec::new();
         let mut taken = |path: &str| -> Result<Opened, String> {
             let opened = self.open_model(Path::new(path), args)?;
             notice = super::step::notice(Path::new(path), opened.notes());
@@ -1976,6 +1978,7 @@ impl Session {
             ("add", _, Some(id)) => {
                 let mut brought = self.brought(id)?;
                 notice = brought.notice.take();
+                said = std::mem::take(&mut brought.said);
                 brought.models().to_vec()
             }
             ("add", Some(path), None) => vec![Model::from(taken(path)?.as_added())],
@@ -2106,6 +2109,10 @@ impl Session {
                 arrange.as_ref(),
             )?
         };
+        if !said.is_empty() {
+            said.splice(..0, outcome.note.take());
+            outcome.note = Some(said.join("\n"));
+        }
         if outcome.unchanged {
             let mut answer =
                 json!({ "done": null, "made": [], "note": outcome.note, "part": null });

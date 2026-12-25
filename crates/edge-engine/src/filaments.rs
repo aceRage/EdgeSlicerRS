@@ -638,7 +638,7 @@ impl Model {
 
     /// Every filament the objects name renumbered by `map` (old number
     /// from 1 to new, 0 for none).
-    fn renumber_objects(&mut self, map: &dyn Fn(usize) -> usize) {
+    pub(super) fn renumber_objects(&mut self, map: &dyn Fn(usize) -> usize) {
         for object in &mut self.objects {
             let own = object.filament.map(map).filter(|filament| *filament > 0);
             let default = own.unwrap_or(1);

@@ -149,7 +149,17 @@ async function pickModels(suggested = '') {
 async function bringing(at) {
   let now = at;
   while (now.ask) {
-    const { title, text, yes, no } = now.ask;
+    const { title, text, yes, no, options, first } = now.ask;
+    if (options) {
+      const picked = await confirmBox(title, text, yes, no, options, first);
+      if (picked === null) {
+        await call('bring_drop', { id: now.id });
+        return null;
+      }
+      remembered.set('project-action', picked === 1 ? 'settings' : 'geometry');
+      now = await call('bring_answer', { id: now.id, yes: picked === 1 });
+      continue;
+    }
     if (!no) await inform(title, text, yes);
     now = await call('bring_answer', { id: now.id, yes: no ? await confirmBox(title, text, yes, no) : true });
   }
@@ -169,14 +179,15 @@ async function inform(title, text, ok = t('OK')) {
 }
 
 // A question with two answers; with `options`, one of them is picked too
-// (its index comes back, or null), the one numbered `first` to begin with.
+// (its index comes back, or null), the one numbered `first` to begin with;
+// each is its words or `{ name, tip }`.
 async function confirmBox(title, text, ok, cancel, options = null, first = 0) {
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   $('confirm-ok').textContent = ok;
   $('confirm-cancel').textContent = cancel;
   $('confirm-list').replaceChildren(...(options || []).map((option, index) => el('li', {},
-    el('label', {}, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === first }), option))));
+    el('label', { title: option.tip || '' }, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === first }), option.name || option))));
   const yes = await modal($('confirm'));
   if (!options) return yes;
   const picked = $('confirm-list').querySelector('input:checked');

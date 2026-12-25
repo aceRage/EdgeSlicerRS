@@ -230,3 +230,74 @@ fn units_are_converted_and_restored_from_the_menu() {
     assert_eq!(id()["part_list"][0]["unit"], Value::Null);
     assert_eq!(size(objects(&session)[0].2), [200, 200, 300]);
 }
+
+/// A project of one block with a setting of its own, on the disk.
+fn project_with_settings(dir: &Path) -> PathBuf {
+    let stl = block(dir, "part.stl", [0.0; 3], [20.0, 20.0, 5.0]);
+    let mut model = Model::open(&stl).unwrap();
+    let object = model.objects()[0].id();
+    let own = |key: &str, value: &str| (key.to_owned(), Some(value.to_owned()));
+    let changes = [own("wall_loops", "5"), own("post_process", "/usr/bin/tidy")];
+    model.set_object_settings(None, object, &changes).unwrap();
+    model.set_filament(None, object, 4).unwrap();
+    let path = dir.join("part.3mf");
+    model.save(&path, &edge_engine::Saving::None, None).unwrap();
+    path
+}
+
+/// What the objects added have of their own.
+fn own_settings(session: &Arc<Session>) -> Vec<Vec<(String, String)>> {
+    let state = lock(&session.state);
+    let at = state.target(&json!({})).unwrap();
+    let model = &state.projects[at].file.as_ref().unwrap().model;
+    model
+        .objects()
+        .iter()
+        .map(|object| object.settings())
+        .collect()
+}
+
+#[test]
+fn a_project_file_imported_asks_whether_its_objects_keep_their_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let path = project_with_settings(dir.path());
+    let begin = |args: Value| {
+        let mut args = args;
+        args["files"] = json!([{ "path": path }]);
+        ask(&session, "bring_begin", args)
+    };
+    let asked = begin(json!({ "last": "settings" }));
+    assert_eq!(asked["ask"]["title"], "Import project file");
+    assert_eq!(asked["ask"]["text"], "Please select an action: part.3mf");
+    assert_eq!(
+        asked["ask"]["options"][1]["name"],
+        "Import with object settings"
+    );
+    assert_eq!(asked["ask"]["first"], 1);
+    // The second: with what is set on them, but for the script.
+    let added = add(&session, &answer(&session, &asked, true));
+    let note = added["note"].as_str().unwrap();
+    assert!(note.starts_with("Post-processing scripts and similar settings from \"part.3mf\" were removed.\n\"part.3mf\" uses filament 4, but this project has 1 filament(s)."), "{note}");
+    let loops = vec![("wall_loops".to_owned(), "5".to_owned())];
+    assert_eq!(own_settings(&session)[0], loops);
+    // The first: the geometry only.
+    let added = add(&session, &answer(&session, &begin(json!({})), false));
+    assert_eq!(added["note"], Value::Null);
+    assert_eq!(own_settings(&session)[1], []);
+    // Dropped, it was asked already; and by "Load Behaviour" nothing is.
+    add(&session, &begin(json!({ "settings": "leave" })));
+    ask(
+        &session,
+        "preference_set",
+        json!({ "key": LOAD_BEHAVIOUR, "value": "load_geometry_with_settings" }),
+    );
+    add(&session, &begin(json!({})));
+    ask(
+        &session,
+        "preference_set",
+        json!({ "key": LOAD_BEHAVIOUR, "value": "load_geometry_only" }),
+    );
+    add(&session, &begin(json!({})));
+    assert_eq!(own_settings(&session)[2..], [vec![], loops, vec![]]);
+}
