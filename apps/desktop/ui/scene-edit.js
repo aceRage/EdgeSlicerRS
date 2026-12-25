@@ -418,7 +418,7 @@
       if (!path) return;
       // A drawing is an object of its own that stays one (Plater.cpp
       // `import_svg_files`).
-      if (/\.svg$/i.test(path)) { await GL.svger.add('part', null, null, { path }); return; }
+      if (/\.svg$/i.test(path)) { await GL.svger.bring('part', null, null, { path }); return; }
       await this.addFile(path);
     },
 
@@ -769,7 +769,8 @@
             // "Text" (`append_menu_item_add_text`), where the menu was
             // opened, for a part, a negative part and a modifier.
             // "SVG" (`append_menu_item_add_svg`) likewise.
-            ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], [t('SVG'), () => this.addSvg(kind, one, x, y)]] : []),
+            // "SVG (Split)" makes parts only.
+            ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], ...this.drawings(kind, one, x, y)] : []),
           ],
         }]);
       const printed = object && object.part_list.find((part) => part.kind === 'part');
@@ -869,17 +870,26 @@
       GL.texter.add(kind, copy, [x - rect.left, y - rect.top]);
     },
 
-    // "SVG" there: a drawing asked for, then added where the menu was
-    // opened.
-    addSvg(kind, copy, x, y) {
+    // "SVG", "SVG (Split)" and "Shape..." there and in a plate's menu
+    // (GUI_Factories.cpp `append_menu_item_add_svg` and its fellows): what
+    // is asked for is added where the menu was opened.
+    drawings(kind, copy, x = null, y = null) {
       const rect = this.host.stageNode.getBoundingClientRect();
-      return GL.svger.add(kind, copy, [x - rect.left, y - rect.top]);
+      const at = x === null ? null : [x - rect.left, y - rect.top];
+      return [
+        [t('SVG'), () => GL.svger.add(kind, copy, at)],
+        ...(kind === 'part' ? [[t('SVG (Split)'), () => GL.svger.split(copy, at), { title: t('Import an SVG as one part per shape. Shapes painted later cut away what they cover, so the parts keep the picture') }]] : []),
+        [`${t('Shape')}...`, () => GL.svger.addShape(kind, copy, at), { title: t('Emboss a circle, square, star or other simple shape') }],
+      ];
     },
 
     // "Load..." under "Add part" and the rest: a file's geometry as a part
     // of the object (GUI_ObjectList.cpp `load_subobject`).
     async addPart(object, copy, kind) {
-      const path = await this.host.pick('model', this.host.remembered.get('model') || '');
+      // The SVG tool makes these three only.
+      const drawn = ['part', 'negative', 'modifier'].includes(kind);
+      const path = await this.host.pick(drawn ? 'import' : 'model', this.host.remembered.get('model') || '');
+      if (path && drawn && /\.svg$/i.test(path)) { await GL.svger.bring(kind, copy, null, { path }); return; }
       const how = path && await window.StepFiles.options(path);
       if (!how) return;
       if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path, ...how }, { part: true })) this.host.remembered.set('model', path);

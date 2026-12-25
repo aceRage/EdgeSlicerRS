@@ -12,13 +12,13 @@ use std::sync::Arc;
 use edge_3mf::{EmbossShape, SvgVolume};
 use edge_geom::ExPolygon;
 use edge_mesh::Transform;
-pub use edge_svg::{SvgError, Unsupported, Warning};
+pub use edge_svg::{SimpleKind, SimpleShape, SvgError, Unsupported, Warning};
 
 use super::super::{Bed, Model, refused};
 use super::surface::raise_on_surface;
 use super::{
-    Embossed, NewEmboss, PartKind, Surface, UNION_DELTA, UNION_MAX_HEAL, UP_LIMIT, calc_up,
-    normalized, raise, transform_of, turn,
+    EmbossPart, Embossed, NewEmboss, PartKind, Surface, UNION_DELTA, UNION_MAX_HEAL, UP_LIMIT,
+    calc_up, normalized, raise, transform_of, turn,
 };
 use crate::Failure;
 
@@ -33,6 +33,59 @@ const NAMELESS: &str = "SVG shape";
 pub struct Drawing {
     pub data: Arc<Vec<u8>>,
     image: edge_svg::Image,
+}
+
+/// A drawing taken apart, one part for each of its shapes ("SVG (Split)").
+#[derive(Clone, Debug)]
+pub struct SplitDrawing {
+    pub split: edge_svg::Split,
+    /// Of each part, in their order.
+    shapes: Vec<DrawnShape>,
+}
+
+impl SplitDrawing {
+    /// The parts it makes, each called `name` with its number, kept in the
+    /// project under names with `group` in them, a word no other drawing
+    /// has (GLGizmoSVG.cpp `create_split_part_shape`). `surface` answers
+    /// what the part at an offset is cut from; one that cannot follow it is
+    /// flat. `filaments` go by [`edge_svg::Split::colours`].
+    pub fn raise<S: std::ops::Deref<Target = Surface>>(
+        &self,
+        name: &str,
+        group: &str,
+        depth: f64,
+        filaments: &[Option<usize>],
+        mut surface: impl FnMut([f64; 2]) -> Result<Option<S>, Failure>,
+    ) -> Result<Vec<EmbossPart>, Failure> {
+        let mut of = vec![None; self.shapes.len()];
+        for (colour, filament) in self.split.colours().iter().zip(filaments) {
+            for part in &colour.parts {
+                of[*part] = *filament;
+            }
+        }
+        let mut made = Vec::with_capacity(self.shapes.len());
+        for (at, (shape, part)) in self.shapes.iter().zip(&self.split.parts).enumerate() {
+            let entry = Some(format!("3D/svgsplit_{group}_{}.svg", at + 1));
+            let raise = |on: Option<&Surface>| {
+                shape.raise(depth, PartKind::Normal, on, None, entry.clone())
+            };
+            let followed = match surface(part.offset)? {
+                Some(on) => raise(Some(&on)).ok(),
+                None => None,
+            };
+            let mut raised = match followed {
+                Some(raised) => raised,
+                None => raise(None)?,
+            };
+            raised.name = format!("{name}_{at}");
+            made.push(EmbossPart {
+                made: raised,
+                offset: part.offset,
+                filament: of[at],
+            });
+        }
+        Ok(made)
+    }
 }
 
 /// A drawing made into one flat shape, for a part of a size.
@@ -63,6 +116,16 @@ impl Drawing {
             shape,
             healed,
         })
+    }
+
+    /// Takes it apart (SvgSplit.cpp). One with nothing to raise in it has no
+    /// parts.
+    pub fn split(&self) -> Result<SplitDrawing, SvgError> {
+        let split = edge_svg::split(&self.image)?;
+        let shapes = (split.parts.iter())
+            .map(|part| Drawing::read(Arc::new(part.data.clone()))?.shape(1.0))
+            .collect::<Result<_, _>>()?;
+        Ok(SplitDrawing { split, shapes })
     }
 }
 

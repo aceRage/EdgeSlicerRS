@@ -1365,6 +1365,40 @@ Sculpt: adjust strength - then move the mouse, click or Enter to keep it, Esc to
 Sculpt: hold to invert the brush (Inflate/Deflate, Flatten/Fill, Crease/Ridge)	GUI/KBShortcutsDialog.cpp:291
 Sculpt: hold to invert the brush	GUI/KBShortcutsDialog.cpp:292
 Sculpt: cancel the stroke or the brush-size adjustment	GUI/KBShortcutsDialog.cpp:293
+# The SVG tool's "SVG (Split)" and "Shape..." (ui/svg.js, ui/svg-made.js).
+SVG (Split)	GUI/GUI_Factories.cpp:943
+Import an SVG as one part per shape. Shapes painted later cut away what they cover, so the parts keep the picture	GUI/GUI_Factories.cpp:944
+Emboss a circle, square, star or other simple shape	GUI/GUI_Factories.cpp:923
+Import SVG	GUI/SvgSplitDialog.cpp:291
+How should "%1%" be imported?	GUI/SvgSplitDialog.cpp:294
+One part: all shapes of the SVG together, in one filament.	GUI/SvgSplitDialog.cpp:304
+One part per shape. Shapes painted later cut away what they cover, so the parts keep the picture; the colours of the SVG can get their own filaments.	GUI/SvgSplitDialog.cpp:306
+Use this answer for the other SVG files of this import	GUI/SvgSplitDialog.cpp:321
+Filaments of SVG colours	GUI/SvgSplitDialog.cpp:74
+"%1%" is split into %2% parts of %3% colours. Choose a filament for each colour.	GUI/SvgSplitDialog.cpp:82
+1 part	GUI/SvgSplitDialog.cpp:96
+%1% parts	GUI/SvgSplitDialog.cpp:96
+Filament of the parts of this colour. By default the filament with the nearest colour.	GUI/SvgSplitDialog.cpp:102
+No filament of a close colour in the project	GUI/SvgSplitDialog.cpp:177
+Add filaments for unmatched colours	GUI/SvgSplitDialog.cpp:117
+Add a new filament of the colour for every colour without a close filament in the project.	GUI/SvgSplitDialog.cpp:118
+Keep all parts on the default filament of the object	GUI/SvgSplitDialog.cpp:125
+Add shape	GUI/SimpleShapeDialog.cpp:95
+Edit shape	GUI/SimpleShapeDialog.cpp:95
+Pentagon	GUI/SimpleShapeDialog.cpp:133
+Octagon	GUI/SimpleShapeDialog.cpp:135
+Star	GUI/SimpleShapeDialog.cpp:136
+Ring	GUI/SimpleShapeDialog.cpp:137
+Points	GUI/SimpleShapeDialog.cpp:152
+Inner size	GUI/SimpleShapeDialog.cpp:156
+Corner radius	GUI/SimpleShapeDialog.cpp:159
+Project onto surface	GUI/SimpleShapeDialog.cpp:170
+Wrap the shape onto the curved surface of the object instead of a flat plate.	GUI/SimpleShapeDialog.cpp:172
+Size: %s x %s	GUI/SimpleShapeDialog.cpp:303
+Star: size of the inner corners, ring: size of the hole, relative to the outer size.	GUI/SimpleShapeDialog.cpp:155
+Height above the surface, or depth of the cut for negative volume.	GUI/SimpleShapeDialog.cpp:148
+Width of the shape, the height follows its proportions. It can be changed later by the size in the SVG tool, also without keeping the ratio.	GUI/SimpleShapeDialog.cpp:143
+Change the shape, its proportions or corners.	GUI/Gizmos/GLGizmoSVG.cpp:2687
 
 [own]
 # This app's own words on the static page, with no counterpart in the

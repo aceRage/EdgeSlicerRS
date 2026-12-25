@@ -723,6 +723,23 @@ model; it lets the pointer through. The colours of the paint in the
 scene are the reference's (enforcers, blockers, the filaments'), drawn
 with the scene's own shading, never the page's accent.
 
+### What is asked before a drawing is made (`svg-made.js`, `edit.css`)
+
+Small dialogs (`dialog.svg-ask`), each a promise of what was chosen:
+
+- **Which of two ways** ("Import SVG"): `.svg-choice`, a button the width
+  of the dialog with its name in bold and under it, in `--text-2`, what it
+  does. The first has the focus; "Cancel" alone at the foot.
+- **A filament for each colour** ("Filaments of SVG colours"): rows of
+  `.svg-colours`, the drawing's colour as a swatch with its number in the
+  fixed-width face, its parts and area (in `--danger` where no filament is
+  near it), then the filament's swatch and the list. The rows scroll, the
+  title and the foot do not.
+- **A shape's sizes** ("Add shape", "Edit shape"): `.svg-field` rows, a
+  label and a `.unit` number field or a list, and beside them the shape in
+  the accent on a well with its size under it. A row is shown only for a
+  shape it means something for.
+
 ### "Cut"'s panel (`cut.js`, `edit.css`)
 
 An `.edit-panel` with `.cut-panel`, like a painting tool's. Its rows:

@@ -380,7 +380,7 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 
 /* "Emboss" (text.js): the panel, the text box, the list of fonts that
    floats under the font's button, each family drawn in itself. */
-.text-panel { width: min(380px, calc(100% - var(--stage-left) - var(--stage-inset))); }
+.text-panel { width: min(400px, calc(100% - var(--stage-left) - var(--stage-inset))); }
 .text-panel .text-input { width: 100%; min-height: 3.6em; resize: vertical; font: var(--size-body) var(--font-ui); }
 .text-panel .cut-note { margin: 0; }
 .text-panel .text-font-button { flex: 1 1 0; min-width: 0; max-width: 140px; height: var(--control-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
@@ -396,10 +396,35 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-panel .text-advanced[open] { display: grid; gap: var(--space-2); }
 .text-panel .text-checks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .text-panel .text-checks .edit-check:has(input:disabled) { color: var(--text-off); }
+.text-panel .text-kinds { flex: 0 1 auto; min-width: 0; }
+.text-panel .text-kinds button { flex: 0 1 auto; min-width: 0; padding: 0 var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .text-panel .text-kinds button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .svg-panel .svg-file { display: flex; align-items: center; gap: var(--space-2); }
 .svg-panel .svg-picture { flex: none; width: 44px; height: 44px; fill: var(--text-1); }
 .svg-panel .svg-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- what is asked before a drawing or a shape is made (svg-made.js) ---- */
+
+.svg-ask { width: min(480px, calc(100vw - 32px)); }
+.svg-choice { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); height: auto; padding: var(--space-3); text-align: left; white-space: normal; }
+.svg-choice span { color: var(--text-2); font-size: var(--size-label); }
+.svg-colours { display: grid; grid-template-columns: auto auto minmax(0, 1fr) minmax(150px, auto); align-items: center; gap: var(--space-2) var(--space-3); max-height: min(360px, 50vh); overflow-y: auto; }
+.svg-colours .swatch, .svg-filament .swatch { flex: none; width: 14px; height: 14px; }
+.svg-filament { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.svg-filament .lb { flex: 1; min-width: 0; }
+.svg-ask .swatch.none, .lb-option .swatch.none { background: linear-gradient(to top right, transparent 46%, var(--line-swatch) 46% 54%, transparent 54%); }
+.svg-far { color: var(--danger); }
+.svg-shape-dialog { width: min(520px, calc(100vw - 32px)); }
+.svg-shape { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: var(--space-4); align-items: start; }
+.svg-fields { display: flex; flex-direction: column; gap: var(--space-2); }
+dialog label.svg-field { display: grid; grid-template-columns: minmax(0, 1fr) 150px; align-items: center; gap: var(--space-2); }
+dialog label.svg-field[hidden] { display: none; }
+.svg-field > span:first-child { color: var(--text-2); font-size: var(--size-label); }
+.svg-field > span:last-child { display: flex; align-items: center; min-width: 0; }
+.svg-field > span:last-child > * { flex: 1; min-width: 0; }
+.svg-shape-picture { display: grid; place-items: center; width: 160px; height: 160px; border-radius: var(--radius-m); background: var(--surface-well); }
+.svg-shape-picture svg { width: 128px; height: 128px; fill: var(--accent); }
+.svg-shape-size { margin-top: var(--space-2); font-size: var(--size-small); white-space: nowrap; }
 .svg-panel .cut-note { white-space: pre-line; overflow-wrap: anywhere; }
 .svg-panel .text-number { width: 68px; }
 .svg-panel .text-unit { white-space: nowrap; }

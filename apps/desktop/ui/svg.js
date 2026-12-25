@@ -16,8 +16,13 @@
 // src/api/svg.rs); the page is given the outline to show. A browser gives
 // the page a dropped file's text and no path, so that is sent instead.
 //
-// Not here: "SVG (Split)", QR codes, shapes and image tracing, dragging
-// the drawing over the surface and the 3D handles.
+// "SVG (Split)" beside "SVG" adds a drawing as one part for each of its
+// shapes, and "Shape..." a circle, a star or another simple shape made
+// without a file, whose row in the panel opens its dialog again. What they
+// ask before is svg-made.js's.
+//
+// Not here: QR codes and image tracing, dragging the drawing over the
+// surface and the 3D handles.
 (function (GL) {
 
   // GLGizmoSVG.cpp `limits`.
@@ -75,13 +80,14 @@
         if (!files.length) return;
         event.preventDefault();
         if (!ready()) return;
+        const how = this.asking(files.filter((file) => isSvg(file.name)).length);
         for (const file of files) {
           if (isModel(file.name)) { this.host.say(t('A browser does not tell where a dropped file is. Add it with Import instead.'), true); continue; }
           if (!isSvg(file.name)) { this.host.say(fmt(t('Filename has to end with ".svg" but you selected %1%'), file.name), true); continue; }
           // The session says no to a larger one (`SVG_MAX_FILE_BYTES`); it
           // is not read here to find out.
           const data = file.size > 8 * 1024 * 1024 ? ' '.repeat(8 * 1024 * 1024 + 1) : await file.text();
-          await this.drop({ data, name: file.name }, event.clientX, event.clientY);
+          await this.drop({ data, name: file.name }, event.clientX, event.clientY, how);
         }
       });
       // In the window: its path, and where in the window's own pixels.
@@ -91,7 +97,9 @@
         const { paths, position } = event.payload;
         if (!ready()) return;
         const scale = window.devicePixelRatio || 1;
-        for (const path of (paths || []).filter(isSvg)) await this.drop({ path }, position.x / scale, position.y / scale);
+        const drawings = (paths || []).filter(isSvg);
+        const how = this.asking(drawings.length);
+        for (const path of drawings) await this.drop({ path }, position.x / scale, position.y / scale, how);
         // The models after the drawings (`import_svg_files` comes first).
         const models = (paths || []).filter(isModel);
         if (models.length) await this.editor.takeFiles(models);
@@ -100,13 +108,39 @@
 
     // On the object under the pointer, else beside the others
     // (Plater.cpp `emboss_svg`).
-    async drop(source, x, y) {
+    async drop(source, x, y, how) {
       const rect = this.host.stageNode.getBoundingClientRect();
       const at = [x - rect.left, y - rect.top];
       const data = this.editor.data();
       const hit = data && this.stage.scene.pick(this.stage.camera, this.stage.matrices(), at[0], at[1], { plates: false });
       const copy = hit && hit.placing !== undefined ? data.placings[hit.placing] : null;
-      await this.add('part', copy, at, source);
+      await this.bring('part', copy, at, source, how);
+    },
+
+    // Asks how each of `count` drawings of one import comes in, until an
+    // answer is for all of them (SvgSplitDialog.cpp
+    // `import_svg_files_by_gizmo`).
+    asking(count) {
+      let left = count;
+      let all = null;
+      return async (name) => {
+        left -= 1;
+        if (all) return all;
+        const answer = await window.SvgAsk.askImport(name, left > 0);
+        if (answer && answer.all) all = answer;
+        return answer;
+      };
+    },
+
+    // Adds a drawing the way the person says: whole, or taken apart. Only
+    // a part is asked about; the others are the same either way.
+    async bring(kind, copy, at, source, how = this.asking(1)) {
+      if (this.editor.busy) return;
+      if (kind !== 'part') { await this.add(kind, copy, at, source); return; }
+      const answer = await how(source.name || source.path.split(/[\\/]/).pop());
+      if (!answer) return;
+      if (answer.split) await this.split(copy, at, source);
+      else await this.add(kind, copy, at, source);
     },
 
     // ---- adding ----
@@ -116,8 +150,69 @@
     // when no copy is given, near where the pixel is on the plate.
     async add(kind, copy, at, source = null) {
       const from = source || await this.choose();
+      if (from) await this.put(copy, at, { kind, ...from });
+    },
+
+    // "SVG (Split)": a part for each shape of the drawing, once it is said
+    // which filament each of its colours has (`create_volume_split`).
+    async split(copy, at, source = null) {
+      const from = source || await this.choose();
       if (!from || this.editor.busy) return;
-      const args = { op: 'add', kind, ...from };
+      let filaments;
+      try {
+        filaments = await window.SvgAsk.askFilaments(
+          () => this.call('svg_split', from),
+          (colour) => this.send('filament_edit', { op: 'add', colour }),
+        );
+      } catch (error) {
+        this.fail(error);
+        return;
+      }
+      await this.put(copy, at, { kind: 'part', split: true, filaments, ...from });
+    },
+
+    // "Shape...": a simple shape, asked for first (`create_shape`).
+    async addShape(kind, copy, at) {
+      const asked = await window.SvgAsk.askShape({
+        colours: kind === 'negative' ? null : this.filaments(),
+        surface: Boolean(copy),
+        ...this.drawing(),
+      });
+      if (asked) await this.put(copy, at, { kind, ...asked });
+    },
+
+    // The colours of the project's filaments, the mixed ones left out.
+    filaments() {
+      const project = this.host.project();
+      const colours = project.colours || [];
+      return Array.from({ length: Math.max(project.filament_count || 1, 1) }, (_, at) => colours[at] || '');
+    },
+
+    // How the dialog of a shape draws one.
+    drawing() {
+      return { draw: (shape) => this.call('svg_shape', { shape }), picture: (shape) => this.picture(shape) };
+    },
+
+    // "Edit shape...": the shape a part was made of, changed.
+    async editShape() {
+      const o = this.open;
+      const asked = await window.SvgAsk.askShape({
+        was: { ...o.info.shape, depth: o.info.own_depth },
+        colours: o.info.kind === 'negative' ? null : this.filaments(),
+        filament: o.info.filament,
+        ...this.drawing(),
+      });
+      if (!asked || this.open !== o) return;
+      const ids = { object: o.object, part: o.part, copy: o.copy };
+      const own = o.info.kind === 'negative' ? {} : { filament: asked.filament };
+      if (await this.send('svg_edit', { op: 'shape', ...ids, shape: asked.shape, ...own })) this.reread();
+    },
+
+    // Adds what `asked` says to `copy`'s object through the pixel `at`, or
+    // as an object of its own.
+    async put(copy, at, asked) {
+      if (this.editor.busy) return;
+      const args = { op: 'add', ...asked };
       if (copy) {
         args.object = this.editor.data().objects[copy.object].id;
         args.copy = copy.id;
@@ -304,7 +399,7 @@
       const head = el('div', { className: 'svg-file' });
       const picture = this.picture(i.picture);
       if (picture) head.append(picture);
-      const name = el('span', { className: 'svg-name', textContent: i.name ? `${i.name}.svg` : t('Unknown filename') });
+      const name = el('span', { className: 'svg-name', textContent: !i.name ? t('Unknown filename') : i.made ? i.name : `${i.name}.svg` });
       if (i.path) name.title = fmt(t('SVG file path is "%1%"'), i.path);
       const more = el('button', { type: 'button', className: 'icon tool', textContent: '⋯', title: t('SVG actions') });
       more.setAttribute('aria-label', t('SVG actions'));
@@ -312,6 +407,13 @@
       more.addEventListener('click', () => this.fileMenu(more));
       head.append(name, more);
       rows.push(head);
+      // One that is a simple shape: what it is, and its dialog
+      // (`draw_simple_shape`).
+      if (i.shape) {
+        const change = el('button', { type: 'button', textContent: `${t('Edit shape')}...`, title: t('Change the shape, its proportions or corners.') });
+        change.addEventListener('click', () => this.editShape());
+        rows.push(this.row(t('Shape'), [change]));
+      }
       if (o.error) rows.push(el('p', { className: 'cut-note cut-warning', textContent: o.error }));
       if (i.warnings.length) {
         const note = el('p', { className: 'cut-note', textContent: i.warnings.slice(0, SHOWN).join('\n') + (i.warnings.length > SHOWN ? '\n…' : ''), title: i.warnings.join('\n') });

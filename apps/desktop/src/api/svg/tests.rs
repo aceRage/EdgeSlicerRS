@@ -268,3 +268,243 @@ fn a_drawing_turns_as_asked_on_a_scaled_and_mirrored_copy() {
         near(&is["size"][1], 4.0);
     }
 }
+
+/// A red ground with a blue square on it, and a stroke of yellow.
+const PICTURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm"
+    viewBox="0 0 20 10"><rect width="20" height="10" fill="#f00000"/>
+    <rect x="12" y="2" width="6" height="6" fill="blue"/>
+    <path d="M1 1h4" stroke="#fefe00" stroke-width="1"/><path d="M1 3h4" stroke="#ffff00"/></svg>"##;
+
+/// The model's object of an id in what an edit answers.
+fn object_of(scene: &Value, id: u64) -> &Value {
+    (scene["objects"].as_array().unwrap().iter())
+        .find(|object| object["id"] == id)
+        .unwrap()
+}
+
+#[test]
+fn a_drawing_is_taken_apart_into_parts_with_filaments() {
+    let (session, object, copy) = session();
+    ask(
+        &session,
+        "filament_edit",
+        json!({ "op": "colour", "filament": 1, "colour": "#E80505" }),
+    );
+    ask(
+        &session,
+        "filament_edit",
+        json!({ "op": "add", "colour": "#FFFF20" }),
+    );
+    let drawing = json!({ "data": PICTURE, "name": "flag.svg" });
+    let told = ask(&session, "svg_split", drawing.clone());
+    assert_eq!(
+        (&told["name"], &told["parts"], &told["covered"]),
+        (&json!("flag"), &json!(4), &json!(0))
+    );
+    let colours: Vec<_> = (told["colours"].as_array().unwrap().iter())
+        .map(|one| {
+            let area = one["area"].as_f64().unwrap().round();
+            (
+                one["colour"].as_str().unwrap(),
+                one["parts"].as_u64().unwrap(),
+                area,
+                one["nearest"].as_u64().unwrap(),
+                one["close"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    // Nothing is close to the blue.
+    assert_eq!(colours[0], ("#F00000", 1, 156.0, 1, true));
+    assert_eq!((colours[1].0, colours[1].4), ("#0000FF", false));
+    assert_eq!(colours[2], ("#FEFE00", 1, 4.0, 2, true));
+
+    let scene = ask(&session, "scene", json!({}));
+    let on = &scene["placings"][0]["box"];
+    let middle =
+        |axis: usize| (on[0][axis].as_f64().unwrap() + on[1][axis].as_f64().unwrap()) / 2.0;
+    let mut args = drawing.clone();
+    for (key, value) in json!({
+        "op": "add", "split": true, "object": object, "copy": copy, "kind": "part",
+        "filaments": [1, 0, 2, 2],
+        "origin": [middle(0), middle(1), 500.0], "direction": [0.0, 0.0, -1.0],
+    })
+    .as_object()
+    .unwrap()
+    {
+        args[key] = value.clone();
+    }
+    let made = ask(&session, "svg_edit", args.clone());
+    assert_eq!(made["done"], "Add embossed parts");
+    let parts = object_of(&made["scene"], object)["part_list"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let names: Vec<_> = (parts[1..].iter())
+        .map(|part| part["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["flag_0", "flag_1", "flag_2", "flag_3"]);
+    assert_eq!(made["part"], parts[1]["id"]);
+    let of = |at: usize| {
+        let part = &parts[at]["id"];
+        ask(
+            &session,
+            "svg_part",
+            json!({ "object": object, "part": part, "copy": copy }),
+        )
+    };
+    let filaments: Vec<_> = (1..5).map(|at| of(at)["filament"].clone()).collect();
+    assert_eq!(filaments, [1, 0, 2, 2]);
+    near(&of(2)["size"][0], 6.0);
+    let one = of(1);
+    assert_eq!(
+        (&one["path"], &one["name"], &one["made"]),
+        (&Value::Null, &json!("flag_0"), &json!(true))
+    );
+    // A part made again keeps its name and its filament.
+    let set = json!({
+        "op": "set", "object": object, "copy": copy, "part": parts[3]["id"], "depth": 2.0,
+    });
+    let set = ask(&session, "svg_edit", set);
+    assert_eq!(
+        object_of(&set["scene"], object)["part_list"][3]["name"],
+        "flag_2"
+    );
+    assert_eq!(of(3)["filament"], 2);
+    // One step each way.
+    ask(&session, "undo", json!({}));
+    let scene = ask(&session, "undo", json!({}));
+    let left = object_of(&scene["scene"], object)["part_list"].as_array();
+    assert_eq!(left.map(Vec::len), Some(1));
+
+    // As an object of its own; not as a kind of part without a filament,
+    // nor in one the project does not have.
+    let mut alone = drawing;
+    alone["op"] = json!("add");
+    alone["split"] = json!(true);
+    let made = ask(&session, "svg_edit", alone.clone());
+    assert_eq!(made["done"], "Add embossed object");
+    let objects = made["scene"]["objects"].as_array().unwrap();
+    assert_eq!(
+        (
+            &objects[1]["name"],
+            objects[1]["part_list"].as_array().unwrap().len()
+        ),
+        (&json!("flag"), 4)
+    );
+    alone["filaments"] = json!([7]);
+    assert!(refusal(&session, "svg_edit", alone).contains("filament 7"));
+    args["kind"] = json!("negative");
+    args["filaments"] = json!([]);
+    assert!(refusal(&session, "svg_edit", args).contains("printed parts"));
+    let empty = json!({ "data": "<svg/>", "name": "e.svg" });
+    assert!(refusal(&session, "svg_split", empty).contains("e.svg"));
+}
+
+#[test]
+fn a_shape_is_made_without_a_file_and_made_another_one() {
+    let (session, object, copy) = session();
+    ask(&session, "filament_edit", json!({ "op": "add" }));
+    let star = json!({
+        "kind": "star", "size": 12.0, "depth": 0.8, "points": 6, "inner": 0.4, "corner": 0.2,
+    });
+    let shown = ask(&session, "svg_shape", json!({ "shape": star }));
+    near(&shown["size"][0], 12.0);
+    assert!(shown["picture"]["d"].as_str().unwrap().starts_with('M'));
+    let scene = ask(&session, "scene", json!({}));
+    let on = &scene["placings"][0]["box"];
+    let middle =
+        |axis: usize| (on[0][axis].as_f64().unwrap() + on[1][axis].as_f64().unwrap()) / 2.0;
+    let add = |shape: &Value, kind: &str, surface: bool| {
+        ask(
+            &session,
+            "svg_edit",
+            json!({
+                "op": "add", "shape": shape, "filament": if kind == "negative" { 0 } else { 2 },
+                "object": object, "copy": copy, "kind": kind, "use_surface": surface,
+                "origin": [middle(0), middle(1), 500.0], "direction": [0.0, 0.0, -1.0],
+            }),
+        )
+    };
+    let made = add(&star, "part", false);
+    let part = made["part"].as_u64().unwrap();
+    let at = json!({ "object": object, "part": part, "copy": copy });
+    let is = || ask(&session, "svg_part", at.clone());
+    let now = is();
+    assert_eq!(now["shape"]["name"], "Star");
+    assert_eq!(now["shape"]["points"], 6);
+    assert_eq!(
+        (&now["filament"], &now["use_surface"], &now["path"]),
+        (&json!(2), &json!(false), &Value::Null)
+    );
+    near(&now["size"][0], 12.0);
+    near(&now["depth"], 0.8);
+    let name = |scene: &Value, part: u64| {
+        (object_of(&scene["scene"], object)["part_list"]
+            .as_array()
+            .unwrap()
+            .iter())
+        .find(|held| held["id"] == part)
+        .unwrap()["name"]
+            .clone()
+    };
+    assert_eq!(name(&made, part), "Star");
+    // Another shape in its place, called after it.
+    let mut change = at.clone();
+    change["op"] = json!("shape");
+    change["shape"] = json!({ "kind": "hexagon", "size": 9.0, "depth": 1.5 });
+    change["filament"] = json!(0);
+    let done = ask(&session, "svg_edit", change.clone());
+    assert_eq!(name(&done, part), "Hexagon");
+    let now = is();
+    near(&now["size"][0], 9.0);
+    near(&now["depth"], 1.5);
+    assert_eq!(
+        (&now["filament"], &now["shape"]["corner"]),
+        (&json!(0), &json!(0.0))
+    );
+    // A name of the person's own stays.
+    ask(
+        &session,
+        "scene_edit",
+        json!({ "op": "part_rename", "object": object, "part": part, "name": "badge" }),
+    );
+    change["shape"] = json!({ "kind": "ring" });
+    let done = ask(&session, "svg_edit", change.clone());
+    assert_eq!(name(&done, part), "badge");
+    change["shape"] = json!({ "kind": "blob" });
+    assert!(refusal(&session, "svg_edit", change).contains("blob"));
+
+    // A cut that follows the surface.
+    let made = add(&json!({ "kind": "circle", "size": 5.0 }), "negative", true);
+    let cut = json!({ "object": object, "part": made["part"], "copy": copy });
+    let cut = ask(&session, "svg_part", cut);
+    assert_eq!(
+        (&cut["kind"], &cut["use_surface"]),
+        (&json!("negative"), &json!(true))
+    );
+    // On its own on the plate.
+    let made = ask(
+        &session,
+        "svg_edit",
+        json!({ "op": "add", "shape": { "kind": "square" }, "filament": 2 }),
+    );
+    let square = made["scene"]["objects"].as_array().unwrap().last().unwrap();
+    // The object is the shape: it is called after it.
+    let done = ask(
+        &session,
+        "svg_edit",
+        json!({
+            "op": "shape", "object": square["id"], "part": made["part"], "copy": made["made"][0],
+            "shape": { "kind": "pentagon" },
+        }),
+    );
+    let now = done["scene"]["objects"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&now["name"], &now["filament"]),
+        (&json!("Pentagon"), &json!(2))
+    );
+    assert_eq!(
+        (&square["name"], &square["filament"]),
+        (&json!("Square"), &json!(2))
+    );
+}

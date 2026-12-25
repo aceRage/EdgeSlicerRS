@@ -2998,12 +2998,20 @@ Read from `Gizmos/GLGizmoSVG.cpp`, `Jobs/EmbossJob.cpp`, `SurfaceDrag.cpp`,
 by `crates/edge-svg`, the part made by `crates/edge-engine/src/emboss_svg.rs`
 with the Text tool's solids, places and "Use surface"; the description in a
 project `crates/edge-3mf/src/svg.rs`; the session's calls `src/api/svg.rs`
-(`svg_part`, `svg_edit`, `svg_save_as`, `svg_paths`); the page's `ui/svg.js`.
+(`svg_part`, `svg_edit`, `svg_save_as`, `svg_paths`, `svg_split`,
+`svg_shape`); the page's `ui/svg.js` and, for what is asked before a
+drawing is made, `ui/svg-made.js`. "SVG (Split)" and "Shape..." are read
+from `libslic3r/SvgSplit.cpp`, `libslic3r/SimpleShape.cpp`,
+`GUI/SvgSplitDialog.cpp` and `GUI/SimpleShapeDialog.cpp`.
 
 | C++ | Where | Here |
 | --- | --- | --- |
 | No button on the toolbar; "Add part" / "Add negative part" / "Add modifier" ▸ "SVG" in the object menu, at the point the menu was opened; "Add Primitive" ▸ "SVG" on the plate; "Edit SVG" in the menu of a part made of a drawing | `on_init`, `append_menu_item_add_svg`, `append_menu_item_edit_svg` | **added**; "Edit SVG" also in the menu of an object of one drawing |
-| File > Import of a .svg, and a .svg dropped on the view: on the object under the pointer, else an object of its own | newer than the pin: Plater.cpp `import_svg_files`, `emboss_svg` | **added**: import makes an object of its own; a file dropped goes on the object under the pointer or where the pointer is on the bed. **not yet**: the question "SVG" or "SVG (Split)", dropping other kinds of file |
+| File > Import of a .svg, and a .svg dropped on the view: on the object under the pointer, else an object of its own | newer than the pin: Plater.cpp `import_svg_files`, `emboss_svg` | **added**: import makes an object of its own; a file dropped goes on the object under the pointer or where the pointer is on the bed. **not yet**: dropping other kinds of file |
+| "Import SVG", "How should "%1%" be imported?": "SVG" or "SVG (Split)" | SvgSplitDialog.cpp | **added**, for File > Import, a dropped file and "Add Part" ▸ "Load..."; each choice is a button with what it does under its name |
+| "SVG (Split)" beside "SVG" in "Add Part" and "Add Primitive": one part for each fill and stroke, less what is painted over it, named after the file and its place in it, all of one group and as deep as each other | SvgSplit.cpp `split_svg_by_shapes`, GLGizmoSVG.cpp, EmbossJob.cpp | **added**, one step of the history; the parts are put on a surface together and keep the picture |
+| "Filaments of SVG colours": each colour with its parts and area, the filament nearest it, red where none is near; "Add filaments for unmatched colours" | SvgSplitDialog.cpp, `svg_split_colors` | **added**, with one filament per colour in a list. The new filaments are the project's own "Add filament" with the colour, a step each |
+| "Shape..." in "Add Part", "Add Negative Part", "Add Modifier" and "Add Primitive": "Circle", "Square", "Triangle", "Pentagon", "Hexagon", "Octagon", "Star" and "Ring", with "Width", "Depth", "Points", "Inner size", "Corner radius", "Filament", "Project onto surface" and a picture; "Edit shape..." in the panel of one | SimpleShape.cpp, SimpleShapeDialog.cpp | **added**, and the sizes used last are offered again. **differs**: an object of the shape alone is renamed with it when it is made another one |
 | A new drawing: 10 mm deep, "Use surface" on when it is put on a surface; its size the file's (a unit is 1/96 inch unless the file says more); its up as a text's | `create_volume`, `get_file_name`, `init_da` | **added** |
 | Fills by the drawing's own rule (`nonzero`, `evenodd`), strokes with their width, joins, ends, mitre limit and dashes; shapes grown 50 units, united, shrunk back, healed | NSVGUtils.cpp `create_shape_with_ids`, `union_with_delta` | **added**. **differs**: see below |
 | What is not made as it is drawn: opacity, colour gradients, open filled paths, invisible shapes, strokes too thin, outlines that could not be healed | `create_shape_warnings` | **added**, said at the top of the panel, all of them in its tooltip |
@@ -3025,8 +3033,15 @@ at its first `>`; shapes in `clipPath`, `mask`, `pattern`, `symbol` and
 refused where it runs on without end there; the pieces of a drawing that is
 split are plain meshes, where there each still counts as the whole drawing.
 
+Of a drawing taken apart: all 148 colour names, `rgb()` with spaces or
+percentages and `rgba()` are read, where the reference's reader knows ten
+names and makes the others one grey, so that they share a filament; and on
+an object of which the drawing meets nothing the parts go below it by the
+size of the whole drawing, not of the first part, so that none reaches in.
+
 **How it was checked.** Tests: `crates/edge-svg/tests/svg.rs` (sizes, units,
-fills, strokes, dashes, transforms, broken files and the limits),
+fills, strokes, dashes, transforms, broken files and the limits) and
+`split.rs` (the areas of the parts and shapes against sums by hand),
 `crates/edge-engine/tests/emboss_svg.rs` (the solid's volume and extent;
 added, saved, read back, saved again, the slice the same; on a mirrored,
 turned and unevenly scaled object), `src/api/svg/tests.rs`. In the
@@ -3042,8 +3057,7 @@ on the bed, File > Import, each control of the panel, the file's menu, undo
 and redo, the question at saving, and files that are broken, too large, too
 complex, or hold a script and a link.
 
-**Not yet**: "SVG (Split)", QR codes and barcodes, simple shapes and image
-tracing (newer than the pin), dragging the drawing over the surface and the
+**Not yet**: QR codes and barcodes and image tracing, dragging the drawing over the surface and the
 3D handles, style sheets and `<use>` in a file, a .svg on the command line.
 
 ### Measure and Assemble
@@ -3321,7 +3335,7 @@ shows; `part_menu`; `append_menu_items_add_volume`;
 | "Color Pattern..." after "Height range Modifier" ("Color bands of the object by height: start, band height, gap, repeat and a filament sequence") | GUI_Factories.cpp l.1018; HeightPatternDialog.cpp; GUI_ObjectHeightPattern.cpp; libslic3r/HeightColourPattern.cpp, HeightPatternInput.cpp | **added** (`color-pattern.js`, `settings/color_pattern.rs`, `edge_engine::expand_pattern`): for the objects selected, a window beside the scene with every field of the C++'s dialog, in millimetres or layers; the bands drawn over the object as it is filled in, a strip and a list of their heights, the filament changes and the flushed grams, what they lie over ("Replace and apply"), "All objects on this plate"; what was typed last is offered again. The pattern is a row under its object with what is wrong with it ("modified", "filament 4 missing", "layer height changed"); selected, its bands are drawn; double click or its menu: "Edit...", "Reset edited bands", "Detach (keep the ranges as plain height ranges)", "Remove". A project opened whose patterns no longer fit it says so and offers to reset them. A range still as its pattern made it is not under "Layers" |
 | "Clone" [Ctrl+K]: the window with "Number of copies" (1 to 1000), "Auto arrange plate after cloning" and "Fill" | CloneDialog.cpp; Plater.cpp `clone_selection` | **added** (`laying-out.js`, `scene_edit` `clone`): one step for all of them; arranged, the plate they are cloned on is laid out anew, else each goes to the nearest free place. On a locked plate they are cloned and the page says it was not arranged. **differs**: no progress bar, 300 copies take a tenth of a second |
 | "Fill bed with copies" ("Fill the remaining area of bed with copies of the selected object") | GUI_Factories.cpp l.1188; FillBedDialog.cpp; Jobs/FillBedJob.cpp; libslic3r/FillBedPack.cpp | **added** (`laying-out.js`, `edit/fill_bed.rs`, `Model::fill_bed`, `edge_arrange::fill_grid`): every field of the C++'s window, kept under its keys; "Compact" by the arranger, "Grid" by the box round one, a grid too where more than 150 would be packed; the count, exact for a grid, and what raises the gap. Off for a cut's object and one with copies that do not print, as in the C++. **differs**: a grid keeps the object's own turn (the C++ turns every copy straight), only the plate's own copies are laid out anew (the C++ takes the object's copies from the other plates), and a brim is not said to widen the gap. **not yet**: "Avoid nozzle reach zones", which Arrange does not follow here either |
-| "Add part", "Add negative part", "Add modifier", "Add support blocker", "Add support enforcer", "Add precise seam" in the object's menu, each "Load..." and the generic shapes "Cube", "Cylinder", "Sphere", "Cone", "Disc", "Torus", text, SVG… | GUI_Factories.cpp l.426, l.659, l.922 | **added**: the first five, each with "Load..." (an STL's or a 3MF's printed geometry, as it stands in its file, named after it: "Load Part" / "Load Modifier") and the six shapes, "Cube" to "Torus" (sized by a tenth of the bed's greater side, square to the bed, beside the right front corner of the object's box at its foot: "Add primitive", named "Generic-Cube" and so on), and "Text" and "SVG" for a part, a negative part and a modifier (section 13, "Emboss (the Text tool)" and "SVG"). The part made is selected. **not yet**: "Add precise seam", "Color Pattern..." and the rest |
+| "Add part", "Add negative part", "Add modifier", "Add support blocker", "Add support enforcer", "Add precise seam" in the object's menu, each "Load..." and the generic shapes "Cube", "Cylinder", "Sphere", "Cone", "Disc", "Torus", text, SVG… | GUI_Factories.cpp l.426, l.659, l.922 | **added**: the first five, each with "Load..." (an STL's or a 3MF's printed geometry, as it stands in its file, named after it: "Load Part" / "Load Modifier") and the six shapes, "Cube" to "Torus" (sized by a tenth of the bed's greater side, square to the bed, beside the right front corner of the object's box at its foot: "Add primitive", named "Generic-Cube" and so on), and "Text", "SVG" and "Shape..." for a part, a negative part and a modifier, "SVG (Split)" for a part (section 13, "Emboss (the Text tool)" and "SVG"). The part made is selected. **not yet**: "Add precise seam", "Color Pattern..." and the rest |
 | The dimensions of a shape asked for before it is added: its name as the title, "X", "Y", "Z" / "Diameter", "Height" / "Inner diameter", "Tube diameter" in mm, "Uniform scale" (with more than one), "Save these settings as default", "Don't show again"; "Show options when adding a primitive" in Preferences | PrimitiveSizeDialog.cpp; GUI_ObjectList.cpp l.2507–2602; Preferences.cpp l.2946 | **added** (`primitive`, `primitive_keep`; shapes.js): the sizes kept are among the app's preferences, one line a shape. The shapes are made round as finely as there (0.002 mm, 16 to 720 sides), all sides alike |
 | A new model part takes the object's `extruder` as its own; any other kind none | GUI_ObjectList.cpp l.2416–2421, l.2529–2534 | **added** |
 | Deleting a part: not the last solid one ("Deleting the last solid part is not allowed."); when one volume is left, its config goes to the object | l.2856–2913 | **added**, the filament going to the object; a part's other settings stay with the part (the model keeps no settings of an object's) |

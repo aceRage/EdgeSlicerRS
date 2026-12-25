@@ -623,6 +623,7 @@ dependencies = [
  "edge-clip",
  "edge-geom",
  "edge-text",
+ "serde_json",
  "thiserror",
 ]
 
