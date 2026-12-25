@@ -49,7 +49,8 @@
     images: new Map(),
     // The choice of a texture is open.
     choosing: false,
-    // The bake under way: { open, progress }, or null.
+    // The bake under way: { progress, stopped }, or null. It goes on when
+    // the tool closes, as the reference's job does.
     baking: null,
 
     init(host, painter) {
@@ -163,7 +164,7 @@
     async bake() {
       const { open } = this.painter;
       if (!open || this.baking) return;
-      const mine = { open, progress: 0 };
+      const mine = { progress: 0 };
       this.baking = mine;
       this.painter.panel();
       this.poll(mine);
@@ -174,9 +175,13 @@
         this.host.say(answer.note || '', false);
       } catch (error) {
         this.baking = null;
-        if (!mine.stopped) this.host.say(error.message, true);
+        // "stopped" without a word from here: another mesh tool's work
+        // took its place, there being one at a time.
+        if (error.message !== 'stopped') this.host.say(error.message, true);
+        else if (!mine.stopped) this.host.say('The bake was stopped by another tool working on a mesh. The paint is as it was.', true);
       }
-      if (this.painter.open === open) this.painter.panel();
+      const now = this.painter.open;
+      if (now && now.kind === 'texture') this.painter.panel();
     },
 
     async poll(mine) {
@@ -202,9 +207,9 @@
       this.host.call('mesh_cancel', {}).catch(() => {});
     },
 
-    // The tool closes: a bake under way is called off with it.
-    closed(open) {
-      if (this.baking && this.baking.open === open) this.stop();
+    // The tool closes: a bake under way goes on, and says when it is done.
+    closed() {
+      if (this.baking && !this.baking.stopped) this.host.say('The bake goes on. "Texture displacement" shows how far it is and can stop it.', false);
       this.choosing = false;
     },
 

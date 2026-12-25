@@ -18,11 +18,13 @@
 //! Neither counts what cannot be known from the file: heating, homing,
 //! bed levelling, whatever a printer's own macros do.
 
+mod accelerations;
 mod klipper;
 mod marlin;
 mod moves;
 mod reader;
 
+pub use accelerations::{Accelerations, accelerations};
 pub use moves::Moves;
 
 use edge_config::{ConfigError, PrintMode, Settings};

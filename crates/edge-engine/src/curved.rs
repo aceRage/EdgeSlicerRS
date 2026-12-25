@@ -216,6 +216,17 @@ pub fn lower_slab(
     mesh
 }
 
+/// The surface alone, `offset` over the sheet, reaching at least `extent`
+/// each way: the upper side of [`lower_slab`], for a click to land on.
+pub fn upper_face(sheet: &Sheet, extent: [f64; 2], offset: f64) -> Mesh {
+    let mut slab = lower_slab(sheet, 0.0, 0.0, CUT_SAMPLES, extent, offset);
+    let top = (CUT_SAMPLES * CUT_SAMPLES) as u32;
+    slab.triangles
+        .retain(|corners| corners.iter().all(|corner| *corner < top));
+    slab.vertices.truncate(top as usize);
+    slab
+}
+
 /// Why a curved cut gave no halves.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CurvedError {

@@ -91,7 +91,21 @@ fn pictures_change_no_move_and_no_time() {
         });
         assert!(notes.is_empty() && with.len() > text.len() + 1000);
         let after = edge_engine::read_toolpath(&with);
-        assert!(after.moves == before.moves && after.layers == before.layers);
+        // They stand before the print, whose layers begin that much further
+        // down the file; the first is counted from the top, there being no
+        // start G-code to leave out.
+        let lines = |text: &[u8]| text.iter().filter(|byte| **byte == b'\n').count() as u32;
+        let further = lines(&with) - lines(&text);
+        let layers: Vec<_> = (before.layers.iter())
+            .map(|layer| edge_engine::ToolpathLayer {
+                line: match layer.line {
+                    1 => 1,
+                    line => line + further,
+                },
+                ..*layer
+            })
+            .collect();
+        assert!(after.moves == before.moves && after.layers == layers);
         assert_eq!(time(&with), time(&text), "{wanted:?}");
     }
 }

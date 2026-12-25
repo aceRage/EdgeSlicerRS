@@ -36,6 +36,9 @@ pub(super) fn listed(model: &Model) -> Vec<Value> {
             if !row.pattern.is_empty() {
                 said["pattern"] = json!(typed(row));
             }
+            if row.takes_several() && !row.weights.is_empty() {
+                said["weights"] = json!(row.weights);
+            }
             if row.gradient {
                 // The share of the first at the bottom and at the top, percent.
                 said["from"] = json!((row.start * 100.0).round());

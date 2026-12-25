@@ -352,7 +352,7 @@
       this.open = null;
       this.stroke = null;
       this.waiting = [];
-      if (open.kind === 'texture') GL.texturer.closed(open);
+      if (open.kind === 'texture') GL.texturer.closed();
       const r = this.stage.renderer;
       r.drop(open.base);
       for (const block of open.blocks.values()) r.drop(block);
@@ -477,6 +477,7 @@
       const view = new DataView(bytes);
       const length = view.getUint32(0, true);
       const answer = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, length)));
+      this.takeFill(open, answer);
       let at = 4 + length;
       while (at % 4) at += 1;
       const r = this.stage.renderer;
@@ -586,7 +587,7 @@
       this.stroke = { state, right, name: kind.step(erase, right, s.filament), from: [x, y], first: [x, y], painted: false };
       this.placeCursor();
       if (s.tool === 'spread') { this.spread(this.stroke, x, y); return true; }
-      if (s.tool === 'airbrush') { this.spray(this.stroke, x, y); return true; }
+      if (s.tool === 'airbrush') { if (this.filling()) this.pressFill(this.stroke, x, y); else this.spray(this.stroke, x, y); return true; }
       this.queue(() => this.send({ op: 'paint', rays: [this.rayAt(x, y)], state }).then((answer) => {
         if (this.stroke && answer && answer.hit) this.stroke.painted = true;
       }));
@@ -860,6 +861,7 @@
       if (stroke.spread) { this.pointer = [x, y]; this.placeCursor(); return; }
       if (stroke.air) {
         this.pointer = [x, y];
+        if (stroke.fill) { this.moveFill(stroke, x, y); return; }
         this.queue(() => this.send({ op: 'spray_move', ray: this.rayAt(x, y), t: performance.now() / 1000 }), true);
         return;
       }
@@ -892,7 +894,7 @@
       if (!stroke) return;
       this.stroke = null;
       this.placeCursor();
-      if (stroke.air) { this.queue(() => (stroke.painted ? this.bake('spray_end') : null)); return; }
+      if (stroke.air) { this.queue(() => (stroke.painted ? this.bake(stroke.fill ? 'spray_fill_end' : 'spray_end') : null)); return; }
       this.queue(() => this.send({ op: 'commit', name: stroke.name, state: stroke.state }).then(() => this.panel()));
     },
 
@@ -1135,7 +1137,7 @@
       if (open.kind === 'seam') rows.push(this.autoSection(field, check));
       // What the buttons and keys do (`show_tooltip_information`).
       const help = el('div', { className: 'paint-help' });
-      for (const [keys, what] of { spread: SPREAD_ROWS, airbrush: AIR_ROWS }[s.tool] || kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
+      for (const [keys, what] of { spread: SPREAD_ROWS, airbrush: this.filling() ? AIR_ROWS.filter((row, at) => at > 1) : AIR_ROWS }[s.tool] || kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
       rows.push(help);
       const foot = el('div', { className: 'paint-foot' });
       if (s.tool === 'gap') {
@@ -1209,6 +1211,20 @@
       return rows;
     },
 
+    // How wide the brush is and how soft its rim, for a spray and for a
+    // gradient or a pattern under it.
+    brushRows(field, soft = false) {
+      const row = (label, key, unit, title) => {
+        const node = field(label, AIR[key], key, unit, null, { title, of: this.air() });
+        node.addEventListener('change', () => this.keepAir());
+        return node;
+      };
+      const rows = [row(t('Hardness'), 'hardness', '', t('How sharp the edge of the spray is: 0 fades out from the centre, 1 is an even disc.'))];
+      // A radial gradient is as wide as its drag.
+      if (!soft) rows.unshift(row(t('Radius'), 'radius', 'mm', ''));
+      return rows;
+    },
+
     // "Airbrush"'s fields (`airbrush_render_panel`): how it sprays, then what
     // it is baked with, which bakes the object again once let go.
     airRows(field) {
@@ -1265,9 +1281,9 @@
         return node;
       };
       const rows = [
-        slide(t('Radius'), 'radius', 'mm', ''),
-        slide(t('Hardness'), 'hardness', '', t('How sharp the edge of the spray is: 0 fades out from the centre, 1 is an even disc.')),
-        slide(t('Flow'), 'flow', '%', t('How much colour one pass lays down. Holding still or going over an area again builds it up.')),
+        this.modeRow(),
+        ...(this.filling() ? this.fillRows(field) : [...this.brushRows(field),
+          slide(t('Flow'), 'flow', '%', t('How much colour one pass lays down. Holding still or going over an area again builds it up.'))]),
         el('hr', {}),
         slide(t('Grain'), 'grain', 'mm', tips.join('\n'), true),
       ];
@@ -1447,7 +1463,8 @@
         r.blend(false);
       }
       // A faint ball of the spray's radius.
-      if (s.tool === 'airbrush' && this.hit) {
+      if (s.tool === 'airbrush' && this.filling()) this.drawFill(frame);
+      else if (s.tool === 'airbrush' && this.hit) {
         const { radius } = this.air();
         r.blend(true);
         r.drawMesh(this.sphere(), frame, M.chain(M.translation(...this.hit.point), M.scaling(radius, radius, radius)), { tint: [0, 0, 0, 0.18] });

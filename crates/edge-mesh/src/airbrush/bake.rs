@@ -87,7 +87,7 @@ pub fn clean_grain(nozzle: f32) -> (f32, f32) {
 }
 
 /// A number as C++ streams it: six figures, as `%g`.
-fn general(value: f32) -> String {
+pub(super) fn general(value: f32) -> String {
     if value == 0.0 {
         return "0".into();
     }

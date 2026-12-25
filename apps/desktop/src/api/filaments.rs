@@ -28,17 +28,18 @@ use serde_json::{Value, json};
 
 use super::flushing::{self, Multiplier};
 use super::i18n::tr;
-use super::mixed;
 use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
+use super::{matching, mixed};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 5] = [
+pub(super) const JSON: [&str; 6] = [
     "filament_edit",
     "filament_uses",
     "flush_volumes",
     "flush_calc",
     "mix_preview",
+    "filament_match",
 ];
 
 /// The choices a step of the history carries for the filaments: the
@@ -414,6 +415,7 @@ impl Session {
             "flush_volumes" => self.flush_volumes(args),
             "flush_calc" => self.flush_calc(args),
             "mix_preview" => self.mix_preview(args),
+            "filament_match" => self.filament_match(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -511,7 +513,7 @@ impl Session {
 
     /// The settings a slice would read now; none while they cannot be put
     /// together (a preset is missing).
-    fn sliced_with(&self, choices: &Choices, file: Option<&File>) -> Option<Settings> {
+    pub(super) fn sliced_with(&self, choices: &Choices, file: Option<&File>) -> Option<Settings> {
         let basis = self.basis(choices, file).ok()?;
         let overrides = settings::overrides(choices, &basis);
         edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref()).ok()
@@ -980,6 +982,22 @@ impl Session {
                 };
                 set_multiplier = Some((now, flushing::kept(multiplier, settled.as_ref())));
                 "Flushing volumes"
+            }
+            "match" => {
+                let with = matching::With::asked(args)?;
+                let file = stage.file.as_deref();
+                let presets = self.presets_with(&choices, file, &with);
+                let basis = |count| self.flush_basis(&choices, file, count);
+                let table = matching::apply(
+                    &mut model,
+                    &mut wanted,
+                    &with,
+                    &presets,
+                    bed.as_ref(),
+                    &basis,
+                )?;
+                moved = Some(table);
+                "Color Mixing Match"
             }
             "mix_add" | "mix_change" | "mix_delete" => {
                 let settled = self.sliced_with(&choices, stage.file.as_deref());

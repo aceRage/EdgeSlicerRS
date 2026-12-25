@@ -35,6 +35,8 @@ use crate::settings::PrintSettings;
 pub(crate) struct Flushed {
     /// mm³ flushed or drawn by templates of each filament.
     volumes: Vec<f64>,
+    /// mm³ of that pushed out by a purge, not drawn.
+    pushed: Vec<f64>,
     /// The filament in use, as the file has selected it.
     current: usize,
     /// The filament each nozzle holds, by [`nozzle`].
@@ -95,6 +97,7 @@ impl Flushed {
     pub(crate) fn new(all: &[PrintSettings], first: usize) -> Self {
         let mut new = Self {
             volumes: vec![0.0; all.len()],
+            pushed: vec![0.0; all.len()],
             current: first,
             ..Self::default()
         };
@@ -107,6 +110,19 @@ impl Flushed {
     /// mm³ flushed or drawn by templates of `filament`.
     pub(crate) fn volume(&self, filament: usize) -> f64 {
         self.volumes.get(filament).copied().unwrap_or(0.0)
+    }
+
+    /// mm³ of that pushed out by a purge.
+    pub(crate) fn pushed(&self, filament: usize) -> f64 {
+        self.pushed.get(filament).copied().unwrap_or(0.0)
+    }
+
+    /// `volume` mm³ of `filament` pushed out.
+    fn push(&mut self, filament: usize, volume: f32) {
+        self.add(filament, volume);
+        if let Some(sum) = self.pushed.get_mut(filament) {
+            *sum += f64::from(volume);
+        }
     }
 
     fn add(&mut self, filament: usize, volume: f32) {
@@ -135,9 +151,9 @@ impl Flushed {
             if *left <= 0.0 {
                 self.left = None;
             }
-            self.add(old, out);
+            self.push(old, out);
         }
-        self.add(self.current, volume);
+        self.push(self.current, volume);
     }
 
     /// The file selects `filament` (a `T` line, `process_T`).
@@ -306,6 +322,12 @@ mod tests {
         // The start G-code loads filament 1 and purges 200 mm of it.
         flushed.read("M6211 A1 L200 T0 Q210 R210 S210\nM6211 T0 L0 M523", &all);
         assert!((flushed.volume(0) - 200.0 * area).abs() < 1e-2);
+        // All of it pushed out, none of it drawn; a line drawn is not.
+        assert_eq!(flushed.pushed(0), flushed.volume(0));
+        let mut drawn = Flushed::new(&all, 0);
+        drawn.read("M83\nG1 X10 Y0 E2", &all);
+        assert!((drawn.volume(0) - 2.0 * area).abs() < 1e-2);
+        assert_eq!(drawn.pushed(0), 0.0);
         // Each change purges the 100 mm³ the other left, then its own.
         flushed.read("M6211 T1 L52.1353 M523 N523 Q210 R240 S210\nT1", &all);
         assert!((flushed.volume(0) - 200.0 * area - 100.0).abs() < 1e-2);

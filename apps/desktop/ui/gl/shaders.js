@@ -240,13 +240,16 @@ layout(location = 5) in vec2 a_height_width;
 layout(location = 6) in float a_turn;
 layout(location = 7) in float a_temperature;
 layout(location = 8) in vec4 a_what;
+// What the page has worked out for the move in the view shown.
+layout(location = 9) in float a_value;
 uniform mat4 u_view;
 uniform mat4 u_projection;
 uniform vec3 u_camera;
 // Where the plate stands in the scene.
 uniform vec3 u_origin;
 // 0 line type, 1 filament, 2 speed, 3 layer height, 4 line width, 5 flow,
-// 6 fan speed, 7 temperature.
+// 6 fan speed, 7 temperature, 8 acceleration, 9 layer time, 10 the same by
+// its logarithm.
 uniform int u_view_type;
 // Row 0: a colour for each feature. Row 1: for each filament. Row 2: the
 // eleven colours of a range, least first.
@@ -288,15 +291,24 @@ vec3 palette(int row, int index) {
 }
 
 // libvgcode ColorRange::get_color_at, a linear range.
-vec3 ranged(float value) {
+vec3 ranged_in(float value, float least, float most) {
   if (u_range.z < 0.5) return palette(2, 0);
-  value = clamp(value, u_range.x, u_range.y);
-  float step_size = (u_range.y - u_range.x) / 10.0;
-  float t = step_size > 0.0 ? (value - u_range.x) / step_size : 0.0;
+  value = clamp(value, least, most);
+  float step_size = (most - least) / 10.0;
+  float t = step_size > 0.0 ? (value - least) / step_size : 0.0;
   int low = clamp(int(t), 0, 10);
   int high = min(low + 1, 10);
   float part = t - float(low);
   return floor((1.0 - part) * palette(2, low) + part * palette(2, high));
+}
+
+vec3 ranged(float value) {
+  return ranged_in(value, u_range.x, u_range.y);
+}
+
+// The same in even steps of the logarithm.
+vec3 ranged_log(float value) {
+  return ranged_in(log(max(value, u_range.x)), log(u_range.x), log(u_range.y));
 }
 
 void main() {
@@ -399,9 +411,9 @@ void main() {
   // What colour the move is (ViewerImpl.cpp get_vertex_color).
   vec3 rgb;
   if (kind == 1) {
-    rgb = u_view_type == 2 ? ranged(a_feedrate) : (u_view_type == 1 ? palette(1, filament) : u_travel_color);
+    rgb = u_view_type == 2 ? ranged(a_feedrate) : (u_view_type == 8 ? ranged(a_value) : (u_view_type == 1 ? palette(1, filament) : u_travel_color));
   } else if (kind == 3) {
-    rgb = u_view_type == 2 ? ranged(a_feedrate) : u_wipe_color;
+    rgb = u_view_type == 2 ? ranged(a_feedrate) : (u_view_type == 8 ? ranged(a_value) : u_wipe_color);
   } else if (u_view_type == 0) {
     rgb = palette(0, feature);
   } else if (u_view_type == 1) {
@@ -418,8 +430,12 @@ void main() {
     rgb = ranged(a_feedrate * (height * (width - height) + 0.7853982 * height * height));
   } else if (u_view_type == 6) {
     rgb = ranged(a_what.w);
-  } else {
+  } else if (u_view_type == 7) {
     rgb = ranged(a_temperature);
+  } else if (u_view_type == 10) {
+    rgb = ranged_log(a_value);
+  } else {
+    rgb = ranged(a_value);
   }
   vec3 color_base = rgb / 255.0;
   v_color = color_base * (ambient + emission);

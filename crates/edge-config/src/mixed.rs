@@ -9,6 +9,7 @@
 
 mod colour;
 mod curve;
+mod matching;
 mod pigment;
 mod row;
 mod share;
@@ -16,6 +17,7 @@ mod split;
 
 pub use colour::blended;
 pub use curve::{Curve, Stop};
+pub use matching::{Match, Matcher, colour_distance};
 pub use row::{Row, Turns, Way};
 pub use share::{Owed, Part, Pass, share_out};
 pub use split::{Splitting, Turn};

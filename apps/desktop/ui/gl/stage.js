@@ -519,7 +519,9 @@
         this.gcodeWindow.show(null, null, -1, false);
         return;
       }
-      this.layerSlider.set(range.last + 1, range.low, range.high, (layer) => [String(layer + 1), path.layers.z[layer].toFixed(2)]);
+      this.layerSlider.set(range.last + 1, range.low, range.high, (layer) => [String(layer + 1), path.layers.z[layer].toFixed(2)],
+        // A layer's time while the pointer is over it.
+        path.index.pace ? (layer) => `${t('Layer')} ${layer + 1}: ${Costs.span(path.layerSeconds(layer))}` : null);
       this.showTicks(path);
       // The moves slider runs over the moves of the layers shown that
       // have come in so far.
@@ -613,7 +615,9 @@
       const detail = {
         0: what, 1: `${t('Tool: ')}${move.filament}`, 2: what, 3: `${t('Height: ')}${move.height.toFixed(2)}`, 4: `${t('Width: ')}${move.width.toFixed(2)}`,
         5: `${t('Flow: ')}${move.flow.toFixed(2)}`, 6: `${t('Fan: ')}${move.fan.toFixed(0)}`, 7: `${t('Temperature: ')}${move.temperature.toFixed(0)}`,
-      }[view.id];
+        8: path.index.pace ? `${t('Acceleration: ')}${path.acceleration(range.to - 1).toFixed(0)}` : '',
+        9: path.index.pace ? `${t('Layer Time: ')}${path.layerSeconds(move.layer).toFixed(1)}` : '',
+      }[view.id === 10 ? 9 : view.id];
       this.readout.replaceChildren(
         ...['X', 'Y', 'Z'].flatMap((axis, at) => [el('b', { className: `gl-${axis.toLowerCase()}`, textContent: `${axis} ` }), `${move.at[at].toFixed(digits(move.at[at]))}  `]),
         el('br'),
@@ -659,7 +663,7 @@
     legend(kept, summary, filamentColour) {
       const path = this.path();
       const index = path ? path.index : null;
-      const views = T.VIEWS.filter((view) => !view.needs || (index && index.source === 'gcode'));
+      const views = T.VIEWS.filter((view) => (!view.needs || (index && index.source === 'gcode')) && (!view.paced || index.pace));
       const view = views.find((known) => known.name === kept.viewType) || views[0];
       if (!kept.options) kept.options = new Set(T.OPTIONS.filter((option) => option.shown).map((option) => option.name));
       const head = (...names) => el('tr', {}, ...names.map((name) => el('th', { textContent: name })));
@@ -691,17 +695,38 @@
         }
         if (view.id === 1) {
           const filaments = index ? index.filaments : summary.filaments;
-          return [head(t('Filament'), t('Display')), ...filaments.map((filament) => toggle(kept.hidden, `f${filament}`, fmt(t('Filament %d'), summary.filament_numbers[summary.filaments.indexOf(filament)] || filament), filamentColour(summary, filament), false)), ...options()];
+          return [head(t('Filament'), t('Display')), ...filaments.flatMap((filament) => [
+            toggle(kept.hidden, `f${filament}`, fmt(t('Filament %d'), summary.filament_numbers[summary.filaments.indexOf(filament)] || filament), filamentColour(summary, filament), false),
+            // What it went into, under it.
+            ...Costs.uses(summary.gcode.costs, filament).map(([name, used]) => el('tr', { className: 'note under' }, el('td', { colSpan: 2 }, `${name}: ${used}`))),
+          ]), ...options()];
         }
         const range = path ? path.range(view.id, this.hiddenFeatures(kept), kept.options.has('Travel'), kept.options.has('Wipe')) : [0, 0, 0];
-        const steps = T.steps(range).reverse();
+        const steps = T.steps(range, view.log).reverse();
         return [head(t(view.title)), ...steps.map((value) => {
           const swatch = el('span', { className: 'swatch' });
-          swatch.style.background = css(T.rangeColour(value, range));
+          swatch.style.background = css(T.rangeColour(value, range, view.log));
           return el('tr', {}, el('td', {}, swatch, value.toFixed(view.decimals)));
-        }), ...(view.id === 2 ? options(['Travel']) : [])];
+        }), ...(view.id === 2 || view.id === 8 ? options(['Travel']) : []), ...(view.id >= 9 ? this.timeSpread(index.pace.layers) : [])];
       };
       return { types: views.map((known) => known.name), rows };
+    },
+
+    // How even the layers' times are, under their legend: the first and
+    // the last layer, with the printer's own G-code, left out
+    // (GCodeViewer.cpp `append_layer_time_spread`, LayerTimeSpread.cpp).
+    timeSpread(layers) {
+      const counted = layers.map((seconds, at) => [at + 1, seconds]).slice(1, -1).filter(([, seconds]) => seconds > 0);
+      if (!counted.length) return [];
+      const times = counted.map(([, seconds]) => seconds).sort((a, b) => a - b);
+      const middle = (times.length - 1) / 2;
+      const median = (times[Math.floor(middle)] + times[Math.ceil(middle)]) / 2;
+      const near = times.filter((seconds) => Math.abs(seconds - median) <= 2).length;
+      return [
+        [t('Spread'), `${times[0].toFixed(1)} s - ${times[times.length - 1].toFixed(1)} s, ${t('median')} ${median.toFixed(1)} s`],
+        [t('Within 2 s of median'), `${((100 * near) / times.length).toFixed(0)}% (${near}/${times.length})`],
+        [t('Layers counted'), `${counted[0][0]}-${counted[counted.length - 1][0]}`],
+      ].map(([name, value]) => el('tr', { className: 'note' }, el('td', { colSpan: 2 }, `${name}: ${value}`)));
     },
 
     hiddenFeatures(kept) {
@@ -1101,6 +1126,7 @@
         this.scene.drawObjects(frame, 0);
         this.scene.drawBed(frame, { current: plate, all: true, below });
         this.scene.drawObjects(frame, 1);
+        this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
         if (GL.edit) GL.edit.draw(frame);

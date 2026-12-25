@@ -172,3 +172,30 @@ fn a_painted_layer_is_baked_as_one_step_and_undone() {
     assert_eq!(tool.state(), before);
     assert_eq!(tool.box_of(), plain);
 }
+
+#[test]
+fn what_is_done_to_the_project_during_a_bake_is_kept() {
+    let tool = Tool::new();
+    tool.edit(json!({ "op": "add" }));
+    let white = Image::new(2, 2, vec![255; 4]).unwrap().to_png();
+    let data = crate::hosts::base64(&white);
+    tool.edit(json!({ "op": "image", "slot": 0, "name": "White", "data": data }));
+    tool.edit(json!({ "op": "fineness", "edge": 0.4 }));
+    tool.paint(0);
+    let plain = tool.box_of();
+    std::thread::scope(|scope| {
+        let bake = scope.spawn(|| tool.try_with("texture_bake", json!({})).unwrap());
+        // Renamed as soon as the bake is under way.
+        while ask(&tool.session, "mesh_progress", json!({}))["running"] != true
+            && !bake.is_finished()
+        {
+            std::thread::yield_now();
+        }
+        let args = json!({ "op": "rename", "object": tool.object, "name": "Relief" });
+        ask(&tool.session, "scene_edit", args);
+        bake.join().unwrap();
+    });
+    let scene = ask(&tool.session, "scene", json!({}));
+    assert_eq!(scene["objects"][0]["name"], "Relief");
+    assert_ne!(tool.box_of(), plain);
+}

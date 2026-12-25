@@ -13,6 +13,26 @@ const DEFAULT_TRAVEL_ACCELERATION: f64 = 1250.0;
 const QUEUE: usize = 64;
 const REFRESH: usize = QUEUE * 4;
 
+/// The accelerations a file starts with, before it sets any: printing,
+/// travelling and retracting.
+pub(crate) fn at_first(limits: &Limits) -> [f64; 3] {
+    let or = |limit: f64, default: f64| if limit > 0.0 { limit } else { default };
+    [
+        or(limits.max_extruding, DEFAULT_ACCELERATION),
+        or(limits.max_travel, DEFAULT_TRAVEL_ACCELERATION),
+        or(limits.max_retracting, DEFAULT_RETRACT_ACCELERATION),
+    ]
+}
+
+/// A value set, held to its limit; a limit of zero is none.
+pub(crate) fn held(value: f64, limit: f64) -> f64 {
+    if limit == 0.0 {
+        value
+    } else {
+        value.min(limit)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct State {
     feedrate: f64,
@@ -138,12 +158,12 @@ pub(crate) struct Marlin {
 
 impl Marlin {
     pub(crate) fn new(limits: &Limits) -> Self {
-        let or = |limit: f64, default: f64| if limit > 0.0 { limit } else { default };
+        let [acceleration, travel_acceleration, retract_acceleration] = at_first(limits);
         Self {
             limits: *limits,
-            acceleration: or(limits.max_extruding, DEFAULT_ACCELERATION),
-            travel_acceleration: or(limits.max_travel, DEFAULT_TRAVEL_ACCELERATION),
-            retract_acceleration: or(limits.max_retracting, DEFAULT_RETRACT_ACCELERATION),
+            acceleration,
+            travel_acceleration,
+            retract_acceleration,
             extrude_factor: 1.0,
             prev: State::default(),
             blocks: Vec::new(),
@@ -530,14 +550,6 @@ impl Planner for Marlin {
     }
 
     fn set(&mut self, what: Set) {
-        // A limit of zero is none; a value set is held to the limit.
-        let held = |value: f64, limit: f64| {
-            if limit == 0.0 {
-                value
-            } else {
-                value.min(limit)
-            }
-        };
         match what {
             Set::Acceleration(value) => {
                 self.acceleration = held(value, self.limits.max_extruding);

@@ -421,8 +421,24 @@ pub struct AtLayer {
     pub code: LayerCode,
 }
 
-/// What a print comes to.
+/// What a print uses of one filament and for what, in mm³ (GCodeProcessor.cpp
+/// `UsedFilaments`). What is left of `total` is the model's: the walls and
+/// the fill, the skirt and brim, and the lines the printer's own G-code
+/// draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FilamentUse {
+    /// Everything fed, as the file's `; filament used` lines have it.
+    pub total: f64,
+    /// Laid as supports.
+    pub support: f64,
+    /// Laid on the prime tower.
+    pub tower: f64,
+    /// Pushed out by the printer's own change G-code.
+    pub flushed: f64,
+}
+
+/// What a print comes to.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
     /// Filament fed by the layers, in mm, not counting retraction or
     /// whatever the machine's start G-code purges.
@@ -432,6 +448,8 @@ pub struct Summary {
     /// What the printer's own G-code (the profile's templates) flushes and
     /// draws beside it, in mm³: with it, what the file says it uses.
     pub templates_mm3: f64,
+    /// What is used of each filament, by its slot.
+    pub filaments: Vec<FilamentUse>,
     /// Distance moved without extruding, in mm.
     pub travel_mm: f64,
     pub retractions: usize,
@@ -1241,6 +1259,7 @@ fn pass(
             held: two_nozzles::Held::new(),
             used: vec![(0.0, 0.0); settings.len()],
             apart: vec![(0.0, 0.0); settings.len()],
+            beside: vec![(0.0, 0.0); settings.len()],
             flushed: flush::Flushed::new(settings, first),
             ..State::default()
         },
@@ -2852,6 +2871,8 @@ struct State {
     /// What of that the prime tower and a calibration's own drawing took,
     /// which templates are not told of (`file_vars`).
     apart: Vec<(f64, f64)>,
+    /// What of `used` went into the supports and the prime tower, in mm³.
+    beside: Vec<(f64, f64)>,
     /// What the printer's own G-code has flushed of each filament, as
     /// the reference's G-code processor counts it.
     flushed: flush::Flushed,
@@ -9924,6 +9945,15 @@ impl Writer<'_> {
             apart.0 += feed;
             apart.1 += volume;
         }
+        if let Some((support, tower)) = self.state.beside.get_mut(self.state.tool) {
+            match role {
+                // The smoothing of a support's top with it, which the
+                // reference has under "Ironing" and so in the model.
+                Role::Support | Role::SupportInterface | Role::SupportIroning => *support += volume,
+                Role::PrimeTower | Role::PrimeLine => *tower += volume,
+                _ => {}
+            }
+        }
         self.state.summary.seconds += moved / speed;
         self.state.position = Some(to);
         if self
@@ -10555,7 +10585,16 @@ impl Writer<'_> {
         self.state.summary.templates_mm3 = (0..self.all.len())
             .map(|filament| self.state.flushed.volume(filament))
             .sum();
-        let summary = self.state.summary;
+        self.state.summary.filaments = (self.state.used.iter().zip(&self.state.beside))
+            .enumerate()
+            .map(|(filament, ((_, used), (support, tower)))| FilamentUse {
+                total: used + self.state.flushed.volume(filament),
+                support: *support,
+                tower: *tower,
+                flushed: self.state.flushed.pushed(filament),
+            })
+            .collect();
+        let summary = self.state.summary.clone();
         if s.machine_start_gcode.is_some() && s.progress {
             writeln!(self.out, "M73 P100 R0")?;
         }

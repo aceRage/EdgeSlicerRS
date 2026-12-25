@@ -13,13 +13,14 @@
 //!   later bake replaces its own specks alone, and paint put on with other
 //!   tools since stays.
 //! - [`Dabs`]: a held button as dabs.
+//! - [`Recipe`]: a gradient or a pattern laid at once ([`Field::fill`]).
 //!
-//! Not here: gradients and patterns (AirbrushProcedural.cpp), and carrying
-//! a field onto a mesh that was turned, scaled or cut.
+//! Not here: carrying a field onto a mesh that was turned, scaled or cut.
 
 mod bake;
 mod blob;
 mod dabs;
+mod fill;
 mod noise;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ use rustc_hash::FxHashMap;
 
 pub use bake::{Baked, Ladder, Params, Stats, TONE_COVERAGE, bake, clean_grain, touched_up};
 pub use dabs::{Dabs, Hit};
+pub use fill::{Kind, MAX_STOPS, Near, Passed, Reach, Recipe, Stop, Under, Unfilled};
 
 pub(crate) use crate::selector::{V3, add, cross, dot, length, scale, sub};
 use crate::{Mesh, raycast::Tree, selector::code};
@@ -132,7 +134,7 @@ pub struct Field {
     anchor: Option<Box3>,
     /// What it is baked with ([`Params`]), as the reference writes it.
     params: String,
-    /// The last gradient or pattern, kept as it was read.
+    /// The last gradient or pattern ([`Recipe`]), as the reference writes it.
     recipe: String,
     pub record: Record,
 }
@@ -194,27 +196,46 @@ impl Field {
     /// taken, one whose filament covers nothing any more is given; none
     /// when there is no such either.
     pub fn slot(&mut self, filament: u8) -> Option<u8> {
-        if filament == 0 {
-            return None;
-        }
-        if let Some(at) = self.slots.iter().position(|&held| held == filament) {
-            return Some(at as u8);
-        }
-        if self.slots.len() < MAX_SLOTS {
-            self.slots.push(filament);
-            return Some(self.slots.len() as u8 - 1);
-        }
-        // The reference never frees a slot, though its message says to
-        // erase one of the colours first.
-        let mut used = [false; MAX_SLOTS];
-        for weights in self.cells.values() {
-            for (used, weight) in used.iter_mut().zip(weights) {
-                *used |= *weight > 0;
+        let (slots, at) = self.slots_for(&[filament])?;
+        self.slots = slots;
+        at[0]
+    }
+
+    /// The slots with one for each filament of `wanted`, and which each has:
+    /// none for 0, the part as it is. None at all when there is no room.
+    fn slots_for(&self, wanted: &[u8]) -> Option<(Vec<u8>, Vec<Option<u8>>)> {
+        let mut slots = self.slots.clone();
+        let mut covers: Option<[bool; MAX_SLOTS]> = None;
+        let mut place = |filament: u8| {
+            if let Some(at) = slots.iter().position(|held| *held == filament) {
+                return Some(at);
             }
-        }
-        let free = used.iter().position(|used| !used)?;
-        self.slots[free] = filament;
-        Some(free as u8)
+            if slots.len() < MAX_SLOTS {
+                slots.push(filament);
+                return Some(slots.len() - 1);
+            }
+            // The reference never frees a slot, though its message says to
+            // erase one of the colours first.
+            let covers = covers.get_or_insert_with(|| {
+                let mut covers = [false; MAX_SLOTS];
+                for weights in self.cells.values() {
+                    for (covers, weight) in covers.iter_mut().zip(weights) {
+                        *covers |= *weight > 0;
+                    }
+                }
+                covers
+            });
+            let free = (0..MAX_SLOTS).find(|at| !covers[*at] && !wanted.contains(&slots[*at]))?;
+            slots[free] = filament;
+            Some(free)
+        };
+        let at = (wanted.iter())
+            .map(|&filament| match filament {
+                0 => Some(None),
+                filament => place(filament).map(|at| Some(at as u8)),
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((slots, at))
     }
 
     fn key_of(&self, p: [f64; 3], facing: u8) -> u64 {
@@ -276,6 +297,13 @@ impl Field {
                 for (origin, shift) in self.origin.iter_mut().zip(shift) {
                     *origin += shift;
                 }
+                // Where its last gradient goes too, which the reference leaves.
+                if let Some(mut recipe) = self.recipe() {
+                    for point in [&mut recipe.start, &mut recipe.end] {
+                        *point = std::array::from_fn(|a| (f64::from(point[a]) + shift[a]) as f32);
+                    }
+                    self.recipe = recipe.written();
+                }
             }
         }
         self.anchor = Some(now);
@@ -322,6 +350,13 @@ impl Field {
         if let Some(mut params) = self.params() {
             params.base = map(params.base).max(u8::from(params.base > 0));
             self.set_params(&params);
+        }
+        // The reference leaves its last gradient or pattern the old numbers.
+        if let Some(mut recipe) = self.recipe() {
+            for stop in recipe.stops.iter_mut().filter(|stop| stop.filament > 0) {
+                stop.filament = map(stop.filament);
+            }
+            self.recipe = recipe.written();
         }
         for codes in [&mut self.record.under, &mut self.record.baked] {
             codes.retain_mut(|(_, text)| match renumbered(text, map) {
@@ -396,43 +431,22 @@ impl Field {
         // The disc the dab is in the triangle's plane.
         let centre = sub(dab.at, scale(n, away));
         let r = (dab.radius * dab.radius - away * away).sqrt();
-        let Some(e1) = normal_of(sub(v1, v0)) else {
+        let Some(flat) = Flat::of(corners, n, 0.5 * self.cell) else {
             return;
         };
-        let e2 = cross(n, e1);
-        let flat = |p: V3| [dot(sub(p, v0), e1), dot(sub(p, v0), e2)];
-        let (a, b, c, m) = (flat(v0), flat(v1), flat(v2), flat(centre));
-        let det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-        if det == 0.0 || !det.is_finite() {
+        let m = flat.at(centre);
+        let (low, high) = flat.bounds();
+        let low: [f32; 2] = std::array::from_fn(|k| low[k].max(m[k] - r));
+        let high: [f32; 2] = std::array::from_fn(|k| high[k].min(m[k] + r));
+        if low[0] > high[0] || low[1] > high[1] {
             return;
         }
-        let step = 0.5 * self.cell;
-        let slack = 0.01 * step;
-        let inside = |q: [f32; 2]| {
-            let l1 = ((b[0] - q[0]) * (c[1] - q[1]) - (c[0] - q[0]) * (b[1] - q[1])) / det;
-            let l2 = ((c[0] - q[0]) * (a[1] - q[1]) - (a[0] - q[0]) * (c[1] - q[1])) / det;
-            let l3 = 1.0 - l1 - l2;
-            let size = det.abs().sqrt().max(1e-6);
-            [l1, l2, l3].iter().all(|l| l * size >= -slack)
-        };
-        let low = |k: usize| a[k].min(b[k]).min(c[k]).max(m[k] - r);
-        let high = |k: usize| a[k].max(b[k]).max(c[k]).min(m[k] + r);
-        if low(0) > high(0) || low(1) > high(1) {
-            return;
-        }
-        // On a grid of the triangle's own, so that dabs beside each other
-        // sample the same points.
-        let from = |k: usize| (low(k) / step).floor() as i32;
-        let to = |k: usize| (high(k) / step).ceil() as i32;
-        for j in from(1)..=to(1) {
-            for i in from(0)..=to(0) {
-                let q = [i as f32 * step, j as f32 * step];
-                let off = [q[0] - m[0], q[1] - m[1]];
-                if off[0] * off[0] + off[1] * off[1] <= r * r && inside(q) {
-                    give(add(add(v0, scale(e1, q[0])), scale(e2, q[1])));
-                }
+        flat.each(low, high, |q, p| {
+            let off = [q[0] - m[0], q[1] - m[1]];
+            if off[0] * off[0] + off[1] * off[1] <= r * r {
+                give(p);
             }
-        }
+        });
         // One smaller than a step may hold no point of the grid.
         give(add(add(v0, v1), v2).map(|c| c / 3.0));
     }
@@ -477,6 +491,73 @@ impl Field {
                 Some((square, filament, level))
             })
             .collect()
+    }
+}
+
+/// A triangle laid flat, with a grid of its own on it, so that whatever is
+/// laid on it samples the same points.
+struct Flat {
+    from: V3,
+    axes: [V3; 2],
+    corners: [[f32; 2]; 3],
+    /// Twice its area.
+    det: f32,
+    step: f32,
+}
+
+impl Flat {
+    /// None for one of no area.
+    fn of(corners: [V3; 3], normal: V3, step: f32) -> Option<Flat> {
+        let from = corners[0];
+        let along = normal_of(sub(corners[1], from))?;
+        let mut flat = Flat {
+            from,
+            axes: [along, cross(normal, along)],
+            corners: [[0.0; 2]; 3],
+            det: 0.0,
+            step,
+        };
+        let [a, b, c] = corners.map(|p| flat.at(p));
+        flat.corners = [a, b, c];
+        flat.det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        (flat.det != 0.0 && flat.det.is_finite()).then_some(flat)
+    }
+
+    fn at(&self, p: V3) -> [f32; 2] {
+        self.axes.map(|axis| dot(sub(p, self.from), axis))
+    }
+
+    fn bounds(&self) -> ([f32; 2], [f32; 2]) {
+        let [a, b, c] = self.corners;
+        (
+            std::array::from_fn(|k| a[k].min(b[k]).min(c[k])),
+            std::array::from_fn(|k| a[k].max(b[k]).max(c[k])),
+        )
+    }
+
+    fn holds(&self, q: [f32; 2]) -> bool {
+        let ([a, b, c], det) = (self.corners, self.det);
+        let l1 = ((b[0] - q[0]) * (c[1] - q[1]) - (c[0] - q[0]) * (b[1] - q[1])) / det;
+        let l2 = ((c[0] - q[0]) * (a[1] - q[1]) - (a[0] - q[0]) * (c[1] - q[1])) / det;
+        let l3 = 1.0 - l1 - l2;
+        let size = det.abs().sqrt().max(1e-6);
+        [l1, l2, l3].iter().all(|l| l * size >= -0.01 * self.step)
+    }
+
+    /// The points of the grid on the triangle from `low` to `high`, flat and
+    /// in the part.
+    fn each(&self, low: [f32; 2], high: [f32; 2], mut visit: impl FnMut([f32; 2], V3)) {
+        let from = low.map(|low| (low / self.step).floor() as i32);
+        let to = high.map(|high| (high / self.step).ceil() as i32);
+        let [x, y] = self.axes;
+        for j in from[1]..=to[1] {
+            for i in from[0]..=to[0] {
+                let q = [i as f32 * self.step, j as f32 * self.step];
+                if self.holds(q) {
+                    visit(q, add(add(self.from, scale(x, q[0])), scale(y, q[1])));
+                }
+            }
+        }
     }
 }
 

@@ -361,6 +361,14 @@ impl crate::Part {
         part
     }
 
+    /// Whether the part's triangles carry what `other`'s do, of every kind.
+    pub fn painted_as(&self, other: &crate::Part) -> bool {
+        crate::write::same_extras(
+            crate::write::extras_of(self),
+            crate::write::extras_of(other),
+        )
+    }
+
     /// Whether any triangle of the part carries `kind`.
     pub fn has_paint(&self, kind: PaintKind) -> bool {
         crate::write::extras_of(self).is_some_and(|extras| {

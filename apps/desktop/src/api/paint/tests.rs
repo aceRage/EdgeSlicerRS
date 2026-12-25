@@ -665,3 +665,114 @@ fn a_spray_is_baked_when_let_go_and_kept_with_its_paint() {
     let (back, _) = send(json!({ "op": "refresh" }));
     assert_eq!(back["airbrush"]["settings"]["seed"], 7);
 }
+
+/// "Gradient" and "Pattern": what letting go would lay is shown and goes
+/// with the button; let go it is baked as one step, and "Re-apply last"
+/// lays it again. A click is no direction, and says so.
+#[test]
+fn a_gradient_is_shown_while_dragged_and_baked_when_let_go() {
+    let session = Arc::new(Session::new(None));
+    let opened = json!({ "path": reference(SMALL) });
+    let project = ask(&session, "project_open", opened)["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, matrix, [low, high]) = first_copy(&session, project);
+    let opening = json!({ "project": project, "copy": copy, "kind": "color", "filaments": 3 });
+    ask(&session, "paint_open", opening);
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    let send = |mut op: Value| {
+        op["project"] = json!(project);
+        op["matrix"] = matrix.clone();
+        op["eye"] = json!([middle[0], middle[1], high[2] + 100.0]);
+        let bytes = session.call_bytes("paint_event", &op).unwrap();
+        let length = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        let answer: Value = serde_json::from_slice(&bytes[4..4 + length]).unwrap();
+        (answer, drawn(&bytes))
+    };
+    let down = |x: f64| json!([x, middle[1], high[2] + 50.0, 0.0, 0.0, -1.0]);
+    let brush = json!({ "radius": 1.5, "hardness": 0.5, "flow": 0.3, "grain": 0.6, "mix": true, "seed": 0, "nozzle": 0.0 });
+    let press = |x: f64, recipe: &str| json!({ "op": "spray_fill", "ray": down(x), "recipe": recipe, "brush": brush });
+    let to = |x: f64| json!({ "op": "spray_fill_move", "ray": down(x) });
+    let end = json!({ "op": "spray_fill_end" });
+    let near = [middle[0] - 1.0, middle[0] + 1.0];
+
+    // The triangles drawn, and those of its parts' own meshes.
+    let counts = || {
+        let scene = ask(&session, "scene", json!({ "project": project }));
+        let object = &scene["objects"][0];
+        let parts = object["part_list"].as_array().unwrap();
+        let own = parts.iter().map(|part| part["faces"].as_u64().unwrap());
+        [object["triangles"].as_u64().unwrap(), own.sum::<u64>()]
+    };
+    let bare = counts();
+    assert_eq!(bare[0], bare[1]);
+
+    let linear = "kind=linear;stops=2@0,3@1";
+    let (missed, none) = send(press(high[0] + 50.0, linear));
+    assert_eq!((&missed["fill"], none), (&Value::Null, (0, 0)));
+    // A click: nothing to show, and why nothing was laid.
+    let (held, none) = send(press(near[0], linear));
+    assert_eq!((held["fill"].is_object(), none), (true, (0, 0)));
+    let (click, _) = send(end.clone());
+    assert_eq!(
+        (&click["done"], &click["sprays"], &click["unfilled"]),
+        (
+            &Value::Null,
+            &json!(false),
+            &json!("drag across the part to set the gradient's direction")
+        )
+    );
+    // Dragged over the whole part it is shown over it all, and the paint is
+    // not touched before the button is let go.
+    send(press(near[0], linear));
+    let (moved, (over, paint)) = send(to(near[1]));
+    assert!(over > 100 && paint == 0, "{over} {paint}");
+    assert_eq!(moved["states"], json!([]));
+    // Off the part it ends where it did.
+    assert_eq!(send(to(high[0] + 50.0)).0["fill"], Value::Null);
+    let (laid, _) = send(end.clone());
+    assert_eq!(
+        (&laid["done"], &laid["sprays"], &laid["unfilled"]),
+        (&json!("Airbrush"), &json!(false), &Value::Null)
+    );
+    assert_eq!(laid["states"], json!([2, 3]));
+    assert_eq!(laid["airbrush"]["filled"], true);
+    // Paint cuts what is drawn into more, not the mesh.
+    let painted = counts();
+    assert!(painted[0] > bare[0] && painted[1] == bare[1]);
+    // The same again changes nothing.
+    let (again, _) = send(json!({ "op": "spray_fill_again" }));
+    assert_eq!(
+        (&again["done"], &again["unfilled"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    // A pattern under the brush is laid as it goes; Esc takes it back.
+    let camo = "kind=camo;stops=1@0,1@1;scale=2;area=brush;radius=4;hardness=0.5;facing=0,0,0";
+    for keep in [false, true] {
+        let (_, (first, _)) = send(press(near[0], camo));
+        let (_, (more, _)) = send(to(near[1]));
+        assert!(first > 0 && more > 0);
+        let (gone, _) = send(json!({ "op": if keep { "spray_fill_end" } else { "spray_cancel" } }));
+        assert_eq!(gone["sprays"], false);
+        assert_eq!(
+            gone["states"],
+            if keep {
+                json!([1, 2, 3])
+            } else {
+                json!([2, 3])
+            }
+        );
+    }
+    ask(&session, "undo", json!({ "project": project }));
+    let (back, _) = send(json!({ "op": "refresh" }));
+    assert_eq!(
+        (&back["states"], &back["airbrush"]["filled"]),
+        (&json!([2, 3]), &json!(true))
+    );
+    // Of a filament this tool does not paint there is no gradient.
+    let mut unknown = press(near[0], "kind=linear;stops=2@0,9@1");
+    unknown["project"] = json!(project);
+    unknown["matrix"] = matrix.clone();
+    assert!(session.call_bytes("paint_event", &unknown).is_err());
+}

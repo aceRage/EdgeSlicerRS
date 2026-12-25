@@ -284,6 +284,35 @@ impl Connector {
             _ => Vec::new(),
         }
     }
+
+    /// The circle round what it takes out of the halves, about its own
+    /// axis, in mm (CutUtils.cpp `cut_connector_footprint_radius`): a
+    /// pin's hole with its mouth, a TAC Joint's socket, the hole of any
+    /// other; 0 for a Flexi joint, which has its own outline.
+    pub fn footprint(&self) -> f64 {
+        match self.kind {
+            ConnectorKind::Flexi => 0.0,
+            ConnectorKind::Tac => crate::tac::footprint_radius(&self.tac),
+            ConnectorKind::Pin => [
+                crate::pushfit::PinSide::Upper,
+                crate::pushfit::PinSide::Lower,
+            ]
+            .into_iter()
+            .flat_map(|side| self.pin.hole_profile(side, 0.0))
+            .map(|[radius, _]| radius)
+            .fold(0.0, f64::max),
+            _ => self.radius + self.radius_tolerance.max(0.0),
+        }
+    }
+
+    /// Why it cannot be where it stands on a bent or drawn surface.
+    pub fn refused_on(&self, stand: &crate::standing::Stand) -> Option<&'static str> {
+        stand.refusal().or_else(|| {
+            (self.kind == ConnectorKind::Tac)
+                .then(|| crate::tac::validate(&self.tac, stand.faces[0], stand.faces[1]))
+                .flatten()
+        })
+    }
 }
 
 /// How far a connector's hole reaches through the cut face, so that the
@@ -400,6 +429,34 @@ pub struct Prepared {
     solids: Vec<Option<edge_mesh::boolean::Solid>>,
     /// Where the copy stood when they were made.
     scene: Transform,
+}
+
+/// The surface of a bent or drawn cut, asked about in the scene
+/// ([`Model::cut_standing`]).
+pub struct CutStanding {
+    standing: crate::standing::Standing,
+    plane: Transform,
+    to_plane: Transform,
+}
+
+impl CutStanding {
+    /// How a connector placed at `at` in the scene stands, in the plane's
+    /// own frame.
+    pub fn stand(&self, at: [f64; 3], connector: &Connector) -> crate::standing::Stand {
+        self.standing
+            .stand(self.to_plane.apply(at), connector.footprint())
+    }
+
+    /// Where a line of sight in the scene meets the cut face through the
+    /// part, in the scene.
+    pub fn pick(&self, from: [f64; 3], toward: [f64; 3]) -> Option<[f64; 3]> {
+        self.standing
+            .pick(
+                self.to_plane.apply(from),
+                linear(&self.to_plane).apply(toward),
+            )
+            .map(|point| self.plane.apply(point))
+    }
 }
 
 /// A cut put back to be made again ([`Model::cut_edit`]).
@@ -1091,14 +1148,11 @@ impl Model {
         if options.sheet.as_ref().is_some_and(|sheet| !sheet.sound()) {
             return Err(refused("that is no surface to cut by"));
         }
-        if !options.connectors.is_empty()
+        // Whether the connectors stand on a bent or a drawn surface, each on
+        // its own frame.
+        let shaped = options.groove.is_none()
             && (options.drawn.is_some()
-                || options.sheet.as_ref().is_some_and(|sheet| !sheet.is_flat()))
-        {
-            return Err(refused(
-                "connectors are not placed on a curved cut here yet",
-            ));
-        }
+                || options.sheet.as_ref().is_some_and(|sheet| !sheet.is_flat()));
         // A Flexi joint takes its own way (CutUtils.cpp
         // `perform_with_flexi_joints`): the halves a gap apart, one object
         // of two parts.
@@ -1137,6 +1191,13 @@ impl Model {
             if let Some(why) = crate::flexi::validate(&joint.flexi) {
                 return Err(refused(why));
             }
+            // DIFFERS FROM THE REFERENCE, whose Flexi path has two flat
+            // faces a gap apart as the joint's own and cuts by the flat
+            // plane whatever surface was bent or drawn, the joint standing
+            // on that surface, so off the gap it is there to bridge.
+            if shaped {
+                return Err(refused(FLEXI_NEEDS_FLAT));
+            }
             if options.sides.is_some() {
                 return Err(refused(
                     "the pieces of the cut cannot be given to sides with a Flexi joint",
@@ -1159,7 +1220,9 @@ impl Model {
                             "TAC Joint does not support individual part selection. Start a new planar cut without assigning individual parts.",
                         ));
                     }
-                    if let Some(why) = crate::tac::validate(&c.tac, lo, hi) {
+                    // On a bent or drawn surface it is checked with the
+                    // faces it gets there, below.
+                    if !shaped && let Some(why) = crate::tac::validate(&c.tac, lo, hi) {
                         return Err(refused(why));
                     }
                 }
@@ -1202,6 +1265,27 @@ impl Model {
             .ok_or_else(|| refused(format!("there is no copy {copy}")))?;
         let held = self.objects[at].clone();
         let base = self.name_of(at);
+        // Where each connector stands on a bent or drawn surface, looked at
+        // before anything is cut (CutUtils.cpp
+        // `prepare_non_planar_connectors`).
+        let stands = if connected && shaped {
+            let standing = self
+                .cut_standing(bed, copy, plane, options)?
+                .ok_or_else(|| {
+                    refused("A connector is not on the cut surface. Place it on the surface again.")
+                })?;
+            let mut stands = Vec::with_capacity(options.connectors.len());
+            for c in &options.connectors {
+                let stand = standing.stand(c.at, c);
+                if let Some(why) = c.refused_on(&stand) {
+                    return Err(refused(why));
+                }
+                stands.push(stand);
+            }
+            Some(stands)
+        } else {
+            None
+        };
         let made = self.cut_parts(at, &scene, plane, options, None, None)?;
         let drawn = options.drawn.is_some() && options.groove.is_none();
         let curved = !drawn
@@ -1277,9 +1361,20 @@ impl Model {
                 recipe.connectors = options
                     .connectors
                     .iter()
-                    .map(|c| RecipeConnector {
-                        pos: std::array::from_fn(|axis| c.at[axis] - offset[axis]),
-                        rotation: frame,
+                    .enumerate()
+                    .map(|(number, c)| RecipeConnector {
+                        // On a bent surface the reference keeps the point of
+                        // the plane under it and lifts it when it cuts
+                        // (`put_connectors_on_cut_plane`); on a drawn one,
+                        // where it is.
+                        pos: match stands.as_ref().map(|stands| stands[number]) {
+                            Some(stand) if curved => back.apply([stand.at[0], stand.at[1], 0.0]),
+                            Some(stand) => back.apply(stand.at),
+                            None => std::array::from_fn(|axis| c.at[axis] - offset[axis]),
+                        },
+                        rotation: stands
+                            .as_ref()
+                            .map_or(frame, |stands| framed(&stands[number], &frame)),
                         radius: c.radius,
                         height: c.height,
                         radius_tolerance: c.radius_tolerance,
@@ -1432,7 +1527,7 @@ impl Model {
             && !lower.is_empty()
             && let Some(template) = &template
         {
-            let made = connector_parts(options, &back, offset, template);
+            let made = connector_parts(options, &back, offset, stands.as_deref(), template);
             upper.extend(made.upper);
             lower.extend(made.lower);
             dowels = made.dowels;
@@ -1506,7 +1601,21 @@ impl Model {
                 )
             });
             let shape = Shape::new(parts);
-            // A dowel stands upright where it was (`add_separate_parts`).
+            // A dowel stands upright where it was (`add_separate_parts`), on
+            // the bed; so does a half flipped or laid on its cut, once, when
+            // its object keeps its height (`post_process`).
+            let to_bed = match side {
+                None => true,
+                Some(upper) => {
+                    !held.auto_drop()
+                        && !to_parts
+                        && if upper {
+                            options.place_on_cut_upper || options.flip_upper
+                        } else {
+                            options.place_on_cut_lower || options.flip_lower
+                        }
+                }
+            };
             let about = if let (false, Some(side)) = (to_parts, side) {
                 let place = if side {
                     options.place_on_cut_upper
@@ -1561,6 +1670,9 @@ impl Model {
                     for axis in 0..3 {
                         local.rows[3][axis] += old.local.rows[3][axis];
                     }
+                    if to_bed && let Some([low, _]) = shape.reach(&local) {
+                        local.rows[3][2] -= low[2];
+                    }
                     ModelCopy {
                         id,
                         reach: shape.reach(&local),
@@ -1578,7 +1690,7 @@ impl Model {
             };
             // Dowels carry no recipe: the cut is edited from its halves.
             let recipe = recipe.as_ref().filter(|_| side.is_some());
-            objects.push(ModelObject {
+            let mut object = ModelObject {
                 id: fresh(),
                 name,
                 filament: held.filament,
@@ -1593,7 +1705,13 @@ impl Model {
                             .with_cut_id(cut_id),
                     )),
                 },
-            });
+            };
+            // A part laid out to be printed is on the bed whatever its
+            // object's "Auto-Drop".
+            if side.is_none() {
+                object.keep_height(false);
+            }
+            objects.push(object);
         }
         // The pins: each an object in its print pose, in a row along +x five
         // millimetres past its copy, eight to a row (`add_separate_parts`).
@@ -1632,7 +1750,7 @@ impl Model {
                     }
                 })
                 .collect();
-            objects.push(ModelObject {
+            let mut object = ModelObject {
                 id: fresh(),
                 name: format!("{base}-Pin-{}", number + 1),
                 filament: held.filament,
@@ -1645,7 +1763,9 @@ impl Model {
                         .unwrap_or_default()
                         .with_cut_id(cut_id),
                 )),
-            });
+            };
+            object.keep_height(false);
+            objects.push(object);
         }
         self.objects.remove(at);
         let count = objects.len();
@@ -1763,6 +1883,46 @@ impl Model {
             }
         }
         Ok(mesh)
+    }
+
+    /// The surface of a bent or drawn cut of a copy, for its connectors to
+    /// be placed on ([`crate::standing`]); None for a flat cut, or for a
+    /// surface that cannot be made.
+    pub fn cut_standing(
+        &self,
+        bed: Option<&Bed>,
+        copy: u64,
+        plane: &Transform,
+        options: &CutOptions,
+    ) -> Result<Option<CutStanding>, Failure> {
+        if options.groove.is_some() {
+            return Ok(None);
+        }
+        let bent = options.sheet.as_ref().filter(|sheet| !sheet.is_flat());
+        if options.drawn.is_none() && bent.is_none() {
+            return Ok(None);
+        }
+        let object = self.cut_object_in_plane(bed, copy, plane)?;
+        let to_plane = plane
+            .inverse()
+            .ok_or_else(|| refused("that is no plane to cut by"))?;
+        let standing = if let Some(drawn) = &options.drawn {
+            let line = drawn.line(&object);
+            if line.error != crate::drawn::DrawCutError::None {
+                return Err(refused(crate::drawn::draw_cut_error_words(line.error)));
+            }
+            let mut params = line.params;
+            params.thickness = options.thickness;
+            params.thickness_offset = options.thickness_from;
+            crate::standing::Standing::drawn(&line.stroke, &params, options.faces(), &object)
+        } else {
+            bent.and_then(|sheet| crate::standing::Standing::bent(sheet, options.faces(), &object))
+        };
+        Ok(standing.map(|standing| CutStanding {
+            standing,
+            plane: *plane,
+            to_plane,
+        }))
     }
 
     /// What a curved cut would make of a copy's printed parts, for the
@@ -2117,6 +2277,20 @@ fn is_connector(part: &Part) -> bool {
     part.kept.as_deref().and_then(PartKept::connector).is_some()
 }
 
+/// Why a Flexi joint is refused on a bent or drawn surface.
+pub const FLEXI_NEEDS_FLAT: &str =
+    "A Flexi joint needs a flat cut: its two halves are parted by a flat gap of its own.";
+
+/// A stand's axes in the halves' coordinates, `frame` turning the plane's
+/// own to them.
+fn framed(stand: &crate::standing::Stand, frame: &Transform) -> Transform {
+    let [x, y, z] = stand.axes;
+    Transform {
+        rows: [x, y, z, [0.0; 3]],
+    }
+    .then(frame)
+}
+
 /// What the connectors of a cut make.
 struct ConnectorParts {
     upper: Vec<Part>,
@@ -2140,10 +2314,17 @@ struct ConnectorParts {
 /// quarter of its radius off the point it was placed on, where the tool
 /// draws it; here only its height is centred, so it is cut where it is
 /// shown.
+///
+/// `stands` are the connectors' places on a bent or drawn surface: each
+/// then stands on its own frame, with the faces the halves have there. A
+/// dowel's and a TAC Joint's hole is then the whole of it in each half,
+/// whose own material is all it can take from, and a pin's gets a mouth as
+/// deep as the surface strays (`non_planar_relief`).
 fn connector_parts(
     options: &CutOptions,
     back: &Transform,
     offset: [f64; 3],
+    stands: Option<&[crate::standing::Stand]>,
     template: &Part,
 ) -> ConnectorParts {
     let mut out = ConnectorParts {
@@ -2152,8 +2333,7 @@ fn connector_parts(
         dowels: Vec::new(),
         pins: Vec::new(),
     };
-    let frame = linear(back);
-    let normal = back.rows[2];
+    let flat = linear(back);
     let [lo, hi] = options.faces();
     let kerf = hi - lo;
     let part = |name: String,
@@ -2194,8 +2374,16 @@ fn connector_parts(
             },
         };
         let mesh = Arc::new(connector_mesh(c.kind, c.style, c.shape, options.snap));
-        // On the plane, in the halves' coordinates.
-        let at: [f64; 3] = std::array::from_fn(|axis| c.at[axis] - offset[axis]);
+        // On the plane or the surface, in the halves' coordinates.
+        let stand = stands.map(|stands| stands[number]);
+        let at: [f64; 3] = match &stand {
+            Some(stand) => back.apply(stand.at),
+            None => std::array::from_fn(|axis| c.at[axis] - offset[axis]),
+        };
+        let frame = stand.as_ref().map_or(flat, |stand| framed(stand, &flat));
+        let normal = frame.rows[2];
+        // How far the surface strays from the connector's own plane.
+        let relief = stand.as_ref().map(crate::standing::Stand::relief);
         let placed = |radius: f64, height: f64, middle: [f64; 3]| {
             Transform {
                 rows: [
@@ -2215,9 +2403,14 @@ fn connector_parts(
         match c.kind {
             ConnectorKind::Plug | ConnectorKind::Snap => {
                 // Over the plane, from the lower part's face, as long again
-                // as the cut is thick.
-                let height = c.height + kerf;
-                let middle = along(at, lo + 0.5 * height);
+                // as the cut is thick. On a bent or drawn surface its foot
+                // goes as far below its own plane as the surface does, so
+                // that it stands on the lower part all round and its hole
+                // is open in the upper (the reference leaves both out:
+                // [`crate::standing`]).
+                let foot = lo - relief.unwrap_or(0.0);
+                let height = c.height + hi - foot;
+                let middle = along(at, foot + 0.5 * height);
                 out.lower.push(part(
                     name.clone(),
                     PartKind::Normal,
@@ -2279,6 +2472,18 @@ fn connector_parts(
                     height + c.height_tolerance,
                     at,
                 );
+                if stand.is_some() {
+                    for (suffix, into) in [("_A", &mut out.upper), ("_B", &mut out.lower)] {
+                        into.push(part(
+                            format!("{name}{suffix}"),
+                            PartKind::Negative,
+                            mesh.clone(),
+                            hole,
+                            info.clone(),
+                        ));
+                    }
+                    continue;
+                }
                 let mut baked = edge_mesh::Mesh::default();
                 baked.append(&mesh, &hole);
                 let Some(to_plane) = back.inverse() else {
@@ -2306,6 +2511,7 @@ fn connector_parts(
                 // The pin straddles the cut, each end across a cut's
                 // thickness, and is an object of its own; a hole each side
                 // from its face (CutUtils.cpp `process_pushfit_cut`).
+                let [lo, hi] = stand.as_ref().map_or([lo, hi], |stand| stand.faces);
                 let (kerf_lo, kerf_hi) = ((-lo).max(0.0), hi.max(0.0));
                 let made = c.pin.mesh(kerf_lo, kerf_hi, true);
                 let failed = made.slot_requested && !made.slot_made;
@@ -2335,10 +2541,42 @@ fn connector_parts(
                         there,
                         info.clone(),
                     );
-                    if side == crate::pushfit::PinSide::Upper {
-                        out.upper.push(hole);
+                    let into = if side == crate::pushfit::PinSide::Upper {
+                        &mut out.upper
                     } else {
-                        out.lower.push(hole);
+                        &mut out.lower
+                    };
+                    into.push(hole);
+                    // The hole's mouth, back across the face as far as the
+                    // surface strays, as wide as its flare
+                    // (`process_pushfit_cut`, "the mouth relief").
+                    if let Some(relief) = relief {
+                        const OVERLAP: f64 = 0.1;
+                        let upper = side == crate::pushfit::PinSide::Upper;
+                        let radius = 0.5 * c.pin.diameter
+                            + c.pin.clearance(side)
+                            + c.pin.mouth_chamfer.max(0.0);
+                        let from = if upper {
+                            kerf_hi - relief - OVERLAP
+                        } else {
+                            -kerf_lo - OVERLAP
+                        };
+                        let height = relief + 2.0 * OVERLAP;
+                        into.push(part(
+                            format!("{name}{suffix}_mouth"),
+                            PartKind::Negative,
+                            Arc::new(edge_mesh::connector::prism(64, 1.0)),
+                            Transform {
+                                rows: [
+                                    [radius, 0.0, 0.0],
+                                    [0.0, radius, 0.0],
+                                    [0.0, 0.0, height],
+                                    [0.0, 0.0, from],
+                                ],
+                            }
+                            .then(&there),
+                            info.clone(),
+                        ));
                     }
                 }
             }
@@ -2404,7 +2642,13 @@ fn connector_parts(
                     if p.attachment == attached {
                         continue;
                     }
-                    let Some(socket) = crate::tac::socket_mesh(p, upper, lo, hi) else {
+                    // The whole socket where the surface is not flat.
+                    let socket = if stand.is_some() {
+                        crate::tac::cutter_mesh(p)
+                    } else {
+                        crate::tac::socket_mesh(p, upper, lo, hi)
+                    };
+                    let Some(socket) = socket else {
                         continue;
                     };
                     let hole = part(

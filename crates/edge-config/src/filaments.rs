@@ -244,6 +244,15 @@ pub const FILAMENT_NUMBERS: [&str; 11] = [
     "wipe_tower_filament",
 ];
 
+/// Those of [`FILAMENT_NUMBERS`] that have no 0, which the reference refuses
+/// to read (PrintConfig.cpp, their least is 1): once their filament is gone
+/// they are filament 1, their default.
+const NEVER_DEFAULT: [&str; 3] = [
+    "wall_filament",
+    "sparse_infill_filament",
+    "solid_infill_filament",
+];
+
 /// The printer's retraction settings a filament may set for itself, under
 /// `filament_` and the same name (PrintConfig.cpp
 /// `m_extruder_retract_keys`). The two for the long retraction before a
@@ -490,8 +499,11 @@ pub fn reslot(settings: &Settings, sources: &[usize], number: impl Fn(usize) -> 
             }
             Value::One(text) if FILAMENT_NUMBERS.contains(&key) => {
                 match text.trim().parse::<usize>() {
-                    Ok(at) => Value::One(number(at).to_string()),
-                    Err(_) => value.clone(),
+                    Ok(0) | Err(_) => value.clone(),
+                    Ok(at) => match number(at) {
+                        0 if NEVER_DEFAULT.contains(&key) => Value::One("1".to_owned()),
+                        new => Value::One(new.to_string()),
+                    },
                 }
             }
             // A list of one, where a project of one filament may write a
@@ -520,10 +532,11 @@ mod tests {
             r##"{"filament_settings_id": ["A", "B", "C"], "nozzle_temperature": ["200", "210", "220"],
                 "filament_colour": ["#111111", "#222222", "#333333"], "nozzle_diameter": ["0.4", "0.4", "0.4"],
                 "different_settings_to_system": ["p", "a", "b", "c", "m"], "support_filament": "3",
-                "wall_filament": "2"}"##,
+                "wall_filament": "2", "ironing_filament": "2"}"##,
         );
         assert_eq!(count(&three), 3);
-        // Filament 2 taken away: 3 becomes 2, what named 2 names none.
+        // Filament 2 taken away: 3 becomes 2, what named 2 names none, or the
+        // first where the reference reads no 0.
         let renumber = |at: usize| match at {
             2 => 0,
             3 => 2,
@@ -543,7 +556,8 @@ mod tests {
             ["p", "a", "c", "m"]
         );
         assert_eq!(two.text("support_filament"), Some("2"));
-        assert_eq!(two.text("wall_filament"), Some("0"));
+        assert_eq!(two.text("wall_filament"), Some("1"));
+        assert_eq!(two.text("ironing_filament"), Some("0"));
         // One added: the last again.
         let four = reslot(&three, &[0, 1, 2, 2], |at| at);
         assert_eq!(

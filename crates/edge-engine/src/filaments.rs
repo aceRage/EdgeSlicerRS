@@ -119,6 +119,25 @@ impl Model {
             .collect()
     }
 
+    /// What printed in each filament or mix (from 1) prints in the one `to`
+    /// has at its place: objects, parts, height ranges and paint, and what
+    /// their settings name (MixedColorMatchHelpers.cpp
+    /// `apply_batch_match_to_model`, which leaves the ranges and the settings
+    /// behind). An object with no filament of its own prints in the first. A
+    /// number `to` has no place for stays.
+    pub fn print_in(&mut self, bed: Option<&Bed>, to: &[usize]) {
+        self.settle(bed);
+        if to.first().is_some_and(|first| *first != 1) {
+            for object in &mut self.objects {
+                object.filament.get_or_insert(1);
+            }
+        }
+        self.renumber_objects(&|old: usize| {
+            (old.checked_sub(1).and_then(|at| to.get(at))).map_or(old, |new| *new)
+        });
+        self.filaments_edited = true;
+    }
+
     /// Sets the project's mixed filaments. What prints in one whose row is
     /// still there, by [`Row::id`], follows it to its number now; what printed
     /// in one that is gone or off prints as if it had been given none.
@@ -519,6 +538,9 @@ impl Model {
             )));
         }
         self.settle(bed);
+        // Asked before the list is shorter: a mix of its last filament is none
+        // of the project's after.
+        let mixes = !self.mixed().rows().is_empty();
         let (left, table) = self.without(gone, into);
         let map = |old: usize| match old.checked_sub(1) {
             Some(at) => table.get(at).copied().unwrap_or(0),
@@ -536,9 +558,7 @@ impl Model {
         let (matrix, vector) = self.flush_volumes();
         let (matrix, vector) = flush::without(&matrix, &vector, gone - 1);
         self.relay(&sources, &map, &colours, &matrix, &vector);
-        if !self.mixed().rows().is_empty()
-            && let Some(own) = self.underlying()
-        {
+        if mixes && let Some(own) = self.underlying() {
             let mut settings = (**own).clone();
             left.write(&mut settings);
             self.set_underlying(settings);

@@ -35,6 +35,16 @@
   const RING_OFFSET = 5;
   // GLGizmoMove.hpp, GLGizmoScale.cpp `m_snap_step`: with Shift held.
   const [MOVE_STEP, SCALE_STEP] = [1, 0.05];
+  // How much of an object stays over the bed (`SINKING_MIN_Z_THRESHOLD`).
+  const LEAST_OVER = 0.05;
+  // GizmoObjectManipulation.cpp `do_render_move_window`.
+  const DROP_WORDS = {
+    drop: t('Move the selection along Z so that its lowest point touches the bed.'),
+    auto: t('On: the object always rests on the bed. Off: it keeps the height you give it, for example to sit on top of another object.'),
+    // The reference says here that a typed Z is not kept, which is not so
+    // of one under 0.
+    typed: 'Auto-Drop is on: an object raised off the bed goes back to it, and one under 0 is sunk into it. Turn Auto-Drop off (Move tool, or the right-click menu) to keep a height.',
+  };
   // GLGizmoBase.cpp FLATTEN_COLOR, FLATTEN_HOVER_COLOR: the faces to lay
   // an object on, and the one under the pointer.
   const [FACE, FACE_HOT] = [[0.96, 0.93, 0.93, 0.5], [1, 1, 1, 0.75]];
@@ -706,6 +716,31 @@
       return false;
     },
 
+    // Whether "Auto-Drop" is on for the objects of all these copies
+    // (Selection.cpp `get_auto_drop`).
+    autoDrop({ copies }) {
+      const data = this.data();
+      return copies.every((copy) => data.objects[copy.object].auto_drop);
+    },
+
+    setAutoDrop({ copies }, value) {
+      const data = this.data();
+      return this.commit({ op: 'auto_drop', objects: [...new Set(copies.map((copy) => data.objects[copy.object].id))], value });
+    },
+
+    // Whether the lowest point of what is selected is off the bed
+    // (Selection.cpp `can_drop`).
+    canDrop({ box }) {
+      return Boolean(box) && Math.abs(box[0][2]) > 0.001;
+    },
+
+    // "Drop": what is selected, copies or parts, moves along Z until its
+    // lowest point touches the bed (Selection.cpp `drop`).
+    dropDown({ copies }) {
+      const ids = copies.map((copy) => copy.id);
+      return this.commit(this.partMode() ? { op: 'drop', copies: [copies[0].copy.id], parts: ids } : { op: 'drop', copies: ids });
+    },
+
     // The menu of what is selected (GUI_Factories.cpp, the object menu).
     menu(x, y) {
       const data = this.data();
@@ -713,8 +748,8 @@
       if (!data || !selection.size) return;
       const copies = data.placings.filter((placing) => selection.has(placing.id));
       const printable = copies.every((copy) => copy.printable);
-      const objects = [...new Set(copies.map((copy) => data.objects[copy.object].id))];
-      const drops = copies.every((copy) => data.objects[copy.object].auto_drop);
+      const drops = this.autoDrop({ copies });
+      const box = copies.reduce((all, copy) => (copy.box ? M.union(all, copy.box) : all), null);
       // Plater.cpp `can_mirror`: what is selected is of one instance.
       const one = copies.length === 1 ? copies[0] : null;
       const mirror = (axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis });
@@ -755,6 +790,8 @@
             [t('Along Z axis'), mirror('z'), { title: t('Mirror along the Z axis') }],
           ],
         }],
+        // GUI_Factories.cpp `append_menu_item_drop`.
+        [t('Drop'), () => this.dropDown({ copies }), { disabled: !this.canDrop({ box }) }],
         [`${t('Delete')} Del`, () => this.remove()],
         null,
         // An object of one part never shows the part menu, and one of several
@@ -777,7 +814,7 @@
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
         // GUI_Factories.cpp `append_menu_item_auto_drop`: checked when it
         // is on for all of them; a click sets all to the other.
-        [t('Auto-Drop'), () => this.commit({ op: 'auto_drop', objects, value: !drops }), { checked: drops, title: t('Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.') }],
+        [t('Auto-Drop'), () => this.setAutoDrop({ copies }, !drops), { checked: drops, title: t('Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.') }],
         // `append_menu_item_merge_to_multipart_object`.
         ...(copies.length > 1 ? [[t('Assemble'), () => this.commit({ op: 'assemble', copies: [...selection] }, { select: true }), { title: t('Assemble the selected objects to an object with multiple parts') }]] : []),
         // GUI_Factories.cpp `create_extra_object_menu`.
@@ -893,7 +930,7 @@
         ...(items.length === 1 && items[0].part.svg ? [[t('Edit SVG'), () => this.setTool('svg')]] : []),
         ...(GL.meshTools ? GL.meshTools.partItems(object, ids) : []),
         [t('Center'), shift(centre && middle ? [middle[0] - centre[0], middle[1] - centre[1], 0] : [0, 0, 0]), { disabled: centred }],
-        [t('Drop'), shift([0, 0, box ? -box[0][2] : 0]), { disabled: !box || Math.abs(box[0][2]) <= 0.001 }],
+        [t('Drop'), () => this.dropDown({ copies: items }), { disabled: !this.canDrop({ box }) }],
         [t('Mirror'), null, {
           title: t('Mirror object'),
           items: [
@@ -1117,11 +1154,10 @@
     handles(chosen) {
       const mm = this.scale();
       if (this.tool === 'move') {
-        // An arrow along X and one along Y. An object is not lifted off
-        // the bed and the engine does not print one sunk under it, so
-        // there is none along Z; a part has one, to move it up or down
-        // within its object.
-        return (this.partMode() ? [0, 1, 2] : [0, 1]).map((axis) => ({
+        // An arrow along each axis. Down the Z one an object is sunk into
+        // the bed; up it, it comes back to the bed unless "Auto-Drop" is
+        // off. A part moves up and down within its object.
+        return [0, 1, 2].map((axis) => ({
           kind: 'move', id: `move-${axis}`, axis, from: chosen.centre, to: M.along(chosen.centre, UNIT[axis], ARROW * mm),
         }));
       }
@@ -1335,12 +1371,16 @@
           if (event.shiftKey) far = MOVE_STEP * Math.round(far / MOVE_STEP);
           by = M.scale(UNIT[grab.handle.axis], far);
         }
-        const shift = M.translation(...by);
+        const parts = this.partMode();
         for (const start of grab.starts) {
-          start.copy.matrix = M.multiply(shift, start.matrix);
-          start.copy.box = start.box ? [M.add(start.box[0], by), M.add(start.box[1], by)] : null;
+          // Never wholly under the bed (Selection.cpp
+          // `ensure_not_below_bed`); for parts the session sees to it.
+          const least = start.box && !parts ? Math.min(0, LEAST_OVER - start.box[1][2]) : -Infinity;
+          const own = by[2] < least ? [by[0], by[1], least] : by;
+          start.copy.matrix = M.multiply(M.translation(...own), start.matrix);
+          start.copy.box = start.box ? [M.add(start.box[0], own), M.add(start.box[1], own)] : null;
         }
-        grab.said = `${round(by[0])}, ${round(by[1])} mm`;
+        grab.said = grab.kind === 'move' && grab.handle.axis === 2 ? `Z ${round(by[2])} mm` : `${round(by[0])}, ${round(by[1])} mm`;
       } else if (grab.kind === 'rotate') {
         const turn = this.around(grab.centre, grab.handle.axis, x, y);
         if (!turn) return;
@@ -1622,11 +1662,11 @@
       // Lengths in mm or, with Preferences' "Units" Imperial, in inches
       // (GizmoObjectManipulation.cpp `m_imperial_units`, `in_to_mm`).
       const length = (unit) => unit === 'mm' && typeof Prefs !== 'undefined';
-      const row = (label, values, { unit, key, off = [], digits = 2, min = null }) => {
+      const row = (label, values, { unit, key, tips = [], digits = 2, min = null }) => {
         const inches = length(unit);
         const shownUnit = inches ? Prefs.lengthUnit() : unit;
         const cells = values.map((value, axis) => {
-          const input = el('input', { type: 'number', step: 'any', value: String(round(inches ? Prefs.fromMm(value) : value, digits)), disabled: this.busy || off.includes(axis) });
+          const input = el('input', { type: 'number', step: 'any', value: String(round(inches ? Prefs.fromMm(value) : value, digits)), disabled: this.busy, title: tips[axis] || '' });
           input.dataset.field = `${key}-${axis}`;
           input.setAttribute('aria-label', `${label} ${'XYZ'[axis]}`);
           if (min !== null) input.min = String(min);
@@ -1669,11 +1709,20 @@
       let foot = [];
       if (this.tool === 'move') {
         const object = this.fields.frame === 'object' && m.one;
+        // "Drop" and "Auto-Drop" (GizmoObjectManipulation.cpp
+        // `do_render_move_window`), the switch for whole objects alone.
+        const whole = !this.partMode();
+        const drops = whole && this.autoDrop(chosen);
+        const auto = el('input', { type: 'checkbox', checked: drops, disabled: this.busy });
+        auto.addEventListener('change', () => this.setAutoDrop(chosen, auto.checked));
         grid.append(frame(), ...head.slice(1), el('span'),
           // In the object's own coordinates the fields are how far to go
-          // along its own axes; Z is the lowest point, which stays on the
-          // bed. A part's Z can be typed: it moves within its object.
-          ...row(t('Position'), object ? [0, 0, 0] : m.position, { unit: 'mm', key: object ? 'along' : 'position', off: this.partMode() ? [] : [2] }), el('span'));
+          // along its own axes. Z is the lowest point: under 0 it is sunk
+          // into the bed.
+          ...row(t('Position'), object ? [0, 0, 0] : m.position, { unit: 'mm', key: object ? 'along' : 'position', tips: [null, null, drops ? DROP_WORDS.typed : null] }), el('span'));
+        const drop = el('button', { type: 'button', className: 'small', textContent: t('Drop'), title: DROP_WORDS.drop, disabled: this.busy || !this.canDrop(chosen) });
+        drop.addEventListener('click', () => this.dropDown(chosen));
+        foot = [el('div', { className: 'edit-drop' }, drop, ...(whole ? [el('label', { className: 'edit-check', title: DROP_WORDS.auto }, auto, ` ${t('Auto-Drop')}`)] : []))];
       } else if (this.tool === 'rotate') {
         grid.append(el('span', { className: 'edit-label', textContent: t('World'), title: t('Coordinate system used for transform actions.') }), ...head.slice(1), el('span'),
           ...row(t('Relative'), this.fields.relative, { unit: '°', key: 'relative' }),
@@ -1713,7 +1762,6 @@
         // Along the world's axis to where the number says, or that far
         // along the object's own.
         const by = key === 'position' ? M.scale(UNIT[axis], value - m.position[axis]) : M.scale(M.normalize(col(m.one.matrix, axis)), value);
-        if (!this.partMode()) by[2] = 0;
         const shift = M.translation(...by);
         this.place('Set Position', all((copy) => M.multiply(shift, copy.matrix)));
       } else if (key === 'relative' || key === 'relative-reset') {

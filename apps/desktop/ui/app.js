@@ -1040,6 +1040,7 @@ listbox($('bed'), { bare: true });
 Filaments.init();
 Mixes.init();
 ImageFills.init();
+Matching.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
   const to = $('process').value;
@@ -1110,6 +1111,7 @@ async function selectTab(tab) {
   // resets its gizmos.
   const { editor } = window.EdgeGL;
   if (editor.tool) editor.setTool(null);
+  if (editor.arrangeOpen) editor.closeArrangeMenu();
   state.tab = tab;
   showTabs();
   if (tab === 'device') {
@@ -2064,6 +2066,10 @@ function showLegend() {
   if (!('error' in gcode)) {
     // In m and g, or with Preferences' "Units" Imperial in in and oz.
     figures.push([`${t('Total Filament')}:`, Prefs.filamentText(gcode.filament_m, gcode.grams, number)]);
+    // What of that is not support, flushed or on the prime tower, where some is.
+    const whole = (part) => gcode.costs.filaments.reduce((sum, one) => ({ m: sum.m + one[part].m, g: sum.g + one[part].g }), { m: 0, g: 0 });
+    const [model, total] = [whole('model'), whole('total')];
+    if (total.m - model.m > 1e-6) figures.push([`${t('Model Filament')}:`, Prefs.filamentText(model.m, gcode.grams === null ? null : model.g, number)]);
     if (gcode.tool_changes > 0) figures.push([`${t('Filament change times')}:`, String(gcode.tool_changes)]);
     figures.push([`${t('Total time')}:`, duration(gcode.minutes)]);
     const how = { klipper: 'Planned as Klipper plans it; heating is not counted.', acceleration: 'With acceleration; heating is not counted.' };
@@ -2071,7 +2077,9 @@ function showLegend() {
   } else {
     $('timed').textContent = '';
   }
-  $('figures').replaceChildren(...figures.flatMap(([name, value]) => [el('dt', { textContent: name }), el('dd', { textContent: value })]));
+  // The cost, with the two views the reference has it in.
+  const costs = !('error' in gcode) && ['Line Type', 'Filament'].includes(mine.viewType) ? Costs.section(gcode.costs, t('Cost'), 'plate', showLegend) : [];
+  $('figures').replaceChildren(...figures.flatMap(([name, value]) => [el('dt', { textContent: name }), el('dd', { textContent: value })]), ...costs);
 }
 
 $('view-type').addEventListener('change', () => {
@@ -2356,6 +2364,7 @@ async function selectPlate(id) {
 async function showStats() {
   const project = state.project;
   const rows = [];
+  const costs = [];
   let [metres, grams, minutes, weighed] = [0, 0, 0, true];
   for (const plate of sliceable(project)) {
     const summary = await summaryOf(plate);
@@ -2363,6 +2372,7 @@ async function showStats() {
     const gcode = summary.gcode;
     metres += gcode.filament_m;
     minutes += gcode.minutes;
+    costs.push(gcode.costs);
     if (gcode.grams === null) weighed = false; else grams += gcode.grams;
     rows.push(el('tr', {}, el('td', { textContent: `${t('Plate')} ${plate}` }),
       el('td', { textContent: Prefs.filamentText(gcode.filament_m, null, number) }),
@@ -2378,6 +2388,18 @@ async function showStats() {
       el('td', { textContent: weighed ? Prefs.filamentText(0, grams, number).split('  ')[1] : '' }),
       el('td', { textContent: duration(minutes) }))),
   );
+  const total = Costs.sum(costs);
+  const showCosts = () => {
+    $('stats-costs').replaceChildren(
+      // Each filament's use over the plates.
+      ...total.filaments.flatMap((one) => [
+        el('dt', { textContent: `${fmt(t('Filament %d'), one.filament)}:` }),
+        el('dd', { textContent: Prefs.filamentText(one.total.m, weighed ? one.total.g : null, number) }),
+      ]),
+      ...Costs.section(total, t('Total cost'), 'all plates', showCosts),
+    );
+  };
+  showCosts();
   await modal($('stats'));
 }
 
@@ -2411,7 +2433,13 @@ stage3d.init({
 // the object list (objects.js). An edit answers with the project as it
 // then is, which `editApplied` puts on the rest of the page.
 function editApplied(project) {
-  if (project.id !== activeId()) return;
+  if (project.id !== activeId()) {
+    // A bake done after another project was gone to.
+    const other = kept(project.id);
+    other.plateViews.clear();
+    Object.assign(other, { summary: null, shown: null });
+    return;
+  }
   const before = state.project;
   state.project = project;
   const mine = here();

@@ -225,7 +225,7 @@
     // The control point under a pixel.
     controlUnder(x, y) {
       const o = this.open;
-      if (!o || o.surface !== 'curved' || !o.sheet || this.dovetail() || o.editing) return -1;
+      if (!o || o.surface !== 'curved' || !o.sheet || this.dovetail() || o.editing || o.connectors.length) return -1;
       const frame = this.stage.matrices();
       const px = 0.6 * GL.cutterGripPx;
       let best = -1;
@@ -383,7 +383,8 @@
       const r = this.stage.renderer;
       if (!o.preview || !this.previewing()) return;
       for (const [side, mesh, colour] of [['upper', o.preview.upper, UPPER], ['lower', o.preview.lower, LOWER]]) {
-        const alpha = this.sideAlpha(side);
+        // Placing connectors, the face of the lower half is looked at.
+        const alpha = o.editing ? (side === 'upper' ? -1 : 1) : this.sideAlpha(side);
         if (!mesh || alpha < 0) continue;
         r.blend(alpha < 1);
         r.drawMesh(mesh, frame, M.identity(), { tint: [...colour, 1], alpha });
@@ -424,8 +425,9 @@
       gl.disable(gl.CULL_FACE);
       r.drawFlat(this.sheetGl, M.chain(view, this.frame()), colour);
       r.blend(false);
-      // The handles, over everything.
+      // The handles, over everything; none while connectors stand on it.
       gl.clear(gl.DEPTH_BUFFER_BIT);
+      if (o.connectors.length) return;
       const size = 0.6 * GL.cutterGripPx * this.mm();
       const hot = this.editor.hot;
       const held = this.held && this.held.part === 'control' ? this.held.id : null;
@@ -440,23 +442,24 @@
 
     // ---- the panel ----
 
-    surfaceRows(busy) {
+    surfaceRows(busy, held = false) {
       const { el } = this.host;
       const o = this.open;
       const rows = [];
-      const joined = (label, choices, now, act) => {
+      const joined = (label, choices, now, act, off = busy) => {
         const group = el('div', { className: 'joined segmented' });
         group.setAttribute('role', 'group');
         group.setAttribute('aria-label', label);
         for (const [value, word] of choices) {
-          const button = el('button', { type: 'button', textContent: word, disabled: busy });
+          const button = el('button', { type: 'button', textContent: word, disabled: off });
           button.setAttribute('aria-pressed', String(now === value));
           button.addEventListener('click', () => act(value));
           group.append(button);
         }
         return el('div', { className: 'cut-row' }, el('span', { className: 'edit-label', textContent: label }), el('span', { className: 'cut-line' }, group));
       };
-      rows.push(joined(t('Surface'), [['flat', t('Flat')], ['curved', t('Curved')], ['draw', t('Draw')]], o.surface, (value) => this.setSurface(value)));
+      rows.push(joined(t('Surface'), [['flat', t('Flat')], ['curved', t('Curved')], ['draw', t('Draw')]], o.surface, (value) => this.setSurface(value), busy || held));
+      if (held) rows.push(el('p', { className: 'edit-hint', textContent: t('The surface stays as it is while there are connectors on it: remove them to change it.') }));
       // "Show halves".
       rows.push(el('span', { className: 'edit-label cut-group', textContent: t('Show halves') }));
       const sides = [['visible', t('Visible')], ['ghost', t('Ghost')], ['hidden', t('Hidden')]];
@@ -464,8 +467,9 @@
         rows.push(joined(word, sides, this.visibility[side], (value) => { this.visibility[side] = value; this.changed(); }));
       }
       rows.push(el('p', { className: 'edit-hint', textContent: t('Ghost draws a half translucent so the cut surface and the other half show through; Hidden leaves it out of the preview entirely. Neither changes the cut.') }));
-      if (this.drawing()) return [...rows, ...this.drawRows(busy)];
+      if (this.drawing()) return [...rows, ...this.drawRows(busy || held)];
       if (o.surface !== 'curved' || !o.sheet) return rows;
+      busy = busy || held;
       const s = o.sheet;
       const whole = (label, value, min, max, act, tip) => {
         const input = el('input', { type: 'number', min: String(min), max: String(max), step: '1', value: String(value), disabled: busy, title: tip || '' });
@@ -509,8 +513,8 @@
       const reset = el('button', { type: 'button', textContent: t('Reset surface'), title: t('Flatten the surface back to the cut plane'), disabled: busy || Sheet.isFlat(s) });
       reset.addEventListener('click', () => { this.remember(); o.sheet.z = o.sheet.z.map(() => 0); this.sheetChanged(false); });
       rows.push(el('div', { className: 'cut-foot cut-start' }, smooth, reset));
-      rows.push(el('p', { className: 'edit-hint', textContent: t('Drag a handle to bend the cut surface. With every handle at zero the cut is exactly the flat plane cut.') }));
-      rows.push(el('p', { className: 'edit-hint', textContent: t('Right-click-drag a handle to snap it onto the model surface; hold Shift to carry its neighbours with it. The surface it finds may be on the far side of the part - set that half to Ghost or Hidden above to see it.') }));
+      if (!held) rows.push(el('p', { className: 'edit-hint', textContent: t('Drag a handle to bend the cut surface. With every handle at zero the cut is exactly the flat plane cut.') }));
+      if (!held) rows.push(el('p', { className: 'edit-hint', textContent: t('Right-click-drag a handle to snap it onto the model surface; hold Shift to carry its neighbours with it. The surface it finds may be on the far side of the part - set that half to Ghost or Hidden above to see it.') }));
       if (o.previewStale) rows.push(el('p', { className: 'edit-hint cut-note', role: 'status', textContent: t('Cut face updating…') }));
       if (o.previewError) rows.push(el('p', { className: 'edit-hint cut-warning', role: 'status', textContent: o.previewError }));
       const empty = o.preview && this.bent() ? o.preview.empty : [false, false];

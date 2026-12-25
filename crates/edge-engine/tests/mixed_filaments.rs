@@ -379,6 +379,19 @@ fn deleting_and_adding_filaments_keeps_the_mixed_ones() {
     assert!(model.set_mixed(None, one).is_err());
 }
 
+/// The one mix there is names the last filament: it stays, a number down, when
+/// the first is deleted.
+#[test]
+fn a_mix_of_the_last_filament_outlives_the_first() {
+    let mut model = blocks(&[1.0], "2,3,1,40");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    model.remove_filament(None, 1, None).unwrap();
+    assert_eq!(model.objects()[0].filament(), Some(3));
+    assert_eq!(model.mixed().made_of(3), [1, 2]);
+    assert_eq!(model.mixed().row(3).unwrap().mix_b, 40);
+}
+
 #[test]
 fn what_cannot_be_mixed_is_refused() {
     let mut model = blocks(&[1.0], "1,2,1,50");
