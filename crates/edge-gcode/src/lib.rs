@@ -8331,9 +8331,13 @@ impl Writer<'_> {
             .and_then(|beneath| self.curled.get(beneath))
             .filter(|_| s.slows_over_curls());
         let mut stretches: Vec<(overhang::Stretch, Option<Vec<f64>>, bool)> = match clear_of {
-            Some((below, by)) => (overhang::stretches_measured(below, by, points).into_iter())
-                .map(|(stretch, known)| (stretch, Some(known), false))
-                .collect(),
+            Some((below, by)) => {
+                let mut cut = overhang::stretches_measured(below, by, points);
+                overhang::unhook(&mut cut, s.resolution);
+                (cut.into_iter())
+                    .map(|(stretch, known)| (stretch, Some(known), false))
+                    .collect()
+            }
             None => vec![(
                 overhang::Stretch {
                     points: points.to_vec(),

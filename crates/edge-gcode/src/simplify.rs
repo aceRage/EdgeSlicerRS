@@ -43,6 +43,8 @@
 //!   ends. Here the loop is thinned whole and measured against the
 //!   layer beneath as it is laid, so where a stretch begins and ends is
 //!   found on the thinned loop: within `resolution` of the same place.
+//!   What that leaves of a corner just beyond a cut goes then
+//!   ([`crate::overhang::unhook`]).
 //! - A loop thinned to fewer than three points, which is one no wider
 //!   than `resolution`, is left as it was made. The reference lays the
 //!   two points left as a line out and back.

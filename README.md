@@ -7137,7 +7137,10 @@ this engine went by the distance, which rounds them; the places are
 found from the lines that grown outline is made of, without growing
 it) and each stretch measured as a path of its own: an overhang wall
 by the bridge's width and against the inner walls' speed, a wall by
-its own.
+its own. Till 2026-12-25 a corner a few micrometres beyond such a cut
+left a move of that length at each end of the overhang wall, as on any
+block that leans out: 60 of 1595 moves on a U1 part, and none now, as in
+the reference (1534 and 1535 moves).
 
 | part | outer wall moves: reference / before / after | inner wall moves | overhang wall moves | overhang wall, mm |
 |---|---|---|---|---|

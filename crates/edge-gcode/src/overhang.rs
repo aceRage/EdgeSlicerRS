@@ -607,6 +607,49 @@ pub(crate) fn stretches_measured(
     joined
 }
 
+/// Takes the hooks off the stretches of a wall, which is thinned to
+/// `resolution` mm already but was cut after that: a corner of the wall just
+/// beyond a cut leaves the stretch there with a first or last line of a few
+/// micrometres. The reference thins each stretch by itself (ExtrusionEntity.cpp
+/// `ExtrusionPath::simplify`), and such a corner goes. A stretch at the wall's
+/// own start or end that is no longer than that is one with the next: there the
+/// wall is opened at the cut (GCode.cpp `extrude_loop`).
+pub(crate) fn unhook(stretches: &mut Vec<(Stretch, Vec<f64>)>, resolution: f64) {
+    let near =
+        |a: &Point2, b: &Point2| unscaled(a.x - b.x).hypot(unscaled(a.y - b.y)) <= resolution;
+    let short = |stretch: &Stretch| {
+        let first = &stretch.points[0];
+        stretch.points.iter().all(|point| near(first, point))
+    };
+    if stretches.len() > 1 && short(&stretches[0].0) {
+        let (gone, aways) = stretches.remove(0);
+        let (next, known) = &mut stretches[0];
+        (next.points[0], known[0]) = (gone.points[0], aways[0]);
+    }
+    if stretches.len() > 1
+        && stretches.last().is_some_and(|(last, _)| short(last))
+        && let Some((gone, aways)) = stretches.pop()
+        && let Some((last, known)) = stretches.last_mut()
+    {
+        let (end, own) = (gone.points.len() - 1, last.points.len() - 1);
+        (last.points[own], known[own]) = (gone.points[end], aways[end]);
+    }
+    let cut = stretches.len() > 1;
+    for (stretch, aways) in stretches.iter_mut().filter(|_| cut) {
+        for second in [true, false] {
+            let points = &stretch.points;
+            let (end, at) = match second {
+                true => (0, 1),
+                false => (points.len() - 1, points.len() - 2),
+            };
+            if points.len() > 2 && near(&points[end], &points[at]) {
+                stretch.points.remove(at);
+                aways.remove(at);
+            }
+        }
+    }
+}
+
 /// Whether the line between two points, each given with its
 /// [`Below::signed_distance`], is sure to stay within the outline grown
 /// by `by`: a point `t` mm along it is no further out than its start is
@@ -1170,6 +1213,47 @@ mod tests {
 
     fn square(x: f64, y: f64, side: f64) -> ExPolygon {
         outline(&[(x, y), (x + side, y), (x + side, y + side), (x, y + side)])
+    }
+
+    /// A wall that leans out to one side, its corners 4 um beyond where it is
+    /// cut, comes in two stretches as in the reference: on a U1 a block that
+    /// leans out for 17 layers has 1534 moves there, 1535 here, and had 60
+    /// more of 4 um.
+    #[test]
+    fn a_corner_just_beyond_a_cut_leaves_no_hook() {
+        let below = Below::new(&[square(0.0, 0.0, 10.0)], 2.0).unwrap();
+        let at = |x: f64, y: f64| Point2::from_mm(x, y);
+        let cut = |points: &[Point2]| {
+            let mut cut = stretches_measured(&below, 0.2, points);
+            unhook(&mut cut, 0.012);
+            for (stretch, aways) in &cut {
+                assert_eq!(stretch.points.len(), aways.len());
+            }
+            (cut.into_iter())
+                .map(|(stretch, _)| (stretch.clear, stretch.points))
+                .collect::<Vec<_>>()
+        };
+        let (low, high) = (at(10.2, 1.0), at(10.2, 9.0));
+        // From a point of its own, and from one of the corners.
+        assert_eq!(
+            cut(&[at(1.0, 1.0), at(10.204, 1.0), at(10.204, 9.0), at(1.0, 9.0)]),
+            [
+                (false, vec![at(1.0, 1.0), low]),
+                (true, vec![low, high]),
+                (false, vec![high, at(1.0, 9.0)]),
+            ]
+        );
+        let corner = at(10.204, 9.0);
+        assert_eq!(
+            cut(&[corner, at(1.0, 9.0), at(1.0, 1.0), at(10.204, 1.0), corner]),
+            [
+                (false, vec![corner, at(1.0, 9.0), at(1.0, 1.0), low]),
+                (true, vec![low, corner]),
+            ]
+        );
+        // One further out than `resolution` stays.
+        let far = cut(&[at(1.0, 1.0), at(10.22, 1.0), at(10.22, 9.0)]);
+        assert_eq!(far[1].1, [low, at(10.22, 1.0), at(10.22, 9.0)]);
     }
 
     /// A line of 0.4 mm at 100 mm/s: full speed to a quarter of its
