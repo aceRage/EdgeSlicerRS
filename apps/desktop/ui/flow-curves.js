@@ -28,7 +28,9 @@
     const grid = el('div', { className: 'flow-rows' });
     const speed = el('span');
     const add = el('button', { type: 'button', textContent: t('Add row') });
-    input.append(grid, add);
+    const unread = el('p', { className: 'set-note warns', hidden: true });
+    unread.setAttribute('role', 'status');
+    input.append(unread, grid, add);
     let rows = [];     // [{ cells: [input], remove }]
     let shown = [];    // the texts of each row, as the session gave them
     let asked = 0;
@@ -75,6 +77,8 @@
 
     function put(answer) {
       shown = answer.rows;
+      unread.textContent = answer.unread || '';
+      unread.hidden = !answer.unread;
       if (rows.length !== shown.length) build(shown.length);
       speed.textContent = fmt(t('Speed at %1% mm line'), answer.line_width);
       rows.forEach((row, at) => {

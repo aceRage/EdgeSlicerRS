@@ -180,7 +180,136 @@ fn a_project_of_the_references_kind_stands_where_it_is() {
     .unwrap();
     assert!(opened.arranged.is_none());
     assert_eq!(opened.loaded.bounds, as_read.bounds);
-    // Arranging its plate first is not done: said, not skipped.
+}
+
+/// A project of the reference's kind in `dir`: a printer of a 200 by 200 mm
+/// bed and `more` settings, with boxes of the sizes given at the places
+/// given, each on the plate and in the filament given.
+fn project(dir: &Path, more: &str, boxes: &[([f64; 2], [f32; 3], usize, usize)]) -> PathBuf {
+    let bed = Bed {
+        min: [0.0, 0.0],
+        max: [200.0, 200.0],
+    };
+    let settings = Settings::from_json(&format!(
+        r##"{{"machine_start_gcode": "G28", "printable_area": ["0x0", "200x0", "200x200", "0x200"],
+            "printer_settings_id": "printer", "nozzle_diameter": ["0.4", "0.4"],
+            "single_extruder_multi_material": "0", "printable_height": "200",
+            "filament_type": ["PLA", "PLA"], "filament_colour": ["#FF0000", "#00FF00"],
+            "filament_settings_id": ["a", "b"],
+            "extruder_clearance_radius": "30", "extruder_clearance_height_to_rod": "25",
+            "extruder_clearance_height_to_lid": "120", "layer_height": "0.2",
+            "initial_layer_print_height": "0.2", "prime_tower_width": "30",
+            "prime_volume": "45", "prime_tower_brim_width": "3",
+            "skirt_loops": "0", "brim_type": "no_brim"{more}}}"##
+    ))
+    .unwrap();
+    let mut model = Model::new();
+    for (k, (at, size, plate, filament)) in boxes.iter().enumerate() {
+        let half = [size[0] / 2.0, size[1] / 2.0];
+        let file = block(dir, &format!("b{k}.stl"), [-half[0], -half[1], 0.0], *size);
+        let one = Model::open(&file).unwrap();
+        let copy = model.import(Some(&bed), &one, None).unwrap()[0];
+        while model.plates().len() <= *plate {
+            model.add_plate(Some(&bed)).unwrap();
+        }
+        // Plates stand two to a row, a fifth of the bed apart.
+        let place = [at[0] + 240.0 * *plate as f64, at[1], 0.0];
+        model
+            .set_transforms(
+                Some(&bed),
+                &[(copy, edge_mesh::Transform::translation(place))],
+            )
+            .unwrap();
+        let object = model.objects().last().unwrap().id();
+        model.set_filament(Some(&bed), object, *filament).unwrap();
+    }
+    let file = dir.join("project.3mf");
+    let saving = Saving::Settings {
+        settings,
+        presets: false,
+    };
+    model.save(&file, &saving, Some(&bed)).unwrap();
+    file
+}
+
+/// The box round each object on the plate as it is sliced.
+fn places(opened: &edge_engine::ToSlice) -> Vec<[f64; 4]> {
+    (opened.loaded.objects.iter())
+        .map(|mesh| extent(mesh.bounds().unwrap()))
+        .collect()
+}
+
+fn slice_of(file: &Path, plate: u32, arrange: Arrange, chosen: &Chosen) -> edge_engine::ToSlice {
+    open_to_slice(file, Some(plate), arrange, chosen, &Overrides::default()).unwrap()
+}
+
+#[test]
+fn told_to_a_projects_plate_is_arranged_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let boxes = [
+        ([20.0, 20.0], [20.0, 20.0, 10.0], 0, 1),
+        ([30.0, 30.0], [20.0, 20.0, 10.0], 1, 1),
+        ([170.0, 160.0], [30.0, 20.0, 10.0], 1, 1),
+    ];
+    let file = project(dir.path(), "", &boxes);
+    let chosen = Chosen::default();
+    let opened = slice_of(&file, 2, Arrange::On, &chosen);
+    assert!(opened.arranged.as_ref().unwrap().plate_alone);
+    assert_eq!(opened.plate, Some((2, 2)));
+    let at = places(&opened);
+    assert_eq!(at.len(), 2);
+    // Side by side round the middle of the bed.
+    let all = extent(opened.loaded.bounds);
+    assert!((all[0] + all[2] - 200.0).abs() < 0.01, "{all:?}");
+    assert!((all[1] + all[3] - 200.0).abs() < 0.01, "{all:?}");
+    assert!(all[2] - all[0] < 55.0 && all[3] - all[1] < 45.0, "{all:?}");
+    // The other plate is left as it was.
+    let model = opened.model.unwrap();
+    let first = model.place(Some(1)).unwrap();
+    assert!(near(extent(first.bounds), [10.0, 10.0, 30.0, 30.0]));
+}
+
+#[test]
+fn the_tower_of_a_plate_arranged_stays_and_is_kept_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let tower = r#", "enable_prime_tower": "1", "wipe_tower_x": ["85"], "wipe_tower_y": ["190"]"#;
+    let boxes = [
+        ([30.0, 30.0], [60.0, 60.0, 10.0], 0, 1),
+        ([170.0, 60.0], [60.0, 60.0, 10.0], 0, 2),
+        ([60.0, 170.0], [60.0, 60.0, 10.0], 0, 1),
+    ];
+    let file = project(dir.path(), tower, &boxes);
+    let opened = slice_of(&file, 1, Arrange::On, &Chosen::default());
+    let settings = opened.loaded.settings.clone().unwrap();
+    let stands = |key: &str| settings.floats(key).unwrap().unwrap()[0].unwrap();
+    let (x, y) = (stands("wipe_tower_x"), stands("wipe_tower_y"));
+    // In from the back edge by its 20 mm, its brim and 15 mm more.
+    assert_eq!(x, 85.0);
+    assert!((161.0..163.0).contains(&y), "{y}");
+    for [left, front, right, back] in places(&opened) {
+        assert!(left >= 1.0 && front >= 1.0 && right <= 199.0 && back <= 199.0);
+        let clear = right < x - 3.0 || left > x + 33.0 || back < y - 3.0 || front > y + 23.0;
+        assert!(clear, "{left} {front} {right} {back}");
+    }
+    // With the tower off its ground is not kept.
+    let off = tower.replace(
+        r#""enable_prime_tower": "1""#,
+        r#""enable_prime_tower": "0""#,
+    );
+    let file = project(dir.path(), &off, &boxes);
+    let opened = slice_of(&file, 1, Arrange::On, &Chosen::default());
+    let settings = opened.loaded.settings.unwrap();
+    assert_eq!(
+        settings.floats("wipe_tower_y").unwrap().unwrap()[0],
+        Some(190.0)
+    );
+}
+
+#[test]
+fn a_plate_with_more_than_it_holds_is_not_arranged() {
+    let dir = tempfile::tempdir().unwrap();
+    let boxes = [([60.0, 60.0], [110.0, 110.0, 10.0], 0, 1); 2];
+    let file = project(dir.path(), "", &boxes);
     let refused = open_to_slice(
         &file,
         None,
@@ -191,7 +320,62 @@ fn a_project_of_the_references_kind_stands_where_it_is() {
     .err()
     .unwrap()
     .to_string();
-    assert!(refused.contains("not done yet"), "{refused}");
+    assert!(
+        refused.starts_with("An error occurred when auto-arranging object(s)."),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_plate_by_object_is_arranged_again_for_a_wider_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let boxes = [
+        ([70.0, 100.0], [20.0, 20.0, 10.0], 0, 1),
+        ([125.0, 100.0], [20.0, 20.0, 10.0], 0, 1),
+    ];
+    let head = |radius: &str| {
+        let settings = Settings::from_json(&format!(
+            r#"{{"machine_start_gcode": "G28",
+                "printable_area": ["0x0", "200x0", "200x200", "0x200"],
+                "nozzle_diameter": ["0.4", "0.4"], "printable_height": "200",
+                "extruder_clearance_radius": "{radius}",
+                "extruder_clearance_height_to_rod": "25",
+                "extruder_clearance_height_to_lid": "120"}}"#
+        ))
+        .unwrap();
+        Chosen {
+            machine: Some(("printer".into(), settings)),
+            ..Chosen::default()
+        }
+    };
+    let by_object = r#", "print_sequence": "by object""#;
+    let gap = |opened: &edge_engine::ToSlice| {
+        let at = places(opened);
+        let (a, b) = (at[0], at[1]);
+        (b[0] - a[2])
+            .max(a[0] - b[2])
+            .max(b[1] - a[3])
+            .max(a[1] - b[3])
+    };
+    let file = project(dir.path(), by_object, &boxes);
+    let same = slice_of(&file, 1, Arrange::Auto, &head("30"));
+    assert!(same.arranged.is_none());
+    assert!((gap(&same) - 35.0).abs() < 1e-3);
+    let wider = slice_of(&file, 1, Arrange::Auto, &head("60"));
+    assert!(wider.arranged.is_some());
+    assert!(gap(&wider) >= 60.0, "{}", gap(&wider));
+    assert!(
+        slice_of(&file, 1, Arrange::Off, &head("60"))
+            .arranged
+            .is_none()
+    );
+    // By layer the head needs no room.
+    let file = project(dir.path(), "", &boxes);
+    assert!(
+        slice_of(&file, 1, Arrange::Auto, &head("60"))
+            .arranged
+            .is_none()
+    );
 }
 
 #[test]

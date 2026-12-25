@@ -158,7 +158,6 @@ impl Asked {
 pub(crate) fn hindered(
     settings: &Settings,
     own: &[crate::OwnObject],
-    own_layers: bool,
     by_object: bool,
     two_sizes: bool,
 ) -> Result<Option<&'static str>, Failure> {
@@ -168,9 +167,7 @@ pub(crate) fn hindered(
         || (own.iter())
             .flat_map(|own| &own.settings)
             .any(|(key, value)| key == "zaa_enabled" && value == "1");
-    Ok(if own_layers {
-        Some("objects with layer heights of their own (layer_height)")
-    } else if by_object {
+    Ok(if by_object {
         Some("printing object by object (print_sequence)")
     } else if two_nozzles
         || two_sizes

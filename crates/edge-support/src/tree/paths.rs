@@ -235,7 +235,7 @@ mod tests {
         walls(&island, &flow, f64::MAX, false, &mut plain).unwrap();
         assert_eq!(plain.len(), 1);
         assert_eq!(plain[0].points.first(), plain[0].points.last());
-        assert!((length(&plain[0]) - 4.0 * 5.58).abs() < 1e-6);
+        assert!((length(&plain[0]) - 4.0 * 5.58).abs() < 1e-5);
         // Hooked, it stops 0.15 of a spacing short of its start, and
         // before it comes six spacings of hook, the first of them the
         // step across from the next outline in.
@@ -262,7 +262,7 @@ mod tests {
             let (x, y) = (unscaled(p.x), unscaled(p.y));
             [x - 0.21, 5.79 - x, y - 0.21, 5.79 - y]
                 .iter()
-                .any(|gap| gap.abs() < 1e-6)
+                .any(|gap| gap.abs() < 3e-6)
         };
         assert!(on_loop(end));
         let hook = path

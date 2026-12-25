@@ -14,7 +14,9 @@
 //! `m_skirt_group_done`). A copy's support and brim go with its first
 //! filament on the layer, whichever filament began the plate's layer; a
 //! brim in a filament chosen for it (`brim_filament_id`) with that
-//! filament's turn (GCode.cpp `generate_object_brim`).
+//! filament's turn (GCode.cpp `generate_object_brim`). On nozzles of two
+//! sizes skirt and brim go with the filament they were cut for
+//! ([`begins_with`]; `crate::skirt_nozzles`).
 
 use std::ops::Range;
 
@@ -72,6 +74,53 @@ fn skirt_of(copies: &[ObjectLabel], skirt: &ExtrusionLoop) -> Option<usize> {
     inside.next().filter(|_| inside.next().is_none())
 }
 
+/// The order a copy's turns go in on its layer `at`, by their places in
+/// `tools`, the plate's: as set for that layer, else the filament `held`
+/// first.
+fn in_turn(tools: &[usize], at: usize, held: Option<usize>, fixed: &Fixed) -> Vec<usize> {
+    let mut turns: Vec<usize> = (0..tools.len()).collect();
+    if let Some(order) = fixed.order(at, tools, |tool| tool as u32 + 1) {
+        turns.sort_by_key(|turn| order.iter().position(|tool| *tool == tools[*turn]));
+    } else if let Some(first) = tools.iter().position(|own| Some(*own) == held) {
+        turns.rotate_left(first);
+    }
+    turns
+}
+
+/// What prints on one layer of a copy: filaments, from 0, in the plate's
+/// order; one of them, with `any`, where there is only support that any
+/// of them may lay.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Turns {
+    pub(crate) tools: Vec<usize>,
+    pub(crate) any: bool,
+}
+
+/// The filament each of `copies`, in the order they are printed, begins
+/// with, as [`Split::new`] will have it; none on a layer a copy has not.
+pub(crate) fn begins_with(copies: &[&[Turns]], fixed: &Fixed) -> Vec<Option<usize>> {
+    let mut held = None;
+    (copies.iter())
+        .map(|layers| {
+            let mut first = None;
+            let own = layers.iter().filter(|layer| !layer.tools.is_empty());
+            for (at, Turns { tools, any }) in own.enumerate() {
+                if *any {
+                    if !held.is_some_and(|held| tools.contains(&held)) {
+                        held = tools.first().copied();
+                    }
+                    first = first.or(held);
+                    continue;
+                }
+                let turns = in_turn(tools, at, held, fixed);
+                first = first.or(turns.first().map(|turn| tools[*turn]));
+                held = turns.last().map(|turn| tools[*turn]);
+            }
+            first
+        })
+        .collect()
+}
+
 impl Split {
     /// Shares out `base`, the plate's entries, `layer_of` giving each
     /// one's layer, among `copies` printed in `order`. `profiles` are the
@@ -80,7 +129,7 @@ impl Split {
     /// those any will do for, which go with a turn the copy has;
     /// otherwise all of a copy's go with its first turn on a layer.
     /// `brim_chosen` says whether a copy's brim is its entry's filament's to
-    /// lay. `fixed` has the orders set for layers, counted for each copy from
+    /// lay, and `skirt_chosen` whether a skirt is. `fixed` has the orders set for layers, counted for each copy from
     /// its own first.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -91,6 +140,7 @@ impl Split {
         profiles: &[&LayerProfiles],
         supports_apart: Option<Suits<'_>>,
         brim_chosen: &dyn Fn(usize) -> bool,
+        skirt_chosen: bool,
         fixed: &Fixed,
     ) -> Self {
         let shares: Vec<CopyShares> = base
@@ -121,7 +171,7 @@ impl Split {
                 let mut any: Vec<(usize, usize)> = Vec::new();
                 for entry in range.clone() {
                     let (layer, share) = (&base[entry], &shares[entry]);
-                    let mut brim = Vec::new();
+                    let mut stays = Vec::new();
                     for (lp, owner) in layer.around.iter().zip(&share.around) {
                         let ours = match owner.or_else(|| skirt_of(copies, lp)) {
                             Some(owner) => owner == copy,
@@ -129,8 +179,12 @@ impl Split {
                             // with the first copy.
                             None => run == 0,
                         };
-                        if ours && lp.role == Role::Brim && brim_chosen(copy) {
-                            brim.push(lp.clone());
+                        let chosen = match lp.role {
+                            Role::Brim => brim_chosen(copy),
+                            _ => skirt_chosen,
+                        };
+                        if ours && chosen {
+                            stays.push(lp.clone());
                         } else if ours {
                             around.push(lp.clone());
                         }
@@ -184,10 +238,10 @@ impl Split {
                         }
                     }
                     let lays = !loops.is_empty() || !paths.is_empty() || !held_up.is_empty();
-                    if lays || !brim.is_empty() {
+                    if lays || !stays.is_empty() {
                         on_layer.push(Kept {
                             entry,
-                            around: brim,
+                            around: stays,
                             support: held_up,
                             support_own: held_own,
                             loops,
@@ -221,13 +275,11 @@ impl Split {
                 let tools: Vec<usize> = (on_layer.iter())
                     .map(|own| base[own.entry].filament)
                     .collect();
-                if let Some(order) = fixed.order(own_layer, &tools, |tool| tool as u32 + 1) {
-                    on_layer.sort_by_key(|own| {
-                        (order.iter()).position(|tool| *tool == base[own.entry].filament)
-                    });
-                } else if let Some(first) = tools.iter().position(|own| Some(*own) == tool) {
-                    on_layer.rotate_left(first);
-                }
+                let turns = in_turn(&tools, own_layer, tool, fixed);
+                let mut unordered: Vec<Option<Kept>> = on_layer.into_iter().map(Some).collect();
+                let mut on_layer: Vec<Kept> = (turns.iter())
+                    .filter_map(|turn| unordered[*turn].take())
+                    .collect();
                 own_layer += 1;
                 on_layer[0].around.splice(0..0, around);
                 match supports_apart {
@@ -291,5 +343,40 @@ impl Split {
                 ..base[kept.entry]
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use edge_config::Settings;
+
+    use super::*;
+
+    /// Two filaments in the first copy and both in the second: the second
+    /// begins with the one the first copy ended with.
+    #[test]
+    fn a_copy_begins_with_the_filament_in_hand() {
+        let on = |tools: &[usize]| Turns {
+            tools: tools.to_vec(),
+            any: false,
+        };
+        let one = [on(&[0, 1]), on(&[0, 1]), on(&[])];
+        let other = [on(&[0, 1]), on(&[1])];
+        let none = Fixed::from_settings(&Settings::from_json("{}").unwrap(), 2).unwrap();
+        // 0 1, 1 0, and then 0 1.
+        assert_eq!(begins_with(&[&one, &other], &none), [Some(0), Some(0)]);
+        // 0 1, and then 1 0.
+        assert_eq!(begins_with(&[&one[..1], &other], &none), [Some(0), Some(1)]);
+        // On a raft that any filament lays the one in hand goes on.
+        let raft = Turns {
+            tools: vec![0, 1],
+            any: true,
+        };
+        let raised = [raft, on(&[1])];
+        assert_eq!(
+            begins_with(&[&one[..1], &raised], &none),
+            [Some(0), Some(1)]
+        );
+        assert_eq!(begins_with(&[&raised, &one], &none), [Some(0), Some(1)]);
     }
 }

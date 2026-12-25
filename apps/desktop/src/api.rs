@@ -659,6 +659,14 @@ impl Project {
         empty && !self.dirty()
     }
 
+    /// Nothing is in it: no file, or a model without objects or plates,
+    /// which only holds what was kept with its printer (its colours).
+    fn empty(&self) -> bool {
+        self.file
+            .as_ref()
+            .is_none_or(|file| file.model.objects().is_empty() && file.plates.is_empty())
+    }
+
     fn slicing(&self) -> bool {
         self.work
             .as_ref()
@@ -669,6 +677,7 @@ impl Project {
     fn sliceable(&self) -> Vec<Option<u32>> {
         match &self.file {
             None => Vec::new(),
+            Some(_) if self.empty() => Vec::new(),
             Some(file) if file.plates.is_empty() => vec![None],
             Some(file) => file
                 .plates
@@ -755,7 +764,7 @@ impl Project {
             "name": self.name,
             "path": self.file.as_ref().and_then(|file| file.path.as_deref()).map(shown),
             "dirty": self.dirty(),
-            "empty": self.file.is_none(),
+            "empty": self.empty(),
             "plate": self.plate,
             "tab": self.tab,
             // Counts the edits to its model, for what is drawn of it.
@@ -992,6 +1001,9 @@ fn read(path: &Path) -> Result<File, String> {
 
 /// What stands on a plate, seen from above, where the model has it.
 fn footprints(file: &File, plate: Option<u32>) -> Result<Vec<Footprint>, String> {
+    if file.model.objects().is_empty() {
+        return Ok(Vec::new());
+    }
     let loaded = file.model.place(plate).map_err(|e| e.to_string())?;
     // A project's objects each by itself; a bare model is one.
     let solids: Vec<_> = match loaded.objects.as_slice() {
@@ -1411,7 +1423,17 @@ impl Session {
             }
             "unsaved" => Ok(self.unsaved()),
             "project_set" => {
-                let answer = self.project_set(args)?;
+                let before = {
+                    let state = lock(&self.state);
+                    let project = &state.projects[state.target(args)?];
+                    (project.id, project.choices.clone())
+                };
+                let mut answer = self.project_set(args)?;
+                if args.get("filaments").is_some() && args.get("initial").is_none() {
+                    self.flush_after_filaments(before.0, &before.1);
+                    let state = lock(&self.state);
+                    answer = state.projects[state.target(args)?].detail();
+                }
                 // Another printer may not take a plate's own bed type.
                 if ["source", "vendor", "machine"]
                     .iter()
@@ -1475,10 +1497,15 @@ impl Session {
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)
             }
+            name if settings::support_sets::JSON.contains(&name) => {
+                self.support_sets_json(name, args)
+            }
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
-            "item_settings" | "item_needs" | "layer_profile" => self.items_json(name, args),
+            "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
+                self.items_json(name, args)
+            }
             name if ticks::JSON.contains(&name) => self.ticks_json(name, args),
             name if filaments::JSON.contains(&name) => self.filaments_json(name, args),
             name if print_host::JSON.contains(&name) => self.print_host_json(name, args),
@@ -2190,9 +2217,8 @@ impl Session {
         let (id, file, choices, plates, calibration) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
-            let file = project
-                .file
-                .clone()
+            let file = (project.file.clone())
+                .filter(|_| !project.empty())
                 .ok_or("the project is empty: there is nothing to slice")?;
             let sliceable = project.sliceable();
             let plates: Vec<Option<u32>> = if all {

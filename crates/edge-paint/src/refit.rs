@@ -98,8 +98,10 @@ fn narrow(area: &[ExPolygon], least: Least) -> Result<Vec<ExPolygon>, ClipError>
         let island = std::slice::from_ref(island);
         let width = if short { least.narrow } else { least.width };
         // A hair less than half a line, as an area just as wide as one is
-        // laid.
-        let half = width / 2 - 100;
+        // laid. What the hair leaves of such an area has to be over a two
+        // hundredth of the distance it was shrunk by, or it is dropped as
+        // too short an edge before it grows back.
+        let half = width / 2 - width / 400;
         if half > 0 {
             let fits = offset2(island, -half, half, Join::MITER)?;
             let left = difference(island, &fits)?;

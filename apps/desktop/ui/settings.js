@@ -60,7 +60,7 @@ const TOOL_WORDS = {
   oneAsk: t("Use the plate's process for every nozzle?"),
   reset: t('Reset choices'),
   resetAsk: t('Reset the processes chosen per nozzle and their changes?'),
-  sharedOut: 'Not printed yet: which nozzle a filament prints from is settled while slicing, so every nozzle prints with the plate\'s process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.',
+  sharedOut: 'Not printed yet: which nozzle of the rack a filament prints from is settled while slicing, so every nozzle prints with the plate\'s process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.',
 };
 
 // One kind of preset's pages, drawn into the elements named `${prefix}-…`.
@@ -510,6 +510,7 @@ function showGroupHead(book, group) {
 function buildSettingsPage(book, page) {
   const options = book.data.options;
   const node = el('div', { className: 'process-page' });
+  if (book === processPages && page.title === 'Support') node.append(SupportSets.row());
   const groups = page.groups.map((group) => {
     const body = el('div', { className: 'opt-group', id: `${book.prefix}-group-${groupSerial += 1}` });
     const head = el('h3');
@@ -591,6 +592,7 @@ function showSettingsPage(book) {
     showGroupHead(book, group);
   }
   $(`${prefix}-none`).hidden = shown !== 0;
+  if (book === processPages && page.title === 'Support') SupportSets.show(Boolean(shownTool()));
   // Put in only when it is another page's turn: taking a page out and in
   // again would take the keys from the field they are in.
   if (built.node.parentNode !== $(`${prefix}-page`)) $(`${prefix}-page`).replaceChildren(built.node);
@@ -685,6 +687,16 @@ function shownTool() {
   return picked <= nozzleTiles().length && nozzleTiles().length > 1 ? picked : 0;
 }
 
+// Whether a nozzle has a process of its own, or changes to it.
+const ownTool = (tile) => tile.edited || Boolean(tile.process && tile.process.chosen);
+const toolsMixed = () => Boolean(state.settled && state.settled.nozzles && state.settled.nozzles.mixed);
+
+// Whether the nozzles are shown one by one: opened, or told apart already.
+function toolsOpen() {
+  return toolsMixed() || nozzleTiles().some(ownTool) || shownTool() > 0
+    || Boolean(state.project && kept(state.project.id).toolsOpen);
+}
+
 async function pickTool(tool) {
   // A value typed just before the click is set first, where it was typed.
   await processPages.setting;
@@ -696,8 +708,15 @@ async function pickTool(tool) {
 // Every nozzle on the plate's process again, or the one picked for its
 // size, once that is said yes to: what is changed for single nozzles goes.
 async function resetTools() {
-  const mixed = nozzleTiles().some((tile) => tile.process);
+  const mixed = toolsMixed();
   const id = activeId();
+  if (!mixed && !nozzleTiles().some(ownTool)) {
+    // Nothing is set for one: only put away.
+    Object.assign(kept(id), { tool: 0, toolsOpen: false });
+    showNozzleProcesses();
+    await showSettings(processPages);
+    return;
+  }
   const [title, text] = mixed ? [TOOL_WORDS.reset, TOOL_WORDS.resetAsk] : [TOOL_WORDS.one, TOOL_WORDS.oneAsk];
   if (!await confirmBox(title, text, t('Yes'), t('No')) || id !== activeId()) return;
   if (!mixed) Object.assign(kept(id), { tool: 0, toolsOpen: false });
@@ -713,15 +732,14 @@ function showTools(book) {
   box.hidden = book.kind !== 'process' || tiles.length < 2;
   if (box.hidden) { box.replaceChildren(); return; }
   const tool = shownTool();
-  const edited = tiles.some((tile) => tile.edited);
-  const mixed = tiles.some((tile) => tile.process);
+  const mixed = toolsMixed();
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.pick : null;
   const parts = [];
-  if (!mixed && !edited && !tool && !kept(state.project.id).toolsOpen) {
+  if (!toolsOpen()) {
     const open = el('button', { type: 'button', className: 'quiet', title: TOOL_WORDS.about, textContent: `${TOOL_WORDS.title}…` });
     open.dataset.pick = 'open';
     open.setAttribute('aria-expanded', 'false');
-    open.addEventListener('click', () => { kept(state.project.id).toolsOpen = true; showTools(book); });
+    open.addEventListener('click', () => { kept(state.project.id).toolsOpen = true; showNozzleProcesses(); showTools(book); });
     parts.push(open);
   } else {
     const chip = (pick, words, title, set) => {
@@ -739,12 +757,12 @@ function showTools(book) {
         if (tile.filaments.length) about.push(fmt(t('Filaments on this nozzle: %s'), tile.filaments.join(', ')));
         if (tile.edited) about.push(TOOL_WORDS.changed);
         const words = mixed ? [`${tile.label} `, el('small', { textContent: tile.size })] : [tile.label];
-        return chip(index + 1, words, about.join('\n'), tile.edited);
+        return chip(index + 1, words, about.join('\n'), ownTool(tile));
       }));
     chips.setAttribute('role', 'group');
     chips.setAttribute('aria-label', TOOL_WORDS.title);
     parts.push(chips);
-    if (edited && !mixed) {
+    if (!mixed) {
       const one = el('button', { type: 'button', className: 'quiet', title: TOOL_WORDS.oneTip, textContent: TOOL_WORDS.one });
       one.dataset.pick = 'one';
       one.addEventListener('click', () => attempt(resetTools));
@@ -995,7 +1013,12 @@ async function putSettings(book, args) {
   const answer = await answered((answers) => (book.kind === 'process'
     ? call('process_set', { project: project.id, ...args, answers })
     : call('settings_set', { project: project.id, ...askFor(book), ...args })));
-  if (!answer) return;
+  if (answer) await settingsPut(book, answer, asked);
+}
+
+// Shows what came of a change to the settings: the pages, the lists'
+// marks, the bed.
+async function settingsPut(book, answer, asked) {
   if (takeAnswer(book, answer, asked)) {
     showSettingsPage(book);
     showSettingsSearch(book);
@@ -1003,7 +1026,7 @@ async function putSettings(book, args) {
   }
   // Before the project is read: it may take a nozzle's process off.
   await refreshNozzleProcesses();
-  state.project = await call('project', { project: project.id });
+  state.project = await call('project', { project: state.project.id });
   refreshHeld();
   // The lists' "* " follows what is now set over each preset.
   Presets.refreshMarks();

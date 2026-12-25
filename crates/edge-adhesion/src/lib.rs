@@ -962,20 +962,23 @@ pub type SkirtGroup = (Vec<usize>, Vec<Point2>);
 /// is on the bed, such as the prime tower, which gets no skirt but goes
 /// into the one that would meet it. Each comes with its copies, in their
 /// order, and everything it goes round (Print.cpp `_make_skirt`,
-/// `skirt_type` "perobject").
+/// `skirt_type` "perobject"). `kinds` are the settings of each nozzle that
+/// may lay one; there is room for the farthest reaching of them.
 pub fn skirt_groups(
     copies: &[Vec<Point2>],
     also: &[Vec<Point2>],
-    settings: &AdhesionSettings,
+    kinds: &[AdhesionSettings],
     height: f64,
 ) -> Result<Vec<SkirtGroup>, AdhesionError> {
-    let flow = settings.skirt_flow(height)?;
     // With as many loops as the least length asks for: the reference keeps
     // room for `skirt_loops` only, and lays the others across what stands
     // beside.
     let reach = |points: &[Point2]| -> Result<f64, AdhesionError> {
-        let loops = skirt(points.iter().copied(), settings, height)?.len();
-        Ok(settings.skirt_distance + loops.max(settings.skirt_loops) as f64 * flow.spacing)
+        kinds.iter().try_fold(0.0, |far: f64, settings| {
+            let loops = skirt(points.iter().copied(), settings, height)?.len();
+            let spacing = settings.skirt_flow(height)?.spacing;
+            Ok(far.max(settings.skirt_distance + loops.max(settings.skirt_loops) as f64 * spacing))
+        })
     };
     let join = Join::Round {
         tolerance: scaled(0.1),
@@ -1151,7 +1154,7 @@ mod tests {
         let corners = |x: f64| square(x, 0.0, 10.0).contour.points;
         let copies = [corners(0.0), corners(15.0), corners(33.0)];
         let who = |also: &[Vec<Point2>], settings: &AdhesionSettings| -> Vec<Vec<usize>> {
-            (skirt_groups(&copies, also, settings, 0.2)
+            (skirt_groups(&copies, also, std::slice::from_ref(settings), 0.2)
                 .unwrap()
                 .into_iter())
             .map(|(copies, _)| copies)
@@ -1165,7 +1168,7 @@ mod tests {
         // Loops laid for the least length need room as well.
         assert_eq!(who(&[], &set(60.0)), [vec![0, 1, 2]]);
         // Each goes round what is its own.
-        let groups = skirt_groups(&copies, &[], &set(0.0), 0.2).unwrap();
+        let groups = skirt_groups(&copies, &[], &[set(0.0)], 0.2).unwrap();
         let lone = skirt(groups[1].1.iter().copied(), &set(0.0), 0.2).unwrap();
         assert_eq!(lone.len(), 2);
         assert!(

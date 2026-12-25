@@ -592,6 +592,7 @@
     // Escape closes the tool that is open before it lets go of what is
     // selected. True when it did something.
     escape() {
+      if (GL.painter && GL.painter.cancelSpread()) return true;
       if (this.held) {
         this.revert(this.held);
         this.held.cancelled = true;
@@ -668,6 +669,8 @@
         [`${t('Clone')} Ctrl+K`, () => this.clone([...selection])],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
+        // GUI_Factories.cpp `append_menu_item_per_object_settings`.
+        [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
         ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
       ];
       if (copies.length === 1 && GL.objects) items.push([t('Rename'), () => GL.objects.rename(data.objects[copies[0].object].id)]);
@@ -775,6 +778,7 @@
           disabled: items.length !== 1,
           items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: kinds.size === 1 && kinds.has(kind) }]),
         }],
+        [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { disabled: items.length !== 1, title: t('Edit print parameters for a single object') }],
       ];
       // "Change Filament", for parts and modifiers, when there is more
       // than one filament (`append_menu_item_change_filament`).

@@ -445,7 +445,7 @@ fn is_bambu_printer(settings: &Settings) -> bool {
 
 /// Whether the tower is Bambu's (`wipe_tower_type` Type 1, and always on
 /// its printers).
-fn is_bambus(settings: &Settings) -> bool {
+pub fn is_bambu_tower(settings: &Settings) -> bool {
     is_bambu_printer(settings) || settings.text("wipe_tower_type") == Some("type1")
 }
 
@@ -494,7 +494,7 @@ impl TowerSettings {
             && settings.flag("wipe_tower_sparse_layers_combination")? == Some(true)
             && settings.text("timelapse_type") != Some("1");
         let bambu = is_bambu_printer(settings);
-        let bambu_tower = is_bambus(settings);
+        let bambu_tower = is_bambu_tower(settings);
         let mut unsupported = Vec::new();
         if enabled
             && bambu_tower

@@ -482,3 +482,63 @@ fn the_seams_of_a_position_are_painted_and_followed_by_the_slice() {
             .contains("from the sliced plate")
     );
 }
+
+/// "Spread" (GLGizmoPainterBase.cpp `spread_press`, `spread_tick`): it
+/// grows while it is held, is one step of the history when let go, and Esc
+/// brings the paint back as it was.
+#[test]
+fn a_spread_grows_while_it_is_held_and_is_one_step() {
+    let session = Arc::new(Session::new(None));
+    let opened = json!({ "path": reference(SMALL) });
+    let project = ask(&session, "project_open", opened)["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, matrix, [low, high]) = first_copy(&session, project);
+    ask(
+        &session,
+        "paint_open",
+        json!({ "project": project, "copy": copy, "kind": "color", "filaments": 3 }),
+    );
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    let send = |mut op: Value| {
+        op["project"] = json!(project);
+        op["matrix"] = matrix.clone();
+        event(&session, op)
+    };
+    let down = |x: f64| json!([x, middle[1], high[2] + 50.0, 0.0, 0.0, -1.0]);
+    let press = |radius: f64, state: u8, keep: bool| json!({ "op": "spread", "ray": down(middle[0]), "state": state, "angle": 30.0, "radius": radius, "keep": keep });
+    // Beside the object nothing starts.
+    let (missed, _) =
+        send(json!({ "op": "spread", "ray": down(high[0] + 50.0), "state": 2, "radius": 1.0 }));
+    assert_eq!(missed["spread"], Value::Null);
+    let (none, _) = send(json!({ "op": "spread_grow", "radius": 5.0 }));
+    assert_eq!(none["spread"], Value::Null);
+    // Held: more of the object is painted at each step.
+    let (started, first) = send(press(0.5, 2, false));
+    assert_eq!(started["spread"], json!({ "radius": 0.5, "done": false }));
+    assert_eq!(started["states"], json!([2]));
+    assert!(first > 0);
+    let (grown, _) = send(json!({ "op": "spread_grow", "radius": 1.5 }));
+    assert_eq!(grown["spread"]["radius"], 1.5);
+    // Esc: nothing painted, nothing to undo.
+    let (back, _) = send(json!({ "op": "spread_cancel" }));
+    assert_eq!(back["states"], json!([]));
+    let (nothing, _) = send(json!({ "op": "commit", "name": "x" }));
+    assert_eq!(nothing["done"], Value::Null);
+    // Held until there is nothing left, then let go.
+    send(press(0.5, 2, false));
+    let (all, _) = send(json!({ "op": "spread_grow", "radius": 1000.0 }));
+    assert_eq!(all["spread"]["done"], true);
+    let reached = all["spread"]["radius"].as_f64().unwrap();
+    assert!(reached > 1.0 && reached < 1000.0, "{reached}");
+    let (kept, _) = send(json!({ "op": "commit", "name": "Painted using: Filament 2" }));
+    assert_eq!(kept["done"], "Painted using: Filament 2");
+    // Let go, it no longer grows; other paint kept stops the next one.
+    let (over, _) = send(json!({ "op": "spread_grow", "radius": 2000.0 }));
+    assert_eq!(over["spread"], Value::Null);
+    let (kept, _) = send(press(1000.0, 3, true));
+    assert_eq!(kept["spread"]["done"], true);
+    assert_eq!(kept["states"], json!([2]));
+    let (over, _) = send(press(1.0, 3, false));
+    assert_eq!(over["states"], json!([2, 3]));
+}

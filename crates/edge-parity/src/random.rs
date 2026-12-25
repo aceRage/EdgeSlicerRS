@@ -61,6 +61,10 @@ const LEFT_OUT: [&str; 6] = [
     "post_process",
 ];
 
+/// In a project made to show certain numbers (`tools/make_number_parts.py`):
+/// those, one KEY=VALUE a line.
+const SHOWN: &str = "Metadata/parity_numbers.txt";
+
 /// A slicer that has not answered by now is stuck.
 const PATIENCE: Duration = Duration::from_secs(120);
 
@@ -432,21 +436,38 @@ fn numbers(
         .collect()
 }
 
+/// The settings and values of a project's [`SHOWN`].
+fn shown(text: &str) -> BTreeMap<String, String> {
+    (text.lines().filter_map(|line| line.split_once('=')))
+        .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
+        .collect()
+}
+
 /// A project read once and written again with settings changed.
 struct Project {
     name: String,
     path: PathBuf,
     settings: Map<String, Value>,
     filaments: usize,
+    /// The numbers it was made to show and the values that show them.
+    shows: Option<BTreeMap<String, String>>,
 }
 
 impl Project {
     fn open(path: &Path) -> Result<Project, Failure> {
         let mut text = String::new();
-        zip::ZipArchive::new(File::open(path)?)?
-            .by_name(SETTINGS)
+        let mut archive = zip::ZipArchive::new(File::open(path)?)?;
+        (archive.by_name(SETTINGS))
             .map_err(|_| format!("{} has no settings of its own", path.display()))?
             .read_to_string(&mut text)?;
+        let shows = match archive.by_name(SHOWN) {
+            Ok(mut entry) => {
+                let mut text = String::new();
+                entry.read_to_string(&mut text)?;
+                Some(shown(&text))
+            }
+            Err(_) => None,
+        };
         let settings: Map<String, Value> = serde_json::from_str(&text)?;
         let filaments = (settings.get("filament_colour").and_then(Value::as_array))
             .map_or(1, |colours| colours.len().max(1));
@@ -459,6 +480,7 @@ impl Project {
             path: path.to_owned(),
             settings,
             filaments,
+            shows,
         })
     }
 
@@ -800,32 +822,35 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
     // Each project as it is: what differs already is not a finding, and
     // the judge is tried on mistakes made on purpose.
     let none = Known::default();
-    let as_it_is = |index: usize, project: &Project| -> Result<(Vec<Finding>, Known), Failure> {
-        let dir = batch.work.join(format!("project-{index}"));
-        let found = match slicers.compare(project, &mut Vec::new(), &none, &dir)? {
-            Outcome::Same => Vec::new(),
-            Outcome::Differs(found) => found,
-            other => return Err(format!("{} as it is: {other:?}", project.name).into()),
-        };
-        let text = fs::read_to_string(dir.join("edge.gcode"))?;
-        let right = Judged::new(&text);
-        for (name, spoiled) in planted(&text) {
-            if differences(&right, &Judged::new(&spoiled), batch.draw.within()).is_empty() {
-                let name = format!("{}: {name}", project.name);
-                return Err(format!("{name}, planted on purpose, was not found").into());
+    // One made to show some numbers that this printer cannot print is None.
+    let as_it_is =
+        |index: usize, project: &Project| -> Result<Option<(Vec<Finding>, Known)>, Failure> {
+            let dir = batch.work.join(format!("project-{index}"));
+            let found = match slicers.compare(project, &mut Vec::new(), &none, &dir)? {
+                Outcome::Same => Vec::new(),
+                Outcome::Differs(found) => found,
+                Outcome::BothRefuse if project.shows.is_some() => return Ok(None),
+                other => return Err(format!("{} as it is: {other:?}", project.name).into()),
+            };
+            let text = fs::read_to_string(dir.join("edge.gcode"))?;
+            let right = Judged::new(&text);
+            for (name, spoiled) in planted(&text) {
+                if differences(&right, &Judged::new(&spoiled), batch.draw.within()).is_empty() {
+                    let name = format!("{}: {name}", project.name);
+                    return Err(format!("{name}, planted on purpose, was not found").into());
+                }
             }
-        }
-        let there = Judged::new(&fs::read_to_string(dir.join("reference/plate_1.gcode"))?);
-        let known = Known {
-            gaps: (found.iter()).map(|f| (f.what.clone(), f.gap)).collect(),
-            commands: (batch.draw.alone()).then_some((there.commands, right.commands)),
-            others: (batch.draw.alone()).then(|| (there.others, right.others.clone())),
+            let there = Judged::new(&fs::read_to_string(dir.join("reference/plate_1.gcode"))?);
+            let known = Known {
+                gaps: (found.iter()).map(|f| (f.what.clone(), f.gap)).collect(),
+                commands: (batch.draw.alone()).then_some((there.commands, right.commands)),
+                others: (batch.draw.alone()).then(|| (there.others, right.others.clone())),
+            };
+            if !batch.keep {
+                let _ = fs::remove_dir_all(&dir);
+            }
+            Ok(Some((found, known)))
         };
-        if !batch.keep {
-            let _ = fs::remove_dir_all(&dir);
-        }
-        Ok((found, known))
-    };
     let (next, answers) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
     thread::scope(|scope| {
         for _ in 0..batch.jobs.clamp(1, projects.len()) {
@@ -841,13 +866,20 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
             });
         }
     });
-    let answers: Vec<(Vec<Finding>, Known)> =
+    let answers: Vec<Option<(Vec<Finding>, Known)>> =
         (answers.into_inner().unwrap().into_values()).collect::<Result<_, _>>()?;
     let mut known = Vec::new();
     println!(
         "mistakes planted in each project's own G-code: all found\n\nwith their own settings:"
     );
-    for (project, (found, own)) in projects.iter().zip(answers) {
+    let mut refused = BTreeSet::new();
+    for (index, (project, answer)) in projects.iter().zip(answers).enumerate() {
+        let Some((found, own)) = answer else {
+            println!("  {}: refused by both, left out", project.name);
+            refused.insert(index);
+            known.push(Known::default());
+            continue;
+        };
         println!(
             "  {}: {}",
             project.name,
@@ -869,9 +901,18 @@ pub fn run(batch: &Batch) -> Result<(), Failure> {
             })
             .collect(),
         Draw::Numbers => (projects.iter().enumerate())
+            .filter(|(index, _)| !refused.contains(index))
             .flat_map(|(index, project)| {
-                let cases = numbers(&pages, &project.settings, project.filaments, &values);
-                cases.into_iter().map(move |case| (index, case))
+                // One made to show some numbers is for those alone, unless
+                // others are asked for.
+                let own = project.shows.as_ref().filter(|_| batch.settings.is_empty());
+                let values = own.unwrap_or(&values);
+                let cases = numbers(&pages, &project.settings, project.filaments, values);
+                (cases.into_iter())
+                    .filter(move |case| {
+                        own.is_none_or(|own| case.iter().all(|to| own.contains_key(&to.key)))
+                    })
+                    .map(move |case| (index, case))
             })
             .collect(),
     };
@@ -1100,6 +1141,13 @@ mod tests {
         // A number has no choices; of seven brims and four lifts one is held,
         // and the filament leaves its wipe to the printer.
         assert_eq!(named.each_ref().map(|key| of(key)), [0, 6, 3, 2]);
+    }
+
+    #[test]
+    fn a_part_says_which_numbers_it_shows() {
+        let own = shown("wall_loops=4\r\nseam_gap = 40%\n\n");
+        let pairs: Vec<_> = own.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, [("seam_gap", "40%"), ("wall_loops", "4")]);
     }
 
     #[test]

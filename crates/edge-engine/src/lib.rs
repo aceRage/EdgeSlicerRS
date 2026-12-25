@@ -80,6 +80,7 @@ mod sequential;
 mod shared_pass;
 mod shrinkage;
 mod side_pins;
+mod skirt_nozzles;
 mod slabs;
 pub mod sliced_file;
 mod spiral;
@@ -141,7 +142,7 @@ pub use model::{
 pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};
 pub use nozzle_process::{
-    NozzleOffer, NozzleProcess, NozzleProcesses, ProcessReplacement, plate_nozzle,
+    NozzleOffer, NozzleProcess, NozzleProcesses, OwnProcess, ProcessReplacement, plate_nozzle,
     plate_replacement,
 };
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};

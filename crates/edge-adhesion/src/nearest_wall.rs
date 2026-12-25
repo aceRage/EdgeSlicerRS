@@ -402,6 +402,16 @@ pub enum BrimPiece {
     Stretch(ExtrusionPath),
 }
 
+impl BrimPiece {
+    /// How the line is laid.
+    pub fn flow(&self) -> edge_extrusion::Flow {
+        match self {
+            Self::Whole(line) => line.flow,
+            Self::Stretch(line) => line.flow,
+        }
+    }
+}
+
 /// The brim's loops shared out among the filaments by the nearest wall,
 /// in their order, each with its filament. With no walls to go by, None.
 pub fn share_brim(

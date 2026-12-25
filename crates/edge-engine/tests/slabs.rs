@@ -742,6 +742,108 @@ fn the_tower_stands_on_the_finer_nozzles_layers() {
     }
 }
 
+/// A block 25 mm wide and 2.4 mm high with one 15 mm wide and as high on it,
+/// the lower in filament 1 from the 0.8 mm nozzle of a Snapmaker U1, the
+/// upper in filament 2 from a 0.4; the first layer, which only the larger
+/// prints, is raised to 0.4 mm.
+fn stacked(set: &str) -> Result<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stack.stl");
+    let mesh = Mesh::from_triangle_soup(
+        cuboid([100.0, 150.0, 0.0], [125.0, 175.0, 2.4])
+            .into_iter()
+            .chain(cuboid([105.0, 155.0, 2.4], [120.0, 170.0, 4.8])),
+    );
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_parts(None, object).unwrap();
+    let parts = model.objects()[0].shape().part_ids().to_vec();
+    assert_eq!(parts.len(), 2);
+    for (at, part) in parts.into_iter().enumerate() {
+        model
+            .set_part_filament(None, object, &[part], Some(at + 1))
+            .unwrap();
+    }
+    let vendor = Vendor::open(&reference("resources/profiles"), "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20mm Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![preset(Kind::Filament, "Generic PLA @U1 0.4 nozzle"); 2],
+    };
+    let mut settings = Settings::from_json(
+        r##"{
+            "nozzle_diameter": ["0.8", "0.4", "0.4", "0.4"],
+            "min_layer_height": ["0.16", "0.08", "0.08", "0.08"],
+            "max_layer_height": ["0.56", "0.28", "0.28", "0.28"],
+            "filament_colour": ["#FF0000", "#00FF00"],
+            "enable_prime_tower": "1"
+        }"##,
+    )
+    .unwrap();
+    settings.overlay(&Settings::from_json(set).unwrap());
+    let overrides = Overrides {
+        settings,
+        profiles: Some(reference("resources/profiles")),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
+        .map_err(|error| error.to_string())?;
+    let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
+    Ok(String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap())
+}
+
+/// The tower of a U1 stands on the raised first layer and then on every
+/// layer that prints, the larger nozzle's slabs up to where the finer one
+/// comes, as the reference lays it; Bambu's, which the
+/// reference lays in slabs there, is refused by name.
+#[test]
+fn a_tower_stands_on_a_first_layer_raised_for_the_larger_nozzle() {
+    let text = stacked("{}").unwrap();
+    // Where the tower's lines lie and how high they are, by the tool.
+    let mut at: Vec<(usize, f64, f64)> = Vec::new();
+    let (mut tool, mut z, mut height, mut on) = (0, 0.0, 0.0, false);
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix(";HEIGHT:") {
+            height = rest.trim().parse().unwrap();
+        } else if let Some(rest) = line.strip_prefix(";TYPE:") {
+            on = rest.trim() == "Prime tower";
+        } else if ["T0", "T1"].contains(&line.trim()) {
+            tool = usize::from(line.trim() == "T1");
+        } else if line.starts_with("G1 ") {
+            let word = |letter| {
+                (line.split(';').next().unwrap().split_whitespace())
+                    .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+            };
+            z = word('Z').unwrap_or(z);
+            let laid = word('E').is_some_and(|fed| fed > 0.0) && word('X').is_some();
+            if on && laid && at.last() != Some(&(tool, z, height)) {
+                at.push((tool, z, height));
+            }
+        }
+    }
+    let expected = [
+        (0, 0.4, 0.4),
+        (0, 0.8, 0.4),
+        (0, 1.2, 0.4),
+        (0, 1.6, 0.4),
+        (0, 2.0, 0.4),
+        (0, 2.4, 0.4),
+        (0, 2.6, 0.2),
+        (1, 2.6, 0.2),
+    ];
+    assert_eq!(at, expected);
+    let said = stacked(r#"{"wipe_tower_type": "type1"}"#).unwrap_err();
+    assert!(
+        said.contains("Bambu Lab prime tower") && said.contains("raised"),
+        "{said}"
+    );
+}
+
 /// The tower's speeds are those of the filament that prints first: with a
 /// 0.2 mm nozzle beside the 0.8, whose process has 40 mm/s for the first
 /// layer, the reference lays it at the 0.8's 50.
@@ -1048,38 +1150,161 @@ fn a_skirt_beside_slabs_goes_up_with_the_finer_nozzle() {
     assert!(layers.iter().all(|(_, width, _)| *width == 0.5));
 }
 
-/// A skirt that goes on above the finer nozzle's part, and lines round the
-/// parts of a plate printed object by object, are refused by name.
+/// Above the finer nozzle's part, ten layers high, the larger lays the
+/// skirt in its slabs, one line of 0.82 mm over two of 0.5; the reference
+/// goes on with those of 0.82 mm all the way, whichever nozzle lays them.
 #[test]
-fn skirts_the_finer_nozzle_cannot_lay_are_refused() {
+fn a_skirt_goes_on_above_the_finer_nozzles_part() {
     let dir = tempfile::tempdir().unwrap();
-    let model = two_blocks(dir.path(), 3.0, true);
-    let set = r#"{"skirt_loops": "1", "skirt_height": "12", "brim_type": "no_brim"}"#;
-    assert!(sliced(&model, set).is_ok());
-    // The finer nozzle's part is ten layers high.
-    let said = sliced(&blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true), set).unwrap_err();
-    assert!(
-        said.contains("skirt_height") && said.contains("layer 11 "),
-        "{said}"
-    );
-    let shield = r#"{"skirt_loops": "1", "draft_shield": "enabled", "brim_type": "no_brim"}"#;
-    let said = sliced(
-        &blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true),
-        shield,
-    )
-    .unwrap_err();
-    assert!(
-        said.contains("draft_shield") && said.contains("layer 11 "),
-        "{said}"
-    );
-    // A 0.6 mm nozzle held to 0.28 mm lays no slabs, which are refused
-    // object by object before this is.
-    let set = r#"{"nozzle_diameter": ["0.4", "0.6"], "max_layer_height": ["0.28", "0.28"],
-        "print_sequence": "by object", "brim_type": "outer_only", "brim_width": "3"}"#;
-    let model = blocks(dir.path(), [80.0, 220.0], [3.0, 3.0], true);
-    let said = sliced(&model, set).unwrap_err();
-    assert!(said.contains("a brim or skirt"), "{said}");
-    assert!(said.contains("object by object"), "{said}");
+    let model = blocks(dir.path(), [140.0, 170.0], [3.0, 2.0], true);
+    for high in [
+        r#""skirt_height": "13""#,
+        r#""skirt_height": "1", "draft_shield": "enabled""#,
+    ] {
+        let set = format!(r#"{{"skirt_loops": "2", {high}, "brim_type": "no_brim"}}"#);
+        let text = sliced(&model, &set).unwrap();
+        let fine = lines_of(&text, 1, "Skirt");
+        assert_eq!(fine.len(), 10, "{fine:?}");
+        assert!(fine.iter().all(|(_, width, _)| *width == 0.5));
+        // The rest of the slab from 1.8 to 2.2 mm, and whole ones.
+        let wide = lines_of(&text, 0, "Skirt");
+        let count = if high.contains("shield") { 3 } else { 2 };
+        let layers: Vec<_> = wide
+            .iter()
+            .map(|(layer, width, _)| (*layer, *width))
+            .collect();
+        assert_eq!(layers, [(11, 0.82), (12, 0.82), (13, 0.82)][..count]);
+        // (0.82 - 0.2146 h) h for each mm, 0.2 and 0.4 mm high.
+        let more = wide[1].2 / wide[0].2;
+        assert!((more - 1.8894).abs() < 0.01, "{more}");
+    }
+}
+
+/// Each object's own skirt, layer by layer and object by object, is laid by
+/// its nozzle at its width, and so is its brim; the reference lays all of
+/// them 0.82 mm wide, and layer by layer both skirts from the 0.8.
+#[test]
+fn each_nozzle_lays_the_skirt_round_its_own_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), [60.0, 230.0], [3.0, 3.0], true);
+    let fed = |lines: &[(usize, f64, f64)]| lines.iter().map(|line| line.2).sum::<f64>();
+    let mut before: Option<[Vec<(f64, f64)>; 2]> = None;
+    for order in ["by layer", "by object"] {
+        let set = format!(
+            r#"{{"skirt_type": "perobject", "skirt_loops": "2", "skirt_height": "3",
+                "brim_type": "outer_only", "brim_width": "3", "print_sequence": "{order}"}}"#
+        );
+        let text = sliced(&model, &set).unwrap();
+        let both = [(0, 0.82), (1, 0.5)].map(|(tool, width)| {
+            let (skirt, brim) = (
+                lines_of(&text, tool, "Skirt"),
+                lines_of(&text, tool, "Brim"),
+            );
+            assert!(
+                (skirt.iter().chain(&brim)).all(|line| line.1 == width),
+                "{order}: {skirt:?} {brim:?}"
+            );
+            assert_eq!(brim.len(), 1, "{order}");
+            // Three of a copy's own layers, slabs among them, object by
+            // object; the slab up to the plate's third layer by layer.
+            let slabs = tool == 0 && order == "by layer";
+            assert_eq!(skirt.len(), if slabs { 2 } else { 3 }, "{order}");
+            (fed(&brim), fed(&skirt))
+        });
+        assert!(
+            (both[0].0 > 10.0) && (both[1].0 > 15.0),
+            "{order}: {both:?}"
+        );
+        // The parts themselves are laid the same either way.
+        let parts = [0, 1].map(|tool| {
+            laid(&text, tool)
+                .iter()
+                .map(|at| (at.0, at.1))
+                .collect::<Vec<_>>()
+        });
+        match &before {
+            Some(before) => assert_eq!(before, &parts),
+            None => before = Some(parts),
+        }
+    }
+}
+
+/// An object from both nozzles whose brim goes to the filament of the
+/// nearest wall: each half is as wide as its own nozzle lays, and as much
+/// is laid round the one as round the other; the reference lays both
+/// halves 0.82 mm wide.
+#[test]
+fn a_brim_by_the_nearest_wall_is_as_wide_as_each_nozzle_lays() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), [140.0, 160.0], [3.0, 3.0], false);
+    let set = r#"{"brim_type": "outer_only", "brim_width": "5",
+        "brim_filament_source": "nearest_wall"}"#;
+    let text = sliced(&model, set).unwrap();
+    let brims = [(0, 0.82), (1, 0.5)].map(|(tool, width)| {
+        let brim = lines_of(&text, tool, "Brim");
+        assert!(
+            !brim.is_empty() && brim.iter().all(|line| line.1 == width),
+            "{brim:?}"
+        );
+        brim.iter().map(|line| line.2).sum::<f64>()
+    });
+    assert!((brims[0] / brims[1] - 1.0).abs() < 0.12, "{brims:?}");
+}
+
+/// Object by object each copy is a vase of its own, one from either nozzle:
+/// one wall that rises all the way round, 0.2 mm a turn from the 0.4 and
+/// 0.4 mm in the 0.8's slabs. The reference takes walls and fill of the
+/// 0.8's own process, so that its vase is a filled block.
+#[test]
+fn a_vase_from_each_nozzle_rises_by_what_that_nozzle_lays() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), [60.0, 230.0], [6.0, 6.0], true);
+    let set = r#"{"spiral_mode": "1", "print_sequence": "by object",
+        "skirt_loops": "0", "brim_type": "no_brim"}"#;
+    let text = sliced(&model, set).unwrap();
+    for feature in ["Inner wall", "Sparse infill"] {
+        assert!(
+            !text.contains(&format!("; FEATURE: {feature}")),
+            "{feature}"
+        );
+    }
+    // Where each tool's outer walls lie, move by move.
+    let (mut tool, mut wall, mut z) = (0, false, 0.0);
+    let mut at: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    for line in text.lines() {
+        if let Some(feature) = line.strip_prefix("; FEATURE: ") {
+            wall = feature.trim() == "Outer wall";
+        } else if let Some(rest) = line.strip_prefix('T')
+            && let Some(Ok(next)) = rest.split_whitespace().next().map(str::parse::<usize>)
+            && next < 2
+        {
+            tool = next;
+        } else if line.starts_with("G1 ") {
+            let word = |axis| {
+                (line.split_whitespace())
+                    .find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok())
+            };
+            z = word('Z').unwrap_or(z);
+            if wall && word('X').is_some() && word('E').is_some_and(|fed| fed > 0.0) {
+                at[tool].push(z);
+            }
+        }
+    }
+    for (tool, rise) in [(0, 0.4), (1, 0.2)] {
+        let at = &at[tool];
+        assert!((at.last().unwrap() - 6.0).abs() < 1e-6, "{tool}: {at:?}");
+        // Above the bottom no side goes up by more than its share, a
+        // quarter of the turn and what a corner's rounding takes.
+        let steps: Vec<f64> = (at.windows(2).filter(|pair| pair[0] > 1.0))
+            .map(|pair| pair[1] - pair[0])
+            .collect();
+        let most = steps.iter().copied().fold(0.0, f64::max);
+        assert!(steps.iter().all(|step| *step >= 0.0), "{tool}");
+        assert!(
+            (0.2..=0.26).contains(&(most / rise)),
+            "{tool}: {most} of {rise}"
+        );
+    }
 }
 
 /// What supports there are on each layer: the tool, whether they are dense,

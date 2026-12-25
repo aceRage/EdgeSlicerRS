@@ -392,7 +392,7 @@ pub fn side_scrape(config: &Config) -> Result<Option<super::SideScrape>, ConfigE
 /// How far outside the tower's wall a scrape takes the nozzle, in mm; 0
 /// without one, or where the other tower is laid, which has none.
 pub fn scrape_reach(config: &Config) -> Result<f64, ConfigError> {
-    if !crate::is_bambus(config) {
+    if !crate::is_bambu_tower(config) {
         return Ok(0.0);
     }
     Ok(side_scrape(config)?.map_or(0.0, |scrape| f64::from(scrape.reach())))

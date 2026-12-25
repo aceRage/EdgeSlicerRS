@@ -13,6 +13,10 @@
 # go through t() / tr() like any message id, and read in English in every
 # language until a pin bump brings catalogs that have them.
 # The settings that need one another (src/api/settings/needs.rs).
+Configuration Conflict	GUI/Tab.cpp:2842
+The current layer height is 0.1 mm or below. Enabling Subdivide Mixing Layers may cause the subdivided layer height to fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:2841
+Subdivide Mixing Layers is enabled. At a layer height of 0.1 mm or below, the subdivided layer height may fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:3075
+Cannot enable both Variable Layer Height and Subdivide Mix Layer.	GUI/Plater.cpp:22433
 Smooth timelapse needs a prime tower on every layer, which is not compatible with "No sparse layers". "No sparse layers" has been turned off.	GUI/Tab.cpp:2914
 "No sparse layers" is not compatible with smooth timelapse, which needs a prime tower on every layer. Timelapse has been switched to traditional mode.	GUI/Tab.cpp:2944
 The support interface uses a different filament. Set the top Z distance to 0 for a soluble/breakaway-style interface?	GUI/ConfigManipulation.cpp:1977
@@ -726,6 +730,36 @@ If enabled, a dialog asks for the dimensions of a primitive shape before it is a
 Brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:54
 Adjust brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:68
 
+# Support sets (support-sets.js, src/api/settings/support_sets.rs).
+No soluble filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:140
+No %1% filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:155
+There is no support set named "%1%".	libslic3r/SupportSet.cpp:514
+Same as the part	GUI/SupportSetEditDialog.cpp:237
+%1% (loaded)	GUI/SupportSetEditDialog.cpp:256
+The support interface uses the same filament as the part.	GUI/SupportSetEditDialog.cpp:302
+On this printer that is filament %1%.	GUI/SupportSetEditDialog.cpp:300
+Edit Support Set - %1%	GUI/SupportSetEditDialog.cpp:96
+Applied "%1%". The process preset now shows as modified.	GUI/Tab.cpp:4928
+"%1%" is already applied; nothing changed.	GUI/Tab.cpp:4930
+A support set needs a name.	libslic3r/SupportSet.cpp:486
+A support set named "%1%" already exists. Replace it?	GUI/Tab.cpp:4954
+Save support set	GUI/Tab.cpp:4936
+Saved "%1%".	GUI/Tab.cpp:4974
+Saved changes to "%1%". The current project is unchanged - use Apply to put them to work.	GUI/Tab.cpp:5027
+Delete the support set "%1%"? Settings already applied to a project are not affected.	GUI/Tab.cpp:5076
+Delete support set	GUI/Tab.cpp:5079
+Deleted "%1%".	GUI/Tab.cpp:5089
+A set travels between printers, so it stores the interface filament as a TYPE rather than a slot number. The slot is worked out when the set is applied, on whatever printer that happens to be.	GUI/SupportSetEditDialog.cpp:233
+Write these values back to this support set	GUI/SupportSetEditDialog.cpp:154
+Support set	GUI/Tab.cpp:4026
+Copy this set's values into the current process settings	GUI/Tab.cpp:5135
+Edit the selected support set. The current project is not changed.	GUI/Tab.cpp:5140
+Save the current support settings as a support set	GUI/Tab.cpp:5143
+Delete the selected support set	GUI/Tab.cpp:5146
+A saved set of support settings. Applying one copies its values into the current process settings, which then show as modified.	GUI/Tab.cpp:5103
+- none -	GUI/Tab.cpp:4890
+Name for this support set:	GUI/Tab.cpp:4936
+
 # "Max flow by layer height" and "Flow Compensation Model"
 # (flow-curves.js, src/api/settings/flow_curves.rs).
 Speed at %1% mm line	GUI/FlowTableField.cpp:158
@@ -802,6 +836,23 @@ from a background slice of the walls	GUI/Gizmos/GLGizmoSeam.cpp:611
 Auto-paint seam painted %1% seams (%2%).	GUI/Gizmos/GLGizmoSeam.cpp:614
 Auto-paint seam failed: %1%	GUI/Jobs/SeamAutoPaintJob.cpp:292
 The object has nothing to print.	GUI/Jobs/SeamAutoPaintJob.cpp:215
+# "Spread" in "Color Painting" (ui/paint.js).
+Spread	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:238
+Spread: press and hold on the model. The colour grows over the surface from that point until you let go, and stops at edges sharper than the angle limit. Shift erases; Esc while holding cancels.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:239
+Cancel the spread	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:245
+Hold left mouse button	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:242
+Faster	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Fastest	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Slower	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Slowest	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:966
+Spread speed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:246
+Unlimited	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:250
+Max radius	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:247
+How far the colour can spread from where you pressed, measured over the surface. 0 means no limit.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:248
+Measure the angle limit against the face you pressed on instead of against each neighbouring face, so the colour stays on surfaces that face about the same way.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:252
+Relative to seed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:251
+Keep existing paint	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:254
+Only paint unpainted areas and leave other colours as they are. Faces painted completely in another colour stop the spread; a painted line thinner than one mesh triangle does not.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:255
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -847,6 +898,7 @@ The plate in 3D
 The printer unloads the toolheads this print used once it has finished, skipping any that holds a flexible filament. The printer preset sets the default; this box changes it for this print only.
 The profile turns these on. The print goes ahead without them.
 There are no objects in the project. "Add" [Ctrl+I] over the plate puts a model on it.
+This table cannot be read and is not used: "%1%"
 Use the preset's connection
 View type
 Zoom to the objects [Z]
@@ -854,7 +906,7 @@ Zoom to the objects [Z]
 # This app's own words in its scripts (ui/*.js), with no counterpart in
 # the C++, left as they are (not passed through t): shown in English in
 # every language. Where a value goes in, the source's template is given.
-Not printed yet: which nozzle a filament prints from is settled while slicing, so every nozzle prints with the plate's process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.
+Not printed yet: which nozzle of the rack a filament prints from is settled while slicing, so every nozzle prints with the plate's process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.
 Path of an STL, OBJ or 3MF file on this machine
 Path of the folder of vendor profiles
 Path of the folder to export the presets to

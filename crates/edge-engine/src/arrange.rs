@@ -199,6 +199,35 @@ fn clearance_radius(config: &Config<'_>) -> f64 {
     config.number("extruder_clearance_radius")
 }
 
+/// Whether a project printed by object, made with the settings `own`, is
+/// arranged again for the ones it is sliced with (Snapmaker_Orca.cpp
+/// l.5327): the head is wider or its rod or lid lower or higher than where
+/// the project was made, on a bed of the same size. (On a bed of another
+/// size the reference moves each plate as a whole instead.)
+pub(crate) fn clearances_changed(own: &Settings, sliced: &Settings) -> bool {
+    let (own, sliced) = (Config { own: Some(own) }, Config { own: Some(sliced) });
+    let size = |config: &Config<'_>| -> Option<[i64; 3]> {
+        let corners: Vec<[f64; 2]> = (config.texts("printable_area").iter())
+            .filter_map(|corner| point_of(corner))
+            .collect();
+        let (first, third) = (corners.first()?, corners.get(2)?);
+        Some([
+            (third[0] - first[0]) as i64,
+            (third[1] - first[1]) as i64,
+            config.number("printable_height") as i64,
+        ])
+    };
+    let kept_clear = |config: &Config<'_>| config.texts("bed_exclude_area");
+    let same_bed = size(&own) == size(&sliced)
+        && (kept_clear(&sliced).is_empty() || kept_clear(&sliced) == kept_clear(&own));
+    let differ = |was: f64, is: f64| was != 0.0 && (was - is).abs() > 1e-3;
+    let height = |key: &str| differ(own.number(key), sliced.number(key));
+    same_bed
+        && (height("extruder_clearance_height_to_rod")
+            || height("extruder_clearance_height_to_lid")
+            || differ(clearance_radius(&own), clearance_radius(&sliced)))
+}
+
 /// How far a by-object skirt reaches past the objects beyond the
 /// clearance (Print.cpp `Print::object_skirt_offset`), its line width
 /// taken as the first layer's.
@@ -237,119 +266,130 @@ fn object_skirt_offset(config: &Config<'_>, all_short: bool) -> f64 {
     }
 }
 
-/// The least depth a tower as tall as `height` mm should have to stand
-/// (WipeTower.cpp `get_limit_depth_by_height`).
-fn least_tower_depth(height: f64) -> f64 {
-    if height <= 100.0 {
-        20.0
-    } else if height >= 250.0 {
-        40.0
-    } else {
-        20.0 + (height - 100.0) / 150.0 * 20.0
+/// How far from the bed's edges the command line keeps the tower of a plate
+/// it arranges, in mm (Snapmaker_Orca.cpp l.5876, `margin`).
+const COMMAND_LINE_MARGIN: f64 = 15.0;
+
+/// The tower whose ground is kept.
+struct TowerFor {
+    /// The plate it is on, counting from 0.
+    plate: usize,
+    /// The filaments printed there, counting from 0.
+    filaments: Vec<usize>,
+    /// The tallest object, and the thinnest layer objects are sliced at
+    /// where that is not the print's, in mm.
+    height: f64,
+    layer: Option<f64>,
+}
+
+impl TowerFor {
+    /// For `count` filaments: those numbered `known` from 1, then the lowest
+    /// not among them (PartPlate.cpp `estimate_wipe_tower_footprint`).
+    fn of(plate: usize, known: &[usize], count: usize, height: f64) -> Self {
+        let mut filaments: Vec<usize> = known.iter().map(|id| id.saturating_sub(1)).collect();
+        let more = (0..).filter(|id| !known.contains(&(id + 1)));
+        filaments.extend(more.take(count.saturating_sub(known.len())));
+        Self {
+            plate,
+            filaments,
+            height,
+            layer: None,
+        }
     }
 }
 
-/// The ground a prime tower takes on a plate, for `filaments` filaments
-/// and objects up to `height` mm tall, its outline on the bed
-/// (PartPlate.cpp `estimate_wipe_tower_polygon`, with
-/// the size of WipeTowerEstimate.cpp `estimate_wipe_tower_footprint` for a
-/// tower that purges the prime volume at each change: a box wall `width`
-/// wide and as deep as the purges need, or a rib wall squared to them).
-fn tower_box(
+/// The ground a prime tower takes on a plate, its outline on the bed, and
+/// where it stands (PartPlate.cpp `estimate_wipe_tower_polygon`, with
+/// the size of WipeTowerEstimate.cpp `estimate_wipe_tower_footprint`). None
+/// where no tower would be laid.
+///
+/// It stands where the plate has it, or as near as keeps it on the bed, a
+/// millimetre in. With `edge` it keeps that much more than its brim from the
+/// bed's far sides, and that much without it from the near ones, as the
+/// command line moves the tower of a plate it arranges (Snapmaker_Orca.cpp
+/// l.5881, `margin`).
+fn tower_ground(
     config: &Config<'_>,
-    plate: usize,
-    filaments: usize,
-    height: f64,
+    tower: &TowerFor,
     bed: &Bed,
-) -> Polygon {
-    let width = config.number("prime_tower_width").max(1.0);
-    let mut layer = config.number("layer_height");
+    edge: Option<f64>,
+) -> Result<Option<(Polygon, [f64; 2])>, Failure> {
+    let Some(settings) = config.own else {
+        return Ok(None);
+    };
     let first = config.number("initial_layer_print_height");
+    let mut layer = tower.layer.unwrap_or(config.number("layer_height"));
     if first > 0.0 {
         layer = layer.min(first);
     }
-    let layer = layer.max(0.01);
-    let spacing = config.number("wipe_tower_extra_spacing").max(50.0) / 100.0;
-    let volume = config.number("prime_volume") * filaments.saturating_sub(1) as f64;
-    let least = least_tower_depth(height);
-    let (wide, deep) = if config.text("wipe_tower_wall_type") == "rib" {
-        // `WipeTower::rib_footprint_side`.
-        let square = (volume / layer * spacing).sqrt();
-        if square <= 0.0 {
-            (least, least)
-        } else {
-            let diagonal = (2.0 * square * square).sqrt();
-            let mut rib = diagonal;
-            if square < least {
-                rib = rib.max(least * 2f64.sqrt());
-            }
-            rib = diagonal.max(rib + config.number("wipe_tower_extra_rib_length"));
-            let rib_width = config.number("wipe_tower_rib_width").min(square / 2.0);
-            let side = square + 2.0 * (((rib - diagonal) / 2.0 + rib_width / 2.0) / 2f64.sqrt());
-            (side, side)
-        }
-    } else {
-        (width, (volume / (layer * width) * spacing).max(least))
-    };
-    // The brim as laid (`WipeTower::estimate_brim_real_width`, a box
-    // tower's lines).
-    let mut brim = config.number("prime_tower_brim_width");
-    if brim < 0.0 {
-        brim = if height < 100.0 {
-            height / 100.0 * 8.0
-        } else {
-            8.0
-        };
-    }
-    let nozzle = config.number("nozzle_diameter").max(0.1);
-    let line = nozzle * 1.25 - first.max(layer) * (1.0 - std::f64::consts::FRAC_PI_4);
-    if brim > 0.0 && line > 0.0 {
-        brim = ((brim + line / 2.0) / line).floor() * line;
-    }
-    let brim = brim.max(0.0);
-    let (size_x, size_y) = (bed.max[0] - bed.min[0], bed.max[1] - bed.min[1]);
-    // Kept on the bed, a millimetre in, as the reference keeps a tower
-    // the person has not placed (WIPE_TOWER_MARGIN).
-    let margin = 1.0 + brim;
+    let size = edge_tower::estimated_size(
+        settings,
+        &edge_tower::TowerSettings::from_settings(settings, tower.plate)?,
+        &edge_tower::Ground {
+            bed: [bed.min[0], bed.min[1], bed.max[0], bed.max[1]],
+            filaments: tower.filaments.clone(),
+            layer_height: layer.max(0.01),
+            first_layer_height: first,
+            height: tower.height,
+            purge_factor: 1.0,
+        },
+    )?;
+    let Some(size) = size else { return Ok(None) };
     // Turned about its corner it reaches another way from it
-    // (`wipe_tower_rotated_extents`); Bambu's is not turned.
-    let bambus = config.text("printer_model").starts_with("Bambu Lab")
-        || config.text("wipe_tower_type") == "type1";
-    let turned = match bambus {
-        true => 0.0,
-        false => config.number("wipe_tower_rotation_angle"),
-    };
-    // And a cone round it stands out of it.
-    let cone = match config.text("wipe_tower_wall_type").as_str() {
-        "cone" if !bambus => {
-            let angle = config.number("wipe_tower_cone_angle");
-            edge_tower::cone_reach(wide, deep, height, angle)
-        }
-        _ => [0.0; 2],
-    };
-    let bare = edge_tower::Size {
-        width: wide,
-        depth: deep,
-        brim: 0.0,
-        turned,
-        cone,
-    };
+    // (`wipe_tower_rotated_extents`), and a cone round it stands out of it.
+    let bare = edge_tower::Size { brim: 0.0, ..size };
     let [left, front, right, back] = bare.bounds((0.0, 0.0));
-    let place = |at: f64, low: f64, high: f64, room: f64| {
-        let least = margin - low;
-        let most = (room - high - margin).max(least);
-        at.clamp(least, most)
+    let (near, far) = match edge {
+        Some(edge) => (edge, edge + size.brim),
+        None => (1.0 + size.brim, 1.0 + size.brim),
     };
-    let x = place(config.number_at("wipe_tower_x", plate), left, right, size_x);
-    let y = place(config.number_at("wipe_tower_y", plate), front, back, size_y);
-    let size = edge_tower::Size {
-        width: wide,
-        depth: deep,
-        brim,
-        turned,
-        cone,
+    let place = |key: &str, axis: usize, low: f64, high: f64| {
+        let (mut start, mut end) = (bed.min[axis], bed.max[axis]);
+        if edge.is_some() && start > 0.0 {
+            // The command line measures from 0, also on a bed that starts
+            // half a millimetre in.
+            (start, end) = (0.0, end - start);
+        }
+        let least = start + near - low;
+        let most = (end - high - far).max(least);
+        config.number_at(key, tower.plate).clamp(least, most)
     };
-    size.outline((bed.min[0] + x, bed.min[1] + y), 0.0)
+    let x = place("wipe_tower_x", 0, left, right);
+    let y = place("wipe_tower_y", 1, front, back);
+    if size.turned != 0.0 || size.cone != [0.0; 2] {
+        return Ok(Some((size.outline((x, y), 0.0), [x, y])));
+    }
+    // Single numbers, as the reference has them: which of two places alike
+    // the arranger takes can hang on the last digit.
+    let [wide, deep, brim, at_x, at_y] =
+        [size.width, size.depth, size.brim, x, y].map(|value| value as f32);
+    // (`scaled` divides in them too.)
+    let point = |x: f32, y: f32| Point2 {
+        x: (x / 1e-6_f32) as i64,
+        y: (y / 1e-6_f32) as i64,
+    };
+    let (left, front) = (at_x - brim, at_y - brim);
+    let (right, back) = (at_x + wide + brim, at_y + deep + brim);
+    let points = vec![
+        point(left, front),
+        point(right, front),
+        point(right, back),
+        point(left, back),
+    ];
+    Ok(Some((Polygon { points }, [x, y])))
+}
+
+/// The tower's ground as the arranger takes it, on bed `bed`.
+fn tower_piece(outline: Polygon, bed: usize) -> Piece {
+    Piece {
+        outline,
+        bed: bed as i32,
+        is_virtual: true,
+        is_wipe_tower: true,
+        priority: 1,
+        name: "WipeTower".into(),
+        ..Piece::default()
+    }
 }
 
 fn rectangle(b: [f64; 4]) -> Polygon {
@@ -532,6 +572,40 @@ impl Model {
         )
     }
 
+    /// Arranges one plate of a project as the reference's command line does
+    /// before it slices it when it is told to (`--arrange 1`,
+    /// Snapmaker_Orca.cpp l.5783, "only arrange current plate"), with the
+    /// parameters of [`Model::arrange_as_command_line`]. A lock does not
+    /// keep the plate; the other plates stay as they are. The prime tower
+    /// stays where the plate has it, or as near as leaves 15 mm to the bed's
+    /// edges, and the model has it there afterwards.
+    ///
+    /// What does not fit the plate is an error, and nothing is arranged.
+    pub fn arrange_plate_as_command_line(
+        &mut self,
+        bed: &Bed,
+        settings: &Settings,
+        plate: u32,
+    ) -> Result<Arranged, Failure> {
+        let options = ArrangeOptions {
+            spacing: 0.0,
+            rotate: false,
+            multi_materials: true,
+            avoid_calibration: false,
+            align_to_y: None,
+        };
+        let mut arranged = self.clone();
+        let outcome = arranged.arrange_as(
+            Some(bed),
+            Some(settings),
+            &options,
+            ArrangeScope::Plate(plate),
+            true,
+        )?;
+        *self = arranged;
+        Ok(outcome)
+    }
+
     fn arrange_as(
         &mut self,
         bed: Option<&Bed>,
@@ -551,7 +625,7 @@ impl Model {
                 let at = self
                     .plate_index(id)
                     .ok_or_else(|| refused(format!("there is no plate {id}")))?;
-                if self.plates[at].locked() {
+                if self.plates[at].locked() && !command_line {
                     return Err(refused(
                         "This plate is locked.\nCannot auto-arrange on this plate.",
                     ));
@@ -736,7 +810,27 @@ impl Model {
             ))
         };
         let tallest = pieces.iter().map(|p| p.height).fold(0.0, f64::max);
-        if command_line {
+        let mut tower_at: Option<(usize, [f64; 2])> = None;
+        if command_line && let Some(at) = only {
+            // Snapmaker_Orca.cpp l.5826: one object printed by object may
+            // have a tower too. The reference keeps the ground free also
+            // where the tower is turned off.
+            let there = filaments_on(at);
+            let allowed = tower_enabled && (smooth || !is_seq || pieces.len() <= 1);
+            if allowed && (there.len() > 1 || (!there.is_empty() && smooth)) {
+                let mut tower = TowerFor::of(at, &there, there.len(), tallest);
+                tower.layer = (selected.iter())
+                    .map(|g| own_or(&self.objects[g.at.0].settings(), &config, "layer_height"))
+                    .filter_map(|layer| layer.trim().parse::<f64>().ok())
+                    .reduce(f64::min);
+                if let Some((outline, stands)) =
+                    tower_ground(&config, &tower, &bed, Some(COMMAND_LINE_MARGIN))?
+                {
+                    tower_at = Some((at, stands));
+                    fixed.push(tower_piece(outline, 0));
+                }
+            }
+        } else if command_line {
             // Snapmaker_Orca.cpp l.5500-5560: a bed gets the tower's ground
             // when the tower is on, the print is by layer (or a smooth
             // timelapse needs it) and its plate prints in more than one
@@ -751,16 +845,11 @@ impl Model {
                     continue;
                 }
                 let index = bins.get(b).copied().unwrap_or(self.plates.len() + b);
-                let b_box = tower_box(&config, index, count, tallest, &bed);
-                fixed.push(Piece {
-                    outline: b_box,
-                    bed: b as i32,
-                    is_virtual: true,
-                    is_wipe_tower: true,
-                    priority: 1,
-                    name: "WipeTower".into(),
-                    ..Piece::default()
-                });
+                let known = bins.get(b).map(|&p| filaments_on(p)).unwrap_or_default();
+                let tower = TowerFor::of(index, &known, count, tallest);
+                if let Some((outline, _)) = tower_ground(&config, &tower, &bed, None)? {
+                    fixed.push(tower_piece(outline, b));
+                }
             }
         } else if tower_enabled && !is_seq {
             let need = smooth
@@ -797,16 +886,11 @@ impl Model {
                 };
                 let Some(count) = count else { continue };
                 let index = plate.unwrap_or(self.plates.len() + b);
-                let b_box = tower_box(&config, index, count, tallest, &bed);
-                fixed.push(Piece {
-                    outline: b_box,
-                    bed: b as i32,
-                    is_virtual: true,
-                    is_wipe_tower: true,
-                    priority: 1,
-                    name: "WipeTower".into(),
-                    ..Piece::default()
-                });
+                let known = bins.get(b).map(|&p| filaments_on(p)).unwrap_or_default();
+                let tower = TowerFor::of(index, &known, count, tallest);
+                if let Some((outline, _)) = tower_ground(&config, &tower, &bed, None)? {
+                    fixed.push(tower_piece(outline, b));
+                }
             }
         }
         // The bed's excluded areas on every bed, and once more for the
@@ -868,6 +952,32 @@ impl Model {
         ea::update_unselected_items_inflation(&mut fixed, &params);
         ea::update_selected_items_axis_align(&mut pieces, &params);
         ea::arrange(&mut pieces, &fixed, shrunk, &params);
+        if command_line && only.is_some() {
+            // `CLI_OBJECT_ARRANGE_FAILED`, in the reference's words, and
+            // what it is about.
+            let left: Vec<&str> = (pieces.iter().filter(|piece| piece.bed != 0))
+                .map(|piece| piece.name.as_str())
+                .collect();
+            if !left.is_empty() {
+                return Err(refused(format!(
+                    "An error occurred when auto-arranging object(s). No room on the plate for: {}",
+                    left.join(", ")
+                )));
+            }
+        }
+        if let Some((plate, stands)) = tower_at {
+            let mut own = own.as_deref().cloned().unwrap_or_default();
+            for (key, at) in ["wipe_tower_x", "wipe_tower_y"].into_iter().zip(stands) {
+                let mut places = config.texts(key);
+                let first = places.first().cloned().unwrap_or_default();
+                if places.len() <= plate {
+                    places.resize(plate + 1, first);
+                }
+                places[plate] = format!("{at}");
+                own.insert(key, edge_config::Value::Many(places));
+            }
+            self.set_underlying(own);
+        }
 
         // Each bed's plate: the plates arranged onto, then plates added
         // for the beds beyond them (the reference, arranging one plate,

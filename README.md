@@ -17,7 +17,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-avoid` | Travel routed round the inside of a part's walls where a straight move would cross them: what a layer's moves are routed by, and the way round for each (a port of the reference's AvoidCrossingPerimeters) |
 | `crates/edge-arachne` | Walls of changing width: a region's skeleton, how many lines fit along it and where that number changes, and the lines themselves (a port of the reference's Arachne) |
 | `crates/edge-paint` | Which filament prints what where colours are painted on: each layer shared out from its painted outline, and paint on top and bottom faces carried through the shell |
-| `crates/edge-clip` | Polygon union, difference, intersection, offset, an inner offset with a distance of its own for every vertex, and gap closing (wraps clipper2-rs); Minkowski sums and no-fit polygons of convex outlines, for arranging |
+| `crates/edge-clip` | Polygon union, difference, intersection, offset, an inner offset with a distance of its own for every vertex, and gap closing (wraps clipper2-rs; closed outlines are offset by a port of the reference's own); Minkowski sums and no-fit polygons of convex outlines, for arranging |
 | `crates/edge-arrange` | Arranging objects on the bed as the reference does: each object's outline and the room kept round it, libnest2d's no-fit-polygon placer and first-fit selection over several beds with the objective of the reference's `Arrange.cpp`, and NLopt's subplex on one variable, ported step for step |
 | `crates/edge-extrusion` | Extruded line cross-section (flow) and extrusion loops |
 | `crates/edge-parity` | `edge-parity`: runs the reference slicer and this engine on one project and compares time and G-code; with `--random`, on many with settings changed at random |
@@ -64,6 +64,9 @@ cargo run --release -p edge-cli -- preset Snapmaker process "0.20mm Standard @Sn
 # command line does; --arrange 0 leaves it where the file has it (--arrange takes the reference's
 # 0 off, 1 on, else as it decides). The pile goes where the printer would rather have it
 # (best_object_pos, the H2D's 0.3x0.5, the A1 mini's 0.7x0.5).
+# --arrange 1 on a project with plates of its own arranges the plate that is sliced and leaves the
+# others; a plate printed by object is arranged by itself when the printer chosen has a head that
+# needs other room than the one the project was made for.
 # A project arranged as the reference's Arrange does (every plate, or --plate N), saved, and where
 # everything stands written as JSON, to compare with the reference's --arrange 1 --export-3mf
 cargo run --release -p edge-cli -- arrange reference/EdgeSlicer/tests/mcbrim_test.3mf --out arranged.3mf --layout arranged.json
@@ -299,8 +302,8 @@ Working:
   cone, a twisted star and a holed cube on a U1 and an Ender-3 V3 SE),
   it writes every ramp again to within one in the last digit, the holed
   cube's 576 moves exactly; sliced here and there, layer counts, wall
-  lengths and filament agree within 0.03 %. Not done: several objects
-  printed one after another, which vase mode needs for more than one.
+  lengths and filament agree within 0.03 %. Several objects are each a
+  vase, printed one after another (below).
 - STL and 3MF in, per-layer regions out: outer boundaries counter-clockwise
   with their holes clockwise, overlapping parts united, negative parts
   subtracted from their own object, and cracks between flush parts closed by
@@ -1057,15 +1060,23 @@ Working:
   shrinkage. Its lines are made for the nozzle of the first of them, with
   that nozzle's process. An order set for later layers holds among what is
   laid at one height, and a skirt round each object is laid at the layer's
-  own. The mixed slots of a Bambu Studio project are read as mixes. Refused:
-  a mix of filaments on nozzles of two sizes. Not done yet, and said in a
-  note: thinner layers of either kind with layer heights of an object's own,
-  object by object, on printers with several nozzles for a filament or with
-  contoured surfaces, changes flushed into infill, objects or supports beside
-  thinner layers, pictures, component bias, surface indentation, and supports
-  in turns. The desktop app lists them under the loaded
-  filaments, makes and changes them, and offers them for objects, parts and
-  paint in the colour they look like (filament_mixer_model.h).
+  own. A change of filament made at a layer's own top is flushed into the
+  walls, fill and supports beside the thinner layers that are as thick as the
+  layer (`flush_into_objects`, `flush_into_infill`, `flush_into_support`); one
+  made for a thinner layer under it goes to the prime tower whole, and thinner
+  layers take none. The reference flushes into the same lines, but lays the
+  thinner layers of that print layer whole, in one filament. Objects may have
+  layer heights of their own beside them or in them, each mix laid in its own
+  object's layers; not with a prime tower, which the reference refuses too
+  beside a mix. Over a raft the reference lays the thinner layers as high again
+  as the raft over where they belong; here they lie on it. The mixed slots of a
+  Bambu Studio project are read as mixes. Refused: a mix of filaments on
+  nozzles of two sizes. Not done yet, and said in a note: thinner layers of
+  either kind object by object, on printers with several nozzles for a filament
+  or with contoured surfaces, pictures, component bias, surface indentation,
+  and supports in turns. The desktop app lists them under the loaded filaments,
+  makes and changes them, and offers them for objects, parts and paint in the
+  colour they look like (filament_mixer_model.h).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and
@@ -1086,7 +1097,9 @@ Working:
   top exactly (`generate_object_layers`, its count taken from its own
   sum of heights, `edge_slice::layer_planes_for`; 2026-11-16, before which
   such a layer was made: a 12 mm part at 0.08 mm had 149 layers, the
-  reference 148). Each set
+  reference 148; and the top taken as the reference has it, from corners
+  rounded about the middle of their part, `SlicingMesh::top`: a 7 mm part
+  that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24). Each set
   of objects whose layers agree is sliced by itself, everything up to the
   order of tools, the prime tower, skirt and brim; their layers are then
   laid together by their tops, tops within `EPSILON` as one, at their
@@ -1158,6 +1171,9 @@ Working:
   them from the walls' nozzle with the other's shells and bridges); and a
   wall over air has its own nozzle's `bridge_line_width`, not the solid
   fill's.
+  A project that names the sparse infill's filament and not the solid
+  infill's has both in it (`normalize_fdm`); one chosen on the process
+  page is the sparse infill's alone.
   Not as the reference: a layer with only outer walls, in a filament of
   their own, has no turn of the walls' filament, where the reference
   changes to it and purges for nothing (gap fill, which is in the walls'
@@ -1258,9 +1274,16 @@ Known gap: typed settings (values are text until a stage needs them).
   are as good but for a fraction of a micron, the two engines can pick
   differently (nine layers of the benchy, bridges over them included).
   Lines in one direction
-  (`rectilinear`, `zig-zag`, `line`) are one zigzag that turns half a
+  (`rectilinear`, `zig-zag`) are one zigzag that turns half a
   spacing inside the wall, or each a line of its own where
-  `infill_anchor_max` is under 0.05 mm (`dont_connect`). The first solid layer over sparse
+  `infill_anchor_max` is under 0.05 mm (`dont_connect`). `line` is a
+  pattern of its own (FillLine.cpp; `line.rs`): every other line leans
+  from one gap to the next, and they are joined by straight steps, not
+  along the wall. On six plates and two cylinders for the U1 and the
+  Centauri Carbon no layer of it differs. The chain they are joined in is
+  shortened by cutting it in two places and in three; the reference does
+  the latter for any number of lines, this engine up to 80 in an area,
+  since it takes seconds a layer at a few hundred. The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
   beneath, at `internal_bridge_speed`. What it lies over is taken from
   the whole layer beneath, whatever the filament, so a colour that
@@ -1432,7 +1455,10 @@ Known gap: typed settings (values are text until a stage needs them).
   without its stair steps. A port of the reference's ContourZ.cpp
   (`edge-contour`). Every layer but the first is sliced `zaa_min_z`
   above its bottom rather than through its middle (a `zaa_min_z` over
-  the layer height is refused, as the reference refuses it). Once the
+  the layer height is refused, as the reference refuses it). An object
+  still ends with the last layer whose middle is in it, however high the
+  objects beside it: a torus on a plate with a taller cylinder had one
+  layer more here, and walls where its top surface belongs. Once the
   fill and ironing are made, each top surface line, ironing line and
   wall of every layer but the first is cut into points 0.1 mm apart
   and a ray is cast straight up from each, from the slicing plane, to
@@ -1714,9 +1740,10 @@ Known gap: typed settings (values are text until a stage needs them).
     chains them from the middle of the object by the first point of each
     loop (PerimeterGenerator.cpp `traverse_loops`, `zero_point`); on the
     U1's `holes` the nozzle travels 14.1 m where the reference's travels
-    17.0 m. A round part can still travel further here, 64 m against 43 on
-    a 78 mm cylinder with a grid: many joins between its fill lines are
-    equally long, and which of them are taken falls out differently.
+    17.0 m. In a round part many joins between the fill lines are equally
+    long, and nanometres of the outline decide which are taken (see
+    "Clipping:", before "Comparing with the reference"): a 27 mm cylinder
+    with a grid travels 47.5 m here and 48.2 there.
     Islands are taken nearest first from the nozzle, on purpose:
     the reference takes an object's islands in the order of its layer's
     `lslices` (GCode.cpp `process_layer`, "FIXME order islands?"), a
@@ -1951,6 +1978,27 @@ Known gap: typed settings (values are text until a stage needs them).
   stands inside a Bambu tower of plain rectangles; plates with a variable layer
   height are checked too; and two parts that overlap with all their edges in
   line, whose walls only lie on one another, are found.
+- Arranging a project's plate before slicing it
+  (`crates/edge-engine/src/arrange_to_slice.rs`, for Snapmaker_Orca.cpp
+  l.5327 and l.5784): `--arrange 1` sets out the plate that is sliced, locked
+  or not, and leaves the others. The prime tower stays where the plate has it,
+  or as near as leaves 15 mm to the bed's edges, and the parts go round it.
+  What does not fit is refused in the reference's words, with the names of
+  what is left over. Without `--arrange`, a plate printed by object is
+  arranged when the printer it is sliced for has a wider head, or a rod or lid
+  at another height, than the project's, on a bed of the same size. Room for
+  supports is kept as there (5 mm more for normal, 23 for tree supports,
+  where something would be supported); for a raft or a brim round it neither
+  keeps any, so a plate of parts on rafts can be refused for crossing paths
+  right after. The parts of 25 plates on the U1 (by layer, by object, with
+  towers, supports, brims, skirts, a second plate) stand to 0.01 mm where the
+  reference puts them, but on four: with the tower turned off it keeps
+  the tower's ground all the same, and round a tower with ribs too little
+  (30 mm for 31.3 mm), which is not followed; and on two its search ends at a
+  place for the second part that it scores worse itself (0.209 against 0.200
+  here, where less is better). Why it misses the better one is not known. A
+  tower is sized by the finest layers on the plate, without what objects of
+  different layer heights add to it.
 - Layers an object has nothing on (`crates/edge-engine/src/empty_layers.rs`,
   for GCode.cpp `collect_layers_to_print`). An object that gets no line on
   its first layer, nor a support or raft there, is refused in the app and on
@@ -1993,7 +2041,7 @@ Known gap: typed settings (values are text until a stage needs them).
   one, as the head would have to pass over it. The skirts of a layer are
   laid at the start of the first filament that prints any of their objects
   there, like the brims, where the reference lays each just before its
-  object. Refused still: a skirt round each object on nozzles of two sizes.
+  object.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -2092,10 +2140,10 @@ Known gap: typed settings (values are text until a stage needs them).
     | --- | --- | --- | --- |
     | normal, lines | 737 / 734 | 783 / 783 | 760 / 757 |
     | normal, honeycomb | 863 / 859 | 912 / 912 | 889 / 886 |
-    | organic, default | 536 / 525 | 691 / 703 | 669 / 681 |
-    | organic, rectilinear | 732 / 712 | 935 / 939 | 912 / 916 |
-    | organic, grid | 732 / 713 | 932 / 940 | 909 / 917 |
-    | organic, honeycomb | 649 / 631 | 788 / 839 | 765 / 816 |
+    | organic, default | 536 / 525 | 713 / 703 | 690 / 681 |
+    | organic, rectilinear | 725 / 712 | 963 / 939 | 939 / 916 |
+    | organic, grid | 728 / 713 | 963 / 940 | 939 / 917 |
+    | organic, honeycomb | 656 / 631 | 870 / 839 | 847 / 816 |
     | slim, default | 345 / 327 | 368 / 346 | 356 / 345 |
     | slim, rectilinear | 437 / 420 | 462 / 441 | 451 / 437 |
     | slim, honeycomb | 380 / 354 | 402 / 373 | 392 / 366 |
@@ -2108,8 +2156,13 @@ Known gap: typed settings (values are text until a stage needs them).
     | hybrid, lightning | 693 / 656 | 735 / 697 | 715 / 677 |
 
     What is off with organic and slim trees is off with "default" too:
-    their branches join other neighbours. Cells wider than a branch then
-    fall within it or beside it, which is most of the honeycomb's. The
+    their branches join other neighbours, and which ones hangs on very
+    little. On the U1 the honeycomb was 6 % under the reference and is 4 %
+    over it since line widths are counted in whole nanometres (788, then
+    870 mm); branches 0.002 mm thicker or thinner move the reference's own
+    filament by up to 2 % (699 to 716 mm, the honeycomb's 836 to 848) and
+    this engine's as much (704 to 713, 854 to 871). Filled branches are
+    2 to 4 % over; why is not known. The
     lightning's branches alone are 30 % more here than there: as many at
     the top, and drawn back less on the first layers under it; those of
     sparse infill differ as well ("Infill" says why), but not all one way.
@@ -3157,8 +3210,13 @@ heated (GCode.cpp `temperature_tool_for_filament`). On the H2C the templates rea
 nozzle's own diameter and kind (`nozzle_diameter_at_nozzle_id`), and the
 start G-code those of the nozzle the first filament prints from. A size set
 for one nozzle in the project (`nozzle_diameter_override`,
-`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place,
-and a layer higher than a nozzle that prints it is refused in the
+`crates/edge-engine/src/nozzle_set.rs`) takes the printer preset's place.
+Where all nozzles are of another size than the plate's process is made for
+(`nozzle_diameter` changed in the project), each prints with the vendor's
+process of its own size, as in the reference: a U1 part with 0.6 mm nozzles
+and a process for 0.4 lays 12570 mm of solid infill, the reference 12573
+(23919 before). That needs the vendor's profiles (`--profiles`); without
+them it is said. A layer higher than a nozzle that prints it is refused in the
 reference's words. So are, before anything is cut, a value past its
 setting's limits (of the plate, a filament or the printer, and here of an
 object, a part, a modifier or a height range too, which the reference takes
@@ -3188,7 +3246,9 @@ command line refuses the layers or lines, or lays them as they are.) A
 nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
 desktop app's "Process per nozzle"; one of another layer height has a larger
 nozzle lay that many of the plate's layers at a time, 0.4 mm on 0.1 mm
-layers four, where its size alone would say two), else one picked for its
+layers four, where its size alone would say two; also one of the person's
+own, which the desktop app hands to the slice; the command line knows only
+the vendor's and says so), else one picked for its
 size: by the plate's process, or by the one
 a person's own process inherits. Single settings of one nozzle's process
 (`nozzle_process_edits`; the nozzle's page in the desktop app's Process
@@ -3228,15 +3288,26 @@ tower stays at the finest nozzle's width there. With both nozzles on the bed
 and a first layer too thin for the larger the reference lays that nozzle's
 first layers as one slab; here they are printed as they are, with a note.
 On a plate of two sizes each object's brim is as wide as the nozzle that
-lays it asks, off the brims beside it, and the skirt as the one it is laid
-from (`crates/edge-engine/src/brim_widths.rs`); a skirt of several layers
+lays it asks, off the brims beside it, and every skirt as the one it is laid
+from (`crates/edge-engine/src/brim_widths.rs`, `skirt_nozzles.rs`), round
+everything or round each object, layer by layer and object by object; a
+skirt of several layers
 is laid from the finest nozzle on the first layer, all the way up, and so
-is a draft shield. An object in a hole of one of the other nozzle has its
-brim there too. The reference cuts all brims for the first object's
-nozzle and the skirt for
-filament 1's, whichever lays them. Refused by name: a skirt on a layer that
-nozzle does not print on, brim or skirt object by object, and
-`brim_filament_source` "nearest_wall" round an object that prints from both.
+is a draft shield. On a layer that nozzle does not print on (above its
+part, or beside slabs of the larger alone) the finest that does and can lay
+the height goes on, with as many lines of its own width as fill the strip
+beneath; a skirt no nozzle there could lay is refused by name. An object
+printed from both whose brim goes by the nearest wall
+(`brim_filament_source`) has it cut once for each width, and each filament
+takes its share of its own. An object in a hole of one of the other nozzle
+has its brim there too. The reference cuts all brims for the first object's
+nozzle and all skirts for filament 1's, whichever lays them, a 0.5 mm line
+from a 0.8 mm nozzle and a 0.82 mm one from a 0.4 among them, and layer by
+layer lays the skirts of all objects from the first. On 44 plates of a U1
+with 0.4 + 0.6 and 0.8 + 0.4 mm nozzles (skirts of 1 and 3 layers and
+shields, together and round each, brims, both orders of printing)
+each tool's plastic in the parts, the layers and the tool changes are the
+reference's.
 A filament pinned to a rack nozzle of another size prints the same way,
 with a process of that size (the reference's size tools, "T2:0.6").
 Where the larger nozzle takes several layers at a time (0.4 + 0.8 mm at
@@ -3333,10 +3404,10 @@ nozzle's `max_layer_height` set to the finer's it does as this does, and the
 plastic is the same). Nor does the larger nozzle, where it prints an object's
 first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
-done: a prime tower on a
+done: Bambu Lab's prime tower on a
 first layer raised for the larger nozzle (the reference lays that tower in
-slabs too), a rotation template for the fill, printing
-object by object, spiral vase, Z contouring, ironing, counterbore bridging,
+slabs too; every other, a U1's among them, stands there on the
+layers that print and is the reference's to 0.1 mm of filament on five plates), a rotation template for the fill, Z contouring, ironing, counterbore bridging,
 and a first layer too thin for the larger nozzle. Refused
 there too: an automatic filament map with a rack, filaments of one rack on
 nozzles of two sizes (the H2C's firmware refuses that change; the reference
@@ -3594,14 +3665,19 @@ speeds, fans and the second layer's temperatures go by each copy's own.
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode
-prints several copies this way, each a vase. Several copies have no prime
+prints several copies this way, each a vase, in a filament of its own if it
+has one, with settings and layer heights of its own too. From nozzles of two
+sizes each rises by what its nozzle lays, by 0.4 mm a turn in the slabs of a
+0.8 mm nozzle; the reference takes the walls, tops and fill of the second
+nozzle's own process there and prints a filled block, which its warning
+says. Several copies have no prime
 tower: the setting is turned off for the plate, as the reference turns it
 off (PrintConfig.cpp `normalize_fdm_2`, for copies of one object too since
 aceRage/EdgeSlicer#1075). Refused with it: smooth
 timelapse, calibration prints and copies whose own skirts would meet; G-code set at layers is
 left out with a note, as the reference leaves it out. Compared with the
 reference on two objects and three copies on a U1, a tall and a short
-object (the reference's order), two objects in two filaments, two vases,
+object (the reference's order), two objects in two filaments, vases in one filament and in two,
 and on an Ender-3 V3 SE: the same objects in the same order, the same
 layers, filament within 0.4%; the travel within objects is short here by
 what it is short by printing layer by layer. On the first layer two tools whose smallest pieces are the
@@ -3896,8 +3972,22 @@ bottom surfaces get no gap fill
 reference's sparse patterns are not laid (below). Gap closing runs across objects, so two separate objects closer than twice
 the radius merge; the reference closes within one object only.
 
-Clipping is clipper2-rs, a port of Clipper2. The reference uses Clipper 6,
-so regions agree in shape and area but not vertex for vertex.
+Clipping: clipper2-rs, a port of Clipper2 2.0.1, does it; the reference has 3.0.0
+with changes of OrcaSlicer's. Outlines are moved outward and inward by a port
+of the reference's own (`edge-clip/src/grow.rs`), since the older one leaves
+corners that turn inward up to 0.05 µm along their side. That is nothing in
+a print, but decides which points of a round outline are left out when it is
+simplified and so which ends of its sparse lines are joined: a 27 mm cylinder on
+the U1 took 1986.6 mm of filament for its grid against the reference's 1974.5,
+and takes 1974.2 now. What the clipping rounds itself is still a unit
+(nanometre) off here and there: two of that cylinder's 127 layers join a line
+otherwise. The ground round open lines is clipper2-rs's.
+A line's width and spacing are counted in whole nanometres as the reference
+counts them, in floats and with what is over dropped (0.42 mm is 419999), and
+the walls are moved in by halves of those. That settles the same ties: with
+`enable_arc_fitting`, where the outline is thinned only after the walls, the
+cylinder's grid differed on 98 of 127 layers on the Centauri Carbon and does
+on 11 now (102 and 7 on the U1).
 
 Supports are a first working version, not a port: the gap a normal support
 keeps from a square corner is square (the reference cuts the corner off),
@@ -4025,7 +4115,12 @@ target/release/edge-parity held.3mf --each-choice --jobs 2 \
 share, count and angle once, at a value well off the project's (half as
 much again, or six tenths where that is more than it takes; one that is off
 is turned on), and `--settings wall_loops=4,seam_gap=30%` tries the values
-given. Both also list the commands other than moves (temperatures, pressure
+given. `tools/make_number_parts.py OUT_DIR PROJECT.3mf` writes parts that
+show the numbers no ordinary part does (`tools/number_parts.txt`: a shape,
+what is set on it, the numbers and their values), with that project's
+printer and presets; on such a part only its own numbers are tried, and one
+the printer cannot print is left out. Both
+also list the commands other than moves (temperatures, pressure
 advance, limits) that a change brings to one slicer's file and not to the
 other's.
 
@@ -4323,8 +4418,13 @@ being split differently, not these walls. Not a port of the whole of
 
 - The walls that are not loops (lines down the middle of thin parts)
   are laid after the island's loops, whichever of walls and fill goes
-  first, and begun where they happen to begin. The reference orders
-  them among the loops (`getRegionOrder`).
+  first, and begun where they happen to begin; where the inner walls go
+  first, an inner one goes before the loops it lies against, so that it is
+  not pressed in between walls that are down. The reference orders
+  them among the loops by that rule and then by what is nearest
+  (`getRegionOrder`). On `comb` with six walls 13 of 26 such lines went
+  after the outer wall round them, on the U1, Centauri Carbon, X1C and H2D,
+  and none does now or in the reference.
 - With `inner-outer-inner` the reference first orders these walls by
   which lies against which (`reorderPerimetersByProximity`); here they
   are ordered by nesting, as the classic walls are, and then put in
@@ -5619,8 +5719,8 @@ narrow or wide after what the reference fills before it is taken out of it
 ten units, and were told wide before.
 
 Not laid, and printed as a grid with a note: `spiralinset`, which the
-reference offers for solid surfaces alone. `line` is noted as laid like
-`rectilinear`.
+reference offers for solid surfaces alone. `line` as the skin or skeleton of
+`lockedzag` is laid like `rectilinear`, with a note.
 
 `adaptive_infill_mode` lays gyroid, TPMS-D and TPMS-FK denser near the
 part's surface than deep inside it, down to
@@ -5939,6 +6039,14 @@ whichever of its layers they begin on. The reference looks for them on that
 layer alone, and where a slab begins there it finds none and holds all of
 it up: `gates` from the 0.8 mm nozzle has 139 / 139 mm of dense lines with
 the beams' undersides at 10.0 mm and 805 / 139 at 9.8.
+
+Overhangs too small to need support are told from others by groups that all
+but touch. The reference puts one that touches several groups in the first
+of them; here it joins them. On `flare`, held up from an overlap of 50 %,
+four corners alike are four groups until a ring joins them, and the
+reference lays the interface under one: 3807 / 4642 mm on the U1 and
+3781 / 4617 on the Centauri Carbon. Without `support_remove_small_overhang`
+it is 4630 / 4642.
 
 Woven layers and loops on a plate of two nozzle sizes, 2026-12-23: `gates`
 twice, from the 0.8 and the 0.4 mm nozzle of an H2D (mm of filament, ref /

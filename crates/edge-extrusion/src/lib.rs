@@ -5,14 +5,15 @@
 use std::f64::consts::PI;
 
 use edge_config::{ConfigError, FloatOrPercent, Settings};
-use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, UNITS_PER_MM};
 
 mod bridge_width;
 mod chain;
+mod exchange;
 mod feature_lines;
 
 pub use bridge_width::{bridge_line_width, check_bridge_line_width};
-pub use chain::chain;
+pub use chain::{chain, chain_open};
 pub use feature_lines::{
     Feature, FeatureLines, FeatureTexts, KEYS as FEATURE_LINE_KEYS, set_feature_lines,
 };
@@ -191,13 +192,54 @@ impl Flow {
         self.height * (self.width - self.height * (1.0 - 0.25 * PI))
     }
 
+    /// In whole units as the reference has it (`Flow::scaled_width`): its
+    /// widths are floats and what is over a unit is dropped, so 0.42 mm is
+    /// 419 999 nm. A nanometre shows nowhere, but it settles which of two
+    /// equally far points of a round outline goes when it is simplified.
     pub fn scaled_width(&self) -> Coord {
-        scaled(self.width)
+        whole_units(self.width as f32)
     }
 
+    /// As [`Flow::scaled_width`] (`Flow::scaled_spacing`).
     pub fn scaled_spacing(&self) -> Coord {
-        scaled(self.spacing)
+        whole_units(self.float_spacing())
     }
+
+    /// The spacing as the reference's floats have it, which now and then is
+    /// not the nearest float to `spacing`. A line's is one fused step, as
+    /// the reference's build for ARM takes it; one for x86 rounds twice and
+    /// has a unit more or less at one width and height in several hundred.
+    fn float_spacing(&self) -> f32 {
+        let (width, height) = (self.width as f32, self.height as f32);
+        if self.spacing == self.width - self.height * (1.0 - 0.25 * PI) {
+            (-height).mul_add((1.0 - 0.25 * PI) as f32, width)
+        } else if self.spacing == self.width + BRIDGE_EXTRA_SPACING {
+            (f64::from(width) + BRIDGE_EXTRA_SPACING) as f32
+        } else {
+            self.spacing as f32
+        }
+    }
+
+    /// From the middle of this line to the middle of one of `other` laid
+    /// beside it, in whole units (`scaled<coord_t>` of a float).
+    pub fn scaled_spacing_to(&self, other: &Self) -> Coord {
+        whole_units_in_floats(0.5 * (self.float_spacing() + other.float_spacing()))
+    }
+
+    /// As [`Flow::scaled_spacing_to`] with the lines edge to edge.
+    pub fn scaled_width_to(&self, other: &Self) -> Coord {
+        whole_units_in_floats(0.5 * (self.width as f32 + other.width as f32))
+    }
+}
+
+/// `coord_t(scale_(mm))` of a float.
+fn whole_units(mm: f32) -> Coord {
+    (f64::from(mm) / 0.000_001) as Coord
+}
+
+/// `scaled<coord_t>(mm)` of a float, which divides in floats.
+fn whole_units_in_floats(mm: f32) -> Coord {
+    (mm / 0.000_001) as Coord
 }
 
 /// The width settings every role falls back on.
@@ -515,6 +557,24 @@ pub fn initial_layer_infill_line_width(settings: &Settings) -> Result<f64, Confi
 mod tests {
     use super::*;
 
+    /// The figures are what the reference's own arithmetic gives, floats
+    /// and all.
+    #[test]
+    fn widths_lose_what_is_over_a_unit_as_the_references_do() {
+        let whole = |width: f64| {
+            let flow = Flow::new(width, 0.2, 0.4).unwrap();
+            (flow.scaled_width(), flow.scaled_spacing())
+        };
+        assert_eq!(whole(0.42), (419_999, 377_079));
+        assert_eq!(whole(0.45), (449_999, 407_079));
+        assert_eq!(whole(0.5), (500_000, 457_079));
+        let flow = |width: f64| Flow::new(width, 0.2, 0.4).unwrap();
+        assert_eq!(flow(0.42).scaled_spacing_to(&flow(0.45)), 392_079);
+        // A round thread's spacing is above what its own float says.
+        let thread = flow(0.42).bridging(1.0, true);
+        assert_eq!(thread.scaled_spacing(), 450_000);
+    }
+
     #[test]
     fn spacing_and_volume_follow_the_rounded_rectangle() {
         let flow = Flow::new(0.45, 0.2, 0.4).unwrap();
@@ -524,7 +584,7 @@ mod tests {
         assert!((flow.mm3_per_mm() - area).abs() < 1e-12);
         assert_eq!(
             (flow.scaled_width(), flow.scaled_spacing()),
-            (450_000, 407_080)
+            (449_999, 407_079)
         );
         assert_eq!(Flow::auto_width(0.4), 0.45);
     }

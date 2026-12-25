@@ -118,6 +118,7 @@ mod tests {
             plate_settings: Default::default(),
             bounds: (min, [12.0, 12.0, 2.0 + rise]),
             placed: false,
+            lone: false,
             on_bed: false,
             custom_gcode: None,
         };

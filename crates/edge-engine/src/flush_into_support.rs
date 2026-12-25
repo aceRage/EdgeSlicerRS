@@ -107,6 +107,9 @@ pub(crate) struct Change {
     pub(crate) old: usize,
     pub(crate) new: usize,
     pub(crate) volume: f32,
+    /// Whether thinner layers are still to be laid under the layer's top
+    /// after it (`crate::sublayers`): nothing takes its flush.
+    pub(crate) early: bool,
 }
 
 /// What an object's supports take on a layer: the filament, from 0, their
@@ -141,7 +144,7 @@ pub(crate) fn flush(
     let left = (changes.iter())
         .map(|change| {
             let mut left = change.volume.max(0.0);
-            if left <= 0.0 || keeps_out(change.old) || keeps_out(change.new) {
+            if left <= 0.0 || change.early || keeps_out(change.old) || keeps_out(change.new) {
                 return left;
             }
             for &(at, done) in turns {
@@ -204,7 +207,8 @@ impl Flushes {
 /// supports ([`flush`]), leaving in `changes` what the
 /// tower that purges takes. `first` is the filament, from 0, the print
 /// starts with, none for a plate printed object by object, whose towers
-/// take it all. `alike` is which copies are one object (`print_objects`);
+/// take it all. `early` says of each change whether it is a
+/// [`Change::early`] one. `alike` is which copies are one object (`print_objects`);
 /// what their supports take is counted once, as there. Only an object's own
 /// layers count, not the raft under it, which has no layer of the object;
 /// and nothing goes into the body of supports on a layer it is woven into
@@ -228,6 +232,7 @@ pub(crate) fn plan(
     woven: &[Vec<bool>],
     group_of: &[usize],
     changes: &mut [Vec<edge_tower::Change>],
+    early: &[Vec<bool>],
     first: Option<usize>,
     mut pieces: Option<&mut crate::flush_into_objects::Pieces>,
     order: &dyn Fn(usize) -> Vec<usize>,
@@ -332,8 +337,8 @@ pub(crate) fn plan(
     });
     let last = changes.iter().rposition(|changes| !changes.is_empty());
     for (pass, changes) in changes.iter_mut().enumerate() {
-        let volumes: Vec<Change> = (changes.iter())
-            .filter_map(|change| {
+        let volumes: Vec<Change> = (changes.iter().zip(&early[pass]))
+            .filter_map(|(change, early)| {
                 let (old, new) = (change.old?, change.filament);
                 let on = nozzles.map_or(0, |map| map.extruder(new));
                 // Onto another nozzle, what that one holds is flushed out of
@@ -353,6 +358,7 @@ pub(crate) fn plan(
                     old,
                     new,
                     volume: volume.unwrap_or(0.0),
+                    early: *early,
                 })
             })
             .collect();
@@ -455,7 +461,12 @@ mod tests {
     };
 
     fn change(old: usize, new: usize, volume: f32) -> Change {
-        Change { old, new, volume }
+        Change {
+            old,
+            new,
+            volume,
+            early: false,
+        }
     }
 
     /// Without anything flushed into walls and fill.
@@ -524,6 +535,18 @@ mod tests {
         );
         assert_eq!(all, [taken(Some(2), Some(1))]);
         assert_eq!(left, [80.0, 70.0]);
+    }
+
+    #[test]
+    fn a_change_with_the_layers_top_still_to_lay_is_flushed_nowhere() {
+        let laid = [Some([30.0, 20.0])];
+        let early = Change {
+            early: true,
+            ..change(0, 1, 100.0)
+        };
+        let (all, left) = flushed(&[ANY], &laid, &[early, change(1, 2, 100.0)], &|_| false);
+        assert_eq!(all, [taken(Some(2), Some(2))]);
+        assert_eq!(left, [100.0, 50.0]);
     }
 
     #[test]

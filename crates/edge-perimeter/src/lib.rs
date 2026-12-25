@@ -35,6 +35,13 @@ pub use thin::{Spot, Thin};
 /// How much of its spacing an external wall may lose before a narrow island
 /// gets a thinner wall instead (PerimeterGenerator.cpp).
 const SMALLER_EXT_INSET_OVERLAP_TOLERANCE: f64 = 0.22;
+
+/// Half of a distance, an odd one's half unit kept: the reference halves
+/// its widths as floats before it offsets by them.
+fn half(distance: Coord) -> f64 {
+    distance as f64 / 2.0
+}
+
 /// Islands shorter than this many mm qualify for the thinner wall.
 const NARROW_LOOP_LENGTH_THRESHOLD: f64 = 10.0;
 /// Added to an offset so that edges meant to coincide overlap instead
@@ -588,9 +595,9 @@ pub fn classic_between(
     // Centre-line distance between the external wall and the one behind
     // it: by their widths where the outer wall is to be precise.
     let ext_spacing2 = if params.precise_outer_wall {
-        scaled(0.5 * (params.outer.width + params.inner.width))
+        params.outer.scaled_width_to(&params.inner)
     } else {
-        scaled(0.5 * (params.outer.spacing + params.inner.spacing))
+        params.outer.scaled_spacing_to(&params.inner)
     };
     // Loops keep their full spacing; this smaller figure only decides when
     // an area is too narrow to take another loop at all.
@@ -636,10 +643,10 @@ pub fn classic_between(
                 // width/2".
                 let ext_min_spacing =
                     (ext_spacing as f64 * (1.0 - INSET_OVERLAP_TOLERANCE)) as Coord;
-                offsets = edge_clip::offset2(
+                offsets = edge_clip::offset2_by(
                     &last,
-                    -((ext_width as f64 / 2.0 + ext_min_spacing as f64 / 2.0 - 1.0) as Coord),
-                    (ext_min_spacing as f64 / 2.0 - 1.0) as Coord,
+                    -(ext_width as f64 / 2.0 + ext_min_spacing as f64 / 2.0 - 1.0),
+                    ext_min_spacing as f64 / 2.0 - 1.0,
                     Join::MITER,
                 )?;
                 // What that wall does not cover, less what is too thin
@@ -648,7 +655,11 @@ pub fn classic_between(
                 let uncovered = edge_clip::opening(
                     &edge_clip::difference(
                         &last,
-                        &edge_clip::offset(&offsets, ext_width / 2 + SAFETY_OFFSET, Join::MITER)?,
+                        &edge_clip::offset_by(
+                            &offsets,
+                            half(ext_width) + SAFETY_OFFSET as f64,
+                            Join::MITER,
+                        )?,
                     )?,
                     min_width / 2,
                     Join::MITER,
@@ -681,7 +692,7 @@ pub fn classic_between(
                             Join::MITER,
                         )?);
                     } else {
-                        offsets.extend(edge_clip::offset(piece, -ext_width / 2, Join::MITER)?);
+                        offsets.extend(edge_clip::offset_by(piece, -half(ext_width), Join::MITER)?);
                     }
                 }
                 // "Remove all but the largest area polygon": the wall
@@ -701,18 +712,22 @@ pub fn classic_between(
                 let distance = if depth == 1 { ext_spacing2 } else { spacing };
                 // Shrinking past the loop and growing back drops whatever is
                 // too narrow to hold it.
-                offsets = edge_clip::offset2(
+                offsets = edge_clip::offset2_by(
                     &last,
-                    -(distance + min_spacing / 2 - 1),
-                    min_spacing / 2 - 1,
+                    -(distance as f64 + half(min_spacing) - 1.0),
+                    half(min_spacing) - 1.0,
                     Join::MITER,
                 )?;
                 // What lies between the last loop and this one and is
                 // covered by neither is a gap.
                 if params.gap_fill.is_some() {
                     gaps.extend(edge_clip::difference(
-                        &edge_clip::offset(&last, -distance / 2, Join::MITER)?,
-                        &edge_clip::offset(&offsets, distance / 2 + SAFETY_OFFSET, Join::MITER)?,
+                        &edge_clip::offset_by(&last, -half(distance), Join::MITER)?,
+                        &edge_clip::offset_by(
+                            &offsets,
+                            half(distance) + SAFETY_OFFSET as f64,
+                            Join::MITER,
+                        )?,
                     )?);
                 }
             }
@@ -881,19 +896,19 @@ pub fn classic_between(
         let min_infill_spacing =
             (params.solid_infill_spacing as f64 * (1.0 - INSET_OVERLAP_TOLERANCE)) as Coord;
         let not_filled = edge_clip::simplify(&last, params.infill_resolution)?;
-        let mut infill = edge_clip::offset2(
+        let mut infill = edge_clip::offset2_by(
             &not_filled,
-            -inset - min_infill_spacing / 2,
-            min_infill_spacing / 2,
+            -inset as f64 - half(min_infill_spacing),
+            half(min_infill_spacing),
             Join::MITER,
         )?;
         // The same area without the overlap ("get the no-overlap infill
         // expolygons").
         let mut no_overlap = if min_infill_spacing / 2 > overlap {
-            edge_clip::offset2(
+            edge_clip::offset2_by(
                 &not_filled,
-                -inset - min_infill_spacing / 2,
-                min_infill_spacing / 2 - overlap,
+                -inset as f64 - half(min_infill_spacing),
+                (min_infill_spacing / 2 - overlap) as f64,
                 Join::MITER,
             )?
         } else {
@@ -1392,17 +1407,17 @@ pub fn arachne(
         let min_infill_spacing =
             (params.solid_infill_spacing as f64 * (1.0 - INSET_OVERLAP_TOLERANCE)) as Coord;
         let not_filled = edge_clip::simplify(&infill_contour, params.infill_resolution)?;
-        let mut infill = edge_clip::offset2(
+        let mut infill = edge_clip::offset2_by(
             &not_filled,
-            -min_infill_spacing / 2,
-            inset + min_infill_spacing / 2,
+            -half(min_infill_spacing),
+            inset as f64 + half(min_infill_spacing),
             Join::MITER,
         )?;
         // The same area without the overlap.
-        let mut no_overlap = edge_clip::offset2(
+        let mut no_overlap = edge_clip::offset2_by(
             &not_filled,
-            -min_infill_spacing / 2,
-            min_infill_spacing / 2,
+            -half(min_infill_spacing),
+            half(min_infill_spacing),
             Join::MITER,
         )?;
         // The top fill overlaps the wall beside it by the amount set for

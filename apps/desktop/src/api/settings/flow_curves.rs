@@ -482,11 +482,21 @@ impl Session {
             .unwrap_or_else(|_| set.settings.clone());
         let beside = Beside::of(&settled, filament);
         let own = filament_rules::entry(&settled, filament, "filament_adaptive_flow_table");
-        let table = beside.edited(&FlowTable::read(own), args)?;
+        let kept = FlowTable::read(own);
+        // Both slicers go on as if there were none; the reference shows the
+        // rows for that without a word.
+        let unread = (kept.rows().is_empty() && !own.is_empty()).then(|| {
+            fill(
+                &tr("This table cannot be read and is not used: \"%1%\""),
+                &[&own],
+            )
+        });
+        let table = beside.edited(&kept, args)?;
         let rows = beside.shown(&table).rows();
         Ok(json!({
             "value": table.to_string(),
             "own": !table.rows().is_empty(),
+            "unread": unread,
             "line_width": short(beside.width, 2),
             "rows": rows.iter().map(|&[height, flow]| [
                 short(height, 3),

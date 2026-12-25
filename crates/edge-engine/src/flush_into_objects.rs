@@ -126,12 +126,16 @@ fn within(outline: &Polygon, point: Point2) -> bool {
 /// Whether every nozzle reaches these loops and lines of a layer.
 type Anywhere<'a> = dyn Fn(usize, &[ExtrusionLoop], &[&ExtrusionPath]) -> bool + 'a;
 
+/// Whether what a slot has on a layer is laid thinner than the layer.
+type Thinner<'a> = dyn Fn(usize, usize) -> bool + 'a;
+
 impl Pieces {
     /// None where no object takes flushes. `soluble` is which filaments,
     /// from 0, dissolve; `boxes` where each copy is; `anywhere` whether every
     /// nozzle reaches some loops and lines of a layer: what one does not
     /// reach keeps its own filament. (The reference flushes into it
-    /// whatever nozzle the change is to.)
+    /// whatever nozzle the change is to.) What is `thinner` than its layer
+    /// takes none either: it is one of a mix's filaments over the other.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gather(
         settings: &Settings,
@@ -144,6 +148,7 @@ impl Pieces {
         boxes: &[(Point2, Point2, Point2)],
         soluble: &dyn Fn(usize) -> bool,
         anywhere: &Anywhere<'_>,
+        thinner: &Thinner<'_>,
     ) -> Result<Option<Self>, ConfigError> {
         let takes = (0..boxes.len().max(1))
             .map(|copy| {
@@ -243,6 +248,7 @@ impl Pieces {
                     for (at, piece) in pieces.iter_mut().enumerate().skip(from) {
                         let takes = takes[piece.copy];
                         piece.may = !soluble(piece.filament)
+                            && !thinner(slot, layer)
                             && (takes.all || (takes.infill && sparse.contains(&at)));
                         if piece.may {
                             let loops = (piece.island.and_then(|own| walls.islands.get(own)))
@@ -387,7 +393,8 @@ impl Pieces {
                 continue;
             }
             let order = order(layer);
-            for piece in pieces {
+            // What may take no flush is laid where it asks to be.
+            for piece in pieces.iter().filter(|piece| piece.may) {
                 let filament = match piece.laid {
                     Some(filament) => filament,
                     None if order.contains(&piece.filament) => continue,
