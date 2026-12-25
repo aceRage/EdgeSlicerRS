@@ -60,6 +60,17 @@ impl BrimKind {
     }
 }
 
+/// Parts of an object that stand together, apart from its others.
+#[derive(Clone, Debug)]
+pub struct Group {
+    /// What of the object's first layer is theirs.
+    pub footprint: Vec<ExPolygon>,
+    /// How tall they are together, in mm.
+    pub height: f64,
+    /// As [`Footing::materials`], of these parts.
+    pub materials: Vec<String>,
+}
+
 /// One object on the bed, as the brim sees it.
 #[derive(Clone, Copy, Debug)]
 pub struct Footing<'a> {
@@ -82,6 +93,10 @@ pub struct Footing<'a> {
     /// in their order, for how wide an automatic brim is; empty takes
     /// [`AdhesionSettings::filament_type`].
     pub materials: &'a [String],
+    /// Its parts by which of them touch, where not all of them do: an
+    /// automatic brim is as wide as each group needs. Empty takes the
+    /// object for one.
+    pub groups: &'a [Group],
 }
 
 /// The settings skirt and brim depend on. Defaults are the reference's
@@ -432,10 +447,29 @@ fn spread<'a>(regions: impl IntoIterator<Item = &'a ExPolygon>) -> [f64; 2] {
 /// harder at its ends as it cools. Under 5 mm it is not worth having and
 /// is zero; 18 mm is the most.
 ///
-/// One difference: the reference works this out for each group of an
-/// object's parts that touch on the first layer; here an object is one group.
+/// The object's groups are not looked at here: each has a width of its own
+/// ([`Footing::groups`]).
 pub fn auto_width(object: &Footing<'_>, settings: &AdhesionSettings) -> f64 {
-    let parts: Vec<_> = object.footprint.iter().filter_map(moments).collect();
+    let materials = object.materials;
+    group_width(
+        object.footprint,
+        object.height,
+        materials,
+        materials,
+        settings,
+    )
+}
+
+/// [`auto_width`] of a group of parts, made of `materials`, of an object
+/// made of `all`, which decide how well it sticks.
+fn group_width(
+    footprint: &[ExPolygon],
+    height: f64,
+    materials: &[String],
+    all: &[String],
+    settings: &AdhesionSettings,
+) -> f64 {
+    let parts: Vec<_> = footprint.iter().filter_map(moments).collect();
     let total: f64 = parts.iter().map(|(area, ..)| area).sum();
     if parts.is_empty() || total <= 0.0 {
         return 0.0;
@@ -448,32 +482,35 @@ pub fn auto_width(object: &Footing<'_>, settings: &AdhesionSettings) -> f64 {
         about_x += second[0] + area * (own[1] - centre[1]).powi(2);
         about_y += second[1] + area * (own[0] - centre[0]).powi(2);
     }
-    let [width, depth] = spread(object.footprint);
+    let [width, depth] = spread(footprint);
     let across = width.hypot(depth);
     // How far a first layer of this material reaches before shrinkage
     // matters, and how well it sticks (Model.cpp `getThermalLength`,
     // Brim.cpp `getadhesionCoeff`). Of several materials the one that
     // reaches least decides, and the last with a grip of its own.
     let only = std::slice::from_ref(&settings.filament_type);
-    let materials = match object.materials {
-        [] => only,
-        several => several,
-    };
-    let (mut reach, mut grip) = (f64::INFINITY, 1.0);
-    for material in materials {
-        reach = reach.min(match material.as_str() {
+    fn or<'a>(own: &'a [String], only: &'a [String]) -> &'a [String] {
+        match own {
+            [] => only,
+            several => several,
+        }
+    }
+    let reach = (or(materials, only).iter())
+        .map(|material| match material.as_str() {
             "ABS" | "PA-CF" | "PET-CF" => 100.0,
             "PC" => 40.0,
             "TPU" => 1000.0,
             _ => 200.0,
-        });
-        match material.as_str() {
-            "PETG" | "PCTG" => grip = 2.0,
-            "TPU" => grip = 0.5,
-            _ => {}
-        }
-    }
-    let height = object.height;
+        })
+        .fold(f64::INFINITY, f64::min);
+    let grip = (or(all, only).iter())
+        .filter_map(|material| match material.as_str() {
+            "PETG" | "PCTG" => Some(2.0),
+            "TPU" => Some(0.5),
+            _ => None,
+        })
+        .next_back()
+        .unwrap_or(1.0);
     let tipping = (height / about_x * depth).max(height / about_y * width) * height / 1920.0;
     let shrinking = across * 8.0 / reach * height.min(30.0) / 30.0;
     let wanted = grip
@@ -498,20 +535,22 @@ fn island_width(
     automatic: bool,
     spacing: f64,
 ) -> f64 {
-    let pairs = |width: f64| (width / spacing / 2.0).floor() * spacing * 2.0;
-    let mut width = pairs(width);
+    // Counted in pairs of lines and not in mm, which would lose a pair to
+    // rounding where a whole number of them is measured again.
+    let pairs = |width: f64| (width / spacing / 2.0).floor();
+    let mut count = pairs(width);
     if automatic {
         // A tall object with no brim still gets one round an island too
         // slight to hold on by itself: under 1.1 mm of area per mm of outline.
         let slight = island.area_mm2() / island.contour.perimeter_mm() < 1.1;
-        if width < 5.0 && object_height > 10.0 && slight && width < spacing {
-            width += pairs(5.0);
+        if object_height > 10.0 && slight && count == 0.0 {
+            count = pairs(5.0);
         }
         // Never wider than the island is long.
         let [across, deep] = spread([island]);
-        width = width.min(across.max(deep));
+        count = count.min(pairs(across.max(deep)));
     }
-    pairs(width)
+    count * spacing * 2.0
 }
 
 /// An island with its holes filled in.
@@ -636,24 +675,35 @@ pub fn brim(
         }
         let automatic = own.brim == BrimKind::Auto;
         let gap = scaled(own.brim_object_gap);
-        let width = if automatic {
-            auto_width(object, own)
+        // What is given a width together, with the width and how tall it is.
+        let stands: Vec<(&[ExPolygon], f64, f64)> = if !automatic {
+            vec![(object.footprint, own.brim_width, object.height)]
+        } else if object.groups.is_empty() {
+            let width = auto_width(object, own);
+            vec![(object.footprint, width, object.height)]
         } else {
-            own.brim_width
+            (object.groups.iter())
+                .map(|group| {
+                    let (footprint, height) = (&group.footprint[..], group.height);
+                    let all = object.materials;
+                    let width = group_width(footprint, height, &group.materials, all, own);
+                    (footprint, width, height)
+                })
+                .collect()
         };
         // Following the shrunk first layer, each island is what of it is
         // left after shrinking (Brim.cpp: the volume group's slices
         // intersected with the compensated outline).
-        let shrunk;
-        let islands = match object.outline {
-            Some(outline) => {
-                shrunk = edge_clip::intersection(outline, object.footprint)?;
-                shrunk.as_slice()
-            }
-            None => object.footprint,
-        };
-        for island in islands {
-            let width = island_width(island, width, object.height, automatic, flow.spacing);
+        let mut islands = Vec::new();
+        for (footprint, width, height) in stands {
+            let own = match object.outline {
+                Some(outline) => edge_clip::intersection(outline, footprint)?,
+                None => footprint.to_vec(),
+            };
+            islands.extend(own.into_iter().map(|island| (island, width, height)));
+        }
+        for (island, width, height) in &islands {
+            let width = island_width(island, *width, *height, automatic, flow.spacing);
             if width <= 0.0 {
                 continue;
             }
@@ -1315,6 +1365,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            groups: &[],
             materials: &[],
             footprint: &part,
             height: 5.0,
@@ -1377,6 +1428,7 @@ mod tests {
                 own: None,
                 outline,
                 ears: &[],
+                groups: &[],
                 materials: &[],
                 footprint: &part,
                 height: 5.0,
@@ -1402,6 +1454,50 @@ mod tests {
         );
     }
 
+    /// A thin tall bar beside a broad low block, as one and as two that do
+    /// not touch: the bar has the brim it needs only as the second.
+    #[test]
+    fn an_automatic_brim_is_as_wide_as_each_group_needs() {
+        let auto = AdhesionSettings {
+            brim: BrimKind::Auto,
+            ..outer(0.0)
+        };
+        let block = square(0.0, 0.0, 40.0);
+        let bar = ExPolygon {
+            contour: Polygon {
+                points: [(60.0, 10.0), (61.0, 10.0), (61.0, 30.0), (60.0, 30.0)]
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        let footprint = [block.clone(), bar.clone()];
+        let group = |island: &ExPolygon, height| Group {
+            footprint: vec![island.clone()],
+            height,
+            materials: Vec::new(),
+        };
+        let apart = [group(&block, 3.0), group(&bar, 20.0)];
+        let reach = |groups| {
+            let on_bed = [Footing {
+                own: None,
+                outline: None,
+                ears: &[],
+                groups,
+                materials: &[],
+                footprint: &footprint,
+                height: 20.0,
+            }];
+            let loops = brim(&on_bed, &[], &auto, 0.2).unwrap();
+            let left = (loops.iter()).map(|line| extent(&line.polygon)[0]);
+            left.fold(f64::INFINITY, f64::min)
+        };
+        // Round the bar alone, by its own height and size or by the two's.
+        let (together, alone) = (reach(&[]), reach(&apart));
+        assert!((55.0..57.0).contains(&together), "{together}");
+        assert!((47.0..50.0).contains(&alone), "{alone}");
+    }
+
     #[test]
     fn brims_of_objects_that_meet_are_filled_as_one_only_when_combined() {
         let (first, second) = ([square(0.0, 0.0, 10.0)], [square(12.0, 0.0, 10.0)]);
@@ -1409,6 +1505,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            groups: &[],
             materials: &[],
             footprint: part,
             height: 5.0,
@@ -1443,6 +1540,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            groups: &[],
             materials: &[],
             footprint: part,
             height: 5.0,
@@ -1460,6 +1558,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            groups: &[],
             materials: &[],
             footprint: &parts,
             height: 5.0,
@@ -1512,6 +1611,7 @@ mod tests {
                     own: None,
                     outline: None,
                     ears: &[],
+                    groups: &[],
                     materials: &[],
                 },
                 settings,
@@ -1546,6 +1646,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                groups: &[],
                 materials: &materials,
                 footprint: &bar,
                 height: 30.0,
@@ -1579,6 +1680,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                groups: &[],
                 materials: &[],
                 footprint: &tower,
                 height: 100.0,
@@ -1587,6 +1689,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                groups: &[],
                 materials: &[],
                 footprint: &plate,
                 height: 2.0,
@@ -1615,6 +1718,15 @@ mod tests {
         );
         // A set width is only rounded to pairs of lines.
         assert_eq!(island_width(&sliver, 3.4, 20.0, false, spacing), 3.0);
+        // And a width of whole pairs is not rounded again, to a pair less.
+        for (width, spacing) in [0.432_079_6, 0.457_079_6, 0.457_079_63]
+            .into_iter()
+            .flat_map(|spacing| (1..40).map(move |pairs| (f64::from(pairs) * 2.0, spacing)))
+        {
+            let whole = width * spacing;
+            let settled = island_width(&sliver, whole + 0.01, 20.0, false, spacing);
+            assert!((settled - whole).abs() < 1e-9, "{settled} {whole}");
+        }
     }
 
     #[test]
@@ -1682,6 +1794,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                groups: &[],
                 materials: &[],
                 footprint: &left,
                 height: 10.0,
@@ -1690,6 +1803,7 @@ mod tests {
                 own: None,
                 outline: None,
                 ears: &[],
+                groups: &[],
                 materials: &[],
                 footprint: &right,
                 height: 10.0,
@@ -1728,6 +1842,7 @@ mod tests {
             own: None,
             outline: None,
             ears: &[],
+            groups: &[],
             materials: &[],
             footprint: &part,
             height: 10.0,
@@ -1798,6 +1913,7 @@ mod tests {
             own: None,
             outline: None,
             ears,
+            groups: &[],
             materials: &[],
             footprint: part,
             height: 5.0,

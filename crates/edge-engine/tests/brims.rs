@@ -622,3 +622,38 @@ fn a_foot_in_a_ring_of_support_has_no_brim() {
     assert!(brims("0") >= 5, "{}", brims("0"));
     assert_eq!(brims("1"), 0);
 }
+
+/// How far to the right an automatic brim goes round a bar 1 mm across and 20 mm tall that
+/// stands `gap` mm from a broad low block, as one part or as two.
+fn reach_round_a_bar(gap: f32, two: bool) -> f64 {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bar.stl");
+    let left = 140.0 + gap;
+    let soup = [
+        cuboid([100.0, 110.0, 0.0], [140.0, 150.0, 3.0]),
+        cuboid([left, 120.0, 0.0], [left + 1.0, 140.0, 20.0]),
+    ];
+    let mesh = Mesh::from_triangle_soup(soup.into_iter().flatten());
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    if two {
+        let object = model.objects()[0].id();
+        model.split_to_parts(Some(&U1), object).unwrap();
+        assert_eq!(model.objects()[0].parts(), 2);
+    }
+    let sliced = slice(&model, r#"{"brim_type": "auto_brim"}"#).unwrap();
+    let brim = points(&of(&sliced, 0, Role::Brim));
+    brim.iter().map(|(x, _)| *x).fold(f64::MIN, f64::max)
+}
+
+/// How wide an automatic brim is goes by the parts that touch, not by the
+/// whole object (PrintObjectSlice.cpp `groupingVolumesForBrim`): the bar has
+/// next to none while the block's size counts as its own.
+#[test]
+fn a_thin_part_by_itself_has_the_brim_it_needs() {
+    let wider = reach_round_a_bar(20.0, true) - reach_round_a_bar(20.0, false);
+    assert!((12.0..15.0).contains(&wider), "{wider}");
+    // Against the block it is held by that.
+    let held = [false, true].map(|two| reach_round_a_bar(0.0, two));
+    assert_eq!(held[0], held[1]);
+}
