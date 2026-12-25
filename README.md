@@ -2224,8 +2224,11 @@ Known gap: typed settings (values are text until a stage needs them).
     the plastic); with a wider, denser first layer
     that has an edge round it. The reference's snug supports also fill the
     bore of a narrow tube they go round; here that stays empty. A step of
-    the part under a column gets a dense foot only where it is wide enough
-    for a top surface. `tree_support_wall_count` over 0 puts a
+    the part under a column gets a foot only where it is wide enough
+    for a top surface, and that foot is body as wide as a dense one where
+    no dense bottom layers are asked for. Feet and dense layers that meet
+    on a layer are laid as one, and small overhangs are left out only when
+    nothing they stand under or over is wider. `tree_support_wall_count` over 0 puts a
     wall round the rest of the column too, one whatever the number, as
     the reference does, and lays the lines within it on past its edge.
     With `top_z_overrides_xy_distance` the gap beside a column is no more
@@ -2305,8 +2308,8 @@ Known gap: typed settings (values are text until a stage needs them).
 
     | | Centauri Carbon | U1 | X1C |
     | --- | --- | --- | --- |
-    | normal, lines | 737 / 734 | 783 / 783 | 760 / 757 |
-    | normal, honeycomb | 863 / 859 | 912 / 912 | 889 / 886 |
+    | normal, lines | 734 / 734 | 783 / 783 | 757 / 757 |
+    | normal, honeycomb | 859 / 859 | 912 / 912 | 886 / 886 |
     | organic, default | 525 / 525 | 693 / 703 | 671 / 681 |
     | organic, rectilinear | 719 / 712 | 944 / 939 | 920 / 916 |
     | organic, grid | 719 / 713 | 942 / 940 | 918 / 917 |
@@ -4316,9 +4319,10 @@ the walls are moved in by halves of those. That settles the same ties: with
 cylinder's grid differed on 98 of 127 layers on the Centauri Carbon and does
 on 11 now (102 and 7 on the U1).
 
-Supports are a first working version, not a port: the gap a normal support
-keeps from a square corner is square (the reference cuts the corner off),
-and a support's lines are not sheltered from retraction. Tree supports
+Normal supports are laid as the reference lays them but for some of its
+slips (body stops a layer low beside a contact with no dense part, layers
+are left out under a part that starts in mid-air, and what hangs one layer
+over the bed gets its support beside it instead of under it). Tree supports
 are a port of the reference's organic trees and of its older styles.
 What still differs in the older ones: where two branches run into one can
 be elsewhere, by where an outline starts; they are laid on the part's
@@ -4571,8 +4575,8 @@ Supports and the automatic brim are compared on parts written by
 
 | Part | Support body | Dense layers | Brim |
 | --- | --- | --- | --- |
-| `mushroom` (a cap on a stem), normal | -0.1%, same extents | +0.0% | none in either |
-| `shelf` (a shelf over a plate), normal | -0.1%, same extents | -1.1% | none in either |
+| `mushroom` (a cap on a stem), normal | the same | the same | none in either |
+| `shelf` (a shelf over a plate), normal | the same | the same | none in either |
 | `tower` (6 x 6 x 80 mm) | | | same length, same reach (5.63 mm) |
 | `bar` (200 x 10 x 30 mm, PLA) | | | same length, same reach (7.42 mm) |
 
@@ -4619,10 +4623,9 @@ there; tree supports have none (the reference's trees carry no
 overhang outline for it). On the X1 Carbon `mushroom` with that
 process, both lay the loop round the stem on the contact layer
 (z 10.2) with the same extents (x 122.44 to 133.56, y 120.44 to
-131.56); the hexagons fall at other places (4 notches here, 6 there),
-as the contact's outline is this engine's own, not the reference's.
-Support interface length: reference 8.66 m with the loop, 8.73 m
-without; here 8.70 m before (setting ignored), 8.64 m now.
+131.56), and since 2026-12-25 the hexagons at the same places (support
+interface 2.69 m there and 2.68 m here with the X1C's "0.20mm Standard"
+process and the loop).
 
 Under a thick bridge a normal support keeps its interface here. With
 `thick_bridges` on and `independent_support_layer_height` off the
@@ -6287,11 +6290,28 @@ build plate, and the support pattern's own way of joining lines):
 | `bridge`, tree | 7.55 / 8.99 / 8.23 (+9.1%) | 0.69 / 0.69 / 0.69 |
 | `ledge`, tree | 6.68 / 6.15 / 7.46 (+11.8%) | 0.19 / 0.15 / 0.19 |
 | `funnel`, tree, 60 degrees | 14.26 / 14.11 / 15.02 (+5.4%) | none |
-| `mushroom`, normal | 24.14 / 23.75 / 24.10 (-0.1%) | 2.68 / 2.58 / 2.68 |
-| `shelf`, normal | 5.54 / 5.46 / 5.53 (-0.1%) | 1.32 / 1.25 / 1.30 |
-| `bridge`, normal | 7.17 / 7.27 / 7.14 (-0.4%) | 0.89 / 0.84 / 0.90 |
-| `ledge`, normal | 4.17 / 2.93 / 4.17 (-0.2%) | 0.58 / 0.53 / 0.57 |
-| `funnel`, normal, 60 degrees | 13.10 / 11.28 / 12.60 (-3.8%) | none |
+| `mushroom`, normal | 24.14 / 23.75 / 24.14 | 2.68 / 2.58 / 2.68 |
+| `shelf`, normal | 5.54 / 5.46 / 5.54 | 1.32 / 1.25 / 1.32 |
+| `bridge`, normal | 7.17 / 7.27 / 7.17 | 0.89 / 0.84 / 0.89 |
+| `ledge`, normal | 4.17 / 2.93 / 4.17 | 0.57 / 0.53 / 0.57 |
+| `funnel`, normal, 60 degrees | 13.10 / 11.28 / 13.27 (+1.3%, one layer) | none |
+
+The normal rows were measured again on 2026-12-25 against 6ebfe26d14,
+when every step of the normal supports had been read against the
+reference's. On whole models (U1, millimetres of filament of support /
+dense layers, reference, before and now; "off" is how many layers differ
+by over 2%):
+
+| Model, normal supports | Reference | Before | Now | Off, before / now |
+| --- | --- | --- | --- | --- |
+| 3DBenchy | 1933.4 / 180.5 | 1951.8 / 181.7 | 1933.4 / 180.5 | 46 / 0 |
+| 3DBenchy, snug | 1098.8 / 119.2 | 1111.6 / 117.9 | 1099.7 / 119.3 | 25 / 0 |
+| Stanford bunny | 3831.7 / 469.8 | 3795.3 / 466.1 | 3837.9 / 466.3 | 156 / 2 |
+| Voron cube | 730.0 / 155.8 | 754.4 / 164.6 | 730.1 / 155.8 | 78 / 0 |
+| Voron cube, snug | 226.7 / 145.0 | 227.3 / 144.0 | 225.7 / 144.5 | 41 / 0 |
+
+The bunny's two layers are the lowest, where the reference puts support
+beside what hangs one layer over the bed and none under it.
 
 Rafts, 2026-12-22, the same way (`raft_layers` in the name; "base" is
 every open line, the supports standing on the raft with it):
