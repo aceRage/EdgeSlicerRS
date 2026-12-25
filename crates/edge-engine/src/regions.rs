@@ -2296,6 +2296,11 @@ struct Step {
 ///
 /// A range's `layer_height` is followed where the object is cut
 /// (`crate::layering`), not here.
+///
+/// Where objects are `touching`, what lies over one is laid over its own
+/// outlines alone.
+///
+/// Gives back what each modifier came to (`crate::idle_modifiers`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lay_over_parts(
     layers: &mut [edge_slice::LayerRegions],
@@ -2307,12 +2312,15 @@ pub(crate) fn lay_over_parts(
     regions: &mut Regions,
     plate: &Settings,
     set: &mut BTreeMap<String, BTreeSet<String>>,
-) -> Result<(), crate::Failure> {
+    touching: Option<&crate::owners::Owners<'_>>,
+) -> Result<Vec<crate::idle_modifiers::Laid>, crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
     let count = crate::mixed::numbers(plate);
     let told_from = regions.told_from(plate).into_owned();
+    let mut laid = Vec::new();
     for (at, object) in own.iter().enumerate() {
+        let mut ground = crate::idle_modifiers::Ground::of(bodies, body_keys, at);
         let modifiers: Vec<(usize, &crate::OwnVolume)> = (object.volumes.iter().enumerate())
             .filter(|(_, volume)| volume.kind == PartKind::Modifier)
             .collect();
@@ -2374,6 +2382,7 @@ pub(crate) fn lay_over_parts(
                 becomes.insert(*key, child);
                 range_children.push(child);
             }
+            ground.range((range.min_z, range.max_z), |key| becomes.get(&key).copied());
             steps.push(Step {
                 span: (range.min_z, range.max_z),
                 cut: None,
@@ -2421,6 +2430,15 @@ pub(crate) fn lay_over_parts(
                 children.push(child);
             }
             meet(&mut met, children);
+            laid.push(crate::idle_modifiers::Laid {
+                object: at,
+                modifier: modifier_at,
+                ..ground.lay(
+                    modifier.mesh.bounds(),
+                    |key| becomes.get(&key).copied(),
+                    |key| regions.features(key),
+                )
+            });
             let cut = match &modifier.cut {
                 Some(cut) => edge_slice::slice_cut(cut, planes),
                 None => edge_slice::slice(&modifier.mesh, planes),
@@ -2467,52 +2485,64 @@ pub(crate) fn lay_over_parts(
                     if outline.regions.is_empty() {
                         return Ok(());
                     }
-                    for step in &steps {
-                        let z = planes[index];
-                        if z < step.span.0 || z >= step.span.1 {
-                            continue;
-                        }
-                        let within = match &step.cut {
-                            Some(cut) if cut[index].is_empty() => continue,
-                            Some(cut) => edge_clip::intersection(&cut[index], &outline.regions)?,
-                            None => outline.regions.clone(),
-                        };
-                        if within.is_empty() {
-                            continue;
-                        }
-                        let whole = layer.regions.clone();
-                        for shares in [&mut layer.by_filament, &mut layer.cut_by_filament] {
-                            if shares.is_empty() {
-                                *shares = vec![(single, whole.clone())];
+                    let lay = |layer: &mut edge_slice::LayerRegions| {
+                        for step in &steps {
+                            let z = planes[index];
+                            if z < step.span.0 || z >= step.span.1 {
+                                continue;
                             }
-                            let mut moved: Vec<(usize, Vec<edge_geom::ExPolygon>)> = Vec::new();
-                            for (key, area) in shares.iter_mut() {
-                                let Some(child) =
-                                    step.becomes.get(key).filter(|child| *child != key)
-                                else {
-                                    continue;
-                                };
-                                let inside = edge_clip::intersection(area, &within)?;
-                                if inside.is_empty() {
-                                    continue;
+                            let within = match &step.cut {
+                                Some(cut) if cut[index].is_empty() => continue,
+                                Some(cut) => {
+                                    edge_clip::intersection(&cut[index], &outline.regions)?
                                 }
-                                *area = edge_clip::difference(area, &within)?;
-                                moved.push((*child, inside));
+                                None => outline.regions.clone(),
+                            };
+                            if within.is_empty() {
+                                continue;
                             }
-                            for (child, inside) in moved {
-                                match shares.iter_mut().find(|(key, _)| *key == child) {
-                                    Some((_, area)) => {
-                                        area.extend(inside);
-                                        *area = edge_clip::union_ex(area)?;
+                            let whole = layer.regions.clone();
+                            for shares in [&mut layer.by_filament, &mut layer.cut_by_filament] {
+                                if shares.is_empty() {
+                                    *shares = vec![(single, whole.clone())];
+                                }
+                                let mut moved: Vec<(usize, Vec<edge_geom::ExPolygon>)> = Vec::new();
+                                for (key, area) in shares.iter_mut() {
+                                    let Some(child) =
+                                        step.becomes.get(key).filter(|child| *child != key)
+                                    else {
+                                        continue;
+                                    };
+                                    let inside = edge_clip::intersection(area, &within)?;
+                                    if inside.is_empty() {
+                                        continue;
                                     }
-                                    None => shares.push((child, inside)),
+                                    *area = edge_clip::difference(area, &within)?;
+                                    moved.push((*child, inside));
                                 }
+                                for (child, inside) in moved {
+                                    match shares.iter_mut().find(|(key, _)| *key == child) {
+                                        Some((_, area)) => {
+                                            area.extend(inside);
+                                            *area = edge_clip::union_ex(area)?;
+                                        }
+                                        None => shares.push((child, inside)),
+                                    }
+                                }
+                                shares.retain(|(_, area)| !area.is_empty());
+                                shares.sort_by_key(|(key, _)| *key);
                             }
-                            shares.retain(|(_, area)| !area.is_empty());
-                            shares.sort_by_key(|(key, _)| *key);
                         }
-                    }
-                    Ok(())
+                        Ok::<_, edge_clip::ClipError>(())
+                    };
+                    let Some((owners, at)) =
+                        touching.and_then(|owners| Some((owners, owners.at(object.object)?)))
+                    else {
+                        return lay(layer);
+                    };
+                    let mut apart = owners.split(layer, index)?;
+                    lay(&mut apart[at])?;
+                    crate::owners::together(layer, apart, single)
                 },
             )?;
     }
@@ -2528,7 +2558,7 @@ pub(crate) fn lay_over_parts(
             }
         }
     }
-    Ok(())
+    Ok(laid)
 }
 
 /// The pieces of `triangles` that face downward, each cut to the slab

@@ -43,6 +43,19 @@ pub enum Warning {
         name: String,
         why: edge_support::Need,
     },
+    /// The object called `name` stands `gap` mm over the bed
+    /// (PrintObject.cpp `floating_gap`).
+    Floats {
+        name: String,
+        gap: f64,
+    },
+    /// `modifiers`, each in quotes, of the object called `name` do nothing
+    /// ([`crate::Idle`]).
+    IdleModifiers {
+        name: String,
+        modifiers: String,
+        why: crate::Idle,
+    },
     /// Supports painted on, or an enforcer, with supports off.
     PaintWithoutSupports,
     /// Two walls and a filled pattern on organic trees.
@@ -205,6 +218,18 @@ impl Warning {
                 );
                 words.replacen("%s", name, 1).replacen("%s", &why, 1)
             }
+            Self::Floats { name, gap } => fill(
+                &tr(
+                    "%1% floats %2% mm above the bed. It needs supports under it, or turn Auto-Drop on \
+                     to put it on the bed.",
+                ),
+                &[name, &format!("{gap:.2}")],
+            ),
+            Self::IdleModifiers {
+                name,
+                modifiers,
+                why,
+            } => fill(&tr(why.text()), &[modifiers, name]),
             Self::PaintWithoutSupports => {
                 tr("Support enforcers are used but support is not enabled. Please enable support.")
             }

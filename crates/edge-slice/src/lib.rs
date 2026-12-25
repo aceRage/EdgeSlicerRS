@@ -560,7 +560,7 @@ pub fn slice_regions_by_object(
 /// the clipping library gives them. Where objects touch or overlap they
 /// keep an outline each, as in the reference, which slices every object by
 /// itself: each has its walls, and they come off the bed as two.
-fn apart(regions: Vec<ExPolygon>) -> Result<Vec<ExPolygon>, ClipError> {
+pub fn apart(regions: Vec<ExPolygon>) -> Result<Vec<ExPolygon>, ClipError> {
     let united = edge_clip::union_ex(&regions)?;
     Ok(match united.len() == regions.len() {
         true => united,

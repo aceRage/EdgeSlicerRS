@@ -51,7 +51,7 @@ impl Printable {
     ///
     /// Each region is grown or not by its own setting (`grows`, asked of
     /// a region's key); `single` is the key of layers that are not shared
-    /// out.
+    /// out. Objects that are `touching` are grown one by one.
     pub(crate) fn apply(
         &mut self,
         layers: &mut [LayerRegions],
@@ -59,7 +59,8 @@ impl Printable {
         painted: bool,
         single: usize,
         grows: &dyn Fn(usize) -> bool,
-    ) -> Result<Vec<String>, ClipError> {
+        touching: Option<&crate::owners::Owners<'_>>,
+    ) -> Result<Vec<String>, crate::Failure> {
         let mut keys: std::collections::BTreeSet<usize> = (layers.iter())
             .flat_map(|layer| layer.by_filament.iter().map(|(key, _)| *key))
             .collect();
@@ -72,7 +73,14 @@ impl Printable {
         self.mixed = !keys.iter().all(|key| grows(*key));
         let (angle, hole) = self.limits;
         let first = layers.first().map(|layer| layer.regions.clone());
-        edge_slice::make_overhangs_printable_where(layers, &heights.all(), angle, hole, grows)?;
+        let heights = heights.all();
+        let grow = |layers: &mut [LayerRegions]| {
+            edge_slice::make_overhangs_printable_where(layers, &heights, angle, hole, grows)
+        };
+        match touching {
+            Some(owners) => owners.each(layers, single, |_, layers| Ok(grow(layers)?))?,
+            None => grow(layers)?,
+        }
         self.on_bed = layers
             .first()
             .map(|layer| layer.regions.clone())
@@ -186,7 +194,7 @@ mod tests {
         let as_cut: Vec<Vec<ExPolygon>> = layers.iter().map(|l| l.regions.clone()).collect();
         let mut off = read("{}");
         assert!(
-            off.apply(&mut layers, &heights, true, 1, &|_| false)
+            off.apply(&mut layers, &heights, true, 1, &|_| false, None)
                 .unwrap()
                 .is_empty()
         );
@@ -200,7 +208,7 @@ mod tests {
         let (mut layers, planes, heights) = cut(&mesh, 60);
         let mut on = read(r#"{"make_overhang_printable": "1"}"#);
         let notes = on
-            .apply(&mut layers, &heights, false, 1, &|_| true)
+            .apply(&mut layers, &heights, false, 1, &|_| true, None)
             .unwrap();
         assert!(notes.is_empty());
         assert!(area(&layers[49].regions) > 800.0);
@@ -224,7 +232,7 @@ mod tests {
         let mesh = mushroom(2.0);
         let (mut layers, planes, heights) = cut(&mesh, 20);
         let mut on = read(r#"{"make_overhang_printable": "1"}"#);
-        on.apply(&mut layers, &heights, false, 1, &|_| true)
+        on.apply(&mut layers, &heights, false, 1, &|_| true, None)
             .unwrap();
         assert_eq!(on.on_bed.as_ref(), Some(&layers[0].regions));
         let side = 30.0 - 2.0 * 10.0 * 55f64.to_radians().tan() * 0.2;
@@ -255,7 +263,9 @@ mod tests {
         let mesh = mushroom(10.0);
         let (mut layers, _, heights) = cut(&mesh, 60);
         let mut on = read(r#"{"make_overhang_printable": "1"}"#);
-        let notes = on.apply(&mut layers, &heights, true, 1, &|_| true).unwrap();
+        let notes = on
+            .apply(&mut layers, &heights, true, 1, &|_| true, None)
+            .unwrap();
         assert_eq!(notes.len(), 1);
         assert!(notes[0].starts_with("make_overhang_printable"));
     }

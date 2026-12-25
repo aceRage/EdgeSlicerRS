@@ -52,6 +52,15 @@ pub(crate) struct Features {
     given: usize,
 }
 
+impl Features {
+    /// Whether the walls and the infill of both are printed in the same
+    /// filaments (PrintObject.cpp `modifier_paint_notes`).
+    pub(crate) fn prints_as(&self, other: &Self) -> bool {
+        let of = |own: &Self| [own.wall, own.outer, own.sparse, own.solid];
+        of(self) == of(other)
+    }
+}
+
 pub(crate) fn number(text: &str) -> usize {
     text.trim().parse().unwrap_or(0)
 }
@@ -462,9 +471,10 @@ pub(crate) fn brim_filament(
 /// Whether a modifier with `filament` that sets `settings` names a filament
 /// to print something in (PrintObject.cpp `model_volume_sets_filament`).
 pub(crate) fn names_filament(filament: Option<usize>, settings: &[(String, String)]) -> bool {
-    const KEYS: [&str; 7] = [
+    const KEYS: [&str; 8] = [
         "extruder",
         "wall_filament",
+        "outer_wall_filament",
         "sparse_infill_filament",
         "solid_infill_filament",
         "top_surface_filament",
