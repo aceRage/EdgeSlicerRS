@@ -398,9 +398,66 @@
       // A drawing is an object of its own that stays one (Plater.cpp
       // `import_svg_files`).
       if (/\.svg$/i.test(path)) { await GL.svger.add('part', null, null, { path }); return; }
+      await this.addFile(path);
+    },
+
+    // A model's file put on the plate; a STEP file asks first what it is
+    // cut by (step.js).
+    async addFile(path) {
       const how = await window.StepFiles.options(path);
       if (!how) return;
       if (await this.commit({ op: 'add', path, ...how }, { select: true })) this.host.remembered.set('model', path);
+    },
+
+    // Files dropped on the window, by their paths (Plater.cpp
+    // `load_files`): in the order of their names, the first project file
+    // before all, then the other project files' models, then the rest. One
+    // that fails or is called off does not keep back the others, and what
+    // went wrong is said when all are done: the status holds one message,
+    // and the next file's would take its place.
+    async takeFiles(paths) {
+      const { say } = this.host;
+      if (this.taking || !this.editing() || document.querySelector('dialog[open]')) return;
+      this.taking = true;
+      try {
+        const name = (path) => path.split(/[\\/]/).pop();
+        const order = (a, b) => (name(a) < name(b) ? -1 : Number(name(a) > name(b)));
+        const files = [...paths].sort(order);
+        const is3mf = (path) => /\.3mf$/i.test(path);
+        const [project, ...others] = files.filter(is3mf);
+        const failed = [];
+        const each = async (work) => {
+          say('');
+          await attempt(work);
+          const status = $('status');
+          if (status.className === 'error') failed.push(status.textContent);
+        };
+        if (project) await each(() => this.takeProject(project, name(project)));
+        for (const path of [...others, ...files.filter((path) => !is3mf(path))]) await each(() => this.addFile(path));
+        if (failed.length) say(failed.join('; '), true);
+      } finally {
+        this.taking = false;
+      }
+    },
+
+    // A project file dropped (`open_3mf_file`): opened, and asked about when
+    // there is something in the project already, which is the reference's
+    // "Load Behaviour" as it comes ("Ask When Relevant"). What was chosen is
+    // offered first the next time (`import_project_action`). Opened, it is a
+    // project of its own here and does not take the place of the one shown.
+    // Not here: "Import with object settings".
+    async takeProject(path, name) {
+      const data = this.data();
+      let action = 0;
+      if (data && data.objects.length) {
+        const { remembered } = this.host;
+        action = await confirmBox(t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'),
+          [t('Open as project'), t('Import geometry only')], remembered.get('project-action') === 'geometry' ? 1 : 0);
+        if (action === null) return;
+        remembered.set('project-action', action === 1 ? 'geometry' : 'open');
+      }
+      if (action === 1) await this.addFile(path);
+      else await openProject(path);
     },
 
     // The one object what is selected is of, or null (Plater.cpp

@@ -147,14 +147,14 @@ async function inform(title, text) {
 }
 
 // A question with two answers; with `options`, one of them is picked too
-// (its index comes back, or null).
-async function confirmBox(title, text, ok, cancel, options = null) {
+// (its index comes back, or null), the one numbered `first` to begin with.
+async function confirmBox(title, text, ok, cancel, options = null, first = 0) {
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   $('confirm-ok').textContent = ok;
   $('confirm-cancel').textContent = cancel;
   $('confirm-list').replaceChildren(...(options || []).map((option, index) => el('li', {},
-    el('label', {}, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === 0 }), option))));
+    el('label', {}, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === first }), option))));
   const yes = await modal($('confirm'));
   if (!options) return yes;
   const picked = $('confirm-list').querySelector('input:checked');
