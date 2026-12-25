@@ -2552,7 +2552,10 @@ lasts only what is seen changes; letting go makes one `scene_edit`.
 ### The number fields
 
 A panel under the toolbar while a tool is open, titled "Object Operations"
-as the reference's is.
+as the reference's is. **Differs**: this and every other tool's panel
+stands at the stage's right, where the reference draws it in the middle,
+over the plate; it is moved by its header, and the view goes aside where
+the object would be under it (`ui/panels.js`).
 
 | C++ | Where | Here |
 | --- | --- | --- |

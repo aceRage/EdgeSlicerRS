@@ -651,9 +651,9 @@ accent: what was done (undo) and what can be added are plain. The keys of a
 tool are in its tooltip, in the reference's own wording ("Move [M]"); a
 tool that cannot be used now is `disabled`, never hidden. The painting
 tools (L, P, H, N) stand in their own group after "Lay on face", as the
-reference orders its gizmos. A panel that
-belongs to the tool that is on (`.edit-panel`: the number fields) stands
-under the toolbar on the same surface, and is the only thing that does.
+reference orders its gizmos. The panel that
+belongs to the tool that is on (`.edit-panel`, below) is the only thing
+that stands under the toolbar, on the same surface.
 A tool whose thing is set by hand ("Customize current plate" on a plate
 that sets anything of its own) carries `.set`: a dot of the accent at its
 corner, the mark of what is yours, not a pressed state.
@@ -663,6 +663,21 @@ the one toolbar that stands in the scene rather than at the stage's edge:
 `plates.js` places it at the far right corner of the plate shown each time
 the scene is drawn, and hides it while that corner is out of sight. Only
 the plate shown has it.
+
+### Where a tool's panel stands (`panels.js`)
+
+Every tool's panel is an `.edit-panel`: the number fields, painting,
+"Cut", "Measure" and the rest. It stands at the stage's right, under the
+toolbar's row. If the object the tool is about would be under it when it
+opens, the view is moved sideways, no further than needed. Its first row
+is `GL.panels.head(title)` (`.panel-head`): two rows of dots, the title in
+small capitals, and it stays in sight while the rest scrolls. Dragged by
+it, all panels stand there from then on (one place, kept while the app
+runs, as a distance from the nearer side); an icon tool that shows only
+then (`.panel-back`), a double click on the header, or letting go near the
+side puts them back. Never past the stage's edge, nor over the toolbar. In
+one column (under 760 px) they stand at the stage's foot and are not
+moved.
 
 The options beside "Arrange" (`#arrange-panel`, `.edit-panel` with
 `.arrange-panel`) stand in the same place while the Arrange tool is
@@ -710,11 +725,7 @@ with the scene's own shading, never the page's accent.
 
 ### "Cut"'s panel (`cut.js`, `edit.css`)
 
-An `.edit-panel` with `.cut-panel`, like a painting tool's, but standing
-at the stage's right under the toolbar's row rather than in the middle:
-the plane and its grip are over the middle of the object, which the
-panel must not hide (under 760 px it goes to the stage's foot as every
-tool's panel does, and scrolls). Its rows:
+An `.edit-panel` with `.cut-panel`, like a painting tool's. Its rows:
 
 - **A label and what it is about** (`.cut-row`): the label in
   `--text-2` at the left, then a value ("Build Volume", `.cut-size` in
@@ -862,7 +873,7 @@ Where each stands (`#stage` sets the margins, `--stage-inset` all round):
 | --- | --- |
 | Top left | The plates (`#plates`, a vertical toolbar): "Slice all" (or "All Plates", the statistics) over a hairline, then each plate's number; the one shown is the accent on its tint, ✓ in `--ok` for sliced, ! in `--danger` for failed, a lock at the bottom left of a locked one. The right button or the menu key on a tile opens the plate's menu |
 | By the plate shown | Its own tools (`#plate-tools`), at its far right corner |
-| Top, from `--stage-left` | Prepare's toolbar, centred; under it "Object Operations" (`.edit-panel`) or a painting tool's panel (`.paint-panel`); "Cut"'s (`.cut-panel`) under it at the right. Where the stage is narrower than 760 px the toolbar takes two rows and the panel stands under both |
+| Top, from `--stage-left` | Prepare's toolbar, centred; under it at the right the panel of the tool that is on (`.edit-panel`), until it is moved by its header. Where the stage is narrower than 760 px the toolbar takes two rows and the panel stands under both |
 | Top right, `--stage-right` in | The legend (`--legend-width`); the layer slider's labels keep the band right of it |
 | Right | The layers slider and its one-layer button; on the slider, what is set at layers (below) |
 | Right, under the legend | The G-code window (below); beside the legend, at its left, where the legend leaves too little room under it |

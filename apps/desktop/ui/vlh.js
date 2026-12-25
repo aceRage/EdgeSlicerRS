@@ -108,6 +108,7 @@
         hints.append(el('dt', { textContent: what }), el('dd', { textContent: does }));
       }
       this.panel.append(
+        GL.panels.head(t('Variable layer height')),
         row(button('Adaptive', () => this.change({ op: 'profile_adaptive', quality: this.quality })),
           el('span', { className: 'edit-label', textContent: t('Quality / Speed') }), ...quality),
         row(button('Smooth', () => this.change({ op: 'profile_smooth', radius: this.radius, keep_min: this.keepMin })),

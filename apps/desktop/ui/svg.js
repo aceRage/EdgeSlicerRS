@@ -299,7 +299,7 @@
       const o = this.open;
       if (!o) { node.hidden = true; return; }
       const i = o.info;
-      const rows = [el('h3', { textContent: t('SVG') })];
+      const rows = [GL.panels.head(t('SVG'))];
       // The drawing, its name and its file's menu.
       const head = el('div', { className: 'svg-file' });
       const picture = this.picture(i.picture);

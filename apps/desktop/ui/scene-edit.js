@@ -252,6 +252,7 @@
       this.warning = el('p', { className: 'edit-warning overlay', id: 'edit-warning', hidden: true });
       this.warning.setAttribute('role', 'status');
       this.host.stageNode.append(this.bar, this.panel, this.arrangeNode, this.warning);
+      GL.panels.init(this.host);
     },
 
     // ---- what there is ----
@@ -567,7 +568,7 @@
       const o = this.arrangeOptions;
       const node = this.arrangeNode;
       if (!o || !this.arrangeOpen) { node.hidden = true; return; }
-      node.replaceChildren();
+      node.replaceChildren(GL.panels.head(t('Arrange options')));
       node.hidden = false;
       const spacing = t('Spacing');
       const range = el('input', { type: 'range', min: '0', max: '100', step: '0.05', value: String(o.spacing) });
@@ -1655,7 +1656,7 @@
         // GLGizmoFlatten.cpp `on_render_input_window`, its convex hull mode.
         const faces = this.faces && this.faces.list;
         const hint = !faces ? '…' : faces.length ? t('Click a highlighted face to lay the object on it.') : 'No resting faces found on the convex hull.';
-        this.panel.replaceChildren(el('h3', { textContent: t('Lay on face') }), el('p', { className: 'edit-hint', textContent: hint }));
+        this.panel.replaceChildren(GL.panels.head(t('Lay on face')), el('p', { className: 'edit-hint', textContent: hint }));
         return;
       }
       const m = this.measured(chosen);
@@ -1746,7 +1747,7 @@
       // GizmoObjectManipulation.cpp `update_settings_value`: one part is a
       // volume, several a group.
       const title = !this.partMode() ? t('Object Operations') : chosen.copies.length === 1 ? t('Volume Operations') : t('Group Operations');
-      this.panel.replaceChildren(el('h3', { textContent: title }), grid, ...foot);
+      this.panel.replaceChildren(GL.panels.head(title), grid, ...foot);
     },
 
     // A number typed into a field, or one of the reset buttons.

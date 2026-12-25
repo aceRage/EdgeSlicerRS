@@ -1007,7 +1007,7 @@
       node.hidden = false;
       const kind = KINDS[open.kind];
       const s = this.settings(open.kind);
-      const rows = [el('h3', { textContent: kind.name })];
+      const rows = [GL.panels.head(kind.name)];
       if (open.kind === 'texture') {
         rows.push(...GL.texturer.layers(open));
         if (!open.ready) { node.replaceChildren(...rows); return; }

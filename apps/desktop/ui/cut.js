@@ -1334,7 +1334,7 @@
       node.hidden = false;
       const p = this.options;
       const busy = this.editor.busy;
-      const rows = [el('h3', { textContent: t('Cut') })];
+      const rows = [GL.panels.head(t('Cut'))];
       if (o.editing) {
         rows.push(...this.connectorRows(busy));
         node.replaceChildren(...rows);
