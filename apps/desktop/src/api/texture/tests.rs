@@ -39,6 +39,11 @@ impl Tool {
         ask(&self.session, "texture_state", json!({ "copy": self.copy }))
     }
 
+    /// The box of the copy on the bed.
+    fn box_of(&self) -> Value {
+        ask(&self.session, "scene", json!({}))["placings"][0]["box"].clone()
+    }
+
     fn try_with(&self, name: &str, mut more: Value) -> Result<Value, String> {
         more["object"] = json!(self.object);
         more["part"] = json!(self.part);
@@ -141,13 +146,29 @@ fn a_painted_layer_is_baked_as_one_step_and_undone() {
     );
     tool.paint(0);
     let before = tool.state();
+    let plain = tool.box_of();
     assert_eq!(before["layers"][0]["painted"], true);
     let done = tool.try_with("texture_bake", json!({})).unwrap();
     assert_eq!(done["done"], "Bake texture displacement");
     let after = tool.state();
     assert_eq!(after["layers"][0]["painted"], false);
     assert_ne!(after["mesh"], before["mesh"]);
-    assert!(after["triangles"].as_u64() > before["triangles"].as_u64());
+    // White stands out by the layer's depth all round, but not at the
+    // foot, which stays on the bed.
+    let grown = tool.box_of();
+    for (end, axis, by) in [
+        (0, 0, -0.4),
+        (0, 1, -0.4),
+        (0, 2, 0.0),
+        (1, 0, 0.4),
+        (1, 1, 0.4),
+        (1, 2, 0.4),
+    ] {
+        let at = |of: &Value| of[end][axis].as_f64().unwrap();
+        let moved = at(&grown) - at(&plain);
+        assert!((moved - by).abs() < 1e-3, "{end} {axis}: {moved}");
+    }
     ask(&tool.session, "undo", json!({}));
     assert_eq!(tool.state(), before);
+    assert_eq!(tool.box_of(), plain);
 }
