@@ -207,18 +207,18 @@ fn painted(part: &Part, slot: u8) -> Vec<([[f32; 3]; 3], u32)> {
 }
 
 /// One kind of paint on a part, to be asked what is painted at a place.
-struct Painted {
-    kind: PaintKind,
-    texts: HashMap<u32, String>,
+pub(super) struct Painted {
+    pub(super) kind: PaintKind,
+    pub(super) texts: HashMap<u32, String>,
     /// What a triangle is painted with that is so all over.
-    whole: HashMap<u32, u8>,
+    pub(super) whole: HashMap<u32, u8>,
     /// The pieces of the others, with their states.
     tree: Tree,
     states: Vec<u8>,
 }
 
 impl Painted {
-    fn new(part: &Part, kind: PaintKind) -> Option<Self> {
+    pub(super) fn new(part: &Part, kind: PaintKind) -> Option<Self> {
         let texts: HashMap<u32, String> = (part.paint_codes(kind).into_iter())
             .filter(|(triangle, _)| (*triangle as usize) < part.mesh.triangles.len())
             .collect();
@@ -246,7 +246,7 @@ impl Painted {
         })
     }
 
-    fn at(&self, place: [f64; 3], triangle: u32) -> u8 {
+    pub(super) fn at(&self, place: [f64; 3], triangle: u32) -> u8 {
         if !self.texts.contains_key(&triangle) {
             return 0;
         }

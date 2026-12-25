@@ -16,5 +16,6 @@ mod select;
 mod tests;
 
 pub use bevel::{Bevel, BevelError, Beveled, MOST_SEGMENTS, bevel};
+pub use edge_measure::distance;
 pub use push::{PushError, push};
 pub use select::{Chain, Grow, Region, Seen};

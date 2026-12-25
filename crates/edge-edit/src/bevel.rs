@@ -335,7 +335,7 @@ pub fn bevel(seen: &Seen, chain: &Chain, how: &Bevel) -> Result<Beveled, BevelEr
     } else {
         Op::Union
     };
-    let mesh = boolean::boolean(seen.mesh, &body, op).map_err(|_| BevelError::Failed)?;
+    let mesh = boolean::boolean(&seen.mesh, &body, op).map_err(|_| BevelError::Failed)?;
     if mesh.triangles.is_empty() {
         return Err(BevelError::Failed);
     }

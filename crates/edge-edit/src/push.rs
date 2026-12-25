@@ -49,7 +49,7 @@ pub fn push(seen: &Seen, region: &Region, by: f64) -> Result<Mesh, PushError> {
             moved[corner as usize] = true;
         }
     }
-    let mut mesh = seen.mesh.clone();
+    let mut mesh = Mesh::clone(&seen.mesh);
     let mut at = seen.at.clone();
     for (corner, _) in moved.iter().enumerate().filter(|(_, moved)| **moved) {
         at[corner] = along(at[corner], region.normal, by);
@@ -70,7 +70,7 @@ pub fn push(seen: &Seen, region: &Region, by: f64) -> Result<Mesh, PushError> {
     if turned {
         return Err(PushError::Crosses);
     }
-    if check::self_intersects(&mesh) && !check::self_intersects(seen.mesh) {
+    if check::self_intersects(&mesh) && !check::self_intersects(&seen.mesh) {
         return Err(PushError::Crosses);
     }
     Ok(mesh)

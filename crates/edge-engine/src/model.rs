@@ -75,6 +75,9 @@ pub mod emboss;
 #[path = "measure.rs"]
 pub mod measure;
 
+#[path = "edited.rs"]
+pub mod edited;
+
 #[path = "orient_job.rs"]
 mod orient_job;
 

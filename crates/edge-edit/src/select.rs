@@ -1,6 +1,7 @@
 //! The edges and faces of a mesh, and what of them belongs together.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use edge_measure::vec3::{Vec3, along, cross, dot, length, scale, sub, unit};
 use edge_mesh::{Mesh, Transform};
@@ -18,8 +19,8 @@ pub(crate) struct Edge {
 }
 
 /// A mesh as it stands in the scene, with its edges (`MeshTopology`).
-pub struct Seen<'a> {
-    pub mesh: &'a Mesh,
+pub struct Seen {
+    pub mesh: Arc<Mesh>,
     pub placed: Transform,
     pub(crate) at: Vec<Vec3>,
     /// The way each triangle faces; none for one without an area.
@@ -66,9 +67,9 @@ pub(crate) fn turn(a: Vec3, b: Vec3) -> f64 {
     length(cross(a, b)).atan2(dot(a, b)).to_degrees()
 }
 
-impl<'a> Seen<'a> {
+impl Seen {
     /// None where the part is flattened to nothing.
-    pub fn new(mesh: &'a Mesh, placed: &Transform) -> Option<Self> {
+    pub fn new(mesh: Arc<Mesh>, placed: &Transform) -> Option<Self> {
         placed.inverse()?;
         let at: Vec<Vec3> = (mesh.vertices.iter())
             .map(|corner| placed.apply(corner.map(f64::from)))
@@ -130,10 +131,16 @@ impl<'a> Seen<'a> {
         }
     }
 
-    /// The edge of a triangle nearest to a place, and how far it is.
-    pub fn nearest_edge(&self, triangle: usize, place: Vec3) -> Option<(u32, f64)> {
-        (self.of.get(triangle)?.iter())
-            .map(|&edge| {
+    /// The edge nearest to a place on a triangle that bends by `bend`
+    /// degrees or more, and how far it is: of those about the flat face
+    /// the triangle is of, not only of its own, which are often all lines
+    /// across that face (`nearest_edge_of_facet`).
+    pub fn nearest_edge(&self, triangle: usize, place: Vec3, bend: f64) -> Option<(u32, f64)> {
+        let face = self.region(triangle, Grow::Flat { within: 1.0 })?;
+        (face.triangles.iter())
+            .flat_map(|&t| self.of[t as usize])
+            .filter(|&edge| self.bend(edge).is_some_and(|own| own >= bend))
+            .map(|edge| {
                 let [a, b] = self.ends(edge);
                 let way = sub(b, a);
                 let long = dot(way, way);
@@ -203,6 +210,26 @@ impl<'a> Seen<'a> {
             },
             area,
         })
+    }
+
+    /// The lines about a face, end after end.
+    pub fn outline(&self, face: &Region) -> Vec<Vec3> {
+        let within: HashSet<u32> = face.triangles.iter().copied().collect();
+        (face.triangles.iter())
+            .flat_map(|&t| self.of[t as usize])
+            .filter(|&edge| {
+                let own = &self.edges[edge as usize];
+                own.count != 2 || own.faces.iter().any(|t| !within.contains(t))
+            })
+            .flat_map(|edge| self.ends(edge))
+            .collect()
+    }
+
+    /// The lines of a chain, end after end.
+    pub fn lines(&self, chain: &Chain) -> Vec<Vec3> {
+        (chain.edges.iter())
+            .flat_map(|&edge| self.ends(edge))
+            .collect()
     }
 
     /// The chain an edge is of: gone on with at both ends while there is

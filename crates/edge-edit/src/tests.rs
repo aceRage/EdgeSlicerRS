@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use edge_mesh::boolean::check;
 use edge_mesh::primitives::{cuboid, cylinder};
 use edge_mesh::{Mesh, Transform};
@@ -15,7 +17,7 @@ fn cube(size: [f32; 3]) -> Mesh {
 /// The edge nearest to a place.
 fn edge_at(seen: &Seen, place: [f64; 3]) -> u32 {
     (0..seen.mesh.triangles.len())
-        .filter_map(|t| seen.nearest_edge(t, place))
+        .filter_map(|t| seen.nearest_edge(t, place, 30.0))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .unwrap()
         .0
@@ -29,7 +31,7 @@ fn face_at(seen: &Seen, way: [f64; 3], place: [f64; 3]) -> usize {
             select::turn(region.normal, way) < 1.0
         })
         .min_by(|a, b| {
-            let far = |t: usize| seen.nearest_edge(t, place).unwrap().1;
+            let far = |t: usize| seen.nearest_edge(t, place, 30.0).unwrap().1;
             far(*a).total_cmp(&far(*b))
         })
         .unwrap()
@@ -60,7 +62,7 @@ fn step() -> Mesh {
 #[test]
 fn a_cube_has_twelve_edges_and_six_faces() {
     let mesh = cube([20.0; 3]);
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let edges: Vec<u32> = (0..seen.edges.len() as u32)
         .filter(|edge| seen.bend(*edge).unwrap() > 45.0)
         .collect();
@@ -80,13 +82,17 @@ fn a_cube_has_twelve_edges_and_six_faces() {
     let flat = (0..seen.edges.len() as u32).find(|edge| seen.bend(*edge) == Some(0.0));
     assert_eq!(seen.chain(flat.unwrap(), 30.0, 35.0), None);
     assert!(seen.region(99, Grow::Flat { within: 1.0 }).is_none());
-    assert!(seen.nearest_edge(99, [0.0; 3]).is_none());
+    assert!(seen.nearest_edge(99, [0.0; 3], 30.0).is_none());
+    // From the middle of a face its edges are found, not the line across.
+    let face = seen.region(0, Grow::Flat { within: 1.0 }).unwrap();
+    let (_, far) = seen.nearest_edge(0, face.middle, 30.0).unwrap();
+    near(far, 10.0, 1e-9);
 }
 
 #[test]
 fn a_rim_is_one_chain_and_a_side_one_curved_face() {
     let mesh = cylinder(10.0, 20.0);
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let top = mesh.bounds().unwrap().1[2];
     let rim = edge_at(&seen, [10.0, 0.1, f64::from(top)]);
     let chain = seen.chain(rim, 30.0, 35.0).unwrap();
@@ -123,7 +129,7 @@ fn a_face_is_pushed_as_far_as_it_is_told_in_the_scene() {
         ],
     };
     assert!(placed.is_mirrored());
-    let seen = Seen::new(&mesh, &placed).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &placed).unwrap();
     // The part's top looks along X there.
     let top = face_at(&seen, [1.0, 0.0, 0.0], [23.0, 14.0, 15.0]);
     let face = seen.region(top, Grow::Flat { within: 1.0 }).unwrap();
@@ -153,7 +159,7 @@ fn a_face_pushed_into_the_part_across_from_it_is_refused() {
     // A slot 4 wide between two blocks 8 thick on a base.
     let slot = Mesh::from_triangle_soup(cuboid([8.0, -1.0, 5.0], [12.0, 21.0, 21.0]));
     let mesh = edge_mesh::boolean::difference(&cube([20.0; 3]), &slot).unwrap();
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let wall = face_at(&seen, [1.0, 0.0, 0.0], [8.0, 10.0, 12.0]);
     let face = seen.region(wall, Grow::Flat { within: 1.0 }).unwrap();
     near(face.middle[0], 8.0, 1e-6);
@@ -164,7 +170,7 @@ fn a_face_pushed_into_the_part_across_from_it_is_refused() {
 #[test]
 fn an_edge_is_cut_as_wide_as_it_is_told() {
     let mesh = cube([20.0; 3]);
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let chain = seen.chain(edge_at(&seen, [10.0, 0.0, 20.0]), 30.0, 35.0);
     let chain = chain.unwrap();
     let how = Bevel {
@@ -207,7 +213,7 @@ fn a_width_is_that_of_the_scene() {
         ],
     };
     assert!(placed.is_mirrored());
-    let seen = Seen::new(&mesh, &placed).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &placed).unwrap();
     // An edge along the part's Y, between its top and its far side in X.
     let chain = seen.chain(edge_at(&seen, [12.0, 27.0, 12.0]), 30.0, 35.0);
     let how = Bevel {
@@ -222,7 +228,7 @@ fn a_width_is_that_of_the_scene() {
 #[test]
 fn a_rim_is_cut_all_round() {
     let mesh = cylinder(10.0, 20.0);
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let top = f64::from(mesh.bounds().unwrap().1[2]);
     let chain = seen.chain(edge_at(&seen, [10.0, 0.1, top]), 30.0, 35.0);
     let chain = chain.unwrap();
@@ -265,7 +271,7 @@ fn a_rim_is_cut_all_round() {
 #[test]
 fn an_edge_that_ends_at_a_wall_is_cut_up_to_it() {
     let mesh = step();
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     // The low part's edge along Y runs from the front to the wall.
     let chain = seen.chain(edge_at(&seen, [0.0, 5.0, 4.0]), 30.0, 35.0);
     let how = Bevel {
@@ -282,7 +288,7 @@ fn an_edge_that_ends_at_a_wall_is_cut_up_to_it() {
 #[test]
 fn an_inside_corner_is_filled() {
     let mesh = step();
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let chain = seen.chain(edge_at(&seen, [10.0, 10.0, 4.0]), 30.0, 35.0);
     let chain = chain.unwrap();
     let was = mesh.signed_volume();
@@ -311,7 +317,7 @@ fn what_cannot_be_cut_is_said() {
             .find(|edge| seen.bend(*edge) == Some(0.0))
             .unwrap()
     };
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let edge = flat(&seen);
     let chain = Chain {
         edges: vec![edge],
@@ -327,12 +333,12 @@ fn what_cannot_be_cut_is_said() {
     assert_eq!(bevel(&seen, &none, &how).err(), Some(BevelError::Edges));
     // Open at an edge.
     mesh.triangles.pop();
-    let seen = Seen::new(&mesh, &plain()).unwrap();
+    let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
     let open = (0..seen.edges.len() as u32)
         .find(|edge| seen.bend(*edge) == Some(180.0))
         .unwrap();
     let chain = seen.chain(open, 30.0, 35.0).unwrap();
     assert_eq!(bevel(&seen, &chain, &how).err(), Some(BevelError::Edges));
     // Flattened to nothing.
-    assert!(Seen::new(&mesh, &Transform::scaling(0.0)).is_none());
+    assert!(Seen::new(Arc::new(mesh.clone()), &Transform::scaling(0.0)).is_none());
 }
