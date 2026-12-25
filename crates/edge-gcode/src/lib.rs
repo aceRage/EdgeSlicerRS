@@ -3632,10 +3632,16 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Whether a filament's slab on the bed is still to be laid or laid on
+    /// the layer being written (GCode.cpp `filament_in_first_layer_phase`).
+    fn in_first_phase(&self, filament: usize) -> bool {
+        self.state.layer_top <= self.all[filament].first_phase + 1e-4
+    }
+
     /// The temperature a tool prints at on the layer being written.
     fn temperature(&self, tool: usize, first_layer: bool) -> f64 {
         let s = &self.all[tool];
-        if first_layer || s.nozzle_temperature <= 0.0 {
+        if first_layer || s.nozzle_temperature <= 0.0 || self.in_first_phase(tool) {
             s.nozzle_temperature_initial_layer
         } else {
             s.nozzle_temperature
@@ -4558,8 +4564,9 @@ impl Writer<'_> {
         self.begin_pass(parts)?;
         // What lies between it and the layer before: more than its own
         // height over layers that were laid with it as a slab.
+        let before = self.state.layer_top;
         if self.object_layer.is_none() && s.own_heights {
-            height = top - self.state.layer_top;
+            height = top - before;
         }
         self.state.layer_top = top;
         // The layer's number among its object's, printing object by
@@ -4737,21 +4744,22 @@ impl Writer<'_> {
             s.calibration.as_ref().map(|calibration| &calibration.kind),
             Some(CalibrationKind::StringingGrid(_))
         );
+        // Where every tool stays hot (no ooze prevention, nor one nozzle
+        // for them all), those not in use change with it (GCode.cpp
+        // `process_layer`, "Transition from 1st to 2nd layer").
+        let kept_hot = s.standby_temperature_delta.is_none()
+            && s.idle_temperature.is_none()
+            && !s.single_nozzle
+            && !s.bambu
+            && !grid;
         if own == 1 {
-            // Where every tool stays hot (no ooze prevention, nor one nozzle
-            // for them all), those not in use change with it (GCode.cpp
-            // `process_layer`, "Transition from 1st to 2nd layer").
-            let kept_hot = s.standby_temperature_delta.is_none()
-                && s.idle_temperature.is_none()
-                && !s.single_nozzle
-                && !s.bambu
-                && !grid;
             for (tool, filament) in self.all.iter().enumerate().filter(|_| kept_hot) {
                 let used = (self.variables.list("is_extruder_used"))
                     .is_some_and(|used| used.get(tool) == Some(&Value::Bool(true)));
                 let to = filament.nozzle_temperature;
                 if tool != self.state.tool
                     && used
+                    && !self.in_first_phase(tool)
                     && to > 0.0
                     && to != filament.nozzle_temperature_initial_layer
                 {
@@ -4764,6 +4772,7 @@ impl Writer<'_> {
                 self.mode_temperatures(own);
             } else if s.nozzle_temperature > 0.0
                 && s.nozzle_temperature != s.nozzle_temperature_initial_layer
+                && !self.in_first_phase(self.state.tool)
                 && !grid
             {
                 // With several tools the one in use is named; the others
@@ -4785,11 +4794,11 @@ impl Writer<'_> {
             // record what the print has set since. A plate
             // type the filament has no temperature for counts as 0, as
             // there.
-            let other = self.file.other_layers_bed.unwrap_or(0.0);
-            if other != self.bed_on_record() {
-                writeln!(self.out, "M140 S{other:.0} ; set bed temperature")?;
-                self.state.bed_set = Some(other);
+            if !self.any_first_phase() {
+                self.other_layers_bed()?;
             }
+        } else if own > 1 {
+            self.end_first_phases(before, kept_hot)?;
         }
         // What the person set at this layer, after the layer change and
         // whatever the second layer resets, before anything is printed.
@@ -5045,7 +5054,16 @@ impl Writer<'_> {
         };
         let number = self.number(own);
         let fanned = fanned.unwrap_or(seconds);
-        let speeds = |tool: usize| fans::Speeds::of(&all[tool], number, fanned);
+        // A slab on the bed is its filament's first layer (GCode.cpp
+        // `set_first_layer_phase_layer_ids`).
+        let top = self.state.layer_top;
+        let speeds = |tool: usize| {
+            let number = match top <= all[tool].first_phase + 1e-4 {
+                true => 0,
+                false => number,
+            };
+            fans::Speeds::of(&all[tool], number, fanned)
+        };
         let mut text = std::mem::take(&mut self.out);
         if let Some(said) = said {
             text.splice(0..0, said.into_bytes());
@@ -5280,7 +5298,9 @@ impl Writer<'_> {
                 self.state.farthest = photos.far.filter(|_| photos.far_on_photo_head);
             }
         }
+        let on_first = self.state.first_layer;
         for (offset, layer) in parts.iter().enumerate() {
+            self.state.first_layer = on_first || self.in_first_phase(layer.filament);
             self.pass_beneath(layer);
             self.part_beneath(layer);
             // To the tower, a tool change and a picture from over a pass.
@@ -9471,6 +9491,49 @@ impl Writer<'_> {
         })
     }
 
+    /// Whether some filament's slab on the bed is still to be laid or laid
+    /// on the layer being written: the bed keeps the first layer's
+    /// temperature until the last of them is down.
+    fn any_first_phase(&self) -> bool {
+        (0..self.all.len()).any(|filament| self.in_first_phase(filament))
+    }
+
+    /// The bed at what the layers after the first ask for.
+    fn other_layers_bed(&mut self) -> io::Result<()> {
+        let other = self.file.other_layers_bed.unwrap_or(0.0);
+        if other != self.bed_on_record() {
+            writeln!(self.out, "M140 S{other:.0} ; set bed temperature")?;
+            self.state.bed_set = Some(other);
+        }
+        Ok(())
+    }
+
+    /// The filaments whose slab on the bed was laid on the layer before, up
+    /// to `before` mm, leave their first layer: each nozzle that stays hot,
+    /// else the one in use, and the bed after the last (GCode.cpp
+    /// `process_layer`).
+    fn end_first_phases(&mut self, before: f64, kept_hot: bool) -> io::Result<()> {
+        let mut ended = false;
+        for (filament, own) in self.all.iter().enumerate() {
+            if before > own.first_phase + 1e-4 || self.in_first_phase(filament) {
+                continue;
+            }
+            ended = true;
+            let to = own.nozzle_temperature;
+            if (kept_hot || filament == self.state.tool)
+                && to > 0.0
+                && to != own.nozzle_temperature_initial_layer
+            {
+                let line = self.heat(to, filament, false, "");
+                self.out.extend_from_slice(line.as_bytes());
+            }
+        }
+        if ended && !self.any_first_phase() {
+            self.other_layers_bed()?;
+        }
+        Ok(())
+    }
+
     /// The bed temperature the reference's writer has on record
     /// (GCodeWriter.cpp `m_last_bed_temperature`): what this print last
     /// set, else the first layer's, which the reference sets before the
@@ -9714,6 +9777,10 @@ impl Writer<'_> {
     /// layer: not while the filament keeps the fan off, nor on a first
     /// layer with a speed for all of it (`cooling::Fan::by_role`).
     fn fan_by_role(&self, s: &PrintSettings, layer: usize) -> bool {
+        let layer = match self.state.layer_top <= s.first_phase + 1e-4 {
+            true => 0,
+            false => layer,
+        };
         layer >= s.close_fan_the_first_x_layers
             && (layer > 0 || s.initial_layer_fan_speed.is_none())
     }

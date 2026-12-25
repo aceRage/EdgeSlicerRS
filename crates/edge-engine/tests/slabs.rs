@@ -369,6 +369,44 @@ fn a_part_from_both_nozzles_is_no_higher_than_the_finer_lays() {
     assert!(!says(&notes), "{notes:?}");
 }
 
+/// Below 0.16 mm the 0.8 mm nozzle does not lay the first layer: it lays the
+/// layers up to 0.4 mm at once, as the bottom of its part, and goes on above.
+#[test]
+fn a_first_layer_too_thin_for_the_larger_nozzle_is_a_slab() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = r#"{"initial_layer_print_height": "0.1", "layer_height": "0.1"}"#;
+    let (text, notes) = remarked(&two_blocks(dir.path(), 2.2, true), 2, set).unwrap();
+    assert!(
+        !notes.iter().any(|note| note.contains("too thin")),
+        "{notes:?}"
+    );
+    let slabs = laid(&text, 0);
+    is(&slabs[..1], &[(0.4, 0.4)]);
+    let layers: Vec<(f64, f64)> = (1..=22).map(|at| (f64::from(at) * 0.1, 0.1)).collect();
+    is(&laid(&text, 1), &layers);
+    // Every line of the slab is the part's bottom or its walls.
+    let slab = (text
+        .split("; Z_HEIGHT: ")
+        .find(|layer| layer.starts_with("0.4\n")))
+    .unwrap();
+    assert!(slab.contains("; FEATURE: Bottom surface"), "{slab}");
+    // As much as the block has in 0.4 mm, less what its edges round off.
+    let fed = 20.0 * 20.0 * 0.4 / (std::f64::consts::PI * 0.875 * 0.875);
+    assert!(
+        (slabs[0].2 / fed - 1.0).abs() < 0.08,
+        "{slabs:?} is not {fed}"
+    );
+    // Object by object the layer stays that thin, and that is said.
+    let set = r#"{"initial_layer_print_height": "0.1", "print_sequence": "by object"}"#;
+    let apart = blocks(dir.path(), [40.0, 240.0], [2.2, 2.2], true);
+    let (text, notes) = remarked(&apart, 2, set).unwrap();
+    is(&laid(&text, 0)[..1], &[(0.1, 0.1)]);
+    assert!(
+        (notes.iter()).any(|note| note.contains("Filament 1 prints the 0.1 mm first layer")),
+        "{notes:?}"
+    );
+}
+
 #[test]
 fn a_block_that_ends_inside_a_slab_ends_at_its_height() {
     let dir = tempfile::tempdir().unwrap();
@@ -398,8 +436,8 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
     };
     refused(
         &apart,
-        r#"{"initial_layer_print_height": "0.1"}"#,
-        "first layer too thin",
+        r#"{"initial_layer_print_height": "0.1", "enable_prime_tower": "1"}"#,
+        "prime tower on a first layer too thin",
     );
     refused(
         &apart,

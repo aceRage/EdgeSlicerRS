@@ -391,6 +391,11 @@ pub struct PrintSettings {
 
     pub nozzle_temperature: f64,
     pub nozzle_temperature_initial_layer: f64,
+    /// Where a nozzle the first layer is too thin for lays its first lines as
+    /// a slab on the bed: the layer's top, in mm, that slab is laid on. Up to
+    /// it the filament prints as on the first layer (GCode.cpp
+    /// `m_bed_slab_top_z`); 0 for one that has the first layer alone.
+    pub first_phase: f64,
     /// Absent when the settings name no bed type this engine knows.
     pub bed_temperature: Option<f64>,
     pub bed_temperature_initial_layer: Option<f64>,
@@ -956,6 +961,7 @@ impl Default for PrintSettings {
             prices: true,
             nozzle_temperature: 200.0,
             nozzle_temperature_initial_layer: 200.0,
+            first_phase: 0.0,
             bed_temperature: None,
             bed_temperature_initial_layer: None,
             wall_order: WallOrder::InnerOuter,
@@ -2020,6 +2026,7 @@ impl PrintSettings {
             filament_cost: number("filament_cost", 0.0)?,
             prices: true,
             nozzle_temperature: number("nozzle_temperature", defaults.nozzle_temperature)?,
+            first_phase: 0.0,
             nozzle_temperature_initial_layer: number(
                 "nozzle_temperature_initial_layer",
                 defaults.nozzle_temperature_initial_layer,

@@ -199,6 +199,8 @@ pub struct Sliced {
     pub(crate) own_temperatures: std::collections::BTreeMap<String, String>,
     /// One tool for everything, or a copy (`crate::print_mode`).
     pub(crate) in_mode: Option<crate::print_mode::InMode>,
+    /// The slabs a larger nozzle lays on the bed.
+    pub(crate) beds: crate::bed_slabs::Beds,
     /// What the filaments' flows changed in the settings, once the grouping
     /// had put them on nozzles that differ (`crate::by_flow`): it goes over
     /// the settings of a region or an object too.
@@ -1222,18 +1224,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // is sized for it, here, so that slicing, brim, skirt, the prime tower
     // and the G-code all read one height (PrintApply.cpp).
     let mut raised_first_layer = false;
+    let mut thin_first_layer = false;
     if calibration.is_none() && crate::nozzle_process::mixed(&settings)?.is_some() {
         let printing = printing(&settings, &own, &bodies, &painted);
         let rafts = (own.iter().flat_map(|object| &object.settings))
             .any(|(key, value)| key == "raft_layers" && value.trim() != "0")
             || settings.integer("raft_layers")?.unwrap_or(0) > 0;
-        let first = crate::nozzle_process::first_layer(
-            &settings,
-            &printing,
-            first_layer_height,
-            rafts,
-            names,
-        )?;
+        let first =
+            crate::nozzle_process::first_layer(&settings, &printing, first_layer_height, rafts)?;
         if let Some(height) = first.raised {
             raised_first_layer = true;
             first_layer_height = height;
@@ -1243,6 +1241,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             );
         }
         remarks.extend(first.note);
+        thin_first_layer = first.thin;
         let used: Vec<usize> = (printing.into_iter())
             .flat_map(|one| one.filaments)
             .collect();
@@ -2735,19 +2734,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     return Err(not_done(what));
                 }
             }
-            let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
-            for (slot, laying) in layings.iter().enumerate() {
-                let on_bed = layers.first().is_some_and(|layer| {
-                    (layer.by_filament.iter())
-                        .any(|(key, own)| *key == keys[slot] && !own.is_empty())
-                });
-                if laying.size > 1
-                    && on_bed
-                    && crate::slabs::bed_slab_top(&all, laying.nozzle).is_some()
-                {
-                    return Err(not_done("a first layer too thin for that nozzle"));
-                }
-            }
         }
         // No layer is higher than a nozzle that prints it.
         crate::nozzle_set::check_height(settings, &used, bed_layer_height, true)?;
@@ -2888,10 +2874,31 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &all,
                     &outlines,
                     &share,
+                    raft.is_none() && settings.text("print_sequence") != Some("by object"),
                 )?
             }
             None => crate::slabs::OfPlate::default(),
         };
+        let beds = crate::bed_slabs::Beds::of(
+            settings,
+            &printed,
+            &|slot| !share(slot, 0).is_empty(),
+            &|slot| slabs.bed(slot).map(|top| heights.top_of(top)),
+            heights.height_of(0),
+        )?;
+        if !beds.slabs.is_empty()
+            && let Some(layings) = &layings
+            && settings.flag("enable_prime_tower")? == Some(true)
+            && edge_tower::is_bambu_tower(settings)
+        {
+            return Err(crate::nozzle_process::not_with_slabs(
+                layings,
+                &used,
+                layer_height,
+                "a Bambu Lab prime tower on a first layer too thin for that nozzle",
+                names,
+            ));
+        }
 
         step(watch, Stage::Walls)?;
         let started = Instant::now();
@@ -3038,16 +3045,27 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let fuzzy_areas = fuzzy_within(&[filament], index)?;
                     let fuzzy_configs: Vec<_> = fuzzy_areas.iter().map(|own| own.config).collect();
                     for slab in &laid.slabs {
-                        let whole = edge_clip::intersection(share(filament, index), &slab.area)
-                            .map_err(|e| e.to_string())?;
+                        // One on the bed in the first layer's outline.
+                        let whole = match slab.bottom {
+                            0 => slab.area.clone(),
+                            _ => edge_clip::intersection(share(filament, index), &slab.area)
+                                .map_err(|e| e.to_string())?,
+                        };
                         for (last, area) in ends.runs(&whole, index) {
                             if area.is_empty() {
                                 continue;
                             }
+                            // One on the bed is the part's first layer, only
+                            // thicker (LayerRegion.cpp `make_perimeters`).
+                            let (number, of) = match (slab.bottom, last) {
+                                (0, true) => (0, 1),
+                                (0, false) => (0, layers.len()),
+                                _ => (index, layers_for(index, last)),
+                            };
                             let mut params = (stages[filament].walls)
-                                .params_at(slab.height, index, layers_for(index, last))
+                                .params_at(slab.height, number, of)
                                 .map_err(|e| e.to_string())?;
-                            (stages[filament].walls).roughen(&mut params, index, &fuzzy_configs);
+                            (stages[filament].walls).roughen(&mut params, number, &fuzzy_configs);
                             if let Some(fuzzy) = &mut params.fuzzy {
                                 fuzzy.slice_z =
                                     heights.top_of(index) - heights.height_of(index) / 2.0;
@@ -4160,10 +4178,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // through the middle of the object it fills, as in the reference.
         let params_of = |filament: usize,
                          index: usize,
-                         height: f64|
+                         height: f64,
+                         on_bed: bool|
          -> Result<edge_infill::FillParams, Failure> {
-            let mut params =
-                (stages[filament].infill).params(height, index == 0 && raft.is_none())?;
+            let mut params = (stages[filament].infill)
+                .params(height, on_bed || (index == 0 && raft.is_none()))?;
             // Sparse lines are laid apart as on a layer of the
             // object's own height, on the first layer too, whatever its
             // lines' width (Fill.cpp `group_fills`).
@@ -4248,7 +4267,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &outlines,
             &|slot, index| {
                 Ok(if index == 0 {
-                    params_of(slot, 0, heights.height_of(0))?.sparse_spacing
+                    params_of(slot, 0, heights.height_of(0), false)?.sparse_spacing
                 } else {
                     (stages[slot].infill)
                         .sparse_flow(heights.height_of(index))?
@@ -4267,7 +4286,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if sparse.is_empty() {
                     continue;
                 }
-                let params = params_of(filament, index, heights.height_of(index))?.bearing();
+                let params = params_of(filament, index, heights.height_of(index), false)?.bearing();
                 lines.extend(
                     edge_infill::fill_layer(
                         &sparse,
@@ -4358,7 +4377,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|at| {
                 let (filament, index) = (at / count, at % count);
                 let own_height = heights.height_of(index);
-                let params = params_of(filament, index, own_height).map_err(|e| e.to_string())?;
+                let params =
+                    params_of(filament, index, own_height, false).map_err(|e| e.to_string())?;
                 // The sparse fill this layer lays for the layers under it
                 // too: laid as the layer's own is, turned by the group's
                 // count of layers (FillBase.cpp `_infill_direction`,
@@ -4390,7 +4410,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     all || surface.kind == edge_infill::SurfaceKind::Sparse
                                 });
                             let lay = |surfaces: &[edge_infill::Surface], height: f64| {
-                                let params = params_of(filament, index, height)
+                                let params = params_of(filament, index, height, fill.on_bed)
                                     .map_err(|e| e.to_string())?;
                                 edge_infill::fill_layer(
                                     surfaces,
@@ -4434,7 +4454,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     if stages[filament].infill.combines_solid.is_some() {
                         // Solid lines lie as far apart as their height
                         // has it.
-                        let params = params_of(filament, index, combined.thickness)
+                        let params = params_of(filament, index, combined.thickness, false)
                             .map_err(|e| e.to_string())?;
                         return edge_infill::fill_layer(
                             &of_kind(edge_infill::SurfaceKind::InternalSolid),
@@ -4491,7 +4511,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 && !slabs.takes_part(other)
                                 && !slabs.takes_part(filament)
                                 && regions.turn_alike(keys[other], keys[filament])
-                                && params_of(other, index, own_height)
+                                && params_of(other, index, own_height, false)
                                     .map_err(|e| e.to_string())?
                                     == params
                                 && crate::regions::written_alike(
@@ -4920,6 +4940,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             quality_notes,
             size_notes,
             laying_remarks,
+            beds,
             paint_notes,
             code_notes,
             warnings,
@@ -4981,6 +5002,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut quality_notes,
         size_notes,
         laying_remarks,
+        beds,
         paint_notes,
         mut code_notes,
         mut warnings,
@@ -6365,6 +6387,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .map(|pattern| format!("sparse_infill_pattern \"{pattern}\": grid is used in its place"));
     order_notes.extend(size_notes);
     remarks.extend(laying_remarks);
+    if thin_first_layer {
+        let on_bed = (support_filament.first().into_iter().flatten())
+            .copied()
+            .collect();
+        remarks.extend(beds.note(&settings, &on_bed, first_layer_height, names)?);
+    }
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
@@ -7968,6 +7996,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         flushes_zeroed,
         own_temperatures,
         in_mode,
+        beds,
         map_mode: None,
         flow_settings,
     })
@@ -8082,6 +8111,8 @@ pub(crate) struct ObjectStage {
     pub(crate) size_notes: Vec<String>,
     /// What was settled of how high parts from two nozzles are laid.
     pub(crate) laying_remarks: Vec<String>,
+    /// What a nozzle the first layer is too thin for lays on the bed.
+    pub(crate) beds: crate::bed_slabs::Beds,
     pub(crate) paint_notes: Vec<String>,
     pub(crate) code_notes: Vec<String>,
     /// What to look at before printing, with the object in the project
@@ -8932,6 +8963,7 @@ impl Sliced {
             let settled = self.with_settled_map(settings);
             let mut print = PrintSettings::for_filament_from(&settled, filament, nozzle)?;
             print.fine_detail = PrintSettings::fine_detail_of(&settled, smallest_nozzle)?;
+            print.first_phase = self.beds.slabs.get(&(filament + 1)).copied().unwrap_or(0.0);
             // What lifts and ways round are held to is what the nozzle reaches.
             if let (Some(reach), Some(map), Some(bed)) =
                 (&reach, &self.plate_facts.nozzles, print.bed)

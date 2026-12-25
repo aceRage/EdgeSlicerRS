@@ -5730,6 +5730,41 @@ fn one_nozzle(tower: bool) -> [PrintSettings; 2] {
     [tool(210.0), tool(240.0)]
 }
 
+/// A filament whose first lines are a slab up to the second layer's top
+/// prints that slab as its first layer, and the bed waits for it.
+#[test]
+fn a_slab_on_the_bed_is_its_filaments_first_layer() {
+    let [a, b] = two_tools(None);
+    let hot = |own: PrintSettings, first_phase: f64| PrintSettings {
+        first_phase,
+        standby_temperature_delta: None,
+        bed_temperature: Some(55.0),
+        bed_temperature_initial_layer: Some(60.0),
+        ..own
+    };
+    let set = |first_phase: f64| {
+        let settings = [hot(a.clone(), first_phase), hot(b.clone(), 0.0)];
+        let (text, _) = in_filaments(&[&[1], &[1, 0], &[0, 1], &[1, 0]], &settings);
+        (text.split(";LAYER_CHANGE").skip(1))
+            .map(|layer| {
+                (layer.lines())
+                    .filter(|line| line.starts_with("M104 S2") || line.starts_with("M140 S5"))
+                    .map(|line| line.split(" ;").next().unwrap().to_owned())
+                    .collect()
+            })
+            .collect::<Vec<Vec<String>>>()
+    };
+    let slab = set(0.4);
+    assert!(slab[1].contains(&"M104 S240 T1".to_owned()), "{slab:?}");
+    assert!(!slab[1].iter().any(|line| line.ends_with("T0")), "{slab:?}");
+    assert!(!slab[1].contains(&"M140 S55".to_owned()), "{slab:?}");
+    assert!(slab[2].contains(&"M104 S210 T0".to_owned()), "{slab:?}");
+    assert!(slab[2].contains(&"M140 S55".to_owned()), "{slab:?}");
+    let plain = set(0.0);
+    assert!(plain[1].contains(&"M104 S210 T0".to_owned()), "{plain:?}");
+    assert!(plain[1].contains(&"M140 S55".to_owned()), "{plain:?}");
+}
+
 #[test]
 fn one_nozzle_sets_the_new_temperature_without_waiting() {
     let temperatures = |text: &str| -> Vec<String> {

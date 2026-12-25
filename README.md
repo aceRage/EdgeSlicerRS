@@ -3272,8 +3272,16 @@ said; so is a layer height outside the finest nozzle's range, or of which no
 whole number falls in the larger's. The reference then also lays the
 tower in slabs, each nozzle's at its own width, which is not done: the
 tower stays at the finest nozzle's width there. With both nozzles on the bed
-and a first layer too thin for the larger the reference lays that nozzle's
-first layers as one slab; here they are printed as they are, with a note.
+and a first layer too thin for the larger (under a fifth of its size), that
+nozzle lays its first layers as one slab of about half its size, with the
+first layer's lines, speeds, fans and temperature, and the bed cools down
+only after it (`crates/edge-engine/src/bed_slabs.rs`; 2026-12-24). On 12
+plates of the U1 and the H2D with 0.1 mm layers the plastic is the
+reference's, kind by kind, to 0.1 mm of filament. The slab goes no higher
+than its part stands straight and clear of the other nozzle's: the reference
+leaves out a rim one layer high there. Where no slab fits, on supports of the
+larger nozzle and printing object by object the thin layer is printed as it
+is, with a note.
 On a plate of two sizes each object's brim is as wide as the nozzle that
 lays it asks, off the brims beside it, and every skirt as the one it is laid
 from (`crates/edge-engine/src/brim_widths.rs`, `skirt_nozzles.rs`), round
@@ -3392,10 +3400,10 @@ plastic is the same). Nor does the larger nozzle, where it prints an object's
 first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
 done: Bambu Lab's prime tower on a
-first layer raised for the larger nozzle (the reference lays that tower in
+first layer raised for the larger nozzle or too thin for it (the reference lays that tower in
 slabs too; every other, a U1's among them, stands there on the
-layers that print and is the reference's to 0.1 mm of filament on five plates), a rotation template for the fill, Z contouring, ironing, counterbore bridging,
-and a first layer too thin for the larger nozzle. Refused
+layers that print and is the reference's to 0.1 mm of filament on five plates), a rotation template for the fill, Z contouring, ironing and
+counterbore bridging. Refused
 there too: an automatic filament map with a rack, filaments of one rack on
 nozzles of two sizes (the H2C's firmware refuses that change; the reference
 only warns), and the rest `nozzle_process.rs` and `rack.rs` list.
