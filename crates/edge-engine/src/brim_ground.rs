@@ -12,7 +12,12 @@ use crate::Failure;
 /// The ground the first layer of supports and rafts takes up: `islands`,
 /// what the supports cover, and what each of `lines` does. A raft has no
 /// islands on its first layer, only lines, which may be as far apart as
-/// ten widths (`raft_first_layer_density` 10%); it is taken whole.
+/// ten widths (`raft_first_layer_density` 10%); it is taken whole. A line
+/// that closes on itself takes what is inside it too, and so the ground
+/// between a small foot and the support round it, where a line or two of
+/// brim would lie against both. The reference takes each contour of what a
+/// line covers for solid ground (Brim.cpp `outer_inner_brim_area`,
+/// `no_brim_area_support`), the inner one of a ring as well.
 pub(crate) fn under_supports(
     lines: &[ExtrusionPath],
     islands: &[ExPolygon],
@@ -26,7 +31,13 @@ pub(crate) fn under_supports(
     };
     let centres: Vec<Vec<Point2>> = lines.iter().map(|line| line.points.clone()).collect();
     let half = scaled(widest / 2.0);
-    taken.extend(edge_clip::thicken(centres.iter().map(Vec::as_slice), half)?);
+    for line in &centres {
+        let covered = edge_clip::thicken(std::iter::once(line.as_slice()), half)?;
+        taken.extend(covered.into_iter().map(|area| ExPolygon {
+            contour: area.contour,
+            holes: Vec::new(),
+        }));
+    }
     let raft = edge_clip::lines_outside(&centres, islands)?;
     let raft = edge_clip::thicken(raft.iter().map(Vec::as_slice), half)?;
     if !raft.is_empty() {
@@ -84,14 +95,15 @@ mod tests {
     }
 
     #[test]
-    fn a_sparse_raft_is_taken_whole_and_a_supports_hole_is_not() {
+    fn a_sparse_raft_is_taken_whole_and_so_is_what_a_support_closes_round() {
         // Rows 4 mm apart, a raft: the ground between them too.
         let rows: Vec<_> = (0..6)
             .map(|row| line(&[(0.0, f64::from(row) * 4.0), (20.0, f64::from(row) * 4.0)]))
             .collect();
         let taken = area(&under_supports(&rows, &[]).unwrap());
         assert!((400.0..=412.0).contains(&taken), "{taken}");
-        // A ring of support, told as an island: its middle stays free.
+        // A ring of support, told as an island: its middle stays free
+        // unless a line closes round it.
         let ring = |half: f64| Polygon {
             points: [(-half, -half), (half, -half), (half, half), (-half, half)]
                 .map(|(x, y)| Point2::from_mm(x, y))
@@ -103,15 +115,20 @@ mod tests {
             contour: ring(4.0),
             holes: vec![hole],
         };
-        let round = line(&[
+        let corners = [
             (-3.0, -3.0),
             (3.0, -3.0),
             (3.0, 3.0),
             (-3.0, 3.0),
             (-3.0, -3.0),
-        ]);
-        let taken = area(&under_supports(&[round], &[island]).unwrap());
-        assert!((taken - 48.0).abs() < 0.01, "{taken}");
+        ];
+        for (lines, expected) in [
+            (vec![line(&corners[..3]), line(&corners[2..4])], 48.0),
+            (vec![line(&corners)], 64.0),
+        ] {
+            let taken = area(&under_supports(&lines, std::slice::from_ref(&island)).unwrap());
+            assert!((taken - expected).abs() < 0.01, "{taken}");
+        }
     }
 
     #[test]
