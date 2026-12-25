@@ -126,7 +126,7 @@ fn a_hole_too_wide_to_close_is_named_with_its_heights() {
     // By itself there is nothing to print, and the refusal says why.
     let alone = sliced(&soup[second..], "{}").err().unwrap();
     assert!(alone.contains("empty initial layer"), "{alone}");
-    assert!(alone.contains("has a hole 2 mm wide or wider"), "{alone}");
+    assert!(alone.contains("is open by 2 mm or more"), "{alone}");
 }
 
 #[test]

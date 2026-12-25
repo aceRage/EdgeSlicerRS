@@ -44,7 +44,7 @@ impl std::fmt::Display for OpenOutlines {
         };
         write!(
             f,
-            "Object: {}\n{whose} has a hole {LARGEST_GAP} mm wide or wider at {}{more} \
+            "Object: {}\n{whose} is open by {LARGEST_GAP} mm or more at {}{more} \
              ({} layers). An outline there can't be closed, and what it goes round {lost}. \
              Repair the model.",
             self.object,
