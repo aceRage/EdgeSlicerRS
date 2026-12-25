@@ -12,6 +12,11 @@ use crate::Share;
 /// How near two areas are that touch, in nanometres.
 const TOUCH: Coord = 10_000;
 
+/// Half of how wide something of the part's own has to be, in nanometres, to
+/// be more than what rounding leaves between two colours that meet, where it
+/// has room everywhere.
+const HAIR: Coord = 20_000;
+
 /// How wide an area has to be for walls to go round it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Least {
@@ -29,12 +34,13 @@ pub type Beside<'a> = dyn Fn(usize, usize) -> Vec<ExPolygon> + Sync + 'a;
 /// Shares each layer out anew where the nozzle of a colour cannot lay it: a
 /// part of a filament's narrower than `least` says of it goes to one beside
 /// it that lays it together with what it has there: the part's own (colour
-/// 0) before all, then the one with the finest line. Where none does, it
-/// stays as it is painted. A colour `least` does not name has room
-/// everywhere, and one in `same` prints as the part does and is all one with
-/// it. `beside` has what else of a layer, by its place, is laid with a
-/// colour: parts that print in its filament themselves. Whether anything
-/// changed hands.
+/// 0) before all, then the one with the finest line. The part's own is not
+/// brought in where there is none, unless no colour lays it and its line is
+/// the finer. Where nothing does, it stays as it is painted. A colour
+/// `least` does not name has room everywhere, and one in `same` prints as
+/// the part does and is all one with it. `beside` has what else of a layer,
+/// by its place, is laid with a colour: parts that print in its filament
+/// themselves. Whether anything changed hands.
 ///
 /// Not as the reference, which drops a colour narrower than half a line and
 /// leaves the rest to walls that lay nothing below a whole one: a stripe
@@ -206,6 +212,38 @@ fn own(
     difference(outline, &difference(&painted, &taken)?)
 }
 
+/// What the part's own walls would leave bare if it had all of `taken`.
+/// Where a layer has nothing of the part's own beside a piece, all of it is:
+/// the part's own would be there for that piece alone, for a change of
+/// filament and a purge.
+fn beside_own(
+    outline: &[ExPolygon],
+    shares: &[Share],
+    taken: &[(u8, ExPolygon)],
+    least: &BTreeMap<usize, Least>,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    let half = (least.get(&0)).map_or(HAIR, |least| least.narrow / 2 - least.narrow / 400);
+    let there = opening(&own(outline, shares, &[])?, half, Join::MITER)?;
+    let mut bare = Vec::new();
+    for island in own(outline, shares, taken)? {
+        let single = std::slice::from_ref(&island);
+        if there.is_empty() || intersection(single, &there)?.is_empty() {
+            bare.push(island);
+        } else if let Some(least) = least.get(&0) {
+            bare.extend(narrow(single, *least)?);
+        }
+    }
+    Ok(bare)
+}
+
+/// Takes `piece` out of what `colour` has.
+fn take(colour: u8, piece: &ExPolygon, shares: &mut [Share]) -> Result<(), ClipError> {
+    for (_, own) in shares.iter_mut().filter(|(of, _)| *of == colour) {
+        *own = difference(own, std::slice::from_ref(piece))?;
+    }
+    Ok(())
+}
+
 fn layer(
     outline: &[ExPolygon],
     shares: &mut Vec<Share>,
@@ -227,17 +265,34 @@ fn layer(
         }
     }
     let mut changed = false;
+    let mut left = Vec::new();
     if !taken.is_empty() {
         // What the part's own walls would still leave bare with all of it.
-        let bare = match least.get(&0) {
-            Some(least) => narrow(&own(outline, shares, &taken)?, *least)?,
-            None => Vec::new(),
-        };
+        let bare = beside_own(outline, shares, &taken, least)?;
         for (colour, piece) in taken {
             if laid(&piece, &bare)? || give(&piece, colour, shares, least, beside)? {
-                for (_, own) in shares.iter_mut().filter(|(of, _)| *of == colour) {
-                    *own = difference(own, std::slice::from_ref(&piece))?;
-                }
+                take(colour, &piece, shares)?;
+                changed = true;
+            } else {
+                left.push((colour, piece));
+            }
+        }
+    }
+    // Where no colour beside it lays it either the part's own does if its line
+    // is finer, rather than nothing.
+    let theirs = least.get(&0);
+    left.retain(|(colour, _)| {
+        let width = least.get(&usize::from(*colour)).map_or(0, |of| of.width);
+        theirs.is_none_or(|theirs| width > theirs.width)
+    });
+    if !left.is_empty() {
+        let bare = match theirs {
+            Some(theirs) => narrow(&own(outline, shares, &left)?, *theirs)?,
+            None => Vec::new(),
+        };
+        for (colour, piece) in left {
+            if laid(&piece, &bare)? {
+                take(colour, &piece, shares)?;
                 changed = true;
             }
         }
@@ -369,6 +424,56 @@ mod tests {
         ]);
         assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
         assert_eq!(areas(&shares[0]), [(1, 94.0), (2, 106.0)]);
+    }
+
+    #[test]
+    fn the_parts_own_is_not_brought_in_for_a_scrap() {
+        let none = BTreeSet::new();
+        let alone = |_: usize, _: usize| Vec::new();
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| ExPolygon {
+            contour: Polygon {
+                points: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        // Painted all over: 5 x 10 mm of colour 1 with a leg 0.4 mm wide and
+        // 5 mm long, and colour 2 round it. The leg is a hair too narrow for
+        // colour 1's line; by itself it is short enough for the thinner one,
+        // so the part's own would lay it, and nothing else of the layer.
+        let outline = [block(0.0, 20.0)];
+        let first = union_ex(&[block(0.0, 5.0), rect(5.0, 3.0, 10.0, 3.4)]).unwrap();
+        let second = difference(&outline, &first).unwrap();
+        let least = least([0.42, 0.42, 0.42]);
+        let mut shares = vec![vec![(1, first.clone()), (2, second)]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(areas(&shares[0]), [(1, 50.0), (2, 150.0)]);
+        // The part's own elsewhere on the layer is no reason either.
+        let rest = [block(12.0, 20.0)];
+        let second = difference(&[block(0.0, 12.0)], &first).unwrap();
+        let mut shares = vec![vec![(1, first.clone()), (2, second)]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(areas(&shares[0]), [(1, 50.0), (2, 70.0)]);
+        let left = own(&outline, &shares[0], &[]).unwrap();
+        assert_eq!(left, difference(&rest, &[]).unwrap());
+        // Beside the part's own the leg is that.
+        let mut shares = vec![vec![(1, first)]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(areas(&shares[0]), [(1, 50.0)]);
+    }
+
+    #[test]
+    fn the_parts_own_lays_what_no_colour_can() {
+        let none = BTreeSet::new();
+        let alone = |_: usize, _: usize| Vec::new();
+        // A leaf 0.6 mm thick, painted for a 0.8 mm nozzle on a part from a
+        // 0.4 mm one: nothing at all would be there.
+        let outline = [block(0.0, 0.6), block(5.0, 20.0)];
+        let least = least([0.42, 0.82]);
+        let mut shares = vec![vec![(1, vec![block(0.0, 0.6), block(5.0, 20.0)])]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(areas(&shares[0]), [(1, 150.0)]);
     }
 
     #[test]
