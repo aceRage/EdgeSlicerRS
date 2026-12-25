@@ -7033,7 +7033,12 @@ corner of the outline nor taking arcs 20 or 100 nm apart for equal gives
 the reference's pick. The same is behind the filament of Bambu Lab files
 that differ by 0.01% or so: on two 20 mm cubes with cross hatch on the
 H2D 12 of 100 layers have more or less infill, 1.4 mm of 882 in all,
-where a pair is joined another way.
+where a pair is joined another way. On a printer with nozzles of two
+sizes the walls add to it: `seam_gap` in percent is of the nozzle that
+lays the wall here, and there of the entry of `nozzle_diameter` with the
+filament's number, which is another nozzle's where `filament_map` crosses
+them (0.04 mm for 0.06, and the other way round). With the map uncrossed
+every loop stops at the same place in both.
 
 ### Top surfaces on slopes
 
