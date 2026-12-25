@@ -319,7 +319,8 @@ Working:
   `slice_closing_radius` as the reference does. Objects that touch or overlap
   a little keep an outline and walls each, as there; left to do: where
   `xy_contour_compensation` has them overlap by more than it takes off, they
-  are one. `slicing_mode` says what of
+  are one. An object has the layers it has alone beside a taller one too: one
+  whose top is the middle of a layer has none there. `slicing_mode` says what of
   a part's shells is material: by the way they run, "Even-odd" (models made
   of shells through one another) or "Close holes"; for a plate or one
   object, its modifiers and negative parts too, and not above a vase's
