@@ -704,8 +704,9 @@ const PLATE_WIDE: [&str; 4] = [
 /// outside the stages above: its round holes made polyholes
 /// (`crate::holes`), its overhangs made printable (`crate::printable`),
 /// how many layers colour painted on its faces goes through
-/// (`crate::paint::shells`), and whether it takes any.
-const SHAPED_BY_REGION: [&str; 8] = [
+/// (`crate::paint::shells`), and whether it takes any, and its resin wells
+/// (`crate::resin_wells`).
+const SHAPED_BY_REGION: [&str; 11] = [
     "bottom_color_penetration_layers",
     "hole_to_polyhole",
     "hole_to_polyhole_max_edges",
@@ -713,6 +714,9 @@ const SHAPED_BY_REGION: [&str; 8] = [
     "hole_to_polyhole_twisted",
     "make_overhang_printable",
     "override_paint",
+    "resin_rim_layers",
+    "resin_rim_wall_loops",
+    "resin_well_mode",
     "top_color_penetration_layers",
 ];
 
@@ -1829,18 +1833,6 @@ pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String
             if on.is_empty() {
                 return parts;
             }
-            // A rim is a whole object's.
-            if crate::resin_rim::KEYS.contains(&key.as_str()) {
-                let on: Vec<&str> = (on.into_iter())
-                    .filter(|on| !on.starts_with(OBJECT) && *on != "an object")
-                    .collect();
-                return (!on.is_empty()).then(|| {
-                    format!(
-                        "{key}: set on {}, not followed there; the object's value is used",
-                        on.join(", ")
-                    )
-                });
-            }
             let on = on.join(", ");
             // EdgeSlicer's support groups: a modifier named into one has
             // what it meets supported by its own settings.
@@ -1975,13 +1967,13 @@ fn walls_of_an_object() -> &'static [&'static str] {
 /// before it is. Regions of the plate's settings, one to a filament, are
 /// never alike. Regions no object has both of, which the reference never
 /// lays together, are alike only where the walls are written alike too.
-/// One `alone` is alike with no other.
+/// `loops` says how many walls one has along a resin well.
 pub(crate) fn wall_groups(
     keys: &[usize],
     used: &[usize],
     regions: &Regions,
     plate: &Settings,
-    alone: &dyn Fn(usize) -> bool,
+    loops: &dyn Fn(usize) -> usize,
 ) -> Vec<usize> {
     let settings_of = |slot: usize| -> &Settings {
         regions
@@ -2006,8 +1998,7 @@ pub(crate) fn wall_groups(
     let alike = |a: usize, b: usize| {
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
-            && !alone(a)
-            && !alone(b)
+            && loops(a) == loops(b)
             && regions.turn_alike(keys[a], keys[b])
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])

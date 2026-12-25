@@ -3,6 +3,7 @@
 
 pub mod bambu;
 pub mod bundle;
+pub mod carry;
 mod defaults;
 pub mod filaments;
 mod legacy;

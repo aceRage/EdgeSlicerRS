@@ -343,6 +343,29 @@ fn holds(region: &ExPolygon, point: Point2) -> bool {
 }
 
 impl CircleMarks {
+    /// Follows the regions of filament `filament` on layer `layer` to where
+    /// they are now: `was` has the place each had, none for one made since,
+    /// which has no marks.
+    pub(crate) fn reorder(&mut self, filament: usize, layer: usize, was: &[Option<usize>]) {
+        if let Some(own) = (self.0.get_mut(filament)).and_then(|own| own.get_mut(layer)) {
+            *own = (was.iter())
+                .map(|was| {
+                    was.and_then(|was| own.get(was).cloned())
+                        .unwrap_or_default()
+                })
+                .collect();
+        }
+    }
+
+    /// Takes the filaments `gone` out, by their number.
+    pub(crate) fn without(&mut self, gone: &[usize]) {
+        let mut at = 0;
+        self.0.retain(|_| {
+            at += 1;
+            !gone.contains(&(at - 1))
+        });
+    }
+
     /// Marks the walls of filament `filament` (an index into the
     /// filaments in use) on layer `layer` that go round a compensated
     /// circle. `regions` is what the walls were made for and `params`

@@ -25,6 +25,7 @@ mod filaments;
 mod flushing;
 mod gcode_pictures;
 mod layout;
+mod max_flow;
 mod measure;
 mod menu;
 mod mesh;
@@ -146,6 +147,8 @@ struct State {
     /// Whether the favourites were followed through the vendors' renames
     /// this run (FavoriteFilamentsUI.cpp `fav_migrate_once`), by kind.
     favorites_migrated: [bool; 2],
+    /// What the last max flowrate result saved changed, for its "Undo".
+    max_flow_undo: Option<max_flow::Undo>,
 }
 
 /// One open project.
@@ -196,6 +199,8 @@ struct Project {
     /// The plate's process last put in the place of one made for another
     /// nozzle size: told while the project is on it.
     replaced: Option<nozzles::Replaced>,
+    /// The process settings the last change of printer took along.
+    taken: printers::taken::Taken,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -647,6 +652,7 @@ impl Project {
             kept_gaps: BTreeSet::new(),
             dropped: Vec::new(),
             replaced: None,
+            taken: printers::taken::Taken::default(),
         }
     }
 
@@ -1205,6 +1211,7 @@ impl Session {
                 arrange_align: None,
                 backups_left,
                 favorites_migrated: [false; 2],
+                max_flow_undo: None,
             }),
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
@@ -1382,6 +1389,11 @@ impl Session {
             "project_new" => Ok(self.project_new()),
             "calibrate" => self.calibrate(args),
             "calib_vfa_check" => self.calib_vfa_check(args),
+            "max_flow_plan" => self.max_flow_plan(args),
+            "max_flow_tests" => self.max_flow_tests(args),
+            "max_flow_result" => self.max_flow_result(args),
+            "max_flow_save" => self.max_flow_save(args),
+            "max_flow_undo" => self.max_flow_undo(args),
             "calib_printer" => self.calib_printer(),
             "calib_stringing" => self.calib_stringing(args),
             "project_open" => {
@@ -1826,6 +1838,9 @@ impl Session {
                 choices.from_presets = false;
                 choices.flushing = flushing::Multiplier::Own;
                 choices.nozzles = nozzles::Nozzles::default();
+                if let Some(own) = project.taken.own() {
+                    choices.over.clone_from(own);
+                }
             }
             Some(other) => return Err(format!("source cannot be {other}")),
         }
@@ -1947,6 +1962,9 @@ impl Session {
         if choices.machine != project.choices.machine {
             project.dropped.clear();
             project.replaced = None;
+        }
+        if !choices.from_presets {
+            project.taken = printers::taken::Taken::default();
         }
         project.choices = choices;
         // The choices a project starts with are not a change to it.

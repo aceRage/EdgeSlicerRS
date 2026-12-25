@@ -334,6 +334,7 @@ fn wall(points: Vec<Point2>, depth: usize, is_hole: bool) -> ExtrusionLoop {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        no_seam_gap: false,
         brick: Default::default(),
     }
 }
@@ -960,6 +961,7 @@ fn a_conditional_scarf_wants_a_smooth_loop_resting_on_the_layer_beneath() {
 fn a_compensated_circles_walls_are_joined_so_whatever_else_is_asked() {
     let circle_wall = |depth: usize, is_hole: bool| ExtrusionLoop {
         circle_compensation: true,
+        no_seam_gap: false,
         ..wall(circle(50.0, 50.0, 3.0, 64), depth, is_hole)
     };
     let s = PrintSettings {

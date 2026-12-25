@@ -552,21 +552,41 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         r#"{"sparse_infill_rotate_template": "0,30"}"#,
         "rotation template",
     );
-    // A resin rim, on the whole plate or on the one object of either nozzle.
-    refused(
-        &apart,
-        r#"{"resin_rim_layers": "2", "resin_well_mode": "lower_highest"}"#,
-        "a resin rim",
-    );
-    for object in 0..2 {
+}
+
+/// Resin wells beside slabs: the layers a pocket is cut in are the plate's,
+/// and each nozzle's walls round it are laid in its own. Set on the objects,
+/// as the larger nozzle has a process of its own, without wells.
+#[test]
+fn resin_wells_are_cut_beside_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = |wells: bool| {
         let mut model = two_blocks(dir.path(), 2.2, true);
-        let id = model.objects()[object].id();
-        let rim = [
-            ("resin_rim_layers".into(), Some("2".into())),
+        let ids: Vec<u64> = (model.objects().iter()).map(|own| own.id()).collect();
+        let set = [
+            ("resin_rim_layers".into(), Some("4".into())),
             ("resin_well_mode".into(), Some("lower_highest".into())),
         ];
-        model.set_object_settings(None, id, &rim).unwrap();
-        refused(&model, "{}", "a resin rim");
+        for id in ids.into_iter().filter(|_| wells) {
+            model.set_object_settings(None, id, &set).unwrap();
+        }
+        let thin = r#"{"layer_height": "0.1", "initial_layer_print_height": "0.1"}"#;
+        sliced(&model, thin).unwrap()
+    };
+    let (plain, wells) = (text(false), text(true));
+    for tool in 0..2 {
+        // The top 0.4 mm are open: nothing but walls is laid there.
+        let above = |text: &str| -> f64 {
+            let own = laid(text, tool).into_iter();
+            own.filter(|(top, ..)| *top > 1.85).map(|own| own.2).sum()
+        };
+        let (open, whole) = (above(&wells), above(&plain));
+        assert!(
+            open < 0.4 * whole && open > 0.0,
+            "{tool}: {open} of {whole}"
+        );
+        // Slabs still: the 0.8 mm nozzle lays every other layer.
+        assert_eq!(laid(&wells, tool).len(), laid(&plain, tool).len());
     }
 }
 

@@ -142,6 +142,115 @@ pub fn intersection_near(
     Ok(regions_of(&tree))
 }
 
+/// Regions with the extents of each of their rings kept, for asking many
+/// small shapes one after another what of these they meet: each is clipped
+/// by what lies round it alone (the reference's
+/// `clip_clipper_polygons_with_subject_bbox`).
+#[derive(Default)]
+pub struct Nearby {
+    rings: Vec<(Rect64, Path64)>,
+}
+
+impl Nearby {
+    pub fn new(regions: &[ExPolygon]) -> Self {
+        let rings = paths(rings(regions))
+            .into_iter()
+            .filter_map(|ring| Some((extents(&ring)?, ring)))
+            .collect();
+        Self { rings }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rings.is_empty()
+    }
+
+    /// The rings that reach into the box round `subject`, cut to a little
+    /// more than that box.
+    fn round(&self, subject: &[ExPolygon]) -> Paths64 {
+        /// A tenth of a millimetre.
+        const MARGIN: Coord = 100_000;
+        let Some(window) = window(subject, MARGIN) else {
+            return Paths64::new();
+        };
+        let mut out = Paths64::new();
+        for (extents, ring) in &self.rings {
+            if extents.left > window.right
+                || extents.right < window.left
+                || extents.top > window.bottom
+                || extents.bottom < window.top
+            {
+                continue;
+            }
+            if extents.left >= window.left
+                && extents.right <= window.right
+                && extents.top >= window.top
+                && extents.bottom <= window.bottom
+            {
+                out.push(ring.clone());
+            } else {
+                out.extend(rect_clip(&window, &vec![ring.clone()]));
+            }
+        }
+        out
+    }
+
+    fn clip(&self, subject: &[ExPolygon], what: ClipType) -> Result<Vec<ExPolygon>, ClipError> {
+        let round = self.round(subject);
+        if round.is_empty() && what == ClipType::Intersection {
+            return Ok(Vec::new());
+        }
+        let mut clipper = Clipper64::new();
+        clipper.set_preserve_collinear(false);
+        clipper.add_subject(&paths(rings(subject)));
+        clipper.add_clip(&round);
+        let (tree, _open) = clipper.execute_tree(what, FillRule::NonZero)?;
+        Ok(regions_of(&tree))
+    }
+
+    /// What of `subject` these cover.
+    pub fn within(&self, subject: &[ExPolygon]) -> Result<Vec<ExPolygon>, ClipError> {
+        self.clip(subject, ClipType::Intersection)
+    }
+
+    /// What of `subject` these leave.
+    pub fn outside(&self, subject: &[ExPolygon]) -> Result<Vec<ExPolygon>, ClipError> {
+        self.clip(subject, ClipType::Difference)
+    }
+
+    /// Whether a line, closed or not, runs through any of these.
+    pub fn crossed_by(&self, line: &[Point2], closed: bool) -> Result<bool, ClipError> {
+        let mut line = line.to_vec();
+        if closed {
+            line.extend(line.first().copied());
+        }
+        let shape = [ExPolygon {
+            contour: Polygon {
+                points: line.clone(),
+            },
+            holes: Vec::new(),
+        }];
+        let round = self.round(&shape);
+        if round.is_empty() || line.len() < 2 {
+            return Ok(false);
+        }
+        let mut clipper = Clipper64::new();
+        clipper.add_open_subject(&vec![line.iter().map(|p| Point64::new(p.x, p.y)).collect()]);
+        clipper.add_clip(&round);
+        let (_closed, open) = clipper.execute_tree(ClipType::Intersection, FillRule::NonZero)?;
+        Ok(!open.is_empty())
+    }
+}
+
+/// The box round a ring.
+fn extents(ring: &Path64) -> Option<Rect64> {
+    let first = ring.first()?;
+    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
+    for p in ring {
+        (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+    }
+    Some(Rect64::new(x0, y0, x1, y1))
+}
+
 /// The box round the outer rings of `regions`, grown by `margin`.
 fn window(regions: &[ExPolygon], margin: Coord) -> Option<Rect64> {
     let mut points = regions.iter().flat_map(|region| &region.contour.points);
@@ -918,6 +1027,28 @@ mod tests {
             contour: rect(x0, y0, x1, y1),
             holes: Vec::new(),
         }]
+    }
+
+    /// What of a shape lies in or out of several, whichever of them are far
+    /// off, and lines through them.
+    #[test]
+    fn nearby_is_the_whole_clipped() {
+        let mut shapes = solid(0.0, 0.0, 10.0, 10.0);
+        shapes.extend(solid(20.0, 0.0, 30.0, 10.0));
+        let near = Nearby::new(&shapes);
+        let area = |found: &[ExPolygon]| -> f64 { found.iter().map(ExPolygon::area_mm2).sum() };
+        let across = solid(5.0, 2.0, 25.0, 4.0);
+        assert!((area(&near.within(&across).unwrap()) - 20.0).abs() < 1e-6);
+        assert!((area(&near.outside(&across).unwrap()) - 20.0).abs() < 1e-6);
+        let away = solid(12.0, 2.0, 18.0, 4.0);
+        assert!(near.within(&away).unwrap().is_empty());
+        assert!((area(&near.outside(&away).unwrap()) - 12.0).abs() < 1e-6);
+        // Closed, the line comes back through the first; open it does not.
+        let line = [(-5.0, -5.0), (15.0, -5.0), (15.0, 15.0)].map(|(x, y)| Point2::from_mm(x, y));
+        assert!(near.crossed_by(&line, true).unwrap());
+        assert!(!near.crossed_by(&line, false).unwrap());
+        assert!(Nearby::new(&[]).is_empty());
+        assert!(!Nearby::new(&[]).crossed_by(&line, true).unwrap());
     }
 
     #[test]

@@ -117,9 +117,12 @@ fn slice_made(chosen: &Chosen, made: &CalibProject) -> (String, Vec<String>) {
     (String::from_utf8(text).unwrap(), notes)
 }
 
-/// Each layer's text, from its `;LAYER_CHANGE` on.
+/// Each layer's text, from its `;LAYER_CHANGE` on (a Bambu Lab printer's
+/// `; CHANGE_LAYER`).
 fn layers(gcode: &str) -> Vec<&str> {
-    gcode.split(";LAYER_CHANGE\n").skip(1).collect()
+    let change = [";LAYER_CHANGE\n", "; CHANGE_LAYER\n"];
+    let change = change.into_iter().find(|change| gcode.contains(change));
+    gcode.split(change.unwrap()).skip(1).collect()
 }
 
 /// A layer's text before its first extruding move across.
@@ -623,7 +626,10 @@ fn wall_speeds(gcode: &str) -> Vec<(f64, Option<f64>)> {
         .map(|text| {
             let z: f64 = text
                 .lines()
-                .find_map(|line| line.strip_prefix(";Z:"))
+                .find_map(|line| {
+                    line.strip_prefix(";Z:")
+                        .or(line.strip_prefix("; Z_HEIGHT: "))
+                })
                 .unwrap()
                 .parse()
                 .unwrap();
@@ -706,6 +712,62 @@ fn the_max_flowrate_tower_speeds_its_wall_up_with_the_height() {
         for (z, speed) in by_layer.iter().skip(1) {
             let expected = edge_gcode::calib::volumetric_tower_speed(speeds.start, speeds.step, *z);
             assert_eq!(*speed, Some(expected), "{machine} at {z}");
+        }
+    }
+}
+
+/// As the reference's `test_max_flow_test_gcode.cpp`: the wall flows at each
+/// height what the dialog planned, in any layer height, past what the
+/// printer reaches there is no wall, and no limit of the filament's own is
+/// left on.
+#[test]
+fn the_max_flowrate_test_prints_the_flow_it_names_at_any_layer_height() {
+    use edge_engine::calib::max_flow;
+    for (vendor, machine) in [
+        ("Snapmaker", "Snapmaker U1 (0.4 nozzle)"),
+        ("BBL", "Bambu Lab X1 Carbon 0.4 nozzle"),
+        ("Elegoo", "Elegoo Centauri Carbon 0.4 nozzle"),
+        ("BBL", "Bambu Lab H2D 0.4 nozzle"),
+    ] {
+        let mut chosen = presets(vendor, machine);
+        for (key, value) in [
+            ("filament_max_print_speed", "30"),
+            ("filament_adaptive_flow_table", "0.2=3"),
+            ("filament_adaptive_volumetric_speed", "1"),
+        ] {
+            let value = edge_config::Value::Many(vec![value.into()]);
+            chosen.filaments[0].1.insert(key, value);
+        }
+        let settings = edge_engine::settled(&chosen, &Overrides::default(), None).unwrap();
+        let bed = bed(&settings);
+        for layer_height in [0.08, 0.2, 0.0] {
+            let mut params = CalibParams::new(CalibMode::VolumetricSpeedTower, 4.0, 60.0, 2.0);
+            params.max_flow_layer_height = layer_height;
+            let test = max_flow::plan(&settings, [4.0, 60.0, 2.0], layer_height).unwrap();
+            let named = format!("{machine}, {layer_height}: {test:?}");
+            assert!(test.valid(), "{named}");
+            let made = edge_engine::calib::max_flowrate(&params, &settings, Some(&bed)).unwrap();
+            let (gcode, notes) = slice_made(&chosen, &made);
+            // Nothing it sets goes unfollowed.
+            let sets = |note: &&String| {
+                let keys = made.process.iter().chain(&made.filament);
+                (keys.chain(&made.printer)).any(|(key, _)| note.contains(key.as_str()))
+            };
+            assert_eq!(notes.iter().find(sets), None, "{named}");
+            let by_layer = wall_speeds(&gcode);
+            let top = by_layer.last().unwrap().0;
+            assert!((top - test.height).abs() < 0.33, "{named}: {top}");
+            for (z, speed) in by_layer.iter().skip(1) {
+                assert_eq!(*speed, Some(test.speed_at(*z)), "{named} at {z}");
+                // What saving the result makes of this height; the last
+                // layer's top can stand over the tower's.
+                if *z > test.height {
+                    continue;
+                }
+                let said = max_flow::result(&test, Some(*z), 0.0).unwrap().failed;
+                assert!((said - speed.unwrap() * test.mm3_per_mm).abs() < 1e-9);
+                assert!(said <= test.reachable * 1.02, "{named} at {z}: {said}");
+            }
         }
     }
 }

@@ -51,8 +51,8 @@ pub use concentric::{Follow, LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;
 pub use curves::Curve;
 pub use fill::{
-    FillError, FillParams, Frame, GapFillTarget, SolidLines, SurfaceCentre, append_parts, fill,
-    fill_from, fill_layer, fill_under_tops, fill_within,
+    Closed, FillError, FillParams, Frame, GapFillTarget, SolidLines, SurfaceCentre, append_parts,
+    fill, fill_from, fill_layer, fill_under_tops, fill_within,
 };
 pub use graded::{Graded, GradedFields, GradedLayer, GradedMode, GradedObject, Gradient};
 pub use growth::{Growth, GrowthDirection};

@@ -14,6 +14,7 @@
 # language until a pin bump brings catalogs that have them.
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
+Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707
 The current layer height is 0.1 mm or below. Enabling Subdivide Mixing Layers may cause the subdivided layer height to fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:2841
 Subdivide Mixing Layers is enabled. At a layer height of 0.1 mm or below, the subdivided layer height may fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:3075
 Cannot enable both Variable Layer Height and Subdivide Mix Layer.	GUI/Plater.cpp:22433
@@ -907,6 +908,40 @@ A saved set of support settings. Applying one copies its values into the current
 - none -	GUI/Tab.cpp:4890
 Name for this support set:	GUI/Tab.cpp:4936
 
+# "Max flowrate" and "Save max flowrate result" (calib.js, max-flow.js,
+# flow-curves.js, src/api/max_flow.rs).
+Save max flowrate result	GUI/MaxFlowResultDialog.cpp:67
+Save to filament	GUI/MaxFlowResultDialog.cpp:97
+Measure from the bed to where the wall first turns rough, thin or gappy.	GUI/MaxFlowResultDialog.cpp:100
+Height where the wall starts to fail	GUI/MaxFlowResultDialog.cpp:101
+The very last line always thins out. That is how the wall ends, not a failure.	GUI/MaxFlowResultDialog.cpp:104
+The wall is good up to the top	GUI/MaxFlowResultDialog.cpp:105
+Saved below the flow where the wall fails. The first bad spot is easy to miss, and spools, temperature and long prints vary.	GUI/MaxFlowResultDialog.cpp:108
+Safety margin	GUI/MaxFlowResultDialog.cpp:110
+Stock preset, save as	GUI/MaxFlowResultDialog.cpp:127
+There is no max flowrate test to save yet. Start one with Calibration > Max flowrate and print it first.	GUI/MaxFlowResultDialog.cpp:202
+This wall is %1% mm high.	GUI/MaxFlowResultDialog.cpp:279
+ (%1% mm/s for a %2% mm line)	GUI/MaxFlowResultDialog.cpp:285
+Good up to at least %1%%2%	GUI/MaxFlowResultDialog.cpp:287
+Fails at %1%, saves %2%%3%	GUI/MaxFlowResultDialog.cpp:288
+The printer was the limit here, not the filament, so the filament may take more.	GUI/MaxFlowResultDialog.cpp:290
+The filament may take more. A test with a higher end shows how much.	GUI/MaxFlowResultDialog.cpp:291
+Also raise Max volumetric speed to this (it is %1% and still applies)	GUI/MaxFlowResultDialog.cpp:298
+Also lower Max volumetric speed to this (it is %1%)	GUI/MaxFlowResultDialog.cpp:299
+As the only row it applies at every layer height. A second test at another height adds the next row.	GUI/MaxFlowResultDialog.cpp:306
+%1% already has a row for %2% mm layers: %3%. Replace it with %4%?	GUI/MaxFlowResultDialog.cpp:339
+%1% could not be saved.	GUI/MaxFlowResultDialog.cpp:394
+Saved to %1%: at least %2% at %3% mm layers	GUI/MaxFlowResultDialog.cpp:400
+Saved to %1%: %2% at %3% mm layers	GUI/MaxFlowResultDialog.cpp:400
+The flow rises with the height of the wall. Print it at two or three layer heights, for example 0.08, 0.2 and 0.28 mm. Where the filament cannot keep up, the wall turns rough and thin, with gaps or a dull surface. Measure the height where that starts, from the bed.	GUI/calib_dlg.cpp:639
+Already printed?	GUI/calib_dlg.cpp:651
+Save result	GUI/calib_dlg.cpp:652
+The layer height must be between %1% and %2% mm.	GUI/calib_dlg.cpp:693
+At %1% mm layers this printer reaches about %2% mm³/s. Choose a lower start.	GUI/calib_dlg.cpp:757
+At %1% mm layers this printer reaches about %2% mm³/s. The test stops there.	GUI/calib_dlg.cpp:757
+At %1% mm layers this printer reaches about %2% mm³/s.	GUI/calib_dlg.cpp:761
+From a test	GUI/FlowTableField.cpp:141
+Adds the result of a Calibration > Max flowrate print, for the layer height it was printed with.	GUI/FlowTableField.cpp:143
 # "Max flow by layer height" and "Flow Compensation Model"
 # (flow-curves.js, src/api/settings/flow_curves.rs).
 Speed at %1% mm line	GUI/FlowTableField.cpp:158

@@ -77,7 +77,7 @@ mod reach;
 mod refusal;
 mod regions;
 mod reserved;
-mod resin_rim;
+mod resin_wells;
 mod scene;
 pub mod seam_paint;
 mod sequential;

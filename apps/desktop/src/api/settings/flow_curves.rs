@@ -34,9 +34,20 @@ fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 /// A number with at most this many places.
-fn short(number: f64, places: i32) -> String {
+pub(in crate::api) fn short(number: f64, places: i32) -> String {
     let scale = 10f64.powi(places);
     plain((number * scale).round() / scale)
+}
+
+/// The section of a line this wide at a layer height; one no wider than high
+/// is taken as an ellipse (`extrusion_line_area`).
+pub(in crate::api) fn line_area(width: f64, height: f64) -> f64 {
+    let round = std::f64::consts::FRAC_PI_4;
+    if width > height {
+        height * (width - height * (1.0 - round))
+    } else {
+        round * width * height
+    }
 }
 
 /// What a filament's table is shown against: the outer wall's line and the
@@ -76,16 +87,9 @@ impl Beside {
         }
     }
 
-    /// The plastic of a mm of line at this layer height; a line no wider
-    /// than high is taken as an ellipse (`extrusion_line_area`).
+    /// The plastic of a mm of line at this layer height.
     fn area(&self, height: f64) -> f64 {
-        let round = std::f64::consts::FRAC_PI_4;
-        let area = if self.width > height {
-            height * (self.width - height * (1.0 - round))
-        } else {
-            round * self.width * height
-        };
-        area * self.ratio
+        line_area(self.width, height) * self.ratio
     }
 
     fn shown<'a>(&'a self, table: &'a FlowTable) -> &'a FlowTable {

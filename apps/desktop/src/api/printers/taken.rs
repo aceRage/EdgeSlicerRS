@@ -1,0 +1,182 @@
+//! The process settings a project takes along to another printer
+//! (PresetBundle.cpp `capture_print_settings_carry`,
+//! `select_print_carry_target`, `apply_print_settings_carry`; which of them
+//! go along is `edge_config::carry`). They are set over the process the
+//! project is put on, so each is given back by its own reset and all of them
+//! by the one in the title bar.
+
+use std::collections::BTreeMap;
+
+use edge_config::{Settings, Value as Setting, carry};
+use serde_json::Value;
+
+use super::super::settings::{kept::set_over, overrides};
+use super::super::{Choices, File, Session, i18n, presets::Offered};
+
+/// What the last change of printer took along in a project
+/// (`m_print_carry_*`).
+#[derive(Clone, Debug, Default)]
+pub(in crate::api) struct Taken {
+    /// The process the values first came from, which the project goes back
+    /// to on a printer it fits.
+    origin: Option<String>,
+    /// The process they were set over. On another since, picked by hand, the
+    /// project starts afresh from that one.
+    onto: Option<String>,
+    /// Those that did not go with the rest there, and what stands in their
+    /// place: they are tried again on the next printer while that stands.
+    put_off: BTreeMap<String, (Setting, Option<Setting>)>,
+    /// The process the project was last on with each printer.
+    last: BTreeMap<String, String>,
+    /// How many were set, from which process, and whether the nozzles are of
+    /// another size.
+    said: Option<(usize, String, bool)>,
+    /// What was set over the project's own settings when it left them for a
+    /// printer of the list: set again when it goes back to them.
+    own: Option<BTreeMap<String, String>>,
+}
+
+impl Taken {
+    pub(in crate::api) fn own(&self) -> Option<&BTreeMap<String, String>> {
+        self.own.as_ref()
+    }
+
+    /// The sentence the reference shows in the status line (Tab.cpp
+    /// `Tab::select_preset`), while the project is on the process they were
+    /// set over.
+    pub(in crate::api) fn json(&self, choices: &Choices) -> Value {
+        let on = self.onto.is_some() && self.onto == choices.process;
+        let Some((count, from, other_size)) = self.said.as_ref().filter(|_| on) else {
+            return Value::Null;
+        };
+        let mut said = match count {
+            1 => i18n::fill(
+                &i18n::tr("Kept 1 process setting from \"%1%\" (revertable)."),
+                &[from],
+            ),
+            _ => i18n::fill(
+                &i18n::tr("Kept %1% process settings from \"%2%\" (revertable)."),
+                &[&count.to_string(), from],
+            ),
+        };
+        if *other_size {
+            said.push(' ');
+            said += &i18n::tr("Line widths and layer heights follow the new nozzle size.");
+        }
+        said.into()
+    }
+}
+
+/// A project's process as it leaves a printer (`PrintSettingsCarry`).
+pub(super) struct Leaving {
+    settings: Settings,
+    process: String,
+    printer: Option<String>,
+    taken: Taken,
+}
+
+fn sizes(printer: &Settings) -> Vec<f64> {
+    let sizes = printer.floats("nozzle_diameter").ok().flatten();
+    sizes.unwrap_or_default().into_iter().flatten().collect()
+}
+
+impl Leaving {
+    /// The process to put the project on: the one the values came from, else
+    /// the one it was last on with this printer, where they fit it.
+    pub(super) fn process_on(&self, machine: &str, offered: &Offered) -> Option<String> {
+        let all = offered.all_processes();
+        let wanted = [self.taken.origin.as_ref(), self.taken.last.get(machine)];
+        let mut wanted = wanted.into_iter().flatten();
+        wanted.find(|name| all.contains(&name.as_str())).cloned()
+    }
+}
+
+impl Session {
+    /// The process of a project that goes to another printer, with all that
+    /// is set over it; none where nothing says what it is.
+    pub(super) fn leaving(
+        &self,
+        choices: &Choices,
+        file: Option<&File>,
+        process: Option<&str>,
+        printer: Option<String>,
+        taken: &Taken,
+    ) -> Option<Leaving> {
+        let basis = self.basis(choices, file).ok()?;
+        let over = overrides(choices, &basis);
+        let settled = edge_engine::settled(&basis.chosen, &over, basis.project.as_deref());
+        let mut settings = settled.ok()?;
+        let process = process?.to_owned();
+        let mut taken = taken.clone();
+        if taken.onto.as_ref() == Some(&process) {
+            for (key, (wanted, placed)) in &taken.put_off {
+                let same = match (settings.get(key), placed) {
+                    (Some(now), Some(placed)) => edge_config::user::same(now, placed),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if same {
+                    settings.insert(key.clone(), wanted.clone());
+                }
+            }
+        } else {
+            taken.origin = Some(process.clone());
+        }
+        if !choices.from_presets {
+            taken.own = Some(choices.over.clone());
+        }
+        Some(Leaving {
+            settings,
+            process,
+            printer,
+            taken,
+        })
+    }
+
+    /// What is set over the process the project is put on, `to` being the
+    /// choices with nothing set over it yet.
+    pub(super) fn arriving(
+        &self,
+        leaving: Leaving,
+        to: &Choices,
+        file: Option<&File>,
+    ) -> Result<(BTreeMap<String, String>, Taken), String> {
+        let basis = self.basis(to, file)?;
+        let over = overrides(to, &basis);
+        let there = edge_engine::settled(&basis.chosen, &over, basis.project.as_deref())
+            .map_err(|failure| failure.to_string())?;
+        let model = |settings: &Settings| settings.text("printer_model").map(str::to_owned);
+        let (old, new) = (model(&leaving.settings), model(&there));
+        let same_size = carry::same_nozzle_size(&sizes(&leaving.settings), &sizes(&there));
+        let carried = carry::carry(
+            &leaving.settings,
+            &there,
+            &there,
+            same_size,
+            old.is_none() || old == new,
+        );
+        let over = set_over(&there, &carried.set);
+        let mut keys: Vec<&str> = over
+            .keys()
+            .map(|name| name.split('#').next().unwrap_or(name))
+            .collect();
+        keys.dedup();
+        let mut taken = leaving.taken;
+        if let Some(printer) = leaving.printer {
+            taken.last.insert(printer, leaving.process.clone());
+        }
+        taken.said = (!keys.is_empty()).then_some((keys.len(), leaving.process, !same_size));
+        taken.onto.clone_from(&to.process);
+        taken.put_off = (carried.put_off.into_iter())
+            .map(|(key, wanted)| {
+                let placed = there.get(&key).cloned();
+                (key, (wanted, placed))
+            })
+            .collect();
+        Ok((over, taken))
+    }
+}
+
+#[cfg(test)]
+#[path = "taken/tests.rs"]
+mod tests;

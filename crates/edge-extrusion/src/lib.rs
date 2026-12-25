@@ -514,6 +514,10 @@ pub struct ExtrusionLoop {
     /// compensation was measured at (the reference's
     /// `ExtrusionLoop::circle_compensation`).
     pub circle_compensation: bool,
+    /// Closed right up to where it starts, whatever `seam_gap` is: a wall
+    /// along a resin well, which would leak through the gap (the
+    /// reference's `Layer::borders_resin_well`).
+    pub no_seam_gap: bool,
     /// How the wall is laid among others half a layer up.
     pub brick: Brick,
 }
@@ -684,6 +688,7 @@ mod tests {
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,
+            no_seam_gap: false,
             polygon: square,
             role: Role::ExternalPerimeter,
             is_hole: false,

@@ -62,6 +62,7 @@ fn contoured() -> (ExtrusionPath, Arc<Profile>, ExtrusionLoop, Arc<Profile>) {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        no_seam_gap: false,
         brick: Default::default(),
     };
     let wall_heights = vec![-0.05; round.len()];

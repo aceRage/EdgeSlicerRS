@@ -106,6 +106,7 @@ mod tests {
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: circle,
+            no_seam_gap: false,
             polygon: Polygon {
                 points: [(x, 0.0), (x + side, 0.0), (x + side, side), (x, side)]
                     .map(|(x, y)| Point2::from_mm(x, y))

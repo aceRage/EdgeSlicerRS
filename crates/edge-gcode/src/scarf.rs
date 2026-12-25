@@ -966,7 +966,7 @@ impl Writer<'_> {
         };
         let made = sloped(
             runs,
-            arc::tolerance(s.seam_gap),
+            arc::tolerance(crate::gap_of(s, wall)),
             slope_mm,
             arc::tolerance(slope_mm / scarf.steps as f64),
             start_ratio,

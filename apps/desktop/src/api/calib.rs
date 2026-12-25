@@ -101,11 +101,20 @@ fn params(args: &Value) -> Result<CalibParams, String> {
         };
     }
     if mode == CalibMode::VolumetricSpeedTower {
-        // MaxVolumetricSpeed_Test_Dlg::on_start.
+        // MaxVolumetricSpeed_Test_Dlg::on_start; the layer height is
+        // checked against the printer by `max_flow::checked`, where one
+        // that is no height fits no printer.
         let (start, end, step) = (number("start"), number("end"), number("step"));
         return match (start, end, step) {
             (Ok(start), Ok(end), Ok(step)) if start > 0.0 && step > 0.0 && end >= start + step => {
-                Ok(CalibParams::new(mode, start, end, step))
+                let mut params = CalibParams::new(mode, start, end, step);
+                if args.get("layer_height").is_some() {
+                    params.max_flow_layer_height = number("layer_height")
+                        .ok()
+                        .filter(|height| *height > 0.0)
+                        .unwrap_or(f64::NAN);
+                }
+                Ok(params)
             }
             _ => Err(super::i18n::tr(
                 "Please input valid values:\nstart > 0\nstep >= 0\nend > start + step",
@@ -539,7 +548,9 @@ impl Session {
 
     /// The settings a calibration made now would start from: the shown
     /// project's presets and what is set over them.
-    fn calibration_settings(&self) -> Result<(super::Choices, edge_config::Settings), String> {
+    pub(super) fn calibration_settings(
+        &self,
+    ) -> Result<(super::Choices, edge_config::Settings), String> {
         let choices = {
             let state = lock(&self.state);
             let mut choices = state.projects[state.active_index()].choices.clone();
@@ -553,6 +564,8 @@ impl Session {
         let basis = self.basis(&choices, None)?;
         let set = settings::overrides(&choices, &basis);
         let settled = edge_engine::settled(&basis.chosen, &set, None).map_err(|e| e.to_string())?;
+        // With the flows its process is said to have values for.
+        let settled = edge_engine::with_flows(&settled, &basis.chosen, &set);
         Ok((choices, settled))
     }
 
@@ -689,6 +702,7 @@ impl Session {
         let set = settings::overrides(&choices, &basis);
         let settled = edge_engine::settled(&basis.chosen, &set, None).map_err(|e| e.to_string())?;
         let bed = super::bed_of(&settled).map(edge_engine::Bed::of);
+        let mut max_flow_test = None;
         let made = match (flow, &params) {
             (Some(test), _) => {
                 edge_engine::calib::flow_rate(test, &settled, &calib_dir, bed.as_ref())
@@ -706,6 +720,8 @@ impl Session {
                     edge_engine::calib::retraction(params, &settled, &calib_dir, bed.as_ref())
                 }
                 CalibMode::VolumetricSpeedTower => {
+                    let settled = edge_engine::with_flows(&settled, &basis.chosen, &set);
+                    max_flow_test = Some(super::max_flow::checked(params, &settled)?);
                     edge_engine::calib::max_flowrate(params, &settled, bed.as_ref())
                 }
                 CalibMode::VfaTower => {
@@ -737,7 +753,7 @@ impl Session {
         .map_err(|e| e.to_string())?;
 
         // The reference's notifications while it made the test.
-        let notes: Vec<String> = made
+        let mut notes: Vec<String> = made
             .notes
             .iter()
             .map(|(said, value)| {
@@ -748,6 +764,14 @@ impl Session {
                 )
             })
             .collect();
+        // Kept, so that its result can be saved after the print.
+        if let Some(test) = max_flow_test
+            && let Err(error) = self.max_flow_made(test, &choices, &settled)
+        {
+            notes.push(format!(
+                "The test is not in the list \"Save result\" offers, which could not be written: {error}"
+            ));
+        }
         let mut state = lock(&self.state);
         let shown = state.active_index();
         let at = if state.projects[shown].blank() {

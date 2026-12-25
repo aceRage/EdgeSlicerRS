@@ -463,16 +463,19 @@ fn what_is_set_goes_with_the_project_to_another_printer_by_its_name() {
     now[1] = "333".into();
     // The High flow place, not the E3D's nor the right extruder's.
     assert_eq!(sliced_with(&session, id, "outer_wall_speed"), now);
+    // Its first extruder's two flows, by their names.
     select(&session, id, U1);
     assert_eq!(
         &sliced_with(&session, id, "outer_wall_speed")[..2],
-        ["200", "333"]
+        [was[0].as_str(), "333"]
     );
     // A printer without the flow: left out, and not counted.
     select(&session, id, A1);
     let plain = ask(&session, "process", json!({ "project": id }));
     if plain["flows"].is_null() {
-        assert_eq!((&plain["set"], &plain["changed"]), (&json!({}), &json!(0)));
+        let names = plain["set"].as_object().unwrap();
+        assert!(names.keys().all(|name| !name.contains('#')), "{names:?}");
+        assert_eq!(plain["changed"], names.len());
         assert!(!sliced_with(&session, id, "outer_wall_speed").contains(&"333".to_owned()));
     }
 }

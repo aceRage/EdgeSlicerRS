@@ -1980,6 +1980,7 @@ impl InfillSettings {
             seam_gap: self.seam_gap,
         };
         Ok(FillParams {
+            closed: None,
             side_by_side: self.side_by_side,
             octree_crossing: self.octree_crossing,
             // For a gyroid alone, so that two regions of another pattern

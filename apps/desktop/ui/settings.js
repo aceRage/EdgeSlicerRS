@@ -953,16 +953,15 @@ async function showSettings(book) {
   if (project.id !== activeId() || !takeAnswer(book, answer, asked)) return;
   book.page = kept(project.id)[`${book.kind}Page`] || book.page;
   // Another preset under what was set by hand: said as the reference says
-  // it when a change of printer carries the changed settings over
-  // (Tab.cpp `apply_print_settings_carry`).
+  // it when a change of printer carries the process settings over (Tab.cpp
+  // `select_preset`; the sentence is the session's).
   const whose = `${project.id}:${book.filament}`;
   const before = book.seen.get(whose);
   // (A change of the preset itself is said by Presets.beforeLeaving.)
   if (before !== undefined && before !== answer.name && before && answer.changed > 0) {
     const n = answer.changed;
     if (book.kind === 'process') {
-      say(n === 1 ? fmt(t('Kept 1 process setting from "%1%" (revertable).'), before)
-        : fmt(t('Kept %1% process settings from "%2%" (revertable).'), n, before));
+      if (answer.taken) say(answer.taken);
     } else if (book.kind === 'filament') {
       say(n === 1 ? fmt(t('Kept 1 modified filament setting from "%1%" (revertable).'), before)
         : fmt(t('Kept %1% modified filament settings from "%2%" (revertable).'), n, before));

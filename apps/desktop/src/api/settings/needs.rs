@@ -244,6 +244,13 @@ impl Pass<'_> {
                     }
                 }
             }
+            // "A stored depth of 0 is from when it meant off; choosing a
+            // mode shows the depth it is cut with."
+            "resin_well_mode"
+                if !self.is("resin_well_mode", "off") && self.number("resin_rim_layers") <= 0.0 =>
+            {
+                self.set("resin_rim_layers", "3");
+            }
             "enable_prime_tower" => {
                 let tower = self.on("enable_prime_tower");
                 if !tower

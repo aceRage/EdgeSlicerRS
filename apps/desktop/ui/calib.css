@@ -37,9 +37,20 @@
 .calib-tick > span { color: var(--text-1); }
 /* A label then two numbers with units ("X Start / End: "). */
 .calib-field:has(> input + span + input) { grid-template-columns: minmax(120px, auto) 1fr auto 1fr auto; }
+/* Fields under one another in one column, whatever their labels and units. */
+.calib-lined .calib-field { grid-template-columns: minmax(0, 11fr) minmax(0, 13fr) 3.5em; }
 /* Start and end side by side (cornering). */
 .calib-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
 .calib-pair .calib-field { grid-template-columns: auto 1fr auto; }
 .calib-note { white-space: pre-line; margin: 0; font-size: var(--size-label); }
 /* What the dialog cannot take as it stands (the stringing grid's range note). */
 .calib-note.calib-warn { color: var(--danger); }
+.calib-printed { align-items: center; color: var(--text-2); }
+
+/* "Save max flowrate result" (max-flow.js). */
+.flow-dialog { width: min(600px, calc(100vw - 32px)); }
+.flow-measured { display: grid; gap: var(--space-2); }
+.flow-measured .calib-field, .flow-dialog .calib-field:not(.calib-tick) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 2em; }
+.flow-measured select { width: 100%; min-width: 0; }
+.calib-lined .calib-field > :last-child, .flow-dialog .calib-field > :last-child { white-space: nowrap; }
+.flow-result { margin: 0; font-weight: 600; }

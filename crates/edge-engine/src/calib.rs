@@ -19,6 +19,7 @@ use edge_gcode::{AdvanceFirmware, Calibration, CalibrationKind};
 use crate::{Bed, CutOptions, Failure, Model, Reach, Transform};
 
 pub mod ironing_flow;
+pub mod max_flow;
 pub mod stringing;
 pub use stringing::GridParams;
 
@@ -69,6 +70,9 @@ pub struct CalibParams {
     /// "VFA": the layer height the tower prints at (0: half the nozzle),
     /// which the dialog may lower (`vfa_layer_height`).
     pub vfa_layer_height: f64,
+    /// "Max flowrate": the layer height the wall prints in, 0 for 0.8
+    /// nozzle (`max_flow_layer_height`).
+    pub max_flow_layer_height: f64,
     /// "VFA": the model sized to the nozzle (`nozzle_based_resize`).
     pub nozzle_based_resize: bool,
     /// Input shaping: the frequencies from and to, of X and of Y
@@ -109,6 +113,7 @@ impl CalibParams {
             speeds: Vec::new(),
             handles: Vec::new(),
             vfa_layer_height: 0.0,
+            max_flow_layer_height: 0.0,
             nozzle_based_resize: true,
             freq_x: (0.0, 1.0),
             freq_y: (0.0, 1.0),
@@ -1043,9 +1048,10 @@ fn raised_max_layer_height(
 
 /// "Max flowrate" (Plater.cpp `calib_max_vol_speed`): the speed test
 /// structure, narrowed to the bed when wider, one wall 1.75 nozzles wide in
-/// layers of 0.8 nozzle, printed as a vase; cut to `(end - start + 1) /
-/// step` mm. The slice then speeds the outer wall up with the height so
-/// that it melts `start` mm³/s at the bed and `step` more each mm
+/// layers of 0.8 nozzle or as thin as asked, printed as a vase; cut to
+/// `(end - start + 1) / step` mm, or where the printer reaches its limit
+/// ([`max_flow::plan`]). The slice then speeds the outer wall up with the
+/// height so that it melts `start` mm³/s at the bed and `step` more each mm
 /// (`edge_gcode::calib::volumetric_tower_speed`). `settings` are those the
 /// project starts from.
 pub fn max_flowrate(
@@ -1053,6 +1059,17 @@ pub fn max_flowrate(
     settings: &Settings,
     bed: Option<&Bed>,
 ) -> Result<CalibProject, Failure> {
+    let test = max_flow::plan(
+        settings,
+        [params.start, params.end, params.step],
+        params.max_flow_layer_height,
+    )?;
+    if test.mm3_per_mm <= 0.0 {
+        return Err("Max flowrate: the line lays no plastic (filament_flow_ratio is 0)".into());
+    }
+    if !test.valid() {
+        return Err("Max flowrate: the printer does not reach the start of the test".into());
+    }
     let mesh = edge_mesh::stl::parse(SPEED_TEST_STRUCTURE)
         .map_err(|error| format!("the speed test structure could not be read: {error}"))?;
     let mut model = Model::new();
@@ -1074,29 +1091,30 @@ pub fn max_flowrate(
     if narrow < 1.0 {
         scale_object(&mut model, bed, [narrow, 1.0, 1.0])?;
     }
-    let nozzle = nozzle_diameter(settings)?;
-    let line_width = nozzle * 1.75;
-    let layer_height = nozzle * 0.8;
+    // From here `apply_max_flow_test_config` (MaxFlowTest.cpp).
     let mut printer = Vec::new();
-    printer.extend(raised_max_layer_height(settings, layer_height)?);
+    printer.extend(raised_max_layer_height(settings, test.layer_height)?);
     printer.push(("resonance_avoidance".to_owned(), "0".to_owned()));
     // Orca #13658: never lower the filament's own limit.
     let max_volumetric = filament_number(settings, "filament_max_volumetric_speed", 0)?;
-    let filament = vec![
+    let mut filament = vec![
         (
             "filament_max_volumetric_speed".to_owned(),
             written(max_volumetric.max(200.0)),
         ),
         ("slow_down_layer_time".to_owned(), "0".to_owned()),
     ];
+    lift_speed_limit(settings, &mut filament)?;
+    lift_flow_limit(settings, &mut filament);
     let mut process = Vec::new();
-    let line_width_text = written(line_width);
-    let layer_height_text = written(layer_height);
+    let line_width_text = written(test.line_width);
+    let layer_height_text = written(test.layer_height);
     set_on_object(
         &mut model,
         bed,
         &[
             ("enable_overhang_speed", "0"),
+            ("enable_height_slowdown", "0"),
             ("wall_loops", "1"),
             ("alternate_extra_wall", "0"),
             ("top_shell_layers", "0"),
@@ -1114,24 +1132,17 @@ pub fn max_flowrate(
     process.extend(pairs(&[
         ("timelapse_type", "0"),
         ("spiral_mode", "1"),
+        ("spiral_starting_flow_ratio", "1"),
         ("max_volumetric_extrusion_rate_slope", "0"),
     ]));
-    // Cut the top: `(end - start + 1) / step` mm.
-    let height = (params.end - params.start + 1.0) / params.step;
-    if height < height_of(&model, bed)? {
-        cut(&mut model, bed, height, Keep::Lower)?;
+    if test.height < height_of(&model, bed)? {
+        cut(&mut model, bed, test.height, Keep::Lower)?;
     }
-    // The volumetric speeds as the outer wall's speeds: over the plastic
-    // the line lays per mm, at the filament's flow ratio.
-    let flow_ratio = filament_number(settings, "filament_flow_ratio", 0)?;
-    let mm3_per_mm = line_mm3_per_mm(line_width, layer_height) * flow_ratio;
-    if mm3_per_mm <= 0.0 {
-        return Err("Max flowrate: the line lays no plastic (filament_flow_ratio is 0)".into());
-    }
+    // The volumetric speeds as the outer wall's speeds.
     let mut speeds = params.clone();
-    speeds.start = params.start / mm3_per_mm;
-    speeds.end = params.end / mm3_per_mm;
-    speeds.step = params.step / mm3_per_mm;
+    speeds.start = params.start / test.mm3_per_mm;
+    speeds.end = params.end / test.mm3_per_mm;
+    speeds.step = params.step / test.mm3_per_mm;
     Ok(CalibProject {
         name: "Max volumetric speed test".to_owned(),
         model,
@@ -1141,6 +1152,26 @@ pub fn max_flowrate(
         params: Some(speeds),
         notes: Vec::new(),
     })
+}
+
+/// A test that prints at speeds of its own is not held back by the
+/// filament's max print speed (PresetFlowVariant.hpp
+/// `calib_lift_filament_speed_limits`): only a limit it has.
+fn lift_speed_limit(settings: &Settings, filament: &mut Set) -> Result<(), Failure> {
+    if filament_number(settings, "filament_max_print_speed", 0)? > 0.0 {
+        filament.push(("filament_max_print_speed".to_owned(), "0".to_owned()));
+    }
+    Ok(())
+}
+
+/// One that raises the max volumetric speed out of the way leaves the flow
+/// by layer height out too (`calib_lift_filament_flow_limits`).
+fn lift_flow_limit(settings: &Settings, filament: &mut Set) {
+    let key = "filament_adaptive_volumetric_speed";
+    let on = settings.texts(key).and_then(<[String]>::first);
+    if on.is_some_and(|on| on.trim() == "1") {
+        filament.push((key.to_owned(), "0".to_owned()));
+    }
 }
 
 /// The VFA tower's base: blocks of 5 mm, each 25 layers of 0.2 mm, made
@@ -1265,6 +1296,7 @@ pub fn vfa(
     }
     let mut process = pairs(&[
         ("enable_overhang_speed", "0"),
+        ("enable_height_slowdown", "0"),
         ("timelapse_type", "0"),
         ("wall_loops", "1"),
         ("alternate_extra_wall", "0"),
@@ -1294,6 +1326,8 @@ pub fn vfa(
         own.insert(0, ("layer_height", layer_height_text.as_str()));
     }
     set_on_object(&mut model, bed, &own, &mut process)?;
+    let mut filament = pairs(&[("slow_down_layer_time", "0")]);
+    lift_speed_limit(settings, &mut filament)?;
     let mut made = params.clone();
     made.vfa_layer_height = if params.nozzle_based_resize {
         layer_height
@@ -1304,7 +1338,7 @@ pub fn vfa(
         name: "VFA test".to_owned(),
         model,
         process,
-        filament: pairs(&[("slow_down_layer_time", "0")]),
+        filament,
         printer: pairs(&[("resonance_avoidance", "0")]),
         params: Some(made),
         notes: Vec::new(),
@@ -1419,10 +1453,12 @@ pub fn input_shaping(
         ("slow_down_min_speed", "0"),
         ("slow_down_for_layer_cooling", "0"),
     ]);
+    lift_speed_limit(settings, &mut filament)?;
     pressure_advance_if_off(settings, &mut filament)?;
     let (speed, acceleration) = motion_limits(settings, 200.0, 20000.0)?;
     process.extend(pairs(&[
         ("enable_overhang_speed", "0"),
+        ("enable_height_slowdown", "0"),
         // A 100% factor sends Klipper MINIMUM_CRUISE_RATIO=0 with every
         // acceleration change, for the whole test.
         ("accel_to_decel_enable", "1"),
@@ -1550,10 +1586,13 @@ pub fn cornering(
         "filament_max_volumetric_speed".to_owned(),
         written(max_volumetric.max(200.0)),
     ));
+    lift_speed_limit(settings, &mut filament)?;
+    lift_flow_limit(settings, &mut filament);
     pressure_advance_if_off(settings, &mut filament)?;
     let (speed, acceleration) = motion_limits(settings, 200.0, 2000.0)?;
     process.extend(pairs(&[
         ("enable_overhang_speed", "0"),
+        ("enable_height_slowdown", "0"),
         ("timelapse_type", "0"),
         ("wall_loops", "1"),
         ("top_shell_layers", "0"),
