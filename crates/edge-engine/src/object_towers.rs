@@ -126,6 +126,12 @@ pub(crate) struct Placed {
     pub at: Option<[f64; 2]>,
     /// The ground it is thought to take there, brim included.
     pub outline: Polygon,
+    /// Where it was dragged to, when it can't stand there.
+    pub asked: Option<[f64; 2]>,
+    pub size: edge_tower::Size,
+    pub height: f64,
+    /// The middle of its copy's box, which it is dragged from.
+    pub middle: [f64; 2],
 }
 
 /// The plate's towers, in the project's order of the copies.
@@ -578,6 +584,7 @@ pub(crate) fn plan(
         let mm = |p: Point2| [unscaled(p.x), unscaled(p.y)];
         let middle = Box2::of(&hulls[at]).middle();
         let mut placed: Option<(Point2, Polygon)> = None;
+        let mut asked = None;
         if wish.offset.iter().any(|by| by.abs() > 1e-4) {
             let by = Point2::from_mm(wish.offset[0], wish.offset[1]);
             let anchor = Point2 {
@@ -587,6 +594,7 @@ pub(crate) fn plan(
             match clear_at(anchor)? {
                 Some((outline, _)) => placed = Some((anchor, outline)),
                 None => {
+                    asked = Some(mm(anchor));
                     plan.warnings.push((at, Trouble::MovedAside));
                 }
             }
@@ -639,6 +647,10 @@ pub(crate) fn plan(
             copy: at,
             at: anchor,
             outline,
+            asked,
+            size,
+            height,
+            middle: mm(middle),
         });
     }
     Ok(plan)

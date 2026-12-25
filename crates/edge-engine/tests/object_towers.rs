@@ -806,3 +806,69 @@ fn the_arrange_button_leaves_room_for_the_towers() {
     }
     assert!(!done.warnings.iter().any(|said| said.contains("tower")));
 }
+
+/// What is drawn on the plate before anything is sliced: the towers where
+/// the slice then lays them, and where one was dragged to and can't stand.
+#[test]
+fn the_towers_planned_are_those_laid() {
+    type Told = &'static [(&'static str, &'static str)];
+    let moved: Told = &[
+        ("prime_tower_offset_x", "-10"),
+        ("prime_tower_offset_y", "25"),
+    ];
+    let onto: Told = &[("prime_tower_offset_x", "1")];
+    // The U1's head needs more room than there is where it is dragged to.
+    for (printer, own, rejected) in [
+        (&U1, &[][..], false),
+        (&U1, moved, true),
+        (&X1C, &[], false),
+        (&X1C, moved, false),
+        (&X1C, onto, true),
+    ] {
+        let objects = dragged(printer.tall, own);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blocks.3mf");
+        project(&path, &objects);
+        let (chosen, overrides) = told(printer, "");
+        let job = || {
+            let loaded = Model::open(&path).unwrap().place(None).unwrap();
+            edge_engine::prepare(loaded, &chosen, &overrides).unwrap()
+        };
+        let planned = edge_engine::planned_towers(job()).unwrap();
+        let laid = edge_engine::slice(job(), &Unwatched).unwrap().own_towers();
+        assert_eq!(planned.len(), 2);
+        assert_eq!(laid.len(), 2);
+        assert_eq!([planned[0].object, planned[1].object], [0, 1]);
+        assert!((planned[0].middle[0] - 70.0).abs() < 1e-6, "{planned:?}");
+        assert_eq!(planned[0].rejected, rejected);
+        assert!(!planned[1].rejected);
+        if own == onto {
+            assert_eq!(planned[0].corner, [71.0, 70.0]);
+        }
+        for (planned, laid) in planned.iter().zip(&laid).filter(|(one, _)| !one.rejected) {
+            for axis in [0, 1] {
+                let ground = planned.ground.iter().map(|p| p[axis]);
+                // The plan goes by a size worked out beforehand, a little
+                // larger; the slice's reaches to the outside of its lines.
+                let least = ground.clone().fold(f64::MAX, f64::min);
+                let most = ground.fold(f64::MIN, f64::max);
+                let off = [laid.ground[axis] - least, laid.ground[axis + 2] - most];
+                assert!((-0.3..1.5).contains(&off[0]), "{off:?}");
+                assert!((-3.0..0.3).contains(&off[1]), "{off:?}");
+            }
+        }
+    }
+    // By layer, or without the setting, there are none.
+    for set in [
+        r#""print_sequence": "by layer""#,
+        r#""prime_tower_per_object": "0""#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blocks.3mf");
+        project(&path, &dragged(U1.tall, &[]));
+        let (chosen, overrides) = told(&U1, set);
+        let loaded = Model::open(&path).unwrap().place(None).unwrap();
+        let job = edge_engine::prepare(loaded, &chosen, &overrides).unwrap();
+        assert_eq!(edge_engine::planned_towers(job).unwrap(), []);
+    }
+}

@@ -2831,3 +2831,118 @@ fn several_clones_are_one_step_and_arranged_when_asked() {
     assert_eq!(locked["made"].as_array().unwrap().len(), 1);
     assert!(locked["note"].as_str().unwrap().contains("locked"));
 }
+
+/// Printed object by object with a tower each (`prime_tower_per_object`),
+/// Prepare shows where each will stand; dropped elsewhere, it is kept on the
+/// object as an offset from the middle of its copy (GLCanvas3D.cpp
+/// `do_move`), and shown in red where it has no room.
+#[test]
+fn an_objects_own_tower_is_shown_and_stays_where_it_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let halves = [
+        ([0.0; 3], [10.0, 20.0, 3.25]),
+        ([10.0, 0.0, 0.0], [10.0, 20.0, 3.25]),
+    ];
+    let project = stl_project(&session, &boxes(&dir.path().join("halves.stl"), &halves));
+    let filament = ask(&session, "project", json!({}))["choices"]["filaments"][0].clone();
+    ask(
+        &session,
+        "project_set",
+        json!({ "project": project, "filaments": [filament, filament] }),
+    );
+    let scene = ask(&session, "scene", json!({}));
+    let object = scene["objects"][0]["id"].clone();
+    let answer = edit(&session, json!({ "op": "split_parts", "object": object }));
+    let part = part_list(&answer["scene"])[1]["id"].clone();
+    edit(
+        &session,
+        json!({ "op": "part_filament", "object": object, "parts": [part], "filament": 2 }),
+    );
+    let first = answer["scene"]["placings"][0]["id"].clone();
+    let answer = edit(&session, json!({ "op": "clone", "copies": [first] }));
+    let second = answer["scene"]["placings"][1]["id"].clone();
+    // Far enough apart for the head: their boxes' middles at 50 and 180.
+    let to = |at: f64| {
+        [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., at, at, 0., 1.,
+        ]
+    };
+    edit(
+        &session,
+        json!({ "op": "transform", "copies": [
+            { "id": first, "matrix": to(40.0) }, { "id": second, "matrix": to(170.0) },
+        ] }),
+    );
+    let towers = || ask(&session, "object_towers", json!({ "project": project }))["towers"].clone();
+    // Printed layer by layer there are none.
+    assert_eq!(towers(), json!([]));
+    for (key, value) in [
+        ("print_sequence", "by object"),
+        ("enable_prime_tower", "1"),
+        ("prime_tower_per_object", "1"),
+        ("brim_type", "no_brim"),
+        ("prime_tower_width", "30"),
+    ] {
+        let set = json!({ "project": project, "kind": "process", "key": key, "value": value });
+        ask(&session, "settings_set", set);
+    }
+    let planned = towers();
+    assert_eq!(planned.as_array().unwrap().len(), 2);
+    for (tower, (copy, middle)) in
+        (planned.as_array().unwrap().iter()).zip([(&first, 50.0), (&second, 180.0)])
+    {
+        assert_eq!(&tower["copy"], copy);
+        assert_eq!(tower["plate"], 1);
+        assert_eq!(tower["rejected"], false);
+        assert_eq!(tower["height"], 3.25);
+        assert_eq!(numbers(&tower["middle"]), [middle, middle]);
+        assert_eq!(tower["walls"].as_array().unwrap().len(), 4);
+    }
+
+    // Dropped behind the first copy's object, 25 mm from its middle.
+    let answer = edit(
+        &session,
+        json!({ "op": "tower_move", "copy": first, "offset": [-10.0, 25.0] }),
+    );
+    assert_eq!(answer["done"], "Move Object");
+    let moved = towers();
+    assert_eq!(numbers(&moved[0]["corner"]), [40.0, 75.0]);
+    assert_eq!(moved[0]["rejected"], false);
+    assert_eq!(moved[0]["dragged"], true);
+    assert_eq!(moved[1]["dragged"], false);
+    // Kept in the project.
+    let path = dir.path().join("moved.3mf");
+    let path = path.to_string_lossy();
+    let save = json!({ "project": project, "path": path, "accept": true });
+    assert_eq!(ask(&session, "project_save", save)["saved"], true);
+    let again = edge_engine::Model::open(Path::new(&*path)).unwrap();
+    let own = again.objects()[0].settings();
+    for (key, value) in [
+        ("prime_tower_offset_x", "-10"),
+        ("prime_tower_offset_y", "25"),
+    ] {
+        assert!(own.contains(&(key.to_owned(), value.to_owned())), "{own:?}");
+    }
+
+    // Over its own object there is no room: shown there, refused.
+    edit(
+        &session,
+        json!({ "op": "tower_move", "copy": first, "offset": [1.0, 0.0] }),
+    );
+    let refused_there = towers();
+    assert_eq!(refused_there[0]["rejected"], true);
+    assert_eq!(numbers(&refused_there[0]["corner"]), [51.0, 50.0]);
+
+    // Undone, it is where it was; and undone again, where it was planned.
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(towers(), moved);
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(towers(), planned);
+
+    // The menu's way back to where the plan puts it.
+    ask(&session, "redo", json!({ "project": project }));
+    let back = json!({ "op": "tower_move", "copy": first, "offset": null });
+    assert_eq!(edit(&session, back)["done"], "Reset Position");
+    assert_eq!(towers(), planned);
+}

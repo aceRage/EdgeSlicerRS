@@ -9997,7 +9997,7 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
 /// that is set to have none (PrintObject.cpp `object_wall_filament_ids`,
 /// which asks every region: a modifier's, a height range's and a painted
 /// one's too).
-fn wall_filaments(
+pub(crate) fn wall_filaments(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
@@ -10169,7 +10169,7 @@ fn all_filaments<'a>(
 
 /// The copies at `places` among `objects`, as printing them one after another
 /// looks at them; `across` is how much wider they were made for what shrinks.
-fn as_copies<'a>(
+pub(crate) fn as_copies<'a>(
     places: &[usize],
     labels: &'a [crate::load::InstanceLabel],
     objects: &'a [Mesh],
@@ -10208,7 +10208,7 @@ fn own_grounds<'a>(
 
 /// What the prime tower of the object at `place` depends on, as its model
 /// and settings have it (Print.cpp `plan_object_towers`, `object_filaments`).
-fn tower_wish(
+pub(crate) fn tower_wish(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
@@ -10295,7 +10295,7 @@ pub(crate) fn body_features(plate: &Settings, own: &[crate::OwnObject], body: &B
 /// filaments of their own, colour painted on, supports and rafts in a
 /// filament chosen for them, which start on the bed, and the prime tower
 /// where a filament is set for it. A sunk object is measured from the bed.
-fn printing(
+pub(crate) fn printing(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],

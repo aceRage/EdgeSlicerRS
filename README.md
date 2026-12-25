@@ -3040,6 +3040,11 @@ placed clear of that; with `wipe_tower_no_sparse_layers` every layer is
 laid, as the head would go down beside the finished object; the check for
 crossing paths takes the towers in; and two copies of one object are each
 printed once (the reference prints both in each one's turn).
+In the app Prepare draws each tower where it is planned
+(`planned_towers.rs`, the call `object_towers`), red where one was dragged
+to and has no room; it moves along with its object. Dropped elsewhere, its
+offset is kept on the object (`tower_move`), and its menu's "Reset
+Position" gives it back to the plan, which the reference has only undo for.
 
 **The way to the prime tower, and the retractions round it** (2026-11-13,
 `edge-parity`). The reference's own tower (WipeTower2) lays its frame,
