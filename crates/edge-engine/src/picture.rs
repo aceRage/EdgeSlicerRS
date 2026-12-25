@@ -359,3 +359,92 @@ impl OnRegion {
         pieces
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use edge_extrusion::Flow;
+    use edge_geom::Point2;
+
+    use super::png::tests::picture;
+    use super::*;
+
+    const STAYS: [[f64; 4]; 3] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+
+    /// A picture that is black on the left and white on the right, round a post
+    /// of 20 mm about the middle, in filaments 2 and 3 on a part in the first.
+    fn round(line: &str) -> OnRegion {
+        let params = Params::read(&format!("v=1;proj=1;axis=2;rs=2;{line}")).unwrap();
+        let pixels = Pixels::read(&picture(2, &[[0; 3], [255; 3]])).unwrap();
+        let corners = ([-10.0, -10.0, 0.0], [10.0, 10.0, 5.0]);
+        OnRegion {
+            solid: None,
+            walls: Some(Side {
+                laid: Laid::new(params, Some(Arc::new(pixels)), None, corners, &STAYS).unwrap(),
+                filaments: vec![(2, [0.0; 3]), (3, [1.0; 3])],
+            }),
+            row: 4,
+            spacing: vec![0.4],
+            base: 1,
+            colours: Arc::new(vec![[0.5; 3], [0.0; 3], [1.0; 3]]),
+        }
+    }
+
+    /// Once round a circle, as a wall or, the other way, as that of a hole.
+    fn circle(radius: f64, hole: bool) -> ExtrusionPath {
+        let at = |step: i32| {
+            let turn = f64::from(if hole { -step } else { step }) * std::f64::consts::TAU / 64.0;
+            Point2::from_mm(radius * turn.cos(), radius * turn.sin())
+        };
+        ExtrusionPath {
+            points: (0..=64).map(at).collect(),
+            role: Role::ExternalPerimeter,
+            flow: Flow::new(0.4, 0.2, 0.4).unwrap(),
+            in_turn: false,
+            part: 0,
+        }
+    }
+
+    /// The filaments of its pieces and how long each is.
+    fn pieces(own: &OnRegion, wall: ExtrusionPath) -> Vec<(usize, i64)> {
+        let whole = wall.length_mm();
+        let pieces = own.wall(&[wall], (0, 1.0), own.base, |_| false);
+        let long =
+            |lines: &[ExtrusionPath]| -> f64 { lines.iter().map(ExtrusionPath::length_mm).sum() };
+        let sum: f64 = pieces.iter().map(|(_, lines)| long(lines)).sum::<f64>();
+        assert!((sum - whole).abs() < 1e-3, "{sum} of {whole}");
+        (pieces.iter())
+            .map(|(filament, lines)| (*filament, long(lines).round() as i64))
+            .collect()
+    }
+
+    /// The picture begins and ends on the left, and the wall on the right, in
+    /// the middle of it. The reference takes a hole's wall for one that faces
+    /// outwards as well.
+    #[test]
+    fn a_hole_faces_the_axis_of_what_is_wrapped_round_the_part() {
+        let outside = round("");
+        let wall = pieces(&outside, circle(10.0, false));
+        assert_eq!(wall, [(3, 31), (2, 32)]);
+        assert_eq!(pieces(&outside, circle(5.0, true)), [(1, 31)]);
+        let inside = round("an=1");
+        assert_eq!(pieces(&inside, circle(10.0, false)), [(1, 63)]);
+        assert_eq!(pieces(&inside, circle(5.0, true)), [(2, 16), (3, 16)]);
+        let every = round("pf=1");
+        assert_eq!(pieces(&every, circle(5.0, true)).len(), 2);
+    }
+
+    /// Each piece is laid the way the wall goes.
+    #[test]
+    fn pieces_of_a_wall_keep_its_way() {
+        let own = round("");
+        let cut = own.wall(&[circle(10.0, false)], (0, 1.0), 1, |_| false);
+        assert!((cut.iter().flat_map(|(_, lines)| lines)).all(ExtrusionPath::keeps_way));
+        // What it all has in one filament is as it was.
+        let whole = own.wall(&[circle(5.0, true)], (0, 1.0), 1, |_| false);
+        assert_eq!(whole.len(), 1);
+    }
+}

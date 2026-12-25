@@ -1083,10 +1083,33 @@ Working:
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
   nozzles of two sizes. Not done yet, and said in a note: thinner layers of
   either kind object by object, on printers with several nozzles for a filament
-  or with contoured surfaces, pictures, component bias, surface indentation,
-  and supports in turns. The desktop app lists them under the loaded filaments,
+  or with contoured surfaces, component bias, surface indentation, and
+  supports in turns. The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
+
+- Pictures printed with the filaments at hand
+  (`crates/edge-engine/src/picture.rs`, ImageFill.cpp, ImageRowWalls.cpp): a
+  mixed filament that is laid by a picture of the project cuts the lines of a
+  part's top surfaces (and their ironing), its walls, or both, where the
+  picture changes, and gives each piece the filament nearest in colour, what
+  that is off by carried on along the line. The picture lies flat, round the
+  part or on its six sides, from the box and the turn the part was given it
+  with (`image_fill_params`), and each copy has it its own way. A wall is cut
+  from where its seam would be, the first wall inside backs the outer one, and
+  what the picture leaves bare is in the part's own filament. The pieces count
+  as lines of their filaments from there on: the order of tools, the prime
+  tower, flushing, amounts and time follow. A picture is a PNG file of 8 bits
+  a channel, at most 64 MB and 50 million pixels; what is wrong with one is
+  said in a note and the part printed without. Not as the reference: a line
+  keeps to the picture however often it changes (there each run is measured
+  without the gap before it, so that a long line drifts off); a hole's wall
+  faces the axis of a picture wrapped round the part, and is bare; over a raft
+  the picture stays where it is on the part; each part has the picture its own
+  way, not as the first in the same mix; a top that is not in the picture is
+  in the part's filament, not in whichever has the turn; and scaled parts are
+  measured as they are printed. Not done yet, and said in a note: walls whose
+  width makes the picture (`wm`).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and

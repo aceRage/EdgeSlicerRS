@@ -526,6 +526,8 @@ pub(crate) struct Slots<'a> {
     pub(crate) walls_by: &'a mut Vec<Vec<edge_perimeter::Perimeters>>,
     pub(crate) surfaces_by: &'a mut Vec<Vec<Vec<edge_infill::Surface>>>,
     pub(crate) fills_by: &'a mut Vec<Vec<Vec<ExtrusionPath>>>,
+    /// The filament of each ironing line, the last on a layer, by layer.
+    pub(crate) ironed: &'a [Vec<Vec<usize>>],
 }
 
 /// What is laid by a picture in each region, by its key, and how high the top
@@ -537,18 +539,17 @@ pub(crate) struct Pictured {
 }
 
 /// Takes what a region prints in filaments that are not its walls' out of
-/// it, into a slot of its own for each. `ironed` is the filament of each
-/// ironing line, the last on a layer, by slot and by layer.
+/// it, into a slot of its own for each.
 pub(crate) fn part_out(
     slots: &mut Slots<'_>,
     regions: &mut Regions,
     layers: &[edge_slice::LayerRegions],
-    ironed: &[Vec<Vec<usize>>],
     turns: &crate::mixed::Turns<'_>,
     sublayers: &crate::sublayers::Sublayers<'_>,
     heights: &[f64],
     pictures: &Pictured,
 ) -> crate::sublayers::Rises {
+    let ironed = slots.ironed;
     let mut rises = crate::sublayers::Rises::new();
     for slot in 0..slots.keys.len() {
         let key = slots.keys[slot];
