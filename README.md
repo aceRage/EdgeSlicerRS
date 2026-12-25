@@ -1099,7 +1099,8 @@ Working:
   such a layer was made: a 12 mm part at 0.08 mm had 149 layers, the
   reference 148; and the top taken as the reference has it, from corners
   rounded about the middle of their part, `SlicingMesh::top`: a 7 mm part
-  that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24). Each set
+  that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24, and the
+  "Variable layer height" tool shows 23 too since 2026-12-24). Each set
   of objects whose layers agree is sliced by itself, everything up to the
   order of tools, the prime tower, skirt and brim; their layers are then
   laid together by their tops, tops within `EPSILON` as one, at their
@@ -5678,6 +5679,15 @@ fill, reference / here, and how much lies within 0.1 mm of the other's:
 | `holes`, skin `rectilinear`, skeleton `gyroid` | 48.98 / 48.84 | 98.4% |
 | `steps`, instead of solid | 22.57 / 22.55 | 99.8% |
 | `holes`, instead of solid | 62.32 / 62.33 | 99.8% |
+| Three parts, skin `line` | 51.57 / 51.60 | 99.3% |
+| Three parts, skeleton `line` | 51.12 / 51.12 | 100% |
+| Three parts, both `line` | 50.13 / 50.17 | 99.3% |
+| Three parts, both `line`, 40% and 12%, 0.5 and 0.6 mm wide, 4 and 2 mm deep | 50.29 / 50.29 | 100% |
+
+A project that says nothing of the bands' widths has them as wide as the
+nozzle (100%). Where its nozzles print with processes of their own the
+list for each filament had 0 for it, the width of lines nobody sets
+(0.45 mm), and the fill came out 14% too thick, until 2026-12-24.
 
 Not as there: a bridge over a locked zigzag runs across the skeleton's
 lines. The reference looks for the lines a bridge ends on as if the fill
@@ -5790,8 +5800,7 @@ narrow or wide after what the reference fills before it is taken out of it
 ten units, and were told wide before.
 
 Not laid, and printed as a grid with a note: `spiralinset`, which the
-reference offers for solid surfaces alone. `line` as the skin or skeleton of
-`lockedzag` is laid like `rectilinear`, with a note.
+reference offers for solid surfaces alone.
 
 `adaptive_infill_mode` lays gyroid, TPMS-D and TPMS-FK denser near the
 part's surface than deep inside it, down to

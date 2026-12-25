@@ -362,6 +362,10 @@ impl crate::Model {
         for vertex in &mut mesh.vertices {
             vertex[2] -= floor;
         }
+        // Its layers end where the slice ends them.
+        let seen = f64::from(high[2]);
+        let top = held.cut_top().filter(|top| (top - seen).abs() < 1e-4);
+        let height = top.unwrap_or(seen) - f64::from(floor);
         let own = held.settings();
         let ranges = held.layer_ranges();
         let ranges: Vec<RangeOf<'_>> = ranges
@@ -381,7 +385,7 @@ impl crate::Model {
             &held.shape().filaments(),
             &ranges,
             file.as_deref(),
-            f64::from(high[2] - floor),
+            height,
             true,
         )?;
         let own_profile = file

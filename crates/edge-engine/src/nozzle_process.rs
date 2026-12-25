@@ -1691,11 +1691,7 @@ fn plate_width_for(
     diameter: f64,
     diameters: &[f64],
 ) -> (String, bool) {
-    let plate = settings
-        .texts(key)
-        .and_then(|texts| texts.first())
-        .cloned()
-        .unwrap_or_else(|| "0".to_owned());
+    let plate = plate_width(settings, key).to_owned();
     let Some((value, percent)) = parse_width(&plate) else {
         return (plate, false);
     };
@@ -1714,12 +1710,14 @@ fn plate_width_for(
     (width_text(scaled, false), true)
 }
 
-/// The plate's width of `key` as it is given, "0" where it is not.
+/// The plate's width of `key` as it is given, and where it is not what the
+/// reference has for it by itself: 0 for most, the nozzle's own width for
+/// the bands of a locked zigzag.
 fn plate_width<'a>(settings: &'a Settings, key: &str) -> &'a str {
-    settings
-        .texts(key)
-        .and_then(|texts| texts.first())
-        .map_or("0", String::as_str)
+    let first = |settings: &'a Settings| settings.texts(key)?.first().map(String::as_str);
+    first(settings)
+        .or_else(|| first(edge_config::reference_defaults()))
+        .unwrap_or("0")
 }
 
 /// Scales the widths given in mm to nozzles that are all of `diameter`,
@@ -2039,10 +2037,7 @@ pub(crate) fn fill(
             .iter()
             .zip(WIDTH_ARRAYS)
             .any(|((_, values), (_, key))| {
-                let plate = settings
-                    .texts(key)
-                    .and_then(|texts| texts.first())
-                    .map_or("0", String::as_str);
+                let plate = plate_width(settings, key);
                 values.iter().any(|value| !same_text(value, plate))
             });
         if changed {
@@ -2112,11 +2107,7 @@ fn width_arrays(
                     };
                     let own =
                         |key: &str| source.texts(key).and_then(|texts| texts.first()).cloned();
-                    let plate = settings
-                        .texts(key)
-                        .and_then(|texts| texts.first())
-                        .cloned()
-                        .unwrap_or_else(|| "0".to_owned());
+                    let plate = plate_width(settings, key).to_owned();
                     let width = own(key);
                     if !zero_is_line_width(key) {
                         return width.unwrap_or(plate);
@@ -2403,10 +2394,7 @@ pub(crate) fn filament_overrides(
             else {
                 continue;
             };
-            let plate = settings
-                .texts(key)
-                .and_then(|texts| texts.first())
-                .map_or("0", String::as_str);
+            let plate = plate_width(settings, key);
             if !same_text(value, plate) {
                 own.insert(key.to_owned(), value.clone());
             }
@@ -3230,6 +3218,13 @@ mod tests {
             texts("nozzle_outer_wall_line_width"),
             ["0.42", "0.42", "0.62", "0.42"]
         );
+        // The bands of a locked zigzag, which the project says nothing of,
+        // are as wide as the nozzle.
+        assert!(settings.get("skin_infill_line_width").is_none());
+        for band in ["skin", "skeleton"] {
+            let widths = texts(&format!("nozzle_{band}_infill_line_width"));
+            assert_eq!(widths, ["100%"; 4], "{band}");
+        }
         // The process's value for each flow becomes one for each tool and flow.
         assert_eq!(
             texts("print_extruder_id"),

@@ -485,3 +485,42 @@ fn a_plate_in_one_filament_is_not_refused_for_a_tower_it_has_not() {
     let ledge = two_of(soup, "0.1", 1);
     assert!(refused(&ledge, supports).contains(words));
 }
+
+/// The layers the "Variable layer height" tool shows are the ones that are
+/// sliced. A part from 1.6 to 7 mm up ends a hair under 7 mm as it is cut,
+/// about its own middle in single precision, so the layer of 0.3 mm whose
+/// middle is at 7 mm is not made; the tool showed it.
+#[test]
+fn the_layers_shown_are_the_layers_sliced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tower.stl");
+    let mut soup = cuboid([120.0, 120.0, 0.0], [140.0, 140.0, 1.6]).to_vec();
+    soup.extend(cuboid([121.0, 121.0, 1.6], [139.0, 139.0, 7.0]));
+    std::fs::write(
+        &path,
+        edge_mesh::stl::to_binary(&Mesh::from_triangle_soup(soup)),
+    )
+    .unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_parts(Some(&U1), object).unwrap();
+    for (height, count) in [("0.3", 23), ("0.2", 35)] {
+        let set = [
+            ("layer_height", height),
+            ("initial_layer_print_height", "0.25"),
+        ];
+        let mut settings = Settings::default();
+        for (key, value) in set {
+            settings.insert(key, edge_config::Value::One(value.into()));
+        }
+        let shown = model.object_layers(&settings, object).unwrap();
+        let overrides = Overrides {
+            settings,
+            ..Overrides::default()
+        };
+        let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+        let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+        assert_eq!(sliced.layers.len(), count, "{height}");
+        assert_eq!(shown.layers.len(), count, "{height}");
+    }
+}
