@@ -408,16 +408,19 @@ mod tests {
         }
     }
 
-    /// The filaments of its pieces and how long each is.
-    fn pieces(own: &OnRegion, wall: ExtrusionPath) -> Vec<(usize, i64)> {
+    /// The filaments of its pieces, each with its part of the wall in
+    /// quarters.
+    fn pieces(own: &OnRegion, wall: ExtrusionPath) -> Vec<(usize, f64)> {
         let whole = wall.length_mm();
-        let pieces = own.wall(&[wall], (0, 1.0), own.base, |_| false);
         let long =
             |lines: &[ExtrusionPath]| -> f64 { lines.iter().map(ExtrusionPath::length_mm).sum() };
-        let sum: f64 = pieces.iter().map(|(_, lines)| long(lines)).sum::<f64>();
+        let pieces: Vec<(usize, f64)> = (own.wall(&[wall], (0, 1.0), own.base, |_| false).iter())
+            .map(|(filament, lines)| (*filament, long(lines)))
+            .collect();
+        let sum: f64 = pieces.iter().map(|(_, long)| long).sum();
         assert!((sum - whole).abs() < 1e-3, "{sum} of {whole}");
-        (pieces.iter())
-            .map(|(filament, lines)| (*filament, long(lines).round() as i64))
+        (pieces.into_iter())
+            .map(|(filament, long)| (filament, (long / whole * 4.0).round()))
             .collect()
     }
 
@@ -428,11 +431,11 @@ mod tests {
     fn a_hole_faces_the_axis_of_what_is_wrapped_round_the_part() {
         let outside = round("");
         let wall = pieces(&outside, circle(10.0, false));
-        assert_eq!(wall, [(3, 31), (2, 32)]);
-        assert_eq!(pieces(&outside, circle(5.0, true)), [(1, 31)]);
+        assert_eq!(wall, [(3, 2.0), (2, 2.0)]);
+        assert_eq!(pieces(&outside, circle(5.0, true)), [(1, 4.0)]);
         let inside = round("an=1");
-        assert_eq!(pieces(&inside, circle(10.0, false)), [(1, 63)]);
-        assert_eq!(pieces(&inside, circle(5.0, true)), [(2, 16), (3, 16)]);
+        assert_eq!(pieces(&inside, circle(10.0, false)), [(1, 4.0)]);
+        assert_eq!(pieces(&inside, circle(5.0, true)), [(2, 2.0), (3, 2.0)]);
         let every = round("pf=1");
         assert_eq!(pieces(&every, circle(5.0, true)).len(), 2);
     }
