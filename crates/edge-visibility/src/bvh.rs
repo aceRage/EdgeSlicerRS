@@ -514,8 +514,8 @@ impl Bvh {
                 best = Some(hit);
             }
             // Nothing further than the nearest so far need be tried; a
-            // box as far is, for the tie.
-            best.map_or(f64::INFINITY, |kept| f64::from(kept.t).next_up())
+            // box as far to single precision is, for the tie.
+            best.map_or(f64::INFINITY, |kept| f64::from(kept.t.next_up()))
         });
         best
     }
@@ -728,5 +728,65 @@ mod tests {
         assert_eq!(kth, 3.0);
         assert!(order[..3].iter().all(|&at| along[at as usize] <= kth));
         assert!(order[4..].iter().all(|&at| along[at as usize] >= kth));
+    }
+
+    /// What a ray meets first is what trying every triangle finds, of two
+    /// at once the first in the reference's tree, whichever box it was
+    /// looked for in first.
+    #[test]
+    fn a_ray_finds_what_trying_every_triangle_finds() {
+        // And small boxes in a stack, face to face with those above, below
+        // and beside them: a slanting ray comes to both faces at once, give
+        // or take the last places of a double.
+        let mut stack = Triangles::default();
+        for (x, y, z) in (0..216).map(|at| (at % 6, at / 6 % 6, at / 36)) {
+            let at = stack.vertices.len() as u32;
+            let low = [x, y, z].map(|c| 2.1 * c as f32);
+            let block = crate::tests::block(low, low.map(|c| c + 2.1));
+            stack.vertices.extend(block.vertices);
+            stack
+                .indices
+                .extend(block.indices.iter().map(|face| face.map(|v| v + at)));
+        }
+        for mesh in [tiles(12), stack] {
+            finds_what_trying_every_triangle_finds(&mesh);
+        }
+    }
+
+    fn finds_what_trying_every_triangle_finds(mesh: &Triangles) {
+        let bvh = Bvh::new(mesh);
+        let mut met = 0;
+        for at in 0..4000u32 {
+            let part = |by: u32, of: u32| f64::from(at.wrapping_mul(by) % of) / f64::from(of);
+            // Some straight down on corners and edges, where several are
+            // met at once, and the rest from all sides.
+            let (origin, direction) = if at % 4 == 0 {
+                let [x, y] = [7, 5].map(|by| (part(by, 24) * 24.0).floor() / 2.0);
+                ([x, y, 5.0], [0.0, 0.0, -1.0])
+            } else {
+                let to = [part(37, 101) * 12.0, part(53, 103) * 12.0, 0.5];
+                let origin = [
+                    part(71, 107) * 12.0,
+                    part(89, 109) * 12.0,
+                    part(97, 113) * 4.0 - 1.0,
+                ];
+                (origin, sub(to, origin))
+            };
+            let looked_for = (0..mesh.indices.len() as u32)
+                .filter_map(|triangle| {
+                    let corners = [0, 1, 2].map(|which| corner(mesh, triangle, which));
+                    let t = intersect(origin, direction, corners).filter(|t| *t > 0.0)?;
+                    Some((t as f32, bvh.rank[triangle as usize], triangle))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let hit = bvh.first_hit(mesh, origin, direction);
+            assert_eq!(
+                hit.map(|hit| (hit.t, hit.triangle)),
+                looked_for.map(|(t, _, triangle)| (t, triangle)),
+                "{origin:?} {direction:?}"
+            );
+            met += usize::from(hit.is_some());
+        }
+        assert!(met > 2000, "{met}");
     }
 }

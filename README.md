@@ -7413,7 +7413,11 @@ tree of triangles comes to first, the port took the one of the lower
 number. The order of the reference's tree settles it now
 (`crates/edge-visibility/src/bvh.rs`), the outer walls of all 60 layers
 start where the reference's do, at layers of 0.12 to 0.28 mm too, and
-travel is 2.94 m against 2.92. At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
+travel is 2.94 m against 2.92. A ray whose distance to both came out
+lower once rounded to single precision could still miss the one that
+counts, until 2026-12-25: of 12 parts made of eight to twelve blocks
+that touch, 8 had every seam where the reference has it, now all 12.
+At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
 travel is 45 to 59% longer than the reference's: at 0.24 mm the sparse
 infill of its square column is joined from the other end, a mirror image
 of the reference's and as long. That is not followed. On a square the
