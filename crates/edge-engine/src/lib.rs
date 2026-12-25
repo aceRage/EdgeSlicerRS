@@ -20,6 +20,7 @@ mod brick;
 mod brim_ground;
 mod brim_groups;
 mod brim_widths;
+mod by_colour;
 mod by_flow;
 mod by_object;
 pub mod calib;

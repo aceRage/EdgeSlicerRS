@@ -72,6 +72,8 @@ mod cut;
 
 #[path = "mesh_boolean.rs"]
 mod mesh_boolean;
+#[path = "split_by_colour.rs"]
+mod split_by_colour;
 
 #[path = "assembled.rs"]
 mod assembled;

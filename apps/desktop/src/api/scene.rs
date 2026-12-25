@@ -797,6 +797,8 @@ impl Session {
                             // drawn into more.
                             "faces": part.mesh.triangles.len(),
                             "split": object.shape().part_splits(at),
+                            // Whether "By painted colour" can.
+                            "painted": object.shape().part_is_painted(at),
                             // The unit it was converted from, when it was
                             // ("Restore to inches").
                             "unit": (part.kept.as_deref())

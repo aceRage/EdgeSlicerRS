@@ -141,7 +141,8 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   object, one of its parts, or a plate. Objects and their parts are
   edited there as in the C++ application (moved, turned, scaled,
   mirrored, split, deleted, renamed, given filaments; parts changed in
-  kind and added; copies made objects of their own; section 13 of
+  kind and added; copies made objects of their own; a part split by the
+  colours painted on it, each a solid of its own; section 13 of
   `UI_PARITY.md`). An STL, OBJ, STEP, glTF, AMF or 3MF file opens
   as a project; "Save Project" and "Save Project as..." write it as a
   3MF the C++ application opens as its own, asking first about anything

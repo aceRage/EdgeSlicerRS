@@ -556,6 +556,17 @@
     </div>
   </form>
 </dialog>
+<dialog id="colour-split-dialog" aria-labelledby="colour-split-title">
+  <form id="colour-split-form" method="dialog">
+    <h2 id="colour-split-title">Split by painted colour</h2>
+    <p class="edit-hint">Each painted colour becomes a part of its own, printed in its filament. The rest stays the part.</p>
+    <label class="fill-row" title="How far each colour goes into the part. Left empty, it goes as deep as the process lets paint go."><span>Depth</span><span class="unit"><input type="text" id="colour-split-depth" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="Process"> mm</span></label>
+    <div class="row end">
+      <button type="submit" class="primary">Split</button>
+      <button type="button" id="colour-split-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="fill-dialog" aria-labelledby="fill-title">
   <form id="fill-form" method="dialog">
     <h2 id="fill-title">Fill bed with copies</h2>

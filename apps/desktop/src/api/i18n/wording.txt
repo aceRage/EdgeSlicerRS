@@ -148,6 +148,7 @@ Cut along the line	GUI/Gizmos/GLGizmoCut.cpp:5484
 Cut offset	GUI/Gizmos/GLGizmoCut.cpp:8183
 Default width	GUI/ProjectStrip.cpp:1459
 Delete this filament	GUI/GUI_Factories.cpp:2612
+By painted colour	GUI/GUI_Factories.cpp:2445
 Delete this file from the printer (Delete)	GUI/PrinterStoragePanel.cpp:245
 Depth reaches almost to the middle of the line, so there is no flat left to mate on. Reduce Depth, or raise the Angle.	GUI/Gizmos/GLGizmoCut.cpp:5593
 Detent	GUI/Gizmos/GLGizmoCut.cpp:282
@@ -1897,3 +1898,9 @@ Off the plate, so left out of the print: %1%
 A picture on this model could not be read. What it covers keeps its material's colour: %1%
 # A part read from its file again (reloading.rs).
 The paint on "%1%" could not be kept, as its surface is another now.
+# "Split" "By painted colour" (laying-out.js, edit.rs).
+Split by painted colour
+Split the painted colours off as separate parts
+Splitting...
+Each painted colour becomes a part of its own, printed in its filament. The rest stays the part.
+How far each colour goes into the part. Left empty, it goes as deep as the process lets paint go.
