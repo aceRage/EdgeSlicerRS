@@ -38,6 +38,10 @@ pub(super) const JSON: [&str; 4] = ["svg_part", "svg_edit", "svg_save_as", "svg_
 /// UntrustedInput.hpp `SVG_MAX_FILE_BYTES`.
 const MAX_BYTES: u64 = 8 << 20;
 
+/// This app's own words: the reference says "text projection" of a drawing
+/// too (EmbossJob.cpp `cut_surface`).
+const NO_SURFACE: &str = "There is no valid surface under the drawing to project it onto.";
+
 /// The most of an outline the page is sent to show.
 const MAX_SHOWN: usize = 20_000;
 
@@ -59,9 +63,8 @@ struct Source {
 
 fn fail(error: Failure) -> String {
     let text = error.to_string();
-    // The words are the text tool's in the engine.
     if text.starts_with(emboss::NO_SURFACE) {
-        return tr("There is no valid surface for SVG projection.");
+        return NO_SURFACE.into();
     }
     tr(&text)
 }
@@ -570,10 +573,9 @@ impl Session {
             frame = emboss::moved_in_frame(&frame, offset);
         }
         let surface = if use_surface {
-            let no = || tr("There is no valid surface for SVG projection.");
             Some(
                 self.text_surface(model, object, Some(part), &frame)?
-                    .ok_or_else(no)?,
+                    .ok_or(NO_SURFACE)?,
             )
         } else {
             None

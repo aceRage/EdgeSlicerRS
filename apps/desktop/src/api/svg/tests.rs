@@ -116,7 +116,7 @@ fn a_drawing_is_added_changed_and_undone() {
         (&is["name"], &is["on_disk"]),
         (&json!("dropped"), &json!(false))
     );
-    ask(&session, "scene_edit", json!({ "op": "undo" }));
+    ask(&session, "undo", json!({}));
     assert_eq!(described()["name"], "mark");
 
     // What is refused leaves the part as it is.

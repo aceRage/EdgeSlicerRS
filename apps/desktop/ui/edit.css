@@ -347,6 +347,12 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-panel .text-checks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .text-panel .text-checks .edit-check:has(input:disabled) { color: var(--text-off); }
 .text-panel .text-kinds button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.svg-panel .svg-file { display: flex; align-items: center; gap: var(--space-2); }
+.svg-panel .svg-picture { flex: none; width: 44px; height: 44px; fill: var(--text-1); }
+.svg-panel .svg-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svg-panel .cut-note { white-space: pre-line; overflow-wrap: anywhere; }
+.svg-panel .text-number { width: 72px; }
+.svg-panel .cut-line { flex-wrap: nowrap; }
 .text-fonts { position: absolute; z-index: 30; width: 300px; max-height: 360px; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-l); box-shadow: var(--shadow-float); }
 .text-fonts .text-filter { height: var(--control-s); }
 .text-font-list { overflow-y: auto; display: flex; flex-direction: column; }
