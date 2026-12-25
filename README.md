@@ -939,7 +939,10 @@ Working:
   (`internal_bridge_flow`) is followed there: its groups leave that out,
   and the first region's is used for all. The single set of walls that tells walls
   between regions from the shell is as deep as the deepest walls of the
-  object on each layer (`discover_vertical_shells`). Tool order is
+  object, on the layer or not (`discover_vertical_shells`): on a
+  Centauri Carbon part of four boxes whose modifier of four walls ends at
+  half its height, one bridge 3 mm above it has 14.0 mm of filament in the
+  reference and 13.7 here, and had 10.3 till 2026-12-25. Tool order is
   worked out for tools. The regions a tool prints in a row are laid copy
   by copy and island by island (GCode.cpp `process_layer`; `edge-gcode`
   `together.rs`): on each the walls of every region, then the fill of
@@ -1800,11 +1803,12 @@ Known gap: typed settings (values are text until a stage needs them).
     wall ends and a third of the corner in; the filament comes forward
     there, and the nozzle moves out to the start at the outer wall's
     speed. With `wipe_inward` the wipe after an outer wall goes over
-    the inner walls already down behind it, `wipe_inward_distance` in
-    from the wall (half the wall's width unless set, never more than
-    its width) and `wipe_distance` long, pulling nothing back; a
-    retraction the next move needs is then made whole where the wipe
-    ends. The wipe's path is the reference's
+    the inner walls behind it, `wipe_inward_distance` in from the wall
+    (half the wall's width unless set; never more than its width, or
+    half of it where the outer wall is laid first) and `wipe_distance`
+    long, pulling back on the way as any wipe does and only where the
+    next move needs it (till 2026-12-25 it was made after every outer
+    wall, pulling nothing back, as the reference once did). The wipe's path is the reference's
     (GCode/WipePathHelpers.cpp, function for function, and it passes
     that file's own 36 tests): the wall moved in toward the nearest
     inner wall with its corners mitred, or moved bodily, or one short

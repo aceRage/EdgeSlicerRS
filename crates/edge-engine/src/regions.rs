@@ -3910,6 +3910,44 @@ pub(crate) mod tests {
         assert!((over - plain).abs() < 0.01 * plain, "{over} for {plain}");
     }
 
+    /// PrintObject.cpp `discover_vertical_shells`: the one set of walls that
+    /// is laid round all regions is as deep as the deepest of the object's
+    /// regions has them, on the layer or not. A modifier at the foot of a part
+    /// with a narrow ledge then leaves what is above it as it was. On the
+    /// Centauri Carbon such a part has 51.5 mm of bridge over sparse fill
+    /// above the modifier in both programs, 52.4 without one, and it had
+    /// 50.4 here.
+    #[test]
+    fn a_modifier_at_the_foot_leaves_the_shell_above_it() {
+        let part = |x: f32| {
+            let (low, high) = match x < 15.0 {
+                true => ([0.0, 0.0, 0.0], [28.0, 19.0, 5.8]),
+                false => ([0.0, 0.8, 0.0], [22.0, 19.0, 7.8]),
+            };
+            Mesh::from_triangle_soup(primitives::cuboid(low, high))
+        };
+        let bridged = |foot: Option<OwnVolume>| -> f64 {
+            let extra = foot.into_iter().collect();
+            let sliced = two_of(&part, &[], &[], extra, Vec::new(), "{}");
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let mut on = false;
+            (text.lines())
+                .filter_map(|line| {
+                    if let Some(of) = line.strip_prefix(";TYPE:") {
+                        on = of == "Internal Bridge";
+                    }
+                    let fed = (line.split(' ')).find_map(|word| word.strip_prefix('E'))?;
+                    (on && line.starts_with("G1 X")).then(|| fed.parse::<f64>().ok())?
+                })
+                .sum()
+        };
+        let plain = bridged(None);
+        assert!(plain > 1.0, "{plain}");
+        let foot = modifier([8.0, 8.0, -1.0], [16.0, 21.0, 1.0], &[("wall_loops", "4")]);
+        let with = bridged(Some(foot));
+        assert!((with - plain).abs() < 0.01 * plain, "{with} for {plain}");
+    }
+
     /// Where a modifier lies half over another, its two regions share their
     /// walls, and those are laid by the settings of the one over the other
     /// modifier, which is made first: on every second layer one more here.

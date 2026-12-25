@@ -3818,7 +3818,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect()
         };
         // With regions of their own settings, as deep as the deepest walls of
-        // those of the object on the layer, and spaced as the closest.
+        // those of the object, and spaced as the closest: of all it has, on
+        // the layer or not, as the reference has every region on every layer
+        // (PrintObject.cpp `discover_vertical_shells`). One set as deep as
+        // the walls that are there reaches into thin places where they are
+        // not, and the shell over a slope would be left open there.
         let by_object = !interfaces && regions.any() && used.len() > 1;
         let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
         let inside_all: std::collections::BTreeMap<&[usize], _> = if by_object {
@@ -3830,16 +3834,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .map(|mates| {
-                    let deepest = |index: usize| {
+                    let deepest =
                         (mates.iter())
-                            .filter(|slot| !share(**slot, index).is_empty())
                             .filter_map(|slot| own_around[*slot])
                             .reduce(|a, b| edge_infill::WallsAround {
                                 depth: a.depth.max(b.depth),
                                 spacing: a.spacing.min(b.spacing),
-                            })
-                    };
-                    let inside = edge_infill::inside_walls_by_layer(&inside_by, &printed, &deepest);
+                            });
+                    let inside = edge_infill::inside_walls(&inside_by, &printed, deepest);
                     Ok((mates, inside?))
                 })
                 .collect::<Result<_, edge_clip::ClipError>>()?

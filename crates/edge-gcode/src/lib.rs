@@ -7003,7 +7003,10 @@ impl Writer<'_> {
         }
         let walls: Vec<&ExtrusionLoop> = order.into_iter().map(|at| &own[at]).collect();
         // The walls laid so far, for a wipe over them (`wipe.rs`).
-        let mut printed = wipe::Printed::default();
+        let mut printed = match s.wipe_inward {
+            Some(_) => wipe::Printed::of(s.wall_order, own),
+            None => wipe::Printed::default(),
+        };
         let nominal = self.state.z;
         for wall in walls {
             if outward && !lines.is_empty() {

@@ -12,11 +12,10 @@
 //!   `extrude_loop`, "make the configured inward move before leaving the
 //!   loop"; GCode/WipePathHelpers.cpp `wipe_on_loops_destination`).
 //! - `wipe_inward`: the nozzle is wiped after an outer wall over the
-//!   inner walls behind it, not back along the wall. The wipe is made
-//!   at once and pulls no filament back; if the move that follows needs
-//!   a retraction it is made where the wipe ends (GCode.cpp
-//!   `extrude_loop`, "Execute the accepted path before another extrusion
-//!   replaces it"; the path is `wipe/inward.rs`).
+//!   inner walls behind it, not back along the wall. Only the way the
+//!   nozzle is wiped is another: it is wiped where the next move needs a
+//!   retraction, pulling back on it as on any wipe (GCode.cpp
+//!   `extrude_loop`, `m_wipe.path`; the path is `wipe/inward.rs`).
 //!
 //! None of these moves lays anything, and none is made that would end
 //! off the bed.
@@ -33,12 +32,6 @@
 //! - An outer wall is taken to lie beside the point it is come at from
 //!   (see [`Writer::wipe_before_wall`]); the reference measures, and
 //!   at some corners its answer turns on a rounding.
-//! - The inward wipe goes by the `wipe` of the filament in use. The
-//!   reference makes it wherever any filament of the print has `wipe`
-//!   on (GCode.cpp `set_extruders`, `m_wipe.enable`; `extrude_loop`
-//!   then calls `m_wipe.wipe` without asking the extruder in use, as
-//!   `GCode::retract` does ask), so a filament set not to wipe is
-//!   wiped inward after its outer walls all the same.
 
 mod inward;
 
@@ -47,27 +40,40 @@ use std::io::{self, Write as _};
 use edge_extrusion::{ExtrusionLoop, Flow, Role};
 use edge_geom::{Point2, UNITS_PER_MM, unscaled};
 
-use crate::{Writer, distance, role_name};
+use crate::{WallOrder, Writer, distance, role_name};
 use inward::{Line, SCALED_EPSILON, V};
 
-/// The walls of an island laid so far, for the inward wipe to rest on
-/// (WipePathHelpers.hpp `WipeInwardSupport`: "Printed prefix of one
-/// region's perimeter sequence. Append each entity only after extrusion;
-/// later walls and other regions cannot support an inward wipe.").
+/// The walls of an island an inward wipe goes by (WipePathHelpers.hpp
+/// `WipeInwardSupport`): those laid so far, which it rests on, and the inner
+/// ones, which say where inward is. Those are the ones laid so far too with
+/// the inner walls first, and in any other order all the island has.
 #[derive(Debug, Default)]
 pub(crate) struct Printed {
     lines: Vec<Line>,
     inner: Vec<Line>,
+    /// Whether `inner` holds them all from the start.
+    all_inner: bool,
 }
 
 impl Printed {
+    /// Before the first of `walls` is laid.
+    pub(crate) fn of(order: WallOrder, walls: &[ExtrusionLoop]) -> Self {
+        let mut own = Self::default();
+        if order != WallOrder::InnerOuter {
+            walls.iter().for_each(|wall| own.add(wall));
+            own.lines.clear();
+            own.all_inner = true;
+        }
+        own
+    }
+
     fn add(&mut self, wall: &ExtrusionLoop) {
         let points = &wall.polygon.points;
         let lines = (0..points.len()).map(|at| Line {
             a: points[at],
             b: points[(at + 1) % points.len()],
         });
-        if wall.role == Role::Perimeter {
+        if wall.role == Role::Perimeter && !self.all_inner {
             self.inner.extend(lines.clone());
         }
         self.lines.extend(lines);
@@ -410,8 +416,11 @@ impl Writer<'_> {
             .filter(|_| !printed.inner.is_empty() && path.len() >= 2)
             .and_then(|distance| {
                 // "use the actual extrusion width from the path, not the
-                // config value"
-                let offset = distance.resolve(width).min(width) * UNITS_PER_MM;
+                // config value"; no further than on to the next wall where
+                // that is down, and half as far where it is still to come.
+                let inside_first = s.wall_order == WallOrder::InnerOuter;
+                let most = if inside_first { width } else { 0.5 * width };
+                let offset = distance.resolve(width).min(most) * UNITS_PER_MM;
                 if offset <= SCALED_EPSILON {
                     return None;
                 }
@@ -479,41 +488,10 @@ impl Writer<'_> {
                 self.state.position = Some(to);
             }
         }
-        if let Some(path) = wipe
-            && let Some(mut from) = self.state.position
-        {
-            // GCode.cpp `Wipe::wipe` with nothing to pull back: the
-            // moves alone, at the wipe's speed.
-            let speed = (self.state.wipe_speed)
-                .unwrap_or(self.state.line_speed)
-                .max(10.0);
-            self.state.feedrate = (speed * 60.0).round();
-            writeln!(
-                self.out,
-                "{}\nG1 F{:.0}",
-                self.tags().wipe_start,
-                self.state.feedrate
-            )?;
-            for &to in &path[1..] {
-                let length = distance(from, to);
-                if length == 0.0 {
-                    continue;
-                }
-                let up = self.up_to_layer();
-                writeln!(
-                    self.out,
-                    "G1 X{:.3} Y{:.3}{up}",
-                    self.gcode_x(to),
-                    self.gcode_y(to)
-                )?;
-                self.state.summary.travel_mm += length;
-                self.spend(length / speed);
-                self.state.position = Some(to);
-                from = to;
-            }
-            writeln!(self.out, "{}", self.tags().wipe_end)?;
-            // "prevent wiping again on same path"
-            self.state.wipe_path.clear();
+        if let Some(path) = wipe {
+            // From wherever the nozzle is by then, level.
+            self.state.wipe_path = path;
+            self.state.wipe_heights = None;
         }
         Ok(())
     }
