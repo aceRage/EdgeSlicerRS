@@ -346,13 +346,63 @@ fn elegoo_purge(model: Elegoo, words: &[&str], length: f64, at: [f64; 4]) -> f64
 
 /// A letter's value among a command's words: `X12.5` for `'X'`.
 fn word(words: &[&str], letter: char) -> Option<f64> {
-    words.iter().find_map(|word| {
-        let mut letters = word.chars();
-        let first = letters.next()?;
-        (first.eq_ignore_ascii_case(&letter))
-            .then(|| letters.as_str().parse::<f64>().ok())
-            .flatten()
+    (words.iter()).find_map(|word| match word.as_bytes().first() {
+        Some(first) if first.eq_ignore_ascii_case(&(letter as u8)) => number(&word[1..]),
+        _ => None,
     })
+}
+
+/// The number `text` is, as `str::parse` reads it. Those of a G-code file are
+/// a few digits with a point among them: such a one is a whole number and a
+/// power of ten that are both exact, and their quotient is the nearest there
+/// is to it, which is what `parse` gives by a longer way.
+fn number(text: &str) -> Option<f64> {
+    /// No more digits than these: under 2^53 whatever they are.
+    const EXACT: usize = 15;
+    const TENS: [f64; EXACT + 1] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let (minus, digits) = match text.as_bytes() {
+        [b'-', digits @ ..] => (true, digits),
+        digits => (false, digits),
+    };
+    let (mut whole, mut count, mut point) = (0_u64, 0, None);
+    for byte in digits {
+        match byte {
+            b'0'..=b'9' if count < EXACT => {
+                whole = whole * 10 + u64::from(byte - b'0');
+                count += 1;
+            }
+            b'.' if point.is_none() => point = Some(count),
+            _ => return text.parse().ok(),
+        }
+    }
+    if count == 0 {
+        return text.parse().ok();
+    }
+    let value = whole as f64 / TENS[count - point.unwrap_or(count)];
+    Some(if minus { -value } else { value })
+}
+
+/// Puts the words of `code` into `words`, as `split_whitespace` finds them.
+fn split<'a>(code: &'a str, words: &mut Vec<&'a str>) {
+    words.clear();
+    if !code.is_ascii() {
+        words.extend(code.split_whitespace());
+        return;
+    }
+    let mut from = 0;
+    for (at, byte) in code.bytes().enumerate() {
+        if matches!(byte, b' ' | b'\t'..=b'\r') {
+            if from < at {
+                words.push(&code[from..at]);
+            }
+            from = at + 1;
+        }
+    }
+    if from < code.len() {
+        words.push(&code[from..]);
+    }
 }
 
 /// A named value of an extended command: `ACCEL=5000` for `"ACCEL"`.
@@ -446,12 +496,11 @@ pub(crate) fn read<P: Planner>(
             }
             continue;
         }
-        let mut parts = code.split_whitespace();
-        let Some(command) = parts.next() else {
+        split(code, &mut words);
+        if words.is_empty() {
             continue;
-        };
-        words.clear();
-        words.extend(parts);
+        }
+        let command = words.remove(0);
         let command = if command.bytes().any(|letter| letter.is_ascii_lowercase()) {
             Cow::Owned(command.to_ascii_uppercase())
         } else {
@@ -772,4 +821,91 @@ pub(crate) fn read<P: Planner>(
         }
     }
     (planner.finish(lines), firmware)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// To the bit, a minus nought's sign too.
+    fn same(text: &str) {
+        let parsed = text.parse::<f64>().ok();
+        assert_eq!(
+            number(text).map(f64::to_bits),
+            parsed.map(f64::to_bits),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_number_is_what_the_standard_library_reads() {
+        for text in [
+            "",
+            "-",
+            ".",
+            "-.",
+            "0",
+            "-0",
+            "-0.0",
+            "5.",
+            ".5",
+            "-.5",
+            "+5",
+            "00012.50",
+            "1.2.3",
+            "1e5",
+            "1E-3",
+            "inf",
+            "NaN",
+            "nan",
+            "12a",
+            " 5",
+            "5 ",
+            "--5",
+            "0.1",
+            "0.3",
+            "1,5",
+            "999999999999999",
+            "0.000000000000001",
+            "123456789012345.6",
+            "9007199254740993",
+            "0.1234567890123456789",
+            "3.14159265358979",
+            "٣",
+            "1٣",
+        ] {
+            same(text);
+        }
+        // Digits with a point anywhere among them, from a fixed run of
+        // numbers.
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..200_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let mut text = (seed >> (seed % 60)).to_string();
+            text.insert((seed >> 32) as usize % (text.len() + 1), '.');
+            if seed & 1 == 1 {
+                text.insert(0, '-');
+            }
+            same(&text);
+        }
+    }
+
+    #[test]
+    fn words_are_those_between_white_space() {
+        let mut words = Vec::new();
+        for code in [
+            "",
+            " ",
+            "G1",
+            "G1 X1 Y2",
+            "  G1\t X1 \u{b}Y2\u{c}  ",
+            "a\u{1c}b\u{1f}c",
+            "M117 größer\u{a0}als\u{2003}5",
+        ] {
+            split(code, &mut words);
+            assert_eq!(words, code.split_whitespace().collect::<Vec<_>>(), "{code}");
+        }
+    }
 }
