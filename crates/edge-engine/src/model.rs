@@ -113,7 +113,7 @@ pub use plates::{FIRST_LATER_LAYER, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequenc
 pub use primitives::{PRIMITIVES, primitive_size};
 
 use crate::{
-    Failure, Loaded, PlateInfo,
+    Chosen, Failure, Loaded, Overrides, PlateInfo,
     lay_on_face::{self, Face, Filter},
     load::{self, Held, Opened, plate_origin},
     scene::{SceneObject, object_of},
@@ -156,6 +156,35 @@ impl Bed {
             min: [extent[0], extent[1]],
             max: [extent[2], extent[3]],
         }
+    }
+
+    /// The box round the corners of `printable_area`, each "XxY"; none
+    /// where the settings do not say how large the bed is.
+    pub fn in_settings(settings: &Settings) -> Option<Self> {
+        let mut extent: Option<[f64; 4]> = None;
+        for corner in settings.texts("printable_area")? {
+            let (x, y) = corner.split_once('x')?;
+            let (x, y): (f64, f64) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+            let [min_x, min_y, max_x, max_y] = extent.unwrap_or([x, y, x, y]);
+            extent = Some([min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)]);
+        }
+        extent.map(Self::of)
+    }
+
+    /// Whether what reaches this far, in the coordinates of its plate,
+    /// stands wholly beside the bed: a hair (`BuildVolume::SceneEpsilon`)
+    /// is let pass, and what touches the bed is not off it.
+    pub(crate) fn clear_of(&self, reach: &Reach) -> bool {
+        const NEAR: f64 = 1e-4;
+        !overlaps(
+            reach,
+            [
+                self.min[0] - NEAR,
+                self.min[1] - NEAR,
+                self.max[0] + NEAR,
+                self.max[1] + NEAR,
+            ],
+        )
     }
 
     /// Whole millimetres, as the reference takes a bed's size.
@@ -703,9 +732,19 @@ impl Model {
     }
 
     /// [`Model::open`], as the reference's window opens a project
-    /// ([`Opened::as_window_opens_it`]).
+    /// ([`Model::in_window`]).
     pub fn open_in_window(path: &Path) -> Result<Self, Failure> {
-        Ok(Self::from(crate::open(path, None)?.as_window_opens_it()))
+        Ok(Self::in_window(crate::open(path, None)?))
+    }
+
+    /// A file that was read, as the reference's window opens it: its objects
+    /// as high as [`Opened::as_window_opens_it`] has them, each on the plate
+    /// it stands on.
+    pub fn in_window(opened: Opened) -> Self {
+        let mut model = Self::from(opened.as_window_opens_it());
+        let bed = (model.settings.as_deref()).and_then(Bed::in_settings);
+        model.join_plates(bed.as_ref());
+        model
     }
 
     /// [`Model::open`], for objects to add to a plate
@@ -942,7 +981,20 @@ impl Model {
     /// Everything on a plate, where it sits on the bed: what
     /// [`crate::prepare`] takes. `plate` is the plate's number; left out,
     /// it is plate 1 when the model has plates, as [`crate::open`] has it.
+    ///
+    /// What stands wholly off the bed the model's own settings have is left
+    /// out; for another printer's, see [`Model::place_for`].
     pub fn place(&self, plate: Option<u32>) -> Result<Loaded, Failure> {
+        self.place_for(plate, &Chosen::default(), &Overrides::default())
+    }
+
+    /// [`Model::place`] on the bed of the printer it is sliced for.
+    pub fn place_for(
+        &self,
+        plate: Option<u32>,
+        chosen: &Chosen,
+        overrides: &Overrides,
+    ) -> Result<Loaded, Failure> {
         let path = self.named();
         if self.bare {
             let mesh = self.objects[0].shape.parts[0].mesh.as_ref().clone();
@@ -977,7 +1029,8 @@ impl Model {
             })
             .transpose()?;
         let settings = self.underlying().map(|settings| (**settings).clone());
-        let mut loaded = load::placed(&path, &self.project(), index, origin, settings)?;
+        let bed = chosen.bed(overrides, settings.as_ref());
+        let mut loaded = load::placed(&path, &self.project(), index, origin, settings, bed)?;
         loaded.placed = self.placed;
         Ok(loaded)
     }
@@ -1032,6 +1085,34 @@ impl Model {
         Some((held.local.then(&Transform::translation([x, y, 0.0])), moved))
     }
 
+    /// Whether a copy its file has on a plate stands wholly beside that
+    /// plate's bed: it is left out of the plate's print, as the reference
+    /// does (BuildVolume.cpp `object_state`, `Outside`).
+    pub fn stands_off(&self, bed: Option<&Bed>, copy: u64) -> bool {
+        let (Some(bed), Some(_), Some((object, at))) = (bed, self.plate_of(copy), self.find(copy))
+        else {
+            return false;
+        };
+        (self.objects[object].copies[at].reach).is_some_and(|reach| bed.clear_of(&reach))
+    }
+
+    /// The objects with a copy to be printed on plate `plate`, by its
+    /// number, that stands wholly off it ([`Model::stands_off`]), each
+    /// named once.
+    pub fn strays(&self, bed: Option<&Bed>, plate: u32) -> Vec<&str> {
+        let on = (self.plates.iter())
+            .find(|held| held.id == plate)
+            .map_or(&[][..], |held| &held.order);
+        (self.objects.iter())
+            .filter(|object| {
+                (object.copies.iter()).any(|copy| {
+                    copy.printable && on.contains(&copy.id) && self.stands_off(bed, copy.id)
+                })
+            })
+            .map(|object| object.name.as_str())
+            .collect()
+    }
+
     /// Whether a copy reaches over the edge of the plate it is on: such a
     /// plate cannot be printed until the copy is moved wholly on or off it.
     pub fn overhangs(&self, bed: Option<&Bed>, copy: u64) -> bool {
@@ -1050,6 +1131,7 @@ impl Model {
             reach => reach,
         };
         reach.is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
+            && !self.stands_off(Some(bed), copy.id)
     }
 
     /// Whether a copy that stands on a plate rises over what the printer
@@ -1063,6 +1145,48 @@ impl Model {
             return false;
         };
         (self.objects[object].copies[at].reach).is_some_and(|reach| reach[1][2] >= height + 1e-4)
+    }
+
+    /// Puts what the file has on no plate, or on one it stands wholly
+    /// beside, on the plate it does stand on, as the reference's window
+    /// does with a project it opens (PartPlate.cpp `reload_all_objects`).
+    /// What stands on none is left as the file has it.
+    fn join_plates(&mut self, bed: Option<&Bed>) {
+        let Some(bed) = bed else { return };
+        let count = self.plates.len();
+        for (copy, scene, reach) in self.strays_in_scene(bed, true) {
+            if (0..count).any(|plate| overlaps(&reach, bed.at(bed.origin(plate, count)))) {
+                self.stand_just_there(Some(bed), copy, scene);
+            }
+        }
+    }
+
+    /// Takes the copies that stand wholly beside the bed of the plate they
+    /// are on off that plate, each left where it stands: on another plate
+    /// it reaches, or on none (PartPlate.cpp `notify_instance_update`).
+    pub fn take_off_strays(&mut self, bed: Option<&Bed>) {
+        let Some(bed) = bed else { return };
+        for (copy, scene, _) in self.strays_in_scene(bed, false) {
+            self.stand_just_there(Some(bed), copy, scene);
+        }
+    }
+
+    /// The copies that stand wholly beside the bed of the plate they are
+    /// on, and those on no plate where `loose`: where each stands in the
+    /// scene and how far it reaches there.
+    fn strays_in_scene(&self, bed: &Bed, loose: bool) -> Vec<(u64, Transform, Reach)> {
+        (self.objects.iter())
+            .flat_map(|object| &object.copies)
+            .map(ModelCopy::id)
+            .filter(|copy| match self.plate_of(*copy) {
+                Some(_) => self.stands_off(Some(bed), *copy),
+                None => loose,
+            })
+            .filter_map(|copy| {
+                let (scene, reach) = self.in_scene(Some(bed), copy)?;
+                Some((copy, scene, reach?))
+            })
+            .collect()
     }
 
     /// Makes of a model as it was read one that can be edited: a bare

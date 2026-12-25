@@ -608,7 +608,10 @@ impl Session {
                 else {
                     continue;
                 };
-                let plate = model.and_then(|model| model.plate_of(copy.id()));
+                // On none when it stands wholly off the one its file has it
+                // on: it is not printed with it.
+                let off = model.is_some_and(|model| model.stands_off(grid.as_ref(), copy.id()));
+                let plate = (model.and_then(|model| model.plate_of(copy.id()))).filter(|_| !off);
                 let rows = transform.rows;
                 let at: [f64; 3] = std::array::from_fn(|axis| rows[3][axis] + settle[axis]);
                 // Its corners where it stands in the scene.
@@ -637,7 +640,7 @@ impl Session {
                     // Reaching over the edge of its plate or higher than the
                     // printer prints, which cannot be printed until it is
                     // wholly on the plate or off it.
-                    "over": model.is_some_and(|model| {
+                    "over": !off && model.is_some_and(|model| {
                         model.overhangs(grid.as_ref(), copy.id())
                             || model.rises_over(height, copy.id())
                     }),

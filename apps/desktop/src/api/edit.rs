@@ -93,6 +93,7 @@ pub(super) fn over_the_edge(
         .iter()
         .flat_map(|object| object.copies())
         .filter(|copy| copy.printable() && on.contains(&copy.id()))
+        .filter(|copy| !model.stands_off(bed, copy.id()))
         .any(|copy| model.overhangs(bed, copy.id()) || model.rises_over(height, copy.id()))
 }
 
@@ -1878,6 +1879,9 @@ impl Session {
             Some(file) => file.model.clone(),
             None => Model::new(),
         };
+        // What its file has on a plate and stands wholly off it is on none
+        // from the first edit on, as it is shown and printed.
+        model.take_off_strays(bed.as_ref());
         // A plate's own bed type is one the printer takes (the dialog
         // offers no other: PlateSettingsDialog.cpp, `allowed_bed_types`).
         if needed(args, "op")? == "plate_settings"

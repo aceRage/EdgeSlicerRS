@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use edge_3mf::{Body, InstanceParts, Painted, PartKind, PlateKept, Project};
+use edge_3mf::{Body, InstanceParts, InstanceRef, Painted, PartKind, PlateKept, Project};
 use edge_config::{Settings, Value};
 use edge_gcode::PrintSettings;
 use edge_mesh::Mesh;
 
-use crate::Failure;
+use crate::{Bed, Chosen, Failure, Overrides};
 
 /// A model file read, before anything is placed on a bed.
 pub struct Opened {
@@ -46,8 +46,9 @@ pub struct Loaded {
     pub fuzzy_painted: Vec<Painted>,
     /// For a project, the settings it was saved with.
     pub settings: Option<Settings>,
-    /// For a project, what its objects' own settings of Bambu Studio's say
-    /// that is not read here, a sentence each.
+    /// For a project, what there is to say of its objects, a sentence each:
+    /// their own settings of Bambu Studio's that are not read here, and
+    /// those left out of the print for where they stand.
     pub unread: Vec<String>,
     /// For a project, each object on the plate by itself, for what depends
     /// on which object is which. Empty for a bare model, which is one object.
@@ -648,29 +649,73 @@ fn raise(object: &mut edge_3mf::Object, up: f64) {
     }
 }
 
-/// The project without the copies that lie wholly under the bed:
-/// the reference takes them for outside what the printer reaches
-/// (BuildVolume.cpp `object_state`) and prints the rest. None when there
-/// are none.
-fn without_buried(project: &Project) -> Option<Project> {
-    let buried: Vec<(usize, usize)> = (project.objects.iter().enumerate())
-        .flat_map(|(at, object)| {
-            (0..object.instances.len())
-                .filter(|copy| {
-                    (object.instances[*copy].printable)
-                        && (object.reach_up_of(*copy)).is_some_and(|[_, high]| high <= 0.0)
-                })
-                .map(move |copy| (at, copy))
-        })
-        .collect();
-    if buried.is_empty() {
-        return None;
+/// The project without the copies of a plate that stand wholly off its bed,
+/// beside it or under it, and what is said of them. The reference takes
+/// them for outside what the printer reaches and prints the rest, without a
+/// word (Model.cpp `ModelInstance::calc_print_volume_state`, BuildVolume.cpp
+/// `object_state`). One that is partly on the bed stays, for the slice to
+/// refuse. None when there are none.
+fn without_strays(
+    project: &Project,
+    plate: Option<usize>,
+    origin: Option<(f64, f64)>,
+    bed: Option<Bed>,
+) -> Option<(Project, Vec<String>)> {
+    let copies: Vec<InstanceRef> = match plate {
+        Some(plate) => project.plates[plate].instances.clone(),
+        None => (project.objects.iter().enumerate())
+            .flat_map(|(object, of)| {
+                (0..of.instances.len()).map(move |instance| InstanceRef { object, instance })
+            })
+            .collect(),
+    };
+    let (x, y) = origin.unwrap_or((0.0, 0.0));
+    let mut rest = None;
+    // Of each object, how many of its copies on the plate are beside the
+    // bed, under it, and there at all.
+    let mut strays: std::collections::BTreeMap<usize, [usize; 3]> = Default::default();
+    for InstanceRef { object, instance } in copies {
+        let of = &project.objects[object];
+        if !of.instances[instance].printable {
+            continue;
+        }
+        let Some([mut low, mut high]) = of.reach_of(instance) else {
+            continue;
+        };
+        for corner in [&mut low, &mut high] {
+            corner[0] -= x;
+            corner[1] -= y;
+        }
+        let count = strays.entry(object).or_default();
+        count[2] += 1;
+        let off = if high[2] <= 0.0 {
+            1
+        } else if bed.is_some_and(|bed| bed.clear_of(&[low, high])) {
+            0
+        } else {
+            continue;
+        };
+        count[off] += 1;
+        let rest = rest.get_or_insert_with(|| project.clone());
+        rest.objects[object].instances[instance].printable = false;
     }
-    let mut rest = project.clone();
-    for (object, copy) in buried {
-        rest.objects[object].instances[copy].printable = false;
+    let mut notes = Vec::new();
+    for (object, [beside, under, all]) in strays {
+        let name = project.objects[object].name.as_deref().unwrap_or_default();
+        for (count, place) in [(beside, "off the bed"), (under, "under the bed")] {
+            match (count, all) {
+                (0, _) => {}
+                (_, 1) => notes.push(format!(
+                    "object \"{name}\" stands wholly {place}, so it is left out of the print"
+                )),
+                _ => notes.push(format!(
+                    "object \"{name}\": {count} of its {all} copies {} wholly {place}, so nothing is printed there",
+                    if count == 1 { "stands" } else { "stand" }
+                )),
+            }
+        }
     }
-    Some(rest)
+    rest.map(|rest| (rest, notes))
 }
 
 /// The position of plate `plate` in a project, the first plate when left
@@ -777,8 +822,15 @@ impl Opened {
         }
     }
 
-    /// Everything on the plate, moved to where it sits on the bed.
+    /// Everything on the plate, moved to where it sits on the bed. What
+    /// stands wholly off the bed the project has is left out; for another
+    /// printer's, see [`Opened::place_for`].
     pub fn place(self) -> Result<Loaded, Failure> {
+        self.place_for(&Chosen::default(), &Overrides::default())
+    }
+
+    /// [`Opened::place`] on the bed of the printer it is sliced for.
+    pub fn place_for(self, chosen: &Chosen, overrides: &Overrides) -> Result<Loaded, Failure> {
         let path = self.path;
         match self.held {
             Held::Model(solid) => lone(&path, solid),
@@ -790,7 +842,8 @@ impl Opened {
                     })
                     .transpose()?;
                 let settings = project.settings.clone();
-                placed(&path, &project, plate, origin, settings)
+                let bed = chosen.bed(overrides, settings.as_ref());
+                placed(&path, &project, plate, origin, settings, bed)
             }
         }
     }
@@ -858,16 +911,21 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
 
 /// What stands on a project's plate (or all of the project for no plate)
 /// as what to slice, measured from `origin`, which is where the plate
-/// stands in the project's own coordinates.
+/// stands in the project's own coordinates. `bed` is the one it is sliced
+/// for, when that is known.
 pub(crate) fn placed(
     path: &Path,
     project: &Project,
     plate: Option<usize>,
     origin: Option<(f64, f64)>,
     settings: Option<Settings>,
+    bed: Option<Bed>,
 ) -> Result<Loaded, Failure> {
-    let rest = without_buried(project);
-    let project = rest.as_ref().unwrap_or(project);
+    let rest = without_strays(project, plate, origin, bed);
+    let (project, strays) = match &rest {
+        Some((rest, notes)) => (rest, notes.as_slice()),
+        None => (project, &[][..]),
+    };
     let first_layer_sequence = plate
         .map(|index| project.plates[index].first_layer_sequence.clone())
         .unwrap_or_default();
@@ -925,13 +983,20 @@ pub(crate) fn placed(
         }
         .shift(-x, -y);
     }
-    let bounds = bounds_of(path, &bodies)?;
+    let bounds = bounds_of(path, &bodies).map_err(|error| -> Failure {
+        match strays {
+            [] => error,
+            _ => format!("{error}: {}", strays.join("; ")).into(),
+        }
+    })?;
+    let mut unread = unread_on_objects(project, plate);
+    unread.extend_from_slice(strays);
     Ok(Loaded {
         bodies,
         painted,
         fuzzy_painted,
         settings,
-        unread: unread_on_objects(project, plate),
+        unread,
         objects,
         middles,
         turns: project.instance_turns(plate),
@@ -1425,6 +1490,7 @@ mod tests {
             &project,
             Some(0),
             Some((80.0, 40.0)),
+            None,
             None,
         )
         .unwrap();

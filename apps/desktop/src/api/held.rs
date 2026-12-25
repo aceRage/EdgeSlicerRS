@@ -3,7 +3,9 @@
 //! of very different temperatures on one plate, a filament the build plate
 //! is too cold for, one of no flow, an object over the plate's edge or
 //! higher than the printer prints. Which filaments a plate prints in, and
-//! which a plate has no heat for, the engine says.
+//! which a plate has no heat for, the engine says. What the file has on a
+//! plate but stands wholly off it holds nothing back: it is left out, which
+//! is said.
 
 use std::collections::BTreeMap;
 
@@ -210,6 +212,17 @@ impl Session {
         for plate in &file.plates {
             if edit::over_the_edge(&file, bed.as_ref(), height, Some(plate.id)) {
                 held.plates.insert(plate.id, tr(edit::OVER_THE_EDGE));
+            }
+            let strays = file.model.strays(bed.as_ref(), plate.id);
+            if !strays.is_empty() {
+                let said = filled(
+                    "Off the plate, so left out of the print: %1%",
+                    &strays.join(", "),
+                );
+                held.warned
+                    .entry(plate.id)
+                    .and_modify(|text| *text = format!("{text}\n\n{said}"))
+                    .or_insert(said);
             }
         }
         Ok(json!({ "project": id, "plates": held.plates, "warned": held.warned }))

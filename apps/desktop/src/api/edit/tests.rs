@@ -619,6 +619,94 @@ fn objects_whose_paths_cross_are_named() {
     }
 }
 
+/// What stands wholly off the plate once the printer has a smaller one is
+/// left out of the print and said to be; the first edit takes it off the
+/// plate. What is partly off it holds the plate back.
+#[test]
+fn what_stands_wholly_off_the_plate_is_left_out_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("pair.stl"),
+        &[
+            ([0.0; 3], [10.0, 10.0, 2.0]),
+            ([20.0, 0.0, 0.0], [10.0, 10.0, 2.0]),
+        ],
+    );
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
+    let split = edit(&session, json!({ "op": "split_objects", "object": object }));
+    assert_eq!(split["scene"]["placings"].as_array().unwrap().len(), 2);
+    // The left edge of the second one to `x`: the U1's bed ends at 270.5 mm.
+    let to = |x: f64| {
+        let at = ask(&session, "scene", json!({}))["placings"][1].clone();
+        let by = x - at["box"][0][0].as_f64().unwrap();
+        edit(
+            &session,
+            json!({ "op": "transform", "copies": [moved(&at, [by, 0.0, 0.0])] }),
+        )
+    };
+    let warned = || ask(&session, "held", json!({ "project": project }))["warned"].clone();
+    let printer = |vendor: &str, machine: &str| {
+        let presets = ask(
+            &session,
+            "presets",
+            json!({ "vendor": vendor, "machine": machine }),
+        );
+        let pla = (presets["filaments"].as_array().unwrap().iter())
+            .find(|name| name.as_str().unwrap().starts_with("Generic PLA"));
+        ask(
+            &session,
+            "project_set",
+            json!({
+                "project": project, "source": "presets", "vendor": vendor,
+                "machine": machine, "process": presets["processes"][0],
+                "filaments": [pla.unwrap()],
+            }),
+        );
+    };
+    let plate = to(258.0)["scene"]["placings"][1]["plate"].clone();
+    assert!(plate.is_u64(), "{plate}");
+    assert_eq!(warned(), json!({}));
+
+    // A bed of 256 mm.
+    printer("BBL", "Bambu Lab X1 Carbon 0.4 nozzle");
+    let placings = ask(&session, "scene", json!({}))["placings"].clone();
+    assert_eq!(placings[0]["plate"], plate);
+    assert_eq!(placings[1]["plate"], Value::Null);
+    assert_eq!(placings[1]["over"], false);
+    let name = ask(&session, "scene", json!({}))["objects"][1]["name"].clone();
+    assert_eq!(
+        warned()[plate.to_string()],
+        format!(
+            "Off the plate, so left out of the print: {}",
+            name.as_str().unwrap()
+        )
+    );
+    sliced(&session, project, plate.as_u64());
+    let summary = ask(&session, "summary", json!({})).to_string();
+    assert!(
+        summary.contains("stands wholly off the bed, so it is left out of the print"),
+        "{summary}"
+    );
+
+    // Any edit takes it off the plate, where there is nothing more to say.
+    let first = moved(&placings[0], [1.0, 0.0, 0.0]);
+    let after = edit(&session, json!({ "op": "transform", "copies": [first] }));
+    assert_eq!(after["scene"]["placings"][1]["plate"], Value::Null);
+    assert_eq!(
+        after["scene"]["placings"][1]["box"], placings[1]["box"],
+        "left where it stood"
+    );
+    assert_eq!(warned(), json!({}));
+    // Partly off the plate it is on it, and in the way.
+    assert_eq!(to(250.0)["scene"]["placings"][1]["over"], true);
+    assert!(
+        refused(&session, "slice", json!({ "plate": plate }))
+            .starts_with("An object is laid over the boundary of plate")
+    );
+}
+
 /// An object that prints nothing on the bed is refused, with what to do;
 /// one with empty layers higher up is sliced and said to be wrong with the
 /// print.

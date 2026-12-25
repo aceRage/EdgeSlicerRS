@@ -354,21 +354,25 @@ impl Object {
     /// How low and how high its printed parts reach, in mm, where its first
     /// copy stands (Model.cpp `update_min_max_z`); none for one without.
     pub fn reach_up(&self) -> Option<[f64; 2]> {
-        self.reach_up_of(0)
+        self.reach_of(0).map(|[low, high]| [low[2], high[2]])
     }
 
-    /// [`Object::reach_up`] of the copy `copy`.
-    pub fn reach_up_of(&self, copy: usize) -> Option<[f64; 2]> {
+    /// The least and greatest corners of the printed parts of the copy
+    /// `copy` where it stands, in mm; none for one without.
+    pub fn reach_of(&self, copy: usize) -> Option<[[f64; 3]; 2]> {
         let copy = self.instances.get(copy)?;
         (self.parts.iter())
             .filter(|part| part.kind == PartKind::Normal)
             .flat_map(|part| {
                 let placed = part.transform.then(&copy.transform);
-                (part.mesh.vertices.iter()).map(move |v| placed.apply(v.map(f64::from))[2])
+                (part.mesh.vertices.iter()).map(move |v| placed.apply(v.map(f64::from)))
             })
-            .fold(None, |reach, z| match reach {
-                None => Some([z, z]),
-                Some([low, high]) => Some([low.min(z), high.max(z)]),
+            .fold(None, |reach, at| match reach {
+                None => Some([at, at]),
+                Some([low, high]) => Some([
+                    std::array::from_fn(|axis| f64::min(low[axis], at[axis])),
+                    std::array::from_fn(|axis| f64::max(high[axis], at[axis])),
+                ]),
             })
     }
 }

@@ -36,10 +36,15 @@ impl Session {
             as_set: true,
             ..Overrides::default()
         };
+        let on_bed = Overrides {
+            settings: global.clone(),
+            ..Overrides::default()
+        };
         let (plates, objects) = (model.plates(), model.objects());
         let mut towers = Vec::new();
         for (index, plate) in plates.iter().enumerate() {
-            let planned = model.place(Some(plate.id())).and_then(|mut loaded| {
+            let placed = model.place_for(Some(plate.id()), &Chosen::default(), &on_bed);
+            let planned = placed.and_then(|mut loaded| {
                 loaded.settings = Some(global.clone());
                 let job = edge_engine::prepare(loaded, &Chosen::default(), &overrides)?;
                 edge_engine::planned_towers(job)

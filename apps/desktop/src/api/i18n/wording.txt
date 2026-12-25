@@ -1734,3 +1734,5 @@ The bake was stopped by another tool working on a mesh. The paint is as it was.
 The bake goes on. "Texture displacement" shows how far it is and can stop it.
 # The tools' panels, moved by their header (panels.js).
 Put the panel back at the side
+# What the file has on a plate but stands wholly off it (held.rs).
+Off the plate, so left out of the print: %1%

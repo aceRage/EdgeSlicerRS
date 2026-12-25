@@ -638,6 +638,16 @@ Working:
   Whether copies printed object by object clear one another goes by them as
   they were placed, as there, so that a plate arranged with just that room
   is sliced.
+- An object, or a copy of one, that stands wholly off the bed of the
+  printer sliced for, or wholly under it, is left out and the rest of the
+  plate is printed (`load.rs`; Model.cpp `calc_print_volume_state`, and
+  `BuildVolume::object_state`). The reference does so without a word; here
+  a note names each. One that is partly on the bed is refused, as there,
+  and so is a plate with nothing on the bed. Of a project whose object
+  stands off the bed the filament comes to 148.30 mm on the U1, 239.48 on
+  the X1 Carbon and 369.85 on the Centauri Carbon, on both sides; with
+  more on the plate 714.92 against 714.95, 801.88 against 801.90 and
+  914.09 on both.
 - Polyholes (`hole_to_polyhole`): a round hole that runs up through
   the part is walled as a polygon of few sides with its flats on the
   circle, so the hole prints the size it is drawn (PrintObject.cpp

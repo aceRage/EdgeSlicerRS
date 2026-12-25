@@ -1031,19 +1031,27 @@ fn footprints(file: &File, plate: Option<u32>) -> Result<Vec<Footprint>, String>
     if file.model.objects().is_empty() {
         return Ok(Vec::new());
     }
-    let loaded = file.model.place(plate).map_err(|e| e.to_string())?;
+    let loaded = match file.model.place(plate) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            // All the file has on the plate may stand wholly off it.
+            let bed = (file.settings.as_deref()).and_then(edge_engine::Bed::in_settings);
+            let strays = plate.map_or(0, |id| file.model.strays(bed.as_ref(), id).len());
+            return match strays {
+                0 => Err(error.to_string()),
+                _ => Ok(Vec::new()),
+            };
+        }
+    };
     // A project's objects each by itself; a bare model is one.
     let solids: Vec<_> = match loaded.objects.as_slice() {
         [] => loaded.bodies.iter().map(|body| &body.solid).collect(),
         objects => objects.iter().collect(),
     };
-    let names = file
-        .plates
-        .iter()
-        .find(|listed| Some(listed.id) == plate)
-        .map(|listed| listed.objects.as_slice())
-        .filter(|names| names.len() == solids.len())
-        .unwrap_or_default();
+    let names = match loaded.objects.as_slice() {
+        [] => &[],
+        _ => loaded.labels.as_slice(),
+    };
     let mm = |units| (unscaled(units) * 1e3).round() / 1e3;
     Ok(solids
         .iter()
@@ -1057,7 +1065,9 @@ fn footprints(file: &File, plate: Option<u32>) -> Result<Vec<Footprint>, String>
                     .map(|vertex| Point2::from_mm(vertex[0].into(), vertex[1].into())),
             );
             Some(Footprint {
-                name: names.get(at).cloned().unwrap_or_default(),
+                name: names
+                    .get(at)
+                    .map_or(String::new(), |label| label.name.clone()),
                 outline: hull
                     .points
                     .iter()
@@ -1088,7 +1098,7 @@ fn slice_plate(
     prices: bool,
     work: &Work,
 ) -> Result<Done, edge_engine::Failure> {
-    let loaded = file.model.place(plate)?;
+    let loaded = file.model.place_for(plate, chosen, overrides)?;
     // What the slice asks for by name is noted, so that a setting set by
     // hand that nothing read can be said with the print.
     let reads = edge_config::Reads::default();
@@ -1723,7 +1733,7 @@ impl Session {
         }
         let opened = self.open_model(path, args)?;
         let notice = step::notice(path, opened.notes());
-        let model = Model::from(opened.as_window_opens_it());
+        let model = Model::in_window(opened);
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
