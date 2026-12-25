@@ -9,7 +9,9 @@ use std::{
 };
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Bed, Chosen, Model, Overrides, Unwatched};
+use edge_engine::{
+    Bed, Chosen, CustomGcode, CustomItem, CustomKind, CustomMode, Model, Overrides, Unwatched,
+};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 const U1: Bed = Bed {
@@ -523,4 +525,98 @@ fn the_layers_shown_are_the_layers_sliced() {
         assert_eq!(sliced.layers.len(), count, "{height}");
         assert_eq!(shown.layers.len(), count, "{height}");
     }
+}
+
+/// A layer whose middle is an object's top is not made
+/// (`generate_object_layers`), and is not laid on it either where a taller
+/// object beside it has that layer; nor is the prime tower for it.
+#[test]
+fn an_object_has_no_layer_more_beside_a_taller_one() {
+    let mut soup = cuboid([120.0, 120.0, 0.0], [132.0, 135.0, 1.5]).to_vec();
+    soup.extend(cuboid([152.0, 120.0, 0.0], [164.0, 135.0, 3.0]));
+    // Where the first block ends: its last layer, and what kind of fill the
+    // one under the last lines of it is.
+    let ends_at = |text: &str| {
+        let (mut top, mut x, mut kind, mut last) = ("", 0.0, "", ("", BTreeSet::new()));
+        for line in text.lines() {
+            if let Some(at) = layer_top(line) {
+                top = at;
+            } else if let Some(name) = line.strip_prefix(";TYPE:") {
+                kind = name;
+            } else if let Some(words) = line.strip_prefix("G1 ") {
+                let word = |letter: char| {
+                    (words.split_whitespace()).find_map(|word| word.strip_prefix(letter))
+                };
+                if let Some(to) = word('X') {
+                    x = to.parse().unwrap();
+                    let laid = word('E').is_some_and(|e| !e.starts_with('-'));
+                    if laid && (119.0..133.0).contains(&x) && kind != "Prime tower" {
+                        if last.0 != top {
+                            last = (top, BTreeSet::new());
+                        }
+                        last.1.insert(kind);
+                    }
+                }
+            }
+        }
+        assert!(x > 0.0);
+        (
+            last.0.to_owned(),
+            last.1.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+        )
+    };
+    // In layers of the plate's, and both in ones of their own.
+    for (plate, own) in [("0.2", "0.2"), ("0.16", "0.2")] {
+        let mut model = two_of(soup.clone(), own, 2);
+        let first = model.objects()[0].id();
+        let height = [("layer_height".to_owned(), Some(own.to_owned()))];
+        (model.set_object_settings(Some(&U1), first, &height)).unwrap();
+        let (text, _) = sliced(&model, &format!(r#"{{"layer_height": "{plate}"}}"#));
+        let (top, kinds) = ends_at(&text);
+        assert_eq!(top, "1.400", "{plate}");
+        assert!(
+            kinds.iter().any(|kind| kind == "Top surface"),
+            "{plate}: {kinds:?}"
+        );
+        // One filament has nothing more to print from there.
+        let (tower, layers) = heights_in(&text);
+        assert_eq!(tower.last(), Some(&1400), "{plate}");
+        assert_eq!(layers.last(), Some(&3000), "{plate}");
+    }
+}
+
+/// Print.cpp `object_extruders` asks the whole plate, not the objects of one
+/// layer height: with two filaments on it, a filament change set at a layer
+/// is left out for each.
+#[test]
+fn a_filament_change_at_a_layer_is_for_a_plate_in_one_filament() {
+    let changes = |second: usize, sequence: &str, said: &str| {
+        let mut model = two("0.12", 152.0, second);
+        let info = CustomGcode {
+            mode: Some(CustomMode::MultiAsSingle),
+            items: vec![CustomItem {
+                print_z: 1.0,
+                kind: CustomKind::ToolChange,
+                extruder: 3,
+                color: String::new(),
+                extra: String::new(),
+                gcode: String::new(),
+            }],
+        };
+        model.set_custom_gcode(None, info).unwrap();
+        let mut on = u1();
+        on.filaments.push(on.filaments[0].clone());
+        let more = format!(r#"{{"enable_prime_tower": "0", "print_sequence": "{sequence}"}}"#);
+        let (text, notes) = sliced_on(&on, &model, &more);
+        let changed = text.lines().any(|line| line == "T2");
+        (changed, notes.iter().any(|note| note.contains(said)))
+    };
+    let layers = "by layer";
+    let several = "the plate prints in more than one filament";
+    assert_eq!(changes(2, layers, several), (false, true));
+    assert_eq!(changes(1, layers, "is not done"), (true, false));
+    // Nor printing object by object, where none of what is set at layers is
+    // written.
+    let in_turn = "the plate prints object by object";
+    assert_eq!(changes(1, "by object", in_turn), (false, true));
 }

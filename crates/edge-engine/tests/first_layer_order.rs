@@ -69,8 +69,9 @@ fn u1() -> Chosen {
     }
 }
 
-/// The tools the G-code takes up to the end of its first layer, in turn.
-fn first_layer_tools(model: &Model, set: &str) -> Vec<u32> {
+/// The tools the G-code takes on each layer, in turn, the first before
+/// its layer begins.
+fn layer_tools(model: &Model, set: &str) -> Vec<Vec<u32>> {
     let overrides = Overrides {
         settings: Settings::from_json(set).unwrap(),
         ..Overrides::default()
@@ -78,22 +79,28 @@ fn first_layer_tools(model: &Model, set: &str) -> Vec<u32> {
     let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let text = String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap();
+    let mut layers: Vec<Vec<u32>> = vec![Vec::new()];
     let mut changes = 0;
-    let mut tools: Vec<u32> = Vec::new();
     for line in text.lines() {
         if line.starts_with(";LAYER_CHANGE") {
             changes += 1;
             if changes > 1 {
-                break;
+                layers.push(Vec::new());
             }
         }
+        let tools = layers.last_mut().unwrap();
         if let Some(tool) = line.strip_prefix('T').and_then(|t| t.trim().parse().ok())
             && tools.last() != Some(&tool)
         {
             tools.push(tool);
         }
     }
-    tools
+    layers
+}
+
+/// The tools the G-code takes up to the end of its first layer, in turn.
+fn first_layer_tools(model: &Model, set: &str) -> Vec<u32> {
+    layer_tools(model, set).swap_remove(0)
 }
 
 #[test]
@@ -117,4 +124,31 @@ fn the_blocks_at_the_ends_lose_more_to_elephant_foot_and_go_last() {
         first_layer_tools(&model, r#"{"elefant_foot_compensation": "0"}"#),
         [0, 3, 1, 2]
     );
+}
+
+/// Which tool a filament is put on has no say in its turn: the reference
+/// orders the filaments and names the tools as it writes (ToolSlots.cpp).
+#[test]
+fn filaments_put_on_other_tools_keep_their_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = four_blocks(dir.path());
+    let turned = |set: &str| {
+        let own = layer_tools(&model, &format!("{{{set}}}"));
+        let put = r#""filament_nozzle_assignment": ["4", "3", "2", "1"]"#;
+        let put = layer_tools(&model, &format!("{{{set}, {put}}}"));
+        assert!(own.iter().flatten().count() > 60);
+        let named = |layers: Vec<Vec<u32>>| -> Vec<Vec<u32>> {
+            (layers.into_iter())
+                .map(|tools| tools.into_iter().map(|tool| 3 - tool).collect())
+                .collect()
+        };
+        assert_eq!(named(put), own, "{set}");
+    };
+    // Of two pieces the same the lower filament goes first, and the layers
+    // after it start from the filament in hand.
+    turned(r#""elefant_foot_compensation": "0.15""#);
+    // Round and round: those an order does not name after those it does.
+    let cyclic = r#""toolchange_ordering": "cyclic""#;
+    turned(cyclic);
+    turned(&format!(r#"{cyclic}, "toolchange_cyclic_order": "3""#));
 }

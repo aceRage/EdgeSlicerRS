@@ -279,7 +279,7 @@ pub fn with_own_retraction(settings: &Settings, filament: usize) -> Cow<'_, Sett
     for key in RETRACTION_OVERRIDES {
         let Some(entry) = settings
             .texts(&format!("filament_{key}"))
-            .and_then(|entries| entries.get(filament).or(entries.last()))
+            .and_then(|entries| entries.get(filament).or(entries.first()))
             .filter(|entry| !matches!(entry.trim(), "nil" | ""))
         else {
             continue;

@@ -649,6 +649,41 @@ pub struct WriteTimings {
     pub estimate: Duration,
 }
 
+/// Whether the filament is made for support (`filament_is_support`; the
+/// list's first entry for one it has none for).
+fn for_support(variables: &Variables, filament: usize) -> bool {
+    variables
+        .list("filament_is_support")
+        .and_then(|list| list.get(filament).or(list.first()))
+        .is_some_and(|value| matches!(value.to_string().trim(), "1" | "true"))
+}
+
+/// The filament the start G-code loads, purges and calibrates with
+/// (`initial_no_support_extruder`): the one the print starts with, or where
+/// that is made for support the first that is not (GCode.cpp `_do_export`,
+/// `initial_non_support_extruder_id`), of the first copy where they are
+/// printed one after another. Not as the reference in one thing: its search
+/// leaves the inner of two loops only, so it ends with the last layer's
+/// filament, which may not be needed for hours.
+fn first_for_the_model(
+    variables: &Variables,
+    layers: &[Layer<'_>],
+    runs: &[ObjectRun],
+    first: usize,
+) -> usize {
+    if !for_support(variables, first) {
+        return first;
+    }
+    let layers = match runs.first() {
+        Some(run) => &layers[run.entries.clone()],
+        None => layers,
+    };
+    (layers.iter())
+        .map(|layer| layer.filament)
+        .find(|filament| !for_support(variables, *filament))
+        .unwrap_or(first)
+}
+
 /// What start G-code is told of the printer's tools besides the first that
 /// prints (GCode.cpp `_do_export`): the one that probes the bed, with its
 /// filament's temperature, and the print mode with the tool it is about: the
@@ -1006,13 +1041,12 @@ fn pass(
     // With the first printing filament's offset in it (GCode.cpp
     // `_do_export`, the `z_offset` placeholder set after it is folded in).
     variables.set("z_offset", Value::Float(settings[first].z_offset));
-    for name in [
-        "initial_extruder",
-        "initial_tool",
-        "initial_no_support_extruder",
-        "current_extruder",
-    ] {
+    for name in ["initial_extruder", "initial_tool", "current_extruder"] {
         variables.set(name, Value::Int(first as i64));
+    }
+    let model = first_for_the_model(&variables, layers, runs, first);
+    for name in ["initial_no_support_extruder", "initial_no_support_tool"] {
+        variables.set(name, Value::Int(model as i64));
     }
     start_names(
         &mut variables,
@@ -3924,11 +3958,14 @@ impl Writer<'_> {
             None => missing,
         };
         let whole = |value: f64| Value::Int(value.round() as i64);
+        // Where a timelapse's template took it from, where that is not
+        // known: the reference's writer does not follow the template.
+        let [left_x, left_y, _] = self.state.last_place;
         let position = self
             .state
             .after_change
             .or(self.state.position)
-            .map_or((0.0, 0.0), |at| (self.gcode_x(at), self.gcode_y(at)));
+            .map_or((left_x, left_y), |at| (self.gcode_x(at), self.gcode_y(at)));
         let height = self.head_height().unwrap_or(z + self.z_offset);
         // Every change so far and this one, the print's first taking up
         // of a tool included (GCode.cpp `m_toolchange_count`).
@@ -5136,7 +5173,11 @@ impl Writer<'_> {
         // for it to cool, lay it out again, slower.
         let head = self.out.len();
         let changes_before = self.state.tool_changes;
-        let before = self.state.clone();
+        // With what the G-codes are given to read, where one may change it:
+        // the layer laid out again tells them the same as the first time.
+        let told = parts.iter().any(|part| part.filament != self.state.tool)
+            || !s.role_gcode.iter().all(Option::is_none);
+        let before = (self.state.clone(), told.then(|| self.variables.clone()));
         self.slowdowns.clear();
         self.held_walls.clear();
         self.measured.clear();
@@ -5151,9 +5192,9 @@ impl Writer<'_> {
                 None => index + 1 == self.layer_count,
             };
         let start = clock::Start {
-            tool: before.tool,
-            at: self.starts_at(&before),
-            feedrate: before.feedrate.abs(),
+            tool: before.0.tool,
+            at: self.starts_at(&before.0),
+            feedrate: before.0.feedrate.abs(),
         };
         let all = self.all;
         let tools = fans::Tools {
@@ -5328,8 +5369,11 @@ impl Writer<'_> {
     }
 
     /// Back to where the layer started, to lay it out once more.
-    fn take_back(&mut self, before: State) {
-        self.state = before;
+    fn take_back(&mut self, (state, variables): (State, Option<Variables>)) {
+        self.state = state;
+        if let Some(variables) = variables {
+            self.variables = variables;
+        }
         self.settings = &self.all[self.state.tool];
         self.filament_area = PI * (self.settings.filament_diameter / 2.0).powi(2);
         self.measured_used = 0;
@@ -10474,7 +10518,7 @@ impl Writer<'_> {
                 let template = match self.all.get(filament) {
                     Some(own) => own.filament_end_gcode.clone(),
                     None => (s.variables.list("filament_end_gcode"))
-                        .and_then(|all| all.get(filament).or(all.last()))
+                        .and_then(|all| all.get(filament).or(all.first()))
                         .map(ToString::to_string)
                         .filter(|template| !template.trim().is_empty()),
                 };

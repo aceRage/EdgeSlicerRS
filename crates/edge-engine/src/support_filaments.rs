@@ -211,6 +211,7 @@ pub(crate) fn settle_reach(
 pub(crate) fn weaves_with(
     settings: &Settings,
     model: impl IntoIterator<Item = usize>,
+    names: crate::Names,
 ) -> Result<usize, ConfigError> {
     let dense = settings.integer("support_interface_filament")?.unwrap_or(0);
     let soluble = settings.texts("filament_soluble").unwrap_or_default();
@@ -219,7 +220,7 @@ pub(crate) fn weaves_with(
             *filament as i64 != dense
                 && (soluble.get(filament.wrapping_sub(1))).is_none_or(|own| own.trim() != "1")
         })
-        .min()
+        .min_by_key(|filament| names.of(*filament))
         .unwrap_or(0))
 }
 
@@ -457,8 +458,14 @@ mod tests {
         assert!(lines[0].iter().all(|line| line.part == 0));
         // Not in the dense layers' own, nor in one that dissolves.
         let plate = plate("0", "1", ["0", "1", "0"]);
-        assert_eq!(weaves_with(&plate, [3, 1, 2]).unwrap(), 3);
-        assert_eq!(weaves_with(&plate, [1, 2]).unwrap(), 0);
+        assert_eq!(
+            weaves_with(&plate, [3, 1, 2], crate::Names::default()).unwrap(),
+            3
+        );
+        assert_eq!(
+            weaves_with(&plate, [1, 2], crate::Names::default()).unwrap(),
+            0
+        );
     }
 
     fn lean(own: usize, others: &[usize]) -> Option<Lean> {

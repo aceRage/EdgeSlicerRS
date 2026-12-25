@@ -255,6 +255,49 @@ pub(crate) fn nozzle_grouping(variables: &Variables, objects_in_turn: usize) -> 
     variants.len() > 1
 }
 
+/// `filament_cooling_before_tower` for a change on Bambu's tower, a value for
+/// each of `filaments`: with what a filament switcher adds where the tower
+/// heats the nozzle back up, else none (GCode.cpp `append_tcr`,
+/// `bambu_flush_placeholders`).
+pub(crate) fn cooling_before_tower(
+    variables: &Variables,
+    filaments: usize,
+    reheats: bool,
+) -> Vec<Value> {
+    const KEY: &str = "filament_cooling_before_tower";
+    let texts = |key: &str| -> Vec<String> {
+        let list = variables.list(key).unwrap_or_default();
+        list.iter().map(Value::to_string).collect()
+    };
+    let (kinds, lists) = (texts("extruder_type"), texts("extruder_variant_list"));
+    let switcher = (variables.value("has_filament_switcher"))
+        .is_some_and(|value| ["1", "true"].contains(&value.to_string().trim()));
+    let more = edge_config::variants::switcher_cooling(
+        switcher,
+        |key| match key {
+            "extruder_type" => &kinds,
+            _ => &lists,
+        },
+        variables.list("nozzle_diameter").map_or(1, <[Value]>::len),
+    );
+    let own = texts(KEY);
+    let degrees = |filament: usize| {
+        (own.get(filament).or(own.first()))
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+    };
+    (0..filaments.max(own.len()))
+        .map(|filament| {
+            Value::Float(if reheats {
+                degrees(filament) + more
+            } else {
+                0.0
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +310,31 @@ mod tests {
     /// filament's own value, its maximum volumetric speed or the top of its
     /// temperature range where that is 0 (or `nil`), the fast temperature
     /// with `prime_volume_mode` Fast.
+    #[test]
+    fn a_switcher_on_two_kinds_of_drive_cools_ten_degrees_more_before_the_tower() {
+        let texts = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| Value::Text((*item).into()))
+                .collect()
+        };
+        let mut variables = Variables::default();
+        variables.set_list("nozzle_diameter", texts(&["0.4", "0.4"]));
+        variables.set_list("filament_cooling_before_tower", texts(&["5", "nil"]));
+        variables.set("has_filament_switcher", Value::Text("1".into()));
+        let cooling = |variables: &Variables, reheats| -> Vec<String> {
+            let list = cooling_before_tower(variables, 2, reheats);
+            list.iter().map(Value::to_string).collect()
+        };
+        assert_eq!(cooling(&variables, true), ["5", "0"]);
+        variables.set_list("extruder_type", texts(&["Direct Drive", "Bowden"]));
+        assert_eq!(cooling(&variables, true), ["15", "10"]);
+        // Where the tower does not heat the nozzle back up nothing cools it.
+        assert_eq!(cooling(&variables, false), ["0", "0"]);
+        variables.set("has_filament_switcher", Value::Text("0".into()));
+        assert_eq!(cooling(&variables, true), ["5", "0"]);
+    }
+
     #[test]
     fn flush_placeholders_fall_back_as_the_reference_does() {
         let mut variables = Variables::default();

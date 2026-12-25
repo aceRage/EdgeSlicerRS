@@ -681,27 +681,24 @@ struct Ends {
 }
 
 impl Ends {
-    /// `planes` is where each layer is sliced. An object's last layer is the
-    /// last whose middle is still inside it (Slicing.cpp
-    /// `generate_object_layers`). A bare model is one object, and ends with
-    /// the print.
-    fn new(objects: &[Mesh], planes: &[f64]) -> Self {
+    /// Of a print of `count` layers, where `layers_of` says how many the
+    /// object at a place has, given the top its mesh has. A bare model is
+    /// one object, and ends with the print.
+    fn new(objects: &[Mesh], count: usize, layers_of: impl Fn(usize, f32) -> usize) -> Self {
         let mut ends = Self {
             objects: Vec::with_capacity(objects.len()),
             last: Vec::with_capacity(objects.len()),
-            count: planes.len(),
+            count,
         };
-        for (lo, hi) in objects.iter().filter_map(Mesh::bounds) {
+        for (at, (lo, hi)) in (objects.iter().enumerate())
+            .filter_map(|(at, object)| object.bounds().map(|bounds| (at, bounds)))
+        {
             let (low, high) = (
                 Point2::from_mm(lo[0].into(), lo[1].into()),
                 Point2::from_mm(hi[0].into(), hi[1].into()),
             );
             ends.objects.push((low, high, low));
-            ends.last.push(
-                (planes.iter())
-                    .rposition(|plane| *plane <= f64::from(hi[2]))
-                    .unwrap_or(0),
-            );
+            ends.last.push(layers_of(at, hi[2]).saturating_sub(1));
         }
         ends
     }
@@ -1393,6 +1390,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .unwrap_or(1);
         crate::spiral::refuse(&settings, copies, materials)?;
     }
+    let changed_to = (custom_gcode.iter().flat_map(|own| &own.items))
+        .filter(|item| item.kind == edge_3mf::CustomKind::ToolChange)
+        .filter_map(|item| usize::try_from(item.extruder).ok())
+        .filter(|filament| *filament > 0);
+    let printed: std::collections::BTreeSet<usize> = (printing(&settings, &own, &bodies, &painted)
+        .into_iter())
+    .flat_map(|one| one.filaments)
+    .chain(changed_to)
+    .collect();
+    crate::layering::settle_support_heights(&mut settings, printed.len(), instance_labels.len())?;
     let on_plate = || {
         let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
             .flat_map(|one| one.filaments.iter().copied())
@@ -1911,6 +1918,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     let mut own_set: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         Default::default();
+    let plate_filaments = object_filaments(&settings, &own, bodies.iter(), painted.iter());
     #[allow(clippy::too_many_arguments)]
     let object_stage = |bodies: &[Body],
                         painted: &[edge_3mf::Painted],
@@ -1996,21 +2004,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 group_top
             },
         );
+        // The printer's least layer height plays its part in where the
+        // reference stops (`edge_slice::layer_planes_for`).
+        let least = crate::layer_heights::limits(settings, layer_height, &filaments)?.0;
+        let planes_to = |top: f64| {
+            let low = min[2].into();
+            edge_slice::layer_planes_for(low, top, first_layer_height, layer_height, least)
+        };
         let mut planes = match own_layers {
-            // The printer's least layer height plays its part in where the
-            // reference stops (`edge_slice::layer_planes_for`).
-            None => edge_slice::layer_planes_for(
-                min[2].into(),
-                top,
-                first_layer_height,
-                layer_height,
-                crate::layer_heights::limits(
-                    settings,
-                    layer_height,
-                    &bodies.iter().map(|body| body.filament).collect::<Vec<_>>(),
-                )?
-                .0,
-            ),
+            None => planes_to(top),
             // An object of its own heights is cut through the middle of
             // each of its layers (PrintObject.cpp `slice_z`).
             Some(spans) => spans
@@ -2048,15 +2050,26 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // With Z contouring every layer but the first is sliced `zaa_min_z`
         // above its bottom (`crate::contour`).
         let zaa = edge_contour::ZaaSettings::read(settings)?;
-        // Which layers an object has goes by their middles all the same.
-        let middles_up = planes.clone();
-        let ended: Vec<Body>;
-        let mut bodies = bodies;
         if let Some(contouring) = &zaa.zaa {
             crate::contour::plane(contouring, &mut planes, &heights, min[2].into())?;
-            ended = ended_by(bodies, &middles_up, &planes);
-            bodies = &ended;
         }
+        // How many of the layers an object ending at `own` has: the first
+        // whose middle is not below its top is not made (Slicing.cpp
+        // `generate_object_layers`), though a taller object beside it has
+        // that layer.
+        let layers_to = |own: f64| {
+            let count = match own_layers {
+                _ if own >= top => planes.len(),
+                None => planes_to(own).len(),
+                Some(spans) => (spans.iter())
+                    .take_while(|(low, high)| f64::from(min[2]) + low + 0.5 * (high - low) < own)
+                    .count(),
+            };
+            // The first layer is always made.
+            count.clamp(1, planes.len().max(1))
+        };
+        let ended = ended_by(bodies, layers_to, &planes);
+        let bodies = ended.as_deref().unwrap_or(bodies);
         quality_notes.extend(zaa.notes);
         // Each body's region: its filament's, or one of its own where its
         // object or the part sets something (`crate::regions`).
@@ -2761,8 +2774,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             crate::mixed::loaded_of(settings, own)
         };
-        let (switches, code_notes) =
-            crate::layer_codes::switches(custom_gcode.as_ref(), settings, &object_filaments, names);
+        // Whether they are done goes by the whole plate and not by the
+        // objects of these layers alone (Print.cpp `object_extruders`).
+        let in_all = match plate_filaments.len() {
+            0 | 1 => &object_filaments,
+            _ => &plate_filaments,
+        };
+        let (switches, code_notes) = crate::layer_codes::switches(
+            custom_gcode.as_ref(),
+            settings,
+            in_all,
+            sequence.is_some(),
+            names,
+        );
         // By layer, what each region is where they are changed.
         let mut turned: Vec<std::collections::BTreeMap<usize, usize>> = Vec::new();
         if let ([own], false) = (object_filaments.as_slice(), switches.is_empty()) {
@@ -2964,7 +2988,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // The walls of an object's last layer are laid as such, whatever
         // stands higher beside it (PerimeterGenerator.cpp, no
         // `upper_slices`): how many layers those of a layer are told of.
-        let ends = Ends::new(objects, &middles_up);
+        let ends = Ends::new(objects, planes.len(), |at, seen| {
+            let of = |body: &&Body| body.object.is_some() && body.object.as_ref() == places.get(at);
+            layers_to(top_of(bodies.iter().filter(of), seen))
+        });
         let mut wells = crate::resin_wells::plate::make(
             &crate::resin_wells::plate::Group {
                 plate: plate_settings,
@@ -3091,13 +3118,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             None => crate::slabs::OfPlate::default(),
         };
-        let beds = crate::bed_slabs::Beds::of(
+        let mut beds = crate::bed_slabs::Beds::of(
             settings,
             &printed,
             &|slot| !share(slot, 0).is_empty(),
             &|slot| slabs.bed(slot).map(|top| heights.top_of(top)),
             heights.height_of(0),
         )?;
+        for (slot, layer) in &slabs.left_out {
+            beds.leave_out(printed[*slot].0, heights.top_of(*layer));
+        }
         step(watch, Stage::Walls)?;
         let started = Instant::now();
         // With each layer's walls, what of it is left to be bridged without
@@ -4165,6 +4195,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             crate::support_filaments::weaves_with(
                 settings,
                 (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
+                names,
             )?,
         );
         let given_to = |place: Option<&usize>| -> BTreeSet<usize> {
@@ -5621,8 +5652,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
             None => 0.0,
         };
+        // Of two the same the project's lower number goes first, whatever
+        // tools they are on.
+        let mut all = all.to_vec();
+        all.sort_by_key(|filament| names.of(*filament));
         let mut pieces = Vec::with_capacity(all.len());
-        for filament in all {
+        for filament in &all {
             let kept = (0..used.len())
                 .filter(|slot| used[*slot] == *filament && regions.whole(keys[*slot]))
                 .flat_map(|slot| {
@@ -5698,7 +5733,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             || (support_filament.first())
                 .is_some_and(|lines| lines.iter().any(|filament| *filament != 0));
         if !asked {
-            first_of_all = ranking(&tools)?.first().or(tools.first()).copied();
+            let lowest = tools.iter().min_by_key(|filament| names.of(**filament));
+            first_of_all = ranking(&tools)?.first().or(lowest).copied();
         }
         tools.retain(|filament| {
             first_of_all == Some(*filament)
@@ -6108,8 +6144,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
+    // By the project's own numbers, as the reference lists them
+    // (ToolOrdering.cpp `sort_remove_duplicates`): where filaments are put on
+    // other tools than their own it names the tools only as it writes, so the
+    // order stays the one the plate would have with each on its own.
+    let by_number = |tool: &usize| names.of(tools[*tool]);
     let tools_on = |index: usize| -> Vec<usize> {
-        (0..tools.len())
+        let mut on: Vec<usize> = (0..tools.len())
             .filter(|tool| {
                 let lays_brim = index == 0 && brims_in.contains(&Some(tools[*tool]));
                 lays_brim
@@ -6119,7 +6160,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         tool_of[filament] == *tool && asks.contains(&(filament, index))
                     })
             })
-            .collect()
+            .collect();
+        on.sort_by_key(by_number);
+        on
     };
     // On the bed, each tool is judged by its smallest piece, pieces too
     // slight to print a line of not counted. A piece is measured as the
@@ -6160,10 +6203,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if !rafts.is_empty()
         && let Some((first, tool)) = (1..layers.len()).find_map(|index| {
             (0..tools.len())
-                .find(|tool| {
+                .filter(|tool| {
                     (0..used.len())
                         .any(|slot| tool_of[slot] == *tool && asks.contains(&(slot, index)))
                 })
+                .min_by_key(by_number)
                 .map(|tool| (index - 1, tool))
         })
     {
@@ -6187,6 +6231,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let fixed = crate::order::Fixed::from_settings(
         &settings,
         (settings.texts("filament_diameter")).map_or(tools.len(), <[String]>::len),
+        names,
     )?;
     let adhesion = AdhesionSettings::from_settings(&settings)?;
     // The brim is worked out object by object: each one's first layer and
@@ -6417,6 +6462,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 tower,
                 by_plate_map,
                 &reach,
+                &crate::grouping::Printing {
+                    objects: object_filaments.clone(),
+                    supports: (0..own.len().max(1))
+                        .flat_map(|at| support_filaments(&settings, own.get(at)))
+                        .collect(),
+                },
             )?;
             nozzles = grouped
                 .grouping
@@ -6559,7 +6610,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
             for order in &mut later {
-                order.sort_unstable();
+                order.sort_by_key(by_number);
             }
             settled = settle(&on_bed, &later, None)?;
         }
@@ -6774,6 +6825,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect();
         remarks.extend(beds.note(&settings, &on_bed, first_layer_height, names)?);
     }
+    remarks.extend(beds.left_out_notes(&settings, names)?);
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
@@ -7508,6 +7560,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let fixed = crate::order::Fixed::from_settings(
                 &settings,
                 (settings.texts("filament_diameter")).map_or(0, <[String]>::len),
+                names,
             )?;
             // On the first layer of its tower a filament that washes out goes
             // first where there is one, so that it is not wiped on the bed
@@ -9912,6 +9965,7 @@ impl Sliced {
                     &crate::order::Fixed::from_settings(
                         &self.settings,
                         (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
+                        crate::Names::new(self.tools.as_deref()),
                     )?,
                     &self.object_towers,
                 )?)
@@ -10901,33 +10955,39 @@ fn top_of<'a>(bodies: impl IntoIterator<Item = &'a Body>, seen: f32) -> f64 {
         .unwrap_or(seen)
 }
 
-/// `bodies` with each object ended where its layers end: the first whose
-/// middle is not below its top is not made (Slicing.cpp
-/// `generate_object_layers`). With Z contouring the layers are cut near
-/// their bottoms (`planes`, where `middles` are their middles), so a part
-/// that ends in the lower half of one would be cut in it as well, where
-/// a taller object beside it has that layer.
-fn ended_by(bodies: &[Body], middles: &[f64], planes: &[f64]) -> Vec<Body> {
-    let tops: Vec<f64> = (bodies.iter())
+/// `bodies` with each object ended where its layers end (`layers_to` its
+/// top), if any would be cut above it. A layer whose middle falls on an
+/// object's top is not made (Slicing.cpp `generate_object_layers`), but a
+/// taller object beside it has that layer, and a cut there finds the top
+/// face: 0.2 mm layers and a part 1.5 mm high. With Z contouring the layers
+/// are cut near their bottoms, so a part that ends in the lower half of one
+/// would be cut in it as well.
+fn ended_by(
+    bodies: &[Body],
+    layers_to: impl Fn(f64) -> usize,
+    planes: &[f64],
+) -> Option<Vec<Body>> {
+    let ends: Vec<Option<f64>> = (bodies.iter())
         .map(|body| {
             let parts = || bodies.iter().filter(|other| other.object == body.object);
             let seen = (parts().filter_map(|part| part.solid.bounds()))
                 .map(|(_, high)| high[2])
                 .fold(f32::MIN, f32::max);
-            top_of(parts(), seen)
+            let end = planes.get(layers_to(top_of(parts(), seen))).copied();
+            // Over the mesh there is nothing to cut.
+            end.filter(|end| *end < f64::from(seen) + 1e-4)
         })
         .collect();
-    let tallest = tops.iter().copied().fold(f64::MIN, f64::max);
-    (bodies.iter().cloned().zip(tops))
-        .map(|(mut body, top)| {
-            // The first layer is always made.
-            let count = middles.partition_point(|middle| *middle < top).max(1);
-            if let Some(cut) = body.cut.as_mut().filter(|_| top < tallest) {
-                cut.ends_at = planes.get(count).copied();
-            }
-            body
-        })
-        .collect()
+    ends.iter().any(Option::is_some).then(|| {
+        (bodies.iter().cloned().zip(ends))
+            .map(|(mut body, end)| {
+                if let Some(cut) = &mut body.cut {
+                    cut.ends_at = end;
+                }
+                body
+            })
+            .collect()
+    })
 }
 
 /// Each of `count` objects' printed parts together as the reference cuts
@@ -10997,14 +11057,22 @@ mod tests {
 
         let middles = [0.1, 0.3, 0.5, 0.7];
         let low = [0.1, 0.25, 0.45, 0.65];
-        let ended = ended_by(&[body(0, 0.0, 0.8), body(1, 0.0, 0.48)], &middles, &low);
-        let cut = |at: usize| -> Vec<usize> {
-            (edge_slice::slice_cut(ended[at].cut.as_ref().unwrap(), &low).iter())
+        let two = |second: f32| [body(0, 0.0, 0.8), body(1, 0.0, second)];
+        let layers_to = |top: f64| middles.partition_point(|middle| *middle < top);
+        let cut = |bodies: &[Body], at: usize, planes: &[f64]| -> Vec<usize> {
+            (edge_slice::slice_cut(bodies[at].cut.as_ref().unwrap(), planes).iter())
                 .map(|layer| layer.polygons.len())
                 .collect()
         };
-        assert_eq!(cut(0), [1, 1, 1, 1]);
-        assert_eq!(cut(1), [1, 1, 0, 0]);
+        let ended = ended_by(&two(0.48), layers_to, &low).unwrap();
+        assert_eq!(cut(&ended, 0, &low), [1, 1, 1, 1]);
+        assert_eq!(cut(&ended, 1, &low), [1, 1, 0, 0]);
+        // Cut through its middle, the layer over a top is met only where
+        // its middle is the top.
+        assert!(ended_by(&two(0.48), layers_to, &middles).is_none());
+        let ended = ended_by(&two(0.5), layers_to, &middles).unwrap();
+        assert_eq!(cut(&ended, 0, &middles), [1, 1, 1, 1]);
+        assert_eq!(cut(&ended, 1, &middles), [1, 1, 0, 0]);
     }
 
     /// Support in a filament of an object's own is printed from that

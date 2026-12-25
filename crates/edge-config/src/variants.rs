@@ -486,16 +486,43 @@ pub fn offers_high_flow(lists: &[String]) -> bool {
     !lists.iter().any(bowden) && lists.iter().any(both)
 }
 
-/// The variant extruder `extruder` (from 0) prints with, as printer presets
-/// name it: "Direct Drive Standard". Its drive is Bowden where `extruder_type`
-/// or the first of its `extruder_variant_list` says so (PrintConfig.cpp
-/// `resolved_extruder_types`), and a hybrid nozzle is no variant of its own.
-fn extruder_variant<'a>(texts: impl Fn(&str) -> &'a [String], extruder: usize) -> String {
+/// Whether extruder `extruder` (from 0) is a Bowden, as an X2D's second is:
+/// where `extruder_type` or the first of its `extruder_variant_list` says
+/// so (PrintConfig.cpp `resolved_extruder_types`). The reference drops the
+/// former as it reads a project, so one it saved has the list alone.
+pub fn is_bowden<'a>(texts: impl Fn(&str) -> &'a [String], extruder: usize) -> bool {
     let word = |key: &str| texts(key).get(extruder).map(|word| word.trim());
-    let bowden = word("extruder_type") == Some("Bowden")
-        || word("extruder_variant_list").is_some_and(|list| list.starts_with("Bowden"));
-    let kind = if bowden { "Bowden" } else { "Direct Drive" };
-    let volume = match word("nozzle_volume_type") {
+    word("extruder_type") == Some("Bowden")
+        || word("extruder_variant_list").is_some_and(|list| list.starts_with("Bowden"))
+}
+
+/// What a change to another filament cools the nozzle before the prime
+/// tower beyond `filament_cooling_before_tower`, in °C: 10 where a filament
+/// switcher (`has_filament_switcher`) feeds extruders of two kinds, as an
+/// X2D's, for Bambu's tower alone (PrintConfig.cpp
+/// `filament_cooling_before_tower_at`, `has_mixed_extruder_types`).
+pub fn switcher_cooling<'a>(
+    switcher: bool,
+    texts: impl Fn(&str) -> &'a [String],
+    extruders: usize,
+) -> f64 {
+    let bowden = |at| is_bowden(&texts, at);
+    match switcher && (1..extruders).any(|at| bowden(at) != bowden(0)) {
+        true => 10.0,
+        false => 0.0,
+    }
+}
+
+/// The variant extruder `extruder` (from 0) prints with, as printer presets
+/// name it: "Direct Drive Standard". A hybrid nozzle is no variant of its
+/// own.
+fn extruder_variant<'a>(texts: impl Fn(&str) -> &'a [String], extruder: usize) -> String {
+    let kind = match is_bowden(&texts, extruder) {
+        true => "Bowden",
+        false => "Direct Drive",
+    };
+    let volume = texts("nozzle_volume_type").get(extruder);
+    let volume = match volume.map(|word| word.trim()) {
         None | Some("Hybrid") | Some("") => "Standard",
         Some(volume) => volume,
     };

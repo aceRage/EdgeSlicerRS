@@ -214,7 +214,7 @@ fn project_flows(
 
 /// Sets entry `index` of a setting with a value for each filament or
 /// extruder. A list too short to have that entry is first made long
-/// enough with its last value, which is what a filament past its end reads
+/// enough with its first value, which is what a filament past its end reads
 /// ([`edge_gcode::PrintSettings::for_filament`]), and so is one shorter than
 /// `count`, which is how many there are: no other entry reads anything new.
 /// Nothing here is noted as read: the list is not asked for,
@@ -236,8 +236,8 @@ fn set_entry(settings: &mut Settings, key: &str, index: usize, count: usize, val
         list.push(own.clone());
     }
     while list.len() < count.max(index + 1) {
-        let last = list.last().cloned().unwrap_or_default();
-        list.push(last);
+        let first = list.first().cloned().unwrap_or_default();
+        list.push(first);
     }
     list[index] = own;
     settings.insert(key, Value::Many(list));
@@ -449,7 +449,13 @@ fn prepare_at(
     // here. The latter's go by the nozzles fitted, or as set by hand, and
     // not by a `filament_volume_type` in the file, as in the reference's
     // window: Standard where neither says High Flow.
+    let mut filled = Vec::new();
     if let Some(project) = &mut project_settings {
+        // What it is too old to say, as its presets have it.
+        if let Some(profiles) = overrides.profiles.as_deref().filter(|_| !loaded.lone) {
+            let (printer, process) = (chosen.machine.is_none(), chosen.process.is_none());
+            filled = crate::project_fill::fill(project, profiles, printer, process);
+        }
         variants::unpack_flow_variants(project, &flows);
         let said = overrides.settings.get("filament_volume_type").is_some();
         let own: &[Flow] = if of_nozzles.is_some() || said {
@@ -504,6 +510,7 @@ fn prepare_at(
     // Every filament a mixed one can be made of is there with it.
     let filaments = mixed.as_ref().map_or(filaments, Mixed::loaded);
     let mut remarks: Vec<String> = replaced.into_iter().map(str::to_owned).collect();
+    remarks.extend(filled);
     remarks.extend(missing.unwrap_or_default());
     remarks.extend(loaded.unread.iter().cloned());
     // As many filaments as the model prints in or presets were named for.
@@ -1378,7 +1385,7 @@ mod tests {
         set_entry(&mut short, "fan_min_speed", 3, 0, &Value::One("50".into()));
         assert_eq!(
             short.texts("fan_min_speed").unwrap(),
-            ["20", "30", "30", "50"]
+            ["20", "30", "20", "50"]
         );
         // One value for all of them stays that of the others.
         let mut one = settings(r#"{"fan_min_speed": ["20"]}"#);

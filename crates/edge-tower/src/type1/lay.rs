@@ -936,6 +936,8 @@ impl Layer<'_> {
             y_shift: self.y_shift,
             floor,
             above_base,
+            slabs: self.plan.merged.active,
+            planned: self.plan.merged.active || self.settings.stagger,
         };
         let way = self.walls.scrape(settings, &tower, purge)?;
         let f = settings.speed;

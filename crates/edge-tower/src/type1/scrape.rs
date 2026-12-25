@@ -81,15 +81,23 @@ pub(crate) struct Tower {
     /// the top of its first layer (`side_scrape_z_floor`).
     pub floor: f32,
     pub above_base: f32,
+    /// It is laid in slabs (`m_merged_slabs_active`): a wall is drawn once
+    /// for all the layers of its slab, on top.
+    pub slabs: bool,
+    /// The corners the purges start at are given out by their blocks'
+    /// visits (`plan_entry_phases`), not by the layer's number.
+    pub planned: bool,
 }
 
 /// The walls and brim loops laid so far, by the height of their layer
-/// (`m_scrape_walls`), and how many scrapes there were
-/// (`m_side_scrape_seq`).
+/// (`m_scrape_walls`), how many scrapes there were (`m_side_scrape_seq`),
+/// and how many of them went by their purge's start on the left and the
+/// right wall (`m_side_scrape_wall_seq`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Walls {
     laid: Vec<(f32, Vec<Vec<V2>>)>,
     turn: usize,
+    turns: [usize; 2],
 }
 
 impl Walls {
@@ -113,12 +121,13 @@ impl Walls {
     fn reach_at(
         &self,
         z: f32,
-        height: f32,
+        tower: &Tower,
         across_x: bool,
         positive: bool,
         along: f32,
     ) -> Option<f32> {
-        let mut best = height * 0.5 + EPSILON;
+        let near = tower.height * 0.5 + EPSILON;
+        let mut best = near;
         let mut rings = None;
         for (at, laid) in self.laid.iter().rev().take(4).rev() {
             let off = (at - z).abs();
@@ -126,6 +135,12 @@ impl Walls {
                 best = off;
                 rings = Some(laid);
             }
+        }
+        // Beside a layer between the tops of two slabs is the last wall drawn
+        // below it.
+        if rings.is_none() && tower.slabs {
+            let below = (self.laid.iter().rev()).find(|(at, _)| *at <= z + near);
+            rings = below.map(|(_, laid)| laid);
         }
         let turned = |p: V2| if across_x { p } else { (p.1, p.0) };
         (rings?.iter())
@@ -144,7 +159,7 @@ impl Walls {
     fn reach(&self, tower: &Tower, across_x: bool, positive: bool, along: f32) -> Option<f32> {
         [tower.z - tower.height, tower.z]
             .into_iter()
-            .filter_map(|z| self.reach_at(z, tower.height, across_x, positive, along))
+            .filter_map(|z| self.reach_at(z, tower, across_x, positive, along))
             .reduce(|a, b| if positive { a.max(b) } else { a.min(b) })
     }
 
@@ -185,7 +200,10 @@ impl Walls {
 
     /// The way of the next scrape, which ends at `purge`; none where the
     /// tower is too low yet or has no wall to scrape on. The walls of a pair
-    /// take turns, and the starts go along them.
+    /// take turns, and the starts go along them; but where the purges' own
+    /// corners are planned, the left and right walls go by the side the
+    /// purge starts at, so that the nozzle does not cross the tower's top
+    /// after the scrape, and each counts its own.
     pub fn scrape(&mut self, settings: &SideScrape, tower: &Tower, purge: V2) -> Option<Way> {
         let across_x = settings.left_right;
         let turn = self.turn;
@@ -195,7 +213,12 @@ impl Walls {
         if length <= EPSILON || settings.height <= EPSILON {
             return None;
         }
-        let positive = turn.is_multiple_of(2);
+        let by_purge = across_x && tower.planned;
+        let positive = if by_purge {
+            purge.0 > 0.5 * tower.width
+        } else {
+            turn.is_multiple_of(2)
+        };
         let outward = if positive { 1.0f32 } else { -1.0 };
         let (from, to) = self.straight(tower, across_x, positive)?;
         let margin = tower.line.min(0.25 * (to - from));
@@ -204,7 +227,14 @@ impl Walls {
         let span = to - from;
         let points = (f64::from(span) / f64::from(settings.spacing.max(0.1))).round();
         let points = (points as usize).clamp(1, 64);
-        let start = from + ((turn / 2 % points) as f32 + 0.5) * span / points as f32;
+        let nth = if by_purge {
+            let own = &mut self.turns[usize::from(positive)];
+            *own += 1;
+            *own - 1
+        } else {
+            turn / 2
+        };
+        let start = from + ((nth % points) as f32 + 0.5) * span / points as f32;
         let low = (tower.z - settings.height).max(tower.floor);
         if tower.z - low <= EPSILON {
             return None;
@@ -287,6 +317,8 @@ mod tests {
             y_shift: 0.0,
             floor: 1.0,
             above_base: 0.8,
+            slabs: false,
+            planned: false,
         }
     }
 
@@ -317,6 +349,54 @@ mod tests {
         // The next pair starts further along.
         let next = walls.scrape(&SCRAPE, &tower(3.0), (25.0, 3.0)).unwrap();
         assert!((next.start.0 - back.start.0 - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn on_the_left_and_right_it_goes_where_a_planned_purge_starts() {
+        let mut walls = Walls::default();
+        walls.record(3.0, 0.0, &wall(20.0));
+        let sides = SideScrape {
+            left_right: true,
+            ..SCRAPE
+        };
+        let planned = Tower {
+            planned: true,
+            ..tower(3.0)
+        };
+        let mut starts = Vec::new();
+        for (purge, across) in [(25.0, 32.2), (25.0, 32.2), (3.0, -2.2), (25.0, 32.2)] {
+            let way = walls.scrape(&sides, &planned, (purge, 3.0)).unwrap();
+            assert!((way.start.0 - across).abs() < 1e-3, "{purge}: {way:?}");
+            starts.push(way.start.1);
+        }
+        // Each wall has starts of its own, none left out.
+        assert!((starts[1] - starts[0] - 1.0).abs() < 0.1, "{starts:?}");
+        assert!((starts[3] - starts[1] - 1.0).abs() < 0.1, "{starts:?}");
+        assert_eq!(starts[2], starts[0]);
+        // The front and back walls take turns all the same.
+        let ends: Vec<f32> = (0..2)
+            .map(|_| {
+                walls
+                    .scrape(&SCRAPE, &planned, (25.0, 3.0))
+                    .unwrap()
+                    .start
+                    .1
+            })
+            .collect();
+        assert!((ends[0] - ends[1]).abs() > 20.0, "{ends:?}");
+    }
+
+    #[test]
+    fn between_the_tops_of_two_slabs_it_goes_by_the_wall_below() {
+        let mut walls = Walls::default();
+        walls.record(2.4, 0.0, &wall(20.0));
+        assert_eq!(walls.scrape(&SCRAPE, &tower(3.0), (25.0, 3.0)), None);
+        let slabs = Tower {
+            slabs: true,
+            ..tower(3.0)
+        };
+        let way = walls.scrape(&SCRAPE, &slabs, (25.0, 3.0)).unwrap();
+        assert!((way.start.1 + 2.2).abs() < 1e-3, "{way:?}");
     }
 
     #[test]

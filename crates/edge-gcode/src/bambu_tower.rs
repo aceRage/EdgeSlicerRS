@@ -331,18 +331,12 @@ impl Writer<'_> {
         // or where the tower does not heat back up (`append_tcr`,
         // `bambu_flush_placeholders`), and the head after it where the
         // purge starts (`tool_change_start_pos`).
-        let cooling = self
-            .variables
-            .list("filament_cooling_before_tower")
-            .map(<[Value]>::to_vec);
-        if let Some(list) = &cooling
-            && (layer == 0 || !visit.reheats_after_cooling)
-        {
-            self.variables.set_list(
-                "filament_cooling_before_tower",
-                vec![Value::Float(0.0); list.len()],
-            );
-        }
+        const COOLING: &str = "filament_cooling_before_tower";
+        let cooling = self.variables.list(COOLING).map(<[Value]>::to_vec);
+        let reheats = layer > 0 && visit.reheats_after_cooling;
+        let lowered =
+            crate::bambu_vars::cooling_before_tower(&self.variables, self.all.len(), reheats);
+        self.variables.set_list(COOLING, lowered);
         // The head keeps clear of the tower's wall on its way back where
         // the wall is left open (`wipe_avoid_perimeter`), beside the tower
         // (`wipe_avoid_pos_x`); and with Bambu's interface features a
@@ -414,9 +408,9 @@ impl Writer<'_> {
                 None => self.variables.remove(&name),
             }
         }
-        if let Some(list) = cooling {
-            self.variables
-                .set_list("filament_cooling_before_tower", list);
+        match cooling {
+            Some(list) => self.variables.set_list(COOLING, list),
+            None => self.variables.remove(COOLING),
         }
         let swapped = swapped?;
         self.state.flushed.select(to, self.all);

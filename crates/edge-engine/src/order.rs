@@ -222,7 +222,10 @@ pub(crate) fn by_nozzle(
 
 /// The orders a plate sets for its layers, which are not worked out
 /// (ToolOrdering.cpp `make_cyclic_custom_seq`).
-pub(crate) struct Fixed {
+pub(crate) struct Fixed<'a> {
+    /// What the filaments are called: those an order does not name go by
+    /// the project's numbers, whatever tools they are on.
+    names: crate::Names<'a>,
     /// For ranges of layers (`other_layers_print_sequence`).
     ranges: Vec<LayerSequence>,
     /// Cyclic tool changes: the order, and whether the first layer has it
@@ -230,11 +233,12 @@ pub(crate) struct Fixed {
     cyclic: Option<(Vec<u32>, bool)>,
 }
 
-impl Fixed {
-    /// Those of a project of `filaments` filaments.
+impl<'a> Fixed<'a> {
+    /// Those of a project of `filaments` filaments, called `names`.
     pub(crate) fn from_settings(
         settings: &Settings,
         filaments: usize,
+        names: crate::Names<'a>,
     ) -> Result<Self, ConfigError> {
         let values: Vec<i64> = (settings.floats("other_layers_print_sequence")?)
             .unwrap_or_default()
@@ -256,7 +260,11 @@ impl Fixed {
         } else {
             None
         };
-        Ok(Self { ranges, cyclic })
+        Ok(Self {
+            names,
+            ranges,
+            cyclic,
+        })
     }
 
     /// The order set for the `tools` of layer `layer` (from 0), if one is:
@@ -279,11 +287,11 @@ impl Fixed {
             let sequence: Vec<u32> = (sequence.iter())
                 .filter_map(|number| u32::try_from(*number).ok())
                 .collect();
-            return Some(in_order(tools, &sequence, number));
+            return Some(in_order(tools, &sequence, number, self.names));
         }
         match &self.cyclic {
             Some((sequence, first)) if layer > 0 || *first => {
-                Some(in_order(tools, sequence, number))
+                Some(in_order(tools, sequence, number, self.names))
             }
             _ => None,
         }
@@ -332,11 +340,16 @@ fn cyclic_sequence(text: &str, other_layers: &[LayerSequence], count: usize) -> 
 
 /// A layer's order where it is set: its `tools` (as the layer lists them,
 /// ascending) in the order of `sequence`, those it does not name after
-/// them, ascending; `number` gives a tool's filament number
-/// (ToolOrdering.cpp `apply_cyclic_order`).
-fn in_order(tools: &[usize], sequence: &[u32], number: impl Fn(usize) -> u32) -> Vec<usize> {
+/// them, ascending by the project's own numbers, `names`; `number` gives a
+/// tool's filament number (ToolOrdering.cpp `apply_cyclic_order`).
+fn in_order(
+    tools: &[usize],
+    sequence: &[u32],
+    number: impl Fn(usize) -> u32,
+    names: crate::Names,
+) -> Vec<usize> {
     let mut order = tools.to_vec();
-    order.sort_by_key(|tool| number(*tool));
+    order.sort_by_key(|tool| names.of(number(*tool) as usize));
     order.sort_by_key(|tool| {
         sequence
             .iter()
@@ -531,9 +544,18 @@ mod tests {
         assert!(edge_group::other_layers_sequences(0, &[1, 2, 3]).is_empty());
         // The layer's tools in that order, the rest after, ascending.
         let own = |tool: usize| tool as u32 + 1;
-        assert_eq!(in_order(&[1, 2, 3], &[7, 3, 2], own), [2, 1, 3]);
-        assert_eq!(in_order(&[0, 1, 2, 3], &[], own), [0, 1, 2, 3]);
-        assert_eq!(in_order(&[0, 3, 5], &[4], own), [3, 0, 5]);
+        assert_eq!(
+            in_order(&[1, 2, 3], &[7, 3, 2], own, crate::Names::default()),
+            [2, 1, 3]
+        );
+        assert_eq!(
+            in_order(&[0, 1, 2, 3], &[], own, crate::Names::default()),
+            [0, 1, 2, 3]
+        );
+        assert_eq!(
+            in_order(&[0, 3, 5], &[4], own, crate::Names::default()),
+            [3, 0, 5]
+        );
     }
 
     #[test]
@@ -627,7 +649,13 @@ mod tests {
     /// on from the tool a set layer ends with.
     #[test]
     fn a_range_of_layers_keeps_the_order_set_for_it() {
-        let read = |json: &str| Fixed::from_settings(&Settings::from_json(json).unwrap(), 3);
+        let read = |json: &str| {
+            Fixed::from_settings(
+                &Settings::from_json(json).unwrap(),
+                3,
+                crate::Names::default(),
+            )
+        };
         let number = |tool: usize| tool as u32 + 1;
         // Layers 2 to 4: 3, 1, 2; from 4 on: 2, 3, and 1 not named.
         let ranges = r#""other_layers_print_sequence": ["2", "4", "3", "1", "2",

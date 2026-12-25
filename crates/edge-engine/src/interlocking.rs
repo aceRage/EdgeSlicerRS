@@ -94,7 +94,14 @@ pub(crate) fn lay(
                 keys.push(*key);
             }
         }
-        let mut changed = vec![false; count];
+        // Its own layers and no more (`layer_count`): over its last one is
+        // no face, though another object on the plate go on higher.
+        let high = (shares.values())
+            .filter_map(|own| own.iter().rposition(|pieces| !pieces.is_empty()))
+            .max()
+            .map_or(0, |last| last + 1);
+        shares.values_mut().for_each(|own| own.truncate(high));
+        let mut changed = vec![false; high];
         for (first, a) in keys.iter().enumerate() {
             for b in &keys[first + 1..] {
                 if regions.features(*a).outer_wall() == regions.features(*b).outer_wall() {
@@ -123,7 +130,7 @@ pub(crate) fn lay(
         layers
             .par_iter_mut()
             .enumerate()
-            .filter(|(index, _)| changed[*index])
+            .filter(|(index, _)| changed.get(*index) == Some(&true))
             .try_for_each(|(index, layer)| put_back(layer, index, at, &of, object.middle, &shares))
             .map_err(|error| error.to_string())?;
     }
@@ -218,10 +225,16 @@ mod tests {
         Settings::from_json(text).unwrap()
     }
 
-    fn laid(mut layers: Vec<LayerRegions>, objects: &[[f64; 2]]) -> Vec<LayerRegions> {
-        let beams = asked(&settings(r#"{"interlocking_beam": "1"}"#))
-            .unwrap()
-            .unwrap();
+    fn laid(layers: Vec<LayerRegions>, objects: &[[f64; 2]]) -> Vec<LayerRegions> {
+        laid_as(r#"{"interlocking_beam": "1"}"#, layers, objects)
+    }
+
+    fn laid_as(
+        asks: &str,
+        mut layers: Vec<LayerRegions>,
+        objects: &[[f64; 2]],
+    ) -> Vec<LayerRegions> {
+        let beams = asked(&settings(asks)).unwrap().unwrap();
         let middles: Vec<Object> = (objects.iter())
             .map(|x| Object {
                 middle: Point2::from_mm((x[0] + x[1]) / 2.0, 10.0),
@@ -316,5 +329,38 @@ mod tests {
         assert_eq!(of(&keyed[11]), [1, 2]);
         assert_eq!(of(&keyed[12]), [1, 2]);
         assert_eq!(of(&keyed[23]), [2]);
+    }
+
+    /// The top of an object is where its own layers end, however high
+    /// another beside it goes on.
+    #[test]
+    fn a_taller_object_beside_it_changes_nothing() {
+        // A narrow part, and a wider one on it.
+        let own = |at: usize, high: bool| {
+            let mut shares = match at < 7 {
+                true => vec![(1, vec![block([0.0, 20.0])])],
+                false => vec![(2, vec![block([-6.0, 26.0])])],
+            };
+            if high {
+                shares.push((3, vec![block([60.0, 80.0])]));
+            }
+            layer(shares)
+        };
+        let stack = |high| -> Vec<LayerRegions> { (0..11).map(|at| own(at, high)).collect() };
+        // Beams up to the outside, where the top's cells count.
+        let asks = r#"{"interlocking_beam": "1", "interlocking_boundary_avoidance": "0"}"#;
+        let alone = laid_as(asks, stack(false), &[[-6.0, 26.0]]);
+        let mut layers = stack(true);
+        layers.extend(vec![layer(vec![(3, vec![block([60.0, 80.0])])]); 4]);
+        let beside = laid_as(asks, layers, &[[-6.0, 26.0], [60.0, 80.0]]);
+        for (at, (alone, beside)) in alone.iter().zip(&beside).enumerate() {
+            for key in [1, 2] {
+                let of = |layer: &LayerRegions| -> f64 {
+                    let its = layer.by_filament.iter().find(|(own, _)| *own == key);
+                    its.map_or(0.0, |(_, own)| area(own))
+                };
+                assert!((of(alone) - of(beside)).abs() < 1e-3, "layer {at}, {key}");
+            }
+        }
     }
 }

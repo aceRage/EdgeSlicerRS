@@ -83,12 +83,7 @@ pub(crate) fn start(
     if map.hotends {
         return;
     }
-    let support = |filament: usize| {
-        variables
-            .list("filament_is_support")
-            .and_then(|list| list.get(filament))
-            .is_some_and(|value| matches!(value.to_string().trim(), "1" | "true"))
-    };
+    let support = |filament: usize| crate::for_support(variables, filament);
     let mut first = vec![-1i64; nozzles];
     let mut first_model = vec![-1i64; nozzles];
     for layer in layers {
@@ -346,7 +341,7 @@ pub(crate) fn flush_volume(s: &PrintSettings, map: &NozzleMap, from: usize, to: 
 pub(crate) fn set_ec_retraction(variables: &mut Variables, filament: usize) {
     let entry = |variables: &Variables, name: &str| -> Option<String> {
         let list = variables.list(name)?;
-        let value = list.get(filament).or(list.last())?.to_string();
+        let value = list.get(filament).or(list.first())?.to_string();
         let value = value.trim().to_owned();
         (value != "nil" && !value.is_empty()).then_some(value)
     };
@@ -371,7 +366,7 @@ pub(crate) fn set_cut_retraction(variables: &mut Variables, filament: usize) {
         let list = variables.list(name)?;
         Some(
             list.get(filament)
-                .or(list.last())?
+                .or(list.first())?
                 .to_string()
                 .trim()
                 .to_owned(),

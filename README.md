@@ -1070,7 +1070,8 @@ Working:
   they look like one colour, numbered after the loaded ones. An object, a
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
-  wall), by height, or as a gradient over the object's height. Adding or
+  wall; which filament a layer starts with is then worked out, not the
+  outermost wall's as in the reference, and noted), by height, or as a gradient over the object's height. Adding or
   deleting a filament moves the rows and what prints in them. With
   `enable_mixed_color_sublayer` (`crates/edge-engine/src/sublayers.rs`,
   MixedSublayer.cpp) every layer has a thinner one of each filament over the
@@ -1159,7 +1160,9 @@ Working:
   reference 148; and the top taken as the reference has it, from corners
   rounded about the middle of their part, `SlicingMesh::top`: a 7 mm part
   that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24, and the
-  "Variable layer height" tool shows 23 too since 2026-12-24). Each set
+  "Variable layer height" tool shows 23 too since 2026-12-24). A shorter
+  object ends by the same rule since 2026-12-25: 1.5 mm in 0.2 mm layers
+  beside a taller part had a layer at 1.6 mm that it has not alone. Each set
   of objects whose layers agree is sliced by itself, everything up to the
   order of tools, the prime tower, skirt and brim; their layers are then
   laid together by their tops, tops within `EPSILON` as one, at their
@@ -2259,7 +2262,8 @@ Known gap: typed settings (values are text until a stage needs them).
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
     A solid first layer, open base layers and dense layers under the
     object, each crossing the one below, then `raft_contact_distance` of
-    air. Where the supports would be organic trees, on or off, the open
+    air, in whole layers but where `independent_support_layer_height` is on
+    and no prime tower is printed (2026-12-25). Where the supports would be organic trees, on or off, the open
     layers are outlined whatever `tree_support_wall_count` says. The
     object's first layer is as thick as the others and prints at
     the first layer's speeds; it has no elephant foot and no brim. Normal
@@ -2495,6 +2499,19 @@ Known gap: typed settings (values are text until a stage needs them).
     it deletes it counts what prints in filament 1 for want of its own.
     Purging and the prime tower count what is printed. A model whose
     settings say nothing of filaments still has as many as it prints in.
+  - A list with fewer entries than the project has filaments gives the
+    rest its first entry (Config.hpp `get_at`; until 2026-12-25 the last,
+    and a third filament with ramming lists for two was not rammed on the
+    tower).
+  - What a project does not say of its printer and process, because it was
+    saved before the setting was there, comes from the system presets it
+    names, as in the reference (`crates/edge-engine/src/project_fill.rs`,
+    ProjectConfigFill.hpp), and is said: a U1's prime tower gets its
+    material blocks, an X2D its auxiliary fan.
+  - A filament change set at a layer is left out where the plate prints in
+    several filaments, counted over the whole plate as the reference counts
+    them, also where objects have other layer heights; printing several
+    objects one by one it is not made and is said.
   - A printer of one nozzle (`single_extruder_multi_material`: the
     Centauri Carbon, Bambu Lab's A1) is given the flushing volume from
     the filament put away to the new one at each change (`flush_length`,
@@ -2610,7 +2627,9 @@ Known gap: typed settings (values are text until a stage needs them).
     tower writer writes them: travel inside the tower at the speed in
     force, `G4 S0` when the new filament is in and when the block is
     done, no acceleration and no temperature of its own (the change
-    G-code's, and its "reheat before wipe"), the filament changed where
+    G-code's, and its "reheat before wipe"; the cooling before it is ten
+    degrees more where a filament switcher feeds a Bowden and a direct
+    drive, `has_filament_switcher`), the filament changed where
     the nozzle is and the tower reached after. In a smooth timelapse it stands on every
     layer, for a print in one filament too (below). Above the first
     layer its lines take `prime_tower_acceleration` where one is set, and
@@ -2646,7 +2665,9 @@ Known gap: typed settings (values are text until a stage needs them).
     ribs. It stands where the ends of its ribs put it, as the reference's
     does. The brim follows the wall, and above the first layer steps in
     a loop a layer from at most `prime_tower_brim_chamfer_max_width`
-    (WipeTower2.cpp `finish_layer`, `generate_rib_polygon`).
+    (WipeTower2.cpp `finish_layer`, `generate_rib_polygon`). An
+    automatic one (`prime_tower_brim_width` -1, as some Qidi and Flashforge
+    processes have it) is as wide as the tower's height asks for (l.3840).
     The wall and fill are laid by the first filament a layer changes to
     that is neither soluble nor a support's (`first_toolchange_to_nonsoluble`),
     and the fill lies close under a soluble one. With
@@ -3385,7 +3406,8 @@ line no wider than its layer is thick or more than twice as wide as the
 nozzle that prints it, supports included
 (`crates/edge-engine/src/refusal.rs`). A filament put on another tool of a toolchanger ("Print on nozzle",
 `filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
-sliced for that tool, and the G-code names it; two filaments put on one tool
+sliced for that tool, and the G-code names it; the filaments keep the order
+they have by their own numbers, as in the reference; two filaments put on one tool
 of another size than their own are refused, where the reference names each
 filament's own tool. A filament kept on the left or the right nozzle of a
 Bambu printer (`filament_side_pin`, `crates/edge-engine/src/side_pins.rs`)
@@ -3447,9 +3469,11 @@ nozzle lays its first layers as one slab of about half its size, with the
 first layer's lines, speeds, fans and temperature, and the bed cools down
 only after it (`crates/edge-engine/src/bed_slabs.rs`; 2026-12-24). On 12
 plates of the U1 and the H2D with 0.1 mm layers the plastic is the
-reference's, kind by kind, to 0.1 mm of filament. The slab goes no higher
-than its part stands straight and clear of the other nozzle's: the reference
-leaves out a rim one layer high there. Where no slab fits, on supports of the
+reference's, kind by kind, to 0.1 mm of filament. Layers left over it that
+are too thin for that nozzle are laid with it, as the reference does, and what
+could be laid by nothing is told of by height (2026-12-25). The slab goes no
+higher than its part stands straight and clear of the other nozzle's: the
+reference leaves out a rim one layer high there. Where no slab fits, on supports of the
 larger nozzle and printing object by object the thin layer is printed as it
 is, with a note. On either kind of plate Bambu's tower is laid in slabs too
 (2026-12-24; `crates/edge-tower/src/type1/merge.rs`, WipeTower.cpp
@@ -3622,6 +3646,11 @@ P2S's `filament_max_volumetric_speed[…]/2` of 21 is 10.5, not 10. On a
 PLA cube the H2S's 306 and the P2S's 268 lines of start G-code are now
 the reference's; `main` refused both (`cooling_filter_enabled`,
 `initial_no_support_filament_id`).
+A print that starts with a filament for support (`filament_is_support`)
+has the start G-code load and purge with the first filament of the model
+(`initial_no_support_extruder`, `initial_no_support_tool`), and the first
+layer's is changed to after it (2026-12-25). The reference takes the first
+of the last layer, where its search was to stop at the first.
 
 The layer change G-code is told the mass on a bed-slinger's bed, as the
 reference tells it (GCode.cpp `mass_load_limited_machine_acceleration`,
@@ -3665,8 +3694,11 @@ WipeTower.cpp `toolchange_side_scrape`): after the change it goes down
 outside the wall with the filament still pulled back, no lower than 0.4 mm
 above the last brim loop, up a slope to the wall, on along that and to
 the purge, where the filament is pushed on again. The two walls of a pair
-take turns and the starts go along them; the tower keeps its full depth on
-every layer, and its first layer is filled solid. Against the reference on
+take turns and the starts go along them; where the corners the purges start
+at are planned (a tower laid in slabs, or `wipe_tower_stagger_toolchange_start`)
+the scrape on the left and right goes down the wall its purge starts at
+(2026-12-25: 101 of 101 scrapes on two H2D plates in slabs). The tower keeps
+its full depth on every layer, and its first layer is filled solid. Against the reference on
 twelve plates (X1C, H2D, H2C; ribs, a square and a round tower, both pairs
 of walls, layers left out, a contact interface, a smooth timelapse) all 398
 scrapes are the same moves to 0.001 mm and the tower takes the same
@@ -3939,7 +3971,7 @@ beside paint where another height of the object has more walls. With
 painted colours alike, are keyed into each other where they touch by beams
 of each that cross layer by layer (`edge_slice::interlock`), away from the
 outside (`interlocking_boundary_avoidance`), as the whole process, or an
-object for itself, asks. Parts up to 0.1 mm apart count as touching, as the
+object for itself, asks, whatever stands beside it on the plate. Parts up to 0.1 mm apart count as touching, as the
 reference means it; as it counts, only those a ten-thousandth apart do. Seams
 painted on or off are followed (G-code, Seams, below), and so are
 supports painted on or off (Regions, below) and fuzzy skin painted on
