@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::SvgError;
+use crate::colour::colour;
 use crate::number::{
     IDENTITY, Matrix, Unit, apply, average_scale, length, number, skip_separators, starts_number,
     then, transform,
@@ -90,10 +91,13 @@ pub struct Shape {
     pub visible: bool,
     pub opacity: f32,
     pub fill: Paint,
+    /// Of a gradient, its first stop's.
+    pub fill_colour: [u8; 3],
     /// The gradient named for the fill, if one was.
     pub fill_gradient: Arc<str>,
     pub even_odd: bool,
     pub stroke: Paint,
+    pub stroke_colour: [u8; 3],
     pub stroke_gradient: Arc<str>,
     /// In mm, as the dashes.
     pub stroke_width: f32,
@@ -128,8 +132,10 @@ struct State {
     matrix: Matrix,
     opacity: f32,
     fill: Painted,
+    fill_colour: [u8; 3],
     fill_gradient: Arc<str>,
     stroke: Painted,
+    stroke_colour: [u8; 3],
     stroke_gradient: Arc<str>,
     stroke_width: f32,
     dash_offset: f32,
@@ -145,7 +151,8 @@ struct State {
 struct Gradient {
     paint: Paint,
     refers: String,
-    stops: bool,
+    /// Where its first stop is, and its colour.
+    first: Option<(f32, [u8; 3])>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -237,8 +244,10 @@ impl Parser {
                 matrix: IDENTITY,
                 opacity: 1.0,
                 fill: Painted::Color,
+                fill_colour: [0; 3],
                 fill_gradient: none.clone(),
                 stroke: Painted::No,
+                stroke_colour: [0; 3],
                 stroke_gradient: none,
                 stroke_width: 1.0,
                 dash_offset: 0.0,
@@ -287,7 +296,11 @@ impl Parser {
                     .as_ref()
                     .and_then(|id| self.gradients.get_mut(id))
                 {
-                    gradient.stops = true;
+                    let (offset, colour) = stop(attributes);
+                    // Two at one place stay in the file's order.
+                    if gradient.first.is_none_or(|(first, _)| offset < first) {
+                        gradient.first = Some((offset, colour));
+                    }
                 }
             }
             _ if hidden => {}
@@ -411,6 +424,9 @@ impl Parser {
             "fill" => {
                 let (fill, name) = paint(value);
                 let state = self.state();
+                if matches!(fill, Painted::Color) {
+                    state.fill_colour = colour(value);
+                }
                 state.fill = fill;
                 if let Some(name) = name {
                     state.fill_gradient = name;
@@ -419,6 +435,9 @@ impl Parser {
             "stroke" => {
                 let (stroke, name) = paint(value);
                 let state = self.state();
+                if matches!(stroke, Painted::Color) {
+                    state.stroke_colour = colour(value);
+                }
                 state.stroke = stroke;
                 if let Some(name) = name {
                     state.stroke_gradient = name;
@@ -535,7 +554,7 @@ impl Parser {
             Gradient {
                 paint,
                 refers,
-                stops: false,
+                first: None,
             },
         );
         self.gradient = Some(id);
@@ -615,9 +634,11 @@ impl Parser {
             visible: state.visible,
             opacity: state.opacity,
             fill: paint(&state.fill, &state.fill_gradient),
+            fill_colour: state.fill_colour,
             fill_gradient: gradient(&state.fill, &state.fill_gradient),
             even_odd: state.even_odd,
             stroke: paint(&state.stroke, &state.stroke_gradient),
+            stroke_colour: state.stroke_colour,
             stroke_gradient: gradient(&state.stroke, &state.stroke_gradient),
             stroke_width: state.stroke_width * scale,
             dash_offset: state.dash_offset * scale,
@@ -988,22 +1009,24 @@ impl Parser {
     }
 
     /// The gradient a shape names, followed to one with stops
-    /// (`nsvg__createGradient`): its kind, none when there is none.
-    fn painted(&self, name: &str) -> Paint {
+    /// (`nsvg__createGradient`): its kind and its first stop's colour, none
+    /// when there is none.
+    fn painted(&self, name: &str) -> (Paint, [u8; 3]) {
+        let nothing = (Paint::None, [0; 3]);
         let Some(own) = self.gradients.get(name) else {
-            return Paint::None;
+            return nothing;
         };
         let mut at = own;
         for _ in 0..32 {
-            if at.stops {
-                return own.paint;
+            if let Some((_, colour)) = at.first {
+                return (own.paint, colour);
             }
             match self.gradients.get(&at.refers) {
                 Some(next) if !at.refers.is_empty() => at = next,
                 _ => break,
             }
         }
-        Paint::None
+        nothing
     }
 
     /// Gradients settled and everything put in mm
@@ -1011,10 +1034,12 @@ impl Parser {
     fn finish(mut self) -> Result<Image, SvgError> {
         for at in 0..self.shapes.len() {
             if !self.shapes[at].fill_gradient.is_empty() {
-                self.shapes[at].fill = self.painted(&self.shapes[at].fill_gradient);
+                let (paint, colour) = self.painted(&self.shapes[at].fill_gradient);
+                (self.shapes[at].fill, self.shapes[at].fill_colour) = (paint, colour);
             }
             if !self.shapes[at].stroke_gradient.is_empty() {
-                self.shapes[at].stroke = self.painted(&self.shapes[at].stroke_gradient);
+                let (paint, colour) = self.painted(&self.shapes[at].stroke_gradient);
+                (self.shapes[at].stroke, self.shapes[at].stroke_colour) = (paint, colour);
             }
         }
         let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
@@ -1108,6 +1133,33 @@ impl Parser {
             height: self.height * mm,
         })
     }
+}
+
+/// Where a gradient's stop is, and its colour (`nsvg__parseGradientStop`).
+fn stop(attributes: &[(&str, &str)]) -> (f32, [u8; 3]) {
+    let mut found = (0.0, [0; 3]);
+    let mut take = |key: &str, value: &str| match key {
+        "offset" => {
+            let (value, unit) = length(value);
+            found.0 = if unit == Unit::Percent {
+                value / 100.0
+            } else {
+                value
+            };
+        }
+        "stop-color" => found.1 = colour(value),
+        _ => {}
+    };
+    for (key, value) in attributes {
+        if *key == "style" {
+            for (key, value) in value.split(';').filter_map(|one| one.split_once(':')) {
+                take(key.trim(), value.trim());
+            }
+        } else {
+            take(key, value.trim());
+        }
+    }
+    found
 }
 
 /// How many numbers a command takes; none when it is not one.

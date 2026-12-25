@@ -131,30 +131,63 @@ async function askText(label, suggested = '') {
   return (await promise) ? $('ask-text').value.trim() || null : null;
 }
 
-function pick(what, suggested = '') {
-  if (tauri) return tauri.core.invoke('pick', { what, suggested: suggested || null });
-  return askText(asking[what], suggested);
+function pick(what, suggested = '', title = '') {
+  if (tauri) return tauri.core.invoke('pick', { what, suggested: suggested || null, title: title || null });
+  return askText(title || asking[what], suggested);
+}
+
+// Models to add: several at once in the window, one in a browser.
+async function pickModels(suggested = '') {
+  if (tauri) return tauri.core.invoke('pick_models');
+  const path = await pick('import', suggested);
+  return path ? [path] : [];
+}
+
+// Files that are being brought in: what the session has to ask about them
+// first (bringing.rs), one question after another. Their number to go on
+// with, or null when there is nothing left of them.
+async function bringing(at) {
+  let now = at;
+  while (now.ask) {
+    const { title, text, yes, no, options, first } = now.ask;
+    if (options) {
+      const picked = await confirmBox(title, text, yes, no, options, first);
+      if (picked === null) {
+        await call('bring_drop', { id: now.id });
+        return null;
+      }
+      remembered.set('project-action', picked === 1 ? 'settings' : 'geometry');
+      now = await call('bring_answer', { id: now.id, yes: picked === 1 });
+      continue;
+    }
+    if (!no) await inform(title, text, yes);
+    now = await call('bring_answer', { id: now.id, yes: no ? await confirmBox(title, text, yes, no) : true });
+  }
+  if (!now.nothing) return now.id;
+  await call('bring_drop', { id: now.id });
+  return null;
 }
 
 // Something to know, with one answer.
-async function inform(title, text) {
+async function inform(title, text, ok = t('OK')) {
   $('confirm-cancel').hidden = true;
   try {
-    await confirmBox(title, text, t('OK'), '');
+    await confirmBox(title, text, ok, '');
   } finally {
     $('confirm-cancel').hidden = false;
   }
 }
 
 // A question with two answers; with `options`, one of them is picked too
-// (its index comes back, or null), the one numbered `first` to begin with.
+// (its index comes back, or null), the one numbered `first` to begin with;
+// each is its words or `{ name, tip }`.
 async function confirmBox(title, text, ok, cancel, options = null, first = 0) {
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   $('confirm-ok').textContent = ok;
   $('confirm-cancel').textContent = cancel;
   $('confirm-list').replaceChildren(...(options || []).map((option, index) => el('li', {},
-    el('label', {}, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === first }), option))));
+    el('label', { title: option.tip || '' }, el('input', { type: 'radio', name: 'confirm-pick', value: index, checked: index === first }), option.name || option))));
   const yes = await modal($('confirm'));
   if (!options) return yes;
   const picked = $('confirm-list').querySelector('input:checked');
@@ -204,8 +237,9 @@ async function callOut(name, args) {
 // `disabled`, `checked` (a mark that it is on), `title` (its tooltip) and
 // `items`: a menu of its own that opens beside it (a sub-menu, as the
 // reference's "Mirror" and "Split" are), by the pointer, a click or Right,
-// and closes with Left or Escape.
-function menuButtons(items, sub) {
+// and closes with Left or Escape; its items may have menus of their own.
+// `depth` is 0 for the menu at the point, 1 for one beside it, and so on.
+function menuButtons(items, depth) {
   return items.map((item) => {
     if (!item) return el('hr');
     const [label, action, more = {}] = item;
@@ -222,21 +256,21 @@ function menuButtons(items, sub) {
       const mark = el('span', { className: 'sub-mark' });
       mark.setAttribute('aria-hidden', 'true');
       button.append(mark);
-      const open = (focus) => showSubmenu(button, more.items, focus);
+      const open = (focus) => showSubmenu(button, more.items, focus, depth);
       button.addEventListener('click', () => open(true));
       button.addEventListener('pointerenter', () => { if (!button.disabled) open(false); });
       button.addEventListener('keydown', (event) => { if (event.key === 'ArrowRight') { event.preventDefault(); open(true); } });
       return button;
     }
-    if (!sub) button.addEventListener('pointerenter', hideSubmenu);
+    button.addEventListener('pointerenter', () => hideSubmenus(depth));
     button.addEventListener('click', () => { hideMenu(); action(); });
     return button;
   });
 }
 function showMenu(x, y, items) {
   const menu = $('menu');
-  hideSubmenu();
-  menu.replaceChildren(...menuButtons(items, false));
+  hideSubmenus();
+  menu.replaceChildren(...menuButtons(items, 0));
   menu.hidden = false;
   const box = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - box.width - 4))}px`;
@@ -244,17 +278,20 @@ function showMenu(x, y, items) {
   const first = menu.querySelector('button:not(:disabled)');
   if (first) first.focus();
 }
-function submenu() {
-  let node = $('submenu');
+// The menus beside the one at the point, each beside the one before it.
+const submenus = [];
+function submenu(depth) {
+  let node = submenus[depth];
   if (!node) {
-    node = el('div', { id: 'submenu', className: 'menu', hidden: true });
+    node = el('div', { className: 'menu', hidden: true });
+    submenus[depth] = node;
     node.setAttribute('role', 'menu');
     node.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowLeft' || event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
         const from = node.from;
-        hideSubmenu();
+        hideSubmenus(depth);
         if (from) from.focus();
       }
     });
@@ -262,15 +299,15 @@ function submenu() {
   }
   return node;
 }
-function showSubmenu(button, items, focus) {
-  const node = submenu();
+function showSubmenu(button, items, focus, depth) {
+  const node = submenu(depth);
   if (node.from === button && !node.hidden) {
     if (focus) { const first = node.querySelector('button:not(:disabled)'); if (first) first.focus(); }
     return;
   }
-  hideSubmenu();
+  hideSubmenus(depth);
   node.from = button;
-  node.replaceChildren(...menuButtons(items, true));
+  node.replaceChildren(...menuButtons(items, depth + 1));
   node.hidden = false;
   button.setAttribute('aria-expanded', 'true');
   const at = button.getBoundingClientRect();
@@ -280,16 +317,17 @@ function showSubmenu(button, items, focus) {
   node.style.top = `${Math.max(4, Math.min(at.top - 4, window.innerHeight - box.height - 4))}px`;
   if (focus) { const first = node.querySelector('button:not(:disabled)'); if (first) first.focus(); }
 }
-function hideSubmenu() {
-  const node = $('submenu');
-  if (!node || node.hidden) return;
-  node.hidden = true;
-  if (node.from) node.from.setAttribute('aria-expanded', 'false');
-  node.from = null;
+// Closes those beside the menu of a depth.
+function hideSubmenus(depth = 0) {
+  for (const node of submenus.slice(depth)) {
+    node.hidden = true;
+    if (node.from) node.from.setAttribute('aria-expanded', 'false');
+    node.from = null;
+  }
 }
-function hideMenu() { hideSubmenu(); $('menu').hidden = true; }
+function hideMenu() { hideSubmenus(); $('menu').hidden = true; }
 document.addEventListener('pointerdown', (event) => {
-  const inside = $('menu').contains(event.target) || ($('submenu') && $('submenu').contains(event.target));
+  const inside = [$('menu'), ...submenus].some((menu) => menu.contains(event.target));
   if (!$('menu').hidden && !inside) hideMenu();
 });
 
@@ -1042,6 +1080,7 @@ Filaments.init();
 Mixes.init();
 ImageFills.init();
 Matching.init();
+FileColours.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
   const to = $('process').value;
@@ -1536,10 +1575,17 @@ async function openProject(path = null) {
   if (!file) return;
   const how = await window.StepFiles.options(file);
   if (!how) return;
-  let listing = await call('project_open', { path: file, ...how });
+  const opening = { path: file, ...how, questions: true };
+  let listing = await call('project_open', opening);
   if (listing.full) {
     if (!(await makeRoom(listing))) return;
-    listing = await call('project_open', { path: file, ...how });
+    listing = await call('project_open', opening);
+    if (listing.full) return;
+  }
+  if (listing.bring) {
+    const brought = await bringing(listing.bring);
+    if (brought === null) return;
+    listing = await call('project_open', { path: file, brought });
     if (listing.full) return;
   }
   remembered.set('model', file);
@@ -1549,7 +1595,10 @@ async function openProject(path = null) {
   if (state.tab === 'device') state.tab = 'prepare';
   state.project = null;
   await applyListing(listing);
-  if (!listing.already) await window.ColorPattern.check();
+  if (!listing.already) {
+    await window.ColorPattern.check();
+    await FileColours.check();
+  }
 }
 
 async function selectProject(id) {

@@ -41,6 +41,11 @@
 .paint-filament:hover:not(:disabled), .paint-filament:active:not(:disabled) { background-color: var(--swatch); }
 .paint-filament.on-light { color: var(--ink-on-light); }
 .paint-filament[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* To become another: that one's colour in its corner. */
+.paint-filament.to-other { background-image: linear-gradient(135deg, var(--other) 32%, var(--line-swatch) 32% 37%, transparent 37%); }
+
+/* "Remap filaments", open. */
+.paint-remap { display: grid; gap: var(--space-2); }
 
 /* What the buttons and keys do: two columns, the keys quiet. */
 .paint-help { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--space-3); font-size: var(--size-small); color: var(--text-2); padding-top: var(--space-1); border-top: 1px solid var(--line-1); }
@@ -107,9 +112,65 @@
 .texture-tile[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .texture-pick { justify-self: end; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* What it is all for stays in sight while the rest scrolls. */
-.texture-end { position: sticky; bottom: calc(-1 * var(--space-3)); display: grid; gap: var(--space-2); margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-2) var(--space-3) var(--space-3); border-top: 1px solid var(--line-1); background: var(--surface-float); }
+.texture-end { position: sticky; bottom: calc(-1 * var(--space-3)); display: grid; gap: var(--space-2); margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-2) var(--space-3) var(--space-3); border-top: 1px solid var(--line-1); background: var(--surface-float); box-shadow: 0 var(--space-3) 0 var(--surface-float); }
 .texture-whole { flex-wrap: wrap; }
+.texture-view { justify-content: flex-start; }
+.texture-looks { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.texture-framed { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+
+/* The projection frame (projector.js): the image over the stage, its border the edge of what is laid on. The pointer goes through it to the model. */
+.projector { position: absolute; z-index: var(--z-overlay); pointer-events: none; }
+.projector-gate { position: absolute; inset: 0; box-shadow: 0 0 0 2px var(--accent); }
+.projector-gate img { display: block; width: 100%; height: 100%; object-fit: fill; filter: grayscale(1); user-select: none; }
+.projector-gate img:not([src]) { visibility: hidden; }
+.projector-head { position: absolute; right: -2px; bottom: calc(100% + 2px); left: -2px; display: flex; align-items: center; gap: var(--space-2); height: 24px; padding-left: var(--space-2); overflow: hidden; pointer-events: auto; touch-action: none; cursor: move; border-radius: var(--radius-m) var(--radius-m) 0 0; background: var(--accent); color: var(--on-accent); font-size: var(--size-small); }
+.projector-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.projector-head button.icon { flex: none; width: 24px; height: 24px; color: inherit; }
+.projector-grip { position: absolute; pointer-events: auto; touch-action: none; }
+.projector-grip.n, .projector-grip.s { right: 8px; left: 8px; height: 8px; cursor: ns-resize; }
+.projector-grip.w, .projector-grip.e { top: 8px; bottom: 8px; width: 8px; cursor: ew-resize; }
+.projector-grip.nw, .projector-grip.ne, .projector-grip.sw, .projector-grip.se { width: 14px; height: 14px; }
+.projector-grip.nw, .projector-grip.se { cursor: nwse-resize; }
+.projector-grip.ne, .projector-grip.sw { cursor: nesw-resize; }
+.projector-grip.n, .projector-grip.nw, .projector-grip.ne { top: -2px; }
+.projector-grip.s, .projector-grip.sw, .projector-grip.se { bottom: -4px; }
+.projector-grip.w, .projector-grip.nw, .projector-grip.sw { left: -4px; }
+.projector-grip.e, .projector-grip.ne, .projector-grip.se { right: -4px; }
 .texture-whole button { white-space: nowrap; }
 .texture-bake { display: flex; align-items: center; gap: var(--space-2); }
 .texture-bake .edit-hint { flex: 1; }
 .texture-bake progress { flex: 1; min-width: 0; accent-color: var(--accent); }
+
+/* The UV Editor (unwrap.js): the painted area laid flat, in a pane of its own over the stage. */
+.uv-pane { position: absolute; z-index: var(--z-overlay); display: grid; grid-template: auto auto auto 1fr auto / minmax(0, 1fr); overflow: hidden; border: 1px solid var(--line-1); border-radius: var(--radius-l); background: var(--surface-float); color: var(--text-1); font-size: var(--size-small); }
+.uv-head { display: flex; align-items: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-1) 0 var(--space-3); touch-action: none; cursor: move; font-size: var(--size-label); font-weight: 600; }
+.uv-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uv-head .icon { flex: none; width: 24px; height: 24px; }
+.uv-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: 0 var(--space-3) var(--space-2); }
+.uv-row img { flex: none; width: 24px; height: 24px; border-radius: var(--radius-s); object-fit: cover; }
+.uv-name { flex: 1; min-width: 0; padding: 0; overflow: hidden; border: 0; background: none; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.uv-tile { flex: none; color: var(--text-2); white-space: nowrap; }
+.uv-grounds { flex: none; display: flex; }
+.uv-pane .icon.tool { width: 26px; height: 26px; }
+.uv-pane [aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.uv-pane [aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.uv-unwrap { position: relative; flex: none; }
+/* Out of date. */
+.uv-unwrap.late::after { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); content: ""; }
+.uv-settings { justify-content: space-between; }
+.uv-angle { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text-2); }
+.uv-angle .unit { width: 64px; height: var(--control-s); }
+.uv-angle .unit input { width: 100%; min-width: 0; font-size: var(--size-small); }
+.uv-body { display: flex; min-height: 0; border-top: 1px solid var(--line-1); }
+.uv-strip { flex: none; display: flex; flex-direction: column; gap: 2px; width: 34px; padding: var(--space-1); overflow-y: auto; border-right: 1px solid var(--line-1); scrollbar-width: none; }
+.uv-strip .icon { flex: none; }
+.uv-strip hr { flex: none; width: 100%; margin: var(--space-1) 0; border: 0; border-top: 1px solid var(--line-1); }
+.uv-fill { flex: 1; }
+.uv-stage { position: relative; flex: 1; min-width: 0; }
+.uv-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.uv-stage canvas:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.uv-status { display: flex; align-items: center; gap: var(--space-3); height: 38px; padding: 0 18px 0 var(--space-3); border-top: 1px solid var(--line-1); color: var(--text-2); }
+.uv-status > :first-child { flex: 1; display: -webkit-box; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.uv-count { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.uv-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; touch-action: none; cursor: nwse-resize; background: linear-gradient(135deg, transparent 60%, var(--line-2) 60% 68%, transparent 68% 78%, var(--line-2) 78% 86%, transparent 86%); }
+.uv-open { align-items: center; gap: var(--space-3); }

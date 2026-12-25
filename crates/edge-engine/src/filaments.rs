@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use edge_3mf::CustomKind;
+use edge_3mf::{CustomKind, PartKind};
 use edge_config::{Settings, Value, filaments as lists};
 
 use edge_config::mixed::{Mixed, Row};
@@ -638,7 +638,7 @@ impl Model {
 
     /// Every filament the objects name renumbered by `map` (old number
     /// from 1 to new, 0 for none).
-    fn renumber_objects(&mut self, map: &dyn Fn(usize) -> usize) {
+    pub(super) fn renumber_objects(&mut self, map: &dyn Fn(usize) -> usize) {
         for object in &mut self.objects {
             let own = object.filament.map(map).filter(|filament| *filament > 0);
             let default = own.unwrap_or(1);
@@ -659,6 +659,70 @@ impl Model {
                 object.shape = Shape::keeping(parts, object.shape.ids.clone());
             }
         }
+    }
+
+    /// Gives an object other filaments, all at once: what its printed
+    /// parts are painted, sprayed and print in goes from each `map` names
+    /// first to the one it names second (from 1), so two can change places
+    /// ("Remap filaments", GLGizmoMmuSegmentation.cpp
+    /// `remap_filament_assignments`). A part that follows its object takes
+    /// the object along, and a modifier keeps its own; what the settings
+    /// name for features stays. False when nothing changed.
+    pub fn remap_filaments(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        map: &[(usize, usize)],
+    ) -> Result<bool, Failure> {
+        let at = self.object_at(object)?;
+        if map.iter().any(|(from, to)| *from == 0 || *to == 0) {
+            return Err(refused("filaments are counted from 1"));
+        }
+        let to = |old: usize| {
+            let found = map.iter().find(|(from, _)| *from == old);
+            found.map_or(old, |(_, to)| *to)
+        };
+        let shape = self.objects[at].shape.clone();
+        let mut parts = shape.parts.clone();
+        // What each prints in as it stands, before any of it changes.
+        let printed: Vec<usize> = (parts.iter())
+            .map(|part| self.part_filament(&self.objects[at], part))
+            .collect();
+        let mut own = self.objects[at].filament;
+        let mut changed = false;
+        for (part, printed) in parts.iter_mut().zip(printed) {
+            if part.kind != PartKind::Normal {
+                continue;
+            }
+            let was = part.clone();
+            repaint(part, &to);
+            if let Some(kept) = &part.kept {
+                let kept = kept.repainted(&to);
+                if Some(&kept) != part.kept.as_deref() {
+                    part.kept = Some(Arc::new(kept));
+                }
+            }
+            changed |=
+                !option_ptr_eq(&part.paint, &was.paint) || !option_ptr_eq(&part.kept, &was.kept);
+            let now = to(printed);
+            if now != printed {
+                changed = true;
+                match &mut part.own_filament {
+                    Some(filament) => *filament = now,
+                    None => own = Some(now),
+                }
+            }
+        }
+        if !changed {
+            return Ok(false);
+        }
+        self.settle(bed);
+        self.objects[at].filament = own;
+        for part in &mut parts {
+            part.filament = part.own_filament.or(own).unwrap_or(1);
+        }
+        self.objects[at].shape = Shape::keeping(parts, shape.ids.clone());
+        Ok(true)
     }
 
     /// Every filament the plates name renumbered by `map`, `gone` taken
@@ -724,6 +788,18 @@ pub(crate) fn renumbered_part(
     let mut part = part.clone();
     part.own_filament = part.own_filament.map(map).filter(|filament| *filament > 0);
     part.filament = part.own_filament.unwrap_or(default);
+    repaint(&mut part, map);
+    if let Some(kept) = &part.kept {
+        let renumbered = kept.with_filaments(map);
+        if renumbered != **kept {
+            part.kept = Some(Arc::new(renumbered));
+        }
+    }
+    part
+}
+
+/// What a part's triangles are painted with renumbered by `map`.
+fn repaint(part: &mut edge_3mf::Part, map: &dyn Fn(usize) -> usize) {
     if let Some(paint) = &part.paint
         && paint.iter().any(|facet| {
             facet.filament > 0 && map(usize::from(facet.filament)) != usize::from(facet.filament)
@@ -752,13 +828,6 @@ pub(crate) fn renumbered_part(
     {
         part.paint = None;
     }
-    if let Some(kept) = &part.kept {
-        let renumbered = kept.with_filaments(map);
-        if renumbered != **kept {
-            part.kept = Some(Arc::new(renumbered));
-        }
-    }
-    part
 }
 
 /// A plate's filament changes at layers after a filament is taken away

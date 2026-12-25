@@ -619,6 +619,148 @@ fn objects_whose_paths_cross_are_named() {
     }
 }
 
+/// What stands wholly off the plate once the printer has a smaller one is
+/// left out of the print and said to be; the first edit takes it off the
+/// plate. What is partly off it holds the plate back.
+#[test]
+fn what_stands_wholly_off_the_plate_is_left_out_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("pair.stl"),
+        &[
+            ([0.0; 3], [10.0, 10.0, 2.0]),
+            ([20.0, 0.0, 0.0], [10.0, 10.0, 2.0]),
+        ],
+    );
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
+    let split = edit(&session, json!({ "op": "split_objects", "object": object }));
+    assert_eq!(split["scene"]["placings"].as_array().unwrap().len(), 2);
+    // The left edge of the second one to `x`: the U1's bed ends at 270.5 mm.
+    let to = |x: f64| {
+        let at = ask(&session, "scene", json!({}))["placings"][1].clone();
+        let by = x - at["box"][0][0].as_f64().unwrap();
+        edit(
+            &session,
+            json!({ "op": "transform", "copies": [moved(&at, [by, 0.0, 0.0])] }),
+        )
+    };
+    let warned = || ask(&session, "held", json!({ "project": project }))["warned"].clone();
+    let printer = |vendor: &str, machine: &str| {
+        let presets = ask(
+            &session,
+            "presets",
+            json!({ "vendor": vendor, "machine": machine }),
+        );
+        let pla = (presets["filaments"].as_array().unwrap().iter())
+            .find(|name| name.as_str().unwrap().starts_with("Generic PLA"));
+        ask(
+            &session,
+            "project_set",
+            json!({
+                "project": project, "source": "presets", "vendor": vendor,
+                "machine": machine, "process": presets["processes"][0],
+                "filaments": [pla.unwrap()],
+            }),
+        );
+    };
+    let plate = to(265.0)["scene"]["placings"][1]["plate"].clone();
+    assert!(plate.is_u64(), "{plate}");
+    assert_eq!(warned(), json!({}));
+
+    // A bed of 256 mm, with its middle 7.5 mm further left.
+    printer("BBL", "Bambu Lab X1 Carbon 0.4 nozzle");
+    let placings = ask(&session, "scene", json!({}))["placings"].clone();
+    assert_eq!(placings[0]["plate"], plate);
+    assert_eq!(placings[1]["plate"], Value::Null);
+    assert_eq!(placings[1]["over"], false);
+    let name = ask(&session, "scene", json!({}))["objects"][1]["name"].clone();
+    assert_eq!(
+        warned()[plate.to_string()],
+        format!(
+            "Off the plate, so left out of the print: {}",
+            name.as_str().unwrap()
+        )
+    );
+    sliced(&session, project, plate.as_u64());
+    let summary = ask(&session, "summary", json!({})).to_string();
+    assert!(
+        summary.contains("stands wholly off the bed, so it is left out of the print"),
+        "{summary}"
+    );
+
+    // Any edit takes it off the plate, where there is nothing more to say.
+    let first = moved(&placings[0], [1.0, 0.0, 0.0]);
+    let after = edit(&session, json!({ "op": "transform", "copies": [first] }));
+    assert_eq!(after["scene"]["placings"][1]["plate"], Value::Null);
+    assert_eq!(
+        after["scene"]["placings"][1]["box"], placings[1]["box"],
+        "left where it stood"
+    );
+    assert_eq!(warned(), json!({}));
+    // Partly off the plate it is on it, and in the way.
+    assert_eq!(to(250.0)["scene"]["placings"][1]["over"], true);
+    assert!(
+        refused(&session, "slice", json!({ "plate": plate }))
+            .starts_with("An object is laid over the boundary of plate")
+    );
+}
+
+/// Another printer has another bed: the objects stand about its middle as
+/// they did, also after undo, and the printer they had brings back where
+/// they were.
+#[test]
+fn a_layout_keeps_its_place_about_the_middle_of_another_printers_bed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("one.stl"),
+        &[([0.0; 3], [10.0, 10.0, 2.0])],
+    );
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let middle = || {
+        let scene = ask(&session, "scene", json!({}));
+        let reach = &scene["placings"][0]["box"];
+        let bed = numbers(&scene["bed"]["box"]);
+        [0, 1].map(|k| {
+            let at = |end: usize| reach[end][k].as_f64().unwrap();
+            let round = |value: f64| (value * 100.0).round() as i64;
+            round((at(0) + at(1)) / 2.0 - (bed[k] + bed[k + 2]) / 2.0)
+        })
+    };
+    let by = |x: f64| {
+        let at = ask(&session, "scene", json!({}))["placings"][0].clone();
+        let copy = moved(&at, [x, 20.0, 0.0]);
+        edit(&session, json!({ "op": "transform", "copies": [copy] }))
+    };
+    let choose = |vendor: &str, machine: &str| {
+        let args = json!({
+            "project": project, "source": "presets", "vendor": vendor, "machine": machine,
+        });
+        ask(&session, "project_set", args)
+    };
+    by(30.0);
+    by(5.0);
+    assert_eq!(middle(), [3500, 4000]);
+    let was = ask(&session, "scene", json!({}))["placings"][0]["matrix"].clone();
+    let before = ask(&session, "project", json!({}))["edit"]["revision"].clone();
+
+    let answer = choose("BBL", "Bambu Lab X1 Carbon 0.4 nozzle");
+    assert_ne!(answer["edit"]["revision"], before);
+    assert_eq!(middle(), [3500, 4000]);
+    let now = ask(&session, "scene", json!({}))["placings"][0]["matrix"].clone();
+    assert_ne!(was, now, "the bed's middle is somewhere else");
+    // What is taken back is a layout on this bed.
+    ask(&session, "undo", json!({}));
+    assert_eq!(middle(), [3000, 2000]);
+    ask(&session, "redo", json!({}));
+    assert_eq!(middle(), [3500, 4000]);
+    choose("Snapmaker", MACHINE);
+    let back = ask(&session, "scene", json!({}))["placings"][0]["matrix"].clone();
+    assert_eq!(numbers(&was), numbers(&back));
+}
+
 /// An object that prints nothing on the bed is refused, with what to do;
 /// one with empty layers higher up is sliced and said to be wrong with the
 /// print.
@@ -1118,6 +1260,38 @@ fn parts_are_renamed_deleted_retyped_split_and_added() {
     let across = numbers(&disc["box"][1]);
     assert!((across[2] - 0.75).abs() < 1e-4, "{across:?}");
     ask(&session, "undo", json!({}));
+
+    // One that places seams, of a type; then of another, and as before.
+    let answer = edit(
+        &session,
+        json!({
+            "op": "part_add", "object": object, "kind": "precise_seam",
+            "seam": "precise_seam_left", "shape": "Cube", "size": [5, 5, 5],
+        }),
+    );
+    let seam = part_list(&answer["scene"])[2].clone();
+    assert_eq!(
+        (&seam["kind"], &seam["seam"]),
+        (&json!("precise_seam"), &json!("precise_seam_left"))
+    );
+    let retype = |seam: &str, part: &Value| {
+        json!({
+            "op": "part_type", "object": object, "parts": [part], "kind": "precise_seam",
+            "seam": seam,
+        })
+    };
+    let answer = edit(&session, retype("precise_seam_neutral", &seam["id"]));
+    assert_eq!(answer["done"], "Change part type");
+    assert_eq!(
+        part_list(&answer["scene"])[2]["seam"],
+        "precise_seam_neutral"
+    );
+    let args = retype("precise_seam_up", &seam["id"]);
+    let told = session.call("scene_edit", &args).unwrap_err();
+    assert_eq!(told, "there is no seam type named precise_seam_up");
+    ask(&session, "undo", json!({}));
+    let scene = ask(&session, "undo", json!({}));
+    assert_eq!(part_list(&scene["scene"]).len(), 2);
 
     // A part from a file of two shells: "Load Part", named after it.
     let answer = edit(
@@ -3074,4 +3248,59 @@ fn an_objects_own_tower_is_shown_and_stays_where_it_is_dropped() {
     let back = json!({ "op": "tower_move", "copy": first, "offset": null });
     assert_eq!(edit(&session, back)["done"], "Reset Position");
     assert_eq!(towers(), planned);
+}
+
+#[test]
+fn what_was_cut_is_pasted_in_any_open_project() {
+    let session = Arc::new(Session::new(None));
+    let ask = |name: &str, args: Value| ask(&session, name, args);
+    let project = ask("projects", json!({}))["active"].as_u64().unwrap();
+    choose_presets(&session, project);
+    let why = refused(&session, "scene_edit", json!({ "op": "paste" }));
+    assert_eq!(why, "nothing was copied");
+    let made = edit(
+        &session,
+        json!({ "op": "primitive_add", "shape": "Cube", "size": [20, 20, 20] }),
+    );
+    let copy = made["made"][0].clone();
+    let object = made["scene"]["objects"][0]["id"].clone();
+    edit(
+        &session,
+        json!({ "op": "part_add", "object": object, "kind": "negative", "shape": "Cube", "size": [5, 5, 5] }),
+    );
+    let copied = ask("clip_copy", json!({ "copies": [copy] }));
+    assert_eq!(copied["parts"], false);
+    let cut = edit(
+        &session,
+        json!({ "op": "delete", "copies": [copy], "name": "Cut Selected Objects" }),
+    );
+    assert_eq!(cut["done"], "Cut Selected Objects");
+    assert_eq!(cut["scene"]["objects"], json!([]));
+    let pasted = edit(&session, json!({ "op": "paste" }));
+    assert_eq!(pasted["done"], "Paste From Clipboard");
+    let object = &pasted["scene"]["objects"][0];
+    assert_eq!(object["part_list"].as_array().unwrap().len(), 2);
+    let back = pasted["made"][0].clone();
+
+    // The part alone, into the object it is of and into one of a new
+    // project.
+    let part = object["part_list"][1]["id"].clone();
+    let copied = ask("clip_copy", json!({ "copy": back, "parts": [part] }));
+    assert_eq!(copied["parts"], true);
+    let again = edit(&session, json!({ "op": "paste", "copy": back }));
+    assert_eq!(again["parts"].as_array().unwrap().len(), 1);
+    let parts = |answer: &Value| {
+        answer["scene"]["objects"][0]["part_list"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(parts(&again), 3);
+    ask("clip_copy", json!({ "copies": [back] }));
+    ask("project_new", json!({}));
+    assert_eq!(ask("scene", json!({}))["objects"], json!([]));
+    let there = edit(&session, json!({ "op": "paste" }));
+    assert_eq!(parts(&there), 3);
+    ask("undo", json!({}));
+    assert_eq!(ask("scene", json!({}))["objects"], json!([]));
 }

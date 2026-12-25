@@ -8,16 +8,17 @@
    left leaves free. */
 #edit-bar { position: absolute; top: var(--stage-inset); left: var(--stage-left); right: var(--stage-inset); width: max-content; max-width: calc(100% - var(--stage-left) - var(--stage-inset)); margin-inline: auto; flex-wrap: wrap; z-index: var(--z-overlay); }
 
-/* ---- the number fields of the tool that is open ---- */
+/* ---- the panel of the tool that is open: its number fields, or what
+   it is set by ---- */
 
+/* At the stage's right, under the toolbar's row, clear of what the tool
+   is about in the middle; or where it was moved to (panels.js). */
 .edit-panel {
   position: absolute;
   top: calc(var(--stage-inset) + var(--control-m) + 8px + var(--space-2));
-  left: var(--stage-left);
   right: var(--stage-inset);
   width: max-content;
   max-width: calc(100% - var(--stage-left) - var(--stage-inset));
-  margin-inline: auto;
   z-index: var(--z-overlay);
   display: flex;
   flex-direction: column;
@@ -26,6 +27,17 @@
   font-size: var(--size-label);
 }
 .edit-panel h3 { margin: 0; }
+/* The header a panel is moved by (panels.js): dots to take hold of, the
+   title, and once it has been moved the button that puts it back. */
+/* It stays in sight while the rest scrolls. */
+.edit-panel > .panel-head { position: sticky; top: calc(-1 * var(--space-2)); z-index: var(--z-raised); display: flex; flex: none; align-items: center; gap: var(--space-2); min-height: var(--control-m); margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-3)) -4px; padding: 0 var(--space-3); background: var(--surface-float); cursor: grab; touch-action: none; }
+.panel-head > span { flex: 1; min-width: 0; }
+.panel-head::before { content: ""; flex: none; width: 7px; height: 11px; background: radial-gradient(circle at 1px 1px, currentColor 1px, transparent 1.3px) 0 0 / 5px 4.5px; opacity: 0.7; }
+.panel-head:hover::before { opacity: 1; }
+.edit-panel:not(.moved) .panel-back { display: none; }
+.edit-panel.moved { overflow-y: auto; }
+.edit-panel.held { user-select: none; border-color: var(--accent); }
+.edit-panel.held > .panel-head { cursor: grabbing; }
 .edit-grid { display: grid; grid-template-columns: minmax(78px, auto) repeat(3, minmax(0, 86px)) var(--control-s); align-items: center; gap: var(--space-1) var(--space-2); }
 .edit-grid > b { text-align: center; font: 700 var(--size-small) var(--font-mono); }
 .edit-grid > select { height: var(--control-s); min-width: 0; font-size: var(--size-small); }
@@ -123,7 +135,9 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
    of what they are about. */
 @media (max-width: 760px) {
   #edit-bar { top: var(--space-2); }
-  .edit-panel { top: auto; bottom: var(--space-2); left: auto; margin-inline: 0; max-width: calc(100% - 24px); }
+  .edit-panel { top: auto; bottom: var(--space-2); max-width: calc(100% - 24px); }
+  .edit-panel > .panel-head { cursor: auto; }
+  .panel-head::before { display: none; }
   .edit-grid { grid-template-columns: minmax(70px, auto) repeat(3, minmax(0, 78px)) var(--control-s); }
   .edit-warning { bottom: auto; top: 48px; }
 }
@@ -137,8 +151,6 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 /* ---- "Measure" and "Assemble" (measure.js), "Edit" (shaping.js),
    "Sculpt" (sculpting.js) ---- */
 
-/* At the side: what is measured is in the middle. */
-#measure-panel, #shape-panel, #sculpt-panel { left: auto; margin-inline: 0; }
 .measure-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-s); }
 .measure-row > .edit-label { flex: 0 0 108px; }
 .measure-row > select { flex: 1; min-width: 0; }
@@ -273,9 +285,7 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 /* ---- "Cut" (cut.js): its panel under the toolbar, as a tool's is ---- */
 
 /* A label at the left, what it is about at the right. */
-/* At the stage's right, under the toolbar's row: the plane and its grip
-   stand over the middle of the object, which the panel must not hide. */
-.cut-panel { left: auto; right: var(--stage-inset); margin-inline: 0; width: min(360px, calc(100% - var(--stage-left) - var(--stage-inset))); max-height: calc(100% - var(--stage-inset) - 120px); overflow-y: auto; }
+.cut-panel { width: min(360px, calc(100% - var(--stage-left) - var(--stage-inset))); max-height: calc(100% - var(--stage-inset) - 120px); overflow-y: auto; }
 .cut-row { display: grid; grid-template-columns: minmax(84px, auto) minmax(0, 1fr); align-items: center; gap: var(--space-2); }
 .cut-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .cut-line .unit { height: var(--control-s); width: 88px; }
@@ -358,7 +368,7 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 /* ---- "Variable layer height" (vlh.js): the bar at the stage's right
    edge and its panel ---- */
 .vlh-bar { position: absolute; right: var(--stage-inset); z-index: var(--z-overlay); padding: 0; cursor: ns-resize; touch-action: none; }
-.vlh-panel { left: auto; right: calc(var(--stage-inset) + 70px + var(--space-2)); margin-inline: 0; width: 380px; max-width: calc(100% - 70px - 2 * var(--stage-inset)); }
+.vlh-panel { right: calc(var(--stage-inset) + 70px + var(--space-2)); width: 380px; max-width: calc(100% - 70px - 2 * var(--stage-inset)); }
 .vlh-row { display: flex; align-items: center; gap: var(--space-2); }
 .vlh-row input[type="range"] { flex: 1 1 auto; width: auto; min-width: 40px; }
 .vlh-panel .vlh-row input.vlh-number { flex: none; width: 60px; font-size: var(--size-small); }
@@ -370,7 +380,7 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 
 /* "Emboss" (text.js): the panel, the text box, the list of fonts that
    floats under the font's button, each family drawn in itself. */
-.text-panel { width: min(380px, calc(100% - var(--stage-left) - var(--stage-inset))); }
+.text-panel { width: min(400px, calc(100% - var(--stage-left) - var(--stage-inset))); }
 .text-panel .text-input { width: 100%; min-height: 3.6em; resize: vertical; font: var(--size-body) var(--font-ui); }
 .text-panel .cut-note { margin: 0; }
 .text-panel .text-font-button { flex: 1 1 0; min-width: 0; max-width: 140px; height: var(--control-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
@@ -386,10 +396,35 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-panel .text-advanced[open] { display: grid; gap: var(--space-2); }
 .text-panel .text-checks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .text-panel .text-checks .edit-check:has(input:disabled) { color: var(--text-off); }
+.text-panel .text-kinds { flex: 0 1 auto; min-width: 0; }
+.text-panel .text-kinds button { flex: 0 1 auto; min-width: 0; padding: 0 var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .text-panel .text-kinds button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .svg-panel .svg-file { display: flex; align-items: center; gap: var(--space-2); }
 .svg-panel .svg-picture { flex: none; width: 44px; height: 44px; fill: var(--text-1); }
 .svg-panel .svg-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- what is asked before a drawing or a shape is made (svg-made.js) ---- */
+
+.svg-ask { width: min(480px, calc(100vw - 32px)); }
+.svg-choice { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); height: auto; padding: var(--space-3); text-align: left; white-space: normal; }
+.svg-choice span { color: var(--text-2); font-size: var(--size-label); }
+.svg-colours { display: grid; grid-template-columns: auto auto minmax(0, 1fr) minmax(150px, auto); align-items: center; gap: var(--space-2) var(--space-3); max-height: min(360px, 50vh); overflow-y: auto; }
+.svg-colours .swatch, .svg-filament .swatch { flex: none; width: 14px; height: 14px; }
+.svg-filament { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.svg-filament .lb { flex: 1; min-width: 0; }
+.svg-ask .swatch.none, .lb-option .swatch.none { background: linear-gradient(to top right, transparent 46%, var(--line-swatch) 46% 54%, transparent 54%); }
+.svg-far { color: var(--danger); }
+.svg-shape-dialog { width: min(520px, calc(100vw - 32px)); }
+.svg-shape { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: var(--space-4); align-items: start; }
+.svg-fields { display: flex; flex-direction: column; gap: var(--space-2); }
+dialog label.svg-field { display: grid; grid-template-columns: minmax(0, 1fr) 150px; align-items: center; gap: var(--space-2); }
+dialog label.svg-field[hidden] { display: none; }
+.svg-field > span:first-child { color: var(--text-2); font-size: var(--size-label); }
+.svg-field > span:last-child { display: flex; align-items: center; min-width: 0; }
+.svg-field > span:last-child > * { flex: 1; min-width: 0; }
+.svg-shape-picture { display: grid; place-items: center; width: 160px; height: 160px; border-radius: var(--radius-m); background: var(--surface-well); }
+.svg-shape-picture svg { width: 128px; height: 128px; fill: var(--accent); }
+.svg-shape-size { margin-top: var(--space-2); font-size: var(--size-small); white-space: nowrap; }
 .svg-panel .cut-note { white-space: pre-line; overflow-wrap: anywhere; }
 .svg-panel .text-number { width: 68px; }
 .svg-panel .text-unit { white-space: nowrap; }

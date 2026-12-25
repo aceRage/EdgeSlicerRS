@@ -3,8 +3,10 @@
 pub mod airbrush;
 pub mod boolean;
 pub mod connector;
+pub mod covering;
 pub mod cut;
 mod earcut;
+pub mod gltf;
 pub mod hull;
 pub mod obj;
 pub mod orient;

@@ -5,12 +5,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use edge_3mf::{Instance, Object, Part, PartKind, Project};
+use edge_3mf::{Part, PartKind};
 use edge_mesh::Transform;
 pub use edge_step::{Fineness, StepError, StepFile};
 
 use crate::Failure;
-use crate::load::{Held, Opened};
+use crate::load::{Opened, one_object};
 
 /// Whether a file is a STEP file by its name (GUI_App.cpp l.1094).
 pub fn is_step(path: &Path) -> bool {
@@ -60,30 +60,5 @@ pub fn step_opened(
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
-    let mut project = Project {
-        objects: vec![Object {
-            id: 1,
-            name,
-            filament: None,
-            parts,
-            instances: vec![Instance {
-                transform: Transform::IDENTITY,
-                printable: true,
-            }],
-            kept: None,
-        }],
-        plates: Vec::new(),
-        settings: None,
-        custom_gcode: Default::default(),
-        kept: None,
-    };
-    crate::load::stand_on_bed(&mut project);
-    Ok(Opened {
-        path: path.to_owned(),
-        held: Held::Project {
-            project: Box::new(project),
-            plate: None,
-        },
-        notes,
-    })
+    Ok(one_object(path, name, parts, notes))
 }

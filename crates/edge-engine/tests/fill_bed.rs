@@ -2,7 +2,7 @@
 //! a plate gets, how far apart they stand and what they go round.
 
 use edge_config::{Settings, Value};
-use edge_engine::{ArrangeOptions, Bed, FillLayout, FillOptions, Mesh, Model};
+use edge_engine::{ArrangeOptions, ArrangeScope, Bed, FillLayout, FillOptions, Mesh, Model};
 use edge_mesh::primitives::cuboid;
 
 const BED: Bed = Bed {
@@ -96,6 +96,82 @@ fn a_grid_fills_the_plate_at_the_gap_asked_for() {
         .fill_bed(&BED, &own, &options, &grid(3.0), copy, None)
         .unwrap();
     assert_eq!((again.len(), boxes(&model, 1)), (0, stand));
+}
+
+/// "Avoid nozzle reach zones": copies filled in and objects arranged stand
+/// where both nozzles reach, whatever shape that is.
+#[test]
+fn what_one_nozzle_alone_reaches_is_left_free() {
+    let settings = |right: &str| {
+        let mut own = Settings::default();
+        let mut many = |key: &str, values: &[&str]| {
+            let values = values.iter().map(|value| (*value).to_owned()).collect();
+            own.insert(key, Value::Many(values));
+        };
+        many("nozzle_diameter", &["0.4", "0.4"]);
+        many("printable_area", &["0x0", "200x0", "200x100", "0x100"]);
+        many(
+            "extruder_printable_area",
+            &["0x0,170x0,170x100,0x100", right],
+        );
+        own
+    };
+    let avoiding = ArrangeOptions {
+        avoid_reach: true,
+        ..ArrangeOptions::default()
+    };
+    // The left side of what both reach goes up straight, or leans to the
+    // bed's corner.
+    for (right, foot, top) in [
+        ("30x0,200x0,200x100,30x100", 30.0, 30.0),
+        ("30x0,200x0,200x100,0x100", 30.0, 0.0),
+    ] {
+        let own = settings(right);
+        let within = |boxes: &[[f64; 4]]| {
+            boxes.iter().all(|b| {
+                let left = foot + (top - foot) * b[1].clamp(0.0, 100.0) / 100.0;
+                b[0] >= left - 1e-3 && b[2] <= 170.001
+            })
+        };
+        for layout in [FillLayout::Grid, FillLayout::Compact] {
+            let fill = FillOptions {
+                layout,
+                ..grid(3.0)
+            };
+            let filled = |options: &ArrangeOptions| {
+                let (_dir, mut model, copy) = a_box();
+                model
+                    .fill_bed(&BED, &own, options, &fill, copy, None)
+                    .unwrap();
+                boxes(&model, 1)
+            };
+            let (free, all) = (filled(&avoiding), filled(&ArrangeOptions::default()));
+            assert!(within(&free), "{right} {layout:?}: {free:?}");
+            assert!(!within(&all), "{right} {layout:?}");
+            assert!(free.len() >= 8 && free.len() < all.len(), "{}", free.len());
+        }
+        // Arranged: two plates of them now, each within.
+        let (_dir, mut model, copy) = a_box();
+        model
+            .fill_bed(
+                &BED,
+                &own,
+                &ArrangeOptions::default(),
+                &grid(3.0),
+                copy,
+                None,
+            )
+            .unwrap();
+        let all = ArrangeScope::All { leave: &[] };
+        model
+            .arrange_with(Some(&BED), Some(&own), &avoiding, all)
+            .unwrap();
+        assert!(model.plates().len() > 1);
+        for plate in model.plates() {
+            let stand = boxes(&model, plate.id());
+            assert!(within(&stand), "{right}: {stand:?}");
+        }
+    }
 }
 
 #[test]

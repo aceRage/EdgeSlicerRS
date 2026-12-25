@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, atomic::Ordering};
 
 use edge_engine::{
-    Model, ModelObject, PaintKind, PartKind, Seam, seam_paint,
+    Chosen, Model, ModelObject, Overrides, PaintKind, PartKind, Seam, seam_paint,
     selector::{Affine, Selector},
 };
 use serde_json::{Value, json};
@@ -30,8 +30,13 @@ const STRIP: (f64, f64) = (0.2, 5.0);
 
 /// The place of a copy among its plate's labels, by which the engine knows
 /// its objects.
-fn label_of(model: &Model, plate: Option<u32>, copy: u64) -> Result<Option<usize>, String> {
-    let loaded = model.place(plate).map_err(|error| error.to_string())?;
+fn label_of(
+    model: &Model,
+    plate: Option<u32>,
+    copy: u64,
+    (chosen, overrides): (&Chosen, &Overrides),
+) -> Result<Option<usize>, String> {
+    let loaded = (model.place_for(plate, chosen, overrides)).map_err(|error| error.to_string())?;
     Ok(loaded.labels.iter().position(|label| {
         (model.objects().get(label.object))
             .and_then(|object| object.copies().get(label.copy))
@@ -209,9 +214,10 @@ impl Session {
                 let (choices, basis) = self.fitted(stage.id, choices, Some(file))?;
                 let overrides = settings::overrides(&choices, &basis);
                 let plate = plate.or_else(|| alone.plates().first().map(|plate| plate.id()));
-                let at = label_of(&alone, plate, copy)?.ok_or_else(nothing)?;
+                let at = label_of(&alone, plate, copy, (&basis.chosen, &overrides))?
+                    .ok_or_else(nothing)?;
                 let sliced = alone
-                    .place(plate)
+                    .place_for(plate, &basis.chosen, &overrides)
                     .and_then(|loaded| edge_engine::prepare(loaded, &basis.chosen, &overrides))
                     .and_then(|job| edge_engine::slice(job, &Watch(work)))
                     .map_err(|error| failed(refused(&error)))?;
@@ -311,7 +317,7 @@ impl Session {
         if file.model.bare() {
             return None;
         }
-        let done = {
+        let (done, choices) = {
             let state = lock(&self.state);
             let project = &state.projects[state.index_of(project)?];
             let same = (project.file.as_ref()).is_some_and(|now| Arc::ptr_eq(now, file));
@@ -319,9 +325,12 @@ impl Session {
             if !same || project.calibration.is_some() {
                 return None;
             }
-            project.results.get(&slot(plate))?.clone()
+            let done = project.results.get(&slot(plate))?.clone();
+            (done, project.choices.clone())
         };
-        let at = label_of(&file.model, plate, copy).ok()??;
+        let (choices, basis) = self.fitted(project, choices, Some(file)).ok()?;
+        let overrides = settings::overrides(&choices, &basis);
+        let at = label_of(&file.model, plate, copy, (&basis.chosen, &overrides)).ok()??;
         Some((done, at))
     }
 }

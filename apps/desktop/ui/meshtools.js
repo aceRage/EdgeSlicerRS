@@ -346,7 +346,7 @@
       const ratio = c.useCount ? c.ratio : (c.shownRatio ?? c.ratio);
       const wanted = c.useCount ? countByRatio(original, c.ratio) : (o.triangles ?? countByRatio(original, c.ratio));
       const fixed = (value) => (value > 10 ? value.toFixed(0) : value > 1 ? value.toFixed(1) : value.toFixed(2));
-      const rows = [el('h3', { textContent: t('Simplify') })];
+      const rows = [GL.panels.head(t('Simplify'))];
       rows.push(el('div', { className: 'cut-row' }, el('span', { className: 'cut-part', textContent: `${t('Mesh name')}:` }), el('span', { className: 'cut-line quiet', textContent: name, title: there.part.name || '' })));
       rows.push(el('div', { className: 'cut-row' }, el('span', { className: 'cut-part', textContent: `${t('Triangles')}:` }), el('span', { className: 'cut-line quiet', textContent: String(original) })));
       rows.push(el('hr'));

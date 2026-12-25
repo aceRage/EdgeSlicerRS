@@ -420,7 +420,7 @@
       const s = o.style;
       const face = this.face();
       const locked = o.unknown !== null;
-      const rows = [el('h3', { textContent: t('Emboss') })];
+      const rows = [GL.panels.head(t('Emboss'))];
       // The text.
       let input = typing ? document.getElementById('text-input') : null;
       if (!input) {

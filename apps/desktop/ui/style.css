@@ -784,10 +784,10 @@ dialog .row button { min-width: 84px; }
   animation: float-in var(--time) var(--ease);
 }
 #menu button, .menu button { position: relative; padding: 6px 12px 6px 28px; border: 0; border-radius: var(--radius-m); background: none; text-align: left; }
-#menu button:hover:not(:disabled), #menu button:focus-visible, .menu button:hover:not(:disabled), .menu button:focus-visible, #menu button[aria-expanded="true"] { background: var(--fill-active); outline: none; }
+#menu button:hover:not(:disabled), #menu button:focus-visible, .menu button:hover:not(:disabled), .menu button:focus-visible, #menu button[aria-expanded="true"], .menu button[aria-expanded="true"] { background: var(--fill-active); outline: none; }
 /* An entry that opens a menu of its own: a chevron at its end. */
-#menu button.has-sub { padding-right: 28px; }
-#menu .sub-mark { position: absolute; right: 10px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); opacity: 0.7; }
+#menu button.has-sub, .menu button.has-sub { padding-right: 28px; }
+#menu .sub-mark, .menu .sub-mark { position: absolute; right: 10px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); opacity: 0.7; }
 /* The tick of the entry in force, in a menu and in the menu beside it. */
 #menu button[aria-checked="true"]::before, .menu button[aria-checked="true"]::before {
   content: "";
@@ -1092,6 +1092,14 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 .mix-row input[type="text"] { grid-column: 2 / 4; font-family: var(--font-mono); }
 .mix-row select { grid-column: 2 / 4; }
 #mix-gradient-row { display: grid; gap: var(--space-2); }
+/* "Obj file Import color" (file-colours.js). */
+.colour-count, .colour-quick { display: flex; align-items: center; gap: var(--space-2); }
+.colour-count input { width: 64px; }
+.colour-held { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.colour-head { display: flex; justify-content: space-between; }
+.colour-rows { display: grid; gap: var(--space-1); margin: 0; padding: 0; max-height: min(320px, 40vh); overflow: auto; list-style: none; }
+.colour-rows > li { display: grid; grid-template-columns: 22px 1fr auto 22px minmax(120px, 180px); align-items: center; gap: var(--space-2); }
+.colour-of { display: flex; align-items: baseline; gap: var(--space-2); font-family: var(--font-mono); }
 /* "Color Mixing Match" (matching.js). */
 dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .match-dialog h3 { margin: 0; }

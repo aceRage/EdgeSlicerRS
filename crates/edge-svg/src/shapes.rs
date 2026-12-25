@@ -56,6 +56,13 @@ pub fn count_points(shapes: &[PathShape]) -> usize {
 /// origin. Elements not shown, and those with neither fill nor stroke,
 /// give none.
 pub fn shapes(image: &Image, tolerance: f64) -> Result<Vec<PathShape>, SvgError> {
+    let mut result = drawn(image, tolerance)?;
+    centre(&mut result);
+    Ok(result)
+}
+
+/// The same where the file has them.
+pub(crate) fn drawn(image: &Image, tolerance: f64) -> Result<Vec<PathShape>, SvgError> {
     let mut result = Vec::new();
     let mut total = 0usize;
     for (at, shape) in image.shapes.iter().enumerate() {
@@ -109,7 +116,6 @@ pub fn shapes(image: &Image, tolerance: f64) -> Result<Vec<PathShape>, SvgError>
     if !edge_text::crossings_within(rings, MAX_CROSSINGS) {
         return Err(SvgError::TooComplex);
     }
-    centre(&mut result);
     Ok(result)
 }
 

@@ -266,7 +266,7 @@ fn oklab(colour: [u8; 3]) -> [f32; 3] {
 }
 
 /// CIELAB of a colour (ColorSpaceConvert.cpp `RGB2Lab`).
-fn lab(colour: [u8; 3]) -> [f32; 3] {
+pub fn lab(colour: [u8; 3]) -> [f32; 3] {
     let [r, g, b] = colour.map(|part| {
         let part = f64::from(f32::from(part) / 255.0);
         let straight = if part > 0.04045 {

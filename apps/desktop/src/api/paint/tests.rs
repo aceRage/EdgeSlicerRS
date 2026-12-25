@@ -268,6 +268,21 @@ fn colours_by_height_triangle_and_gap_fill() {
         ),
     );
     assert_eq!(done["states"], json!([2, 3]), "{done}");
+    // "Remap": what is painted in 3 goes to 1 as one step, and is undone.
+    assert_eq!(done["filaments"][0], 1);
+    let map = json!({ "op": "remap", "map": [[2, 3], [3, 1]] });
+    let (moved, _) = event(&session, args(map));
+    assert_eq!(moved["done"], "Remap filament assignments");
+    assert_eq!(moved["states"], json!([1, 3]), "{moved}");
+    assert_eq!(moved["filaments"], done["filaments"]);
+    assert_eq!(moved["all"], true);
+    ask(&session, "undo", json!({}));
+    let (back, _) = event(&session, args(json!({ "op": "refresh" })));
+    assert_eq!(back["states"], json!([2, 3]));
+    let (same, _) = event(&session, args(json!({ "op": "remap", "map": [[2, 2]] })));
+    assert_eq!(same["done"], Value::Null);
+    let beyond = args(json!({ "op": "remap", "map": [[2, 4]] }));
+    assert!(session.call_bytes("paint_event", &beyond).is_err());
     // "Gap fill": the preview sends every block; "Perform" is one step.
     let (preview, _) = event(&session, args(json!({ "op": "gap", "area": 5.0 })));
     assert_eq!(preview["all"], true);

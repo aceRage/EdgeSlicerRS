@@ -15,6 +15,7 @@
 
 pub mod code;
 mod cursor;
+mod seen;
 pub mod spread;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 pub use code::Node;
 pub use cursor::{Clip, Cursor, Shape};
+pub use seen::{Look, seen};
 
 use crate::Mesh;
 

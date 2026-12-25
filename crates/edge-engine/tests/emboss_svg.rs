@@ -337,3 +337,140 @@ fn a_drawing_turns_as_it_shows_on_an_object_scaled_turned_and_mirrored() {
         }
     }
 }
+
+/// A red ground 20 by 10 with a blue square on its right half, and a small
+/// one over the edge of that.
+const PICTURE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10"><rect width="20" height="10" fill="red"/><rect x="12" y="2" width="6" height="6" fill="blue"/><rect x="10" y="4" width="4" height="2" fill="red"/></svg>"#;
+
+fn taken_apart() -> edge_engine::emboss::svg::SplitDrawing {
+    let drawing = Drawing::read(Arc::new(PICTURE.as_bytes().to_vec())).unwrap();
+    drawing.split().unwrap()
+}
+
+/// The box round a part in its object, over the middle of the picture.
+fn stands(model: &Model, object: u64, part: u64) -> [[f64; 2]; 2] {
+    let held = (model.objects().iter())
+        .find(|held| held.id() == object)
+        .unwrap();
+    let at = (held.shape().part_ids().iter())
+        .position(|id| *id == part)
+        .unwrap();
+    let part = &held.shape().parts()[at];
+    let (low, high) = part.mesh.bounds().unwrap();
+    let corner = |at: [f32; 3]| {
+        let at = part.transform.apply(at.map(f64::from));
+        [at[0], at[1]].map(|v| (v * 1000.0).round() / 1000.0)
+    };
+    [corner(low), corner(high)]
+}
+
+#[test]
+fn a_drawing_taken_apart_keeps_its_picture_and_its_filaments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, object, copy, top) = cube_model(dir.path());
+    let taken = taken_apart();
+    let raise = |filaments: &[Option<usize>]| {
+        (taken.raise("flag", "ab12", 2.0, filaments, |_| Ok(None::<Arc<_>>))).unwrap()
+    };
+    let parts = raise(&[None, Some(2)]);
+    let hit = Some((top, [0.0, 0.0, 1.0]));
+    let ids = model
+        .add_emboss_parts(
+            Some(&BED),
+            object,
+            copy,
+            hit,
+            None,
+            None,
+            PartKind::Normal,
+            parts.clone(),
+        )
+        .unwrap();
+    let [ground, square, small] = ids[..] else {
+        panic!("{ids:?}");
+    };
+    // Each where the picture has it, about one middle.
+    let [[x, y], _] = stands(&model, object, ground);
+    let (x, y) = (x + 10.0, y + 5.0);
+    let of = |part| stands(&model, object, part).map(|[a, b]| [a - x, b - y]);
+    let near = |found: [[f64; 2]; 2], wanted: [[f64; 2]; 2]| {
+        for (a, b) in found.iter().flatten().zip(wanted.iter().flatten()) {
+            assert!((a - b).abs() < 0.005, "{found:?} for {wanted:?}");
+        }
+    };
+    near(of(ground), [[-10.0, -5.0], [10.0, 5.0]]);
+    near(of(square), [[2.0, -3.0], [8.0, 3.0]]);
+    near(of(small), [[0.0, -1.0], [4.0, 1.0]]);
+    let shape = model.objects()[0].shape();
+    let told: Vec<_> = (shape.parts()[1..].iter())
+        .map(|part| (part.name.as_deref().unwrap(), part.own_filament))
+        .collect();
+    assert_eq!(
+        told,
+        [("flag_0", None), ("flag_1", Some(2)), ("flag_2", None)]
+    );
+    // The solids do not overlap: together what the ground alone would be.
+    let volumes: f64 = (shape.parts()[1..].iter())
+        .map(|part| volume(&part.mesh))
+        .sum();
+    assert!((volumes - 400.0).abs() < 0.5, "{volumes}");
+
+    // Kept in the project, each with its own file.
+    let path = dir.path().join("split.3mf");
+    model.save(&path, &Saving::None, Some(&BED)).unwrap();
+    let mut names = entries(&path);
+    names.retain(|name| name.ends_with(".svg"));
+    names.sort();
+    assert_eq!(
+        names,
+        [1, 2, 3].map(|at| format!("3D/svgsplit_ab12_{at}.svg"))
+    );
+    assert_eq!(sliced(&model), sliced(&Model::open(&path).unwrap()));
+
+    // As an object of its own, the picture's middle in the middle.
+    let copy = model
+        .add_emboss_object_of(Some(&BED), 0, None, None, "flag".into(), parts)
+        .unwrap();
+    let made = model.objects().last().unwrap();
+    assert_eq!((made.name(), made.copies()[0].id()), ("flag", copy));
+    assert_eq!(made.shape().parts().len(), 3);
+    // Not in a kind of part that has no filament.
+    let refused = model.add_emboss_parts(
+        Some(&BED),
+        object,
+        model.objects()[0].copies()[0].id(),
+        hit,
+        None,
+        None,
+        PartKind::Negative,
+        raise(&[Some(1)]),
+    );
+    assert!(refused.unwrap_err().to_string().contains("filament"));
+}
+
+#[test]
+fn parts_that_meet_nothing_go_below_the_object_all_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, object, copy, _) = cube_model(dir.path());
+    let taken = taken_apart();
+    let mut parts = (taken.raise("flag", "ab12", 2.0, &[], |_| Ok(None::<Arc<_>>))).unwrap();
+    // The smallest first, which the reference would go by.
+    parts.reverse();
+    let ids = model
+        .add_emboss_parts(
+            Some(&BED),
+            object,
+            copy,
+            None,
+            None,
+            None,
+            PartKind::Normal,
+            parts,
+        )
+        .unwrap();
+    let cube = stands(&model, object, model.objects()[0].shape().part_ids()[0]);
+    for id in ids {
+        let [_, [_, top]] = stands(&model, object, id);
+        assert!(top <= cube[0][1] + 0.005, "{top} is in {cube:?}");
+    }
+}
