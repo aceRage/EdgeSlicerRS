@@ -533,7 +533,13 @@ impl Work<'_> {
     /// none is left; gives back which triangles changed.
     fn flip(&mut self, queue: &mut Vec<u32>) -> Vec<u32> {
         let mut changed = Vec::new();
-        let mut left = 40 * self.triangles.len() + 1000;
+        // In a plane this comes to an end by itself, after as many as the
+        // square of the corners at worst; in space it is only likely to.
+        let count = self.triangles.len();
+        let mut left = 40 * count + 1000;
+        if self.round == 0 {
+            left += (count * count).min(20_000_000);
+        }
         queue.reverse();
         while let Some(side) = queue.pop() {
             let (t, k) = (side as usize / 3, side as usize % 3);

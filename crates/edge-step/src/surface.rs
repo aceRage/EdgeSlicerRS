@@ -684,6 +684,10 @@ impl Surface {
             }
             _ => None,
         };
+        let curve = match &plain {
+            Some(_) => curve,
+            None => one_side(&curve, &axis).unwrap_or(curve),
+        };
         let general = Surface::Revolution { curve, frame: axis };
         general.as_plain(plain, look)
     }
@@ -706,6 +710,64 @@ impl Surface {
             _ => (self, false),
         }
     }
+}
+
+/// A closed curve that is the same on both sides of an axis in its plane, an
+/// ellipse about its own axis, covers what it is turned to twice. Half of it,
+/// from the axis to the axis, does.
+fn one_side(curve: &Arc<Curve>, axis: &Frame) -> Option<Arc<Curve>> {
+    const LOOKS: u32 = 256;
+    let period = curve.period()?;
+    let (start, _) = curve.domain()?;
+    let local = |t: f64| axis.local(curve.at(t).0);
+    let place = |k: u32| start + period * f64::from(k) / f64::from(LOOKS);
+    let far = (0..LOOKS)
+        .map(|k| local(place(k)))
+        .max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))?;
+    let size = far[0].hypot(far[1]);
+    let (x, y) = (far[0] / size, far[1] / size);
+    let side = |t: f64| {
+        let [a, b, _] = local(t);
+        a * x + b * y
+    };
+    let mut ends = Vec::new();
+    for k in 0..LOOKS {
+        let [a, b, _] = local(place(k));
+        // Not in one plane with the axis.
+        if (a * y - b * x).abs() > 1e-6 * size.max(1.0) {
+            return None;
+        }
+        // Looked at between the places, so that none falls on the axis.
+        let (mut low, mut high) = (place(k), place(k + 1));
+        let from = side(low);
+        if (from > 0.0) == (side(high) > 0.0) {
+            continue;
+        }
+        for _ in 0..80 {
+            let middle = 0.5 * (low + high);
+            if (side(middle) > 0.0) == (from > 0.0) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        ends.push(0.5 * (low + high));
+    }
+    let [from, to] = ends[..] else {
+        return None;
+    };
+    // The other side has to be the same one.
+    for part in 1..8 {
+        let [a, b, z] = local(from + (to - from) * f64::from(part) / 8.0);
+        if curve.locate(axis.point(-a, -b, z)).1 > 1e-6 * size.max(1.0) {
+            return None;
+        }
+    }
+    Some(Arc::new(Curve::Part {
+        curve: curve.clone(),
+        from,
+        to,
+    }))
 }
 
 #[cfg(test)]

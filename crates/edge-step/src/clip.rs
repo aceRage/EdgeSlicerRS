@@ -201,7 +201,19 @@ pub fn clip(polygon: &[Corner], scale: P2) -> Clipped {
                 k = next[k as usize];
             }
         }
-        let ear = ear.expect("one was chosen");
+        let mut ear = ear.expect("one was chosen");
+        // The next corner instead where that cut is shorter: a long strip
+        // comes apart across, not in one fan from its end.
+        let long = |k: u32| {
+            let (a, c) = (before[k as usize], next[k as usize]);
+            let (a, c) = (points[a as usize], points[c as usize]);
+            (a[0] - c[0]).pow(2) + (a[1] - c[1]).pow(2)
+        };
+        for other in [next[ear as usize], before[ear as usize]] {
+            if long(other) < long(ear) && is_ear(other, &next, &before, &gone) {
+                ear = other;
+            }
+        }
         let (a, c) = (before[ear as usize], next[ear as usize]);
         let number = clipped.cuts.len() as u32;
         clipped.cuts.push(Cut {
