@@ -705,8 +705,14 @@ impl Session {
         let frame = model
             .emboss_frame(object, part)
             .map_err(|e| e.to_string())?;
-        let angle = emboss::calc_up(&frame, emboss::UP_LIMIT).unwrap_or(0.0);
-        let copy = model.objects()[at].copies().first().map(|copy| copy.id());
+        // The copy the panel was opened on: each stands its own way.
+        let copies = model.objects()[at].copies();
+        let copy = (args.get("copy").and_then(Value::as_u64))
+            .filter(|id| copies.iter().any(|copy| copy.id() == *id))
+            .or_else(|| copies.first().map(|copy| copy.id()));
+        let angle = copy
+            .and_then(|copy| model.emboss_angle(stage.bed().as_ref(), copy, &frame).ok())
+            .unwrap_or(0.0);
         let distance = copy.and_then(|copy| {
             model
                 .emboss_distance(stage.bed().as_ref(), object, part, copy)
@@ -850,10 +856,21 @@ impl Session {
                 // moved along its own Z (`do_local_z_rotate`,
                 // `do_local_z_move`).
                 if let Some(degrees) = style.get("angle").and_then(Value::as_f64) {
-                    let now = emboss::calc_up(&frame, emboss::UP_LIMIT).unwrap_or(0.0);
+                    // As it stands in the scene, on the copy it was
+                    // opened on.
+                    let copy = (args.get("copy").and_then(Value::as_u64)).or_else(|| {
+                        let of = model.objects().iter().find(|o| o.id() == object)?;
+                        Some(of.copies().first()?.id())
+                    });
+                    let copy = copy.ok_or("there is no such copy")?;
+                    let now = model
+                        .emboss_angle(bed.as_ref(), copy, &frame)
+                        .map_err(fail)?;
                     let wanted = -degrees.to_radians();
                     if (wanted - now).abs() > 1e-9 {
-                        frame = emboss::apply_angle_distance(&frame, Some(wanted - now), None);
+                        frame = model
+                            .emboss_turned(bed.as_ref(), copy, &frame, wanted - now)
+                            .map_err(fail)?;
                     }
                 }
                 // "From surface" is not used with "Use surface".

@@ -274,7 +274,9 @@ impl Session {
             .emboss_distance(bed.as_ref(), object, part, copy)
             .ok()
             .flatten();
-        let angle = emboss::calc_up(&frame, emboss::UP_LIMIT).unwrap_or(0.0);
+        let angle = model
+            .emboss_angle(bed.as_ref(), copy, &frame)
+            .map_err(fail)?;
         Ok(json!({
             "object": object,
             "part": part,
@@ -508,7 +510,9 @@ impl Session {
             name = "Set Mirror";
         }
         if let Some(degrees) = number(args, "angle") {
-            let now = emboss::calc_up(&frame, emboss::UP_LIMIT).unwrap_or(0.0);
+            let now = model
+                .emboss_angle(bed.as_ref(), copy, &frame)
+                .map_err(fail)?;
             frame = model
                 .emboss_turned(bed.as_ref(), copy, &frame, -degrees.to_radians() - now)
                 .map_err(fail)?;

@@ -205,3 +205,66 @@ fn a_drawings_faults_are_told_in_words() {
     let many: Vec<Warning> = (0..50).map(|n| Warning::Invisible(n.to_string())).collect();
     assert_eq!(words(&many).len(), 21);
 }
+
+#[test]
+fn a_drawing_turns_as_asked_on_a_scaled_and_mirrored_copy() {
+    let (session, object, copy) = session();
+    // Mirrored, half as wide again and turned by 30° about Z.
+    let (sin, cos) = 30.0f64.to_radians().sin_cos();
+    let matrix = [
+        -1.5 * cos,
+        -1.5 * sin,
+        0.0,
+        0.0,
+        -sin,
+        cos,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.2,
+        0.0,
+        135.0,
+        135.0,
+        20.0,
+        1.0,
+    ];
+    let scene = ask(
+        &session,
+        "scene_edit",
+        json!({ "op": "transform", "copies": [{ "id": copy, "matrix": matrix }] }),
+    );
+    let on = &scene["scene"]["placings"][0]["box"];
+    let middle =
+        |axis: usize| (on[0][axis].as_f64().unwrap() + on[1][axis].as_f64().unwrap()) / 2.0;
+    let from = json!([middle(0), -500.0, middle(2)]);
+    let added = ask(
+        &session,
+        "svg_edit",
+        json!({
+            "op": "add", "object": object, "copy": copy, "kind": "part",
+            "data": SHAPE, "name": "mark.svg", "origin": from, "direction": [0.0, 1.0, 0.0],
+        }),
+    );
+    let part = added["part"].as_u64().unwrap();
+    let at = json!({ "object": object, "part": part, "copy": copy });
+    for change in [
+        json!({ "use_surface": false }),
+        json!({ "angle": 30.0 }),
+        json!({ "mirror": "x" }),
+        json!({ "angle": -10.0 }),
+    ] {
+        let mut args = at.clone();
+        args["op"] = json!("set");
+        for (key, value) in change.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        ask(&session, "svg_edit", args);
+        let is = ask(&session, "svg_part", at.clone());
+        if let Some(angle) = change.get("angle") {
+            near(&is["angle"], angle.as_f64().unwrap());
+        }
+        near(&is["size"][0], 8.0);
+        near(&is["size"][1], 4.0);
+    }
+}

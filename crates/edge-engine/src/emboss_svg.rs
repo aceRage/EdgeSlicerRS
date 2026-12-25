@@ -17,8 +17,8 @@ pub use edge_svg::{SvgError, Unsupported, Warning};
 use super::super::{Bed, Model, refused};
 use super::surface::raise_on_surface;
 use super::{
-    Embossed, NewEmboss, PartKind, Surface, UNION_DELTA, UNION_MAX_HEAL, normalized, raise,
-    transform_of, turn,
+    Embossed, NewEmboss, PartKind, Surface, UNION_DELTA, UNION_MAX_HEAL, UP_LIMIT, calc_up,
+    normalized, raise, transform_of, turn,
 };
 use crate::Failure;
 
@@ -158,6 +158,22 @@ impl Model {
         Ok(std::array::from_fn(|axis| {
             world.rows[axis].iter().map(|v| v * v).sum::<f64>().sqrt()
         }))
+    }
+
+    /// How far an embossed part with its frame at `frame` in its object is
+    /// turned from the up its face suggests, in radians, as it stands in
+    /// the scene (SurfaceDrag.cpp `calc_angle`): an object turned, scaled
+    /// or mirrored shows its parts so.
+    pub fn emboss_angle(
+        &self,
+        bed: Option<&Bed>,
+        copy: u64,
+        frame: &Transform,
+    ) -> Result<f64, Failure> {
+        let (scene, _) = self
+            .in_scene(bed, copy)
+            .ok_or_else(|| refused(format!("there is no copy {copy}")))?;
+        Ok(calc_up(&frame.then(&scene), UP_LIMIT).unwrap_or(0.0))
     }
 
     /// `frame` turned by `angle` (radians) about its own Z as it stands in

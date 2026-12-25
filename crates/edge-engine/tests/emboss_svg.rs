@@ -283,3 +283,57 @@ fn a_drawing_is_made_again_scaled_mirrored_and_off_a_surface() {
             .is_err()
     );
 }
+
+#[test]
+fn a_drawing_turns_as_it_shows_on_an_object_scaled_turned_and_mirrored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, object, copy, _) = cube_model(dir.path());
+    // Mirrored along X, half as wide again, a fifth higher, turned by 30°
+    // about Z and laid over by 90° about X.
+    let (sin, cos) = 30.0f64.to_radians().sin_cos();
+    let uneven = Transform {
+        rows: [
+            [-1.5 * cos, 0.0, -1.5 * sin],
+            [-sin, 0.0, cos],
+            [0.0, -1.2, 0.0],
+            [100.0, 100.0, 40.0],
+        ],
+    };
+    model.set_transforms(Some(&BED), &[(copy, uneven)]).unwrap();
+    // On a face looking sideways, upright.
+    let id = model
+        .add_emboss(
+            Some(&BED),
+            object,
+            copy,
+            Some(([100.0, 60.0, 40.0], [0.0, -1.0, 0.0])),
+            None,
+            None,
+            PartKind::Normal,
+            part(CORNER, 1.0, PartKind::Normal, "corner.svg"),
+        )
+        .unwrap();
+    let mut frame = model.emboss_frame(object, id).unwrap();
+    let is = |frame: &Transform| {
+        (
+            model.emboss_angle(Some(&BED), copy, frame).unwrap(),
+            model.emboss_scale(Some(&BED), copy, frame).unwrap(),
+        )
+    };
+    for mirrored in [false, true] {
+        if mirrored {
+            let mut mirror = Transform::IDENTITY;
+            mirror.rows[0][0] = -1.0;
+            frame = mirror.then(&frame);
+        }
+        for wanted in [0.5, -1.2, 3.0, 0.0] {
+            let (now, _) = is(&frame);
+            frame = model
+                .emboss_turned(Some(&BED), copy, &frame, wanted - now)
+                .unwrap();
+            let (angle, scale) = is(&frame);
+            assert!((angle - wanted).abs() < 1e-6, "{angle} for {wanted}");
+            assert!(scale.iter().all(|s| (s - 1.0).abs() < 1e-6), "{scale:?}");
+        }
+    }
+}
