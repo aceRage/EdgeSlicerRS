@@ -95,11 +95,11 @@ impl Knots {
                 lower = value;
             }
             let mut saved = 0.0;
-            for k in 0..order {
+            for (k, value) in value[..order].iter_mut().enumerate() {
                 let right = self.row[span + k + 1];
                 let left = self.row[span + 1 + k - order];
-                let part = value[k] / (right - left);
-                value[k] = saved + (right - at) * part;
+                let part = *value / (right - left);
+                *value = saved + (right - at) * part;
                 saved = (at - left) * part;
             }
             value[order] = saved;

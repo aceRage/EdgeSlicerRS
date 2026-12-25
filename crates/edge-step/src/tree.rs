@@ -25,10 +25,13 @@ pub struct Body {
     pub shapes: Vec<(u64, Units, Placement)>,
 }
 
+/// Two representations and what says how the one lies in the other.
+type Related = (u64, u64, u64);
+
 struct Link {
     child: u64,
     /// The representations it ties and how, when it says so.
-    placed: Option<(u64, u64, u64)>,
+    placed: Option<Related>,
 }
 
 struct Tree<'a> {
@@ -100,7 +103,7 @@ pub fn bodies(reader: Reader) -> Result<Vec<Body>, StepError> {
                 "SHAPE_REPRESENTATION_RELATIONSHIP" | "REPRESENTATION_RELATIONSHIP"
                     if !tied.contains(&id) =>
                 {
-                    tree.relate(id, found)?;
+                    tree.relate(found)?;
                 }
                 "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
                     if let (Some(parent), Some(child)) =
@@ -139,7 +142,7 @@ fn at(values: &[Value], at: usize) -> Option<u64> {
 }
 
 /// The two representations of a relation and what turns one into the other.
-fn relation_of(found: &Instance) -> Option<(u64, u64, u64)> {
+fn relation_of(found: &Instance) -> Option<Related> {
     let record = (found.record("REPRESENTATION_RELATIONSHIP"))
         .or_else(|| found.record("SHAPE_REPRESENTATION_RELATIONSHIP"))
         .filter(|record| record.values.len() >= 4)?;
@@ -150,7 +153,7 @@ fn relation_of(found: &Instance) -> Option<(u64, u64, u64)> {
 }
 
 impl Tree<'_> {
-    fn relate(&mut self, id: u64, found: &Instance) -> Result<(), StepError> {
+    fn relate(&mut self, found: &Instance) -> Result<(), StepError> {
         if let Some((first, second, how)) = relation_of(found) {
             // The first lies in the second.
             if let Some(place) = self.between(first, second, how)? {
@@ -174,7 +177,6 @@ impl Tree<'_> {
                 self.reader.get(b)?;
             }
         }
-        let _ = id;
         Ok(())
     }
 
@@ -337,15 +339,21 @@ impl Tree<'_> {
             .cloned()
             .unwrap_or_default();
         let mut shapes = Vec::new();
+        // A product may name its shape twice, by representations that are
+        // said to be the same one.
+        let mut seen: FxHashSet<u64> = FxHashSet::default();
         for &representation in &own {
-            self.shapes(representation, place, &mut vec![], &mut shapes)?;
+            if !seen.contains(&representation) {
+                seen.extend(self.all_same(representation));
+                self.shapes(representation, place, &mut vec![], &mut shapes)?;
+            }
         }
         self.keep_shapes(&mut shapes);
         if !shapes.is_empty() {
             let name = self.name(definition);
             self.bodies.push(Body { name, shapes });
         }
-        let links: Vec<(u64, Option<(u64, u64, u64)>)> = (self.links.get(&definition))
+        let links: Vec<(u64, Option<Related>)> = (self.links.get(&definition))
             .into_iter()
             .flatten()
             .map(|link| (link.child, link.placed))

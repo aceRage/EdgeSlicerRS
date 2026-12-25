@@ -306,9 +306,9 @@ impl Maker<'_> {
             if joined[0].3.is_some() {
                 joined[0].1 = end.1;
             } else {
-                for axis in 0..2 {
+                for (axis, turns) in turns.iter_mut().enumerate() {
                     if let Some(period) = self.periods[axis] {
-                        turns[axis] = ((end.1[axis] - joined[0].1[axis]) / period).round() as i64;
+                        *turns = ((end.1[axis] - joined[0].1[axis]) / period).round() as i64;
                     }
                 }
             }

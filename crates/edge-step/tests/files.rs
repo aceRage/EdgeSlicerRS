@@ -159,3 +159,23 @@ fn any_number_of_threads_makes_the_same_mesh() {
         }
     }
 }
+
+#[test]
+fn the_references_own_files_are_read() {
+    // The model of its Max flowrate calibration, as Rhino wrote it and as
+    // another program did: 572 faces, a good part of them splines.
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/EdgeSlicer/resources/calib/volumetric_speed");
+    assert!(folder.is_dir(), "the submodule is missing");
+    for name in ["SpeedTestStructure.step", "SpeedTestStructure.stp"] {
+        let parts = StepFile::open(folder.join(name)).unwrap();
+        let parts = parts.parts(Fineness::default(), false).unwrap();
+        assert_eq!(parts.len(), 1, "{name}");
+        let mesh = &parts[0].mesh;
+        assert_eq!((open_sides(mesh), parts[0].notes.len()), (0, 0), "{name}");
+        // 3187292 mm³ is what ever finer cuts come to; Open CASCADE's mesh
+        // at these deflections has 3187271.
+        let volume = mesh.signed_volume();
+        assert!((volume - 3_187_292.0).abs() < 40.0, "{name}: {volume}");
+    }
+}

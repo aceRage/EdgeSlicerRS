@@ -611,7 +611,7 @@ impl Surface {
             _ => None,
         };
         let general = Surface::Extrusion { curve, along };
-        Ok(general.as_plain(plain, [0.3, 0.4]))
+        Ok(general.made_plain(plain, [0.3, 0.4]))
     }
 
     /// A curve turned about an axis (the frame's `z`), read off as a plane,
@@ -689,12 +689,12 @@ impl Surface {
             None => one_side(&curve, &axis).unwrap_or(curve),
         };
         let general = Surface::Revolution { curve, frame: axis };
-        general.as_plain(plain, look)
+        general.made_plain(plain, look)
     }
 
     /// The elementary form of a surface where there is one that holds the
     /// same points, and whether its normal looks the other way.
-    fn as_plain(self, plain: Option<Surface>, look: P2) -> (Surface, bool) {
+    fn made_plain(self, plain: Option<Surface>, look: P2) -> (Surface, bool) {
         let Some(plain) = plain else {
             return (self, false);
         };

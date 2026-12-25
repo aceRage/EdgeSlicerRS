@@ -589,7 +589,7 @@ impl Work<'_> {
             // Only a triangle that is wide enough for the distance to say
             // anything.
             let off = dot(sub(point, a), normal).abs();
-            if !(off > 1.3 * self.fine.linear) {
+            if off.is_nan() || off <= 1.3 * self.fine.linear {
                 continue;
             }
             touched.extend(self.divide(t, place));
