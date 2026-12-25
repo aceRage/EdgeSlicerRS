@@ -138,7 +138,7 @@ impl Placed {
         let normal = std::array::from_fn(|i| tip[i] - at[i]);
         let frame = self
             .model
-            .text_frame_on(Some(&BED), self.copy, (at, normal), None, None)
+            .emboss_frame_on(Some(&BED), self.copy, (at, normal), None, None)
             .unwrap();
         let surface = self
             .model
@@ -178,7 +178,7 @@ fn on_a_flat_face_it_is_the_flat_texts_shape() {
     let flat = emboss::emboss(fonts(&font), &text, depth, PartKind::Normal).unwrap();
     let on =
         emboss::emboss_on_surface(fonts(&font), &text, depth, PartKind::Normal, &surface).unwrap();
-    assert!(on.volume.shape.use_surface);
+    assert!(on.volume.shape().use_surface);
     assert!(closed(&on.mesh));
     // The same outline; the reference's cut runs from 0.015 mm under the
     // face to the full depth over it (`create_emboss_projection`), where
@@ -350,7 +350,7 @@ fn a_negative_part_and_a_modifier_go_into_the_surface() {
     let scene_point = p.at([0.0, -radius, 15.0]);
     let part = p
         .model
-        .add_text(
+        .add_emboss(
             Some(&BED),
             p.object,
             p.copy,
@@ -361,7 +361,7 @@ fn a_negative_part_and_a_modifier_go_into_the_surface() {
             text,
         )
         .unwrap();
-    assert_eq!(p.model.text_frame(p.object, part).unwrap(), frame);
+    assert_eq!(p.model.emboss_frame(p.object, part).unwrap(), frame);
     let held = &p.model.objects()[0].shape().parts()[1];
     assert_eq!(held.mesh.triangles, mesh.triangles);
     assert!(sliced(&p.model).contains("G1"));
@@ -434,7 +434,7 @@ fn turned_on_the_text_moves_onto_the_surface() {
     // 2 mm off the front face ("From surface").
     let part = p
         .model
-        .add_text(
+        .add_emboss(
             Some(&BED),
             p.object,
             p.copy,
@@ -445,10 +445,10 @@ fn turned_on_the_text_moves_onto_the_surface() {
             made,
         )
         .unwrap();
-    let frame = p.model.text_frame(p.object, part).unwrap();
+    let frame = p.model.emboss_frame(p.object, part).unwrap();
     let offset = p
         .model
-        .text_surface_offset(p.object, part, &frame)
+        .emboss_surface_offset(p.object, part, &frame)
         .unwrap()
         .unwrap();
     assert!(
@@ -457,7 +457,7 @@ fn turned_on_the_text_moves_onto_the_surface() {
     );
     let on = emboss::moved_in_frame(&frame, offset);
     assert_eq!(
-        p.model.text_surface_offset(p.object, part, &on).unwrap(),
+        p.model.emboss_surface_offset(p.object, part, &on).unwrap(),
         None
     );
     // The text itself is not its own surface.
@@ -507,7 +507,7 @@ fn a_text_on_the_surface_is_saved_and_read_back() {
     let scene_point = p.at([0.0, -radius, 15.0]);
     let part = p
         .model
-        .add_text(
+        .add_emboss(
             Some(&BED),
             p.object,
             p.copy,
@@ -534,8 +534,8 @@ fn a_text_on_the_surface_is_saved_and_read_back() {
     assert_eq!(now.mesh.triangles.len(), was.mesh.triangles.len());
     assert!((now.mesh.signed_volume() - was.mesh.signed_volume()).abs() < 1e-3);
     // Made again from what was read, in the frame read: the same solid.
-    let frame = again.text_frame(object, part_again).unwrap();
-    let saved_frame = p.model.text_frame(p.object, part).unwrap();
+    let frame = again.emboss_frame(object, part_again).unwrap();
+    let saved_frame = p.model.emboss_frame(p.object, part).unwrap();
     for (a, b) in frame
         .rows
         .iter()
@@ -675,7 +675,7 @@ fn timing_on_the_benchy() {
         .unwrap()
         .unwrap_or_else(|| panic!("no hit from {middle:?} in {low:?} {high:?}"));
     let frame = model
-        .text_frame_on(bed, copy, (hit.point, hit.normal), None, None)
+        .emboss_frame_on(bed, copy, (hit.point, hit.normal), None, None)
         .unwrap();
     let font = nanum();
     let started = std::time::Instant::now();
@@ -731,7 +731,7 @@ fn timing_on_the_benchy() {
                 emboss::emboss_on_surface(fonts(&font), &config("Edge"), 1.0, kind, &surface)
                     .unwrap();
             model
-                .add_text(
+                .add_emboss(
                     bed,
                     object,
                     copy,

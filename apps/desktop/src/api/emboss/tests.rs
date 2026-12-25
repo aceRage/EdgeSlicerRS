@@ -311,3 +311,53 @@ fn use_surface_moves_the_text_onto_the_surface_and_not_for_a_lone_text() {
     );
     assert_eq!(info["style"]["use_surface"], false);
 }
+
+/// The Text tool's "Rotation" on a copy scaled unevenly and mirrored is the
+/// turn it shows in the scene (SurfaceDrag.cpp `calc_angle`).
+#[test]
+fn a_text_turns_as_asked_on_a_scaled_and_mirrored_copy() {
+    let session = session();
+    ask(&session, "project_open", json!({ "path": reference(BARE) }));
+    let scene = ask(&session, "scene", json!({}));
+    let object = scene["objects"][0]["id"].clone();
+    let copy = scene["placings"][0]["id"].clone();
+    let (sin, cos) = 30.0f64.to_radians().sin_cos();
+    let scene = ask(
+        &session,
+        "scene_edit",
+        json!({ "op": "transform", "copies": [{ "id": copy, "matrix": [
+            -1.5 * cos, -1.5 * sin, 0.0, 0.0,
+            -sin, cos, 0.0, 0.0,
+            0.0, 0.0, 1.2, 0.0,
+            135.0, 135.0, 20.0, 1.0,
+        ] }] }),
+    );
+    let reach = &scene["scene"]["placings"][0]["box"];
+    let middle = |i: usize| (reach[0][i].as_f64().unwrap() + reach[1][i].as_f64().unwrap()) / 2.0;
+    let added = ask(
+        &session,
+        "text_edit",
+        json!({
+            "op": "add", "object": object, "copy": copy, "kind": "part",
+            "origin": [middle(0), -500.0, middle(2)], "direction": [0.0, 1.0, 0.0],
+            "style": style(&json!(0), "Hello"),
+        }),
+    );
+    let part = added["part"].clone();
+    for wanted in [30.0, -10.0] {
+        let mut turned = style(&json!(0), "Hello");
+        turned["angle"] = json!(wanted);
+        ask(
+            &session,
+            "text_edit",
+            json!({ "op": "set", "object": object, "part": part, "copy": copy, "kind": "part", "style": turned }),
+        );
+        let info = ask(
+            &session,
+            "text_part",
+            json!({ "object": object, "part": part, "copy": copy }),
+        );
+        let angle = info["angle"].as_f64().unwrap();
+        assert!((angle - wanted).abs() < 1e-3, "{angle} for {wanted}");
+    }
+}

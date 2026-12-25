@@ -1243,6 +1243,7 @@ dependencies = [
  "edge-perimeter",
  "edge-slice",
  "edge-support",
+ "edge-svg",
  "edge-text",
  "edge-tower",
  "flate2",
@@ -1380,6 +1381,16 @@ dependencies = [
  "edge-mesh",
  "rayon",
  "rustc-hash",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edge-svg"
+version = "0.0.0"
+dependencies = [
+ "edge-clip",
+ "edge-geom",
+ "edge-text",
  "thiserror 2.0.21",
 ]
 

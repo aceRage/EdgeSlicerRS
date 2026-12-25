@@ -181,6 +181,7 @@ impl Model {
             transform: Transform::translation(middle),
             decoration: false,
             text: None,
+            svg: None,
             // Its settings go with it, not what its triangles carried.
             kept: a.kept.as_deref().map(|kept| Arc::new(kept.piece())),
             ..a.clone()
@@ -311,6 +312,7 @@ impl Model {
             transform: Transform::translation(middle),
             decoration: false,
             text: None,
+            svg: None,
         };
         self.reshape(bed, at, vec![made], vec![fresh()]);
         Ok(outcome)

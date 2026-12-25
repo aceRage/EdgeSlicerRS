@@ -64,6 +64,9 @@
     // selected, or an object of a text with nothing selected; text.js.
     // The icon is the reference's T (toolbar_text.svg) drawn in lines.
     text: { name: t('Emboss'), key: 't', text: true, icon: 'M2,1.5h12v3h-4.5v10h-3v-10h-4.5Z' },
+    // GLGizmoSVG.cpp: on a part made of a drawing, opened from its menu and
+    // when one is added; no button, as there; svg.js.
+    svg: { name: t('SVG'), svg: true },
   };
   const ICONS = {
     add: 'M1.5,12.5v-9a1,1,0,0,1,1-1h3l1.5,2h6.5a1,1,0,0,1,1,1v7a1,1,0,0,1-1,1h-11A1,1,0,0,1,1.5,12.5ZM8,7v4M6,9h4',
@@ -164,6 +167,7 @@
       if (GL.cutter) GL.cutter.init(host, this);
       if (GL.mesher) GL.mesher.init(host, this);
       if (GL.texter) GL.texter.init(host, this);
+      if (GL.svger) GL.svger.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
       if (GL.ears) GL.ears.init(host, this);
       if (GL.painter) {
@@ -205,7 +209,7 @@
         undo: button('undo', t('Undo'), `${t('Undo')} [Ctrl+Z]`, ICONS.undo, () => this.step('undo')),
         redo: button('redo', t('Redo'), `${t('Redo')} [Ctrl+Y]`, ICONS.redo, () => this.step('redo')),
       };
-      for (const [tool, { name, key, icon }] of Object.entries(TOOLS)) {
+      for (const [tool, { name, key, icon }] of Object.entries(TOOLS).filter(([, each]) => each.icon)) {
         this.buttons[tool] = button(tool, name, `${name} [${key.toUpperCase()}]`, icon, () => this.setTool(this.tool === tool ? null : tool));
         this.buttons[tool].setAttribute('aria-pressed', 'false');
       }
@@ -353,6 +357,7 @@
         this.take(answer);
         if (GL.mesher && 'tool_state' in answer) GL.mesher.restore(answer.tool_state);
         if (GL.texter && GL.texter.active()) GL.texter.reread();
+        if (GL.svger && GL.svger.active()) GL.svger.reread();
       } catch (error) {
         this.host.say(error.message, true);
       } finally {
@@ -383,8 +388,11 @@
 
     async add() {
       if (!this.editing()) return;
-      const path = await this.host.pick('model', this.host.remembered.get('model') || '');
+      const path = await this.host.pick('import', this.host.remembered.get('model') || '');
       if (!path) return;
+      // A drawing is an object of its own that stays one (Plater.cpp
+      // `import_svg_files`).
+      if (/\.svg$/i.test(path)) { await GL.svger.add('part', null, null, { path }); return; }
       if (await this.commit({ op: 'add', path }, { select: true })) this.host.remembered.set('model', path);
     },
 
@@ -546,6 +554,7 @@
         if (this.partMode()) { const items = this.partItems(); return items.length === 1 && Boolean(items[0].part.text); }
         return chosen.copies.length === 1;
       }
+      if (TOOLS[tool].svg) return Boolean(GL.svger && GL.svger.selected());
       const one = Boolean(chosen) && (!TOOLS[tool].one || (chosen.copies.length === 1 && !this.partMode()));
       if (!one || !TOOLS[tool].boolean) return one;
       const object = this.data().objects[chosen.copies[0].object];
@@ -577,6 +586,7 @@
       if (tool && GL.meshTools) GL.meshTools.close();
       const texter = GL.texter;
       if (texter && texter.active() && tool !== 'text') texter.close();
+      if (GL.svger && GL.svger.active() && tool !== 'svg') GL.svger.close();
       if (GL.ears && GL.ears.active() && tool !== 'ears') GL.ears.close();
       if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
@@ -586,6 +596,7 @@
       this.refresh();
       this.stage.frame();
       if (opening && texter) texter.start();
+      if (tool === 'svg' && !GL.svger.active()) GL.svger.start();
     },
 
     // Escape closes the tool that is open before it lets go of what is
@@ -633,7 +644,8 @@
             ...window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, shape, size }, { part: true }), !this.hasPrinter()),
             // "Text" (`append_menu_item_add_text`), where the menu was
             // opened, for a part, a negative part and a modifier.
-            ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)]] : []),
+            // "SVG" (`append_menu_item_add_svg`) likewise.
+            ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], [t('SVG'), () => this.addSvg(kind, one, x, y)]] : []),
           ],
         }]);
       const items = [
@@ -678,6 +690,8 @@
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
         ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
       ];
+      // An object of one drawing is edited as a whole.
+      if (GL.svger && GL.svger.selected()) items.push([t('Edit SVG'), () => this.setTool('svg')]);
       if (copies.length === 1 && GL.objects) items.push([t('Rename'), () => GL.objects.rename(data.objects[copies[0].object].id)]);
       // "Edit cut..." and "Copy cut to...", for an object a cut kept
       // editable made (GUI_Factories.cpp `append_menu_item_edit_cut`,
@@ -718,6 +732,13 @@
         this.refresh();
       }
       GL.texter.add(kind, copy, [x - rect.left, y - rect.top]);
+    },
+
+    // "SVG" there: a drawing asked for, then added where the menu was
+    // opened.
+    addSvg(kind, copy, x, y) {
+      const rect = this.host.stageNode.getBoundingClientRect();
+      return GL.svger.add(kind, copy, [x - rect.left, y - rect.top]);
     },
 
     // "Load..." under "Add part" and the rest: a file's geometry as a part
@@ -761,6 +782,8 @@
         [`${t('Delete')} Del`, () => this.remove(), { title: t('Delete the selected object') }],
         // "Edit text" (`append_menu_item_edit_text`), for one text part.
         ...(items.length === 1 && items[0].part.text ? [[t('Edit text'), () => this.setTool('text')]] : []),
+        // "Edit SVG" (`append_menu_item_edit_svg`), for one of a drawing.
+        ...(items.length === 1 && items[0].part.svg ? [[t('Edit SVG'), () => this.setTool('svg')]] : []),
         ...(GL.meshTools ? GL.meshTools.partItems(object, ids) : []),
         [t('Center'), shift(centre && middle ? [middle[0] - centre[0], middle[1] - centre[1], 0] : [0, 0, 0]), { disabled: centred }],
         [t('Drop'), shift([0, 0, box ? -box[0][2] : 0]), { disabled: !box || Math.abs(box[0][2]) <= 0.001 }],
@@ -871,6 +894,7 @@
 
     sceneChanged() {
       if (GL.texter && GL.texter.active()) GL.texter.follow();
+      if (GL.svger && GL.svger.active()) GL.svger.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
       if (GL.meshTools) GL.meshTools.follow();
@@ -891,6 +915,7 @@
 
     selectionChanged() {
       if (GL.texter && GL.texter.active()) GL.texter.follow();
+      if (GL.svger && GL.svger.active()) GL.svger.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
       if (GL.ears) GL.ears.follow();
@@ -932,6 +957,7 @@
       b.undo.title = `${t('Undo')} [Ctrl+Z]${history.undo ? `\n${t(history.undo)}` : ''}`;
       b.redo.title = `${t('Redo')} [Ctrl+Y]${history.redo ? `\n${t(history.redo)}` : ''}`;
       for (const tool of Object.keys(TOOLS)) {
+        if (!b[tool]) continue;
         b[tool].disabled = !this.usable(tool, chosen);
         b[tool].setAttribute('aria-pressed', String(this.tool === tool));
       }
@@ -939,6 +965,7 @@
       if (this.tool === 'cut' && GL.cutter) GL.cutter.panel();
       if (GL.mesher && GL.mesher.active()) GL.mesher.panel();
       if (GL.texter && GL.texter.active()) GL.texter.panel();
+      if (GL.svger && GL.svger.active()) GL.svger.panel();
       // A plate with an object over its edge cannot be printed
       // (Plater.cpp `validate_current_plate`).
       const over = data && data.placings.some((placing) => placing.over && placing.plate === project.plate);
@@ -1447,7 +1474,7 @@
     showFields(live = false) {
       // A painting tool has its own panel (paint.js), and so has "Cut"
       // (cut.js).
-      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
+      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
       this.panel.hidden = !chosen;
       if (!chosen) return;
       const { el } = this.host;

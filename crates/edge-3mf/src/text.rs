@@ -415,6 +415,16 @@ impl TextConfiguration {
 }
 
 impl EmbossShape {
+    /// The shape a part's entries describe, when they do.
+    pub(crate) fn from_entries(entries: &[Entry]) -> Option<EmbossShape> {
+        entries.iter().find_map(|entry| match entry {
+            Entry::Raw(raw) if raw.starts_with("<slic3rpe:shape") => {
+                Some(EmbossShape::read(&element_attributes(raw)?))
+            }
+            _ => None,
+        })
+    }
+
     /// `read_emboss_shape`.
     fn read(a: &[(String, String)]) -> EmbossShape {
         let mut depth = float_of(get(a, "depth"));
@@ -474,7 +484,7 @@ impl EmbossShape {
     /// was (`create_fix`: the move to the middle of the mesh's box is
     /// nothing then), else the move to the middle of the mesh's box after
     /// it (`prev * fix_trmat`; just the move when there is no earlier one).
-    fn written(&self, centre: [f64; 3]) -> String {
+    pub(crate) fn written(&self, centre: [f64; 3]) -> String {
         let mut s = String::from("<slic3rpe:shape ");
         if let Some(in_3mf) = &self.svg_path_in_3mf {
             if let Some(path) = &self.svg_path {

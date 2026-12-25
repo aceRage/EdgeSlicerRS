@@ -36,6 +36,7 @@ mod presets;
 mod save;
 mod scene;
 mod setup;
+mod svg;
 mod ticks;
 
 use std::{
@@ -84,6 +85,8 @@ pub struct Session {
     mesh_jobs: Mutex<mesh::Jobs>,
     /// The fonts the Text tool offers, found once a run, and those read.
     fonts: Mutex<emboss::Fonts>,
+    /// The SVG tool's last drawing.
+    svg: svg::Last,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -1199,6 +1202,7 @@ impl Session {
             paint: paint::Cache::default(),
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
+            svg: svg::Last::default(),
             mesh_jobs: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
@@ -1510,6 +1514,7 @@ impl Session {
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
+            name if svg::JSON.contains(&name) => self.svg_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)
             }
