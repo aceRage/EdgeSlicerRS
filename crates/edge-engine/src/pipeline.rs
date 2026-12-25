@@ -681,27 +681,24 @@ struct Ends {
 }
 
 impl Ends {
-    /// `planes` is where each layer is sliced. An object's last layer is the
-    /// last whose middle is still inside it (Slicing.cpp
-    /// `generate_object_layers`). A bare model is one object, and ends with
-    /// the print.
-    fn new(objects: &[Mesh], planes: &[f64]) -> Self {
+    /// Of a print of `count` layers, where `layers_of` says how many the
+    /// object at a place has, given the top its mesh has. A bare model is
+    /// one object, and ends with the print.
+    fn new(objects: &[Mesh], count: usize, layers_of: impl Fn(usize, f32) -> usize) -> Self {
         let mut ends = Self {
             objects: Vec::with_capacity(objects.len()),
             last: Vec::with_capacity(objects.len()),
-            count: planes.len(),
+            count,
         };
-        for (lo, hi) in objects.iter().filter_map(Mesh::bounds) {
+        for (at, (lo, hi)) in (objects.iter().enumerate())
+            .filter_map(|(at, object)| object.bounds().map(|bounds| (at, bounds)))
+        {
             let (low, high) = (
                 Point2::from_mm(lo[0].into(), lo[1].into()),
                 Point2::from_mm(hi[0].into(), hi[1].into()),
             );
             ends.objects.push((low, high, low));
-            ends.last.push(
-                (planes.iter())
-                    .rposition(|plane| *plane <= f64::from(hi[2]))
-                    .unwrap_or(0),
-            );
+            ends.last.push(layers_of(at, hi[2]).saturating_sub(1));
         }
         ends
     }
@@ -2002,21 +1999,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 group_top
             },
         );
+        // The printer's least layer height plays its part in where the
+        // reference stops (`edge_slice::layer_planes_for`).
+        let least = crate::layer_heights::limits(settings, layer_height, &filaments)?.0;
+        let planes_to = |top: f64| {
+            let low = min[2].into();
+            edge_slice::layer_planes_for(low, top, first_layer_height, layer_height, least)
+        };
         let mut planes = match own_layers {
-            // The printer's least layer height plays its part in where the
-            // reference stops (`edge_slice::layer_planes_for`).
-            None => edge_slice::layer_planes_for(
-                min[2].into(),
-                top,
-                first_layer_height,
-                layer_height,
-                crate::layer_heights::limits(
-                    settings,
-                    layer_height,
-                    &bodies.iter().map(|body| body.filament).collect::<Vec<_>>(),
-                )?
-                .0,
-            ),
+            None => planes_to(top),
             // An object of its own heights is cut through the middle of
             // each of its layers (PrintObject.cpp `slice_z`).
             Some(spans) => spans
@@ -2054,15 +2045,26 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // With Z contouring every layer but the first is sliced `zaa_min_z`
         // above its bottom (`crate::contour`).
         let zaa = edge_contour::ZaaSettings::read(settings)?;
-        // Which layers an object has goes by their middles all the same.
-        let middles_up = planes.clone();
-        let ended: Vec<Body>;
-        let mut bodies = bodies;
         if let Some(contouring) = &zaa.zaa {
             crate::contour::plane(contouring, &mut planes, &heights, min[2].into())?;
-            ended = ended_by(bodies, &middles_up, &planes);
-            bodies = &ended;
         }
+        // How many of the layers an object ending at `own` has: the first
+        // whose middle is not below its top is not made (Slicing.cpp
+        // `generate_object_layers`), though a taller object beside it has
+        // that layer.
+        let layers_to = |own: f64| {
+            let count = match own_layers {
+                _ if own >= top => planes.len(),
+                None => planes_to(own).len(),
+                Some(spans) => (spans.iter())
+                    .take_while(|(low, high)| f64::from(min[2]) + low + 0.5 * (high - low) < own)
+                    .count(),
+            };
+            // The first layer is always made.
+            count.clamp(1, planes.len().max(1))
+        };
+        let ended = ended_by(bodies, layers_to, &planes);
+        let bodies = ended.as_deref().unwrap_or(bodies);
         quality_notes.extend(zaa.notes);
         // Each body's region: its filament's, or one of its own where its
         // object or the part sets something (`crate::regions`).
@@ -2978,7 +2980,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // The walls of an object's last layer are laid as such, whatever
         // stands higher beside it (PerimeterGenerator.cpp, no
         // `upper_slices`): how many layers those of a layer are told of.
-        let ends = Ends::new(objects, &middles_up);
+        let ends = Ends::new(objects, planes.len(), |at, seen| {
+            let of = |body: &&Body| body.object.is_some() && body.object.as_ref() == places.get(at);
+            layers_to(top_of(bodies.iter().filter(of), seen))
+        });
         let mut wells = crate::resin_wells::plate::make(
             &crate::resin_wells::plate::Group {
                 plate: plate_settings,
@@ -10835,33 +10840,39 @@ fn top_of<'a>(bodies: impl IntoIterator<Item = &'a Body>, seen: f32) -> f64 {
         .unwrap_or(seen)
 }
 
-/// `bodies` with each object ended where its layers end: the first whose
-/// middle is not below its top is not made (Slicing.cpp
-/// `generate_object_layers`). With Z contouring the layers are cut near
-/// their bottoms (`planes`, where `middles` are their middles), so a part
-/// that ends in the lower half of one would be cut in it as well, where
-/// a taller object beside it has that layer.
-fn ended_by(bodies: &[Body], middles: &[f64], planes: &[f64]) -> Vec<Body> {
-    let tops: Vec<f64> = (bodies.iter())
+/// `bodies` with each object ended where its layers end (`layers_to` its
+/// top), if any would be cut above it. A layer whose middle falls on an
+/// object's top is not made (Slicing.cpp `generate_object_layers`), but a
+/// taller object beside it has that layer, and a cut there finds the top
+/// face: 0.2 mm layers and a part 1.5 mm high. With Z contouring the layers
+/// are cut near their bottoms, so a part that ends in the lower half of one
+/// would be cut in it as well.
+fn ended_by(
+    bodies: &[Body],
+    layers_to: impl Fn(f64) -> usize,
+    planes: &[f64],
+) -> Option<Vec<Body>> {
+    let ends: Vec<Option<f64>> = (bodies.iter())
         .map(|body| {
             let parts = || bodies.iter().filter(|other| other.object == body.object);
             let seen = (parts().filter_map(|part| part.solid.bounds()))
                 .map(|(_, high)| high[2])
                 .fold(f32::MIN, f32::max);
-            top_of(parts(), seen)
+            let end = planes.get(layers_to(top_of(parts(), seen))).copied();
+            // Over the mesh there is nothing to cut.
+            end.filter(|end| *end < f64::from(seen) + 1e-4)
         })
         .collect();
-    let tallest = tops.iter().copied().fold(f64::MIN, f64::max);
-    (bodies.iter().cloned().zip(tops))
-        .map(|(mut body, top)| {
-            // The first layer is always made.
-            let count = middles.partition_point(|middle| *middle < top).max(1);
-            if let Some(cut) = body.cut.as_mut().filter(|_| top < tallest) {
-                cut.ends_at = planes.get(count).copied();
-            }
-            body
-        })
-        .collect()
+    ends.iter().any(Option::is_some).then(|| {
+        (bodies.iter().cloned().zip(ends))
+            .map(|(mut body, end)| {
+                if let Some(cut) = &mut body.cut {
+                    cut.ends_at = end;
+                }
+                body
+            })
+            .collect()
+    })
 }
 
 /// Each of `count` objects' printed parts together as the reference cuts
@@ -10931,14 +10942,22 @@ mod tests {
 
         let middles = [0.1, 0.3, 0.5, 0.7];
         let low = [0.1, 0.25, 0.45, 0.65];
-        let ended = ended_by(&[body(0, 0.0, 0.8), body(1, 0.0, 0.48)], &middles, &low);
-        let cut = |at: usize| -> Vec<usize> {
-            (edge_slice::slice_cut(ended[at].cut.as_ref().unwrap(), &low).iter())
+        let two = |second: f32| [body(0, 0.0, 0.8), body(1, 0.0, second)];
+        let layers_to = |top: f64| middles.partition_point(|middle| *middle < top);
+        let cut = |bodies: &[Body], at: usize, planes: &[f64]| -> Vec<usize> {
+            (edge_slice::slice_cut(bodies[at].cut.as_ref().unwrap(), planes).iter())
                 .map(|layer| layer.polygons.len())
                 .collect()
         };
-        assert_eq!(cut(0), [1, 1, 1, 1]);
-        assert_eq!(cut(1), [1, 1, 0, 0]);
+        let ended = ended_by(&two(0.48), layers_to, &low).unwrap();
+        assert_eq!(cut(&ended, 0, &low), [1, 1, 1, 1]);
+        assert_eq!(cut(&ended, 1, &low), [1, 1, 0, 0]);
+        // Cut through its middle, the layer over a top is met only where
+        // its middle is the top.
+        assert!(ended_by(&two(0.48), layers_to, &middles).is_none());
+        let ended = ended_by(&two(0.5), layers_to, &middles).unwrap();
+        assert_eq!(cut(&ended, 0, &middles), [1, 1, 1, 1]);
+        assert_eq!(cut(&ended, 1, &middles), [1, 1, 0, 0]);
     }
 
     /// Support in a filament of an object's own is printed from that
