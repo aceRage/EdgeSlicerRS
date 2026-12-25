@@ -826,10 +826,7 @@ impl PrintSettings {
         slab: bool,
     ) -> Result<Flow, FlowError> {
         let widths = self.over_air;
-        if slab {
-            return Ok(inner.unwrap_or(*flow).bridging(self.bridge_flow, false));
-        }
-        if widths.own && !vase && !self.thick_bridges {
+        if widths.own && !vase && !self.thick_bridges && !slab {
             // A line no wider than it is tall is left as it is.
             return Ok(if flow.width > flow.height {
                 flow.bridging(self.bridge_flow, false)
@@ -851,6 +848,9 @@ impl PrintSettings {
                 false,
             )?,
         };
+        if slab {
+            return Ok(base.bridging(self.bridge_flow, false));
+        }
         base.bridging_sized(self.bridge_flow, self.thick_bridges, self.bridge_line_width)
     }
 }

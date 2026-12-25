@@ -19,12 +19,52 @@ use crate::{
 pub(crate) struct ModelFile {
     pub objects: Vec<RawObject>,
     pub items: Vec<Reference>,
+    /// The extensions the file says a reader has to know
+    /// (`requiredextensions`) that are not read here, by their names.
+    pub unknown: Vec<String>,
+}
+
+/// The extensions of 3MF a file may ask for without losing anything of its
+/// shape here: the production extension, which is read, materials and
+/// colours, which are not printed by, and the reference's own.
+const KNOWN: [&str; 5] = [
+    "http://schemas.microsoft.com/3dmanufacturing/core/",
+    "http://schemas.microsoft.com/3dmanufacturing/production/",
+    "http://schemas.microsoft.com/3dmanufacturing/material/",
+    "http://schemas.bambulab.com/package/",
+    "http://schemas.slic3r.org/3mf/",
+];
+
+/// The names of the extensions `<model>` requires that are not [`KNOWN`].
+fn unknown(model: &BytesStart<'_>) -> Vec<String> {
+    let mut names: Vec<(String, String)> = Vec::new();
+    let mut required = String::new();
+    for attribute in model.attributes().with_checks(false).flatten() {
+        let key: &str = attribute.key.as_ref();
+        if let Some(prefix) = key.strip_prefix("xmlns:") {
+            names.push((prefix.to_owned(), attribute.value.to_string()));
+        } else if key == "requiredextensions" {
+            required = attribute.value.to_string();
+        }
+    }
+    (required.split_ascii_whitespace())
+        .map(|prefix| {
+            (names.iter())
+                .find(|(own, _)| own == prefix)
+                .map_or(prefix, |(_, name)| name)
+        })
+        .filter(|name| !KNOWN.iter().any(|known| name.starts_with(known)))
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(crate) struct RawObject {
     pub id: u32,
     pub name: Option<String>,
     pub body: Shape,
+    /// How many beams its mesh has besides its triangles (the beam lattice
+    /// extension), which are not read.
+    pub beams: usize,
 }
 
 pub(crate) enum Shape {
@@ -79,6 +119,7 @@ struct OpenObject {
     /// written, where it has any: what is painted on it, of every kind.
     extras: Vec<Option<Box<str>>>,
     components: Vec<Reference>,
+    beams: usize,
 }
 
 pub(crate) fn parse(text: &str, part: &str) -> Result<ModelFile, Error> {
@@ -207,20 +248,30 @@ pub(crate) fn parse(text: &str, part: &str) -> Result<ModelFile, Error> {
                 }
             }
             "item" => file.items.push(reference(&element, part, scale)?),
-            "model" => attributes(&element, part, |key, value| {
-                if key == "unit" {
-                    scale = match value {
-                        "micron" => 0.001,
-                        "millimeter" => 1.0,
-                        "centimeter" => 10.0,
-                        "inch" => 25.4,
-                        "foot" => 304.8,
-                        "meter" => 1000.0,
-                        other => return Err(malformed(part, format!("unknown unit \"{other}\""))),
-                    };
+            "beam" => {
+                if let Some(object) = &mut open {
+                    object.beams += 1;
                 }
-                Ok(())
-            })?,
+            }
+            "model" => {
+                file.unknown = unknown(&element);
+                attributes(&element, part, |key, value| {
+                    if key == "unit" {
+                        scale = match value {
+                            "micron" => 0.001,
+                            "millimeter" => 1.0,
+                            "centimeter" => 10.0,
+                            "inch" => 25.4,
+                            "foot" => 304.8,
+                            "meter" => 1000.0,
+                            other => {
+                                return Err(malformed(part, format!("unknown unit \"{other}\"")));
+                            }
+                        };
+                    }
+                    Ok(())
+                })?
+            }
             _ => {}
         }
     }
@@ -291,11 +342,15 @@ fn close(object: OpenObject, part: &str) -> Result<RawObject, Error> {
             .collect();
         let mut triangles = object.triangles;
         triangles.retain(sound);
+        let mut mesh = Mesh {
+            vertices: object.vertices,
+            triangles,
+        };
+        // The reference counts them in the object's size, and so finds a
+        // part with a stray one off the bed.
+        mesh.drop_unused_vertices();
         Shape::Mesh(
-            Arc::new(Mesh {
-                vertices: object.vertices,
-                triangles,
-            }),
+            Arc::new(mesh),
             paint,
             seam,
             (!extras.is_empty()).then(|| Arc::new(extras)),
@@ -307,6 +362,7 @@ fn close(object: OpenObject, part: &str) -> Result<RawObject, Error> {
         id: object.id,
         name: object.name,
         body,
+        beams: object.beams,
     })
 }
 

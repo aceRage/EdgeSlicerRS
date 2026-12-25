@@ -75,12 +75,16 @@ fn fineness(args: &Value) -> Result<Fineness, String> {
     })
 }
 
-/// What of a file does not fit together, for the person to know: it is
-/// opened all the same. Nothing for a file that is all right.
-pub(super) fn notice(notes: &[String]) -> Option<Value> {
+/// What of a STEP file does not fit together, or of a project is not
+/// printed, for the person to know: it is opened all the same. Nothing for a
+/// file that is all right.
+pub(super) fn notice(path: &Path, notes: &[String]) -> Option<Value> {
     (!notes.is_empty()).then(|| {
         json!({
-            "title": tr("This file does not fit together everywhere"),
+            "title": match is_step(path) {
+                true => tr("This file does not fit together everywhere"),
+                false => tr("Not everything in this file is printed"),
+            },
             "text": notes.join("\n"),
         })
     })

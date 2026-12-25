@@ -350,6 +350,22 @@ impl Features {
         ]
     }
 
+    /// The filaments a surface of `kind` is filled in: its lines', and that
+    /// of what fills the gaps they leave.
+    pub(crate) fn fill_of(&self, kind: edge_infill::SurfaceKind) -> [usize; 2] {
+        use edge_infill::SurfaceKind;
+        let role = match kind {
+            SurfaceKind::Sparse => return [self.sparse; 2],
+            SurfaceKind::Top => Role::TopSolidInfill,
+            SurfaceKind::Bottom => Role::BottomSurface,
+            SurfaceKind::OverSupport => Role::BottomOverSupport,
+            SurfaceKind::Bridge => Role::BridgeInfill,
+            SurfaceKind::InternalSolid => Role::SolidInfill,
+            SurfaceKind::InternalBridge => Role::InternalBridge,
+        };
+        [self.line(role), self.line(Role::GapFill)]
+    }
+
     /// The filament given over them all.
     pub(crate) fn given(&self) -> usize {
         self.given

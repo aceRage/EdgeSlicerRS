@@ -48,6 +48,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_odd_plates.py` | Writes plates of odd shapes at random (open, thin, sunk, tiny, touching, mirrored, with modifiers, height ranges and settings of their own) into copies of a project, to compare with the reference on: `OUT_DIR SETTINGS_FROM.3mf FIRST_SEED COUNT`; from seed 1000 on without the kinds the reference is known to get wrong |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -318,7 +319,11 @@ Working:
 - STL and 3MF in, per-layer regions out: outer boundaries counter-clockwise
   with their holes clockwise, overlapping parts united, negative parts
   subtracted from their own object, and cracks between flush parts closed by
-  `slice_closing_radius` as the reference does. `slicing_mode` says what of
+  `slice_closing_radius` as the reference does. Objects that touch or overlap
+  a little keep an outline and walls each, as there; left to do: where
+  `xy_contour_compensation` has them overlap by more than it takes off, they
+  are one. An object has the layers it has alone beside a taller one too: one
+  whose top is the middle of a layer has none there. `slicing_mode` says what of
   a part's shells is material: by the way they run, "Even-odd" (models made
   of shells through one another) or "Close holes"; for a plate or one
   object, its modifiers and negative parts too, and not above a vase's
@@ -344,6 +349,14 @@ Working:
   not printed there either; here the object and the heights are named. The
   corners the reference moves together on reading an STL, up to the mesh's
   shortest edge apart, are left where they are.
+  A binary STL whose count of triangles is 0, -1 or wrong is read by its
+  size, as there; a few bytes after its last triangle are passed over
+  (there the file is refused), a triangle with a corner that is no number
+  is left out, and STL and OBJ lines may end with a carriage return alone.
+  Vertices no triangle uses do not count in a part's size, which there has
+  such a part off the bed or in the air. What a 3MF holds and is not
+  printed is named on opening it: the beams of a lattice, an extension the
+  file says a reader has to know, objects without triangles or flat.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled
@@ -603,7 +616,8 @@ Working:
   it (`_shrink_contour_holes`). On a layer in several filaments the layer
   is resized as a whole and each filament keeps its share of it. Not
   used on an object with colour painted on it, and a note says so, as in
-  the reference; the others on its plate are resized.
+  the reference; the others on its plate are resized. A brim lies against
+  the outline so resized.
 - What the plastic shrinks as it cools (`filament_shrink` across the bed,
   `filament_shrinkage_compensation_z` upwards): every copy is made larger
   by as much before anything is measured or cut, about its own middle and
@@ -923,18 +937,49 @@ Working:
   go first on the bed, where they stick better, unless
   `first_layer_infill_first` asks for the fill there too.
   Regions whose walls are alike (`is_perimeter_compatible`'s keys) have
-  one set laid round all of them, by the settings of the densest, each
-  keeping its own part of the area inside and its own fuzzy skin;
+  one set laid round all of them, by the settings of the densest (its
+  speeds and seams too), each keeping its own part of the area inside and
+  its own fuzzy skin;
   regions in one filament whose fill is laid alike and at the same
   speeds on a layer are filled as one where they meet, and each object's
-  fill after its own walls. The single set of walls that tells walls
+  fill after its own walls. (So are the sparse lines that bridges over them
+  are run out to, `generate_sparse_infill_polylines_for_anchoring`.) That
+  goes by the kind of surface, as the
+  reference's (Fill.cpp `group_fills`): a modifier that sets the sparse
+  fill, or the walls' speeds, leaves the top and bottom surfaces and the
+  solid fill over it whole. (Till 2026-12-25 any such modifier split them
+  at its edge: on a U1, a top of 40 by 30 mm with a modifier of 40 % in one
+  corner has 126 lines in both programs, and had 206 here; on the
+  Centauri Carbon with one in the middle 126 and 236.) So is the sparse
+  fill laid for several layers at once (`infill_combination`): 16.16 mm of
+  filament a layer on an X1C block of 30 by 25 mm with a modifier, as in
+  the reference, and 18.33 till then. Unlike the reference
+  a modifier's own flow for bridges over sparse fill
+  (`internal_bridge_flow`) is followed there: its groups leave that out,
+  and the first region's is used for all. The single set of walls that tells walls
   between regions from the shell is as deep as the deepest walls of the
-  object on each layer (`discover_vertical_shells`). Tool order is
-  worked out for tools, each printing its regions in turn.
+  object, on the layer or not (`discover_vertical_shells`): on a
+  Centauri Carbon part of four boxes whose modifier of four walls ends at
+  half its height, one bridge 3 mm above it has 14.0 mm of filament in the
+  reference and 13.7 here, and had 10.3 till 2026-12-25. Tool order is
+  worked out for tools. The regions a tool prints in a row are laid copy
+  by copy and island by island (GCode.cpp `process_layer`; `edge-gcode`
+  `together.rs`): on each the walls of every region, then the fill of
+  every region. Till 2026-12-25 each region was laid by itself, so that
+  the block's fill was down before the walls in a modifier with walls of
+  its own were laid against it, and a copy was begun once for each region
+  (`EXCLUDE_OBJECT_START`: 60 times on a U1 part with two modifiers, 19
+  in the reference and now).
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's
     settings over its own, a later modifier laid over an earlier where
-    they overlap; one that sets nothing new leaves its parent's region,
+    they overlap; the regions are made in the reference's order
+    (PrintApply.cpp `generate_print_object_regions`), as walls that
+    several share are laid by the settings of the one made first: a U1
+    block of 30 by 24 mm with an extra wall on every other layer in one
+    modifier and another line width in a second half over it has 7.607 mm
+    of filament a layer in its inner walls in both programs, and had 6.340
+    here till 2026-12-25; one that sets nothing new leaves its parent's region,
     and one with a filament of its own prints what it takes in it.
     Height ranges (`Metadata/layer_config_ranges.xml`) give the object's
     parts their settings on the ranges' layers, before the modifiers.
@@ -1272,7 +1317,11 @@ Working:
   `tools/make_fixture.py`) is 1.63 m here against 1.66: the same to
   0.1 mm on the first three bridged layers, then up to a tenth longer or
   shorter from layer to layer, each bridge being cut from the lines
-  beneath it. Not explained yet: the first layer where that starts.
+  beneath it. It starts where the lines beneath vote for two directions
+  all but equally (`determine_bridging_angle`, 9.5 against 9.5 on one such
+  layer): the two engines then add up fractions of a micron in another
+  order and turn the bridge another way. With `internal_bridge_angle` set
+  every layer is the reference's.
 
 Known gap: typed settings (values are text until a stage needs them).
 
@@ -1321,14 +1370,19 @@ Known gap: typed settings (values are text until a stage needs them).
   shows on a surface: the area falls into regions that can each be
   zigzagged in one go, and a region waits for everything beside its
   first row on the side already swept (FillRectilinear.cpp
-  `generate_montonous_regions`). Of the two ends of its first row a
+  `generate_montonous_regions`). Rows are beside each other where the
+  outline leads from an end of one to an end of the other, so a strip
+  narrower than the rows are apart, crossed aslant, is one zigzag too. Of the two ends of its first row a
   region begins at the one from which the turns between its rows come
   out shorter, as the reference's order by length does; plain joined
   lines begin at the first row's far end. The writer lays such lines in the
   order given and never turns one round. Top and bottom surfaces and solid fill inside the part are fitted to their area: the lines are
   spread, by up to a fifth, so that a whole number of them fills the
   width, and each is made as wide as its share. They overlap their walls
-  by `top_bottom_infill_wall_overlap` on the first layer and the last.
+  by `top_bottom_infill_wall_overlap` on the first layer and the last, and
+  over a top surface with a single wall on any layer: the reference leaves
+  that out on the first, so that a flange one layer high is not held by its
+  wall (PerimeterGenerator.cpp `process_classic`, `top_infill_peri_overlap`).
   Sparse fill is laid as the reference lays it. Its pattern passes
   through the middle of what is printed, so it sits the same way in a
   part wherever the part is on the bed. A grid's lines are cut half a
@@ -1365,6 +1419,13 @@ Known gap: typed settings (values are text until a stage needs them).
   only under layers with something to bridge, and are not printed).
   It stays within what is filled in the filament of its solid fill, where
   a part or a modifier has a filament of its own for that.
+  A strip that a bridge over air and one over infill both cover is laid by
+  the bridge over air, which holds on to it. The reference gives it to the
+  bridge with the greater angle (Fill.cpp `group_fills`), so on a wide
+  block over a narrower one 2 to 3 mm of filament go under the other name;
+  the sum is the same. Two regions' bridges over infill that run the same
+  way are laid at the flow of the first here, and there at the closer
+  spacing of the two.
   Its direction is chosen by those lines: every 2 mm or so along its
   outline the nearest line votes for running square to itself, and a
   patch run out near one already made takes that one's direction; for
@@ -1400,7 +1461,10 @@ Known gap: typed settings (values are text until a stage needs them).
   (`disabled`) leaves out those narrower than a whole outer wall, and
   widens what is narrower than two solid lines by one. Each region of a
   part goes by its own value (figures under Comparing with the
-  reference).
+  reference). On a slope the reference's solid fill under these three
+  falls into rings 10 nm apart, one for each layer above, and what lies
+  over such rings is laid as a bridge right across the sparse fill; here
+  they are one, and nothing is bridged that `ensure_all` would not.
   A shell is as many layers as `top_shell_layers` or
   `bottom_shell_layers` says, and as many more as it takes to measure
   `top_shell_thickness` or `bottom_shell_thickness`: a layer is shell
@@ -1764,11 +1828,12 @@ Known gap: typed settings (values are text until a stage needs them).
     wall ends and a third of the corner in; the filament comes forward
     there, and the nozzle moves out to the start at the outer wall's
     speed. With `wipe_inward` the wipe after an outer wall goes over
-    the inner walls already down behind it, `wipe_inward_distance` in
-    from the wall (half the wall's width unless set, never more than
-    its width) and `wipe_distance` long, pulling nothing back; a
-    retraction the next move needs is then made whole where the wipe
-    ends. The wipe's path is the reference's
+    the inner walls behind it, `wipe_inward_distance` in from the wall
+    (half the wall's width unless set; never more than its width, or
+    half of it where the outer wall is laid first) and `wipe_distance`
+    long, pulling back on the way as any wipe does and only where the
+    next move needs it (till 2026-12-25 it was made after every outer
+    wall, pulling nothing back, as the reference once did). The wipe's path is the reference's
     (GCode/WipePathHelpers.cpp, function for function, and it passes
     that file's own 36 tests): the wall moved in toward the nearest
     inner wall with its corners mitred, or moved bodily, or one short
@@ -1826,7 +1891,12 @@ Known gap: typed settings (values are text until a stage needs them).
     is held to `machine_max_speed_z`, worked out from the coordinates as
     written, and every step of a spiral has the one speed), after every
     line or only off top surfaces, on the first layer or both
-    (`retract_lift_enforce`). To the reference's own prime tower the
+    (`retract_lift_enforce`). A lift left to the slicer (`Auto Lift`) is a
+    ramp, but goes round and up on the spot between layers and where the
+    ramp would cross an overhang laid within the last 0.4 mm
+    (`detect_overhangs_for_lift`, `is_through_overhang`; `edge-gcode`
+    `hanging.rs`): on an X1C block that widens by 45 degrees 55 lifts are
+    so in both programs, 28 here till 2026-12-25. To the reference's own prime tower the
     nozzle is lifted, and the filament pulled back, however near it is,
     an "Auto" lift turning on the spot (`z_hop_when_prime`; off on the
     U1, where that way is a travel like any other). The very first such
@@ -2052,9 +2122,8 @@ Known gap: typed settings (values are text until a stage needs them).
   is printed, or its G-code or sliced 3MF written, the app asks (OK or
   Cancel, Cancel the default), as the nozzle may hit what is already
   printed. Skirts, brims and two objects' supports among
-  themselves do not count. The reference compares lines; here overlapping
-  objects are united before lines are laid, so what is compared is where
-  their outermost lines would run. A raft that reaches under another
+  themselves do not count. The reference compares lines; here what is
+  compared is where the objects' outermost lines would run. A raft that reaches under another
   object on a raft counts, as there. Of 5108 projects at hand 28 were
   refused, 25 of them by the reference too, which stops at another error
   in one and arranges the last two further apart; where both have the
@@ -2122,9 +2191,10 @@ Known gap: typed settings (values are text until a stage needs them).
   nor inside a line of support that closes round it (the foot of a ball
   gets none, held up from close by, as in the reference),
   on ground the printer keeps clear or off the bed. An
-  automatic brim is reckoned with the plate's speeds and for an object as
-  a whole; the reference takes speeds set on the object, and each group of
-  parts that touch on the first layer by itself. A shield is laid in the gap over a raft
+  automatic brim is reckoned for each group of an object's parts that
+  touch, on any layer, by itself (a thin post beside a broad block has the
+  brim it needs), and with the plate's speeds, where the reference takes
+  speeds set on the object. A shield is laid in the gap over a raft
   too, where the reference's next line is as thick as gap and layer together.
   One round everything is refused when several copies are printed one by
   one, as the head would have to pass over it. The skirts of a layer are
@@ -2157,7 +2227,8 @@ Known gap: typed settings (values are text until a stage needs them).
     the dense layers staying under the part, and with
     `support_on_build_plate_only` an enforcer over the part holds nothing
     up and no column comes down on a slope of the part. What starts in
-    mid-air and stays narrow is held at every step (`tails.rs`).
+    mid-air and stays narrow is held at every step (`tails.rs`), but not
+    what stands on the bed itself on a narrow foot, a ball on its tip.
   - The lines of columns and dense layers are joined along the region's
     edge as the reference's support pattern joins them (FillBase.cpp
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
@@ -4150,7 +4221,12 @@ A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does
 (PerimeterGenerator.cpp `split_top_surfaces`); what stands on that surface
 and is too narrow for two walls a side, such as lettering, has none laid
-round it. The last layer of an object is its own, not the plate's: one
+round it, and what goes on beside it without reaching over it covers none of
+it (till 2026-12-25 a wedge with a higher block 0.3 mm beside it had inner
+walls led round the block on an X1C). A wall too narrow for any top fill is laid as if nothing were
+exposed: the reference takes the exposed part off all the same, which
+leaves a hole of 1.5 mm in the line down a wall 1.1 mm thick beside a step.
+The last layer of an object is its own, not the plate's: one
 wall, fill over it by `top_bottom_infill_wall_overlap`, and the sparse
 fill left for `infill_combination` laid together, whatever stands higher
 beside it. With a `sparse_infill_density` of 100% it is the solid fill
@@ -4166,9 +4242,12 @@ and the lines of a bridge alike: a bridge line that ends half over the edge of i
 slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
 over edges of the layer beneath that are expected to have curled up
 (`edge-gcode` `curled.rs`; for one object or part too), and a wall with nothing under it goes at the last
-overhang speed. The estimate is the reference's with two slips put right: it
-looks for bends by lengths that are off by one piece of the wall, and puts a
-curl where a wall happens to start on a corner. How far a wall curls goes
+overhang speed. The estimate is the reference's with three slips put right: it
+looks for bends by lengths that are off by one piece of the wall, puts a
+curl where a wall happens to start on a corner, and finds no bends in walls
+laid clockwise (`wall_direction` at `cw`, every other layer with
+`overhang_reverse`): on the Centauri Carbon a post that widens is not slowed
+there at all then. How far a wall curls goes
 by its own object's layer height, whatever the plate's others have. On `flare` (a square post
 that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
 4m 03s here at the speeds written, against 2m 42s and 2m 41s with the
@@ -4379,6 +4458,12 @@ first of the two purposely different below:
   walls of changing width it now keeps its own, less what `bridge_flow`
   takes off, and a vase's is as wide as an inner wall would be, though it
   has none (0.013 to 0.024 mm on `mushroom`).
+- On a plate of objects of unlike layer heights a wall over air was taken for
+  a slab of several layers wherever the plate's step was smaller than the
+  wall is high, and laid as wide as an outer wall. It is as wide as an inner
+  one, or a round thread with `thick_bridges`, like any other (two shelves on
+  the Centauri Carbon, layers of 0.28 and 0.2 mm: 3.378 mm of filament at
+  z 3.28 in both, 3.118 before).
 
 The prime tower on the first layer with `first_layer_travel_acceleration`
 set went at that in the reference and at the first layer's own here; since
@@ -7080,7 +7165,10 @@ this engine went by the distance, which rounds them; the places are
 found from the lines that grown outline is made of, without growing
 it) and each stretch measured as a path of its own: an overhang wall
 by the bridge's width and against the inner walls' speed, a wall by
-its own.
+its own. Till 2026-12-25 a corner a few micrometres beyond such a cut
+left a move of that length at each end of the overhang wall, as on any
+block that leans out: 60 of 1595 moves on a U1 part, and none now, as in
+the reference (1534 and 1535 moves).
 
 | part | outer wall moves: reference / before / after | inner wall moves | overhang wall moves | overhang wall, mm |
 |---|---|---|---|---|

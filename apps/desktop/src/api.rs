@@ -1722,7 +1722,7 @@ impl Session {
             return Ok(answer);
         }
         let opened = self.open_model(path, args)?;
-        let notice = step::notice(opened.notes());
+        let notice = step::notice(path, opened.notes());
         let model = Model::from(opened.as_window_opens_it());
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);

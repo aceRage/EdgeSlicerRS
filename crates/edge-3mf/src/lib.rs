@@ -651,6 +651,7 @@ impl Project {
             settings_extra: kept_settings.extra,
             files: kept_files,
             left,
+            unread: unread(&files, &root),
         };
         Ok(Self {
             objects,
@@ -1259,6 +1260,42 @@ fn root_model_part<R: Read + Seek>(package: &mut Package<R>) -> Result<String, E
         }
     }
     Ok(root.unwrap_or_else(|| DEFAULT_MODEL_PART.to_owned()))
+}
+
+/// What of the shapes in these models is not read: the beams of a lattice,
+/// by object, and what an extension the file requires would add. The 3MF
+/// core specification has a reader refuse such a file; the reference opens
+/// it without a word, and so does what it knows of it; here it is said.
+fn unread(files: &HashMap<String, ModelFile>, root: &str) -> Vec<String> {
+    let mut names: Vec<&String> = files.keys().collect();
+    names.sort_by_key(|name| (name.as_str() != root, name.as_str()));
+    let models: Vec<&ModelFile> = names.into_iter().map(|name| &files[name]).collect();
+    let mut said = Vec::new();
+    for (place, object) in models.iter().flat_map(|model| &model.objects).enumerate() {
+        if object.beams > 0 {
+            // Named as one without a name is (`Project::read`).
+            let name = (object.name.clone()).unwrap_or_else(|| format!("Object_{}", place + 1));
+            said.push(format!(
+                "{name}: the beams of its lattice ({}) are not read and not printed. Have the \
+                 program that wrote the file save them as triangles.",
+                object.beams
+            ));
+        }
+    }
+    let mut unknown: Vec<&String> = models.iter().flat_map(|model| &model.unknown).collect();
+    unknown.sort_unstable();
+    unknown.dedup();
+    let beams = !said.is_empty();
+    for name in unknown {
+        if beams && name.contains("/beamlattice/") {
+            continue;
+        }
+        said.push(format!(
+            "The file asks for an extension of 3MF that is not read here ({name}). What it \
+             describes with it may be missing.",
+        ));
+    }
+    said
 }
 
 /// Parses the root model and every model part reachable from it.

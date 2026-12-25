@@ -34,6 +34,7 @@ mod fans;
 mod file_vars;
 mod flow_table;
 mod flush;
+pub mod hanging;
 mod height;
 mod inside;
 mod labels;
@@ -58,6 +59,7 @@ mod smoothing;
 mod spiral_vase;
 mod swap;
 mod timelapse;
+mod together;
 pub mod tower_cool;
 mod tower_interface;
 mod tower_wait;
@@ -329,6 +331,20 @@ pub struct Layer<'a> {
     /// the first layer, or to leave overhangs alone. For slabs of several
     /// layers, what is under the lowest of them.
     pub below: &'a [ExPolygon],
+    /// Whether walls of it are slabs of several layers, laid as one. A wall
+    /// higher than `height` says nothing by itself: where objects are of
+    /// different layer heights, that is only how far the layer is above the
+    /// plate's one before.
+    pub slabs: bool,
+    /// What of the layer hangs so far over the edge of the one beneath that
+    /// a travel left to the slicer (`z_hop_types` at `Auto Lift`) goes
+    /// round and up on the spot before it crosses it, and not up on its
+    /// way (`hanging.rs`). The same for every part of a layer.
+    pub hanging: &'a [ExPolygon],
+    /// The whole layer's outlines, each of them an island (the reference's
+    /// `lslices`). Regions one tool prints in a row are laid island by
+    /// island with it (`together.rs`), and one after the other without.
+    pub outline: &'a [ExPolygon],
     /// Which of what hangs over air on the layer comes to lie on support
     /// material: walls there are laid as walls and not as bridges, where
     /// `over_support_surfaces` is on. None for none of it.
@@ -372,6 +388,9 @@ impl Layer<'static> {
             paths: &[],
             shelter: &[],
             below: &[],
+            slabs: false,
+            hanging: &[],
+            outline: &[],
             landing: None,
             region: None,
             pass: None,
@@ -1340,7 +1359,7 @@ fn pass(
         },
         below: None,
         lain_on: (0, 0),
-        part_height: f64::INFINITY,
+        part_height: None,
         ground: None,
         curled,
         seams: {
@@ -1350,13 +1369,14 @@ fn pass(
             timings.seams = started.elapsed();
             plan
         },
-        inner_wall: None,
+        inner_walls: Vec::new(),
         measured: Vec::new(),
         ramp: None,
         measured_used: 0,
         fits: HashMap::new(),
         off_bed: None,
         slices,
+        hanging: Vec::new(),
         routes: Vec::new(),
         routes_from: 0,
         ways: HashMap::new(),
@@ -1584,6 +1604,7 @@ fn pass(
         // `process_layer`: a layer with a tool change is not one).
         writer.spiral_layer =
             vase.is_some() && group.len() == 1 && spiral.get(group.start) == Some(&true);
+        writer.hanging = hanging::about(layers, &groups[..=index]);
         writer.layer(index, &parts, group.start)?;
         if let Some(vase) = &mut vase {
             vase.enable(writer.spiral_layer);
@@ -2584,8 +2605,9 @@ struct Writer<'a> {
     below: Option<overhang::Below>,
     /// Where the outline `below` was made of is kept, and its length.
     lain_on: (usize, usize),
-    /// How high the layer of the part being written is.
-    part_height: f64,
+    /// Where the part being written has slabs of several layers laid as one,
+    /// how high its layer is: higher walls are slabs.
+    part_height: Option<f64>,
     /// Where there is support material under the layer being written.
     ground: Option<overhang::Ground>,
     /// Where each layer's edges are expected to curl up; empty where no
@@ -2593,8 +2615,9 @@ struct Writer<'a> {
     curled: Vec<curled::Pieces>,
     /// What each outer wall's seam is chosen by (`seam_plan.rs`).
     seams: seam_plan::Plan,
-    /// The line the layer's inner walls are printed with, when it has any.
-    inner_wall: Option<Flow>,
+    /// The lines the layer's inner walls are printed with, when it has any:
+    /// one of each height, the first of it.
+    inner_walls: Vec<Flow>,
     /// Walls measured against it so far this layer, each with what tells
     /// it apart, and how many of them the pass being written has used: a
     /// layer laid out a second time, slower, measures nothing again.
@@ -2614,6 +2637,9 @@ struct Writer<'a> {
     /// What each entry's travel is routed by, where travel is to go
     /// round the inside of the walls; none where it goes straight.
     slices: &'a [Slices<'a>],
+    /// What hangs over the edge of the layer beneath on the layer being
+    /// written and those just under it (`hanging.rs`).
+    hanging: Vec<&'a [ExPolygon]>,
     /// The layers being written made ready to route on, the first of
     /// them layer `routes_from` of the print (`avoid.rs`).
     routes: Vec<edge_avoid::Layer>,
@@ -5619,7 +5645,17 @@ impl Writer<'_> {
             }
         }
         let on_first = self.state.first_layer;
+        let mut laid_to = 0;
         for (offset, layer) in parts.iter().enumerate() {
+            // Laid with the one before it.
+            if offset < laid_to {
+                continue;
+            }
+            let regions = (parts[offset + 1..].iter())
+                .take_while(|next| together::goes_on(layer, next))
+                .count();
+            laid_to = offset + 1 + regions;
+            let regions = &parts[offset..laid_to];
             self.state.first_layer = on_first || self.in_first_phase(layer.filament);
             self.pass_beneath(layer);
             self.part_beneath(layer);
@@ -5822,11 +5858,8 @@ impl Writer<'_> {
                     self.speed_override(false);
                 }
             }
-            self.inner_wall = layer
-                .loops
-                .iter()
-                .find(|wall| wall.role == Role::Perimeter)
-                .map(|wall| wall.flow);
+            self.part_height = layer.slabs.then_some(layer.height);
+            self.region_walls(layer);
             self.state.tower_first = layer.tower_first;
             self.tower_lines(layer.tower, low, layer.wipe.is_some())?;
             self.state.tower_first = false;
@@ -5870,6 +5903,19 @@ impl Writer<'_> {
                 self.around(&around)?;
                 self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
+                if regions.len() > 1 {
+                    let homes: Vec<Vec<usize>> = regions.iter().map(self::homes).collect();
+                    let entries: Vec<together::Entry<'_>> = (regions.iter().zip(&homes))
+                        .map(|(layer, homes)| together::Entry {
+                            layer,
+                            homes,
+                            islands: (0..layer.islands.len()).collect(),
+                            loose: None,
+                        })
+                        .collect();
+                    self.regions_together(&entries, ironing_fan, picture)?;
+                    continue;
+                }
                 self.part_islands(layer, &homes, &islands, None, ironing_fan, picture)?;
                 continue;
             }
@@ -5891,12 +5937,30 @@ impl Writer<'_> {
                 .collect();
             self.around(&shared)?;
             let mut present = vec![false; copies.len()];
-            for owner in brims.iter().flatten().chain(&support_of).chain(&island_of) {
+            for owner in brims.iter().flatten().chain(&support_of) {
                 present[*owner] = true;
             }
-            for (owner, home) in loose_of.iter().zip(&homes) {
-                if *home == layer.islands.len() {
+            // The regions laid with this one, and what of each is whose.
+            let others: Vec<(Vec<usize>, CopyShares)> = (regions[1..].iter())
+                .map(|region| {
+                    let homes = self::homes(region);
+                    let shares = CopyShares::with_homes(region, &homes, &copies);
+                    (homes, shares)
+                })
+                .collect();
+            let shares = (others.iter()).map(|(homes, own)| (homes, &own.islands, &own.paths));
+            let shares: Vec<(&Vec<usize>, &Vec<usize>, &Vec<usize>)> =
+                std::iter::once((&homes, &island_of, &loose_of))
+                    .chain(shares)
+                    .collect();
+            for (homes, island_of, loose_of) in &shares {
+                for owner in *island_of {
                     present[*owner] = true;
+                }
+                for (owner, home) in loose_of.iter().zip(*homes) {
+                    if *home == island_of.len() {
+                        present[*owner] = true;
+                    }
                 }
             }
             let tower = (self.settings.prime_tower && self.file.filaments.len() > 1)
@@ -5917,11 +5981,22 @@ impl Writer<'_> {
                     .collect();
                 self.around(&own)?;
                 self.support(layer, ironing_fan, |line| support_of[line] == copy)?;
-                let islands: Vec<usize> = (0..layer.islands.len())
-                    .filter(|island| island_of[*island] == copy)
+                let entries: Vec<together::Entry<'_>> = (regions.iter().zip(&shares))
+                    .map(|(layer, (homes, island_of, loose_of))| together::Entry {
+                        layer,
+                        homes,
+                        islands: (0..island_of.len())
+                            .filter(|island| island_of[*island] == copy)
+                            .collect(),
+                        loose: Some(loose_of.iter().map(|owner| *owner == copy).collect()),
+                    })
                     .collect();
-                let loose: Vec<bool> = loose_of.iter().map(|owner| *owner == copy).collect();
-                self.part_islands(layer, &homes, &islands, Some(&loose), ironing_fan, picture)?;
+                if let [alone] = &entries[..] {
+                    let loose = alone.loose.as_deref();
+                    self.part_islands(layer, &homes, &alone.islands, loose, ironing_fan, picture)?;
+                } else {
+                    self.regions_together(&entries, ironing_fan, picture)?;
+                }
                 self.end_copy(copy)?;
             }
         }
@@ -6650,6 +6725,19 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Takes in the inner walls of a part of a layer, which walls over air
+    /// go by.
+    fn region_walls(&mut self, layer: &Layer<'_>) {
+        self.inner_walls.clear();
+        for wall in layer.loops {
+            if wall.role == Role::Perimeter
+                && !(self.inner_walls.iter()).any(|had| had.height == wall.flow.height)
+            {
+                self.inner_walls.push(wall.flow);
+            }
+        }
+    }
+
     /// The islands `chosen` of a part, and of the fill with no island
     /// of its own that `loose` picks (all of it for none), in the
     /// settings of the part's region where it has its own.
@@ -6936,7 +7024,10 @@ impl Writer<'_> {
         }
         let walls: Vec<&ExtrusionLoop> = order.into_iter().map(|at| &own[at]).collect();
         // The walls laid so far, for a wipe over them (`wipe.rs`).
-        let mut printed = wipe::Printed::default();
+        let mut printed = match s.wipe_inward {
+            Some(_) => wipe::Printed::of(s.wall_order, own),
+            None => wipe::Printed::default(),
+        };
         let nominal = self.state.z;
         for wall in walls {
             if outward && !lines.is_empty() {
@@ -8173,9 +8264,10 @@ impl Writer<'_> {
             let bridge = s
                 .over_air_flow(
                     flow,
-                    self.inner_wall,
+                    (self.inner_walls.iter().copied())
+                        .find(|inner| (inner.height - flow.height).abs() < 1e-6),
                     self.spiral_layer,
-                    flow.height > self.part_height + 1e-4,
+                    (self.part_height).is_some_and(|height| flow.height > height + 1e-4),
                 )
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let mut over_air = self.motion(Role::OverhangPerimeter, &bridge, false);
@@ -8260,9 +8352,13 @@ impl Writer<'_> {
             .and_then(|beneath| self.curled.get(beneath))
             .filter(|_| s.slows_over_curls());
         let mut stretches: Vec<(overhang::Stretch, Option<Vec<f64>>, bool)> = match clear_of {
-            Some((below, by)) => (overhang::stretches_measured(below, by, points).into_iter())
-                .map(|(stretch, known)| (stretch, Some(known), false))
-                .collect(),
+            Some((below, by)) => {
+                let mut cut = overhang::stretches_measured(below, by, points);
+                overhang::unhook(&mut cut, s.resolution);
+                (cut.into_iter())
+                    .map(|(stretch, known)| (stretch, Some(known), false))
+                    .collect()
+            }
             None => vec![(
                 overhang::Stretch {
                     points: points.to_vec(),
@@ -8898,12 +8994,17 @@ impl Writer<'_> {
             {
                 s.bridge_acceleration.resolve(s.outer_wall_acceleration)
             }
-            Role::OverhangPerimeter | Role::InternalBridge => s.default_acceleration,
+            // Not the solid fill's: only what is laid as that has it. A
+            // bottom surface above the bed lies on a raft or on supports.
+            Role::OverhangPerimeter
+            | Role::InternalBridge
+            | Role::BridgeInfill
+            | Role::BottomSurface => s.default_acceleration,
             Role::ExternalPerimeter => s.outer_wall_acceleration,
             Role::Perimeter => s.inner_wall_acceleration,
             Role::TopSolidInfill => s.top_surface_acceleration,
             Role::SparseInfill => s.sparse_infill_acceleration.resolve(s.default_acceleration),
-            Role::SolidInfill | Role::BottomSurface | Role::BridgeInfill => s
+            Role::SolidInfill => s
                 .internal_solid_infill_acceleration
                 .resolve(s.default_acceleration),
             // The tower's own where it is set, on this tower too, though its
@@ -8925,7 +9026,10 @@ impl Writer<'_> {
             | Role::PrimeTower
             | Role::PrimeLine => s.default_acceleration,
         };
-        let own = if own > 0.0 {
+        // With no acceleration for the whole print the printer keeps its own
+        // throughout (GCode.cpp `_extrude`, the block under
+        // `default_acceleration`).
+        let own = if own > 0.0 && s.default_acceleration > 0.0 {
             own
         } else {
             s.default_acceleration
@@ -9348,7 +9452,12 @@ impl Writer<'_> {
             && leaves_outer_wall;
         let long = off_wall || length > s.retraction_minimum_travel && exposed;
         if long {
+            let over = from.is_some_and(|from| self.over_hanging(from, way[0]));
+            let waiting = self.state.pending_lift;
             self.retract(false)?;
+            if over && waiting.is_none() && self.state.pending_lift == Some(Lift::Slope) {
+                self.state.pending_lift = Some(self.lift_kind(true));
+            }
             // A wipe moves the nozzle, and the way is found again from
             // where it ends (GCode.cpp `travel_to`), except for a move
             // that is to go straight, which stays so, as the reference

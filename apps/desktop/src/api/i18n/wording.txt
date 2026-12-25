@@ -1727,6 +1727,7 @@ An object made by a cut cannot fill the plate.
 An object that is not printable cannot fill the plate.
 There is no room for another copy on this plate.
 This file does not fit together everywhere
+Not everything in this file is printed
 A browser does not tell where a dropped file is. Add it with Import instead.
 Auto-Drop is on: an object raised off the bed goes back to it, and one under 0 is sunk into it. Turn Auto-Drop off (Move tool, or the right-click menu) to keep a height.
 The bake was stopped by another tool working on a mesh. The paint is as it was.

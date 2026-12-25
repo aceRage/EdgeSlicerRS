@@ -110,6 +110,9 @@ fn written(settings: &PrintSettings, speed_scaling: bool) -> String {
         paths: &paths,
         shelter: &[],
         below: &[],
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     };
     let flat = LayerProfiles::default();
@@ -313,6 +316,9 @@ fn without_contours_the_writer_lays_what_it_always_has() {
         paths: &paths,
         shelter: &[],
         below: &[],
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     };
     let settings = settings();

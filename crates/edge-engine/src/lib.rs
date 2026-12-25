@@ -17,6 +17,7 @@ mod bambu_tower;
 mod bed_slabs;
 mod brick;
 mod brim_ground;
+mod brim_groups;
 mod brim_widths;
 mod by_flow;
 mod by_object;

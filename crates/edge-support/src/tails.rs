@@ -79,9 +79,10 @@ pub(crate) fn find(job: &Job<'_>, wall_width: f64) -> Result<Tails, SupportError
             if index < ground {
                 continue;
             }
-            // On the bed, whatever is narrow.
+            // On a raft, whatever is narrow. What stands on the bed itself is
+            // not looked at there (`layer_id_start`).
             if index == ground {
-                if !large(one) {
+                if ground > 0 && !large(one) {
                     found.push(at);
                 }
                 continue;
