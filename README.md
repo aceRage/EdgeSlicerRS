@@ -7025,7 +7025,15 @@ start where the reference's do, at layers of 0.12 to 0.28 mm too, and
 travel is 2.94 m against 2.92. At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
 travel is 45 to 59% longer than the reference's: at 0.24 mm the sparse
 infill of its square column is joined from the other end, a mirror image
-of the reference's and as long. That is not followed.
+of the reference's and as long. That is not followed. On a square the
+arcs of the outline between the ends of the lines come in pairs as long
+as each other, and which of two is taken first is a matter of a few
+nanometres (6.616966 and 6.616975 mm there). Neither another first
+corner of the outline nor taking arcs 20 or 100 nm apart for equal gives
+the reference's pick. The same is behind the filament of Bambu Lab files
+that differ by 0.01% or so: on two 20 mm cubes with cross hatch on the
+H2D 12 of 100 layers have more or less infill, 1.4 mm of 882 in all,
+where a pair is joined another way.
 
 ### Top surfaces on slopes
 
