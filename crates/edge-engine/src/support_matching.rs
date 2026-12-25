@@ -1036,6 +1036,7 @@ fn lay(stage: &mut ObjectStage, matched: Matched) {
         let woven = std::mem::take(&mut stage.support_woven[index]);
         let leans = std::mem::take(&mut stage.support_leans[index]);
         let group = (stage.support_group.get_mut(index)).map(std::mem::take);
+        let owner = (stage.support_owner.get_mut(index)).map(std::mem::take);
         for (line, path) in lines.into_iter().enumerate() {
             let pieces = match of_line.remove(&line) {
                 Some(stretches) => (stretches.into_iter())
@@ -1055,6 +1056,9 @@ fn lay(stage: &mut ObjectStage, matched: Matched) {
                 stage.support_woven[index].push(woven[line]);
                 if let Some(group) = &group {
                     stage.support_group[index].push(group[line]);
+                }
+                if let Some(owner) = &owner {
+                    stage.support_owner[index].push(owner[line]);
                 }
             }
         }

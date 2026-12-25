@@ -607,3 +607,33 @@ fn moves(gcode: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+/// A G-code the engine would stop at is kept, with the reason, and may be
+/// mended or emptied.
+#[test]
+fn a_gcode_is_kept_as_it_is_typed() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |value: Value| {
+        ask(
+            &session,
+            "settings_set",
+            json!({ "project": id, "kind": "printer", "key": "machine_start_gcode", "value": value }),
+        )
+    };
+    let wrong = set("G28 ; {temprature}".into());
+    assert_eq!(wrong["set"]["machine_start_gcode"], "G28 ; {temprature}");
+    let why = wrong["refused"].as_str().unwrap();
+    assert!(why.contains("temprature"), "{why}");
+    let mended = set("G28 ; {layer_height}".into());
+    assert_eq!(mended["refused"], Value::Null);
+    let empty = set("".into());
+    assert_eq!(empty["set"]["machine_start_gcode"], "");
+    assert_eq!(
+        settled(&session).text("machine_start_gcode"),
+        Some(""),
+        "an empty G-code stands over the preset's"
+    );
+    let own = set(Value::Null);
+    assert_eq!(own["set"], json!({}));
+}

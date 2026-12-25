@@ -46,9 +46,6 @@ pub struct Loaded {
     /// For a project, what its objects' own settings of Bambu Studio's say
     /// that is not read here, a sentence each.
     pub unread: Vec<String>,
-    /// Whether anything to slice has a Precise Seam part, which is not
-    /// followed.
-    pub precise_seams: bool,
     /// For a project, each object on the plate by itself, for what depends
     /// on which object is which. Empty for a bare model, which is one object.
     pub objects: Vec<Mesh>,
@@ -700,7 +697,6 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         fuzzy_painted: Vec::new(),
         settings: None,
         unread: Vec::new(),
-        precise_seams: false,
         objects: Vec::new(),
         middles: Vec::new(),
         turns: Vec::new(),
@@ -805,7 +801,6 @@ pub(crate) fn placed(
         fuzzy_painted,
         settings,
         unread: unread_on_objects(project, plate),
-        precise_seams: project.has_precise_seams(plate),
         objects,
         middles,
         turns: project.instance_turns(plate),
@@ -996,7 +991,8 @@ impl Standing<'_> {
         }
         shift_meshes(self.objects.iter_mut().chain(self.negatives), x, y);
         for object in self.parts {
-            shift_meshes(object.parts.iter_mut(), x, y);
+            let helpers = object.helpers.iter_mut().map(|(_, mesh)| mesh);
+            shift_meshes(object.parts.iter_mut().chain(helpers), x, y);
             shift_triangles(
                 object.enforcers.iter_mut().chain(&mut object.blockers),
                 x,
@@ -1082,7 +1078,8 @@ impl Standing<'_> {
         }
         for (at, object) in self.parts.iter_mut().enumerate() {
             let middle = of(Some(at));
-            meshes(&mut object.parts.iter_mut(), middle);
+            let helpers = object.helpers.iter_mut().map(|(_, mesh)| mesh);
+            meshes(&mut object.parts.iter_mut().chain(helpers), middle);
             let seams = object.enforcers.iter_mut().chain(&mut object.blockers);
             triangles(&mut { seams }, middle);
         }

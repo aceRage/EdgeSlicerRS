@@ -704,6 +704,14 @@ fn height(args: &Value, key: &str) -> Result<Option<f64>, String> {
     }
 }
 
+/// The records of "Color Pattern..." of an object.
+fn found_patterns(model: &Model, object: u64) -> Vec<edge_engine::HeightPattern> {
+    (model.objects().iter())
+        .find(|held| held.id() == object)
+        .map(|held| held.height_patterns().to_vec())
+        .unwrap_or_default()
+}
+
 /// Sets `key` among a list of settings as kept, or takes it away.
 fn set_in(list: &mut Vec<(String, String)>, key: &str, value: Option<String>) {
     match (list.iter().position(|(held, _)| held == key), value) {
@@ -898,7 +906,18 @@ pub(crate) fn apply(
                         ranges.push(new_range(0.0, 2.0, &item.object_own, global));
                         "Add layers"
                     }
-                    None => return Ok(None),
+                    None => {
+                        // Every one a color pattern's, which has its own row:
+                        // a new one on the last (`layers_editing`).
+                        let patterns = found_patterns(model, object);
+                        if (ranges.iter()).any(|range| !edge_engine::pattern_owns(&patterns, range))
+                        {
+                            return Ok(None);
+                        }
+                        let last = ranges.len() - 1;
+                        add_after(&mut ranges, last, &item.object_own, global)?;
+                        "Add layers"
+                    }
                     Some(at) => {
                         add_after(&mut ranges, at, &item.object_own, global)?;
                         "Add height range"

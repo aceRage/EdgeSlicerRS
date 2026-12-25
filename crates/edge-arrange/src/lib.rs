@@ -8,6 +8,7 @@
 
 mod arranger;
 mod edges;
+mod fill;
 mod geom;
 mod item;
 mod outline;
@@ -17,6 +18,9 @@ mod rotation;
 mod subplex;
 
 pub use arranger::{LARGE_COST_TO_REJECT, arrange};
+pub use fill::{
+    FILL_CAP, FillObstacle, fill_bed, fill_estimate, fill_grid, fill_overshoot, fill_placed,
+};
 pub use geom::Bbox;
 pub use outline::{
     HIGH_LOW_COMPATIBLE, HIGH_TEMP, LOW_TEMP, SupportKind, UNDEFINED_TEMP,

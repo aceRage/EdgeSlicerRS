@@ -104,6 +104,7 @@ use std::{error::Error, fmt};
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
+pub use edge_3mf::{Band, Gap, GapUse, HeightPattern};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
@@ -119,7 +120,7 @@ pub use edge_mesh::boolean::InputError as BooleanInputError;
 pub use edge_mesh::boolean::Op as BooleanOp;
 /// Painting a mesh's triangles, and finding which one a line of sight
 /// meets, for the painting tools of whoever shows a model.
-pub use edge_mesh::{Mesh, raycast, remesh, selector, simplify};
+pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify};
 pub use edge_slice::layering::EditAction;
 pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
@@ -136,11 +137,16 @@ pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
-    EAR_RADIUS, FIRST_LATER_LAYER, FaceHit, FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME,
-    LayerSequence, Look, MAX_FILAMENTS, MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject,
-    ModelPlate, NEXT_COLOURS, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES,
-    PlateSettings, PlateStamp, Prepared, Reach, Saved, Saving, Shape, connector_mesh, open_edges,
-    own_settings, primitive_size, project_settings,
+    EAR_RADIUS, FILL_CAP, FIRST_LATER_LAYER, FaceHit, FillLayout, FillOptions, FillPlan,
+    FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
+    MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
+    ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
+    Saved, Saving, Shape, Sprayed, connector_mesh, open_edges, own_settings, primitive_size,
+    project_settings,
+};
+pub use model::{
+    Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,
+    pattern_changes, pattern_clashes, pattern_edits, pattern_owns, pattern_problem,
 };
 pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};

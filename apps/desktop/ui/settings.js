@@ -259,7 +259,7 @@ function unitFor(option, value) {
 // unit, a list (the page's own), a line of text, or a box of text.
 // `commit(value)` sets the option (null gives it back to the preset). A
 // process's "strings" are lines, a filament's or an extruder's one text.
-function settingsControl(book, option, id, commit) {
+function settingsControl(book, option, id, commit, gcode = false) {
   const field = el('span', { className: 'opt-field' });
   let read;
   let show;
@@ -290,10 +290,11 @@ function settingsControl(book, option, id, commit) {
   } else if (option.multiline || option.full_width || option.code || lines) {
     input = el('textarea', { id, spellcheck: false, rows: Math.max(2, Math.min(12, Math.round((option.height || 5) / 2))) });
     if (option.code || lines) input.classList.add('code');
-    input.addEventListener('change', () => commit(input.value === '' ? null : input.value));
+    // A G-code may be set empty over the preset's; anything else left empty goes back to it.
+    input.addEventListener('change', () => commit(input.value === '' && !gcode ? null : input.value));
     field.append(input);
     field.classList.add('wide');
-    show = (value, preset) => { input.value = value; input.placeholder = preset; };
+    show = (value, preset) => { input.value = value; input.placeholder = gcode ? '' : preset; };
   } else {
     const numeric = option.type === 'int' || option.type === 'float';
     const texty = option.type === 'string' || option.type === 'strings' || option.type === 'points' || option.type === 'point';
@@ -337,6 +338,14 @@ function settingsControl(book, option, id, commit) {
   return { field, input, show };
 }
 
+// The title of the group a setting stands in, which names a G-code better
+// than its label: the printer's and the filament's are both "Start G-code".
+function groupOf(book, key) {
+  const groups = book.data.pages.flatMap((page) => page.groups);
+  const group = groups.find((each) => each.lines.some((line) => line.keys.includes(key)));
+  return group ? group.title : key;
+}
+
 // A row for an option, named `name` (its key, or key#n of extruder n).
 // `label` is the line's own name for it, where it has one.
 function settingsRow(book, name, option, label = null) {
@@ -357,13 +366,15 @@ function settingsRow(book, name, option, label = null) {
     try {
       await setSettings(book, { key: name, value });
       say('');
+      if (gcode && value) await GcodeBox.warn(groupOf(book, baseKey(name)), value);
     } catch (refused) {
       showSettingsRow(book, name, { force: true });
       throw refused;
     }
   });
   reset.addEventListener('click', () => commit(null));
-  const control = FlowCurves.control(book, option, name, id, commit) || settingsControl(book, option, id, commit);
+  const gcode = GcodeBox.is(baseKey(name), option);
+  const control = FlowCurves.control(book, option, name, id, commit) || settingsControl(book, option, id, commit, gcode);
   const head = el('span', { className: 'opt-head' });
   // A filament's override: its tick box turns the filament's own value
   // on (starting from the value in force) and off ("nil").
@@ -379,6 +390,7 @@ function settingsRow(book, name, option, label = null) {
     head.append(tick);
   }
   head.append(labelNode, follow);
+  if (gcode) head.append(GcodeBox.button(baseKey(name), option, control.input, commit));
   row.append(head, control.field, reset);
   if (control.field.classList.contains('wide')) row.classList.add('wide');
   // The list is the page's own; made once the <select> stands in its row with its label.

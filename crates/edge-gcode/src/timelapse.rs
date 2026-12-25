@@ -1240,6 +1240,7 @@ mod tests {
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &[],
             islands: &[],

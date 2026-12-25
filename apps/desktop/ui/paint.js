@@ -31,6 +31,21 @@
   // SpreadEaseIn).
   const SPREAD = { speeds: [30, 60, 120, 240, 480], ring: 6, ease: 0.15, farthest: 1000 };
   const SPREAD_STOPS = [t('Slowest'), t('Slower'), t('Normal'), t('Faster'), t('Fastest')];
+  // "Airbrush" (AirbrushSession.hpp BrushSettings): what each setting starts
+  // at and its limits; the flow in percent, as the panel shows it.
+  const AIR = {
+    radius: { min: 0.5, max: 25, step: 0.5, start: 4 },
+    hardness: { min: 0, max: 1, step: 0.05, start: 0.3 },
+    flow: { min: 1, max: 100, step: 1, start: 20 },
+    grain: { min: 0.1, max: 3, step: 0.05, start: 1 },
+    seed: { min: 0, max: 999999 },
+    nozzle: { min: 0.1, max: 2 },
+  };
+  const NOZZLES = [0.2, 0.25, 0.4, 0.6, 0.8];
+  // The mark on the part of a block of what is being sprayed (spray.rs
+  // OVERLAY), and how opaque it is drawn (`airbrush_render_overlay`).
+  const OVERLAY = 0x80000000;
+  const OVER = { covered: 0.85, bare: 0.75 };
   const THRESHOLD_ANGLE = { min: 0, max: 90, step: 1 };
   const THRESHOLD_OVERLAP = { min: 0, max: 100, step: 1 };
   // TriangleSelectorGUI::enforcers_color, blockers_color; GLVolume::NEUTRAL_COLOR;
@@ -52,6 +67,7 @@
     height: 'M1.5,5.5h13M1.5,10.5h13M8,1.5v4M8,10.5v4M6,3.5l2-2l2,2M6,12.5l2,2l2-2',
     fill: 'M3,7.5l5-5l5,5l-5,5ZM13.5,10.5c0,1.5-1,2.5-1,2.5s-1-1-1-2.5l1-1.5Z',
     gap: 'M1.5,1.5h13v13h-13ZM6,6h4v4h-4Z',
+    airbrush: 'M2.2,13.8l1-3l6.3-6.3l2,2l-6.3,6.3ZM10.6,3.4l1.2-1.2l2,2l-1.2,1.2M2.5,2.5h0.01M5.5,2h0.01M3.8,4.6h0.01M2,6.2h0.01M6.4,4.2h0.01',
     spread: 'M8,6.5a1.5,1.5,0,1,0,0.01,0ZM8,3.6a4.4,4.4,0,1,0,0.01,0M8,1a7,7,0,1,0,0.01,0',
   };
 
@@ -89,7 +105,7 @@
     },
     color: {
       name: t('Color Painting'), size: t('Pen size'), shape: t('Tool type'),
-      tools: ['circle', 'sphere', 'triangle', 'height', 'fill', 'spread', 'gap'],
+      tools: ['circle', 'sphere', 'triangle', 'height', 'fill', 'spread', 'airbrush', 'gap'],
       keys: { c: 'circle', s: 'sphere', t: 'triangle', h: 'height', f: 'fill', g: 'gap' },
       left: null, right: null,
       // The filament's number in the step's name: the reference formats
@@ -99,10 +115,12 @@
     },
   };
   // The tools' own names (their tooltips in the reference).
-  const TOOL_NAMES = { circle: t('Circle'), sphere: t('Sphere'), triangle: t('Triangle'), height: t('Height Range'), fill: t('Fill'), spread: t('Spread'), gap: t('Gap Fill') };
-  const TOOL_TIPS = { spread: t('Spread: press and hold on the model. The colour grows over the surface from that point until you let go, and stops at edges sharper than the angle limit. Shift erases; Esc while holding cancels.') };
+  const TOOL_NAMES = { circle: t('Circle'), sphere: t('Sphere'), triangle: t('Triangle'), height: t('Height Range'), fill: t('Fill'), spread: t('Spread'), airbrush: t('Airbrush'), gap: t('Gap Fill') };
+  const TOOL_TIPS = { spread: t('Spread: press and hold on the model. The colour grows over the surface from that point until you let go, and stops at edges sharper than the angle limit. Shift erases; Esc while holding cancels.'), airbrush: t('Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.') };
   // What the buttons do while "Spread" is chosen.
   const SPREAD_ROWS = [[t('Hold left mouse button'), t('Spread')], [t('Shift+') + t('Left mouse button'), t('Erase')], [t('Esc'), t('Cancel the spread')], [t('Ctrl+') + t('Mouse wheel'), t('Smart fill angle')], [t('Alt+') + t('Mouse wheel'), t('Section view')]];
+
+  const AIR_ROWS = [[t('Hold or drag left mouse button'), t('Spray')], [t('Shift+') + t('Left mouse button'), t('Erase spray')], [t('Ctrl+') + t('Mouse wheel'), t('Radius')], [t('Esc'), t('Cancel what has not been baked yet')], [t('Alt+') + t('Mouse wheel'), t('Section view')]];
 
   const paint = {
     host: null,
@@ -152,7 +170,7 @@
       const placing = data.placings.find((one) => one.id === copy);
       if (!placing) return false;
       const filaments = this.host.filamentCount();
-      const open = { kind, project: project.id, copy, object: placing.object, objectId: data.objects[placing.object].id, parts: [], base: null, blocks: new Map(), palette: null, ready: false, states: [] };
+      const open = { kind, project: project.id, copy, object: placing.object, objectId: data.objects[placing.object].id, parts: [], base: null, blocks: new Map(), sprays: new Map(), palettes: new Map(), palette: null, ready: false, states: [] };
       this.open = open;
       this.hit = null;
       this.band = null;
@@ -162,6 +180,10 @@
         if (this.open !== open) return false;
         open.parts = opened.parts;
         if (kind === 'seam') this.autoStart(open, opened.auto);
+        if (kind === 'color') {
+          open.printer = opened.airbrush.printer;
+          this.takeAir(open, opened.airbrush.state);
+        }
         if (kind === 'supports') await this.thresholds(open, true);
         open.max = opened.max_state;
         this.host.say(`${KINDS[kind].name}: ${Math.round(opened.ms)} ms`, false);
@@ -309,6 +331,7 @@
       const r = this.stage.renderer;
       r.drop(open.base);
       for (const block of open.blocks.values()) r.drop(block);
+      this.dropSprays(open);
       if (open.palette) r.drop(open.palette);
       this.dropShapes();
       this.stage.scene.painting = null;
@@ -432,11 +455,21 @@
       while (at + 12 <= bytes.byteLength) {
         const [part, chunk, count] = [view.getUint32(at, true), view.getUint32(at + 4, true), view.getUint32(at + 8, true)];
         at += 12;
-        const key = `${part}:${chunk}`;
-        r.drop(open.blocks.get(key));
-        open.blocks.delete(key);
-        if (count) open.blocks.set(key, r.mesh(bytes.slice(at, at + count * 48), count * 3));
+        const over = part >= OVERLAY;
+        const blocks = over ? open.sprays : open.blocks;
+        const key = `${over ? part - OVERLAY : part}:${chunk}`;
+        r.drop(blocks.get(key));
+        blocks.delete(key);
+        if (count) blocks.set(key, r.mesh(bytes.slice(at, at + count * 48), count * 3));
         at += count * 48;
+      }
+      if (answer.spray) this.sprayColours(open, answer.spray);
+      if (answer.sprays === false) this.dropSprays(open);
+      if (answer.airbrush) {
+        this.takeAir(open, answer.airbrush);
+        // The paint is another: so is what it costs.
+        if (this.settings(open.kind).tool === 'airbrush') this.cost(open);
+        else open.cost = null;
       }
       this.hit = answer.hit;
       if (answer.band !== undefined) this.setBand(answer.band);
@@ -519,6 +552,7 @@
       this.stroke = { state, right, name: kind.step(erase, right, s.filament), from: [x, y], first: [x, y], painted: false };
       this.placeCursor();
       if (s.tool === 'spread') { this.spread(this.stroke, x, y); return true; }
+      if (s.tool === 'airbrush') { this.spray(this.stroke, x, y); return true; }
       this.queue(() => this.send({ op: 'paint', rays: [this.rayAt(x, y)], state }).then((answer) => {
         if (this.stroke && answer && answer.hit) this.stroke.painted = true;
       }));
@@ -585,8 +619,167 @@
       });
     },
 
-    // Escape while it is held: the paint as it was before the press, and no
-    // step of the history (`on_spread_escape`). True when one was held.
+    // ---- "Airbrush" (GLGizmoMmuSegmentationAirbrush.cpp) ----
+
+    // What it is set to, kept from one start of the app to the next as the
+    // reference keeps it (`BrushSettings::from_string`).
+    air() {
+      if (this.airKept) return this.airKept;
+      const read = Object.fromEntries((Prefs.get('airbrush_brush') || '').split(';').map((item) => item.split('=')).filter((pair) => pair.length === 2 && Number.isFinite(parseFloat(pair[1]))));
+      const number = (key, value) => (read[key] === undefined ? value : parseFloat(read[key]));
+      const within = (key, value) => Math.min(AIR[key].max, Math.max(AIR[key].min, value));
+      const nozzle = number('nozzle', 0);
+      this.airKept = {
+        radius: within('radius', number('radius', AIR.radius.start)), hardness: within('hardness', number('hardness', AIR.hardness.start)),
+        flow: within('flow', 100 * number('flow', AIR.flow.start / 100)), grain: within('grain', number('grain', AIR.grain.start)),
+        mix: number('mix', 1) !== 0, seed: Math.round(within('seed', number('seed', 0))), nozzle: nozzle > 0 ? within('nozzle', nozzle) : 0,
+      };
+      return this.airKept;
+    },
+
+    keepAir() {
+      const air = this.air();
+      const six = (value) => String(Number(value.toPrecision(6)));
+      const text = `radius=${six(air.radius)};hardness=${six(air.hardness)};flow=${six(air.flow / 100)};grain=${six(air.grain)};mix=${air.mix ? 1 : 0};seed=${air.seed}${air.nozzle > 0 ? `;nozzle=${six(air.nozzle)}` : ''}`;
+      if (Prefs.get('airbrush_brush') !== text) Prefs.set('airbrush_brush', text).catch((error) => this.host.say(error.message, true));
+    },
+
+    brush() {
+      const air = this.air();
+      return { ...air, flow: air.flow / 100 };
+    },
+
+    // The object's own grain, mix, seed and nozzle are the panel's
+    // (`airbrush_sync_from_model`).
+    takeAir(open, state) {
+      open.air = state;
+      if (state.settings) Object.assign(this.air(), state.settings);
+    },
+
+    // Pressed at (x, y): it sprays for as long as the button is held, along
+    // the way the pointer goes and, held still, by the clock.
+    spray(stroke, x, y) {
+      const open = this.open;
+      stroke.air = true;
+      const clock = () => performance.now() / 1000;
+      const alive = () => this.stroke === stroke && this.open === open;
+      const tick = () => {
+        if (!alive()) return;
+        this.queue(async () => {
+          if (!alive()) return;
+          const from = performance.now();
+          await this.send({ op: 'spray_hold', t: clock() });
+          setTimeout(tick, Math.min(100, Math.max(16, 1.5 * (performance.now() - from))));
+        });
+      };
+      const brush = this.brush();
+      this.queue(async () => {
+        const answer = await this.send({ op: 'spray', ray: this.rayAt(x, y), state: stroke.state, t: clock(), brush });
+        stroke.painted = Boolean(answer && answer.spray);
+        if (stroke.painted) tick();
+      });
+    },
+
+    // Let go, or its settings changed: baked by the session, then what the
+    // paint costs.
+    async bake(op, args = {}) {
+      const open = this.open;
+      if (!open) return;
+      open.baking = true;
+      this.airStatus();
+      try {
+        const answer = await this.send({ op, ...args });
+        if (answer && answer.done) open.baked = answer.baked;
+      } finally {
+        open.baking = false;
+      }
+      if (this.open === open) this.panel();
+    },
+
+    // Every sprayed part again with the settings as they are now
+    // (`airbrush_apply_params_to_object`).
+    rebake() {
+      this.keepAir();
+      if (this.open && this.open.air && this.open.air.settings) this.queue(() => this.bake('spray_settings', { brush: this.brush() }));
+    },
+
+    // The cost meter: asked for after each bake, and other change of the
+    // paint.
+    async cost(open) {
+      const data = this.host.data();
+      const placing = data && data.placings.find((one) => one.id === open.copy);
+      if (!placing) return;
+      open.costing = (open.costing || 0) + 1;
+      const mine = open.costing;
+      this.airStatus();
+      try {
+        const cost = await this.host.call('spray_cost', { project: open.project, copy: open.copy, matrix: placing.matrix });
+        if (this.open !== open || open.costing !== mine) return;
+        open.cost = cost;
+      } catch (error) {
+        if (this.open === open) this.host.say(error.message, true);
+      }
+      if (open.costing === mine) open.costing = 0;
+      this.airStatus();
+    },
+
+    // The lines under the settings that change while it works: the bake, and
+    // what the paint costs.
+    airStatus() {
+      const open = this.open;
+      const node = this.panelNode && this.panelNode.querySelector('.paint-status');
+      if (!open || !node) return;
+      const { el } = this.host;
+      const lines = [];
+      if (open.baking) lines.push(el('p', { className: 'edit-hint', textContent: t('Baking...') }));
+      if (open.cost) {
+        const { cost } = open;
+        const minutes = Math.round(cost.seconds / 60);
+        const long = minutes < 60 ? fmt(t('%ld min'), minutes) : fmt(t('%ld h %02ld min'), Math.floor(minutes / 60), String(minutes % 60).padStart(2, '0'));
+        const tips = [t("Filament changes, purge and swap time this object's paint adds, estimated after each bake.")];
+        if (open.baked && open.baked.tone !== null) tips.push(fmt(t('%1%%% of the sprayed area is above %2%%% coverage, where specks merge into a tone.'), open.baked.tone, open.baked.above));
+        if (cost.assumed) tips.push(t('The printer profile has no load/unload time; 60 s per change is assumed.'));
+        lines.push(el('p', { className: 'paint-cost', title: tips.join('\n'), textContent: fmt(t('%1% changes, ~%2% g purge, ~%3% swapping'), cost.changes, Math.round(cost.grams), long) }));
+      } else if (open.costing) lines.push(el('p', { className: 'edit-hint', textContent: t('Estimating...') }));
+      node.replaceChildren(...lines);
+    },
+
+    // The colours of what is being sprayed on a part: from the part's own to
+    // each filament's by how much is covered.
+    sprayColours(open, { part, filament, slots }) {
+      const { renderer } = this.stage;
+      const project = this.host.project();
+      const own = GL.Scene.filamentColour(project.colours, Math.max(filament, 1));
+      const colours = new Uint8Array(256 * 4);
+      const put = (mark, colour, alpha) => colours.set([...colour, alpha].map((c) => Math.round(c * 255)), mark * 4);
+      put(0, own, OVER.bare);
+      slots.forEach((slot, at) => {
+        const to = GL.Scene.filamentColour(project.colours, slot);
+        for (let level = 1; level <= 4; level += 1) put(5 * at + level, own.map((c, axis) => c + ((to[axis] - c) * level) / 4), OVER.covered);
+      });
+      if (!open.palettes.has(part)) open.palettes.set(part, renderer.palette(1));
+      renderer.setPalette(open.palettes.get(part), colours);
+    },
+
+    dropSprays(open) {
+      const { renderer } = this.stage;
+      for (const block of open.sprays.values()) renderer.drop(block);
+      for (const palette of open.palettes.values()) renderer.drop(palette);
+      open.sprays.clear();
+      open.palettes.clear();
+    },
+
+    // Escape while "Airbrush" or "Spread" is held: the paint as it was
+    // before the press, and no step of the history
+    // (`airbrush_cancel_pending`, `on_spread_escape`). True when one was held.
+    cancelHeld() {
+      const { stroke } = this;
+      if (!stroke || !stroke.air) return this.cancelSpread();
+      this.stroke = null;
+      this.queue(() => this.send({ op: 'spray_cancel' }).then(() => this.placeCursor()));
+      return true;
+    },
+
     cancelSpread() {
       const stroke = this.stroke;
       if (!stroke || !stroke.spread) return false;
@@ -631,6 +824,11 @@
       if (!stroke || !this.open) return;
       // A spread stays where it began.
       if (stroke.spread) { this.pointer = [x, y]; this.placeCursor(); return; }
+      if (stroke.air) {
+        this.pointer = [x, y];
+        this.queue(() => this.send({ op: 'spray_move', ray: this.rayAt(x, y), t: performance.now() / 1000 }), true);
+        return;
+      }
       const s = this.settings(this.open.kind);
       if (['circle', 'sphere', 'triangle', 'height'].includes(s.tool)) {
         if (s.vertical) x = stroke.first[0];
@@ -660,6 +858,7 @@
       if (!stroke) return;
       this.stroke = null;
       this.placeCursor();
+      if (stroke.air) { this.queue(() => (stroke.painted ? this.bake('spray_end') : null)); return; }
       this.queue(() => this.send({ op: 'commit', name: stroke.name, state: stroke.state }).then(() => this.panel()));
     },
 
@@ -678,6 +877,12 @@
         const step = (limits, key) => { s[key] = Math.round(Math.min(limits.max, Math.max(limits.min, s[key] + (up ? limits.step : -limits.step))) * 100) / 100; };
         if (s.tool === 'height') step(HEIGHT, 'height');
         else if (s.tool === 'circle' || s.tool === 'sphere') step(RADIUS, 'radius');
+        else if (s.tool === 'airbrush') {
+          if (this.stroke) return true;
+          const air = this.air();
+          air.radius = Math.min(AIR.radius.max, Math.max(AIR.radius.min, up ? air.radius * 1.1 : air.radius / 1.1));
+          this.keepAir();
+        }
         else if (s.tool === 'fill') {
           step(ANGLE, 'angle');
           if (this.pointer) this.queue(() => this.send({ op: 'hover', ray: this.rayAt(...this.pointer), force: true }));
@@ -767,16 +972,16 @@
       const kind = KINDS[open.kind];
       const s = this.settings(open.kind);
       const rows = [el('h3', { textContent: kind.name })];
-      const field = (label, limits, key, unit, changed, { title = '', off = false, dim = false } = {}) => {
-        const range = el('input', { type: 'range', min: String(limits.min), max: String(limits.max), step: String(limits.step / 4), value: String(s[key]) });
+      const field = (label, limits, key, unit, changed, { title = '', off = false, dim = false, of = s } = {}) => {
+        const range = el('input', { type: 'range', min: String(limits.min), max: String(limits.max), step: String(limits.step / 4), value: String(of[key]) });
         range.setAttribute('aria-label', label);
-        const number = el('input', { type: 'number', min: String(limits.min), max: String(limits.max), step: String(limits.step), value: String(Math.round(s[key] * 100) / 100) });
+        const number = el('input', { type: 'number', min: String(limits.min), max: String(limits.max), step: String(limits.step), value: String(Math.round(of[key] * 100) / 100) });
         number.setAttribute('aria-label', label);
         const set = (value) => {
           if (!Number.isFinite(value)) return;
-          s[key] = Math.min(limits.max, Math.max(limits.min, value));
-          range.value = String(s[key]);
-          number.value = String(Math.round(s[key] * 100) / 100);
+          of[key] = Math.min(limits.max, Math.max(limits.min, value));
+          range.value = String(of[key]);
+          number.value = String(Math.round(of[key] * 100) / 100);
           this.placeCursor();
           if (changed) changed();
           this.stage.frame();
@@ -838,6 +1043,8 @@
         if (open.kind !== 'color' || s.edge) rows.push(field(t('Smart fill angle'), ANGLE, 'angle', '°', () => this.queue(() => this.send({ op: 'unmark' }))));
       } else if (s.tool === 'spread') {
         rows.push(...this.spreadRows(field, check));
+      } else if (s.tool === 'airbrush') {
+        rows.push(...this.airRows(field));
       } else if (s.tool === 'gap') {
         rows.push(field(t('Gap area'), GAP, 'gap', 'mm²', () => this.gapChanged()));
       }
@@ -868,7 +1075,7 @@
       // "Vertical" and "Horizontal" hold a drag to a line: the colour
       // gizmo's for every tool, the support gizmo's for its brushes, the
       // seam gizmo's "Vertical" alone.
-      if ((open.kind === 'color' && s.tool !== 'spread') || (open.kind === 'supports' && ['circle', 'sphere'].includes(s.tool))) {
+      if ((open.kind === 'color' && !['spread', 'airbrush'].includes(s.tool)) || (open.kind === 'supports' && ['circle', 'sphere'].includes(s.tool))) {
         rows.push(el('div', { className: 'paint-checks' },
           check(t('Vertical'), 'vertical', () => { if (s.vertical) s.horizontal = false; this.panel(); }),
           check(t('Horizontal'), 'horizontal', () => { if (s.horizontal) s.vertical = false; this.panel(); })));
@@ -889,7 +1096,7 @@
       if (open.kind === 'seam') rows.push(this.autoSection(field, check));
       // What the buttons and keys do (`show_tooltip_information`).
       const help = el('div', { className: 'paint-help' });
-      for (const [keys, what] of s.tool === 'spread' ? SPREAD_ROWS : kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
+      for (const [keys, what] of { spread: SPREAD_ROWS, airbrush: AIR_ROWS }[s.tool] || kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
       rows.push(help);
       const foot = el('div', { className: 'paint-foot' });
       if (s.tool === 'gap') {
@@ -911,6 +1118,7 @@
       }
       const focused = node.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
       node.replaceChildren(...rows);
+      this.airStatus();
       if (focused) {
         const again = [...node.querySelectorAll('[aria-label]')].find((one) => one.getAttribute('aria-label') === focused);
         if (again) again.focus();
@@ -958,6 +1166,92 @@
           box(t('Relative to seed'), kept.fromSeed, 'spread_paint_relative_to_seed', t('Measure the angle limit against the face you pressed on instead of against each neighbouring face, so the colour stays on surfaces that face about the same way.')));
       }
       rows.push(box(t('Keep existing paint'), kept.keep, 'spread_paint_keep_existing', t('Only paint unpainted areas and leave other colours as they are. Faces painted completely in another colour stop the spread; a painted line thinner than one mesh triangle does not.')));
+      return rows;
+    },
+
+    // "Airbrush"'s fields (`airbrush_render_panel`): how it sprays, then what
+    // it is baked with, which bakes the object again once let go.
+    airRows(field) {
+      const { open } = this;
+      const { el } = this.host;
+      const air = this.air();
+      const slide = (label, key, unit, title, bakes) => {
+        const row = field(label, AIR[key], key, unit, null, { title, of: air });
+        row.addEventListener('change', () => { if (bakes) { this.rebake(); this.panel(); } else this.keepAir(); });
+        return row;
+      };
+      const short = (value) => String(Number(value.toPrecision(2)));
+      const { printer } = open;
+      const nozzle = air.nozzle > 0 ? air.nozzle : printer > 0 ? printer : 0.4;
+      // What a nozzle prints cleanly on walls (`airbrush_floors_for_nozzle`).
+      const clean = Math.max(0.1, 1.5 * nozzle);
+      const tips = [fmt(t('Speck size, on every face. A %1% mm nozzle prints specks of about %2% mm or more cleanly; finer specks may merge or pit the surface.'), short(nozzle), clean.toFixed(2))];
+      if (air.nozzle > 0 && printer > 0 && Math.abs(air.nozzle - printer) > 1e-3) tips.push(fmt(t('Painted for a %1% mm nozzle; the selected printer has %2% mm.'), short(air.nozzle), short(printer)));
+
+      const choose = el('select', {});
+      choose.setAttribute('aria-label', t('Printer Nozzle Diameter'));
+      const known = NOZZLES.find((one) => Math.abs(one - air.nozzle) < 1e-4);
+      const custom = air.nozzle > 0 && known === undefined;
+      choose.append(el('option', { value: 'auto', textContent: printer > 0 ? fmt(t('Auto (%1% mm)'), short(printer)) : t('Auto'), selected: !(air.nozzle > 0) }));
+      for (const one of NOZZLES) choose.append(el('option', { value: String(one), textContent: `${one} ${t('mm')}`, selected: one === known }));
+      choose.append(el('option', { value: 'custom', textContent: t('Custom'), selected: custom || this.customNozzle }));
+      choose.addEventListener('change', () => {
+        this.customNozzle = choose.value === 'custom';
+        air.nozzle = choose.value === 'auto' ? 0 : choose.value === 'custom' ? nozzle : Number(choose.value);
+        this.rebake();
+        this.panel();
+      });
+      const set = (key, value) => {
+        if (!Number.isFinite(value)) return;
+        air[key] = Math.min(AIR[key].max, Math.max(AIR[key].min, value));
+        this.rebake();
+        this.panel();
+      };
+      const picks = el('span', { className: 'paint-pick' }, choose);
+      if (custom || (this.customNozzle && air.nozzle > 0)) {
+        const own = el('input', { type: 'number', min: String(AIR.nozzle.min), max: String(AIR.nozzle.max), step: '0.05', value: String(air.nozzle) });
+        own.setAttribute('aria-label', t('Custom'));
+        own.addEventListener('change', () => set('nozzle', Number(own.value) || nozzle));
+        picks.append(el('span', { className: 'unit' }, own, ` ${t('mm')}`));
+      }
+      const mix = el('input', { type: 'checkbox', checked: air.mix });
+      mix.addEventListener('change', () => { air.mix = mix.checked; this.rebake(); });
+      const seed = el('input', { type: 'number', min: String(AIR.seed.min), max: String(AIR.seed.max), step: '1', value: String(air.seed) });
+      seed.setAttribute('aria-label', t('Seed'));
+      seed.addEventListener('change', () => set('seed', Math.round(Number(seed.value))));
+      const button = (label, title, go) => {
+        const node = el('button', { type: 'button', textContent: label, title });
+        node.addEventListener('click', go);
+        return node;
+      };
+      const rows = [
+        slide(t('Radius'), 'radius', 'mm', ''),
+        slide(t('Hardness'), 'hardness', '', t('How sharp the edge of the spray is: 0 fades out from the centre, 1 is an even disc.')),
+        slide(t('Flow'), 'flow', '%', t('How much colour one pass lays down. Holding still or going over an area again builds it up.')),
+        el('hr', {}),
+        slide(t('Grain'), 'grain', 'mm', tips.join('\n'), true),
+      ];
+      if (air.grain < clean - 1e-3) rows.push(el('p', { className: 'warn', textContent: fmt(t('Finer than a %1% mm nozzle prints cleanly'), short(nozzle)) }));
+      rows.push(
+        el('div', { className: 'paint-row', title: t('The nozzle the grain is chosen for. Auto uses the selected printer. Pick another diameter when you paint the model for a different printer; it is saved with the part. Slicing always uses the real nozzle and warns when the grain is finer than it prints.') },
+          el('span', { className: 'edit-label', textContent: t('Printer Nozzle Diameter') }), picks),
+        el('label', { className: 'edit-check', title: t('Smooth fades on walls and slopes print as layer-alternating mixed filaments (25/50/75%) when the project has matching ones. Tops and bottoms always get specks only.') }, mix, ` ${t('Mix steps on walls')}`),
+        el('div', { className: 'paint-row' }, el('span', { className: 'edit-label', textContent: t('Seed') }),
+          el('span', { className: 'paint-pick' }, el('span', { className: 'unit' }, seed), button(t('Reroll'), t('A new random pattern of specks for the same spray.'), () => set('seed', 1 + Math.floor(Math.random() * AIR.seed.max))))));
+      const state = open.air || {};
+      if (state.stuck) {
+        rows.push(el('p', { className: 'warn', textContent: state.stuck === 'mesh' ? t("This part's mesh changed since its last airbrush bake.") : t("This part's paint was edited in an older version, so the bake cannot keep those edits.") }));
+      }
+      if (state.stuck || state.touched) {
+        const foot = el('div', { className: 'paint-foot' }, button(t('Reset to spray'), state.stuck
+          ? t('Bake the spray again. Edits made with other tools where the spray reaches are replaced; edits elsewhere stay.')
+          : t('Edits made with other tools (fill, brush, eraser...) where the spray reaches are kept when the spray is baked; only new spray strokes go on top of them. This bakes the spray again and replaces those edits; edits elsewhere stay.'),
+        () => this.queue(() => this.bake('spray_reset'))));
+        if (state.stuck) foot.append(button(t('Discard spray'), t('Drop the spray that has not been baked yet and leave the paint as it is.'), () => this.queue(() => this.send({ op: 'spray_cancel' }).then(() => this.panel()))));
+        rows.push(foot);
+      }
+      rows.push(el('div', { className: 'paint-status', role: 'status' }));
+      if (!open.cost && !open.costing && open.ready) this.cost(open);
       return rows;
     },
 
@@ -1055,6 +1349,12 @@
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(-1, -2);
       for (const block of open.blocks.values()) r.drawMesh(block, frame, placing.matrix, { palette: open.palette, clip });
+      // What is being sprayed, over the paint.
+      if (open.sprays.size) {
+        r.blend(true);
+        for (const [key, block] of open.sprays) r.drawMesh(block, frame, placing.matrix, { palette: open.palettes.get(Number(key.split(':')[0])), clip });
+        r.blend(false);
+      }
       gl.disable(gl.POLYGON_OFFSET_FILL);
       this.drawCursor(frame);
     },
@@ -1104,6 +1404,13 @@
         const colour = this.stroke ? (this.stroke.state === 0 ? CURSOR.hover : this.stroke.right ? CURSOR.right : CURSOR.left) : CURSOR.hover;
         r.blend(true);
         r.drawMesh(this.sphere(), frame, M.chain(M.translation(...this.hit.point), M.scaling(s.radius, s.radius, s.radius)), { tint: colour });
+        r.blend(false);
+      }
+      // A faint ball of the spray's radius.
+      if (s.tool === 'airbrush' && this.hit) {
+        const { radius } = this.air();
+        r.blend(true);
+        r.drawMesh(this.sphere(), frame, M.chain(M.translation(...this.hit.point), M.scaling(radius, radius, radius)), { tint: [0, 0, 0, 0.18] });
         r.blend(false);
       }
       // How far a spread may go, from where it began.

@@ -52,6 +52,9 @@
      are --text-1, its comment and number --text-3). 9.6 : 1 on the
      overlay. */
   --code-command: #e2c66c;
+  --code-name: #5cc9bd;
+  --code-word: #c79bf2;
+  --code-text: #e39a7c;
 
   --focus: #ff7d38;
   --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.55);
@@ -162,6 +165,9 @@
     --ok: #1a7f45;
 
     --code-command: #775400;     /* 6.9 : 1 on white */
+    --code-name: #00695f;
+    --code-word: #7a35a8;
+    --code-text: #9c3a17;
 
     --focus: #c2410c;
     --shadow-float: 0 8px 24px rgba(20, 26, 36, 0.18);

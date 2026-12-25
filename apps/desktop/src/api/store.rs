@@ -86,6 +86,10 @@ pub struct Data {
     /// `enable_rotation_fff` and `_fff_seq_print`,
     /// `allow_multi_materials_on_same_plate`, `avoid_extrusion_cali_region`.
     pub arrange: BTreeMap<String, String>,
+    /// What "Fill bed with copies" was last filled with, under the
+    /// reference's keys in its `fill_bed` section (FillBedDialog.cpp
+    /// `save_to_config`).
+    pub fill_bed: BTreeMap<String, String>,
     /// The page's own layout (`layout` in the file, [`super::layout`]):
     /// the sidebar's width as it was dragged, none for its usual width.
     pub sidebar_width: Option<u32>,
@@ -254,12 +258,17 @@ impl Data {
             numbered.sort_by_key(|(at, _)| *at);
             data.recent_projects = numbered.into_iter().map(|(_, path)| path).collect();
         }
-        if let Some(arrange) = root.get("arrange").and_then(Value::as_object) {
-            data.arrange = arrange
-                .iter()
-                .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-                .collect();
-        }
+        let section = |name: &str| -> BTreeMap<String, String> {
+            (root
+                .get(name)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten())
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect()
+        };
+        data.arrange = section("arrange");
+        data.fill_bed = section("fill_bed");
         if let Some(layout) = root.get("layout") {
             data.sidebar_width = layout
                 .get("sidebar_width")
@@ -331,6 +340,7 @@ impl Data {
             "printers",
             "recent_projects",
             "arrange",
+            "fill_bed",
             "layout",
         ] {
             root.remove(known);
@@ -406,6 +416,9 @@ impl Data {
         root.insert("recent_projects".into(), Value::Object(recent));
         if !self.arrange.is_empty() {
             root.insert("arrange".into(), json!(self.arrange));
+        }
+        if !self.fill_bed.is_empty() {
+            root.insert("fill_bed".into(), json!(self.fill_bed));
         }
         if let Some(filaments) = &self.filaments {
             let section: Map<String, Value> = filaments

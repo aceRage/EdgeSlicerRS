@@ -40,8 +40,8 @@
 //!   other covers whole, taken away) is said as such ([`BooleanFailure::Empty`])
 //!   and changes nothing, in the reference's words (since
 //!   aceRage/EdgeSlicer#1005);
-//! - the airbrush paint the reference carries onto the result
-//!   (`airbrush_carry_field`) is not, as this engine has no airbrush.
+//! - the airbrush field the reference carries onto the result
+//!   (`airbrush_carry_field`) is not: it is let go.
 
 use std::sync::Arc;
 

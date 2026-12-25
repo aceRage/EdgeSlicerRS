@@ -348,7 +348,12 @@ pub(crate) struct ModelLayering {
 }
 
 impl crate::Model {
-    fn model_layering(&self, settings: &Settings, object: u64) -> Result<ModelLayering, Failure> {
+    fn model_layering(
+        &self,
+        settings: &Settings,
+        object: u64,
+        with_ranges: bool,
+    ) -> Result<ModelLayering, Failure> {
         let at = self.object_at(object)?;
         let held = &self.objects()[at];
         let transform = held
@@ -362,8 +367,13 @@ impl crate::Model {
         for vertex in &mut mesh.vertices {
             vertex[2] -= floor;
         }
+        // Its layers end where the slice ends them.
+        let seen = f64::from(high[2]);
+        let top = held.cut_top().filter(|top| (top - seen).abs() < 1e-4);
+        let height = top.unwrap_or(seen) - f64::from(floor);
         let own = held.settings();
-        let ranges = held.layer_ranges();
+        let mut ranges = held.layer_ranges();
+        ranges.retain(|_| with_ranges);
         let ranges: Vec<RangeOf<'_>> = ranges
             .iter()
             .map(|range| (range.min_z, range.max_z, range.settings.as_slice()))
@@ -381,7 +391,7 @@ impl crate::Model {
             &held.shape().filaments(),
             &ranges,
             file.as_deref(),
-            f64::from(high[2] - floor),
+            height,
             true,
         )?;
         let own_profile = file
@@ -402,7 +412,7 @@ impl crate::Model {
             object,
             own_profile,
             ..
-        } = self.model_layering(settings, object)?;
+        } = self.model_layering(settings, object, true)?;
         let params = object.params;
         Ok(ObjectLayers {
             layer_height: params.layer_height,
@@ -424,6 +434,23 @@ impl crate::Model {
         })
     }
 
+    /// The layers an object is laid in without its height ranges: what the
+    /// edges of a "Color Pattern..." are moved to (GUI_ObjectHeightPattern.cpp
+    /// `hpo_geometry`).
+    pub fn pattern_grid(
+        &self,
+        settings: &Settings,
+        object: u64,
+    ) -> Result<crate::PatternGrid, Failure> {
+        let ModelLayering { object, .. } = self.model_layering(settings, object, false)?;
+        let layers = layering::object_layers(&object.params, &object.profile, object.precise_z);
+        Ok(crate::PatternGrid {
+            layer_height: object.params.layer_height,
+            tops: layers.into_iter().map(|(_, top)| top).collect(),
+            height: object.params.height,
+        })
+    }
+
     /// Changes an object's profile as the "Variable layer height" tool
     /// does (GLCanvas3D.cpp `reset_layer_height_profile`,
     /// `adaptive_layer_height_profile`, `smooth_layer_height_profile`,
@@ -440,7 +467,7 @@ impl crate::Model {
             object: held,
             own_profile,
             mesh,
-        } = self.model_layering(settings, object)?;
+        } = self.model_layering(settings, object, true)?;
         let params = held.params;
         let profile = match edit {
             ProfileEdit::Reset => {
@@ -1148,6 +1175,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let mut supports = Vec::with_capacity(count);
     let mut support_islands = Vec::with_capacity(count);
     let mut support_group = Vec::with_capacity(count);
+    let mut support_owner = Vec::with_capacity(count);
     let mut support_filament = Vec::with_capacity(count);
     let mut support_leans = Vec::with_capacity(count);
     let mut support_woven = Vec::with_capacity(count);
@@ -1196,7 +1224,8 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         let (mut model, mut under, mut shelters, mut support) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut on_support: Vec<ExPolygon> = Vec::new();
-        let (mut support_by, mut islands_of) = (Vec::new(), Vec::new());
+        let (mut support_by, mut support_of) = (Vec::new(), Vec::new());
+        let mut islands_of = Vec::new();
         let (mut support_in, mut leans, mut woven) = (Vec::new(), Vec::new(), Vec::new());
         for &(group, index) in members {
             let stage = &stages[group];
@@ -1237,6 +1266,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             shelters.extend(stage.shelter[index].iter().cloned());
             support.extend(stage.supports[index].iter().cloned());
             support_by.extend(stage.support_group[index].iter().copied());
+            support_of.extend(stage.support_owner[index].iter().copied());
             support_in.extend(stage.support_filament[index].iter().copied());
             leans.extend(stage.support_leans[index].iter().cloned());
             woven.extend(stage.support_woven[index].iter().copied());
@@ -1311,6 +1341,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         }
         supports.push(support);
         support_group.push(support_by);
+        support_owner.push(support_of);
         support_filament.push(support_in);
         support_leans.push(leans);
         support_woven.push(woven);
@@ -1440,7 +1471,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_filament,
         support_leans,
         support_woven,
-        support_owner: Vec::new(),
+        support_owner,
         cutting: Default::default(),
         matching: None,
         support: first.support,

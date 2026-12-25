@@ -9,7 +9,7 @@
 //! it: pieces in one list, each split one with its children, corners
 //! shared between pieces that meet, so that a side split in one triangle
 //! is split at the same point in its neighbour. What is left out of the
-//! reference: its Airbrush (one of EdgeSlicer's own tools),
+//! reference: its Airbrush (which has a module of its own, [`crate::airbrush`]),
 //! `remap_painting` (carrying paint onto another mesh) and the debug
 //! drawing.
 

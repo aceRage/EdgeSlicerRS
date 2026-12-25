@@ -326,7 +326,7 @@ const Menu = (() => {
   function paste() {
     const edit = editor();
     if (!edit || state.tab !== 'prepare' || !clip.copies.length || clip.project !== activeId()) return false;
-    edit.clone(clip.copies, true);
+    edit.paste(clip.copies);
     return true;
   }
 
@@ -422,7 +422,7 @@ const Menu = (() => {
       case 'edit.delete_all': return deleteAll();
       case 'edit.clone':
         if (!edit || !scene || state.tab !== 'prepare' || !scene.selection().size || edit.partMode()) return false;
-        return go(() => edit.clone([...scene.selection()]));
+        return go(() => window.LayingOut.clone([...scene.selection()]));
       case 'edit.duplicate_plate': {
         const project = state.project;
         if (!edit || !project || state.tab !== 'prepare') return false;

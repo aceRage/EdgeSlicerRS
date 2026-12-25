@@ -42,6 +42,7 @@ mod layer_time;
 mod overhang;
 mod pause;
 mod pre_heating;
+mod precise_seam;
 mod priming;
 mod print_mode;
 mod scarf;
@@ -98,6 +99,7 @@ pub use flow_table::FlowTable;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
 pub use pre_heating::PreHeating;
+pub use precise_seam::{PreciseSeam, SeamHelper, Troubles as SeamTroubles};
 pub use priming::{PrimedFilament, PrimedRam, Priming};
 pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
@@ -152,6 +154,13 @@ impl From<io::Error> for GcodeError {
     fn from(error: io::Error) -> Self {
         error.downcast::<Self>().unwrap_or_else(Self::Io)
     }
+}
+
+/// What the parts that place seams could not be worked out for.
+fn helper_error(error: edge_clip::ClipError) -> GcodeError {
+    GcodeError::Unsupported(format!(
+        "a Precise Seam part could not be followed ({error})"
+    ))
 }
 
 /// What the timelapse photo's spot picker could not work out.
@@ -284,6 +293,11 @@ pub struct Layer<'a> {
     /// regions' settings, as `region` is one, or none for the filament's
     /// own. Empty for the filament's own throughout.
     pub support_own: &'a [Option<usize>],
+    /// The copy each of `support`'s lines holds up, by its place among the
+    /// plate's labels. Supports reach past their copy's outline and into
+    /// others', so where they lie does not tell; a line without one (a
+    /// stretch of brim) goes by that all the same.
+    pub support_of: &'a [Option<usize>],
     /// What the layer's supports cover, in every filament: a move to a
     /// line of a support's body that stays within one piece of it skips
     /// retraction (GCode.cpp `needs_retraction`, `support_islands`). One to
@@ -408,6 +422,9 @@ pub struct Summary {
     pub tool_changes: usize,
     /// Sparse infill laid so fast that the printer may vibrate.
     pub vibrates: Vibrates,
+    /// What stood in the way of the parts that place seams
+    /// (`precise_seam.rs`).
+    pub seam_troubles: SeamTroubles,
 }
 
 pub use cooling::AuxiliaryFan;
@@ -736,12 +753,12 @@ pub fn planned_seams(
     contours: &Contours<'_>,
     settings: &[PrintSettings],
     object: usize,
-) -> Vec<Vec<PlannedSeam>> {
+) -> Result<Vec<Vec<PlannedSeam>>, GcodeError> {
     let Some(first) = layers
         .first()
         .and_then(|layer| settings.get(layer.filament))
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let profiles = if contours.layers.len() == layers.len() {
         contours.layers
@@ -751,9 +768,8 @@ pub fn planned_seams(
     let walls = simplify::Thinned::walls(layers, settings, profiles);
     let layers = &walls.layers(layers, 0)[..];
     let (groups, _) = physical(layers, &first.plate.by_object);
-    seam_plan::Plan::timed(layers, &groups, settings, scene)
-        .0
-        .outer_seams(object)
+    let (plan, _) = seam_plan::Plan::timed(layers, &groups, settings, scene)?;
+    Ok(plan.outer_seams(object))
 }
 
 /// [`write_timed`] once over; nothing is written where the layers are only
@@ -1156,7 +1172,7 @@ fn pass(
         curled,
         seams: {
             let started = Instant::now();
-            let (plan, measured) = seam_plan::Plan::timed(layers, &groups, settings, scene);
+            let (plan, measured) = seam_plan::Plan::timed(layers, &groups, settings, scene)?;
             (timings.visibility, timings.joints) = measured;
             timings.seams = started.elapsed();
             plan
@@ -1181,6 +1197,7 @@ fn pass(
         photos,
     };
     let several = layers.iter().any(|layer| layer.filament > 0);
+    writer.state.summary.seam_troubles = writer.seams.troubles;
     writer.preamble(several)?;
     // "PA Line" draws its lines in place of the objects' layers (GCode.cpp
     // `_do_export`, `Calib_PA_Line`): the spaghetti detector is not opened
@@ -6949,10 +6966,13 @@ impl Writer<'_> {
                     // (GCode.cpp `travel_to` asks `needs_retraction`
                     // again of the travel it planned).
                     let mut sheltered = false;
+                    // On the way to a wall the filament is always pulled
+                    // back ("need retract when long moving to print
+                    // perimeter to avoid dropping of material").
                     let asked = if self.state.routing.kind == Kind::Support {
                         path.role == Role::Support
                     } else {
-                        self.settings.reduce_infill_retraction
+                        self.settings.reduce_infill_retraction && !is_wall(path.role)
                     };
                     if asked && let Some(at) = self.state.position {
                         // A straight move as a way round: the areas
@@ -10370,6 +10390,17 @@ fn run_reversible(run: &[&ExtrusionPath]) -> bool {
     !hooked
 }
 
+/// Whether a line is laid as a wall (ExtrusionEntity.hpp `is_perimeter`).
+fn is_wall(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Perimeter
+            | Role::ExternalPerimeter
+            | Role::OverhangPerimeter
+            | Role::OverSupportPerimeter
+    )
+}
+
 /// Whether a line lies beside a wall with nothing between them.
 fn lies_against(line: &ExtrusionPath, wall: &ExtrusionLoop) -> bool {
     let reach = 0.6 * (line.flow.width + wall.flow.width);
@@ -10547,11 +10578,12 @@ impl CopyShares {
                 _ => labels::brim_owner(copies, around),
             })
             .collect();
-        let support = (layer.support.iter())
-            .map(|line| {
-                line.points
-                    .first()
-                    .map_or(0, |at| labels::owner(copies, *at))
+        let support = (layer.support.iter().enumerate())
+            .map(|(line, path)| {
+                let told = layer.support_of.get(line).copied().flatten();
+                told.filter(|copy| *copy < copies.len()).unwrap_or_else(|| {
+                    (path.points.first()).map_or(0, |at| labels::owner(copies, *at))
+                })
             })
             .collect();
         let islands: Vec<usize> = (layer.islands.iter())

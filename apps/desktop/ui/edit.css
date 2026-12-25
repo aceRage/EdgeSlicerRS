@@ -137,6 +137,18 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 .shape-size { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .shape-size .unit { width: 132px; }
 
+/* ---- copies: "Clone", "Fill bed with copies" (laying-out.js) ---- */
+
+#clone-dialog { width: min(360px, calc(100vw - 32px)); }
+#fill-dialog { width: min(420px, calc(100vw - 32px)); }
+#clone-dialog .aside { margin-right: auto; }
+#clone-count { width: 96px; }
+.fill-fields { display: flex; flex-direction: column; gap: var(--space-2); }
+dialog label.fill-row { display: flex; flex-direction: row; align-items: center; color: var(--text); justify-content: space-between; gap: var(--space-3); }
+.fill-row .unit { width: 132px; }
+.fill-said { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-3); }
+.fill-said p { margin: 0; }
+
 /* ---- a plate as a plate (plates.js) ---- */
 
 /* The plate's own tools beside the plate shown, at its far right corner,
@@ -345,3 +357,83 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-font-sample { height: 20px; display: flex; align-items: center; justify-content: flex-end; overflow: hidden; }
 .text-font-sample .text-sample { height: 18px; max-width: 120px; fill: currentColor; }
 .text-skipped { margin: 0; font-size: var(--size-small); }
+
+/* A part's support group after its name, and the window "Support groups"
+   (support-groups.js), which leaves the object list free. */
+.obj-group { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: var(--size-small); }
+.groups-panel {
+  position: absolute;
+  z-index: calc(var(--z-overlay) + 1);
+  left: var(--stage-left);
+  right: var(--stage-inset);
+  bottom: calc(var(--stage-inset) + var(--control-m) + var(--space-3));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 1040px;
+  max-height: min(420px, calc(100% - 140px));
+  margin-inline: auto;
+  padding: var(--space-3);
+}
+.groups-panel h3 { margin: 0; }
+.groups-panel .set-note { margin: 0; }
+.groups-panel > .table-scroll { flex: 0 1 auto; min-height: 72px; overflow: auto; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); }
+.groups-panel .data-table { min-width: 860px; }
+.groups-panel .data-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.groups-panel .data-table td input { width: 100%; height: var(--control-s); }
+.groups-panel .data-table tr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.groups-notices { overflow-y: auto; color: var(--warn); font-size: var(--size-label); }
+.groups-notices:empty { display: none; }
+.groups-notices p { margin: 0 0 2px; overflow-wrap: anywhere; }
+.groups-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.groups-foot .grow { flex: 1; }
+
+/* "Color Pattern..." (color-pattern.js): beside the scene, which shows the
+   bands on the object meanwhile. */
+.pattern-panel {
+  position: absolute;
+  z-index: calc(var(--z-overlay) + 1);
+  top: var(--stage-inset);
+  right: var(--stage-inset);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(500px, calc(100% - 2 * var(--stage-inset)));
+  max-height: calc(100% - 2 * var(--stage-inset));
+  padding: var(--space-3);
+  overflow-y: auto;
+}
+.pattern-panel header { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.pattern-panel header .set-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pattern-panel h3, .pattern-panel p { margin: 0; }
+.pattern-panel p:empty { display: none; }
+.pattern-panel .set-note { margin: 0; }
+.pattern-body { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.pattern-fields { display: flex; flex: 1 1 290px; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.pattern-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2) var(--space-3); align-items: end; }
+.pattern-grid label:not(.tick) { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pattern-grid label:not(.tick) > span:first-child, .pattern-row > span:first-child { color: var(--text-2); font-size: var(--size-label); }
+.pattern-grid .unit input { flex: 1; width: 100%; min-width: 0; }
+.pattern-panel .tick { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); min-height: var(--control-m); }
+.pattern-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.pattern-row > span:first-child { flex: 0 0 112px; }
+.band-chips { display: flex; flex: 1; flex-wrap: wrap; gap: 4px; min-width: 60px; }
+.band-chip { min-width: 26px; height: var(--control-s); padding: 0 5px; border: 1px solid var(--line-2); border-radius: var(--radius-m); font: var(--size-small) var(--font-mono); }
+.pattern-order { display: flex; gap: var(--space-1); margin-left: auto; }
+.pattern-order button { height: var(--control-s); padding: 0 var(--space-2); }
+.pattern-side { display: flex; flex: 0 1 146px; flex-direction: column; gap: var(--space-1); min-height: 180px; }
+.pattern-side > div { position: relative; flex: 1; min-height: 170px; }
+.pattern-strip { position: absolute; inset: 0 auto 0 0; width: 18px; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); overflow: hidden; }
+.pattern-strip i { position: absolute; left: 0; right: 0; }
+.pattern-strip i.gap { left: 30%; }
+.pattern-bands { position: absolute; inset: 0 0 0 28px; display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; overflow-y: auto; list-style: none; font-size: var(--size-small); }
+.pattern-bands li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; }
+.pattern-bands .heights { font-family: var(--font-mono); }
+.pattern-said { display: flex; flex-direction: column; gap: 3px; min-height: 34px; font-size: var(--size-label); }
+.pattern-summary { font-weight: 600; }
+.pattern-wrong { color: var(--warn); }
+.pattern-panel footer { display: flex; align-items: center; gap: var(--space-2); }
+.pattern-panel footer .grow { flex: 1; }
+.obj-row.pattern { grid-template-columns: minmax(0, 1fr); }
+.obj-row.pattern .obj-name { font-size: var(--size-label); }
+.obj-row.pattern .warned .obj-label { color: var(--warn); }

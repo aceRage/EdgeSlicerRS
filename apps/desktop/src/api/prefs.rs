@@ -296,8 +296,14 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
     ),
     (
         "Slicing",
-        // Preferences.cpp l.2946 on.
+        // Preferences.cpp l.2945 on.
         &[
+            flag(
+                "auto_arrange",
+                "Auto arrange plate after cloning",
+                "Auto arrange plate after object cloning",
+                true,
+            ),
             flag(
                 ASKS_SIZE,
                 "Show options when adding a primitive",
@@ -361,7 +367,7 @@ pub(super) const PRICES: &str = "gcode_include_filament_prices";
 /// Painting" follows the support settings ("Simulate Auto Supports": `auto`
 /// or `angle`), and what "Spread" is set to (GLGizmoPainterBase.cpp
 /// `save_spread_settings`).
-const KEPT_QUIETLY: [&str; 7] = [
+const KEPT_QUIETLY: [&str; 8] = [
     "preview_last_view_type",
     "print_action_last",
     "support_paint_highlight_mode",
@@ -369,6 +375,7 @@ const KEPT_QUIETLY: [&str; 7] = [
     "spread_paint_max_radius",
     "spread_paint_relative_to_seed",
     "spread_paint_keep_existing",
+    "airbrush_brush",
 ];
 
 fn every() -> impl Iterator<Item = &'static Pref> {

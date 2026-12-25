@@ -940,8 +940,8 @@ impl ObjectTower {
             Some(outline) => Some((outline.ground.clone(), outline.corners.clone())),
             None => {
                 let ground = self.tower.footprint?;
-                let corners = self.tower.corners.unwrap_or(ground);
-                Some((square(ground), square(corners)))
+                let corners = (self.tower.corners.clone()).unwrap_or_else(|| square(ground));
+                Some((square(ground), corners))
             }
         }
     }
