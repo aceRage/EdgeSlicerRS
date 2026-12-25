@@ -560,6 +560,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-step"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
+ "rayon",
+ "rustc-hash",
+ "thiserror",
+]
+
+[[package]]
 name = "edge-support"
 version = "0.0.0"
 dependencies = [
