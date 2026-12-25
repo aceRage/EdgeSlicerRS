@@ -2320,8 +2320,8 @@ Known gap: typed settings (values are text until a stage needs them).
     | normal, honeycomb | 859 / 859 | 912 / 912 | 886 / 886 |
     | organic, default | 525 / 525 | 702 / 703 | 680 / 681 |
     | organic, rectilinear | 712 / 712 | 938 / 939 | 915 / 916 |
-    | organic, grid | 713 / 713 | 938 / 940 | 915 / 917 |
-    | organic, honeycomb | 632 / 631 | 838 / 839 | 815 / 816 |
+    | organic, grid | 713 / 713 | 939 / 940 | 916 / 917 |
+    | organic, honeycomb | 632 / 631 | 838 / 839 | 816 / 816 |
     | slim, default | 327 / 327 | 346 / 346 | 345 / 345 |
     | slim, rectilinear | 420 / 420 | 441 / 441 | 437 / 437 |
     | slim, honeycomb | 354 / 354 | 373 / 373 | 366 / 366 |
@@ -6358,7 +6358,7 @@ layers; "off" is how many layers differ by over 2%):
 
 | Model, tree supports | Reference | Before | Now | Off, before / now |
 | --- | --- | --- | --- | --- |
-| 3DBenchy, U1, organic | 1214.4 / 19.8 | 1288.0 / 19.9 | 1201.8 / 19.9 | 132 / 54 |
+| 3DBenchy, U1, organic | 1214.4 / 19.8 | 1288.0 / 19.9 | 1201.8 / 19.9 | 132 / 55 |
 | 3DBenchy, U1, slim | 1382.7 / 38.7 | 1441.0 / 38.4 | 1382.8 / 38.7 | 87 / 0 |
 | 3DBenchy, U1, strong | 2209.5 / 41.3 | 2245.8 / 41.6 | 2212.4 / 41.3 | 67 / 2 |
 | 3DBenchy, U1, hybrid | 1489.8 / 38.7 | 1465.4 / 38.4 | 1489.8 / 38.7 | 88 / 0 |
@@ -6366,7 +6366,7 @@ layers; "off" is how many layers differ by over 2%):
 | 3DBenchy, Centauri Carbon, slim | 1279.9 / 36.0 | 1247.2 / 35.9 | 1280.5 / 36.0 | 65 / 3 |
 | 3DBenchy, Centauri Carbon, strong | 1989.1 / 37.5 | 2002.1 / 37.7 | 1994.3 / 37.5 | 22 / 1 |
 | 3DBenchy, Centauri Carbon, hybrid | 1313.1 / 36.0 | 1313.3 / 35.8 | 1313.7 / 36.0 | 65 / 7 |
-| Voron cube, U1, organic | 572.4 / 11.6 | 580.6 / 10.7 | 580.2 / 11.2 | 74 / 37 |
+| Voron cube, U1, organic | 572.4 / 11.6 | 580.6 / 10.7 | 580.1 / 11.2 | 74 / 36 |
 | Voron cube, U1, slim | 713.7 / 15.1 | 740.9 / 15.0 | 712.7 / 15.1 | 52 / 3 |
 | Voron cube, U1, strong | 856.2 / 15.5 | 936.0 / 15.3 | 855.0 / 15.5 | 62 / 0 |
 | Voron cube, U1, hybrid | 752.1 / 15.1 | 803.9 / 15.0 | 751.0 / 15.1 | 70 / 3 |
@@ -6378,7 +6378,7 @@ layers; "off" is how many layers differ by over 2%):
 | Stanford bunny, U1, slim | 2384.9 / 120.1 | 2364.8 / 120.7 | 2375.3 / 120.1 | 117 / 98 |
 | Stanford bunny, U1, strong | 4247.9 / 123.2 | 4195.8 / 123.9 | 4210.0 / 123.2 | 155 / 144 |
 | Stanford bunny, U1, hybrid | 2418.3 / 122.5 | 2401.1 / 123.2 | 2408.5 / 122.5 | 111 / 98 |
-| Stanford bunny, Centauri Carbon, organic | 2680.1 / 304.4 | 2554.5 / 303.5 | 2700.8 / 303.8 | 404 / 180 |
+| Stanford bunny, Centauri Carbon, organic | 2680.1 / 304.4 | 2554.5 / 303.5 | 2700.7 / 303.8 | 404 / 179 |
 | Stanford bunny, Centauri Carbon, slim | 2222.8 / 117.0 | 2218.5 / 117.4 | 2223.7 / 117.1 | 25 / 5 |
 | Stanford bunny, Centauri Carbon, strong | 4032.8 / 118.9 | 4000.6 / 119.3 | 4014.0 / 119.0 | 119 / 53 |
 | Stanford bunny, Centauri Carbon, hybrid | 2242.8 / 119.4 | 2238.6 / 119.8 | 2243.4 / 119.4 | 14 / 2 |
