@@ -1412,9 +1412,7 @@ Known gap: typed settings (values are text until a stage needs them).
   from one gap to the next, and they are joined by straight steps, not
   along the wall. On six plates and two cylinders for the U1 and the
   Centauri Carbon no layer of it differs. The chain they are joined in is
-  shortened by cutting it in two places and in three; the reference does
-  the latter for any number of lines, this engine up to 80 in an area,
-  since it takes seconds a layer at a few hundred. The first solid layer over sparse
+  shortened by cutting it in two places as long as that helps. The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
   beneath, at `internal_bridge_speed`. What it lies over is taken from
   the whole layer beneath, whatever the filament, so a colour that
