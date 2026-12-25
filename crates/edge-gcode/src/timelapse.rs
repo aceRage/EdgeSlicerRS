@@ -149,8 +149,9 @@ pub(crate) struct PickerInput<'a> {
     /// `extruder_printable_height`, one per extruder.
     pub printable_heights: &'a [f64],
     pub extruders: usize,
-    /// The prime tower's ground, brim included, mm (min x, min y, max x, max y).
-    pub tower: Option<[f64; 4]>,
+    /// The ground of the prime tower, or of each copy's own, brim included,
+    /// mm (min x, min y, max x, max y).
+    pub towers: &'a [[f64; 4]],
     pub height_to_rod: f64,
     pub clearance: f64,
     pub by_object: bool,
@@ -229,26 +230,20 @@ impl Picker {
                 ))
             })
             .collect();
-        let tower: Vec<ExPolygon> = match input.tower {
-            Some([a, b, c, d]) => picker
-                .grown(
-                    &rectangle(
-                        Point2 {
-                            x: cut(a),
-                            y: cut(b),
-                        },
-                        Point2 {
-                            x: cut(c),
-                            y: cut(d),
-                        },
-                    ),
-                    true,
-                )?
-                .into_iter()
-                .map(region)
-                .collect(),
-            None => Vec::new(),
-        };
+        let mut tower: Vec<ExPolygon> = Vec::new();
+        for [a, b, c, d] in input.towers {
+            let ground = rectangle(
+                Point2 {
+                    x: cut(*a),
+                    y: cut(*b),
+                },
+                Point2 {
+                    x: cut(*c),
+                    y: cut(*d),
+                },
+            );
+            tower.extend(picker.grown(&ground, true)?.into_iter().map(region));
+        }
         let open = edge_clip::difference(
             &edge_clip::difference(&[region(picker.bed.clone())], &excluded)?,
             &tower,
@@ -928,7 +923,13 @@ pub(crate) fn photos(
     let by_object = text("print_sequence").is_some_and(|kind| kind == "by object");
     let farthest = !smooth
         && text("farthest_point_timelapse").is_some_and(|on| matches!(on.trim(), "1" | "true"));
-    let tower = settings.tower_mesh_bottom.or(settings.tower_footprint);
+    // Each copy's own is kept clear of whether it is printed yet or not
+    // (TimelapsePosPicker.cpp, `object_wipe_towers`).
+    let own_towers = settings.plate.by_object.iter();
+    let towers: Vec<[f64; 4]> = (settings.tower_mesh_bottom.or(settings.tower_footprint))
+        .into_iter()
+        .chain(own_towers.filter_map(|run| run.tower.as_ref()?.ground()))
+        .collect();
     let mut used: Vec<usize> = layers
         .iter()
         .map(|layer| map.extruder(layer.filament))
@@ -958,7 +959,7 @@ pub(crate) fn photos(
         extruder_areas: &extruder_areas,
         printable_heights: &numbers("extruder_printable_height"),
         extruders,
-        tower,
+        towers: &towers,
         height_to_rod: number("extruder_clearance_height_to_rod").unwrap_or(0.0),
         clearance: number("extruder_clearance_max_radius").unwrap_or(0.0),
         by_object,
@@ -999,7 +1000,7 @@ pub(crate) fn photos(
         physical,
         map,
         farthest,
-        placed: !(smooth && tower.is_some()),
+        placed: !(smooth && !towers.is_empty()),
         run_objects,
         far: None,
         far_on_photo_head: false,
@@ -1056,7 +1057,7 @@ mod tests {
             ],
             printable_heights: &[320.0, 325.0],
             extruders: 2,
-            tower: Some([40.2, 219.5, 101.2, 243.7]),
+            towers: &[[40.2, 219.5, 101.2, 243.7]],
             height_to_rod: 47.4,
             clearance: 96.0,
             by_object,

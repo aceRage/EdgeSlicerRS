@@ -3020,6 +3020,26 @@ on a U1: all as in the reference since aceRage/EdgeSlicer#1019 and
 them, plain mistakes there, and the reference accepted the tower at
 x 224 and 225).
 
+**A prime tower for each object** (`prime_tower_per_object`, 2026-12-24;
+`crates/edge-engine/src/object_towers.rs`, Print.cpp `plan_object_towers`).
+Printed one after another, each object that changes filament gets a small
+tower of its own beside it, at most four to a plate, printed with that
+object: to the right, left, behind or in front, as far from the others as
+there is room, or where it was dragged to (`prime_tower_offset_x`, `_y`);
+`object_prime_tower` turns it off for one object. Object and tower count as
+one for the clearance between objects and for their order; brims and skirts
+go round both. Where one has no room the reference's words say so. On the
+U1, Centauri Carbon, X1C and H2D (100 plates: two to six objects, brims,
+rafts, supports, heights to 60 mm, dragged and opted out) the towers stand
+where the reference's do to 0.01 mm and take its plastic to 0.1 %, where the
+filaments are changed in the same order (they are but where they differ
+without the towers too). Not as the reference: a tower that would stand in its
+own object's supports or raft, or whose skirt would leave the bed, is
+placed clear of that; with `wipe_tower_no_sparse_layers` every layer is
+laid, as the head would go down beside the finished object; the check for
+crossing paths takes the towers in; and two copies of one object are each
+printed once (the reference prints both in each one's turn).
+
 **The way to the prime tower, and the retractions round it** (2026-11-13,
 `edge-parity`). The reference's own tower (WipeTower2) lays its frame,
 fill, wall and brim with moves of its own: straight, without pulling the
