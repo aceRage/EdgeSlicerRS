@@ -8256,9 +8256,13 @@ impl Writer<'_> {
             && self.below.is_some()
             && (s.enable_overhang_speed || s.detect_overhang_wall || fan.is_some())
             // A bridge is slowed beside its anchors and over curled edges.
-            // Its fan is on all along whatever is under it.
-            || matches!(role, Role::BridgeInfill | Role::InternalBridge)
-                && self.below.is_some()
+            // Its fan is on all along whatever is under it. So it is with a
+            // wall that is laid over air from the outset
+            // (`extra_perimeters_on_overhangs`).
+            || matches!(
+                role,
+                Role::BridgeInfill | Role::InternalBridge | Role::OverhangPerimeter
+            ) && self.below.is_some()
                 && s.enable_overhang_speed;
         self.interface_fan(Some(role))?;
         if known.is_none() && !measure {
@@ -8358,7 +8362,9 @@ impl Writer<'_> {
         // Each stretch with how far its points are from the outline
         // beneath, where cutting it has found that out already.
         let bridge = matches!(laid.role, Role::BridgeInfill | Role::InternalBridge);
-        let clear_of = self.clear_of().filter(|_| !bridge);
+        // One laid over air from the outset is a wall over air whole.
+        let whole = laid.role == Role::OverhangPerimeter;
+        let clear_of = self.clear_of().filter(|_| !bridge && !whole);
         // The edges the layer beneath is expected to have curled up.
         let curled = (self.state.layer.checked_sub(1))
             .and_then(|beneath| self.curled.get(beneath))
@@ -8492,7 +8498,7 @@ impl Writer<'_> {
                 );
                 // An overhang wall is cooled whatever is under it, so
                 // nothing along it turns on how much is.
-                let fan_at = laid.fan_at.filter(|_| !run.clear && !bridge);
+                let fan_at = laid.fan_at.filter(|_| !run.clear && !bridge && !whole);
                 let mut readings = overhang::Gauge {
                     below,
                     width: flow.width as f32,
@@ -8966,7 +8972,9 @@ impl Writer<'_> {
             Role::BridgeInfill | Role::OverhangPerimeter => s.bridge_speed,
             Role::InternalBridge => s.internal_bridge_speed.resolve(s.bridge_speed),
             Role::GapFill => s.gap_infill_speed,
-            Role::Skirt | Role::Brim => self.outer_wall_speed(),
+            // A shield's loops above the first layer, whose own speed is not
+            // set: `support_speed` is what `extrude_skirt` is given.
+            Role::Skirt | Role::Brim => s.support_speed,
             Role::Support | Role::SupportInterface if self.state.small_support.is_some() => {
                 self.state.small_support.unwrap_or_default()
             }
@@ -9408,14 +9416,17 @@ impl Writer<'_> {
                 role,
                 Some(Role::OverhangPerimeter | Role::ExternalPerimeter)
             );
-        let acceleration = if self.state.first_layer
-            && s.first_layer_travel_acceleration > 0.0
-            && s.default_acceleration > 0.0
-        {
-            s.first_layer_travel_acceleration.round()
-        } else if self.state.first_layer && s.initial_layer_acceleration > 0.0 {
-            s.initial_layer_acceleration
-        } else if s.default_acceleration > 0.0 {
+        let acceleration = if s.default_acceleration <= 0.0 {
+            0.0
+        } else if self.state.first_layer {
+            // Its travels' own, or else its lines'; with neither nothing
+            // is set, and a travel keeps what the line before it had.
+            if s.first_layer_travel_acceleration > 0.0 {
+                s.first_layer_travel_acceleration.round()
+            } else {
+                s.initial_layer_acceleration
+            }
+        } else {
             let bridge = s.bridge_acceleration.resolve(s.outer_wall_acceleration);
             match role {
                 Some(Role::OverhangPerimeter) if short => bridge,
@@ -9427,8 +9438,6 @@ impl Writer<'_> {
                     s.travel_acceleration.min(limit.acceleration.round())
                 }),
             }
-        } else {
-            0.0
         };
         // The jerk alike: the first layer's travel jerk, or else its
         // own; the outer wall's into a wall, as its acceleration; else

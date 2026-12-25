@@ -525,6 +525,35 @@ fn a_bambu_tower_on_a_raised_first_layer_is_laid_in_slabs() {
     }
 }
 
+/// A tower that has to be moved is moved by the first layer the project
+/// states, before that is raised for the larger nozzle: it stands where it
+/// would with the finer nozzle's part on the bed.
+#[test]
+fn a_tower_is_moved_before_the_first_layer_is_raised() {
+    let dir = tempfile::tempdir().unwrap();
+    let soup = cuboid([140.0, 150.0, 0.0], [160.0, 170.0, 1.6])
+        .into_iter()
+        .chain(cuboid([140.0, 150.0, 1.6], [160.0, 170.0, 3.2]));
+    let path = dir.path().join("stack.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let placed = |lower: usize| {
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        model.split_to_parts(None, object).unwrap();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        for (part, filament) in parts.into_iter().zip([lower, 3 - lower]) {
+            (model.set_part_filament(None, object, &[part], Some(filament))).unwrap();
+        }
+        let set = format!(r#"{{{THIN_WITH_TOWER}, "wipe_tower_x": "0", "wipe_tower_y": "220"}}"#);
+        let (_, _, notes) = said(&model, 2, &set).unwrap();
+        let moved = (notes.iter()).find_map(|note| note.split_once("moved to "));
+        moved.unwrap_or_else(|| panic!("{notes:?}")).1.to_owned()
+    };
+    // Filament 1 is on the 0.8 mm nozzle.
+    assert_eq!(placed(1), placed(2));
+}
+
 #[test]
 fn what_is_not_done_with_slabs_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
