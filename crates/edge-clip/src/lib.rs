@@ -669,18 +669,26 @@ pub fn thicken<'a>(
     lines: impl IntoIterator<Item = &'a [Point2]>,
     half_width: Coord,
 ) -> Result<Vec<ExPolygon>, ClipError> {
+    thicken_by(lines, half_width as f64)
+}
+
+/// As [`thicken`], by what need not be whole units.
+pub fn thicken_by<'a>(
+    lines: impl IntoIterator<Item = &'a [Point2]>,
+    half_width: f64,
+) -> Result<Vec<ExPolygon>, ClipError> {
     let lines: Paths64 = lines
         .into_iter()
         .filter(|line| line.len() >= 2)
         .map(|line| line.iter().map(|p| Point64::new(p.x, p.y)).collect())
         .collect();
-    if lines.is_empty() || half_width <= 0 {
+    if lines.is_empty() || half_width <= 0.0 {
         return Ok(Vec::new());
     }
     let mut offsetter = ClipperOffset::new(2.0, 0.0, false, false);
     offsetter.add_paths(&lines, JoinType::Square, EndType::Butt);
     offsetter
-        .execute_tree(half_width as f64)
+        .execute_tree(half_width)
         .map(|tree| regions_of(&tree))
         .map_err(ClipError::from)
 }
