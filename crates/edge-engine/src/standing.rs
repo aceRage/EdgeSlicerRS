@@ -501,7 +501,8 @@ impl Standing {
 /// meets is met from behind. (The reference counts the faces met, so a
 /// point where two parts overlap is outside for it.)
 fn inside(point: V, tree: &Tree) -> bool {
-    let dir: V = [0.577_215_664_9, 0.707_106_781_2, 0.414_213_562_4];
+    // Askew, so that it runs along no edge.
+    let dir: V = [0.576_1, 0.708_3, 0.412_7];
     let dir = mul(dir, 1.0 / norm(dir));
     tree.hit(point, dir, (0.0, f64::INFINITY), &|_| true)
         .is_some_and(|hit| dot(tree.normal(hit.triangle), dir) > 0.0)
