@@ -543,6 +543,7 @@ fn prepare_at(
             Some((*key, held))
         })
         .collect();
+    let holds_its_own = loaded.lone && own.iter().any(|(key, _)| *key == "flush_multiplier");
     // A project that names its filaments' colours but holds no flushing
     // volumes: the reference's command line works them out from the
     // colours and takes the printer's multiplier (Snapmaker_Orca.cpp
@@ -599,8 +600,9 @@ fn prepare_at(
     }
     // The printer's multiplier with those, and where there is no project
     // (Snapmaker_Orca.cpp l.4107); a project otherwise keeps its own, and
-    // with no printer chosen either there is none to take.
-    if from_colours || (!is_project && chosen.machine.is_some()) {
+    // with no printer chosen either there is none to take. A lone model is
+    // no project, but one it holds is what was set for it.
+    if !holds_its_own && (from_colours || (!is_project && chosen.machine.is_some())) {
         let multiplier = crate::flush::printer_multiplier(&settings);
         settings.insert("flush_multiplier", Value::One(format!("{multiplier}")));
     }
@@ -1064,32 +1066,36 @@ mod tests {
     fn the_printers_flush_multiplier_is_taken_where_no_project_holds_one() {
         // The shipped Kobra X flushes 0.7 of the volumes, the X1C names no
         // multiplier.
-        let multiplier = |vendor: &str, machine: &str, project: Option<&str>, set: &str| {
-            let profiles = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../reference/EdgeSlicer/resources/profiles");
-            let vendor = edge_config::Vendor::open(&profiles, vendor).unwrap();
-            let machine = (
-                machine.to_owned(),
-                (vendor.resolve(edge_config::Kind::Machine, machine)).unwrap(),
-            );
-            let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
-                [0.0; 3], [10.0; 3],
-            ));
-            let mut loaded = crate::load::lone(std::path::Path::new("cube.stl"), cube).unwrap();
-            loaded.settings = project.map(|json| Settings::from_json(json).unwrap());
-            let chosen = Chosen {
-                machine: Some(machine),
-                ..Chosen::default()
+        let multiplier =
+            |vendor: &str, machine: &str, held: Option<&str>, lone: bool, set: &str| {
+                let profiles = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../reference/EdgeSlicer/resources/profiles");
+                let vendor = edge_config::Vendor::open(&profiles, vendor).unwrap();
+                let machine = (
+                    machine.to_owned(),
+                    (vendor.resolve(edge_config::Kind::Machine, machine)).unwrap(),
+                );
+                let cube = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+                    [0.0; 3], [10.0; 3],
+                ));
+                let mut loaded = crate::load::lone(std::path::Path::new("cube.stl"), cube).unwrap();
+                loaded.settings = held.map(|json| Settings::from_json(json).unwrap());
+                loaded.lone = lone;
+                let chosen = Chosen {
+                    machine: Some(machine),
+                    ..Chosen::default()
+                };
+                let overrides = Overrides {
+                    settings: Settings::from_json(set).unwrap(),
+                    ..Overrides::default()
+                };
+                let settings = prepare(loaded, &chosen, &overrides).unwrap().settings;
+                settings.float("flush_multiplier").unwrap()
             };
-            let overrides = Overrides {
-                settings: Settings::from_json(set).unwrap(),
-                ..Overrides::default()
-            };
-            let settings = prepare(loaded, &chosen, &overrides).unwrap().settings;
-            settings.float("flush_multiplier").unwrap()
+        let on_kobra = |held: Option<&str>, lone: bool, set: &str| {
+            multiplier("Anycubic", "Anycubic Kobra X 0.4 nozzle", held, lone, set)
         };
-        let kobra =
-            |project, set| multiplier("Anycubic", "Anycubic Kobra X 0.4 nozzle", project, set);
+        let kobra = |project: Option<&str>, set: &str| on_kobra(project, project.is_none(), set);
         assert_eq!(kobra(None, "{}"), Some(0.7));
         assert_eq!(kobra(None, r#"{"flush_multiplier": "0.5"}"#), Some(0.5));
         let colours = r##""filament_colour": ["#FFFFFF", "#202020"]"##;
@@ -1101,7 +1107,12 @@ mod tests {
         assert_eq!(kobra(Some(&whole), "{}"), Some(1.0));
         let whole = format!(r#"{{{colours}, {matrix}, "flush_multiplier": "0.4"}}"#);
         assert_eq!(kobra(Some(&whole), "{}"), Some(0.4));
-        let x1c = multiplier("BBL", "Bambu Lab X1 Carbon 0.4 nozzle", None, "{}");
+        // A lone model is no project, but what it holds is kept as well:
+        // only one that holds none has the printer's.
+        assert_eq!(on_kobra(Some(&whole), true, "{}"), Some(0.4));
+        let volumes = format!("{{{colours}, {matrix}}}");
+        assert_eq!(on_kobra(Some(&volumes), true, "{}"), Some(0.7));
+        let x1c = multiplier("BBL", "Bambu Lab X1 Carbon 0.4 nozzle", None, true, "{}");
         assert_eq!(x1c, Some(1.0));
         // With neither a project nor a printer nothing is settled.
         let cube =

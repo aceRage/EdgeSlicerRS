@@ -284,3 +284,45 @@ fn tables_are_told_apart_by_their_length_as_the_reference_does() {
     assert_eq!(read(&[1.0; 8], 2, 2), Read::Damaged);
     assert!(is_damaged(&[1.0; 4]) && !is_damaged(&one) && !is_damaged(&[]));
 }
+
+/// The G-code of a project: what it says of a setting.
+fn sliced_with(session: &Arc<Session>, id: u64, key: &str, out: &Path) -> String {
+    ask(session, "slice", json!({ "project": id }));
+    loop {
+        let status = ask(session, "status", json!({ "project": id }));
+        if status["state"] != "slicing" {
+            assert_eq!(status["state"], "done", "{status}");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ask(
+        session,
+        "export",
+        json!({ "project": id, "path": out.to_string_lossy() }),
+    );
+    let start = format!("; {key} = ");
+    std::fs::read_to_string(out)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix(&start).map(str::to_owned))
+        .unwrap()
+}
+
+/// A single model just opened is sliced with the multiplier set for it in
+/// the dialog; with none set, with its printer's.
+#[test]
+fn a_lone_model_is_sliced_with_its_own_multiplier() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let out = dir.path().join("lone.gcode");
+    let cube = reference("resources/handy_models/OrcaToleranceTest.stl");
+    let id = ask(&session, "project_open", json!({ "path": cube }))["id"]
+        .as_u64()
+        .unwrap();
+    select(&session, id, KOBRA);
+    let sliced = || sliced_with(&session, id, "flush_multiplier", &out);
+    assert_eq!((multiplier(&session, id), sliced()), (0.7, "0.7".into()));
+    set(&session, id, 0.5);
+    assert_eq!((multiplier(&session, id), sliced()), (0.5, "0.5".into()));
+}
