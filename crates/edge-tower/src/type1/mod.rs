@@ -5,23 +5,26 @@
 //! there a change onto another nozzle rams the outgoing filament on the
 //! tower first (between two nozzles of one rack inside `M632` / `M633`,
 //! by the `_nc` lengths), and Bambu's tower interface features act on its
-//! contact layers.
+//! contact layers. Where the two are of different sizes it may be laid in
+//! slabs, each nozzle's as high as it lays best ([`Slabs`]).
 //!
 //! What the tower reads ([`Settings`]), its planner ([`plan()`]): blocks,
 //! depths, where it stands; and how it is laid ([`lay()`]), as the
 //! reference's tower writes its G-code.
 //!
 //! Refused: rack hotends counted as extruders (H3C), more than two
-//! nozzles or two of different sizes, sparse layers laid as one, and Edge's own tower interface options.
+//! nozzles, and Edge's own tower interface options.
 
 mod gaps;
 mod lay;
+mod merge;
 mod plan;
 mod scrape;
 mod settings;
 mod writer;
 
 pub use lay::{NozzleVisit, Visit, lay};
+pub use merge::{Ladder, Merged, Slabs};
 pub use plan::{
     Block, Box2, Change, ChangeIn, Layer, LayerIn, LayerType, NozzleChange, Plan, PlanError,
     PurgeEstimate, Ribs, auto_brim, estimate_brim_real_width, estimate_rib_tower_bbox_side,

@@ -423,6 +423,108 @@ fn a_block_that_ends_inside_a_slab_ends_at_its_height() {
     is(&laid(&text, 0), &ladder);
 }
 
+/// Layers of 0.1 mm from the bed up, too thin for the 0.8 mm nozzle, with a
+/// prime tower.
+const THIN_WITH_TOWER: &str = r#""layer_height": "0.1", "initial_layer_print_height": "0.1",
+    "enable_prime_tower": "1", "prime_tower_brim_width": "3""#;
+
+/// The tower's lines: the tool, the layer's top, and the line's height and
+/// width as the file gives them.
+fn tower_lines(text: &str) -> Vec<(usize, f64, f64, f64)> {
+    let mut out: Vec<(usize, f64, f64, f64)> = Vec::new();
+    let (mut tool, mut z, mut height, mut width, mut tower) = (0, 0.0, 0.0, 0.0, false);
+    for line in text.lines() {
+        let number = |text: &str| text.trim().parse::<f64>().unwrap();
+        if let Some(kind) = line.strip_prefix("; FEATURE: ") {
+            tower = kind == "Prime tower";
+        } else if let Some(at) = line.strip_prefix("; Z_HEIGHT: ") {
+            z = number(at);
+        } else if let Some(at) = line.strip_prefix("; LAYER_HEIGHT: ") {
+            height = number(at);
+        } else if let Some(at) = line.strip_prefix("; LINE_WIDTH: ") {
+            width = number(at);
+        } else if let Some(at) = line.strip_prefix('T') {
+            let at = at.split(' ').next().and_then(|at| at.parse::<usize>().ok());
+            tool = at.filter(|at| *at < 2).unwrap_or(tool);
+        } else if tower && line.starts_with("G1 X") && line.contains(" E") && !line.contains(" E-")
+        {
+            let laid = (tool, z, height, width);
+            if out.last() != Some(&laid) {
+                out.push(laid);
+            }
+        }
+    }
+    out
+}
+
+/// Bambu's tower beside a nozzle that lays slabs: each nozzle fills its own
+/// block, no thinner than it lays, on the reference's heights and widths.
+#[test]
+fn a_bambu_tower_is_laid_in_slabs_with_the_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let apart = two_blocks(dir.path(), 2.0, true);
+    let set = format!("{{{THIN_WITH_TOWER}}}");
+    let (text, notes) = noted(&apart, 2, &set).unwrap();
+    let lines = tower_lines(&text);
+    let of = |tool| lines.iter().filter(move |line| line.0 == tool);
+    assert!(of(0).count() > 10 && of(1).count() > 10, "{lines:?}");
+    for (_, z, height, width) in of(0) {
+        // (1.4 mm wide where it rams.)
+        assert!(
+            (0.16..=0.56).contains(height) && [1.0, 1.4].contains(width),
+            "{height} x {width} at {z}"
+        );
+    }
+    // The finer nozzle keeps the plate's layers; what bridges is 0.2 high.
+    assert!(of(1).all(|(.., height, _)| [0.1, 0.2].contains(height)));
+    assert!(of(1).any(|(_, z, height, _)| *height == 0.1 && *z > 0.2));
+    // Nothing is laid thicker than the room under it.
+    assert!(
+        lines
+            .iter()
+            .all(|(_, z, height, _)| *height <= z + 1e-6 || *height == 0.2)
+    );
+    // Nor is the tower said to be laid too thin.
+    let thin = "prints every filament at the layer height";
+    assert!(!notes.iter().any(|note| note.contains(thin)), "{notes:?}");
+    // A plate whose first layer is not too thin keeps the tower it had.
+    let plain = set.replace(r#"print_height": "0.1""#, r#"print_height": "0.2""#);
+    let text = sliced(&apart, &plain).unwrap();
+    let heights = tower_lines(&text);
+    assert!(heights.iter().all(|line| line.2 <= 0.2), "{heights:?}");
+}
+
+/// The same where the first layer is raised for the larger nozzle.
+#[test]
+fn a_bambu_tower_on_a_raised_first_layer_is_laid_in_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    // The finer nozzle's part stands on the other's.
+    let soup = cuboid([140.0, 150.0, 0.0], [160.0, 170.0, 1.6])
+        .into_iter()
+        .chain(cuboid([140.0, 150.0, 1.6], [160.0, 170.0, 3.2]));
+    let path = dir.path().join("stack.stl");
+    std::fs::write(
+        &path,
+        edge_mesh::stl::to_binary(&Mesh::from_triangle_soup(soup)),
+    )
+    .unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_parts(None, object).unwrap();
+    let parts = model.objects()[0].shape().part_ids().to_vec();
+    assert_eq!(parts.len(), 2);
+    for (at, part) in parts.into_iter().enumerate() {
+        (model.set_part_filament(None, object, &[part], Some(at + 1))).unwrap();
+    }
+    let text = sliced(&model, &format!("{{{THIN_WITH_TOWER}}}")).unwrap();
+    let lines = tower_lines(&text);
+    let first = lines.iter().find(|line| line.0 == 0).unwrap();
+    assert_eq!((first.1, first.2), (0.4, 0.4), "{lines:?}");
+    for (_, z, height, _) in lines.iter().filter(|line| line.0 == 0) {
+        assert!((0.16..=0.56).contains(height), "{height} at {z}");
+    }
+}
+
 #[test]
 fn what_is_not_done_with_slabs_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -434,11 +536,17 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
             "{set}: {said}"
         );
     };
-    refused(
-        &apart,
-        r#"{"initial_layer_print_height": "0.1", "enable_prime_tower": "1"}"#,
-        "prime tower on a first layer too thin",
-    );
+    for (more, why) in [
+        (
+            r#""filament_type": ["PLA", "TPU"]"#,
+            "prime tower for a TPU",
+        ),
+        (r#""timelapse_type": "1""#, "prime tower under a smooth"),
+        (r#""wipe_tower_no_sparse_layers": "1""#, "No sparse layers"),
+    ] {
+        let set = format!("{{{THIN_WITH_TOWER}, {more}}}");
+        refused(&apart, &set, why);
+    }
     refused(
         &apart,
         r#"{"sparse_infill_rotate_template": "0,30"}"#,
@@ -837,8 +945,8 @@ fn stacked(set: &str) -> Result<String, String> {
 
 /// The tower of a U1 stands on the raised first layer and then on every
 /// layer that prints, the larger nozzle's slabs up to where the finer one
-/// comes, as the reference lays it; Bambu's, which the
-/// reference lays in slabs there, is refused by name.
+/// comes, as the reference lays it; Bambu's is not laid on a printer of four
+/// nozzles, which is said by name.
 #[test]
 fn a_tower_stands_on_a_first_layer_raised_for_the_larger_nozzle() {
     let text = stacked("{}").unwrap();
@@ -877,7 +985,7 @@ fn a_tower_stands_on_a_first_layer_raised_for_the_larger_nozzle() {
     assert_eq!(at, expected);
     let said = stacked(r#"{"wipe_tower_type": "type1"}"#).unwrap_err();
     assert!(
-        said.contains("Bambu Lab prime tower") && said.contains("raised"),
+        said.contains("Bambu's prime tower") && said.contains("4 nozzles"),
         "{said}"
     );
 }

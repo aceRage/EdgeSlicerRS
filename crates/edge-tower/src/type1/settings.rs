@@ -140,6 +140,9 @@ pub struct Settings {
     pub line_width: f32,
     /// `prime_tower_line_width` as set (0: from each nozzle's diameter).
     pub tower_line_width: f32,
+    /// Its filaments' nozzles are of several sizes and lay it in slabs, each
+    /// at its own width (`set_multi_diameter_print`); set by the print.
+    pub slabs: Option<super::merge::Slabs>,
     /// `wipe_tower_filament`, from 1; 0 for none.
     pub wall_filament: usize,
     /// `prime_tower_infill_gap`, as a share of a line width (1.5 = 150%).
@@ -762,6 +765,7 @@ impl Settings {
             nozzle_diameter,
             line_width,
             tower_line_width,
+            slabs: None,
             wall_filament: forced,
             infill_gap,
             framework: flag("prime_tower_enable_framework", false)?,
@@ -944,7 +948,32 @@ impl Settings {
         }
     }
 
-    /// The filament's block, by its category (WipeTower.hpp
+    /// The block a filament purges into: its category, and in slabs its
+    /// nozzle's size besides (`get_gap_key`).
+    pub fn group_key(&self, filament: usize) -> i32 {
+        let category = self.category(filament);
+        match &self.slabs {
+            Some(_) => super::merge::block_key(category, self.nozzle_of(filament)),
+            None => category,
+        }
+    }
+
+    /// The adhesiveness category of a block's key (`block_key_category`).
+    pub(crate) fn key_category(&self, key: i32) -> i32 {
+        match self.slabs {
+            Some(_) => key >> 10,
+            None => key,
+        }
+    }
+
+    /// Whether the tower is laid in slabs (`merged_fill_active`): one laid
+    /// on every layer, or sunk where nothing changes, is not.
+    pub(crate) fn merging(&self) -> Option<&super::merge::Slabs> {
+        (self.slabs.as_ref())
+            .filter(|_| !self.skip_sparse && !self.smooth_timelapse && self.time_loops.is_none())
+    }
+
+    /// The filament's adhesiveness category (WipeTower.hpp
     /// `get_filament_category`).
     pub fn category(&self, filament: usize) -> i32 {
         self.filaments.get(filament).map_or(0, |own| own.category)

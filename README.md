@@ -3269,9 +3269,7 @@ quarter that the finer nozzle's parts clear (2026-12-22;
 AdaptiveLayerMerge.cpp `mixed_plate_bed_first_layer`: 0.3 mm for a 0.6
 nozzle under a 0.4's part, as the reference's file has it), and that is
 said; so is a layer height outside the finest nozzle's range, or of which no
-whole number falls in the larger's. The reference then also lays the
-tower in slabs, each nozzle's at its own width, which is not done: the
-tower stays at the finest nozzle's width there. With both nozzles on the bed
+whole number falls in the larger's. With both nozzles on the bed
 and a first layer too thin for the larger (under a fifth of its size), that
 nozzle lays its first layers as one slab of about half its size, with the
 first layer's lines, speeds, fans and temperature, and the bed cools down
@@ -3281,7 +3279,17 @@ reference's, kind by kind, to 0.1 mm of filament. The slab goes no higher
 than its part stands straight and clear of the other nozzle's: the reference
 leaves out a rim one layer high there. Where no slab fits, on supports of the
 larger nozzle and printing object by object the thin layer is printed as it
-is, with a note.
+is, with a note. On either kind of plate Bambu's tower is laid in slabs too
+(2026-12-24; `crates/edge-tower/src/type1/merge.rs`, WipeTower.cpp
+`set_multi_diameter_print`): each nozzle purges into blocks of its own, as
+high at a time as it lays its parts and over empty layers left for it, and
+the blocks' fill and the wall are drawn a slab at a time by a nozzle that
+lays that height. On 12 H2D plates each nozzle's plastic in the tower is the
+reference's to 0.2 mm of filament, and on 22 of 36 with random parts and tower
+settings every line of it is the same. The others differ where the reference
+plans a tower layer on a layer nothing prints on, and leaves it out of the
+file (the port lays the tower whole), and in a line over a gap, which it lays
+no higher than a thin layer (the port at the slab's height).
 On a plate of two sizes each object's brim is as wide as the nozzle that
 lays it asks, off the brims beside it, and every skirt as the one it is laid
 from (`crates/edge-engine/src/brim_widths.rs`, `skirt_nozzles.rs`), round
@@ -3399,10 +3407,10 @@ nozzle's `max_layer_height` set to the finer's it does as this does, and the
 plastic is the same). Nor does the larger nozzle, where it prints an object's
 first region, say which bridges over sparse fill the finer one leaves out.
 Refused by name with such slabs, until they are
-done: Bambu Lab's prime tower on a
-first layer raised for the larger nozzle or too thin for it (the reference lays that tower in
-slabs too; every other, a U1's among them, stands there on the
-layers that print and is the reference's to 0.1 mm of filament on five plates), a rotation template for the fill, Z contouring, ironing and
+done: Bambu Lab's prime tower in slabs for a TPU filament, under a smooth
+timelapse or with "No sparse layers" (every other tower, a U1's among them,
+stands on the layers that print and is the reference's to 0.1 mm of filament
+on five plates), a rotation template for the fill, Z contouring, ironing and
 counterbore bridging. Refused
 there too: an automatic filament map with a rack, filaments of one rack on
 nozzles of two sizes (the H2C's firmware refuses that change; the reference

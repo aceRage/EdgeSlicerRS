@@ -1225,6 +1225,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // and the G-code all read one height (PrintApply.cpp).
     let mut raised_first_layer = false;
     let mut thin_first_layer = false;
+    // What is said of a tower that every nozzle lays at the layer height,
+    // unless it turns out to be laid in slabs.
+    let mut thin_tower: Option<String> = None;
     if calibration.is_none() && crate::nozzle_process::mixed(&settings)?.is_some() {
         let printing = printing(&settings, &own, &bodies, &painted);
         let rafts = (own.iter().flat_map(|object| &object.settings))
@@ -1252,12 +1255,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             names,
         )?);
         if settings.flag("enable_prime_tower")? == Some(true) {
-            remarks.extend(crate::nozzle_process::thin_tower_note(
-                &settings,
-                &used,
-                layer_height,
-                names,
-            )?);
+            thin_tower =
+                crate::nozzle_process::thin_tower_note(&settings, &used, layer_height, names)?;
         }
     }
 
@@ -2714,19 +2713,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let not_done = |what: &str| {
                 crate::nozzle_process::not_with_slabs(layings, &used, layer_height, what, names)
             };
-            let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
             for (is, what) in [
-                // The reference lays Bambu's tower in slabs there too
-                // (Print.cpp `slab_tower`), as it does over a slab on the
-                // bed, which is refused below. Every other stands on the
-                // finer nozzle's layers, each filament's purge as high as
-                // one of them.
-                (
-                    on("enable_prime_tower")
-                        && raised_first_layer
-                        && edge_tower::is_bambu_tower(settings),
-                    "a Bambu Lab prime tower on a first layer raised for that nozzle",
-                ),
                 (zaa.zaa.is_some(), "Z contouring"),
                 (!rims.is_empty(), "a resin rim"),
             ] {
@@ -2886,20 +2873,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &|slot| slabs.bed(slot).map(|top| heights.top_of(top)),
             heights.height_of(0),
         )?;
-        if !beds.slabs.is_empty()
-            && let Some(layings) = &layings
-            && settings.flag("enable_prime_tower")? == Some(true)
-            && edge_tower::is_bambu_tower(settings)
-        {
-            return Err(crate::nozzle_process::not_with_slabs(
-                layings,
-                &used,
-                layer_height,
-                "a Bambu Lab prime tower on a first layer too thin for that nozzle",
-                names,
-            ));
-        }
-
         step(watch, Stage::Walls)?;
         let started = Instant::now();
         // With each layer's walls, what of it is left to be bridged without
@@ -6753,6 +6726,32 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect()
         });
+        // A nozzle that lays a slab on the bed, or a first layer sized for
+        // it, has the tower laid in slabs too (Print.cpp `slab_tower`).
+        let laying = match raised_first_layer || !beds.slabs.is_empty() {
+            true => {
+                let all: Vec<usize> = (1..=tower_settings.filaments).collect();
+                crate::nozzle_process::layings(&settings, &on_plate, &all, layer_height)?
+            }
+            false => None,
+        };
+        let slabs = match &laying {
+            Some(laying) => {
+                thin_tower = None;
+                crate::bambu_tower::check_slabs(&settings, laying, &tools, layer_height, names)?;
+                let beside = layers
+                    .first()
+                    .is_some_and(|first| !first.regions.is_empty())
+                    || supports.first().is_some_and(|first| !first.is_empty())
+                    || under > 0;
+                Some(crate::bambu_tower::slabs(
+                    laying,
+                    layer_height,
+                    beside && in_slabs.first() != Some(&true),
+                ))
+            }
+            None => None,
+        };
         let laid = crate::bambu_tower::plan(
             tower_source,
             plate,
@@ -6763,6 +6762,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             start,
             nozzles.as_ref(),
             into_tower.as_deref(),
+            slabs,
         )?;
         flushes_zeroed = into_tower.is_some()
             && (settings.text("printer_model"))
@@ -6787,6 +6787,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             edge_tower::plan_standing(&rams, &tops, &stands, &tower_settings)?
         }
     };
+    order_notes.extend(thin_tower);
     order_notes.extend(pass_note);
     // Every filament primed along the front of the bed before the first
     // layer, in their numbers' order but for the one the print starts with,

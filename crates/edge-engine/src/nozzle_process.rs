@@ -2484,8 +2484,9 @@ pub(crate) fn layer_height_notes(
     Ok(notes)
 }
 
-/// The prime tower stands on the finest nozzle's layers and every filament
-/// purges at their height: what the person is told where that is a height
+/// A prime tower that is not laid in slabs (`crate::bambu_tower::slabs`)
+/// stands on the finest nozzle's layers and every filament purges at their
+/// height: what the person is told where that is a height
 /// one of the nozzles does not lay well (Print.cpp `validate`,
 /// `tower_ladder_off`). `used` are the filaments, from 1, that print.
 pub(crate) fn thin_tower_note(

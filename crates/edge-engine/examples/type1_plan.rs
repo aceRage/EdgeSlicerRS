@@ -232,7 +232,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .map(|block| {
             format!(
                 "[{}, {:.4}, {:.4}]",
-                block.category, block.start_depth, block.depth
+                block.key, block.start_depth, block.depth
             )
         })
         .collect();

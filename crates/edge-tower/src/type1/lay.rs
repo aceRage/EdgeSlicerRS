@@ -5,7 +5,9 @@
 //! (`finish_block`, `finish_block_solid`, `grid_fill`), the thick bridge
 //! flow over a sparse layer (`get_floating_area`,
 //! `need_thick_bridge_flow`), and how the parts of one visit are joined
-//! (`merge_tcr`). Written as the reference's writer writes it
+//! (`merge_tcr`). In slabs ([`super::merge`]) each of these is as high as
+//! its own slab, and as wide as its nozzle lays (`m_multi_diameter_print`).
+//! Written as the reference's writer writes it
 //! ([`super::writer`]), in the tower's frame.
 
 use std::f32::consts::PI;
@@ -14,11 +16,13 @@ use edge_clip::Join;
 use edge_geom::{ExPolygon, Polygon};
 
 use super::gaps::{GapPoint, cut_wall_gaps};
+use super::merge::{LANE, Slabs, Tower};
 use super::plan::{
-    Box2, Change, LayerType, Plan, PlanError, nozzle_change_width, valid_last_layer,
+    Block, Box2, Change, LayerType, Plan, PlanError, nozzle_change_width, valid_last_layer,
+    wall_filament, wall_filament_on,
 };
 use super::scrape::{self, Walls};
-use super::settings::Settings;
+use super::settings::{Settings, WIDTH_TO_NOZZLE};
 use super::writer::{V2, Writer, fixed, scaled};
 use edge_extrusion::tower_marks::{
     LAST_LOOP, PACE_END, PACE_START, SCRAPE_LOW, SCRAPE_TOP, SCRAPED,
@@ -87,6 +91,18 @@ fn has_moves(gcode: &str) -> bool {
     })
 }
 
+impl Visit {
+    /// Whether anything is laid.
+    fn lays(&self) -> bool {
+        self.gcode.lines().any(|line| {
+            let code = line.split(';').next().unwrap_or("");
+            matches!(code.split(' ').next(), Some("G1" | "G2" | "G3"))
+                && code.contains(" E")
+                && !code.contains(" E-")
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct BlockState {
     cur_depth: f32,
@@ -95,6 +111,34 @@ struct BlockState {
     /// The filament last rammed in it on the layer
     /// (`last_nozzle_change_id`).
     last_nozzle_change: Option<usize>,
+}
+
+/// How wide and high a part of the tower is laid, and the filament that
+/// takes.
+#[derive(Clone, Copy)]
+struct Line {
+    pw: f32,
+    height: f32,
+    flow: f32,
+    /// The wall and the sparse fill of a slab are no wider than their nozzle
+    /// lays well, on the lines' places (`capped_wall_grid_width`): that width
+    /// and its flow.
+    capped: Option<(f32, f32)>,
+}
+
+impl Line {
+    /// Its lines as narrow as that, until [`Self::widen`].
+    fn narrow(&self, writer: &mut Writer) {
+        if let Some((width, flow)) = self.capped {
+            writer.set_flow(flow).change_line_width(width);
+        }
+    }
+
+    fn widen(&self, writer: &mut Writer) {
+        if self.capped.is_some() {
+            writer.set_flow(self.flow).change_line_width(self.pw);
+        }
+    }
 }
 
 struct Layer<'a> {
@@ -168,33 +212,76 @@ impl Layer<'_> {
         height * (width - height * (1.0 - PI / 4.0)) / area
     }
 
-    fn is_first_layer(&self) -> bool {
-        self.index == self.plan.first_layer
+    /// Each nozzle lays at its own width (`m_multi_diameter_print`).
+    fn by_nozzle(&self) -> bool {
+        self.settings.slabs.is_some()
     }
 
-    fn category(&self, filament: usize) -> i32 {
-        self.settings.category(filament)
+    /// What `tool` prints of the tower at `height`: at the structure's
+    /// width, in slabs at its own.
+    fn line(&self, tool: usize, height: f32) -> Line {
+        let flow = self.flow_at(height);
+        if !self.by_nozzle() {
+            return Line {
+                pw: self.pw(),
+                height,
+                flow,
+                capped: None,
+            };
+        }
+        let area = self.settings.filaments.first().map_or(1.0, |f| f.area);
+        let pw = self.tool_pw(tool);
+        let most = self.settings.nozzle_of(tool) * WIDTH_TO_NOZZLE;
+        let capped = (most > 0.0 && most + WT_EPSILON < pw)
+            .then(|| (most, height * (most - height * (1.0 - PI / 4.0)) / area));
+        Line {
+            pw,
+            height,
+            flow: self.tool_flow_at(tool, height, flow),
+            capped,
+        }
+    }
+
+    /// How high `filament` lays on this layer (`slab_height_for`).
+    fn slab(&self, filament: usize) -> f32 {
+        (self.plan.merged).height(self.settings, filament, self.index, self.height)
+    }
+
+    fn is_first_layer(&self) -> bool {
+        self.on_bed(self.height)
+    }
+
+    /// Whether what is laid `height` high stands on the bed
+    /// (`is_first_layer_for_slab`).
+    fn on_bed(&self, height: f32) -> bool {
+        self.plan.on_bed(self.index, height)
+    }
+
+    /// The block a filament lays into, on this layer (`get_block_key`).
+    fn key(&self, filament: usize) -> i32 {
+        self.plan.merged.key(self.settings, filament, self.index)
     }
 
     fn block_of(&self, filament: usize) -> Option<usize> {
-        let category = self.category(filament);
-        self.plan.blocks.iter().position(|b| b.category == category)
+        let key = self.key(filament);
+        self.plan.blocks.iter().position(|b| b.key == key)
     }
 
-    /// `calc_tower_feedrate`, one nozzle.
-    fn tower_feedrate(&self, tool: usize, first_layer: bool) -> f32 {
+    /// `calc_tower_feedrate` at the flow what goes so fast is laid with, one
+    /// nozzle.
+    fn tower_feedrate(&self, tool: usize, first_layer: bool, flow: f32) -> f32 {
         let max = self.settings.max_speed;
         if first_layer {
             return (self.settings.first_layer_speed * 60.0).min(max);
         }
         let e = self.max_e_speed.get(tool).copied().unwrap_or(f32::MAX);
-        (60.0 * e / self.flow).min(max)
+        (60.0 * e / flow).min(max)
     }
 
     /// The same for what is printed of the tower and not purged, which goes
     /// no faster than `tool` is printed (`print_feedrate`).
-    fn print_feedrate(&self, tool: usize, first_layer: bool) -> f32 {
-        self.printed(tool, self.tower_feedrate(tool, first_layer))
+    fn print_feedrate(&self, tool: usize, first_layer: bool, flow: f32) -> f32 {
+        self.printed(tool, self.tower_feedrate(tool, first_layer, flow))
     }
 
     /// `feedrate` held to that (`cap_print_feedrate`).
@@ -217,9 +304,13 @@ impl Layer<'_> {
     }
 
     fn writer(&self, height: f32, flow: f32, tool: usize) -> Writer {
+        self.writer_of(self.pw(), height, flow, tool)
+    }
+
+    fn writer_of(&self, width: f32, height: f32, flow: f32, tool: usize) -> Writer {
         Writer::new(
             height,
-            self.pw(),
+            width,
             flow,
             tool,
             self.plan.rib_offset,
@@ -237,6 +328,19 @@ impl Layer<'_> {
     /// `get_floating_area`: the part of the current block the layer below
     /// left sparse.
     fn floating_area(&self) -> Option<(f32, f32)> {
+        if self.plan.merged.active {
+            // On what the block itself was last laid with.
+            let block = self.cur_block?;
+            let planned = &self.plan.blocks[block];
+            let below = (0..self.index).rev().find(|layer| {
+                !self.plan.merged.is_skipped(*layer)
+                    && (self.plan.merged.purges[*layer].contains_key(&planned.key)
+                        || !planned.reserved[*layer]
+                            && planned.layer_depths[*layer] > 2.0 * self.pw())
+            })?;
+            let end = planned.start_depth + planned.layer_depths[self.index] - self.pw();
+            return Some((self.blocks[block].finish_depth[below], end));
+        }
         if self.index <= 1 {
             return None;
         }
@@ -265,24 +369,29 @@ impl Layer<'_> {
     }
 
     /// `next_layer_purges_into`: or rams, on the way to another nozzle.
-    fn next_layer_purges_into(&self, category: i32) -> bool {
-        if self.plan.blocks.len() < 2 || self.index + 1 >= self.plan.layers.len() {
+    fn next_layer_purges_into(&self, key: i32) -> bool {
+        let next = self.index + 1;
+        if self.plan.blocks.len() < 2 || next >= self.plan.layers.len() {
             return false;
         }
-        self.plan.layers[self.index + 1]
-            .changes
-            .iter()
-            .any(|change| {
-                let rams =
-                    change.nozzle_change.is_some() && f64::from(change.nozzle_change_depth) > 1e-4;
-                self.category(change.new) == category
-                    || (rams && self.category(change.old) == category)
-            })
+        let is = |filament: usize| self.plan.merged.key(self.settings, filament, next) == key;
+        self.plan.layers[next].changes.iter().any(|change| {
+            let rams =
+                change.nozzle_change.is_some() && f64::from(change.nozzle_change_depth) > 1e-4;
+            is(change.new) || (rams && is(change.old))
+        })
     }
 
-    /// `block_row_pitch`.
-    fn block_row_pitch(&self, category: i32) -> f32 {
-        let gap = self.plan.gaps.get(&category).map_or(self.pw(), |gap| gap.0);
+    /// `block_row_pitch`: in slabs the block's own nozzle's.
+    fn block_row_pitch(&self, key: i32) -> f32 {
+        let group = if self.by_nozzle() { key & !LANE } else { key };
+        let mut gap = self.plan.gaps.get(&group).map_or(self.pw(), |gap| gap.0);
+        if self.by_nozzle()
+            && let Some(own) = (0..self.settings.filaments.len())
+                .find(|filament| self.settings.group_key(*filament) == group)
+        {
+            gap += self.tool_pw(own) - self.pw();
+        }
         self.plan.layers[self.index].extra_spacing * gap
     }
 
@@ -321,14 +430,23 @@ impl Layer<'_> {
 
     /// The rectangle round a fill box (`rectangle_fill_box` with the wipe
     /// path), and its wipe.
-    fn fill_rectangle(&self, writer: &mut Writer, fill: &Box2, f: f32, wipe: &mut Vec<V2>) {
+    fn fill_rectangle(
+        &self,
+        writer: &mut Writer,
+        fill: &Box2,
+        line: &Line,
+        tool: usize,
+        f: f32,
+        wipe: &mut Vec<V2>,
+    ) {
         let width = fill.right - fill.left;
         let height = fill.top - fill.bottom;
-        let pw = self.pw();
-        if height > pw - 1e-3 {
+        if height > line.pw - 1e-3 {
+            // In slabs this is of the slab's own height and width, where the
+            // reference goes by the layer's and the structure's.
             let bridge = self
-                .needs_bridge_flow(fill.bottom, self.height)
-                .then(|| self.flow_at(0.2));
+                .needs_bridge_flow(fill.bottom, line.height)
+                .then(|| self.line(tool, 0.2).flow);
             writer.rectangle_fill_box((fill.left, fill.bottom), width, height, f, bridge);
             let corners = [
                 (fill.left, fill.bottom),
@@ -370,12 +488,13 @@ impl Layer<'_> {
         &self,
         writer: &mut Writer,
         fill: &Box2,
+        line: &Line,
         f: f32,
         first_layer: bool,
         grid: Option<(f32, f32)>,
         wipe: &mut Vec<V2>,
     ) {
-        let pw = self.pw();
+        let pw = line.pw;
         let dy = fill.top - fill.bottom - pw;
         let mut left = fill.left + 2.0 * pw;
         let mut right = fill.right - 2.0 * pw;
@@ -387,7 +506,19 @@ impl Layer<'_> {
         writer.comment_with_value(" layer #", self.layer_changes + 1);
         let solid = self.solid_infill(first_layer);
         if let Some((origin, row)) = grid.filter(|_| !solid) {
+            // Another nozzle than the block's own lays its rows no wider than
+            // they are apart.
+            let narrow = self.by_nozzle() && row + WT_EPSILON < pw;
+            if narrow {
+                let width = row.max(self.pw());
+                let area = self.settings.filaments.first().map_or(1.0, |f| f.area);
+                let flow = line.height * (width - line.height * (1.0 - PI / 4.0)) / area;
+                writer.set_flow(flow).change_line_width(width);
+            }
             self.grid_fill(writer, fill, origin, row, f);
+            if narrow {
+                writer.set_flow(line.flow).change_line_width(pw);
+            }
         } else if solid {
             let mut sparse_factor = 1.5f32;
             if first_layer {
@@ -407,6 +538,7 @@ impl Layer<'_> {
             let x = writer.x();
             writer.extrude((x, fill.top), 0.0);
         } else {
+            line.narrow(writer);
             writer.extrude((fill.left + pw * 2.0, fill.top), f);
             let n = 1 + ((right - left) / BRIDGING) as i32;
             let dx = (right - left) / n as f32;
@@ -416,6 +548,7 @@ impl Layer<'_> {
                 writer.travel((x, y), 0.0);
                 writer.extrude((x, if i % 2 == 1 { fill.bottom } else { fill.top }), 0.0);
             }
+            line.widen(writer);
             wipe.clear();
             wipe.push(writer.pos());
             wipe.push((
@@ -498,28 +631,35 @@ impl Layer<'_> {
         extrude_fill_wall: bool,
     ) -> Result<Visit, PlanError> {
         let old_tool = self.current_tool;
-        let pw = self.pw();
-        let mut writer = self.writer(self.height, self.flow, self.current_tool);
+        let own = self.line(old_tool, self.height);
+        let pw = own.pw;
+        let mut writer = self.writer_of(pw, self.height, own.flow, old_tool);
         writer.append("; WIPE_TOWER_START\n");
         let first_layer = self.is_first_layer();
-        let feedrate = self.print_feedrate(self.current_tool, first_layer);
+        let feedrate = self.print_feedrate(old_tool, first_layer, own.flow);
         let planned = &self.plan.layers[self.index];
         let mut wipe = Vec::new();
         let multi_block = self.plan.blocks.len() > 1 && (extrude_fill_wall || extrude_fill);
         let mut fills: Vec<(Box2, Option<(i32, f32)>)> = Vec::new();
         if multi_block {
-            for block in &self.plan.blocks {
+            // A block left for a slab above is not filled.
+            for block in (self.plan.blocks.iter()).filter(|block| !block.reserved[self.index]) {
                 let height = block.layer_depths[self.index] - 2.0 * pw;
                 if height <= WT_EPSILON {
                     continue;
                 }
                 fills.push((
                     Box2::new(pw, block.start_depth + pw, self.width() - 2.0 * pw, height),
-                    Some((block.category, block.start_depth)),
+                    Some((block.key, block.start_depth)),
                 ));
             }
         }
-        if fills.is_empty() {
+        let left_empty = self.plan.merged.active
+            && match &self.plan.blocks[..] {
+                [block] => block.reserved[self.index],
+                _ => multi_block,
+            };
+        if fills.is_empty() && !left_empty {
             let depth = if self.plan.blocks.len() == 1 {
                 planned.depth - 2.0 * pw
             } else {
@@ -527,12 +667,12 @@ impl Layer<'_> {
             };
             fills.push((Box2::new(pw, pw, self.width() - 2.0 * pw, depth), None));
         }
-        let first = fills[0].0;
+        let first = fills.first().map(|(first, _)| *first);
         writer.set_initial_position(
-            if self.left_to_right {
-                (first.right, first.top)
-            } else {
-                (first.left, first.top)
+            match first {
+                Some(first) if self.left_to_right => (first.right, first.top),
+                Some(first) => (first.left, first.top),
+                None => (pw, pw),
             },
             self.width(),
             self.depth(),
@@ -540,8 +680,8 @@ impl Layer<'_> {
         let solid = self.solid_infill(first_layer);
         for (index, (fill, block)) in fills.iter().enumerate() {
             let grid = block
-                .filter(|(category, _)| !solid && self.next_layer_purges_into(*category))
-                .map(|(category, origin)| (origin, self.block_row_pitch(category)));
+                .filter(|(key, _)| !solid && self.next_layer_purges_into(*key))
+                .map(|(key, origin)| (origin, self.block_row_pitch(key)));
             if index > 0 {
                 writer.travel(
                     if self.left_to_right {
@@ -553,31 +693,65 @@ impl Layer<'_> {
                 );
             }
             if extrude_fill_wall && fill.top - fill.bottom > WT_EPSILON {
-                self.fill_rectangle(&mut writer, fill, feedrate, &mut wipe);
+                if !first_layer {
+                    own.narrow(&mut writer);
+                }
+                self.fill_rectangle(&mut writer, fill, &own, old_tool, feedrate, &mut wipe);
+                if !first_layer {
+                    own.widen(&mut writer);
+                }
             }
             if extrude_fill {
-                self.fill(&mut writer, fill, feedrate, first_layer, grid, &mut wipe);
+                self.fill(
+                    &mut writer,
+                    fill,
+                    &own,
+                    feedrate,
+                    first_layer,
+                    grid,
+                    &mut wipe,
+                );
             }
         }
         // The wall: a single block narrows with the layer.
         let depth = if self.plan.blocks.len() == 1 && !self.plan.unshrunk {
-            planned.depth + pw
+            planned.depth + self.pw()
         } else {
             self.depth()
         };
         let mut area = self
             .plan
             .align_perimeter(Box2::new(0.0, 0.0, self.width(), depth), self.y_shift);
+        // In slabs the wall is as high as its own, and one that goes down to
+        // the bed is laid as the first layer is.
+        let wall_height = match self.by_nozzle() {
+            true => self.plan.wall_height(self.index),
+            false => self.height,
+        };
+        let wall = self.line(old_tool, wall_height);
+        let on_bed = self.on_bed(wall_height);
+        let feedrate = self.print_feedrate(old_tool, on_bed, wall.flow);
+        writer.set_flow(wall.flow);
+        if extrude_perimeter && (wall_height - self.height).abs() > WT_EPSILON {
+            writer.height_tag(wall_height);
+        }
+        let narrow = wall.capped.filter(|_| extrude_perimeter && !on_bed);
+        if narrow.is_some() {
+            wall.narrow(&mut writer);
+        }
         let mut outer = self.print_outer_wall(&mut writer, &area, feedrate, extrude_perimeter)?;
+        if narrow.is_some() {
+            wall.widen(&mut writer);
+        }
         if extrude_perimeter {
             self.walls.record(self.z, self.y_shift, &outer);
             // What the scrape pushes against holds to the bed everywhere.
-            if first_layer && self.settings.side_scrape.is_some() {
+            if on_bed && self.settings.side_scrape.is_some() {
                 let bands: Vec<(f32, f32)> = if self.plan.blocks.len() > 1 {
                     (self.plan.blocks.iter())
                         .map(|block| {
                             let depth = block.layer_depths[self.index];
-                            (block.start_depth, block.start_depth + depth - pw)
+                            (block.start_depth, block.start_depth + depth - self.pw())
                         })
                         .collect()
                 } else {
@@ -586,13 +760,16 @@ impl Layer<'_> {
                         .map(|(fill, _)| (fill.bottom, fill.top))
                         .collect()
                 };
-                self.fill_voids(&mut writer, &outer, &bands, feedrate)?;
+                self.fill_voids(&mut writer, &outer, &bands, &wall, feedrate)?;
             }
         }
-        let spacing = pw - self.height * (1.0 - PI / 4.0);
+        let whole = pw - wall_height * (1.0 - PI / 4.0);
+        // The first loop stays against a wall narrower than the loops.
+        let nearer = narrow.map_or(0.0, |(width, _)| 0.5 * (pw - width));
+        let spacings = |nth: i32| if nth == 0 { whole - nearer } else { whole };
         let loops = self.plan.brim_loops(self.index);
         if loops > 0 && self.plan.ribs.is_some() {
-            for _ in 0..loops {
+            for spacing in (0..loops).map(spacings) {
                 // Grown as ClipperLib grows it for the reference
                 // (`clipper_one_offset`), else as Clipper2 does.
                 // `scaled(spacing)`: a single over the scaling factor,
@@ -620,7 +797,7 @@ impl Layer<'_> {
                 self.walls.record(self.z, self.y_shift, &outer);
             }
         } else if loops > 0 {
-            for _ in 0..loops {
+            for spacing in (0..loops).map(spacings) {
                 area = Box2 {
                     left: area.left - spacing,
                     bottom: area.bottom - spacing,
@@ -664,7 +841,10 @@ impl Layer<'_> {
             writer.add_wipe_point(at).add_wipe_point(target);
         }
         writer.append("; WIPE_TOWER_END\n");
-        Ok(self.visit(writer, old_tool, true, false, 0.0, false))
+        Ok(Visit {
+            layer_height: wall_height,
+            ..self.visit(writer, old_tool, true, false, 0.0, false)
+        })
     }
 
     /// `fill_first_layer_voids`: loops, one in another, in what the first
@@ -674,10 +854,13 @@ impl Layer<'_> {
         writer: &mut Writer,
         wall: &Polygon,
         bands: &[(f32, f32)],
+        line: &Line,
         f: f32,
     ) -> Result<(), PlanError> {
         let pw = self.pw();
-        let step = pw - self.height * (1.0 - PI / 4.0);
+        // As far apart as its own lines go, where the reference in slabs
+        // still goes by the structure's.
+        let step = line.pw - line.height * (1.0 - PI / 4.0);
         if step <= EPSILON {
             return Ok(());
         }
@@ -767,7 +950,7 @@ impl Layer<'_> {
         let old_tool = self.current_tool;
         let pw = self.pw();
         let mut writer = self.writer(self.height, self.flow, self.current_tool);
-        let feedrate = self.print_feedrate(self.current_tool, self.is_first_layer());
+        let feedrate = self.print_feedrate(self.current_tool, self.is_first_layer(), self.flow);
         let planned = &self.plan.layers[self.index];
         let used: f32 = planned.changes.iter().map(|c| c.required_depth).sum();
         let fill_y = used + pw;
@@ -854,7 +1037,7 @@ impl Layer<'_> {
         let old_tool = self.current_tool;
         let pw = self.pw();
         let mut writer = self.writer(self.height, self.flow, self.current_tool);
-        let feedrate = self.print_feedrate(self.current_tool, self.is_first_layer());
+        let feedrate = self.print_feedrate(self.current_tool, self.is_first_layer(), self.flow);
         let depth = self.plan.layers[self.index].depth;
         let fill = Box2::new(pw, pw, self.width() - 2.0 * pw, depth - pw);
         writer.set_initial_position(
@@ -946,7 +1129,7 @@ impl Layer<'_> {
         let gap = self
             .plan
             .gaps
-            .get(&self.category(tool))
+            .get(&self.settings.group_key(tool))
             .map_or(own, |gap| gap.0 + (own - self.pw()));
         self.plan.layers[self.index].extra_spacing * gap
     }
@@ -977,7 +1160,7 @@ impl Layer<'_> {
         let own = nozzle_change_width(self.settings.nozzle_of(filament));
         self.plan
             .gaps
-            .get(&self.category(filament))
+            .get(&self.settings.group_key(filament))
             .map_or(own, |gap| gap.1 + (own - self.plan.nozzle_change_width))
     }
 
@@ -1021,7 +1204,7 @@ impl Layer<'_> {
         let nc_depth = planned.nozzle_change_depth;
         let area = self.settings.filaments.first().map_or(1.0, |f| f.area);
         let flow_for = |height: f32| height * (nc_width - height * (1.0 - PI / 4.0)) / area;
-        let height = self.height;
+        let height = self.slab(old);
         let nz_flow = flow_for(height);
         let mut writer = Writer::new(
             height,
@@ -1033,7 +1216,7 @@ impl Layer<'_> {
             self.y_shift,
             self.most_fed(height),
         );
-        let first_layer = self.is_first_layer();
+        let first_layer = self.on_bed(height);
         let mut dy = if first_layer {
             nc_width
         } else {
@@ -1306,8 +1489,15 @@ impl Layer<'_> {
             self.width() - 2.0 * pw,
             wipe_depth,
         );
-        let first_layer = self.is_first_layer();
-        let mut writer = self.writer(self.height, self.flow, self.current_tool);
+        // The purge is as high as its block's slab, and all of it goes by
+        // that.
+        let slab = self.slab(new_tool);
+        let first_layer = self.on_bed(slab);
+        let layers_flow = self.flow;
+        if self.plan.merged.active {
+            self.flow = self.tool_flow_at(new_tool, slab, self.flow_at(slab));
+        }
+        let mut writer = self.writer(slab, self.flow, self.current_tool);
         let material = |tool: usize| {
             self.settings
                 .filaments
@@ -1385,6 +1575,8 @@ impl Layer<'_> {
         }
         visit.reheats_after_cooling = reheats;
         visit.nozzle_change = nozzle_change;
+        visit.layer_height = slab;
+        self.flow = layers_flow;
         Ok(visit)
     }
 
@@ -1418,9 +1610,9 @@ impl Layer<'_> {
         let pw = self.pw();
         let tool_pw = self.tool_pw(tool);
         let tool_width = tool_pw != pw;
-        let height = self.height;
-        let tool_flow = self.tool_flow_at(tool, height, self.flow);
-        let first_layer = self.is_first_layer();
+        let height = self.slab(tool);
+        let tool_flow = self.tool_flow_at(tool, height, self.flow_at(height));
+        let first_layer = self.on_bed(height);
         writer.set_flow(
             tool_flow
                 * if first_layer {
@@ -1437,6 +1629,10 @@ impl Layer<'_> {
         } else if tool_width || after_nozzle_change {
             writer.change_line_width(tool_pw);
         }
+        // Its slab's height, too.
+        if after_nozzle_change && self.plan.merged.active {
+            writer.height_tag(height);
+        }
         let retract_length = own.retract_length;
         let retract_speed = own.retract_speed * 60.0;
         let (xl, xr) = (cleaning.left, cleaning.right);
@@ -1447,7 +1643,7 @@ impl Layer<'_> {
         let mut target = if first_layer {
             (self.settings.first_layer_speed * 60.0).min(self.settings.max_speed)
         } else {
-            self.tower_feedrate(tool, false)
+            self.tower_feedrate(tool, false, self.flow)
         };
         if solid {
             target = CONTACT_SPEED;
@@ -1560,12 +1756,13 @@ impl Layer<'_> {
     /// `finish_block`: the rest of a block no change filled, as sparse fill
     /// with its rectangle.
     fn finish_block(&mut self, block: usize, filament: usize) -> Result<Visit, PlanError> {
-        let pw = self.pw();
         let planned = &self.plan.blocks[block];
-        let mut writer = self.writer(self.height, self.flow, filament);
+        let line = self.line(filament, self.block_height(planned));
+        let pw = line.pw;
+        let mut writer = self.writer_of(pw, line.height, line.flow, filament);
         writer.append("; WIPE_TOWER_START\n");
-        let first_layer = self.is_first_layer();
-        let feedrate = self.print_feedrate(filament, first_layer);
+        let first_layer = self.on_bed(line.height);
+        let feedrate = self.print_feedrate(filament, first_layer, line.flow);
         let cur = self.blocks[block].cur_depth;
         let fill = Box2::new(
             pw,
@@ -1584,18 +1781,32 @@ impl Layer<'_> {
         );
         let mut wipe = Vec::new();
         if fill.top - fill.bottom > WT_EPSILON {
-            self.fill_rectangle(&mut writer, &fill, feedrate, &mut wipe);
+            if !first_layer {
+                line.narrow(&mut writer);
+            }
+            self.fill_rectangle(&mut writer, &fill, &line, filament, feedrate, &mut wipe);
+            if !first_layer {
+                line.widen(&mut writer);
+            }
         }
         let grid = self
-            .next_layer_purges_into(planned.category)
-            .then(|| (fill.bottom, self.block_row_pitch(planned.category)));
-        self.fill(&mut writer, &fill, feedrate, first_layer, grid, &mut wipe);
+            .next_layer_purges_into(planned.key)
+            .then(|| (fill.bottom, self.block_row_pitch(planned.key)));
+        self.fill(
+            &mut writer,
+            &fill,
+            &line,
+            feedrate,
+            first_layer,
+            grid,
+            &mut wipe,
+        );
         let area = self.plan.align_perimeter(
             Box2::new(
                 0.0,
                 0.0,
                 self.width(),
-                self.plan.layers[self.index].depth + pw,
+                self.plan.layers[self.index].depth + self.pw(),
             ),
             self.y_shift,
         );
@@ -1620,18 +1831,27 @@ impl Layer<'_> {
         }
         writer.add_wipe_point(at).add_wipe_point(target);
         writer.append("; WIPE_TOWER_END\n");
-        Ok(self.block_visit(writer, filament))
+        Ok(self.block_visit(writer, filament, line.height))
+    }
+
+    /// How high a block is filled on this layer.
+    fn block_height(&self, block: &Block) -> f32 {
+        if self.by_nozzle() {
+            block.layer_heights[self.index]
+        } else {
+            self.height
+        }
     }
 
     /// `construct_block_tcr`.
-    fn block_visit(&self, writer: Writer, filament: usize) -> Visit {
+    fn block_visit(&self, writer: Writer, filament: usize, height: f32) -> Visit {
         Visit {
             start_pos: writer.start_rotated(),
             end_pos: writer.pos_rotated(),
             initial_tool: filament,
             new_tool: filament,
             print_z: self.z,
-            layer_height: self.height,
+            layer_height: height,
             wipe_path: writer.wipe_path.clone(),
             is_finish_first: true,
             gcode: writer.gcode,
@@ -1642,27 +1862,35 @@ impl Layer<'_> {
     /// `finish_block_solid`: the rest of a block on a contact or solid
     /// layer, solid from the corner the layer picks; a block over a sparse
     /// layer at the bridge flow of a 0.2 mm layer (not on the layer above
-    /// the first, which stands on the solid first layer).
+    /// the first, which stands on the solid first layer), but not in slabs,
+    /// which are as high as they are.
     fn finish_block_solid(
         &mut self,
         block: usize,
         filament: usize,
         kind: LayerType,
     ) -> Result<Visit, PlanError> {
-        let pw = self.pw();
         let planned = &self.plan.blocks[block];
-        let mut height = self.height;
-        let mut e_flow = self.flow;
-        if self.index > 1
+        let slab = self.block_height(planned);
+        let mut line = self.line(filament, slab);
+        let thick = self.line(filament, 0.2);
+        if !self.plan.merged.active
+            && self.index > 1
             && planned.layer_types[self.index - 1] == LayerType::Normal
-            && self.flow < self.flow_at(0.2)
+            && line.flow < thick.flow
         {
-            height = 0.2;
-            e_flow = self.flow_at(0.2);
+            line = thick;
         }
-        let mut writer = self.writer(height, e_flow, filament);
+        let pw = line.pw;
+        let mut writer = self.writer_of(pw, line.height, line.flow, filament);
         writer.append("; WIPE_TOWER_START\n");
-        let mut feedrate = self.print_feedrate(filament, self.is_first_layer());
+        // By the layer's own flow, but in slabs.
+        let flow = if self.by_nozzle() {
+            line.flow
+        } else {
+            self.flow
+        };
+        let mut feedrate = self.print_feedrate(filament, self.on_bed(slab), flow);
         if matches!(kind, LayerType::Contact | LayerType::ContactUp) {
             feedrate = self.printed(filament, CONTACT_SPEED);
         }
@@ -1753,7 +1981,130 @@ impl Layer<'_> {
         }
         writer.append("; CP EMPTY GRID END\n;------------------\n\n\n\n\n\n\n");
         writer.append("; WIPE_TOWER_END\n");
-        Ok(self.block_visit(writer, filament))
+        Ok(self.block_visit(writer, filament, line.height))
+    }
+
+    /// The filament that fills a block up on this layer
+    /// (`get_block_fill_filament`): the one planned, or one of the block's
+    /// material whose nozzle lays that high.
+    fn block_filler(&self, slabs: &Slabs, block: &Block) -> Option<usize> {
+        let height = block.layer_heights[self.index];
+        let changes = &self.plan.layers[self.index].changes;
+        let of = |category: i32| {
+            (changes.iter())
+                .flat_map(|change| [change.new, change.old])
+                .find(|own| self.settings.category(*own) == category && slabs.lays(*own, height))
+        };
+        if let Some(planned) = block.fillers[self.index] {
+            return Some(planned)
+                .filter(|own| slabs.lays(*own, height))
+                .or_else(|| of(self.settings.category(planned)))
+                .or(Some(planned));
+        }
+        let tower = Tower {
+            settings: self.settings,
+            slabs,
+            layers: &self.plan.layers,
+            first: self.plan.first_layer,
+            start_tool: self.plan.start_tool,
+        };
+        let last = |tool: usize, layer: usize| {
+            let z = self.plan.layers[layer].z;
+            valid_last_layer(self.settings, &self.plan.last_layers, tool, layer, z)
+        };
+        let own = tower.filler(&self.plan.merged, self.index, block.key, &last)?;
+        if slabs.lays(own, height) {
+            return Some(own);
+        }
+        of(self.settings.key_category(block.key)).or(Some(own))
+    }
+
+    /// Fills block `at` up on a layer of a tower in slabs, by a filament of
+    /// its material that comes there where one does (`merged_finish_block`).
+    fn fill_block(
+        &mut self,
+        slabs: &Slabs,
+        at: usize,
+        wall: usize,
+        visits: &mut [Visit],
+        finish: &mut Option<Visit>,
+    ) -> Result<(), PlanError> {
+        let index = self.index;
+        let block = &self.plan.blocks[at];
+        if block.reserved[index] {
+            self.blocks[at].finish_depth[index] = block.start_depth;
+            return Ok(());
+        }
+        let end = block.start_depth + block.layer_depths[index];
+        let active = self.plan.merged.active;
+        let cur = self.blocks[at].cur_depth;
+        self.blocks[at].finish_depth[index] = match active {
+            true => cur.min(end),
+            false => block.start_depth + block.depth,
+        };
+        if cur + EPSILON >= end - self.pw() {
+            return Ok(());
+        }
+        let kind = block.layer_types[index];
+        let mut solid = kind != LayerType::Normal;
+        let height = block.layer_heights[index];
+        let own = |filament: usize| {
+            self.settings.category(filament) == self.settings.key_category(block.key)
+        };
+        let news = || visits.iter().map(|visit| visit.new_tool);
+        // It goes with a visit whose filament lays it: after its purge, or
+        // before it is put away.
+        let purged = self.blocks[at].last_filament_change.is_some();
+        let carried = |filament: usize| {
+            news().any(|new| new == filament)
+                || (!purged || own(filament))
+                    && visits.iter().any(|visit| visit.initial_tool == filament)
+                || (finish.as_ref()).is_some_and(|finish| finish.new_tool == filament)
+        };
+        let mut filament = (self.block_filler(slabs, block))
+            .or_else(|| news().find(|new| slabs.lays(*new, height)))
+            .unwrap_or(wall);
+        if !carried(filament) {
+            filament = (news().find(|new| slabs.lays(*new, height) && own(*new)))
+                .or_else(|| Some(wall).filter(|wall| carried(*wall) && own(*wall)))
+                .or_else(|| news().next_back().filter(|new| own(*new)))
+                .unwrap_or_else(|| {
+                    // By another material it is laid dense, for what stands
+                    // on it.
+                    solid = true;
+                    (news().find(|new| slabs.lays(*new, height)))
+                        .or_else(|| Some(wall).filter(|wall| carried(*wall)))
+                        .or_else(|| news().next_back())
+                        .unwrap_or(wall)
+                });
+        }
+        if !self.valid_last_layer(filament) {
+            return Ok(());
+        }
+        let own = own(filament);
+        let part = if solid {
+            self.finish_block_solid(at, filament, kind)?
+        } else {
+            self.finish_block(at, filament)?
+        };
+        self.blocks[at].finish_depth[index] = match (active, solid) {
+            (true, solid) if solid || self.on_bed(height) => end,
+            (true, _) => cur.min(end),
+            (false, true) => block.start_depth + block.depth,
+            (false, false) => cur,
+        };
+        if let Some(to) = visits.iter().position(|visit| visit.new_tool == filament) {
+            visits[to] = self.merge(&visits[to], &part);
+        } else if (!purged || own)
+            && let Some(to) = visits
+                .iter()
+                .position(|visit| visit.initial_tool == filament)
+        {
+            visits[to] = self.merge(&part, &visits[to]);
+        } else if let Some(base) = finish.take() {
+            *finish = Some(self.merge(&base, &part));
+        }
+        Ok(())
     }
 
     /// `merge_tcr`: one visit made of two parts, with the travel between.
@@ -1843,58 +2194,6 @@ fn without_short_edges(outline: &Polygon, delta: f32) -> Polygon {
     Polygon { points: kept }
 }
 
-/// `get_wall_filament_for_all_layer`: the filament that lays the wall
-/// where it can, one of the category used on the most layers.
-fn wall_filament(plan: &Plan, settings: &Settings) -> Option<usize> {
-    use std::collections::BTreeMap;
-    let mut categories: BTreeMap<i32, i32> = BTreeMap::new();
-    let mut filaments: BTreeMap<usize, i32> = BTreeMap::new();
-    let mut tool = plan.start_tool;
-    for layer in &plan.layers {
-        if let Some(first) = layer.changes.first() {
-            tool = first.old;
-        }
-        if layer.changes.is_empty() {
-            *filaments.entry(tool).or_default() += 1;
-            *categories.entry(settings.category(tool)).or_default() += 1;
-            continue;
-        }
-        let mut used_tools = Vec::new();
-        let mut used_categories = Vec::new();
-        for (i, change) in layer.changes.iter().enumerate() {
-            if i == 0 {
-                *filaments.entry(change.old).or_default() += 1;
-                *categories.entry(settings.category(change.old)).or_default() += 1;
-                used_tools.push(change.old);
-                used_categories.push(settings.category(change.old));
-            }
-            let category = settings.category(change.new);
-            if !used_categories.contains(&category) {
-                *categories.entry(category).or_default() += 1;
-            }
-            if !used_tools.contains(&change.new) {
-                *filaments.entry(change.new).or_default() += 1;
-            }
-            used_tools.push(change.new);
-            used_categories.push(category);
-        }
-        tool = layer.changes.last().map_or(tool, |c| c.new);
-    }
-    let mut selected = (None, 0);
-    for (category, count) in &categories {
-        if *count > selected.1 {
-            selected = (Some(*category), *count);
-        }
-    }
-    let mut best = (None, 0);
-    for (filament, count) in &filaments {
-        if Some(settings.category(*filament)) == selected.0 && *count > best.1 {
-            best = (Some(*filament), *count);
-        }
-    }
-    best.0
-}
-
 /// Lays the planned tower (WipeTower.cpp `generate`, the layers' part):
 /// for each layer, its visits in the order they are made.
 pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanError> {
@@ -1942,7 +2241,7 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         max_e_speed,
         walls: Walls::default(),
     };
-    let wall = wall_filament(plan, settings);
+    let wall = wall_filament(settings, &plan.layers, plan.start_tool, &plan.merged);
     // A smooth timelapse plans every layer, and a layer above the last
     // tool change (none in it or above it, `wipe_tower_partitions` 0) is
     // laid without its fill: only the wall goes up there (Print.cpp
@@ -1961,44 +2260,32 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         }
         state.index = index;
         state.z = layer.z;
-        state.height = layer.height;
-        state.flow = state.flow_at(layer.height);
+        state.height = plan.merged.layer_height(index, layer.height);
+        state.flow = state.flow_at(state.height);
         state.layer_changes += 1;
+        // A layer left to the one above: each block is as it was below.
+        if plan.merged.is_skipped(index) {
+            for (block, planned) in state.blocks.iter_mut().zip(&plan.blocks) {
+                block.finish_depth[index] = match index.checked_sub(1) {
+                    Some(below) => block.finish_depth[below],
+                    None => planned.start_depth + planned.depth,
+                };
+            }
+            result.push(Vec::new());
+            continue;
+        }
         if layer.depth < plan.line_width {
             result.push(Vec::new());
             continue;
         }
         state.y_shift = plan.y_shifts[index];
-        // The filament that lays the layer's wall (`get_wall_filament_for_this_layer`).
-        let wall_idx = if layer.changes.is_empty() {
-            None
-        } else if let Some(wall) = wall {
-            let mut candidate = None;
-            let mut found = None;
-            for (i, change) in layer.changes.iter().enumerate() {
-                if i == 0 {
-                    let valid =
-                        valid_last_layer(settings, &plan.last_layers, change.old, index, layer.z);
-                    if change.old == wall && valid {
-                        found = Some(wall);
-                        break;
-                    } else if settings.category(change.old) == settings.category(wall) && valid {
-                        candidate = Some(change.old);
-                    }
-                }
-                if change.new == wall {
-                    found = Some(wall);
-                    break;
-                }
-                if candidate.is_none() && settings.category(change.new) == settings.category(wall) {
-                    candidate = Some(change.new);
-                }
-            }
-            found.or(candidate).or(Some(layer.changes[0].new))
-        } else {
-            Some(layer.changes[0].new)
+        // The filament that lays the layer's wall, and whether one above
+        // draws it.
+        let last = |filament: usize| {
+            valid_last_layer(settings, &plan.last_layers, filament, index, layer.z)
         };
-        let mut wall_idx = wall_idx;
+        let mut wall_idx = wall_filament_on(settings, &plan.merged, layer, index, wall, &last);
+        let walled = !only_wall && !plan.merged.wall_is_reserved(index);
         let mut finish: Option<Visit> = None;
         let mut timelapse_wall: Option<Visit> = None;
         if wall_idx.is_none() {
@@ -2022,10 +2309,15 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
                 finish = Some(if paced {
                     state.time_visit(!only_wall)?
                 } else {
-                    state.finish_layer(!only_wall, extruder_fill, true)?
+                    state.finish_layer(walled, extruder_fill, true)?
                 });
+                // Only a dense fill is stood on: any other is bridged.
+                let dense = plan.merged.active && extruder_fill && state.is_first_layer();
                 for (block, planned) in state.blocks.iter_mut().zip(&plan.blocks) {
-                    block.finish_depth[index] = planned.start_depth;
+                    block.finish_depth[index] = match dense && !planned.reserved[index] {
+                        true => planned.start_depth + planned.layer_depths[index],
+                        false => planned.start_depth,
+                    };
                 }
             }
         }
@@ -2037,7 +2329,7 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         for (i, change) in layer.changes.iter().enumerate() {
             let wall_by_first = i == 0 && Some(change.old) == wall_idx;
             if wall_by_first {
-                finish = Some(state.finish_layer(!only_wall, false, false)?);
+                finish = Some(state.finish_layer(walled, false, false)?);
             }
             let contact = |filament: usize| {
                 state
@@ -2047,15 +2339,19 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
             let (solid, solid_nozzle_change) = (contact(change.new), contact(change.old));
             visits.push(state.tool_change(i, solid, solid_nozzle_change)?);
             if !wall_by_first && Some(change.new) == wall_idx {
-                finish = Some(state.finish_layer(!only_wall, false, false)?);
+                finish = Some(state.finish_layer(walled, false, false)?);
                 insert_at = Some(i);
             }
         }
         if let Some(wall_idx) = wall_idx {
             if layer.changes.is_empty() {
-                finish = Some(state.finish_layer(!only_wall, false, false)?);
+                finish = Some(state.finish_layer(walled, false, false)?);
             }
             for b in 0..plan.blocks.len() {
+                if let Some(slabs) = settings.merging() {
+                    state.fill_block(slabs, b, wall_idx, &mut visits, &mut finish)?;
+                    continue;
+                }
                 let planned = &plan.blocks[b];
                 state.blocks[b].finish_depth[index] = planned.start_depth + planned.depth;
                 if state.blocks[b].cur_depth + EPSILON
@@ -2108,7 +2404,10 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         }
         let finish = finish.unwrap_or_default();
         if visits.is_empty() {
-            visits.push(finish);
+            // Its wall and all its blocks may be left to slabs above.
+            if !plan.merged.active || only_wall || finish.lays() {
+                visits.push(finish);
+            }
         } else if has_moves(&finish.gcode) {
             match insert_at {
                 None => visits[0] = state.merge(&finish, &visits[0]),
@@ -2356,7 +2655,7 @@ mod tests {
             })
             .collect();
         let planned = plan(&s, &input, 0).unwrap();
-        let petg = planned.blocks.iter().find(|b| b.category == 300).unwrap();
+        let petg = planned.blocks.iter().find(|b| b.key == 300).unwrap();
         assert_eq!(petg.layer_types[10], LayerType::Contact);
         let visits = lay(&planned, &s).unwrap();
         // Below it the PETG block is filled solid by a PLA ("Solid"), and the
@@ -2562,6 +2861,70 @@ mod tests {
             .filter(|l| l.contains(" E"))
             .collect();
         assert!(rows[0].ends_with(" F3000"), "{rows:?}");
+    }
+
+    /// In slabs (`set_multi_diameter_print`): each block's lines and the wall
+    /// stand one on the other from the bed to the top, with no gap and no
+    /// overlap, and each slab is one its nozzle lays.
+    #[test]
+    fn in_slabs_every_block_and_the_wall_are_laid_whole() {
+        use super::super::merge::Ladder;
+        let json =
+            super::super::plan::tests::H2D_TWO.replace(r#"["0.4", "0.4"]"#, r#"["0.4", "0.8"]"#);
+        let mut s = Settings::from_settings(&Config::from_json(&json).unwrap(), 0).unwrap();
+        let ladder = |min, max, band| Ladder { min, max, band };
+        let ladders = vec![ladder(0.08, 0.28, 1), ladder(0.16, 0.56, 2)];
+        s.slabs = Some(Slabs {
+            grid: 0.1,
+            foundation: true,
+            ladders: ladders.clone(),
+        });
+        // A change every `step` layers, and none on the others.
+        for step in [2, 3, 4, 5] {
+            let mut changes = super::super::plan::tests::across(layers(24));
+            let mut in_hand = 0;
+            for (at, layer) in changes.iter_mut().enumerate() {
+                (layer.z, layer.height) = (0.1 * (at + 1) as f32, 0.1);
+                // The larger nozzle comes on no layer under its slabs.
+                if at % step == 0 && at > 0 {
+                    (layer.changes[0].old, layer.changes[0].new) = (in_hand, 1 - in_hand);
+                    in_hand = 1 - in_hand;
+                } else {
+                    layer.changes.clear();
+                }
+            }
+            let planned = plan(&s, &changes, 0).unwrap();
+            let merged = &planned.merged;
+            assert!(merged.active, "{step}");
+            let top = |at: usize| planned.layers[at].z;
+            // The wall, drawn on the top layer of each of its slabs.
+            let mut under = top(0);
+            for at in 1..planned.layers.len() {
+                if merged.is_skipped(at) || merged.wall_is_reserved(at) {
+                    continue;
+                }
+                let height = merged.wall_height[at];
+                let tool = merged.wall_filament[at].unwrap();
+                assert!((top(at) - height - under).abs() < 1e-4, "{step}, {at}");
+                let own = ladders[tool];
+                assert!(height > own.min - 1e-3 && height < own.max + 1e-3);
+                under = top(at);
+            }
+            let visits = lay(&planned, &s).unwrap();
+            assert_eq!(visits.len(), planned.layers.len());
+            for (at, visits) in visits.iter().enumerate() {
+                assert!(visits.is_empty() || !merged.is_skipped(at));
+                for purge in visits.iter().filter(|visit| visit.is_tool_change) {
+                    let new = planned.layers[at].changes[0].new;
+                    let own = ladders[new];
+                    let height = purge.layer_height;
+                    assert!(
+                        height > own.min - 1e-3 && height < own.max + 1e-3,
+                        "{step}: {height} at {at}"
+                    );
+                }
+            }
+        }
     }
 
     /// Nozzles of two sizes (0.4 + 0.6, filament 1 on the 0.6): the purge
