@@ -2230,7 +2230,8 @@ Known gap: typed settings (values are text until a stage needs them).
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
     A solid first layer, open base layers and dense layers under the
     object, each crossing the one below, then `raft_contact_distance` of
-    air. Where the supports would be organic trees, on or off, the open
+    air, in whole layers but where `independent_support_layer_height` is on
+    and no prime tower is printed (2026-12-25). Where the supports would be organic trees, on or off, the open
     layers are outlined whatever `tree_support_wall_count` says. The
     object's first layer is as thick as the others and prints at
     the first layer's speeds; it has no elephant foot and no brim. Normal
