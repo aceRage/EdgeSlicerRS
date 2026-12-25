@@ -183,6 +183,8 @@ pub struct PrintSettings {
     pub bridge_acceleration: FloatOrPercent,
     /// Solid fill laid over sparse fill; a percentage is of the bridge's speed.
     pub internal_bridge_speed: FloatOrPercent,
+    /// Of a bridge laid in waves, a percentage being of `bridge_speed`.
+    pub wave_bridge_speed: FloatOrPercent,
     /// A wall loop no longer than a circle of this radius, in mm, is laid
     /// at `small_perimeter_speed`, which as a percentage is of the outer
     /// wall's speed; at nothing, at half that speed. A threshold of zero
@@ -873,6 +875,7 @@ impl Default for PrintSettings {
             over_air: OverAirWidth::default(),
             bridge_acceleration: FloatOrPercent::Percent(50.0),
             internal_bridge_speed: FloatOrPercent::Percent(150.0),
+            wave_bridge_speed: FloatOrPercent::Value(7.0),
             small_perimeter_threshold: 0.0,
             small_perimeter_speed: FloatOrPercent::Percent(50.0),
             small_support_perimeter_threshold: 0.0,
@@ -1851,6 +1854,7 @@ impl PrintSettings {
                 "internal_bridge_speed",
                 defaults.internal_bridge_speed,
             )?,
+            wave_bridge_speed: listed_share("wave_bridge_speed", defaults.wave_bridge_speed)?,
             small_perimeter_threshold: number(
                 "small_perimeter_threshold",
                 defaults.small_perimeter_threshold,

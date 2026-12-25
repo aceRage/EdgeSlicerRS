@@ -2552,6 +2552,8 @@ struct State {
     /// Whether the fill line being laid has its short moves thinned
     /// (`small_area.rs`).
     short_lines: bool,
+    /// Whether the line being laid is of a bridge's waves.
+    waves: bool,
     /// The tool in use, and what was left retracted in each tool put away.
     tool: usize,
     /// (the extra to push back with it last).
@@ -6314,6 +6316,10 @@ impl Writer<'_> {
             }
             // Loops wholly over air, with `unsupported_wall_last`.
             let held = self.held(&layer.loops[layer.islands[island].clone()], &with_walls);
+            // First the waves of a bridge, which the walls round them hold
+            // on to.
+            let (waves, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|path| path.waves());
+            self.lines(&waves, layer.shelter)?;
             // A bed-slinger's timelapse picture, once the first island
             // with fill has its walls (GCode.cpp `process_layer`).
             let pictured = picture && !self.state.pictured && !rest.is_empty();
@@ -6769,6 +6775,7 @@ impl Writer<'_> {
                     // (`small_area_infill_flow_compensation`).
                     let thinned = self.settings.small_area.as_ref();
                     self.state.short_lines = thinned.is_some_and(|model| model.applies(path));
+                    self.state.waves = path.waves();
                     self.contour(Some(address(path)));
                     // Arcs are fitted to the line as it was made and turned
                     // about with it, as in the reference, where fitting
@@ -6790,7 +6797,14 @@ impl Writer<'_> {
                         None => self.path(&points, path.role, &path.flow, sheltered, false)?,
                     }
                     self.state.short_lines = false;
+                    self.state.waves = false;
                     self.contour(None);
+                    // A wipe would drag the nozzle back along a soft line
+                    // that hangs in the air, after a line of a bridge laid
+                    // in a set order (GCode.cpp `extrude_infill`).
+                    if path.role == Role::BridgeInfill && path.keeps_way() {
+                        self.state.wipe_path.clear();
+                    }
                 }
             }
         }
@@ -8365,6 +8379,7 @@ impl Writer<'_> {
                 self.over_support_speed(),
             ),
             Role::TopSolidInfill => s.top_surface_speed,
+            Role::BridgeInfill if self.state.waves => s.wave_bridge_speed.resolve(s.bridge_speed),
             Role::BridgeInfill | Role::OverhangPerimeter => s.bridge_speed,
             Role::InternalBridge => s.internal_bridge_speed.resolve(s.bridge_speed),
             Role::GapFill => s.gap_infill_speed,

@@ -5,10 +5,10 @@ use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{Coord, ExPolygon, Point2, scaled};
 
 use crate::{
-    Curve, Follow, LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind, concentric, curves, lines,
-    narrow,
+    AirBridges, AirPattern, Curve, Follow, LoopOrder, NarrowFill, Pattern, Surface, SurfaceKind,
+    concentric, curves, lines, narrow,
 };
-use crate::{marching, rectilinear};
+use crate::{marching, rectilinear, wave::Waves};
 
 /// Why a layer could not be filled.
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +21,9 @@ pub enum FillError {
     /// changing width, and are worked out as those are.
     #[error("the loops of a narrow solid area could not be worked out: {0}")]
     Narrow(#[from] edge_arachne::Error),
+    /// Where the waves of a bridge meet.
+    #[error("the lines between the waves of a bridge could not be worked out: {0}")]
+    Between(#[from] edge_medial::MedialError),
     /// Adaptive and support cubic are laid from the shape of the whole part.
     #[error("adaptive or support cubic infill was asked for without the part it is for")]
     NoOctree,
@@ -205,6 +208,8 @@ pub struct FillParams {
     /// Which solid surfaces are filled with loops along their edge
     /// (`concentric`), and what the loops of any fill need.
     pub loops: crate::Loops,
+    /// Bridges over air (`bridge_pattern`, `cantilever_bridge_pattern`).
+    pub air: AirBridges,
 }
 
 /// How a kind of solid fill is laid.
@@ -627,7 +632,7 @@ fn fill_with_the_model(
             None => alike.push((turned, vec![surface.clone()])),
         }
     }
-    let flags = ExtrusionPath::LOOPED | ExtrusionPath::KEPT_WAY;
+    let flags = ExtrusionPath::PART_FLAGS;
     let (mut paths, mut parts) = (Vec::<ExtrusionPath>::new(), 0);
     for (turned, own) in alike {
         let with = FillParams {
@@ -854,6 +859,18 @@ pub fn fill_within(
             frame = frame.of_body();
         }
         let origin = frame.origin;
+        let air = match surface.kind {
+            SurfaceKind::Bridge => params.air.pattern(&surface.area)?,
+            _ => AirPattern::Lines,
+        };
+        // Lines of a bridge that hang on the one before are laid only from
+        // their first points.
+        let bridge = surface.kind == SurfaceKind::Bridge;
+        let part = if bridge && (params.across[2] || air != AirPattern::Lines) {
+            part | ExtrusionPath::KEPT_WAY
+        } else {
+            part
+        };
         // (flow, role, line spacing in mm, how the lines end, directions)
         let (flow, role, spacing, lay, angles): (Flow, Role, f64, Lay, &[f64]) = match surface.kind
         {
@@ -993,20 +1010,55 @@ pub fn fill_within(
             // its own spacing over `bridge_density`, and is not fitted
             // to its area (`Layer::make_fills`, `params.dont_adjust`).
             // Or in loops (`bridge_pattern`), which are.
-            SurfaceKind::Bridge if let Some((follow, order)) = params.loops.bridge => (
+            SurfaceKind::Bridge if let AirPattern::Loops(follow) = air => (
                 params.bridge,
                 Role::BridgeInfill,
                 params.bridge.spacing,
-                Lay::Loops(follow, order, params.bridge.spacing / params.bridge_spacing),
+                Lay::Loops(
+                    follow,
+                    params.air.order,
+                    params.bridge.spacing / params.bridge_spacing,
+                ),
                 &[],
             ),
+            SurfaceKind::Bridge if let AirPattern::Waves { zig_zag } = air => {
+                let spacing = params.air.wave_spacing;
+                let waves = Waves {
+                    below: params.air.below.as_ref().map(|below| below.as_slice()),
+                    distance: spacing * params.bridge_spacing / params.bridge.spacing,
+                    zig_zag,
+                    gap: params.loops.with.gap(&params.air.wave) / edge_geom::UNITS_PER_MM,
+                    resolution: params.resolution,
+                };
+                let part = part | ExtrusionPath::WAVES;
+                for piece in edge_clip::offset(
+                    std::slice::from_ref(&surface.area),
+                    -scaled(0.5 * spacing),
+                    Join::MITER,
+                )? {
+                    let lines = crate::wave::lines(&piece, &waves)?;
+                    paths.extend(lines.into_iter().enumerate().map(|(index, points)| {
+                        ExtrusionPath {
+                            points,
+                            role: Role::BridgeInfill,
+                            flow: params.air.wave,
+                            in_turn: index > 0,
+                            part,
+                        }
+                    }));
+                }
+                continue;
+            }
             SurfaceKind::Bridge => (
                 params.bridge,
                 Role::BridgeInfill,
                 params.bridge.spacing,
                 Lay::Turned {
-                    joined: true,
-                    order: swept(params.top_ordered, params.across[2]),
+                    joined: air != AirPattern::OneWay,
+                    order: swept(
+                        params.top_ordered,
+                        params.across[2] || air == AirPattern::OneWay,
+                    ),
                     placed: Placed::Grid,
                     density: params.bridge.spacing / params.bridge_spacing,
                 },
@@ -1622,6 +1674,12 @@ pub fn fill_within(
                     } else {
                         flow.height
                     },
+                    start: match &params.air.below {
+                        Some(below) if role == Role::BridgeInfill => {
+                            crate::air::LoopStart::new(&surface.area, below, scaled(spacing))?
+                        }
+                        _ => None,
+                    },
                 };
                 paths.extend(concentric::fill(&surface.area, &flow, &how, origin)?);
             }
@@ -1899,6 +1957,12 @@ pub fn fill_within(
                 // Swept lines are one run: each after the one before.
                 let lines =
                     lines::paths_turned(&outer, &inner, pitch, first, angles[0], max_link, order);
+                let lines = if air == AirPattern::OneWay {
+                    let below = params.air.below.as_ref().map(|below| below.as_slice());
+                    crate::air::one_way(lines, angles[0], below)
+                } else {
+                    lines
+                };
                 for (index, points) in lines.into_iter().enumerate() {
                     paths.push(ExtrusionPath {
                         points,
@@ -2136,7 +2200,7 @@ pub fn fill_layer(
 /// parts numbered on from theirs, so that no part of one runs into a part
 /// of the other.
 pub fn append_parts(paths: &mut Vec<ExtrusionPath>, more: Vec<ExtrusionPath>) {
-    let flags = ExtrusionPath::LOOPED | ExtrusionPath::KEPT_WAY;
+    let flags = ExtrusionPath::PART_FLAGS;
     let past = paths
         .iter()
         .map(|path| path.part & !flags)
@@ -3185,11 +3249,19 @@ mod tests {
                 top: None,
                 bottom: None,
                 solid: None,
-                bridge: None,
                 with: NarrowFill {
                     nozzle: 0.4,
                     seam_gap: edge_config::FloatOrPercent::Value(0.04),
                 },
+            },
+            air: AirBridges {
+                held: AirPattern::Lines,
+                cantilever: AirPattern::Lines,
+                order: LoopOrder::Inward,
+                wave: flow,
+                wave_spacing: flow.spacing,
+                walls: 0.8,
+                below: None,
             },
         }
     }

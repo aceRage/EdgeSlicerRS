@@ -5666,6 +5666,21 @@ from its edge (`bridge_pattern`), from the edge in or the middle out
 80, 100 and 120 %, thick or not, as much bridge as in the reference to
 0.01 m, at its speeds.
 
+Or in waves (`wave`, `wavezigzag`; FillWave.cpp, `edge-infill` `wave.rs`):
+lines that follow the edge that holds the bridge and go out from it one
+after another, each held by the one before, laid before the layer's walls
+at `wave_bridge_speed`, round and 0.8 of their width apart whatever
+`thick_bridges` says (`thick_wave_bridges`). `auto` lays a bridge held on
+two sides in straight lines and one held on one in waves, unless supports
+are on, and `cantilever_bridge_pattern` gives those held on one side a
+pattern of their own; `onewayrectilinear` lays straight lines that all start
+where the bridge is held. On a ledge, a span, an inner corner and a plate on
+a column, each of the nine choices, against the reference 6ebfe26d14: the
+filament within 0.01 %, every wave on the reference's to 0.06 mm, laid the
+same way round and in its order (on the plate with `thick_wave_bridges` off
+7 % of them the other way round). Where two directions are equally good, as
+across a square, straight lines may take the other.
+
 `top_surface_global_fill` and `bottom_surface_global_fill` lay a surface in
 one sweep across its holes (FillRectilinear.cpp
 `polylines_from_global_sweep`), and `bridge_global_fill` the straight lines

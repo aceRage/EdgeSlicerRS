@@ -10180,3 +10180,53 @@ fn each_objects_brim_is_laid_with_its_own_share() {
     assert!((own[0] / alike[0] - 1.0).abs() < 1e-2, "{own:?}");
     assert!((own[1] / alike[1] - 0.5).abs() < 1e-2, "{own:?}");
 }
+
+#[test]
+fn waves_go_down_before_the_walls_that_hold_on_to_them() {
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let bridge = |part: u32, y: f64| ExtrusionPath {
+        part,
+        ..line((1.0, y), (9.0, y), Role::BridgeInfill)
+    };
+    let kept = ExtrusionPath::KEPT_WAY;
+    let paths = [
+        bridge(1 | kept, 2.0),
+        bridge(1 | kept | ExtrusionPath::WAVES, 5.0),
+    ];
+    let settings = PrintSettings {
+        bridge_speed: 40.0,
+        wave_bridge_speed: FloatOrPercent::Percent(20.0),
+        slow_down_layer_time: 0.0,
+        ..PrintSettings::default()
+    };
+    let layers = [
+        one_layer(&loops, &[0..1], &[])[0],
+        Layer {
+            z: 0.4,
+            ..one_layer(&loops, &[0..1], &paths)[0]
+        },
+    ];
+    let (text, _) = print(&layers, &settings);
+    let upper = &text[text.rfind(";LAYER_CHANGE").unwrap()..];
+    let at = |wanted: &str| {
+        (upper.lines().position(|line| line.starts_with(wanted)))
+            .unwrap_or_else(|| panic!("no {wanted} in {upper}"))
+    };
+    let (waves, outer, lines) = (
+        at("G1 X9.000 Y5.000 E"),
+        at(";TYPE:Outer wall"),
+        at("G1 X9.000 Y2.000 E"),
+    );
+    assert!(waves < outer && outer < lines, "{waves} {outer} {lines}");
+    let feed = |line: usize| {
+        upper
+            .lines()
+            .nth(line)
+            .unwrap()
+            .split(" F")
+            .nth(1)
+            .map(str::to_owned)
+    };
+    assert_eq!(feed(waves).as_deref(), Some("480"));
+    assert_eq!(feed(lines).as_deref(), Some("2400"));
+}

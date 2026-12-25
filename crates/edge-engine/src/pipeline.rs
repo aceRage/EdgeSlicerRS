@@ -4173,6 +4173,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             fill_turns[filament].turn(&mut params, index);
             params.origin = middle;
+            if index > 0 && params.air.asks_below() {
+                params.air.below = Some(std::sync::Arc::new(outlines[index - 1].to_vec()));
+            }
             params.z = lift + heights.top_of(index);
             // The trees stand on the object's foot, on a raft as on
             // the bed.
