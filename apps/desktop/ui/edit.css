@@ -99,6 +99,11 @@
 .obj-row { min-height: var(--control-m); padding: 0 var(--space-1) 0 2px; }
 .obj-row.child .obj-name { padding-left: 22px; color: var(--text-2); }
 .obj-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+/* A row dragged to another's place, and where it would go. */
+.obj-row.dragged { opacity: 0.45; }
+.obj-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.obj-row.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.row-dragging, .row-dragging * { cursor: grabbing !important; user-select: none; }
 .obj-row.off .obj-name { color: var(--text-off); }
 /* A part of an object (read only): its filament as a number; a part that is
    not printed (a modifier, a negative part) in the quiet colour. */

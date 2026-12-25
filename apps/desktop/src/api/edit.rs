@@ -1349,6 +1349,18 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Rename Object".into();
             }
+            // A row of the object list dragged to another's place
+            // (GUI_ObjectList.cpp `OnDrop`): an object, or a part of one.
+            "reorder" => {
+                let (object, to) = (whole(args, "object")?, whole(args, "to")?);
+                match args.get("part") {
+                    Some(_) => model
+                        .move_part(bed, object, whole(args, "part")?, to)
+                        .map_err(failed)?,
+                    None => model.move_object(object, to).map_err(failed)?,
+                }
+                outcome.name = "Object order changed".into();
+            }
             "auto_drop" => {
                 let value = args
                     .get("value")
