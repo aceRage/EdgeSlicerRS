@@ -56,6 +56,7 @@ mod missing_filaments;
 mod mixed;
 mod open_outlines;
 pub use mixed::kinds as filament_kinds;
+mod amf;
 mod gltf;
 mod model;
 mod names;
@@ -116,6 +117,7 @@ mod warnings;
 
 use std::{error::Error, fmt};
 
+pub use amf::is_amf;
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use bed_marks::{BedMarks, bed_marks};
 pub use clock::timestamp;

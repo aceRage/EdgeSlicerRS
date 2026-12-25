@@ -8,6 +8,7 @@
 //! and everything about a plate except which instances are on it.
 
 mod airbrush;
+mod amf;
 mod bambu;
 mod custom_gcode;
 mod height_pattern;
@@ -43,6 +44,7 @@ use edge_config::Settings;
 use edge_mesh::{Mesh, SlicingMesh, Transform};
 use rayon::prelude::*;
 
+pub use amf::{Amf, AmfError, load as load_amf};
 pub use bambu::write_bambu;
 pub use custom_gcode::{CustomGcode, CustomItem, CustomKind, CustomMode};
 pub use height_pattern::{Band, Gap, GapUse, HeightPattern};

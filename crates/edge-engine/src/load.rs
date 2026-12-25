@@ -490,7 +490,7 @@ fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
     used
 }
 
-/// Reads an STL (binary or ASCII), an OBJ, a glTF file, a STEP file (cut at
+/// Reads an STL (binary or ASCII), an OBJ, an AMF, a glTF file, a STEP file (cut at
 /// the deflections the reference's command line takes, Snapmaker_Orca.cpp
 /// l.2407) or a 3MF project. `plate` is the number of the plate to take from
 /// a project; left out, it is plate 1 when the project has plates.
@@ -508,6 +508,9 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         }
         if crate::is_gltf(path) {
             return crate::gltf::open_gltf(path);
+        }
+        if crate::is_amf(path) {
+            return crate::amf::open_amf(path);
         }
         let is_obj = path
             .extension()
@@ -611,18 +614,28 @@ pub(crate) fn one_object(
     parts: Vec<edge_3mf::Part>,
     notes: Vec<String>,
 ) -> Opened {
-    let mut project = Project {
-        objects: vec![edge_3mf::Object {
-            id: 1,
-            name,
-            filament: None,
-            parts,
-            instances: vec![edge_3mf::Instance {
-                transform: edge_mesh::Transform::IDENTITY,
-                printable: true,
-            }],
-            kept: None,
+    let object = edge_3mf::Object {
+        id: 1,
+        name,
+        filament: None,
+        parts,
+        instances: vec![edge_3mf::Instance {
+            transform: edge_mesh::Transform::IDENTITY,
+            printable: true,
         }],
+        kept: None,
+    };
+    several_objects(path, vec![object], notes)
+}
+
+/// A file of several objects, each standing on the bed.
+pub(crate) fn several_objects(
+    path: &Path,
+    objects: Vec<edge_3mf::Object>,
+    notes: Vec<String>,
+) -> Opened {
+    let mut project = Project {
+        objects,
         plates: Vec::new(),
         settings: None,
         custom_gcode: Default::default(),

@@ -65,7 +65,9 @@ fn pick_models(app: tauri::AppHandle) -> Vec<String> {
     let picked = (app.dialog().file())
         .add_filter(
             "Models",
-            &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+            &[
+                "3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf", "svg",
+            ],
         )
         .blocking_pick_files();
     (picked.unwrap_or_default().into_iter())
@@ -91,7 +93,7 @@ fn pick(
         "model" => {
             let mut dialog = dialog.add_filter(
                 "Models",
-                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf"],
+                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf"],
             );
             // Where the file was, when it is one to be read again.
             let was = suggested.map(std::path::PathBuf::from);
@@ -106,7 +108,9 @@ fn pick(
         "import" => dialog
             .add_filter(
                 "Models",
-                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+                &[
+                    "3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf", "svg",
+                ],
             )
             .blocking_pick_file(),
         "svg" => dialog

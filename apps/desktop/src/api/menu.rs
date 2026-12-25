@@ -1759,7 +1759,7 @@ impl Session {
         let prefs = &state.store.data.prefs;
         let models = super::prefs::on(prefs, "recent_models");
         let listed =
-            ext(&["3mf"]) || (models && ext(&["stl", "obj", "step", "stp", "glb", "gltf"]));
+            ext(&["3mf"]) || (models && ext(&["stl", "obj", "step", "stp", "glb", "gltf", "amf"]));
         if !listed || !path.is_file() {
             return;
         }

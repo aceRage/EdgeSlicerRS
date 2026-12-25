@@ -1578,7 +1578,7 @@ Zoom to the objects [Z]
 # the C++, left as they are (not passed through t): shown in English in
 # every language. Where a value goes in, the source's template is given.
 Not printed yet: which nozzle of the rack a filament prints from is settled while slicing, so every nozzle prints with the plate's process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.
-Path of an STL, OBJ, STEP or 3MF file on this machine
+Path of an STL, OBJ, STEP, glTF, AMF or 3MF file on this machine
 Path of the folder of vendor profiles
 Path of the folder to export the presets to
 Save the G-code as (a full path)

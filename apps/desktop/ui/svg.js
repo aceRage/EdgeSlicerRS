@@ -67,7 +67,7 @@
     listen() {
       const node = this.host.stageNode;
       const isSvg = (name) => /\.svg$/i.test(name);
-      const isModel = (name) => /\.(3mf|stl|obj|step|stp|glb|gltf)$/i.test(name);
+      const isModel = (name) => /\.(3mf|stl|obj|step|stp|glb|gltf|amf)$/i.test(name);
       const ready = () => this.editor.editing() && !this.editor.busy;
       // In a browser: the file's text.
       node.addEventListener('dragover', (event) => {
