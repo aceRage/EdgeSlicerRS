@@ -11,6 +11,7 @@ mod bridge_width;
 mod chain;
 mod exchange;
 mod feature_lines;
+mod nearest;
 
 pub use bridge_width::{bridge_line_width, check_bridge_line_width};
 pub use chain::{chain, chain_open};
