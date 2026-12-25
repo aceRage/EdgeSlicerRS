@@ -6246,26 +6246,6 @@ to 70 0.457 / 0.457 m, all of both together.
 left there is mirrored: which of two equally long ways round a symmetric
 outline is taken.
 
-The older tree styles, 2026-12-22, against the C++ slicer at the pin
-(four-filament U1 project; support and dense layers in m, from the
-G-code; branches 2 mm across, `max_bridge_length` and
-`independent_support_layer_height` 0, which both slicers then lay alike):
-
-| Part | Style | Support, ref / here | Dense, ref / here |
-| --- | --- | --- | --- |
-| `mushroom` | slim | 11.08 / 11.39 | 2.12 / 2.12 |
-|  | strong | 20.02 / 19.63 | 2.12 / 2.12 |
-|  | hybrid | 20.76 / 20.76 | 2.02 / 2.02 |
-| `onpart`, over the part | slim | 20.19 / 20.08 | 2.65 / 2.65 |
-|  | strong | 22.19 / 21.79 | 2.74 / 2.74 |
-|  | hybrid | 20.81 / 20.70 | 2.71 / 2.71 |
-| 3DBenchy | slim | 44.13 / 43.83 | 1.26 / 1.20 |
-|  | strong | 70.63 / 70.56 | 1.36 / 1.33 |
-|  | hybrid | 47.07 / 46.11 | 1.26 / 1.20 |
-| Stanford bunny | slim | 74.50 / 74.61 | 3.91 / 3.94 |
-|  | strong | 135.81 / 136.00 | 4.02 / 4.04 |
-|  | hybrid | 75.24 / 75.38 | 3.98 / 4.02 |
-
 Tree supports, 2026-11-11, after the port of the organic trees, against
 the C++ slicer (U1 presets unless said; support and dense layers in m,
 from the G-code; "overlap" is the intersection over union of the support
@@ -6371,56 +6351,58 @@ dense there, a line's spacing out from it, as under any roof. In 24
 random cases of the raft's and the supports' settings on three of these,
 14 came out the same but for what the projects differ in already.
 
-Organic trees once more, 2026-12-22 (and before their branches were kept
-from thinning, 2026-12-24), since branches merge on every layer
-in the reference's order, the notches between joined branches are
-filled, square corners stay square and wide tips get all their dense
-layers (these take the place of the trees' figures above; `wide` is a
-60 mm plate on a stem, `steep` a post whose top steps out twice; metres
-of line):
+Tree supports of every style, 2026-12-25, against 6ebfe26d14, when all of
+their steps had been read against the reference's (these take the place of
+the trees' figures above; millimetres of filament of support / dense
+layers; "off" is how many layers differ by over 2%):
 
-| Part | Support, ref / before / now | Dense, ref / before / now |
-| --- | --- | --- |
-| 3DBenchy, U1 | 40.15 / 36.52 / 37.05 (-7.7%) | 0.65 / 0.66 / 0.64 |
-| 3DBenchy, Centauri Carbon | 35.89 / 38.46 / 37.32 (+4.0%) | 1.97 / 2.06 / 1.97 |
-| 3DBenchy, X1C | 41.34 / 43.66 / 39.76 (-3.8%) | 0.84 / 0.86 / 0.84 |
-| `bridge`, U1 | 7.55 / 8.23 / 7.59 (+0.5%) | 0.69 / 0.69 / 0.69 |
-| `bridge`, Centauri Carbon | 7.66 / 8.00 / 7.56 (-1.3%) | 1.07 / 1.07 / 1.07 |
-| `bridge`, X1C | 8.62 / 9.01 / 8.57 (-0.6%) | 1.09 / 1.09 / 1.09 |
-| `wide`, U1 | 123.78 / 126.32 / 127.57 (+3.1%) | 8.12 / 8.12 / 8.12 |
-| `wide`, Centauri Carbon | 108.11 / 108.46 / 109.05 (+0.9%) | 13.19 / 13.19 / 13.19 |
-| `wide`, X1C | 132.47 / 135.06 / 135.32 (+2.2%) | 13.29 / 13.29 / 13.29 |
-| `steep`, U1 | 27.48 / 28.69 / 27.43 (-0.2%) | 0.87 / 0.88 / 0.86 |
-| `steep`, Centauri Carbon | 25.48 / 22.00 / 25.63 (+0.6%) | 1.06 / 0.48 / 1.04 |
-| `steep`, X1C | 27.51 / 30.30 / 27.50 (-0.1%) | 1.33 / 1.24 / 1.29 |
-| `ledge`, U1 | 6.68 / 7.46 / 6.75 (+1.0%) | 0.19 / 0.19 / 0.19 |
-| `ledge`, Centauri Carbon | 6.95 / 8.13 / 6.86 (-1.3%) | 0.56 / 0.80 / 0.56 |
-| `ledge`, X1C | 6.82 / 7.63 / 6.61 (-3.0%) | 0.26 / 0.26 / 0.26 |
-| `mushroom`, U1 | 21.80 / 22.63 / 21.43 (-1.7%) | 1.91 / 1.90 / 1.91 |
-| `mushroom`, Centauri Carbon | 19.27 / 20.07 / 19.04 (-1.2%) | 2.90 / 2.90 / 2.90 |
-| `mushroom`, X1C | 23.52 / 24.34 / 23.83 (+1.3%) | 3.00 / 2.99 / 3.00 |
-| `table`, U1 | 7.62 / 8.13 / 7.59 (-0.4%) | 4.15 / 4.14 / 4.12 |
-| `table`, Centauri Carbon | 6.94 / 6.84 / 6.91 (-0.5%) | 4.87 / 4.77 / 4.87 |
-| `table`, X1C | 8.11 / 8.46 / 8.21 (+1.3%) | 5.37 / 5.52 / 5.46 |
+| Model, tree supports | Reference | Before | Now | Off, before / now |
+| --- | --- | --- | --- | --- |
+| 3DBenchy, U1, organic | 1214.4 / 19.8 | 1288.0 / 19.9 | 1201.8 / 19.9 | 132 / 54 |
+| 3DBenchy, U1, slim | 1382.7 / 38.7 | 1441.0 / 38.4 | 1382.8 / 38.7 | 87 / 0 |
+| 3DBenchy, U1, strong | 2209.5 / 41.3 | 2245.8 / 41.6 | 2212.4 / 41.3 | 67 / 2 |
+| 3DBenchy, U1, hybrid | 1489.8 / 38.7 | 1465.4 / 38.4 | 1489.8 / 38.7 | 88 / 0 |
+| 3DBenchy, Centauri Carbon, organic | 1126.1 / 48.2 | 1116.3 / 47.4 | 1127.4 / 48.0 | 43 / 23 |
+| 3DBenchy, Centauri Carbon, slim | 1279.9 / 36.0 | 1247.2 / 35.9 | 1280.5 / 36.0 | 65 / 3 |
+| 3DBenchy, Centauri Carbon, strong | 1989.1 / 37.5 | 2002.1 / 37.7 | 1994.3 / 37.5 | 22 / 1 |
+| 3DBenchy, Centauri Carbon, hybrid | 1313.1 / 36.0 | 1313.3 / 35.8 | 1313.7 / 36.0 | 65 / 7 |
+| Voron cube, U1, organic | 572.4 / 11.6 | 580.6 / 10.7 | 580.2 / 11.2 | 74 / 37 |
+| Voron cube, U1, slim | 713.7 / 15.1 | 740.9 / 15.0 | 712.7 / 15.1 | 52 / 3 |
+| Voron cube, U1, strong | 856.2 / 15.5 | 936.0 / 15.3 | 855.0 / 15.5 | 62 / 0 |
+| Voron cube, U1, hybrid | 752.1 / 15.1 | 803.9 / 15.0 | 751.0 / 15.1 | 70 / 3 |
+| Voron cube, Centauri Carbon, organic | 366.7 / 50.5 | 365.4 / 50.2 | 366.4 / 50.4 | 20 / 16 |
+| Voron cube, Centauri Carbon, slim | 494.4 / 9.3 | 493.4 / 9.3 | 494.4 / 9.3 | 0 / 0 |
+| Voron cube, Centauri Carbon, strong | 583.3 / 9.2 | 591.4 / 9.2 | 596.2 / 9.2 | 12 / 35 |
+| Voron cube, Centauri Carbon, hybrid | 529.7 / 9.3 | 529.0 / 9.3 | 529.7 / 9.3 | 0 / 0 |
+| Stanford bunny, U1, organic | 2963.8 / 14.5 | 2819.0 / 15.1 | 2905.2 / 15.0 | 365 / 253 |
+| Stanford bunny, U1, slim | 2384.9 / 120.1 | 2364.8 / 120.7 | 2375.3 / 120.1 | 117 / 98 |
+| Stanford bunny, U1, strong | 4247.9 / 123.2 | 4195.8 / 123.9 | 4210.0 / 123.2 | 155 / 144 |
+| Stanford bunny, U1, hybrid | 2418.3 / 122.5 | 2401.1 / 123.2 | 2408.5 / 122.5 | 111 / 98 |
+| Stanford bunny, Centauri Carbon, organic | 2680.1 / 304.4 | 2554.5 / 303.5 | 2700.8 / 303.8 | 404 / 180 |
+| Stanford bunny, Centauri Carbon, slim | 2222.8 / 117.0 | 2218.5 / 117.4 | 2223.7 / 117.1 | 25 / 5 |
+| Stanford bunny, Centauri Carbon, strong | 4032.8 / 118.9 | 4000.6 / 119.3 | 4014.0 / 119.0 | 119 / 53 |
+| Stanford bunny, Centauri Carbon, hybrid | 2242.8 / 119.4 | 2238.6 / 119.8 | 2243.4 / 119.4 | 14 / 2 |
 
-The tips are the reference's (41 of 41 on the U1's `bridge`, two of them
-slightly off). Lower down a branch can go into another neighbour than
-there, which is most of what is left. On the 3DBenchy it does so from
-the third layer under the deck, and the branches run into the hull's
-walls elsewhere: 7.7% less support on the U1, 3.8% less on the X1C and
-4% more on the Centauri Carbon.
+The small parts of `tools/make_fixture.py` with slim, strong and hybrid
+trees come within 0.6 mm (the table by style and pattern is under
+"Status"), and with organic ones within 1.5%, mostly 0.2%, but for the
+round ones, the cone and the funnel. What is left on
+these models is which neighbour a branch joins. That goes by the last
+nanometre: the clipping library here cuts the point where two edges cross
+toward zero, the reference's rounds it. With a copy of the library that
+rounds, the bunny's slim trees on the U1 come to 2384.9 mm and the Voron
+cube's strong ones on the Centauri Carbon to 583.3, the reference's own
+figures. Organic trees are touchier still: the reference's own code, with
+every tip moved by no more than one nanometre, five times over, takes
+1222 to 1243 mm on the U1's 3DBenchy where it takes 1214 untouched, with
+78 to 94 layers off.
 
-Part of that is how touchy the trees are (2026-12-23): with every tip
-moved by no more than 2 nm, six times over, the same 3DBenchy takes 37.4
-to 39.3 m on the U1, 37.3 to 37.6 on the Centauri Carbon and 39.4 to 40.6
-on the X1C, while the `table` and the `cap` move by 0.3%. The reference's
-40.1, 35.9 and 41.3 m lie outside those, so it is not all of it. What is
-known of the rest: the roofs' own lines are the same on the U1's `table`,
-the branches right under it are not (48 of 155 in the same place, 53 of
-344 on `cap`, 80 of 87 on `slopeshelf`); with the lines leaning the other
-way, or walked from their other end, hardly any are; and the order
-branches are taken in to merge is the reference's, by its code. Why the
-branches differ there was not found.
+One more difference is left on purpose: a strong tree's body keeps every
+hole it hands down to the layers below. The reference remembers them by
+where they lie in memory, which moves, and loses some (6882 mm of support
+on a large model, and 6967 with room set aside so that nothing moves, as
+here).
+
 Of 40 random cases over twelve tree and support settings 33 came out the
 same, four had 3 to 7% more or less support, and three the reference
 refuses: a tip thinner than the support's line, which is laid here.
@@ -6537,9 +6519,9 @@ so. The third less under the left shelf's organic trees is what the
 reference lays twice in one place, and the twice as much under an ironed
 `tree_hybrid` is that its top is solid here. Each of these settings alone
 (105 slices on the three printers) and 36 random sets of two to five of
-them, all tree styles among them, show four other differences over 5%: the
-body of organic trees (up to 12%); 13.6 mm for 15.4 under an organic
-tree's foot; an older tree with a single dense layer is ironed here and is
+them, all tree styles among them, show two other differences over 5%,
+besides those of organic trees' bodies and feet, which have been read and
+mended since: an older tree with a single dense layer is ironed here and is
 not there; and a part without dense layers gets none here where the object
 has `support_interface_loop_pattern`, and the loop alone there. Ironing's speed, fan and line
 width are the reference's.
