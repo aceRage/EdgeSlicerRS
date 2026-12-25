@@ -1000,6 +1000,44 @@ Measure the angle limit against the face you pressed on instead of against each 
 Relative to seed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:251
 Keep existing paint	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:254
 Only paint unpainted areas and leave other colours as they are. Faces painted completely in another colour stop the spread; a painted line thinner than one mesh triangle does not.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:255
+# "Airbrush" in "Color Painting" (ui/paint.js, api/paint/spray.rs).
+The airbrush sprays at most %1% different filaments per part. Erase one of them first, or pick a filament this part already uses.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:477
+Speck size, on every face. A %1% mm nozzle prints specks of about %2% mm or more cleanly; finer specks may merge or pit the surface.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1777
+Painted for a %1% mm nozzle; the selected printer has %2% mm.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1781
+Printer Nozzle Diameter	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1747
+Airbrush	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1073
+Auto (%1% mm)	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1735
+Seed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:270
+Hardness	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:267
+How sharp the edge of the spray is: 0 fades out from the centre, 1 is an even disc.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1711
+How much colour one pass lays down. Holding still or going over an area again builds it up.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1718
+Grain	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:269
+Finer than a %1% mm nozzle prints cleanly	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1786
+The nozzle the grain is chosen for. Auto uses the selected printer. Pick another diameter when you paint the model for a different printer; it is saved with the part. Slicing always uses the real nozzle and warns when the grain is finer than it prints.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1749
+Mix steps on walls	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1788
+Smooth fades on walls and slopes print as layer-alternating mixed filaments (25/50/75%) when the project has matching ones. Tops and bottoms always get specks only.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1791
+A new random pattern of specks for the same spray.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1811
+Reroll	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1805
+This part's mesh changed since its last airbrush bake.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1829
+This part's paint was edited in an older version, so the bake cannot keep those edits.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1830
+Cancel what has not been baked yet	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:272
+Erase spray	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:265
+Hold or drag left mouse button	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:262
+Spray	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:263
+Reset to spray	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1831
+Bake the spray again. Edits made with other tools where the spray reaches are replaced; edits elsewhere stay.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1837
+Edits made with other tools (fill, brush, eraser...) where the spray reaches are kept when the spray is baked; only new spray strokes go on top of them. This bakes the spray again and replaces those edits; edits elsewhere stay.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1877
+Discard spray	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1841
+Drop the spray that has not been baked yet and leave the paint as it is.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1846
+Baking...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1815
+%ld h %02ld min	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:158
+%ld min	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:157
+Filament changes, purge and swap time this object's paint adds, estimated after each bake.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1891
+%1%%% of the sprayed area is above %2%%% coverage, where specks merge into a tone.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1894
+The printer profile has no load/unload time; 60 s per change is assumed.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1898
+%1% changes, ~%2% g purge, ~%3% swapping	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1888
+Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
+Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:260
 
 [own]
 # This app's own words on the static page, with no counterpart in the

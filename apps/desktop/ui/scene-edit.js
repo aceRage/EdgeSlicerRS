@@ -591,7 +591,7 @@
     // Escape closes the tool that is open before it lets go of what is
     // selected. True when it did something.
     escape() {
-      if (GL.painter && GL.painter.cancelSpread()) return true;
+      if (GL.painter && GL.painter.cancelHeld()) return true;
       if (this.held) {
         this.revert(this.held);
         this.held.cancelled = true;

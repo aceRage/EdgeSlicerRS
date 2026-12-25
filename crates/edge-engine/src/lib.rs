@@ -117,7 +117,7 @@ pub use edge_mesh::boolean::InputError as BooleanInputError;
 pub use edge_mesh::boolean::Op as BooleanOp;
 /// Painting a mesh's triangles, and finding which one a line of sight
 /// meets, for the painting tools of whoever shows a model.
-pub use edge_mesh::{Mesh, raycast, remesh, selector, simplify};
+pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify};
 pub use edge_slice::layering::EditAction;
 pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};

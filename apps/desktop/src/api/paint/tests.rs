@@ -542,3 +542,126 @@ fn a_spread_grows_while_it_is_held_and_is_one_step() {
     let (over, _) = send(press(1.0, 3, false));
     assert_eq!(over["states"], json!([2, 3]));
 }
+
+/// How many triangles an answer has of what is being sprayed, and of the
+/// paint.
+fn drawn(bytes: &[u8]) -> (usize, usize) {
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut at = (4 + word(0) as usize).next_multiple_of(4);
+    let (mut over, mut paint) = (0, 0);
+    while at + 12 <= bytes.len() {
+        let count = word(at + 8) as usize;
+        if word(at) & spray::OVERLAY != 0 {
+            over += count;
+        } else {
+            paint += count;
+        }
+        at += 12 + count * 48;
+    }
+    (over, paint)
+}
+
+/// The Airbrush: held it builds up over the object, let go it is baked as
+/// one step, field and paint; other tools' paint on it stays until it is
+/// reset; Esc drops a stroke; "Erase all painting" takes the field too.
+#[test]
+fn a_spray_is_baked_when_let_go_and_kept_with_its_paint() {
+    let session = Arc::new(Session::new(None));
+    let opened = json!({ "path": reference(SMALL) });
+    let project = ask(&session, "project_open", opened)["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, matrix, [low, high]) = first_copy(&session, project);
+    let opening = json!({ "project": project, "copy": copy, "kind": "color", "filaments": 3 });
+    let opened = ask(&session, "paint_open", opening);
+    assert_eq!(opened["airbrush"]["state"]["settings"], Value::Null);
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    let send = |mut op: Value| {
+        op["project"] = json!(project);
+        op["matrix"] = matrix.clone();
+        op["eye"] = json!([middle[0], middle[1], high[2] + 100.0]);
+        let bytes = session.call_bytes("paint_event", &op).unwrap();
+        let length = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        let answer: Value = serde_json::from_slice(&bytes[4..4 + length]).unwrap();
+        (answer, drawn(&bytes))
+    };
+    let undo = || ask(&session, "undo", json!({ "project": project }));
+    let down = |x: f64| json!([x, middle[1], high[2] + 50.0, 0.0, 0.0, -1.0]);
+    let brush = |grain: f64, seed: u32| json!({ "radius": 3.0, "hardness": 0.3, "flow": 0.3, "grain": grain, "mix": true, "seed": seed, "nozzle": 0.0 });
+    let press = |x: f64, state: u8| json!({ "op": "spray", "ray": down(x), "state": state, "t": 0.0, "brush": brush(0.6, 0) });
+
+    // Beside the object nothing starts.
+    let (missed, none) = send(press(high[0] + 50.0, 2));
+    assert_eq!((&missed["spray"], none), (&Value::Null, (0, 0)));
+    // Held, it is drawn over the object, and the paint is not touched.
+    let (held, (over, paint)) = send(press(middle[0], 2));
+    assert_eq!(held["spray"]["slots"], json!([2]));
+    assert!(over > 100 && paint == 0, "{over} {paint}");
+    let (_, (more, _)) = send(json!({ "op": "spray_hold", "t": 0.5 }));
+    assert!(more >= over);
+    let (_, (moved, _)) =
+        send(json!({ "op": "spray_move", "ray": down(middle[0] + 1.0), "t": 0.6 }));
+    assert!(moved > 0);
+    // Esc: nothing of it is left.
+    let (dropped, _) = send(json!({ "op": "spray_cancel" }));
+    assert_eq!(
+        (&dropped["sprays"], &dropped["states"]),
+        (&json!(false), &json!([]))
+    );
+    let (nothing, _) = send(json!({ "op": "spray_end" }));
+    assert_eq!(nothing["done"], Value::Null);
+
+    // Let go: specks of the filament, one step, and nothing over it.
+    let stroke = |x: f64, state: u8| {
+        send(press(x, state));
+        send(json!({ "op": "spray_hold", "t": 1.0 }));
+        send(json!({ "op": "spray_end" })).0
+    };
+    let baked = stroke(middle[0], 2);
+    assert_eq!(
+        (&baked["done"], &baked["sprays"]),
+        (&json!("Airbrush"), &json!(false))
+    );
+    assert_eq!(baked["states"], json!([2]));
+    let grain = &baked["airbrush"]["settings"]["grain"];
+    assert_eq!(
+        (grain, &baked["airbrush"]["touched"]),
+        (&json!(0.6), &json!(false))
+    );
+    // It costs changes: the object is another filament.
+    let cost = json!({ "project": project, "copy": copy, "matrix": matrix });
+    let cost = ask(&session, "spray_cost", cost);
+    assert!(cost["changes"].as_u64().unwrap() >= 1, "{cost}");
+    assert!(cost["grams"].as_f64().unwrap() > 0.0 && cost["seconds"].as_f64().unwrap() > 0.0);
+
+    // Another tool paints on it: kept by the next bake, gone by the reset.
+    send(
+        json!({ "op": "paint", "rays": [down(middle[0])], "state": 3, "tool": "circle", "radius": 1.0 }),
+    );
+    let (painted, _) = send(json!({ "op": "commit", "name": "Painted using: Filament 3" }));
+    assert_eq!(painted["airbrush"]["touched"], true);
+    let (anew, _) = send(json!({ "op": "spray_settings", "brush": brush(0.8, 7) }));
+    assert_eq!(
+        (&anew["done"], &anew["states"]),
+        (&json!("Airbrush"), &json!([2, 3]))
+    );
+    assert_eq!(anew["airbrush"]["settings"]["seed"], 7);
+    let (reset, _) = send(json!({ "op": "spray_reset" }));
+    assert_eq!(
+        (&reset["states"], &reset["airbrush"]["touched"]),
+        (&json!([2]), &json!(false))
+    );
+
+    // Undone and all erased, the field follows.
+    undo();
+    let (back, _) = send(json!({ "op": "refresh" }));
+    assert_eq!(back["states"], json!([2, 3]));
+    let (bare, _) = send(json!({ "op": "erase_all", "name": "Reset selection" }));
+    assert_eq!(
+        (&bare["states"], &bare["airbrush"]["settings"]),
+        (&json!([]), &Value::Null)
+    );
+    undo();
+    let (back, _) = send(json!({ "op": "refresh" }));
+    assert_eq!(back["airbrush"]["settings"]["seed"], 7);
+}
