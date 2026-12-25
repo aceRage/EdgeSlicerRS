@@ -316,7 +316,10 @@ Working:
 - STL and 3MF in, per-layer regions out: outer boundaries counter-clockwise
   with their holes clockwise, overlapping parts united, negative parts
   subtracted from their own object, and cracks between flush parts closed by
-  `slice_closing_radius` as the reference does. `slicing_mode` says what of
+  `slice_closing_radius` as the reference does. Objects that touch or overlap
+  a little keep an outline and walls each, as there; left to do: where
+  `xy_contour_compensation` has them overlap by more than it takes off, they
+  are one. `slicing_mode` says what of
   a part's shells is material: by the way they run, "Even-odd" (models made
   of shells through one another) or "Close holes"; for a plate or one
   object, its modifiers and negative parts too, and not above a vase's
@@ -2044,9 +2047,8 @@ Known gap: typed settings (values are text until a stage needs them).
   is printed, or its G-code or sliced 3MF written, the app asks (OK or
   Cancel, Cancel the default), as the nozzle may hit what is already
   printed. Skirts, brims and two objects' supports among
-  themselves do not count. The reference compares lines; here overlapping
-  objects are united before lines are laid, so what is compared is where
-  their outermost lines would run. A raft that reaches under another
+  themselves do not count. The reference compares lines; here what is
+  compared is where the objects' outermost lines would run. A raft that reaches under another
   object on a raft counts, as there. Of 5108 projects at hand 28 were
   refused, 25 of them by the reference too, which stops at another error
   in one and arranges the last two further apart; where both have the
