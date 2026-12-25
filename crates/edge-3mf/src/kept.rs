@@ -17,6 +17,7 @@ use std::{
 use quick_xml::{Reader, events::Event};
 
 use edge_config::{Settings, Value};
+use edge_mesh::airbrush::Field;
 
 use crate::height_pattern::HeightPattern;
 use crate::model_settings::ByComponent;
@@ -222,6 +223,8 @@ pub struct PartKept {
     pub(crate) painted_on: Option<MeshOf>,
     /// The connector of a cut it is, when it is one.
     pub(crate) connector: Option<CutConnectorInfo>,
+    /// What is sprayed on it with the Airbrush, and the mesh that is on.
+    pub(crate) airbrush: Option<(MeshOf, Arc<Field>)>,
 }
 
 /// A mesh, two being alike when they are the same mesh in memory.
@@ -479,6 +482,7 @@ impl PartKept {
             read: None,
             painted_on: None,
             connector: None,
+            airbrush: None,
         }
     }
 
@@ -515,6 +519,7 @@ impl PartKept {
             read: self.read.clone(),
             painted_on: None,
             connector: self.connector.clone(),
+            airbrush: None,
         }
     }
 
@@ -647,9 +652,23 @@ impl PartKept {
                     .collect::<Extras>(),
             )
         });
+        // What is sprayed goes by the same numbers; the reference leaves it
+        // as it is (Model.cpp `remap_extruder_ids`), and its next bake
+        // brings the old ones back.
+        let airbrush = self.airbrush.as_ref().map(|(mesh, field)| {
+            let codes = |extras: &Option<Arc<Extras>>| {
+                (extras.as_ref()).map_or_else(Vec::new, |extras| {
+                    crate::paint::codes_in(extras, crate::PaintKind::Color)
+                })
+            };
+            let mut field = (**field).clone();
+            field.renumber(&paint, &codes(&self.extras), &codes(&extras));
+            (mesh.clone(), Arc::new(field))
+        });
         PartKept {
             entries: renumbered(&self.entries, map),
             extras,
+            airbrush,
             ..self.clone()
         }
     }

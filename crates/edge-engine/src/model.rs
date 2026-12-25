@@ -33,7 +33,7 @@ use edge_3mf::{
     PlateKept, Project,
 };
 use edge_config::Settings;
-use edge_mesh::{Transform, hull::Hull};
+use edge_mesh::{Transform, airbrush::Field, hull::Hull};
 
 #[path = "save.rs"]
 mod save;
@@ -553,6 +553,18 @@ pub struct PlateStamp {
     copies: Vec<(u64, [u64; 12])>,
     /// A bare model, which slicing puts in the middle of the bed.
     lone: bool,
+}
+
+/// A part's paint, and with [`Model::set_airbrush`] the field it is of.
+type PaintedPart<'a> = (u64, &'a [(u32, String)], Option<Option<Arc<Field>>>);
+
+/// What the Airbrush leaves on a part ([`Model::set_airbrush`]).
+#[derive(Clone, Debug)]
+pub struct Sprayed {
+    pub part: u64,
+    /// The part's whole paint, the field's specks in it.
+    pub codes: Vec<(u32, String)>,
+    pub field: Option<Arc<Field>>,
 }
 
 /// A part to add to an object: see [`Model::add_part`].
@@ -1477,20 +1489,54 @@ impl Model {
         kind: PaintKind,
         parts: &[(u64, Vec<(u32, String)>)],
     ) -> Result<bool, Failure> {
+        let parts: Vec<_> = (parts.iter())
+            .map(|(id, codes)| (*id, codes.as_slice(), None))
+            .collect();
+        self.paint_parts(bed, object, kind, &parts)
+    }
+
+    /// Paints an object's parts with what the Airbrush made of a field, and
+    /// keeps that field with each (none takes it away)
+    /// (GLGizmoMmuSegmentationAirbrush.cpp `airbrush_commit_bake`,
+    /// `airbrush_clear_fields`). False when nothing changed.
+    pub fn set_airbrush(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        parts: &[Sprayed],
+    ) -> Result<bool, Failure> {
+        let parts: Vec<_> = (parts.iter())
+            .map(|part| (part.part, part.codes.as_slice(), Some(part.field.clone())))
+            .collect();
+        self.paint_parts(bed, object, PaintKind::Color, &parts)
+    }
+
+    fn paint_parts(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        kind: PaintKind,
+        parts: &[PaintedPart<'_>],
+    ) -> Result<bool, Failure> {
         let at = self.object_at(object)?;
         let shape = self.objects[at].shape.clone();
         let mut list = shape.parts.clone();
         let mut changed = false;
-        for (id, codes) in parts {
+        for (id, codes, field) in parts {
             let index = self.part_at(at, *id)?;
             if list[index].kind != PartKind::Normal {
                 return Err(refused("only a part that is printed is painted"));
             }
-            if list[index].paint_codes(kind) == *codes {
-                continue;
+            if list[index].paint_codes(kind) != *codes {
+                list[index] = list[index].with_paint(kind, codes);
+                changed = true;
             }
-            list[index] = list[index].with_paint(kind, codes);
-            changed = true;
+            if let Some(field) = field
+                && list[index].airbrush() != field.as_ref()
+            {
+                list[index] = list[index].with_airbrush(field.clone());
+                changed = true;
+            }
         }
         if !changed {
             return Ok(false);

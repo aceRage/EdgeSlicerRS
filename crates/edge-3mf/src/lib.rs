@@ -7,6 +7,7 @@
 //! Not read yet: painted supports and seams, per-object setting overrides,
 //! and everything about a plate except which instances are on it.
 
+mod airbrush;
 mod bambu;
 mod custom_gcode;
 mod height_pattern;
@@ -540,6 +541,7 @@ impl Project {
             }
             kept::settle_object(object, settings.as_ref());
         }
+        airbrush::attach(&mut objects, &mut kept_files);
         let mut kept_plates = std::mem::take(&mut kept_settings.plates).into_iter();
 
         let plates = model_settings

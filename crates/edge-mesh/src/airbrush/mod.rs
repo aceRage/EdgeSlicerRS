@@ -282,9 +282,14 @@ impl Field {
     }
 
     /// Its filaments renumbered by `map` (0: the filament is gone, and its
-    /// colour with it), with what it remembers of the paint, which has been
-    /// renumbered to `paint` (`airbrush_remap_field`).
-    pub fn renumber(&mut self, map: &dyn Fn(u8) -> u8, paint: &[(u32, String)]) {
+    /// colour with it), with what it remembers of the part's paint, which
+    /// has been renumbered from `before` to `after` (`airbrush_remap_field`).
+    pub fn renumber(
+        &mut self,
+        map: &dyn Fn(u8) -> u8,
+        before: &[(u32, String)],
+        after: &[(u32, String)],
+    ) {
         let mut slots: Vec<u8> = Vec::new();
         let to: Vec<Option<usize>> = (self.slots.iter())
             .map(|&slot| {
@@ -327,8 +332,8 @@ impl Field {
                 None => false,
             });
         }
-        if self.record.facets > 0 {
-            self.record.paint_hash = paint_hash(paint);
+        if self.record.facets > 0 && self.record.paint_hash == paint_hash(before) {
+            self.record.paint_hash = paint_hash(after);
         }
     }
 

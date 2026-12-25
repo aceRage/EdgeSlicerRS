@@ -424,7 +424,7 @@ fn a_field_follows_its_mesh_and_its_filaments() {
     let paint: Codes = (baked.paint.iter())
         .filter_map(|(at, text)| Some((*at, renumbered(text, &map)?)))
         .collect();
-    field.renumber(&map, &paint);
+    field.renumber(&map, &baked.paint, &paint);
     assert_eq!(field.slots(), [2]);
     assert!(!touched_up(&field, &mesh, &paint));
 }

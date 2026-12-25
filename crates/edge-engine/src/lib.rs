@@ -138,7 +138,7 @@ pub use model::{
     FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
     MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
     ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
-    Saved, Saving, Shape, connector_mesh, open_edges, own_settings, primitive_size,
+    Saved, Saving, Shape, Sprayed, connector_mesh, open_edges, own_settings, primitive_size,
     project_settings,
 };
 pub use model::{
