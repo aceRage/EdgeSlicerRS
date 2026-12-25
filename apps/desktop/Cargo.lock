@@ -1280,6 +1280,8 @@ dependencies = [
  "edge-extrusion",
  "edge-geom",
  "edge-medial",
+ "edge-mesh",
+ "edge-slice",
  "edge-template",
  "edge-time",
  "edge-visibility",

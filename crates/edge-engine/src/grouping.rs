@@ -1,14 +1,15 @@
 //! Which nozzle each filament prints from on a printer of two nozzles of
 //! different kinds (the Bambu Lab H2D) or with a nozzle rack (the H2C:
-//! one nozzle on the left, six on the right), worked out from a plate's settings
+//! one nozzle on the left, six on the right; the H3C and P3C: one extruder,
+//! whose rack hotends each keep a filament), worked out from a plate's settings
 //! and the filaments each layer prints (ToolOrdering.cpp
 //! `reorder_extruders_for_minimum_flush_volume`,
 //! `get_recommended_filament_maps`, `build_filament_group_context`;
 //! the grouping itself is `edge-group`'s).
 //!
 //! Refused here, where the reference would group differently from what is
-//! ported: rack hotends taken as extruders (the H3C), a rack of mixed
-//! nozzle kinds, what `crate::rack` refuses of racks set by hand and pins,
+//! ported: rack hotends taken as extruders on a printer of several, a rack
+//! of mixed nozzle kinds, what `crate::rack` refuses of racks set by hand and pins,
 //! and a flush matrix of a
 //! length the grouping cannot read (see `edge_group::prepare_flush_matrices`).
 //! What lies where one nozzle does not reach is `crate::reach`'s.
@@ -83,13 +84,12 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
     let count_of = |extruder: usize| counts.get(extruder).map_or(1, |c| (*c as i32).max(1));
     // Rack hotends taken one by one as extruders (Bambu Studio 2.9.1
     // `handle_hotend_as_extruder`; PrintConfig.cpp `hotend_as_extruder`
-    // also says so of one extruder with a rack): the H3C.
-    if settings.flag("handle_hotend_as_extruder")? == Some(true)
-        || (extruders == 1 && count_of(0) > 1)
-    {
+    // also says so of one extruder with a rack), the H3C and P3C: every
+    // filament keeps a hotend of the one extruder's rack.
+    if extruders != 1 && settings.flag("handle_hotend_as_extruder")? == Some(true) {
         return Err(
-            "a printer whose rack hotends count as extruders (H3C, P3C): grouping filaments onto \
-             them is not done yet; no G-code was written"
+            "handle_hotend_as_extruder: a printer of several extruders whose rack hotends count \
+             as extruders is not done yet; no G-code was written"
                 .into(),
         );
     }
@@ -130,7 +130,14 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
                 let first: i32 = (0..extruder).map(count_of).sum();
                 for name in &slot_kinds[first as usize..(first + count) as usize] {
                     let slot = volume_type(name)?;
-                    if slot != kind && slot != VolumeType::STANDARD && slot != VolumeType::HYBRID {
+                    if slot != kind
+                        && ![
+                            VolumeType::STANDARD,
+                            VolumeType::HYBRID,
+                            VolumeType::TPU_285,
+                        ]
+                        .contains(&slot)
+                    {
                         return Err(
                             "a nozzle rack of mixed kinds (default_nozzle_volume_type): \
                                     grouping filaments onto it is not done yet; no G-code was \
@@ -555,6 +562,7 @@ pub(crate) fn nozzle_map(settings: &Settings, grouping: &edge_group::Grouping) -
         .collect();
     NozzleMap {
         extruders,
+        hotends: settings.hotends_as_extruders().unwrap_or(false),
         nozzles: result.nozzle_map(),
         volumes,
         rack,
@@ -715,14 +723,55 @@ mod tests {
         tower.insert("enable_prime_tower", edge_config::Value::One("1".into()));
         let grouped = group(&tower, vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
         assert_eq!(grouped.grouping.unwrap().result.nozzle_map(), [2, 1]);
-        // Rack hotends taken as extruders (H3C) are refused.
-        let mut h3c = h2d();
-        h3c.insert("nozzle_diameter", many(&["0.4"]));
-        h3c.insert("extruder_max_nozzle_count", many(&["9"]));
-        let said = group(&h3c, vec![vec![0]], &NONE, None, false, &[])
+        // Rack hotends taken as extruders are refused on two extruders.
+        let mut two = rack.clone();
+        two.insert(
+            "handle_hotend_as_extruder",
+            edge_config::Value::One("1".into()),
+        );
+        let said = group(&two, vec![vec![0]], &NONE, None, false, &[])
             .unwrap_err()
             .to_string();
-        assert!(said.contains("H3C"), "{said}");
+        assert!(said.contains("handle_hotend_as_extruder"), "{said}");
+    }
+
+    /// The H3C: one extruder, a hotend for every filament, none of 1.75 mm
+    /// on the eighth, which is TPU's (`default_nozzle_volume_type`).
+    #[test]
+    fn each_filament_has_a_hotend_of_its_own_on_the_h3c() {
+        let mut h3c = h2d();
+        for (key, values) in [
+            ("nozzle_diameter", &["0.4"][..]),
+            ("nozzle_volume_type", &["Standard"]),
+            ("extruder_max_nozzle_count", &["8"]),
+            ("flush_volumes_matrix", &["0", "199", "639", "0"]),
+            ("filament_map", &["1", "1"]),
+        ] {
+            h3c.insert(key, many(values));
+        }
+        let mut slots = vec!["Standard"; 7];
+        slots.push("TPU285");
+        h3c.insert("default_nozzle_volume_type", many(&slots));
+        let grouped = group(&h3c, vec![vec![0, 1]; 3], &NONE, None, false, &[]).unwrap();
+        assert_eq!(
+            crate::rack::default_text(&h3c, 0),
+            "0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4:tpu285"
+        );
+        let grouping = grouped.grouping.unwrap();
+        let on = grouping.result.nozzle_map();
+        assert!(
+            on[0] != on[1] && on.iter().all(|nozzle| (0..7).contains(nozzle)),
+            "{on:?}"
+        );
+        let map = nozzle_map(&h3c, &grouping);
+        assert!(map.hotends && map.extruders == [1, 1], "{map:?}");
+        assert!(!nozzle_map(&h2d(), &grouping).hotends);
+        // A TPU slot written into the project is a rack of mixed kinds.
+        h3c.insert(
+            "extruder_rack_nozzle_override",
+            many(&["0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4:tpu285"]),
+        );
+        assert!(crate::rack::validate(&h3c, &[0, 1]).is_err());
     }
 
     /// A rack set by hand: the project's text over the printer's, its

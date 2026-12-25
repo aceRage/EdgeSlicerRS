@@ -101,19 +101,6 @@ const SILENT: &[Silent] = &[
         ..silent("silent_mode", Is("0"))
     },
     // Speed and motion.
-    // PrintMode.cpp: one of two nozzles, or both at once.
-    Silent {
-        key: "print_mode",
-        off: Is("multi"),
-        with: Some(("print_mode_support", Is("0"))),
-        covers: &[
-            "print_mode_copy_exclude_area",
-            "print_mode_mirror_exclude_area",
-            "print_mode_support",
-            "print_mode_tool",
-        ],
-        many: Many::One,
-    },
     // Geometry.
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
@@ -157,19 +144,6 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    // Rack hotends taken one by one as extruders (Bambu Lab H3C): the
-    // pre-cooling, tool change and time estimate of GCode.cpp,
-    // PreCoolingInjector.cpp and GCodeProcessor.cpp. The reference also
-    // takes a printer of one extruder and more than one rack nozzle so
-    // (PrintConfig.cpp `hotend_as_extruder`); that is said by its rack
-    // settings. How far an idle hotend may cool there is
-    // `min_temperature_when_ec` (PreCoolingInjector.cpp l.948; 80 on the
-    // P3C's filaments); on an H2D the reference does not read it.
-    gate(
-        "handle_hotend_as_extruder",
-        Is("0"),
-        &["min_temperature_when_ec"],
-    ),
     // Support.
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
@@ -775,15 +749,11 @@ mod tests {
             "filament_nozzle_map",
             "filament_pre_cooling_temperature",
             "filament_pre_cooling_temperature_nc",
-            // PreCoolingInjector.cpp l.126, l.205: with enable_pre_heating,
-            // on Bambu printers of two extruders or rack hotends.
-            "filament_pre_heating_enabled",
             "filament_preheat_temperature_delta",
             "filament_retract_length_nc",
             "filament_volume_map",
             "group_algo_with_time",
             "hotend_cooling_rate",
-            "hotend_cooling_rate_on_rack",
             "hotend_heating_rate",
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
@@ -877,13 +847,7 @@ mod tests {
             "upward_compatible_machine",
         ];
         /// The prime / wipe tower: on hold, listed only.
-        pub const TOWER: &[&str] = &[
-            "filament_idle_travel_cooling_enabled",
-            "local_z_wipe_tower_purge_lines",
-            "prime_tower_feedrate_factor",
-            "prime_tower_tail_slowdown_volume",
-            "prime_tower_tail_speed_factor",
-        ];
+        pub const TOWER: &[&str] = &["local_z_wipe_tower_purge_lines"];
         /// Read by nothing in the reference either.
         pub const DEAD: &[&str] = &[
             "brim_ears",
@@ -907,17 +871,13 @@ mod tests {
     }
 
     /// Read by a stage and said where only partly followed: kept in the
-    /// table though a stage names them. `handle_hotend_as_extruder` is read
-    /// only to say Bambu's tower interface switch where the reference acts
-    /// on it (edge-tower `type1::interface_features_supported`); the rack
-    /// itself is not followed. The rack's nozzles and the filaments' rack
+    /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 15] = [
+    const PARTLY: [&str; 14] = [
         // Read to refuse a resin rim beside them (`crate::resin_rim`).
         "curved_tops_enabled",
         "stabilizer_supports",
-        "handle_hotend_as_extruder",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
         // said on a printer they are not.
         "extruder_rack_nozzle_diameter",
@@ -1055,10 +1015,14 @@ mod tests {
                 }
             }
         }
-        // What a mixed filament's turns go by is read where its rows are.
-        let mixed = crates().join("edge-config").join("src").join("mixed.rs");
-        let text = std::fs::read_to_string(mixed).unwrap();
-        literals(without_tests(&text), &mut named);
+        // What a mixed filament's turns go by is read where its rows are,
+        // and a print mode where the engine, the writer and the clock share
+        // it.
+        for file in ["mixed.rs", "print_mode.rs"] {
+            let shared = crates().join("edge-config").join("src").join(file);
+            let text = std::fs::read_to_string(shared).unwrap();
+            literals(without_tests(&text), &mut named);
+        }
         // Names built at run time: `filament_{retraction}` and
         // `{bed}_initial_layer` in the writer, the machine limits by axis.
         for stem in &gcode {

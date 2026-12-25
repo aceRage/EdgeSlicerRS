@@ -402,6 +402,35 @@ impl ModelObject {
         (self.kept.as_deref()).is_some_and(|kept| kept.cut_id().is_some())
     }
 
+    /// The object as a project's file has it, the one at `at`.
+    fn in_project(&self, at: usize) -> Object {
+        Object {
+            id: at as u32 + 1,
+            name: Some(self.name.clone()).filter(|name| !name.is_empty()),
+            filament: self.filament,
+            parts: self.shape.parts.clone(),
+            instances: (self.copies.iter())
+                .map(|copy| Instance {
+                    transform: copy.world,
+                    printable: copy.printable,
+                })
+                .collect(),
+            kept: self.kept.clone(),
+        }
+    }
+
+    /// How high its printed parts reach as its first copy stands, as the
+    /// slice reckons it ([`edge_mesh::SlicingMesh::top`]): a hair off what
+    /// its mesh in single precision has, which decides whether a layer
+    /// whose middle falls on the top is made.
+    pub(crate) fn cut_top(&self) -> Option<f64> {
+        let object = self.in_project(0);
+        let first = object.instances.first()?;
+        edge_3mf::placement(&object, first)
+            .cut_all(&object, PartKind::Normal)?
+            .top()
+    }
+
     /// A number that stays this object's through every edit.
     pub fn id(&self) -> u64 {
         self.id
@@ -857,21 +886,7 @@ impl Model {
                 .objects
                 .iter()
                 .enumerate()
-                .map(|(at, object)| Object {
-                    id: at as u32 + 1,
-                    name: Some(object.name.clone()).filter(|name| !name.is_empty()),
-                    filament: object.filament,
-                    parts: object.shape.parts.clone(),
-                    instances: object
-                        .copies
-                        .iter()
-                        .map(|copy| Instance {
-                            transform: copy.world,
-                            printable: copy.printable,
-                        })
-                        .collect(),
-                    kept: object.kept.clone(),
-                })
+                .map(|(at, object)| object.in_project(at))
                 .collect(),
             plates: self
                 .plates

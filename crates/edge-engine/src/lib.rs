@@ -14,6 +14,7 @@
 mod arrange_to_slice;
 mod bambu_mixes;
 mod bambu_tower;
+mod bed_slabs;
 mod brick;
 mod brim_ground;
 mod brim_widths;
@@ -66,6 +67,7 @@ mod plate_warnings;
 mod presets;
 mod preview;
 mod priming;
+mod print_mode;
 mod printable;
 pub mod pushfit;
 mod rack;

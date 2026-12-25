@@ -1,8 +1,8 @@
 //! What a change flushes laid on Bambu Lab's prime tower
 //! (`flush_into_prime_tower`), its layers with no change laid as one
 //! (`wipe_tower_sparse_layers_combination`), and every filament loaded on
-//! the first layer (`preload_all_filaments`), in the G-code of the shipped
-//! presets.
+//! the first layer (`preload_all_filaments`), and the box the bed is levelled
+//! in round it (`G29`), in the G-code of the shipped presets.
 
 use std::path::Path;
 
@@ -184,4 +184,26 @@ fn every_filament_is_loaded_on_the_first_layer() {
     assert_eq!(first(&on).last().map(String::as_str), Some("T0"));
     assert_eq!(first(&on).len(), 2, "{:?}", first(&on));
     assert!(!notes.iter().any(|note| note.contains("preload")));
+}
+
+#[test]
+fn the_bed_is_levelled_as_far_out_as_the_tower_s_brim_goes() {
+    // The X1 Carbon's start G-code levels the first layer's box. The tower
+    // stands at X 15; its brim is seven loops 0.4571 mm apart and half as
+    // much again (3.428 mm), not half a line's 0.25, and the skirt's 2 mm
+    // lie round that, with no loops too: the reference's file has X9.572
+    // with a plain wall, and X9.570 with ribs.
+    for (wall, wanted) in [("rectangle", 9.572), ("rib", 9.570)] {
+        let set = format!(
+            r#", "wipe_tower_wall_type": "{wall}", "prime_tower_brim_width": "3",
+                "wipe_tower_x": "15", "wipe_tower_y": "200", "brim_type": "no_brim",
+                "skirt_loops": "0", "skirt_distance": "2""#
+        );
+        let (text, _) = slice(&x1c(), &set);
+        let levels = (text.lines().map(str::trim))
+            .find_map(|line| line.strip_prefix("G29 A X"))
+            .expect("the bed is levelled");
+        let left: f64 = levels.split(' ').next().unwrap().parse().unwrap();
+        assert!((left - wanted).abs() < 0.002, "{wall}: {left}");
+    }
 }

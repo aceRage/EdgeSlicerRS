@@ -67,6 +67,18 @@ fn kind_word(word: &str) -> Option<VolumeType> {
     })
 }
 
+/// A kind's word in a rack text (`nozzle_volume_word`).
+fn word_of(kind: VolumeType) -> &'static str {
+    match kind {
+        VolumeType::HIGH_FLOW => "high_flow",
+        VolumeType::HYBRID => "hybrid",
+        VolumeType::TPU_HIGH_FLOW => "tpu_high_flow",
+        VolumeType::TPU_285 => "tpu285",
+        VolumeType::E3D_HIGH_FLOW => "e3d_high_flow",
+        _ => "standard",
+    }
+}
+
 /// The reference's `parse_positive_number`: the whole word a number above 0.
 fn positive(word: &str) -> Option<f64> {
     word.trim()
@@ -113,6 +125,47 @@ pub(crate) fn counts(settings: &Settings) -> Vec<i32> {
         .collect()
 }
 
+/// Refuses what is not done yet on a printer whose rack hotends count as
+/// extruders (`Settings::hotends_as_extruders`: the H3C and P3C), for the
+/// plate's filaments by number: 2.85 mm filament, which has a hotend and a
+/// process of its own there, several filaments printed object by object
+/// (ToolOrdering.cpp `group_print_by_object_hotends`), and several on a
+/// nozzle the filaments are not grouped for, whose hotends would be unknown.
+pub(crate) fn hotends_followed(settings: &Settings, used: &[usize]) -> Result<(), Failure> {
+    if !settings.hotends_as_extruders()? {
+        return Ok(());
+    }
+    let refused = |key: &str, what: &str| -> Result<(), Failure> {
+        Err(format!(
+            "{key}: {what} on a printer whose rack hotends count as extruders (H3C, P3C) is not \
+             done yet; no G-code was written"
+        )
+        .into())
+    };
+    let diameters = settings.floats("filament_diameter")?.unwrap_or_default();
+    if (used.iter()).any(|filament| {
+        (diameters.get(filament - 1).copied().flatten()).is_some_and(|diameter| diameter > 2.0)
+    }) {
+        return refused("filament_diameter", "2.85 mm filament");
+    }
+    if used.len() < 2 {
+        return Ok(());
+    }
+    if crate::sequential::by_object(settings) {
+        return refused(
+            "print_sequence",
+            "printing several filaments object by object",
+        );
+    }
+    if !crate::pipeline::groups_onto_nozzles(settings) {
+        return refused(
+            "extruder_variant_list",
+            "a print in several filaments with one kind of nozzle listed",
+        );
+    }
+    Ok(())
+}
+
 /// An extruder's kind of nozzle (`nozzle_volume_type`, Standard where the
 /// list has no entry).
 fn extruder_kind(settings: &Settings, extruder: usize) -> VolumeType {
@@ -133,9 +186,9 @@ pub(crate) fn size_text(diameter: f64) -> String {
 /// ToolSlots.cpp `default_rack_nozzle_text`: the rack an extruder has when
 /// neither the project nor the printer names one, `extruder_max_nozzle_count`
 /// nozzles of its size; none for an extruder without a rack or a Hybrid
-/// one. The per-slot kinds of a `default_nozzle_volume_type` as long as all
-/// slots (the H3C's) are refused before this is read
-/// (`crate::grouping::machine`).
+/// one. A `default_nozzle_volume_type` as long as all slots of all extruders
+/// gives one kind per slot (the H3C's slot 8, "TPU285"); a shorter one gives
+/// one per extruder, which the extruder's own kind says already.
 pub(crate) fn default_text(settings: &Settings, extruder: usize) -> String {
     let counts = counts(settings);
     let Some(&count) = counts.get(extruder).filter(|count| **count >= 2) else {
@@ -150,7 +203,25 @@ pub(crate) fn default_text(settings: &Settings, extruder: usize) -> String {
     else {
         return String::new();
     };
-    vec![size_text(size); count as usize].join(",")
+    let total: i32 = counts.iter().sum();
+    let first: i32 = counts[..extruder].iter().sum();
+    let slots = (settings.texts("default_nozzle_volume_type"))
+        .filter(|kinds| kinds.len() == total as usize && kinds.len() > counts.len())
+        .map_or(&[][..], |kinds| {
+            &kinds[first as usize..(first + count) as usize]
+        });
+    (0..count as usize)
+        .map(|slot| {
+            let kind = (slots.get(slot)).and_then(|name| VolumeType::from_name(name.trim()));
+            match kind {
+                Some(kind) if kind != VolumeType::STANDARD && kind != VolumeType::HYBRID => {
+                    format!("{}:{}", size_text(size), word_of(kind))
+                }
+                _ => size_text(size),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// An extruder's rack text (ToolSlots.cpp `rack_text_of`), and the key it
@@ -311,6 +382,7 @@ pub(crate) fn validate(settings: &Settings, used: &[u32]) -> Result<(), Failure>
             continue;
         }
         let (_, key) = text_of(settings, extruder);
+        let own_text = key.is_some();
         let key = key.unwrap_or("extruder_max_nozzle_count");
         let holds = counts.get(extruder).copied().unwrap_or(1) as usize;
         if rack.len() > holds {
@@ -330,7 +402,12 @@ pub(crate) fn validate(settings: &Settings, used: &[u32]) -> Result<(), Failure>
                 kind
             }
         };
-        if rack.iter().any(|nozzle| nozzle.kind != own_kind) {
+        // The printer's own slot for 2.85 mm TPU (the H3C's eighth) is no
+        // mixed rack: no 1.75 mm filament is grouped onto it.
+        let other = |nozzle: &RackNozzle| {
+            nozzle.kind != own_kind && (own_text || nozzle.kind != VolumeType::TPU_285)
+        };
+        if rack.iter().any(other) {
             return Err(format!(
                 "{key}: extruder {}'s rack holds nozzles of another kind than its own: a rack \
                  of mixed nozzle kinds is not done yet; give every rack nozzle the extruder's \
@@ -957,25 +1034,18 @@ pub(crate) fn physical_nozzles(settings: &Settings) -> Option<String> {
     if !mixed_sizes(&racks) && !extruders_differ {
         return None;
     }
-    let word = |kind: VolumeType| match kind {
-        VolumeType::HIGH_FLOW => "high_flow",
-        VolumeType::HYBRID => "hybrid",
-        VolumeType::TPU_HIGH_FLOW => "tpu_high_flow",
-        VolumeType::TPU_285 => "tpu285",
-        VolumeType::E3D_HIGH_FLOW => "e3d_high_flow",
-        _ => "standard",
-    };
     let mut out = Vec::new();
     for (extruder, size) in nozzles.iter().enumerate() {
         match racks.get(extruder).filter(|rack| !rack.is_empty()) {
-            Some(rack) => out.extend(
-                rack.iter()
-                    .map(|nozzle| format!("{}-{}", size_text(nozzle.diameter), word(nozzle.kind))),
-            ),
+            Some(rack) => {
+                out.extend(rack.iter().map(|nozzle| {
+                    format!("{}-{}", size_text(nozzle.diameter), word_of(nozzle.kind))
+                }))
+            }
             None => out.push(format!(
                 "{}-{}",
                 size_text(*size),
-                word(extruder_kind(settings, extruder))
+                word_of(extruder_kind(settings, extruder))
             )),
         }
     }

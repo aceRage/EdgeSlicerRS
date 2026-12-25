@@ -198,6 +198,24 @@ impl Part {
         mesh
     }
 
+    /// What a Precise Seam part asks for; none for any other part. One
+    /// that was made such a part here asks for what it is written with,
+    /// the middle.
+    pub fn precise_seam(&self) -> Option<PreciseSeam> {
+        if self.kind != PartKind::PreciseSeam {
+            return None;
+        }
+        let read = (self.kept.as_deref()).filter(|kept| {
+            (kept.read.as_ref()).is_none_or(|read| read.kind == PartKind::PreciseSeam)
+        });
+        let named = read.and_then(|kept| {
+            kept::Entry::value_of(&kept.entries, "precise_seam_type")
+                .and_then(PreciseSeam::from_name)
+                .or_else(|| PreciseSeam::from_name(kept.subtype.as_deref()?))
+        });
+        Some(named.unwrap_or_default())
+    }
+
     /// The pieces of the part's triangles painted to have supports (an
     /// enforcer) or to keep them off (a blocker), in the part's own
     /// coordinates: its triangles' `paint_supports`, as the reference
@@ -239,9 +257,41 @@ pub enum PartKind {
     /// Where the reference's Precise Seam puts a seam, or keeps one in or
     /// out (GCode/PreciseSeam.cpp; Model.cpp `type_from_string`,
     /// `precise_seam_center` to `precise_seam_neutral`): helper geometry,
-    /// not printed. Not followed here: the seams near it are placed as
-    /// any other, and a project with one says so.
+    /// not printed. What it asks for is [`Part::precise_seam`].
     PreciseSeam,
+}
+
+/// What a Precise Seam part asks of the seams in it (Model.hpp
+/// `ModelVolumeType`, `PRECISE_SEAM_CENTER` to `PRECISE_SEAM_NEUTRAL`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreciseSeam {
+    /// Pinned to the middle of the stretch of wall in it, to where that
+    /// begins or to where it ends. The first is what a part is that is
+    /// made one here (GUI_ObjectList.cpp `change_part_type`).
+    #[default]
+    Center,
+    Left,
+    Right,
+    /// Wanted in it, kept out of it, or neither.
+    Enforced,
+    Blocked,
+    Neutral,
+}
+
+impl PreciseSeam {
+    /// From the name the reference writes it by (Model.cpp
+    /// `type_from_string`).
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "precise_seam_center" => Self::Center,
+            "precise_seam_left" => Self::Left,
+            "precise_seam_right" => Self::Right,
+            "precise_seam_enforced" => Self::Enforced,
+            "precise_seam_blocked" => Self::Blocked,
+            "precise_seam_neutral" => Self::Neutral,
+            _ => return None,
+        })
+    }
 }
 
 impl PartKind {
@@ -261,15 +311,7 @@ impl PartKind {
 /// Whether a part type, as the reference writes it, is one of Precise
 /// Seam's.
 pub(crate) fn is_precise_seam(kind: &str) -> bool {
-    matches!(
-        kind,
-        "precise_seam_center"
-            | "precise_seam_left"
-            | "precise_seam_right"
-            | "precise_seam_enforced"
-            | "precise_seam_blocked"
-            | "precise_seam_neutral"
-    )
+    PreciseSeam::from_name(kind).is_some()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -774,7 +816,7 @@ impl Project {
                     };
                     match facets_of(part) {
                         Some(paint) => {
-                            for facet in &paint {
+                            for facet in &paint::split_at_neighbours(paint) {
                                 place(facet.corners, facet.filament);
                             }
                         }
@@ -970,15 +1012,13 @@ impl Project {
                     alone: copies == 1 && !twin,
                     enforcers,
                     blockers,
+                    helpers: (object.parts.iter())
+                        .filter_map(|part| Some((part.precise_seam()?, part)))
+                        .map(|(asked, part)| (asked, part.placed(instance)))
+                        .collect(),
                 }
             })
             .collect()
-    }
-
-    /// Whether anything on a plate (or in the whole project for `None`)
-    /// has a Precise Seam part, which is not followed.
-    pub fn has_precise_seams(&self, plate: Option<usize>) -> bool {
-        self.has_parts_of(plate, PartKind::PreciseSeam)
     }
 
     /// Whether anything printable on a plate (or in the whole project for
@@ -1056,6 +1096,8 @@ pub struct InstanceParts {
     /// them off, in world coordinates.
     pub enforcers: Vec<edge_mesh::Triangle>,
     pub blockers: Vec<edge_mesh::Triangle>,
+    /// Its Precise Seam parts, in its own order, in world coordinates.
+    pub helpers: Vec<(PreciseSeam, Mesh)>,
 }
 
 /// Whether two objects are the same in all the reference asks before it

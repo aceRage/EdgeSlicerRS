@@ -59,25 +59,29 @@ pub(super) fn place(
 
 /// Points at even distances, turned by 22 degrees, over the whole part.
 fn grid(space: &Space, layout: &Layout) -> Vec<Point2> {
-    let Some([x0, y0, x1, y1]) = space.below.last().and_then(|all| extent(all)) else {
-        return Vec::new();
-    };
+    let step = scaled(layout.apart.max(layout.bridge / 2.0)).max(1);
+    match space.below.last().and_then(|all| extent(all)) {
+        Some(bounds) => turned_grid(bounds, step),
+        None => Vec::new(),
+    }
+}
+
+/// The points `step` apart over `[x0, y0, x1, y1]`. All is in whole units,
+/// as in the reference: which of its neighbours a branch joins hangs on the
+/// last of them, since they are all as far away.
+pub(super) fn turned_grid([x0, y0, x1, y1]: [Coord; 4], step: Coord) -> Vec<Point2> {
     let (wide, deep) = ((x1 - x0) as f64, (y1 - y0) as f64);
     let (sin, cos) = 22f64.to_radians().sin_cos();
-    let across = (wide * cos + deep * sin) / 2.0;
-    let along = (wide * sin + deep * cos) / 2.0;
-    let step = scaled(layout.apart.max(layout.bridge / 2.0)).max(1) as f64;
-    let steps = |half: f64| {
-        (0..)
-            .map(move |at| -half + f64::from(at) * step)
-            .take_while(move |at| *at < half)
-    };
+    let across = (wide * cos + deep * sin).round() as Coord / 2;
+    let along = (wide * sin + deep * cos).round() as Coord / 2;
+    let steps = |half: Coord| (-half..half).step_by(step as usize);
     let mut points = Vec::new();
     for x in steps(across) {
         for y in steps(along) {
+            let (x, y) = (x as f64, y as f64);
             let point = Point2 {
                 x: (cos * x - sin * y).round() as Coord + (x0 + x1) / 2,
-                y: (sin * x + cos * y).round() as Coord + (y0 + y1) / 2,
+                y: (cos * y + sin * x).round() as Coord + (y0 + y1) / 2,
             };
             if (x0..=x1).contains(&point.x) && (y0..=y1).contains(&point.y) {
                 points.push(point);

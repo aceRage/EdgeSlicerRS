@@ -13,6 +13,8 @@ edge-contour.workspace = true
 edge-extrusion.workspace = true
 edge-geom.workspace = true
 edge-medial.workspace = true
+edge-mesh.workspace = true
+edge-slice.workspace = true
 edge-template.workspace = true
 edge-time.workspace = true
 edge-visibility.workspace = true
@@ -23,7 +25,6 @@ thiserror.workspace = true
 edge-3mf.workspace = true
 edge-infill.workspace = true
 edge-perimeter.workspace = true
-edge-slice.workspace = true
 
 [lints]
 workspace = true

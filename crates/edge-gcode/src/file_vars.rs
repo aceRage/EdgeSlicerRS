@@ -247,11 +247,11 @@ impl Writer<'_> {
             false => (0.0, 0.0),
         };
         (state.parked.iter().enumerate())
-            .map(|(filament, (retracted, length, extra))| {
+            .map(|(filament, parked)| {
                 if filament == state.tool || self.settings.single_nozzle {
                     now
-                } else if *retracted {
-                    (*length, *extra)
+                } else if parked.back {
+                    (parked.length, parked.extra)
                 } else {
                     (0.0, 0.0)
                 }
@@ -335,12 +335,31 @@ impl Writer<'_> {
                 continue;
             }
             let state = &mut self.state;
+            let in_use = filament == state.tool || self.settings.single_nozzle;
+            let same_extra = (more - extra).abs() < 1e-4;
             let set = match asked > 1e-4 {
-                true => (true, asked, if more < 1e-4 { 0.0 } else { more }),
-                false => (false, 0.0, 0.0),
+                true if same_extra => crate::Pulled {
+                    back: true,
+                    length: asked,
+                    extra,
+                    of_change: match in_use {
+                        true => state.extra_of_change,
+                        false => state.parked[filament].of_change,
+                    },
+                },
+                true => crate::Pulled {
+                    back: true,
+                    length: asked,
+                    extra: if more < 1e-4 { 0.0 } else { more },
+                    of_change: false,
+                },
+                false => crate::Pulled::default(),
             };
-            if filament == state.tool || self.settings.single_nozzle {
-                (state.retracted, state.retracted_length, state.restart_extra) = set;
+            if in_use {
+                state.retracted = set.back;
+                state.retracted_length = set.length;
+                state.restart_extra = set.extra;
+                state.extra_of_change = set.of_change;
             } else {
                 state.parked[filament] = set;
             }

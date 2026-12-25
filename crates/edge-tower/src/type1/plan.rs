@@ -12,18 +12,15 @@
 //! (`estimate_tower_blocks_depth` and its company). On two nozzles of
 //! different sizes each filament plans its purge and ramming at its own
 //! nozzle's width (`tool_line_width`, Edge's per-nozzle P2) over a
-//! structure of the finest; the tower keeps one layer per print layer, as
-//! the reference keeps it on a printer whose nozzles are extruders of
-//! their own (the H2D): its ladders of merged slabs per nozzle
-//! (`set_multi_diameter_print`, `merged_fill_active`) run only where rack
-//! hotends count as extruders (Print.cpp `_make_wipe_tower`,
-//! `hotend_as_extruder`).
+//! structure of the finest. The tower keeps one layer per print layer
+//! unless it is laid in slabs ([`super::merge`], [`Settings::slabs`]):
+//! then a block belongs to one nozzle size as well as one material, and may
+//! have several lanes.
 //!
 //! Refused rather than planned some other way: a printer whose rack
-//! hotends count as extruders (the H3C's ladder and merged slabs,
-//! `plan_tower_ladder` / `plan_merged_slabs`, its idle cooling), more than
-//! two nozzles, the side scrape and Edge's own tower interfaces (`mark_interfaces`, which Bambu's
-//! interface switch leaves idle).
+//! hotends count as extruders (the H3C, for its idle cooling), more than
+//! two nozzles, and Edge's own tower interfaces (`mark_interfaces`, which
+//! Bambu's interface switch leaves idle).
 
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
@@ -31,6 +28,7 @@ use std::f32::consts::PI;
 use edge_clip::{ClipError, Join};
 use edge_geom::{ExPolygon, scaled, unscaled};
 
+use super::merge::{Merged, Tower};
 use super::settings::{Settings, WIDTH_TO_NOZZLE, Wall};
 
 /// libslic3r's `EPSILON` and the tower's own `WT_EPSILON`.
@@ -66,6 +64,19 @@ pub struct NozzleChange {
     pub old_nozzle: i32,
     pub new_nozzle: i32,
     pub old_extruder: usize,
+}
+
+impl NozzleChange {
+    /// The line round what the filament put away lays or does before the
+    /// change of nozzle, which the pre-heating of the file reads.
+    pub(crate) fn marker(&self, start: bool, old: usize, new: usize) -> String {
+        format!(
+            "; NOZZLE_CHANGE_{} OF{old} NF{new} ON{} NN{}\n",
+            if start { "START" } else { "END" },
+            self.old_nozzle,
+            self.new_nozzle
+        )
+    }
 }
 
 /// One tool change asked of the tower.
@@ -152,15 +163,33 @@ pub enum LayerType {
     ContactUp,
 }
 
+impl LayerType {
+    /// Which of two a slab over both is laid as: the higher.
+    pub(super) fn rank(self) -> u8 {
+        match self {
+            Self::Contact => 3,
+            Self::ContactUp => 2,
+            Self::Solid => 1,
+            Self::Normal => 0,
+        }
+    }
+}
+
 /// The purges of one adhesiveness category, in a band of the tower
 /// (`WipeTowerBlock`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub id: usize,
-    pub category: i32,
+    /// Its category; with a tower in slabs the nozzle's size and the lane
+    /// besides ([`Merged::key`]).
+    pub key: i32,
     pub layer_depths: Vec<f32>,
     pub layer_types: Vec<LayerType>,
     pub layer_heights: Vec<f32>,
+    /// The layers it is left empty on, for a slab above, and who fills it
+    /// where that is planned (`layer_reserved`, `layer_fill_filament`).
+    pub reserved: Vec<bool>,
+    pub fillers: Vec<Option<usize>>,
     pub depth: f32,
     pub start_depth: f32,
 }
@@ -257,6 +286,11 @@ pub struct Plan {
     pub printable_height: Vec<f64>,
     /// Each filament's extruder.
     pub extruders: Vec<usize>,
+    /// What is laid in slabs.
+    pub merged: Merged,
+    /// How wide each layer's wall and brim are laid: the structure's width,
+    /// in slabs that of the nozzle that lays them (`m_brim_line_width`).
+    pub wall_widths: Vec<f32>,
 }
 
 /// The least depth a tower `height` mm tall should have to stand
@@ -596,6 +630,7 @@ struct Planner<'a> {
     first_layer: Option<usize>,
     current_tool: usize,
     rib_length: f32,
+    merged: Merged,
 }
 
 impl Planner<'_> {
@@ -615,7 +650,7 @@ impl Planner<'_> {
     fn gap_width(&self, filament: usize) -> f32 {
         let own = self.tool_width(filament);
         self.gaps
-            .get(&self.category(filament))
+            .get(&self.settings.group_key(filament))
             .map_or(own, |gap| gap.0 + (own - self.line))
     }
 
@@ -637,7 +672,7 @@ impl Planner<'_> {
     fn ramming_gap(&self, filament: usize) -> f32 {
         let own = self.nc_width(filament);
         self.gaps
-            .get(&self.category(filament))
+            .get(&self.settings.group_key(filament))
             .map_or(own, |gap| gap.1 + (own - self.ncpw()))
     }
 
@@ -667,19 +702,24 @@ impl Planner<'_> {
     /// `replan_toolchange`: whole rows of the new filament's prime at its
     /// block's gap, and onto another nozzle whole ramming lines of the
     /// outgoing filament at its block's ramming gap.
-    fn replan(&self, change: &mut Change, height: f32) {
+    fn replan(&self, change: &mut Change, index: usize, height: f32) {
         let across = self.width - 2.0 * self.line;
         if across <= EPSILON {
             return;
         }
-        change.wipe_length =
-            volume_to_length(change.wipe_volume, self.tool_width(change.new), height);
+        // The purge and the ramming are each as high as their own slab.
+        let slab = |filament| self.merged.height(self.settings, filament, index, height);
+        change.wipe_length = volume_to_length(
+            change.wipe_volume,
+            self.tool_width(change.new),
+            slab(change.new),
+        );
         let mut depth = (change.wipe_length / across).ceil() * self.gap_width(change.new);
         change.nozzle_change_length = 0.0;
         change.nozzle_change_depth = 0.0;
         if let Some(nozzle) = change.nozzle_change {
             change.nozzle_change_length =
-                self.nozzle_change_length(change.old, nozzle.extruder_change, height);
+                self.nozzle_change_length(change.old, nozzle.extruder_change, slab(change.old));
             // The ramming box spans the tower between the outgoing
             // filament's purge lines on both sides.
             let box_width = self.width - (self.nc_width(change.old) + self.tool_width(change.old));
@@ -731,9 +771,9 @@ impl Planner<'_> {
 
     fn replan_all(&mut self) {
         let mut plan = std::mem::take(&mut self.plan);
-        for layer in &mut plan {
+        for (index, layer) in plan.iter_mut().enumerate() {
             for change in &mut layer.changes {
-                self.replan(change, layer.height);
+                self.replan(change, index, layer.height);
             }
         }
         self.plan = plan;
@@ -771,15 +811,16 @@ impl Planner<'_> {
         for index in (0..self.plan.len()).rev() {
             for change in &self.plan[index].changes {
                 if let Some(nozzle) = change.nozzle_change {
-                    let old = info.entry(self.category(change.old)).or_default();
+                    let old = info.entry(self.settings.group_key(change.old)).or_default();
                     old.ramming = true;
                     if reverse_travel(change.old, nozzle.extruder_change) {
                         old.reverse_travel = true;
                     }
                     old.depth += change.nozzle_change_depth;
                 }
-                info.entry(self.category(change.new)).or_default().depth +=
-                    change.required_depth - change.nozzle_change_depth;
+                info.entry(self.settings.group_key(change.new))
+                    .or_default()
+                    .depth += change.required_depth - change.nozzle_change_depth;
             }
             for (category, block) in &mut info {
                 if let Some(above) = high.get(category)
@@ -844,10 +885,12 @@ impl Planner<'_> {
     fn generate_blocks(&mut self, types: bool) {
         let count = self.plan.len();
         // 1. Each layer's depth per category, in the order they come.
+        let key = |filament, layer| self.merged.key(self.settings, filament, layer);
         let layer_depths: Vec<Vec<(i32, f32)>> = self
             .plan
             .iter()
-            .map(|layer| {
+            .enumerate()
+            .map(|(index, layer)| {
                 let mut depths: Vec<(i32, f32)> = Vec::new();
                 let mut add = |category: i32, depth: f32| match depths
                     .iter_mut()
@@ -859,14 +902,18 @@ impl Planner<'_> {
                 for change in &layer.changes {
                     // The ramming goes to the outgoing filament's block.
                     if change.nozzle_change.is_none() {
-                        add(self.category(change.new), change.required_depth);
+                        add(key(change.new, index), change.required_depth);
                     } else {
-                        add(self.category(change.old), change.nozzle_change_depth);
+                        add(key(change.old, index), change.nozzle_change_depth);
                         add(
-                            self.category(change.new),
+                            key(change.new, index),
                             change.required_depth - change.nozzle_change_depth,
                         );
                     }
+                }
+                // The lanes of one block side by side.
+                if self.settings.slabs.is_some() {
+                    depths.sort_by_key(|(at, _)| *at);
                 }
                 depths
             })
@@ -880,16 +927,18 @@ impl Planner<'_> {
         // 2. The blocks, in the order their categories first come.
         self.blocks.clear();
         for (layer, depths) in layer_depths.iter().enumerate() {
-            for &(category, depth) in depths {
-                let at = match self.blocks.iter().position(|b| b.category == category) {
+            for &(key, depth) in depths {
+                let at = match self.blocks.iter().position(|b| b.key == key) {
                     Some(at) => at,
                     None => {
                         self.blocks.push(Block {
                             id: self.blocks.len(),
-                            category,
+                            key,
                             layer_depths: vec![0.0; count],
                             layer_types: vec![LayerType::Normal; count],
                             layer_heights: vec![0.0; count],
+                            reserved: vec![false; count],
+                            fillers: vec![None; count],
                             depth: 0.0,
                             start_depth: 0.0,
                         });
@@ -951,13 +1000,32 @@ impl Planner<'_> {
                     used
                 })
                 .collect();
+            // In slabs a material stays on the tower as long as its blocks
+            // do: a layer it lays nothing on is no change of material.
+            let merging = self.settings.merging().is_some();
+            let mut used: Vec<Vec<i32>> = used;
+            if merging {
+                for layer in 1..count {
+                    let mut kept = used[layer - 1].clone();
+                    if !self.plan[layer].changes.is_empty() {
+                        kept.retain(|category| {
+                            (self.blocks.iter()).any(|block| {
+                                self.settings.key_category(block.key) == *category
+                                    && block.layer_depths[layer] > 2.0 * self.line
+                            })
+                        });
+                    }
+                    used[layer].extend(kept);
+                }
+            }
             const SOLID_BELOW: usize = 4;
             for block in &mut self.blocks {
-                let has = |layer: usize| used[layer].contains(&block.category);
+                let category = self.settings.key_category(block.key);
+                let has = |layer: usize| used[layer].contains(&category);
                 for layer in 0..count {
                     // Solid: not filled by purges here, and the category
                     // changes within the next layers.
-                    if depth_of(layer, block.category) < block.layer_depths[layer] - self.line {
+                    if depth_of(layer, block.key) < block.layer_depths[layer] - self.line {
                         let here = has(layer);
                         for ahead in (1..=SOLID_BELOW).rev() {
                             if layer + ahead < count && here != has(layer + ahead) {
@@ -979,10 +1047,20 @@ impl Planner<'_> {
                 }
             }
         }
-        // Each band lays the layer's own height (no merged slabs here).
+        // Each block lays what the whole tower does, or a slab of its own; a
+        // layer left out and the trench under a slab leave it empty.
         for block in &mut self.blocks {
-            for (layer, height) in block.layer_heights.iter_mut().enumerate() {
-                *height = self.plan[layer].height;
+            for (layer, own) in self.plan.iter().enumerate() {
+                let purge = self
+                    .merged
+                    .purges
+                    .get(layer)
+                    .and_then(|own| own.get(&block.key));
+                block.layer_heights[layer] =
+                    (purge.copied()).unwrap_or_else(|| self.merged.layer_height(layer, own.height));
+                block.reserved[layer] = self.merged.is_skipped(layer)
+                    || (self.merged.reserved.get(layer))
+                        .is_some_and(|own| own.contains(&block.key));
             }
         }
     }
@@ -1068,6 +1146,31 @@ impl Planner<'_> {
         last
     }
 
+    fn tower<'a>(&'a self, slabs: &'a super::merge::Slabs, first: usize) -> Tower<'a> {
+        Tower {
+            settings: self.settings,
+            slabs,
+            layers: &self.plan,
+            first,
+            start_tool: self.current_tool,
+        }
+    }
+
+    /// The slabs of what fills the blocks, and of the wall.
+    fn merge_blocks(&mut self, slabs: &super::merge::Slabs, last_layers: &[Option<usize>]) {
+        let mut merged = std::mem::take(&mut self.merged);
+        let mut blocks = std::mem::take(&mut self.blocks);
+        let tower = self.tower(slabs, self.first_layer.unwrap_or(0));
+        let last = |tool: usize, layer: usize| {
+            self.valid_last_layer(last_layers, tool, layer, self.plan[layer].z)
+        };
+        tower.fill(&mut merged, &mut blocks, self.line, &last);
+        let wall = wall_filament(self.settings, &self.plan, self.current_tool, &merged);
+        tower.wall(&mut merged, wall);
+        self.merged = merged;
+        self.blocks = blocks;
+    }
+
     /// `plan_entry_phases`: with `wipe_tower_stagger_toolchange_start` the
     /// purges into a block take its four corners in turn, one a visit,
     /// all changes into it on a layer from the same. Going by the layer's
@@ -1077,12 +1180,12 @@ impl Planner<'_> {
         const ORDER: [usize; 4] = [0, 2, 3, 1];
         let mut visits: BTreeMap<i32, usize> = BTreeMap::new();
         let settings = self.settings;
-        for layer in &mut self.plan {
+        for (index, layer) in self.plan.iter_mut().enumerate() {
             let mut on_layer: BTreeMap<i32, usize> = BTreeMap::new();
             for change in &mut layer.changes {
-                let category = settings.category(change.new);
-                change.phase = *on_layer.entry(category).or_insert_with(|| {
-                    let visit = visits.entry(category).or_default();
+                let key = self.merged.key(settings, change.new, index);
+                change.phase = *on_layer.entry(key).or_insert_with(|| {
+                    let visit = visits.entry(key).or_default();
                     *visit += 1;
                     ORDER[(*visit - 1) % 4]
                 });
@@ -1123,6 +1226,9 @@ impl Planner<'_> {
             }
         };
         for index in 0..self.plan.len() {
+            if self.merged.is_skipped(index) {
+                continue;
+            }
             let z = self.plan[index].z;
             let extra = self.plan[index].extra_spacing;
             let mut reached: Vec<(i32, f32)> = Vec::new();
@@ -1136,9 +1242,9 @@ impl Planner<'_> {
                 if !self.valid_last_layer(last_layers, change.old, index, z) {
                     nozzle_change_depth = 0.0;
                 }
-                let new_category = self.settings.category(change.new);
-                let old_category = self.settings.category(change.old);
-                let Some(block) = self.blocks.iter().find(|b| b.category == new_category) else {
+                let new_category = self.merged.key(self.settings, change.new, index);
+                let old_category = self.merged.key(self.settings, change.old, index);
+                let Some(block) = self.blocks.iter().find(|b| b.key == new_category) else {
                     continue;
                 };
                 let contact = block.layer_types[index] == LayerType::Contact;
@@ -1158,7 +1264,7 @@ impl Planner<'_> {
                             Some(old_at) => old_at,
                             None => {
                                 let Some(old_block) =
-                                    self.blocks.iter().find(|b| b.category == old_category)
+                                    self.blocks.iter().find(|b| b.key == old_category)
                                 else {
                                     continue;
                                 };
@@ -1191,8 +1297,8 @@ impl Planner<'_> {
             // its first row crosses the wall.
             if features {
                 for block in &self.blocks {
-                    let depth = depth_of(&reached, block.category)
-                        .map_or(block.start_depth, |at| reached[at].1);
+                    let depth =
+                        depth_of(&reached, block.key).map_or(block.start_depth, |at| reached[at].1);
                     if depth + EPSILON >= block.start_depth + block.layer_depths[index] - self.line
                     {
                         continue;
@@ -1264,12 +1370,11 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     // that only wipes the nozzle, for the photos of a print in one filament,
     // needs none of it.
     let changes = layers.iter().any(|layer| !layer.changes.is_empty());
-    // A printer whose rack hotends count as extruders (H3C, P3C) has its
-    // racks' machinery (idle cooling, heater-off changes, the H3C's
-    // ladder and merged slabs) not ported; nor more than two nozzles.
-    if changes && (settings.hotend_as_extruder || settings.nozzles > 2) {
-        let what = if settings.hotend_as_extruder {
-            "a printer whose rack hotends count as extruders (H3C, P3C)".to_owned()
+    // Rack hotends count as extruders on a printer of one extruder (H3C, P3C).
+    let racks = settings.hotend_as_extruder && settings.nozzles > 1;
+    if changes && (racks || settings.nozzles > 2) {
+        let what = if racks {
+            "a printer of several extruders whose rack hotends count as extruders".to_owned()
         } else {
             format!("a printer of {} nozzles", settings.nozzles)
         };
@@ -1312,6 +1417,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
         first_layer: None,
         current_tool: start_tool,
         rib_length: 0.0,
+        merged: Merged::default(),
     };
     // `plan_toolchange`.
     for layer in layers {
@@ -1364,7 +1470,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 start_point: (0.0, 0.0),
                 phase: index % 4,
             };
-            planner.replan(&mut change, layer.height);
+            planner.replan(&mut change, index, layer.height);
             planner.plan[index].changes.push(change);
         }
     }
@@ -1393,9 +1499,12 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             last_layers: Vec::new(),
             printable_height: settings.printable_height.clone(),
             extruders: settings.filaments.iter().map(|f| f.extruder).collect(),
+            merged: Merged::default(),
+            wall_widths: Vec::new(),
         });
     }
-    if settings.combine_sparse {
+    // In slabs the ladder has the layers with no change laid together.
+    if settings.combine_sparse && settings.merging().is_none() {
         planner.combine_sparse();
     }
     // `generate`: the filament in hand is the first change's old one, and
@@ -1411,6 +1520,16 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     } else {
         settings.brim_width
     };
+    if let Some(slabs) = settings.merging() {
+        let first = planner.first_layer.unwrap_or(0);
+        let tower = planner.tower(slabs, first);
+        let mut merged = tower.ladder();
+        tower.purges(&mut merged);
+        for (layer, skipped) in planner.plan.iter_mut().zip(&merged.skipped) {
+            layer.combined_away |= skipped;
+        }
+        planner.merged = merged;
+    }
     planner.calc_block_infill_gap();
     let mut ribs = match settings.wall {
         Wall::Ribs {
@@ -1454,7 +1573,11 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             None => planner.extra_spacing = (least / most).max(planner.extra_spacing),
         }
     }
-    let first_layer = planner.first_layer.unwrap_or(0);
+    // In slabs the tower may begin on a layer above.
+    let first_layer = (planner.first_layer.unwrap_or(0)..planner.plan.len())
+        .find(|layer| !planner.merged.is_skipped(*layer))
+        .unwrap_or(0);
+    let merged = &planner.merged;
     let spacing = planner.extra_spacing;
     let across = planner.width - 2.0 * line;
     for (index, layer) in planner.plan.iter_mut().enumerate() {
@@ -1470,7 +1593,8 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 let nc_lines = ((nc_depth + WT_EPSILON) / nc_width) as i32;
                 change.required_depth = wipe_depth + nc_depth;
                 change.wipe_length = wipe_depth / new_pw * across;
-                change.wipe_volume = length_to_volume(change.wipe_length, new_pw, layer.height);
+                let height = merged.height(settings, change.new, index, layer.height);
+                change.wipe_volume = length_to_volume(change.wipe_length, new_pw, height);
                 change.nozzle_change_length = nc_lines as f32
                     * (planner.width - (nc_width + settings.tool_line_width(change.old)));
                 change.nozzle_change_depth = nc_depth;
@@ -1483,7 +1607,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 change.wipe_length = volume_to_length(
                     change.wipe_volume,
                     settings.tool_line_width(change.new),
-                    layer.height,
+                    merged.height(settings, change.new, index, layer.height),
                 );
             }
         }
@@ -1491,10 +1615,46 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     planner.update_all_layer_depth(most);
     let last_layers = planner.last_layers();
     let y_shifts = planner.y_shifts();
-    if settings.stagger {
+    if let Some(slabs) = settings.merging() {
+        planner.merge_blocks(slabs, &last_layers);
+    }
+    if settings.stagger || planner.merged.active {
         planner.stagger_entries();
     }
-    let skip_points = planner.wall_skip_points(&last_layers, &y_shifts);
+    let mut skip_points = planner.wall_skip_points(&last_layers, &y_shifts);
+    // A gap goes with the wall it is in, where one above draws that.
+    for layer in (0..skip_points.len()).filter(|layer| planner.merged.wall_is_reserved(*layer)) {
+        let drawn = (layer + 1..skip_points.len()).find(|above| {
+            !planner.merged.is_skipped(*above) && !planner.merged.wall_is_reserved(*above)
+        });
+        for (x, y) in std::mem::take(&mut skip_points[layer]) {
+            let Some(drawn) = drawn else { break };
+            let moved = (x, y + y_shifts[layer] - y_shifts[drawn]);
+            let near = |p: &(f32, f32)| (p.0 - moved.0).powi(2) + (p.1 - moved.1).powi(2) < 1e-6;
+            if !skip_points[drawn].iter().any(near) {
+                skip_points[drawn].push(moved);
+            }
+        }
+    }
+    let wall_widths = match settings.slabs {
+        None => vec![line; planner.plan.len()],
+        Some(_) => {
+            let merged = &planner.merged;
+            let wall = wall_filament(settings, &planner.plan, planner.current_tool, merged);
+            let mut in_hand = planner.current_tool;
+            (planner.plan.iter().enumerate())
+                .map(|(at, layer)| {
+                    let last = |filament: usize| {
+                        planner.valid_last_layer(&last_layers, filament, at, layer.z)
+                    };
+                    let own = wall_filament_on(settings, merged, layer, at, wall, &last);
+                    let width = settings.tool_line_width(own.unwrap_or(in_hand));
+                    in_hand = layer.changes.last().map_or(in_hand, |change| change.new);
+                    width
+                })
+                .collect()
+        }
+    };
     if let Some(ribs) = &mut ribs {
         let (w, d) = (planner.width, planner.depth);
         let diagonal = (d * d + w * w).sqrt();
@@ -1528,9 +1688,133 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
         last_layers,
         printable_height: settings.printable_height.clone(),
         extruders: settings.filaments.iter().map(|f| f.extruder).collect(),
+        merged: planner.merged,
+        wall_widths,
     };
     plan.set_rib_offset()?;
     Ok(plan)
+}
+
+/// The filament that lays the wall of the layer `at`: `wall`, the tower's
+/// ([`wall_filament`]), where it comes there, else one of its category, else
+/// the first that comes; none on a layer with no change
+/// (`get_wall_filament_for_layer`). `last` says whether a filament may still
+/// lay there.
+pub(super) fn wall_filament_on(
+    settings: &Settings,
+    merged: &Merged,
+    layer: &Layer,
+    at: usize,
+    wall: Option<usize>,
+    last: &dyn Fn(usize) -> bool,
+) -> Option<usize> {
+    let first = layer.changes.first()?;
+    if let Some(own) = merged.wall_filament.get(at).copied().flatten() {
+        return Some(own);
+    }
+    let Some(wall) = wall else {
+        return Some(first.new);
+    };
+    let height = merged.layer_height(at, layer.height);
+    let lays =
+        |filament: usize| (settings.merging()).is_none_or(|slabs| slabs.lays(filament, height));
+    let of_wall = |filament: usize| settings.category(filament) == settings.category(wall);
+    let mut candidate = None;
+    if last(first.old) {
+        if first.old == wall {
+            return Some(wall);
+        }
+        candidate = Some(first.old).filter(|old| of_wall(*old) && lays(*old));
+    }
+    for change in &layer.changes {
+        if change.new == wall && lays(wall) {
+            return Some(wall);
+        }
+        if candidate.is_none() && of_wall(change.new) && lays(change.new) {
+            candidate = Some(change.new);
+        }
+    }
+    let news = || layer.changes.iter().map(|change| change.new);
+    candidate
+        .or_else(|| news().find(|new| lays(*new)))
+        .or_else(|| {
+            news().reduce(|a, b| match settings.nozzle_of(b) < settings.nozzle_of(a) {
+                true => b,
+                false => a,
+            })
+        })
+}
+
+/// `get_wall_filament_for_all_layer`: the filament that lays the wall
+/// where it can, one of the category used on the most layers.
+pub(super) fn wall_filament(
+    settings: &Settings,
+    layers: &[Layer],
+    start_tool: usize,
+    merged: &Merged,
+) -> Option<usize> {
+    let mut categories: BTreeMap<i32, i32> = BTreeMap::new();
+    let mut filaments: BTreeMap<usize, i32> = BTreeMap::new();
+    let mut tool = start_tool;
+    for layer in layers {
+        if let Some(first) = layer.changes.first() {
+            tool = first.old;
+        }
+        if layer.changes.is_empty() {
+            *filaments.entry(tool).or_default() += 1;
+            *categories.entry(settings.category(tool)).or_default() += 1;
+            continue;
+        }
+        let mut used_tools = Vec::new();
+        let mut used_categories = Vec::new();
+        for (i, change) in layer.changes.iter().enumerate() {
+            if i == 0 {
+                *filaments.entry(change.old).or_default() += 1;
+                *categories.entry(settings.category(change.old)).or_default() += 1;
+                used_tools.push(change.old);
+                used_categories.push(settings.category(change.old));
+            }
+            let category = settings.category(change.new);
+            if !used_categories.contains(&category) {
+                *categories.entry(category).or_default() += 1;
+            }
+            if !used_tools.contains(&change.new) {
+                *filaments.entry(change.new).or_default() += 1;
+            }
+            used_tools.push(change.new);
+            used_categories.push(category);
+        }
+        tool = layer.changes.last().map_or(tool, |c| c.new);
+    }
+    // In slabs only a filament whose nozzle lays all of the tower's own, if
+    // one does.
+    if let Some(slabs) = settings.merging().filter(|_| merged.active) {
+        let lays = |filament: usize| {
+            (layers.iter().enumerate()).all(|(at, layer)| {
+                merged.is_skipped(at) || slabs.lays(filament, merged.layer_height(at, layer.height))
+            })
+        };
+        if filaments.keys().any(|filament| lays(*filament)) {
+            filaments.retain(|filament, _| lays(*filament));
+            categories.clear();
+            for (filament, count) in &filaments {
+                *categories.entry(settings.category(*filament)).or_default() += count;
+            }
+        }
+    }
+    let mut selected = (None, 0);
+    for (category, count) in &categories {
+        if *count > selected.1 {
+            selected = (Some(*category), *count);
+        }
+    }
+    let mut best = (None, 0);
+    for (filament, count) in &filaments {
+        if Some(settings.category(*filament)) == selected.0 && *count > best.1 {
+            best = (Some(*filament), *count);
+        }
+    }
+    best.0
 }
 
 /// A closed outline in mm as a region to clip.
@@ -1634,11 +1918,15 @@ impl Plan {
             if layer.combined_away || self.skip_sparse && layer.changes.is_empty() {
                 continue;
             }
+            // One above draws its wall, and the loops with it.
+            if self.merged.wall_is_reserved(index) {
+                continue;
+            }
             if self.brim_loops(index) <= 0 {
                 break;
             }
             if index > self.first_layer {
-                above += layer.height;
+                above += self.merged.layer_height(index, layer.height);
             }
             top = index;
         }
@@ -1651,15 +1939,26 @@ impl Plan {
     /// layer, then one fewer each layer laid, at most 3 mm, and none once
     /// the layer is less deep than the first.
     pub fn brim_loops(&self, layer: usize) -> i32 {
-        if layer >= self.layers.len() {
+        if layer >= self.layers.len() || self.merged.wall_is_reserved(layer) {
             return 0;
         }
-        let spacing = self.line_width - self.layers[layer].height * (1.0 - PI / 4.0);
+        let spacing = self.wall_spacing(layer);
+        if spacing <= EPSILON {
+            return 0;
+        }
         let loops = ((self.brim_width + spacing / 2.0) / spacing) as i32;
         if layer == self.first_layer {
             return loops;
         }
-        if self.layers[layer].depth != self.layers[0].depth {
+        let mut lowest = 0;
+        if self.merged.active {
+            // A wall that goes down to the bed is what holds the tower.
+            if self.on_bed(layer, self.wall_height(layer)) {
+                return loops;
+            }
+            lowest = self.first_layer;
+        }
+        if self.layers[layer].depth != self.layers[lowest].depth {
             return 0;
         }
         let chamfer = (3.0 / spacing) as i32;
@@ -1679,12 +1978,61 @@ impl Plan {
         }
     }
 
+    /// How high the wall drawn on a layer is (`wall_slab_height_at`).
+    pub fn wall_height(&self, layer: usize) -> f32 {
+        match self.merged.wall_height.get(layer) {
+            Some(height) if *height > 0.0 => *height,
+            _ => (self.merged).layer_height(layer, self.layers[layer].height),
+        }
+    }
+
+    /// From one brim loop of a layer to the next.
+    fn wall_spacing(&self, layer: usize) -> f32 {
+        let width = self.wall_widths.get(layer).copied();
+        width.unwrap_or(self.line_width) - self.wall_height(layer) * (1.0 - PI / 4.0)
+    }
+
+    /// Whether a slab of `height` whose top is a layer's stands on the bed
+    /// (`is_first_layer_for_slab`).
+    pub(crate) fn on_bed(&self, layer: usize, height: f32) -> bool {
+        if layer == self.first_layer {
+            return true;
+        }
+        let Some(first) = (self.layers.get(self.first_layer)).filter(|_| self.merged.active) else {
+            return false;
+        };
+        let bed = first.z - self.merged.layer_height(self.first_layer, first.height);
+        self.layers[layer].z - height <= bed + WT_EPSILON
+    }
+
+    /// How far the brim goes out as laid: whole loops and half a spacing
+    /// (`m_wipe_tower_brim_width_real`).
+    pub fn laid_brim(&self) -> f32 {
+        let Some(on) = self.base_wall() else {
+            return 0.0;
+        };
+        let (spacing, loops) = (self.wall_spacing(on), self.brim_loops(on));
+        if loops > 0 {
+            loops as f32 * spacing + spacing / 2.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The layer the wall that stands on the bed is drawn on: the tower's
+    /// first, in slabs perhaps one above.
+    pub fn base_wall(&self) -> Option<usize> {
+        let first = self.first_layer.min(self.layers.len().checked_sub(1)?);
+        (first..self.layers.len())
+            .find(|layer| !self.merged.wall_is_reserved(*layer) && !self.merged.is_skipped(*layer))
+    }
+
     /// The outermost line the layer lays, wall or brim, as the box round
     /// its middle on the bed (what a G-code reader sees of the layer).
     pub fn layer_extent(&self, layer: usize) -> Result<[f64; 4], ClipError> {
         let shift = self.y_shifts[layer];
         let area = self.wall_box(layer);
-        let spacing = self.line_width - self.layers[layer].height * (1.0 - PI / 4.0);
+        let spacing = self.wall_spacing(layer);
         let loops = self.brim_loops(layer).max(0);
         let (dx, dy) = (
             f64::from(self.origin.0 + self.rib_offset.0),
@@ -1729,17 +2077,10 @@ impl Plan {
     /// moved to start at the tower's corner, or the tower's width and
     /// depth from it, grown by the brim as laid (whole loops and half a
     /// spacing, `m_wipe_tower_brim_width_real`). In the tower's frame from
-    /// its set corner: min x, min y, max x, max y in mm.
-    pub fn mesh_bottom(&self) -> Result<[f64; 4], ClipError> {
+    /// its set corner, in mm.
+    pub fn mesh_bottom(&self) -> Result<Vec<(f64, f64)>, ClipError> {
         let first = self.first_layer.min(self.layers.len().saturating_sub(1));
-        let height = self.layers.get(first).map_or(0.2, |layer| layer.height);
-        let spacing = self.line_width - height * (1.0 - PI / 4.0);
-        let loops = self.brim_loops(first);
-        let brim = if loops > 0 {
-            loops as f32 * spacing + spacing / 2.0
-        } else {
-            0.0
-        };
+        let brim = self.laid_brim();
         let ring: Vec<(f64, f64)> = match (self.ribs, self.layers.get(first)) {
             (Some(ribs), Some(layer)) => {
                 let area = self.wall_box(first);
@@ -1753,17 +2094,14 @@ impl Plan {
             }
         };
         if brim <= 0.0 {
-            return Ok(bounds(ring.into_iter()));
+            return Ok(ring);
         }
         let grown = edge_clip::offset(&[region(&ring)], scaled(f64::from(brim)), Join::MITER)?;
         Ok(match grown.first() {
-            Some(next) => bounds(
-                next.contour
-                    .points
-                    .iter()
-                    .map(|p| (unscaled(p.x), unscaled(p.y))),
-            ),
-            None => bounds(ring.into_iter()),
+            Some(next) => (next.contour.points.iter())
+                .map(|p| (unscaled(p.x), unscaled(p.y)))
+                .collect(),
+            None => ring,
         })
     }
 
@@ -2322,7 +2660,7 @@ pub(crate) mod tests {
         let blocks: Vec<(i32, f32, f32)> = plan
             .blocks
             .iter()
-            .map(|b| (b.category, b.start_depth, b.depth))
+            .map(|b| (b.key, b.start_depth, b.depth))
             .collect();
         assert_eq!(blocks, [(300, 0.5, 11.25), (100, 11.75, 11.25)]);
         assert!((plan.depth - 23.0).abs() < 1e-4);
@@ -2412,7 +2750,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_is_not_planned_yet_is_refused() {
-        // Rack hotends counted as extruders (H3C).
+        // Rack hotends counted as extruders, on a printer of two of them.
         let rack =
             settings(r#"{"nozzle_diameter": ["0.4", "0.4"], "handle_hotend_as_extruder": "1"}"#);
         let refused = super::plan(&rack, &layers(2, &[0, 1]), 0).unwrap_err();

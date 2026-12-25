@@ -565,6 +565,55 @@ fn the_first_filament_is_loaded_and_the_next_ones_changed() {
     }
 }
 
+/// Where a rack's hotends count as extruders (the H3C) each keeps its
+/// filament: a change costs the swap, and loading only the first time
+/// (GCodeProcessor.cpp `process_T`, `hotend_as_extruder`).
+#[test]
+fn a_hotend_that_holds_the_filament_is_only_swapped_to() {
+    let settings = |rack: &str| {
+        let json = format!(
+            r#"{{"gcode_flavor": "marlin", "printer_model": "Bambu Lab H3C",
+                "nozzle_diameter": ["0.4"], "extruder_max_nozzle_count": ["{rack}"],
+                "machine_switch_extruder_time": "4", "machine_load_filament_time": "25",
+                "machine_unload_filament_time": "29"}}"#
+        );
+        Limits::from_settings(&edge_config::Settings::from_json(&json).unwrap()).unwrap()
+    };
+    let timed = |text: &str, limits: &Limits| estimate(text, limits, Model::Reference).by_line;
+    let rack = settings("8");
+    assert_eq!(
+        timed(
+            "T0
+T1
+T0
+T0
+T1
+",
+            &rack
+        ),
+        [25.0, 29.0, 4.0, 0.0, 4.0]
+    );
+    // Filament 2 goes to filament 1's hotend, as the file says.
+    let shared = "T0
+T1
+; NOZZLE_CHANGE_START OF1 NF2 ON1 NN1
+T2
+T0
+";
+    assert_eq!(timed(shared, &rack), [25.0, 29.0, 0.0, 54.0, 4.0]);
+    // One hotend for all: unloaded and loaded each time.
+    assert_eq!(
+        timed(
+            "T0
+T1
+T0
+",
+            &settings("1")
+        ),
+        [25.0, 54.0, 54.0]
+    );
+}
+
 /// `M221 S` with no figure saves the soft endstops on a Bambu Lab printer
 /// (X1, P1, A1 mini): the extruder's own limits still count after it.
 #[test]
@@ -639,4 +688,27 @@ fn the_labels_a_printer_cancels_objects_by_take_no_time() {
             );
         }
     }
+}
+
+/// Taking up both heads for a copy in the start G-code changes no filament
+/// (PrintMode.cpp, GCodeProcessor's locked filament).
+#[test]
+fn a_print_with_a_copy_spends_no_time_on_changes() {
+    let times = |mode: &str| {
+        let settings = edge_config::Settings::from_json(&format!(
+            r#"{{"gcode_flavor": "klipper", "nozzle_diameter": ["0.4", "0.4"],
+                "machine_tool_change_time": "7", "machine_load_filament_time": "3",
+                "machine_unload_filament_time": "2", "print_mode_support": "1",
+                "print_mode": "{mode}"}}"#
+        ))
+        .unwrap();
+        let limits = Limits::from_settings(&settings).unwrap();
+        [
+            limits.tool_change_time,
+            limits.load_time,
+            limits.unload_time,
+        ]
+    };
+    assert_eq!(times("multi"), [7.0, 3.0, 2.0]);
+    assert_eq!(times("mirror"), [0.0; 3]);
 }

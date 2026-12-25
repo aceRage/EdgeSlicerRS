@@ -1395,7 +1395,8 @@ pub(crate) fn read_settings(text: &str, part: &str) -> Result<KeptSettings, Erro
                 let raw = element_text(text, &mut reader, start, empty, &name, part)?;
                 kept.extra.push(raw.to_owned());
             }
-            (2, "part") if object.is_some() && id.is_some() && !empty => {
+            // One with nothing in it is a part as well.
+            (2, "part") if object.is_some() && id.is_some() => {
                 let mut subtype = None;
                 attributes(&element, part, |name, value| {
                     if name == "subtype" {
@@ -1411,8 +1412,10 @@ pub(crate) fn read_settings(text: &str, part: &str) -> Result<KeptSettings, Erro
                         ..PartKept::default()
                     },
                 );
-                part_of = id;
-                depth = 3;
+                if !empty {
+                    part_of = id;
+                    depth = 3;
+                }
             }
             (2, _) if object.is_some() => {
                 let entry = entry(text, &mut reader, &element, start, empty, part)?;

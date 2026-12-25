@@ -45,6 +45,92 @@ fn mushroom() -> Vec<Vec<ExPolygon>> {
     layers
 }
 
+/// A stem 10 mm wide under a cap 0.8 mm over the bed and a wider one 0.8 mm
+/// over that.
+fn two_caps() -> Vec<Vec<ExPolygon>> {
+    let mut layers = vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 4];
+    layers.extend(vec![vec![rect(-6.0, -6.0, 16.0, 16.0)]; 4]);
+    layers.extend(vec![vec![rect(-16.0, -16.0, 26.0, 26.0)]; 4]);
+    layers
+}
+
+/// The dense layers under a cap near the bed go down to the bed itself, as
+/// far apart and as wide there as above it, and only the body beside them
+/// spreads out, not over them.
+#[test]
+fn dense_layers_go_down_to_the_bed() {
+    let found = supports(&two_caps(), &on());
+    let lengths = |layer: usize, role: Role| -> f64 {
+        (found[layer].iter().filter(|path| path.role == role))
+            .flat_map(|path| path.points.windows(2))
+            .map(|pair| {
+                let (dx, dy) = (pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+                unscaled(dx).hypot(unscaled(dy))
+            })
+            .sum()
+    };
+    let (bed, over) = (
+        lengths(0, Role::SupportInterface),
+        lengths(1, Role::SupportInterface),
+    );
+    assert!(over > 100.0, "{over}");
+    assert!((bed - over).abs() < 1e-3, "{bed} mm of it, {over} above");
+    let widths = |layer: usize, role: Role| -> Vec<f64> {
+        let mut widths: Vec<f64> = (found[layer].iter())
+            .filter(|path| path.role == role)
+            .map(|path| path.flow.width)
+            .collect();
+        widths.dedup();
+        widths
+    };
+    let dense = widths(1, Role::SupportInterface);
+    assert_eq!(widths(0, Role::SupportInterface), dense);
+    // The body keeps off the ground of the dense lines, which it would
+    // spread 2 mm over, and spreads outward.
+    let edge = |layer: usize, role: Role| {
+        let of = found[layer].iter().filter(|path| path.role == role);
+        of.flat_map(|path| &path.points)
+            .map(|at| unscaled(at.x))
+            .fold(f64::MIN, f64::max)
+    };
+    let dense_to = edge(0, Role::SupportInterface);
+    for path in found[0].iter().filter(|path| path.role == Role::Support) {
+        for at in &path.points {
+            let from_middle = [at.x, at.y].map(|at| (unscaled(at) - 5.0).abs());
+            assert!(from_middle[0].max(from_middle[1]) > dense_to - 5.0);
+        }
+    }
+    let spread = edge(0, Role::Support) - edge(1, Role::Support);
+    assert!(spread > 1.7 && spread < 2.1, "{spread}");
+}
+
+/// A contact's loop goes round what of it is dense. Where nothing is, as
+/// on a slope that is only just held up, it has none.
+#[test]
+fn a_contact_with_nothing_dense_has_no_loop() {
+    // Out by 0.22 mm a layer, over the 0.2 mm that need no support and under
+    // the 0.6 of a wall past which tops are dense. Round, as at a corner it
+    // is further out.
+    let round = |radius: f64| {
+        let corners: Vec<(f64, f64)> = (0..180)
+            .map(|at| (f64::from(at) * 2.0).to_radians())
+            .map(|angle| (radius * angle.cos(), radius * angle.sin()))
+            .collect();
+        vec![shape(&corners)]
+    };
+    let mut slope = vec![round(5.0); 6];
+    slope.extend((1..5).map(|step| round(5.0 + 0.22 * f64::from(step))));
+    let settings = SupportSettings {
+        interface_loops: true,
+        threshold_angle: 44.0,
+        ..on()
+    };
+    let found = supports(&slope, &settings);
+    let roles: Vec<Role> = found.iter().flatten().map(|path| path.role).collect();
+    assert!(roles.contains(&Role::Support));
+    assert!(!roles.contains(&Role::SupportInterface));
+}
+
 #[test]
 fn a_cap_is_held_up_with_a_gap_and_a_dense_top() {
     let found = supports(&mushroom(), &on());

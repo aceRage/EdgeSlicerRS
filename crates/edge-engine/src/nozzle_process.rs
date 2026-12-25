@@ -241,7 +241,7 @@ fn same_text(a: &str, b: &str) -> bool {
 }
 
 /// A nozzle diameter as the reference names it in messages ("0.6").
-fn size_text(diameter: f64) -> String {
+pub(crate) fn size_text(diameter: f64) -> String {
     let text = format!("{diameter:.2}");
     let text = text.trim_end_matches('0');
     text.trim_end_matches('.').to_owned()
@@ -287,7 +287,7 @@ pub(crate) struct Tools {
 impl Tools {
     /// The size `filament` (from 1) prints with; the first extruder's for a
     /// number that is no filament.
-    fn size_of(&self, filament: usize) -> f64 {
+    pub(crate) fn size_of(&self, filament: usize) -> f64 {
         (self.sizes.get(filament.wrapping_sub(1)).copied()).unwrap_or(self.extruder_sizes[0])
     }
 
@@ -1691,11 +1691,7 @@ fn plate_width_for(
     diameter: f64,
     diameters: &[f64],
 ) -> (String, bool) {
-    let plate = settings
-        .texts(key)
-        .and_then(|texts| texts.first())
-        .cloned()
-        .unwrap_or_else(|| "0".to_owned());
+    let plate = plate_width(settings, key).to_owned();
     let Some((value, percent)) = parse_width(&plate) else {
         return (plate, false);
     };
@@ -1714,12 +1710,14 @@ fn plate_width_for(
     (width_text(scaled, false), true)
 }
 
-/// The plate's width of `key` as it is given, "0" where it is not.
+/// The plate's width of `key` as it is given, and where it is not what the
+/// reference has for it by itself: 0 for most, the nozzle's own width for
+/// the bands of a locked zigzag.
 fn plate_width<'a>(settings: &'a Settings, key: &str) -> &'a str {
-    settings
-        .texts(key)
-        .and_then(|texts| texts.first())
-        .map_or("0", String::as_str)
+    let first = |settings: &'a Settings| settings.texts(key)?.first().map(String::as_str);
+    first(settings)
+        .or_else(|| first(edge_config::reference_defaults()))
+        .unwrap_or("0")
 }
 
 /// Scales the widths given in mm to nozzles that are all of `diameter`,
@@ -2039,10 +2037,7 @@ pub(crate) fn fill(
             .iter()
             .zip(WIDTH_ARRAYS)
             .any(|((_, values), (_, key))| {
-                let plate = settings
-                    .texts(key)
-                    .and_then(|texts| texts.first())
-                    .map_or("0", String::as_str);
+                let plate = plate_width(settings, key);
                 values.iter().any(|value| !same_text(value, plate))
             });
         if changed {
@@ -2112,11 +2107,7 @@ fn width_arrays(
                     };
                     let own =
                         |key: &str| source.texts(key).and_then(|texts| texts.first()).cloned();
-                    let plate = settings
-                        .texts(key)
-                        .and_then(|texts| texts.first())
-                        .cloned()
-                        .unwrap_or_else(|| "0".to_owned());
+                    let plate = plate_width(settings, key).to_owned();
                     let width = own(key);
                     if !zero_is_line_width(key) {
                         return width.unwrap_or(plate);
@@ -2403,10 +2394,7 @@ pub(crate) fn filament_overrides(
             else {
                 continue;
             };
-            let plate = settings
-                .texts(key)
-                .and_then(|texts| texts.first())
-                .map_or("0", String::as_str);
+            let plate = plate_width(settings, key);
             if !same_text(value, plate) {
                 own.insert(key.to_owned(), value.clone());
             }
@@ -2637,8 +2625,9 @@ pub(crate) fn layer_height_notes(
     Ok(notes)
 }
 
-/// The prime tower stands on the finest nozzle's layers and every filament
-/// purges at their height: what the person is told where that is a height
+/// A prime tower that is not laid in slabs (`crate::bambu_tower::slabs`)
+/// stands on the finest nozzle's layers and every filament purges at their
+/// height: what the person is told where that is a height
 /// one of the nozzles does not lay well (Print.cpp `validate`,
 /// `tower_ladder_off`). `used` are the filaments, from 1, that print.
 pub(crate) fn thin_tower_note(
@@ -2688,6 +2677,9 @@ pub(crate) struct FirstLayer {
     pub raised: Option<f64>,
     /// What the person is told.
     pub note: Option<String>,
+    /// Whether it is too thin for a nozzle that prints on the bed, unless
+    /// that lays a slab there ([`crate::bed_slabs`]).
+    pub thin: bool,
 }
 
 /// The first layer of a plate printed from nozzles of two sizes
@@ -2700,16 +2692,13 @@ pub(crate) struct FirstLayer {
 /// is whichever is in hand.
 ///
 /// Where the finer nozzle prints on the bed too and the layer is too thin
-/// for the larger, the reference lays the larger one's first layers as one
-/// slab where a whole number of layers makes one. That is not done here:
-/// the layer is printed as it is, as the reference prints it where none
-/// does, and the person is told.
+/// for the larger, the larger one's first layers are laid as one slab where a
+/// whole number of layers makes one (`crate::slabs`).
 pub(crate) fn first_layer(
     settings: &Settings,
     printing: &[Printing],
     first: f64,
     raft: bool,
-    names: Names,
 ) -> Result<FirstLayer, Failure> {
     let as_set = FirstLayer::default();
     let Some(tools) = mixed(settings)?.filter(|tools| !tools.one_size) else {
@@ -2775,32 +2764,16 @@ pub(crate) fn first_layer(
                     size_text(bed),
                     size_text(finest)
                 )),
+                thin: false,
             });
         }
     }
-    // The widest nozzle on the bed the layer is too thin for.
-    let thin = below(first)
-        .filter(|filament| first < nozzle_range(size_of(*filament)).0 - EPSILON)
-        .reduce(|widest, filament| {
-            if size_of(filament) > size_of(widest) + EPSILON {
-                filament
-            } else {
-                widest
-            }
-        });
+    // Too thin for a nozzle on the bed.
+    let thin = below(first).any(|filament| first < nozzle_range(size_of(filament)).0 - EPSILON);
     Ok(FirstLayer {
         raised: None,
-        note: thin.map(|filament| {
-            format!(
-                "Filament {} prints the {} mm first layer from a {} mm nozzle, which is too \
-                 thin for that nozzle to stick well (EdgeSlicer lays that filament's first layers \
-                 as one thicker slab where they make one; that is not done here). Print the \
-                 bottom of the model from one nozzle size, or set a thicker first layer.",
-                names.of(filament),
-                size_text(first),
-                size_text(size_of(filament))
-            )
-        }),
+        note: None,
+        thin,
     })
 }
 
@@ -3230,6 +3203,13 @@ mod tests {
             texts("nozzle_outer_wall_line_width"),
             ["0.42", "0.42", "0.62", "0.42"]
         );
+        // The bands of a locked zigzag, which the project says nothing of,
+        // are as wide as the nozzle.
+        assert!(settings.get("skin_infill_line_width").is_none());
+        for band in ["skin", "skeleton"] {
+            let widths = texts(&format!("nozzle_{band}_infill_line_width"));
+            assert_eq!(widths, ["100%"; 4], "{band}");
+        }
         // The process's value for each flow becomes one for each tool and flow.
         assert_eq!(
             texts("print_extruder_id"),
@@ -3858,9 +3838,8 @@ mod tests {
             filaments: vec![filament],
             from,
         };
-        let layer = |parts: &[Printing], first: f64| {
-            first_layer(&settings, parts, first, false, Names::default()).unwrap()
-        };
+        let layer =
+            |parts: &[Printing], first: f64| first_layer(&settings, parts, first, false).unwrap();
         // Only the 0.6 nozzle on the bed: half its diameter.
         let raised = layer(&[part(1, 0.0), part(2, 3.0)], 0.2);
         assert_eq!(raised.raised, Some(0.3));
@@ -3874,10 +3853,10 @@ mod tests {
             layer(&[part(1, 0.0), part(2, 0.0)], 0.2),
             FirstLayer::default()
         );
-        // Too thin for the 0.6 (from 0.12 mm up), and nothing to be done.
+        // Too thin for the 0.6 (from 0.12 mm up).
         let thin = layer(&[part(1, 0.0), part(2, 0.0)], 0.1);
         assert_eq!(thin.raised, None);
-        assert!(thin.note.unwrap().starts_with("Filament 1 prints the 0.1"));
+        assert!(thin.thin && thin.note.is_none());
         // The finer nozzle alone on the bed; a raft; one size only.
         assert_eq!(
             layer(&[part(2, 0.0), part(1, 3.0)], 0.2),
@@ -3885,27 +3864,20 @@ mod tests {
         );
         let both = [part(1, 0.0), part(2, 3.0)];
         assert_eq!(
-            first_layer(&settings, &both, 0.2, true, Names::default()).unwrap(),
+            first_layer(&settings, &both, 0.2, true).unwrap(),
             FirstLayer::default()
         );
         assert_eq!(layer(&both[..1], 0.2), FirstLayer::default());
         // An automatic map: only where every filament's nozzle was chosen.
         let mut auto = settings.clone();
         auto.insert("filament_map_mode", Value::One("Auto For Flush".into()));
-        assert_eq!(
-            first_layer(&auto, &both, 0.2, false, Names::default())
-                .unwrap()
-                .raised,
-            None
-        );
+        assert_eq!(first_layer(&auto, &both, 0.2, false).unwrap().raised, None);
         auto.insert(
             "filament_nozzle_assignment",
             Value::Many(vec!["2".into(), "1".into()]),
         );
         assert_eq!(
-            first_layer(&auto, &both, 0.2, false, Names::default())
-                .unwrap()
-                .raised,
+            first_layer(&auto, &both, 0.2, false).unwrap().raised,
             Some(0.3)
         );
     }

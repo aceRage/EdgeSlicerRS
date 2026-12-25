@@ -761,8 +761,12 @@ impl Model {
         let bed =
             *bed.ok_or_else(|| refused("no printer is chosen: there is no bed to arrange on"))?;
         let own = self.underlying().cloned();
+        let mut asked = settings.or(own.as_deref()).cloned();
+        if let Some(asked) = &mut asked {
+            crate::print_mode::lay_out(asked)?;
+        }
         let config = Config {
-            own: settings.or(own.as_deref()),
+            own: asked.as_ref(),
         };
         let only = match scope {
             ArrangeScope::Plate(id) => {

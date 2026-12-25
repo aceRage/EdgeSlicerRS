@@ -1215,6 +1215,7 @@ mod tests {
     #[test]
     fn the_most_used_extruder_takes_the_photo() {
         let map = NozzleMap {
+            hotends: false,
             extruders: vec![1, 2, 1],
             nozzles: vec![0, 1, 0],
             volumes: vec![0, 0, 0],
@@ -1238,6 +1239,7 @@ mod tests {
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &[],
             islands: &[],
