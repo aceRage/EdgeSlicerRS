@@ -28,7 +28,7 @@ const Mixes = (() => {
     if (mix.way === 'cycle') return [mix.made.join(' + '), mix.pattern];
     if (mix.way === 'gradient') return [`${mix.a} → ${mix.b}`, `${mix.from} → ${mix.to} %`];
     if (mix.way === 'ratio') return [`${mix.a} + ${mix.b}`, `${100 - mix.mix} : ${mix.mix}`];
-    return [mix.made.join(' + '), ''];
+    return [mix.made.join(' + '), mix.weights ? mix.weights.join(' : ') : ''];
   }
 
   function edit(args) {

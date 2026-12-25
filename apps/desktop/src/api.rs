@@ -25,6 +25,7 @@ mod filaments;
 mod flushing;
 mod gcode_pictures;
 mod layout;
+mod matching;
 mod max_flow;
 mod measure;
 mod menu;

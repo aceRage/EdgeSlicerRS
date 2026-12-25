@@ -1039,6 +1039,7 @@ listbox($('process'), { decorate: decorateAction, onClose: regroupFavourites });
 listbox($('bed'), { bare: true });
 Filaments.init();
 Mixes.init();
+Matching.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
   const to = $('process').value;

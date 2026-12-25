@@ -1071,7 +1071,9 @@ Working:
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
   wall), by height, or as a gradient over the object's height. Adding or
-  deleting a filament moves the rows and what prints in them. With
+  deleting a filament moves the rows and what prints in them. "Color Mixing
+  Match" (`mixed/matching.rs`, ColorSolver.cpp) finds the mix of two or three
+  that comes nearest to a colour. With
   `enable_mixed_color_sublayer` (`crates/edge-engine/src/sublayers.rs`,
   MixedSublayer.cpp) every layer has a thinner one of each filament over the
   other, where the mix is painted, in a gradient, and with

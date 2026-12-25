@@ -1118,6 +1118,26 @@ On: the object always rests on the bed. Off: it keeps the height you give it, fo
 Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.	GUI/GUI_Factories.cpp:3511
 Auto-Drop is now off for "%1%", so it stays where %2% put it. Turn it back on from the right-click menu to put it on the bed.	GUI/Plater.cpp:31858
 
+# "Color Mixing Match" (src/api/matching.rs, ui/matching.js).
+Color Mixing Match	GUI/MixedFilamentBatchDialog.cpp:249
+No model detected. Import a multi-color model to continue.	GUI/MixedFilamentBatchDialog.cpp:2323
+Color Mixing Match is unavailable when only one filament is added to Filament Management.	GUI/Plater.cpp:3290
+Got it	GUI/MixedFilamentBatchDialog.cpp:2337
+Automatically calculate the color mixing scheme that best matches the original model colors and complete color mapping.\nNote:\n1. Color mixing match is based on the official recommended filaments. The matched colors may differ from the original model.\n2. The order of the Color Mapping list may differ from that of the Color Mixing list.	GUI/Plater.cpp:3267
+Match Mode	GUI/MixedFilamentBatchDialog.cpp:1196
+Automatically select an official filament set for color mixing match. Two-color ratios: 15%–85%; three-color ratios: 15%–70%.	GUI/MixedFilamentBatchDialog.cpp:2011
+Automatic color mixing matching is not supported for the current nozzle diameter. Please use manual matching or replace with a smaller-size nozzle.	GUI/MixedFilamentBatchDialog.cpp:2335
+Filament Setup	GUI/MixedFilamentBatchDialog.cpp:1291
+Official Full Spectrum filaments are not configured. Configured filaments will be used instead. Once the official filaments are added, the previously selected filaments can be replaced in the filament list without affecting the color mixing match result.	GUI/MixedFilamentBatchDialog.cpp:1809
+Color Mapping	GUI/MixedFilamentBatchDialog.cpp:1656
+Color Difference: %s (ΔE=%.1f)	GUI/MixedFilamentBatchDialog.cpp:2903
+Good	GUI/MixedFilamentBatchDialog.cpp:2897
+Fair	GUI/MixedFilamentBatchDialog.cpp:2898
+Poor	GUI/MixedFilamentBatchDialog.cpp:2899
+The mix ratios for %s in the Color Mapping list are outside the recommended ranges. Adjust the mix ratios manually for better results.	GUI/MixedFilamentBatchDialog.cpp:2105
+Filament color limit reached (64 colors). Colors over the limit have been removed.	GUI/MixedFilamentBatchDialog.cpp:1140
+Color mapping list limit reached (max 64 colors). Excess colors will be removed.	GUI/MixedFilamentBatchDialog.cpp:2311
+
 # The SVG tool (src/api/svg.rs, ui/svg.js).
 SVG file is too large to be loaded (limit %1% MB) (%2%).	GUI/Gizmos/GLGizmoSVG.cpp:570
 SVG file is too complex to be loaded, it has too many shapes or points (%1%). Simplify it in a vector editor and try again.	GUI/Gizmos/GLGizmoSVG.cpp:564

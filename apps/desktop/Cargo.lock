@@ -1208,6 +1208,7 @@ dependencies = [
  "edge-text",
  "keyring-core",
  "md-5",
+ "rayon",
  "serde_json",
  "tauri",
  "tauri-build",
