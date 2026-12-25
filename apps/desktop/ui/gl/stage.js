@@ -878,6 +878,7 @@
       });
       canvas.addEventListener('pointerleave', () => { if (!press && GL.painter && GL.painter.active()) GL.painter.leave(); });
       canvas.addEventListener('pointerleave', () => { if (!press && GL.ears && GL.ears.active()) GL.ears.leave(); });
+      canvas.addEventListener('pointerleave', () => { if (!press && GL.measurer && GL.measurer.active()) GL.measurer.leave(); });
       canvas.addEventListener('pointerup', release);
       canvas.addEventListener('pointercancel', release);
       canvas.addEventListener('wheel', (event) => {
@@ -933,6 +934,8 @@
       }
       // "Brim Ears" takes a click whole too: the right button an ear away.
       if (GL.ears && GL.ears.active() && GL.ears.click(press)) return;
+      // "Measure" and "Assemble" pick with the left button.
+      if (GL.measurer && GL.measurer.active() && GL.measurer.click(press, event)) return;
       const mine = this.mine();
       const frame = this.matrices();
       const hit = this.scene.pick(this.camera, frame, press.x, press.y, { plates: true });

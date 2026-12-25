@@ -25,6 +25,7 @@ mod filaments;
 mod flushing;
 mod gcode_pictures;
 mod layout;
+mod measure;
 mod menu;
 mod mesh;
 mod mixed;
@@ -87,6 +88,8 @@ pub struct Session {
     fonts: Mutex<emboss::Fonts>,
     /// The SVG tool's last drawing.
     svg: svg::Last,
+    /// The features of the meshes "Measure" and "Assemble" looked at last.
+    surfaces: measure::Known,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -1203,6 +1206,7 @@ impl Session {
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
             svg: svg::Last::default(),
+            surfaces: measure::Known::default(),
             mesh_jobs: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
@@ -1515,6 +1519,7 @@ impl Session {
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
+            name if measure::JSON.contains(&name) => self.measure_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)
             }

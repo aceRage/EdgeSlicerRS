@@ -663,6 +663,7 @@ impl Session {
                     // Whether the cut that made it can be edited again
                     // ("Edit cut...", "Copy cut to...").
                     "cut_recipe": object.cut_recipe().is_some(),
+                    "auto_drop": object.auto_drop(),
                     // Whether a cut made it at all.
                     "cut": object.is_cut(),
                     // Each part, in order: a number that stays its own

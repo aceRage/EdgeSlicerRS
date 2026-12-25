@@ -1237,6 +1237,7 @@ dependencies = [
  "edge-geom",
  "edge-group",
  "edge-infill",
+ "edge-measure",
  "edge-medial",
  "edge-mesh",
  "edge-paint",
@@ -1310,6 +1311,13 @@ dependencies = [
  "edge-medial",
  "rayon",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edge-measure"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
 ]
 
 [[package]]

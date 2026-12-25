@@ -67,6 +67,10 @@
     // GLGizmoSVG.cpp: on a part made of a drawing, opened from its menu and
     // when one is added; no button, as there; svg.js.
     svg: { name: t('SVG'), svg: true },
+    // GLGizmoMeasure.cpp and GLGizmoAssembly.cpp: on anything there is, with
+    // nothing selected too; measure.js.
+    measure: { name: t('Measure'), key: 'u', measure: true, icon: 'M1.5,11l9.5-9.5l3.5,3.5l-9.5,9.5ZM4,8.5l1.5,1.5M6.5,6l2,2M9,3.5l1.5,1.5' },
+    assemble: { name: t('Assemble'), key: 'y', measure: true, icon: 'M1.5,8.5h13v6h-13ZM4.5,1.5h7v4h-7ZM8,5.5v3M6.5,7l1.5,1.5l1.5-1.5' },
   };
   const ICONS = {
     add: 'M1.5,12.5v-9a1,1,0,0,1,1-1h3l1.5,2h6.5a1,1,0,0,1,1,1v7a1,1,0,0,1-1,1h-11A1,1,0,0,1,1.5,12.5ZM8,7v4M6,9h4',
@@ -168,6 +172,7 @@
       if (GL.mesher) GL.mesher.init(host, this);
       if (GL.texter) GL.texter.init(host, this);
       if (GL.svger) GL.svger.init(host, this);
+      if (GL.measurer) GL.measurer.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
       if (GL.ears) GL.ears.init(host, this);
       if (GL.painter) {
@@ -216,7 +221,7 @@
       const b = this.buttons;
       this.bar = el('div', { className: 'toolbar', id: 'edit-bar' },
         b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, gap(),
-        b.supports, b.seam, b.fuzzy_skin, b.color, b.ears, b.text, gap(), b.undo, b.redo);
+        b.supports, b.seam, b.fuzzy_skin, b.color, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Prepare'));
       this.buttons.arrange.setAttribute('aria-pressed', 'false');
@@ -555,6 +560,7 @@
         return chosen.copies.length === 1;
       }
       if (TOOLS[tool].svg) return Boolean(GL.svger && GL.svger.selected());
+      if (TOOLS[tool].measure) return Boolean(this.data() && this.data().placings.length);
       const one = Boolean(chosen) && (!TOOLS[tool].one || (chosen.copies.length === 1 && !this.partMode()));
       if (!one || !TOOLS[tool].boolean) return one;
       const object = this.data().objects[chosen.copies[0].object];
@@ -587,6 +593,8 @@
       const texter = GL.texter;
       if (texter && texter.active() && tool !== 'text') texter.close();
       if (GL.svger && GL.svger.active() && tool !== 'svg') GL.svger.close();
+      const { measurer } = GL;
+      if (measurer && measurer.active() && tool !== this.tool) measurer.close();
       if (GL.ears && GL.ears.active() && tool !== 'ears') GL.ears.close();
       if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
@@ -597,6 +605,7 @@
       this.stage.frame();
       if (opening && texter) texter.start();
       if (tool === 'svg' && !GL.svger.active()) GL.svger.start();
+      if (tool && TOOLS[tool].measure && !measurer.active()) measurer.start(tool);
     },
 
     // Escape closes the tool that is open before it lets go of what is
@@ -609,6 +618,8 @@
         this.stage.frame();
         return true;
       }
+      // Esc lets go of the last pick first ("Cancel a feature until exit").
+      if (GL.measurer && GL.measurer.active() && GL.measurer.back()) return true;
       if (this.tool) {
         this.setTool(null);
         return true;
@@ -627,6 +638,8 @@
       if (!data || !selection.size) return;
       const copies = data.placings.filter((placing) => selection.has(placing.id));
       const printable = copies.every((copy) => copy.printable);
+      const objects = [...new Set(copies.map((copy) => data.objects[copy.object].id))];
+      const drops = copies.every((copy) => data.objects[copy.object].auto_drop);
       // Plater.cpp `can_mirror`: what is selected is of one instance.
       const one = copies.length === 1 ? copies[0] : null;
       const mirror = (axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis });
@@ -683,6 +696,11 @@
         // GUI_Factories.cpp `append_menu_item_fill_bed`.
         [t('Fill bed with copies'), () => window.attempt(() => window.LayingOut.fill()), { disabled: window.LayingOut.fillable() === null, title: t('Fill the remaining area of bed with copies of the selected object') }],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
+        // GUI_Factories.cpp `append_menu_item_auto_drop`: checked when it
+        // is on for all of them; a click sets all to the other.
+        [t('Auto-Drop'), () => this.commit({ op: 'auto_drop', objects, value: !drops }), { checked: drops, title: t('Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.') }],
+        // `append_menu_item_merge_to_multipart_object`.
+        ...(copies.length > 1 ? [[t('Assemble'), () => this.commit({ op: 'assemble', copies: [...selection] }, { select: true }), { title: t('Assemble the selected objects to an object with multiple parts') }]] : []),
         // GUI_Factories.cpp `create_extra_object_menu`.
         [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
@@ -853,6 +871,7 @@
       if (GL.cutter && GL.cutter.active() && GL.cutter.key(event)) { event.preventDefault(); return; }
       // Delete is not in every system's menu bar (menu.rs).
       if (GL.ears && GL.ears.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.ears.removeChosen()); return; }
+      if (GL.measurer && GL.measurer.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.measurer.reset()); return; }
       if (command) {
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
         return;
@@ -895,6 +914,7 @@
     sceneChanged() {
       if (GL.texter && GL.texter.active()) GL.texter.follow();
       if (GL.svger && GL.svger.active()) GL.svger.follow();
+      if (GL.measurer && GL.measurer.active()) GL.measurer.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
       if (GL.meshTools) GL.meshTools.follow();
@@ -1080,6 +1100,7 @@
 
     hover(x, y) {
       if (GL.ears && GL.ears.active()) { GL.ears.hover(x, y); return false; }
+      if (GL.measurer && GL.measurer.active()) { GL.measurer.hover(x, y); return false; }
       const chosen = this.tool && !this.busy ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       const hot = handle ? handle.id : null;
@@ -1105,6 +1126,8 @@
       if (this.tool === 'boolean') return GL.mesher && !(event.ctrlKey || event.metaKey) ? GL.mesher.grab(x, y) : null;
       // "Brim Ears" takes the press to put an ear, or an ear itself.
       if (this.tool === 'ears') return GL.ears.grab(x, y, event);
+      // "Measure" and "Assemble" take clicks; a drag turns the view.
+      if (this.tool && TOOLS[this.tool].measure) return null;
       const chosen = this.tool ? this.chosen() : null;
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       if (handle && handle.kind === 'face') {
@@ -1339,6 +1362,7 @@
       if (window.ColorPattern) window.ColorPattern.draw(frame);
       if (GL.painter && GL.painter.active()) { GL.painter.draw(frame); return; }
       if (GL.meshTools && GL.meshTools.active()) GL.meshTools.draw(frame);
+      if (GL.measurer && GL.measurer.active()) { if (this.editing()) GL.measurer.draw(frame); return; }
       const chosen = this.tool && this.editing() ? this.chosen() : null;
       if (!chosen) return;
       const r = this.stage.renderer;
@@ -1474,7 +1498,7 @@
     showFields(live = false) {
       // A painting tool has its own panel (paint.js), and so has "Cut"
       // (cut.js).
-      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
+      const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].measure && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
       this.panel.hidden = !chosen;
       if (!chosen) return;
       const { el } = this.host;

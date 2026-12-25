@@ -1257,6 +1257,28 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Rename Object".into();
             }
+            "auto_drop" => {
+                let value = args
+                    .get("value")
+                    .and_then(Value::as_bool)
+                    .ok_or("value was not given")?;
+                model
+                    .set_auto_drop(bed, &ids(args, "objects")?, value)
+                    .map_err(failed)?;
+                outcome.name = if value {
+                    "Turn Auto-Drop on"
+                } else {
+                    "Turn Auto-Drop off"
+                }
+                .into();
+            }
+            // "Assemble the selected objects to an object with multiple
+            // parts" (GUI_ObjectList.cpp `merge`).
+            "assemble" => {
+                let made = model.assemble(bed, &ids(args, "copies")?).map_err(failed)?;
+                outcome.made = vec![made];
+                outcome.name = "Assemble".into();
+            }
             "printable" => {
                 let value = args
                     .get("value")

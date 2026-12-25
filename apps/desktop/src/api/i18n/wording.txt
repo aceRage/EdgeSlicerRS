@@ -1039,6 +1039,33 @@ The printer profile has no load/unload time; 60 s per change is assumed.	GUI/Giz
 Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
 Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:260
 
+# "Measure" and "Assemble" (src/api/measure.rs, ui/measure.js) and
+# "Auto-Drop".
+Warning: please select a Plane or Circle feature.	GUI/Gizmos/GLGizmoMeasure.cpp:2022
+Select 1 mesh triangle on each object and \n make them assemble together.	GUI/Gizmos/GLGizmoMeasure.cpp:1946
+Triangle and triangle assembly	GUI/Gizmos/GLGizmoAssembly.cpp:108
+Warning: please select a mesh triangle.	GUI/Gizmos/GLGizmoMeasure.cpp:2026
+Curve and curve assembly	GUI/Gizmos/GLGizmoAssembly.cpp:223
+Curve	GUI/Gizmos/GLGizmoMeasure.cpp:1960
+Select 1 curved surface patch on each object and \n make them assemble together.	GUI/Gizmos/GLGizmoMeasure.cpp:1948
+Warning: please select a curved surface patch.	GUI/Gizmos/GLGizmoMeasure.cpp:2028
+Curved patch	GUI/Gizmos/GLGizmoMeasure.cpp:56
+Point on curved patch	GUI/Gizmos/GLGizmoMeasure.cpp:69
+Point on triangle	GUI/Gizmos/GLGizmoMeasure.cpp:68
+Coincide points	GUI/Gizmos/GLGizmoAssembly.cpp:118
+Auto-fit	GUI/Gizmos/GLGizmoAssembly.cpp:138
+Merge parts	GUI/Gizmos/GLGizmoAssembly.cpp:143
+Adjust part 2 (live)	GUI/Gizmos/GLGizmoMeasure.cpp:3469
+Rotate (Part)	GUI/Gizmos/GLGizmoMeasure.cpp:3476
+Rotate (Part): spins part 2 about the mating axis (the normal of the picked faces).	GUI/Gizmos/GLGizmoMeasure.cpp:3522
+Offset	GUI/Gizmos/GLGizmoMeasure.cpp:3476
+Offset: slides part 2 along the mating axis, relative to where it is now.	GUI/Gizmos/GLGizmoMeasure.cpp:3532
+Parallel distance: the exact gap between the two parallel faces. The box accepts any value.	GUI/Gizmos/GLGizmoMeasure.cpp:3547
+Orbit: moves part 2 in a circle around the other part (about its centre, along the mating axis).	GUI/Gizmos/GLGizmoMeasure.cpp:3568
+Auto-Drop	GUI/GUI_Factories.cpp:3510
+Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.	GUI/GUI_Factories.cpp:3511
+Auto-Drop is now off for "%1%", so it stays where %2% put it. Turn it back on from the right-click menu to put it on the bed.	GUI/Plater.cpp:31858
+
 # The SVG tool (src/api/svg.rs, ui/svg.js).
 SVG file is too large to be loaded (limit %1% MB) (%2%).	GUI/Gizmos/GLGizmoSVG.cpp:570
 SVG file is too complex to be loaded, it has too many shapes or points (%1%). Simplify it in a vector editor and try again.	GUI/Gizmos/GLGizmoSVG.cpp:564
