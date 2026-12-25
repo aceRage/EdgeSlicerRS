@@ -230,7 +230,7 @@ fn two_like_parts_by_object_stand_where_the_reference_has_them() {
     update_arrange_params(&mut params, 0.0, &items);
     let bed = shrunk_bed([0.5, 1.0, 270.5, 271.0], &params);
     update_selected_items_inflation(&mut items, bed, &mut params);
-    arrange(&mut items, &mut [], bed, &params);
+    arrange(&mut items, &[], bed, &params);
     let mut at: Vec<[f64; 2]> = (items.iter())
         .map(|item| [item.translation.x, item.translation.y].map(|v| v as f64 / 1e6))
         .collect();
