@@ -1,6 +1,8 @@
 //! Reads G-code as a printer does, far enough to know every move and
 //! everything that changes how moves are planned.
 
+use std::borrow::Cow;
+
 use crate::{Elegoo, Flavor, Limits, Model, Planner};
 
 /// A setting a planner keeps, as a file changes it.
@@ -402,6 +404,9 @@ pub(crate) fn read<P: Planner>(
     } else {
         usize::MAX
     };
+    // The words of the line in hand, in one list for all of them: a file
+    // has millions of lines.
+    let mut words: Vec<&str> = Vec::new();
     for (line, raw) in gcode.lines().enumerate() {
         lines = line + 1;
         let code = raw.split(';').next().unwrap_or_default().trim();
@@ -445,7 +450,13 @@ pub(crate) fn read<P: Planner>(
         let Some(command) = parts.next() else {
             continue;
         };
-        let words: Vec<&str> = parts.collect();
+        words.clear();
+        words.extend(parts);
+        let command = if command.bytes().any(|letter| letter.is_ascii_lowercase()) {
+            Cow::Owned(command.to_ascii_uppercase())
+        } else {
+            Cow::Borrowed(command)
+        };
         let target = |position: &[f64; 4]| -> [f64; 4] {
             let mut target = *position;
             for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
@@ -460,7 +471,7 @@ pub(crate) fn read<P: Planner>(
             }
             target
         };
-        match command.to_ascii_uppercase().as_str() {
+        match &*command {
             "G0" | "G1" | "G00" | "G01" => {
                 if let Some(rate) = word(&words, 'F') {
                     feed = rate / 60.0;

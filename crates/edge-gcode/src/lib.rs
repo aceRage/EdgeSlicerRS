@@ -11340,8 +11340,15 @@ const EXECUTABLE_START: &[u8] = b"; EXECUTABLE_BLOCK_START\n";
 
 /// Where `needle` first is in `text`.
 fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
-    text.windows(needle.len())
-        .position(|window| window == needle)
+    let first = needle.first()?;
+    let mut from = 0;
+    loop {
+        from += text[from..].iter().position(|byte| byte == first)?;
+        if text[from..].starts_with(needle) {
+            return Some(from);
+        }
+        from += 1;
+    }
 }
 
 /// Markers a layer is written with where the fan is to change for an
