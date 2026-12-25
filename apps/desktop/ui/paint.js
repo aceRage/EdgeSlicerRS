@@ -155,6 +155,7 @@
       this.stage = host.stage;
       GL.paint = this;
       GL.texturer.init(host, this);
+      GL.unwrapper.init(host, this);
     },
 
     icon(path) { return svg(path); },
@@ -177,7 +178,11 @@
 
     // Opens the tool `kind` on a copy of an object.
     async start(kind, copy) {
+      // The UV Editor stays over another layer, and what a bake makes.
+      const { unwrapper } = GL;
+      const beside = kind === 'texture' && Boolean(this.open) && this.open.kind === kind && (unwrapper.shown || unwrapper.wanted);
       await this.finish();
+      unwrapper.wanted = beside;
       const project = this.host.project();
       const data = this.host.data();
       if (!project || !data) return false;
@@ -512,6 +517,7 @@
         // as they now are, as any edit answers. The paint here is what the
         // model now holds.
         open.revision = answer.edited.project.edit ? answer.edited.project.edit.revision : null;
+        if (open.kind === 'texture') GL.unwrapper.painted();
         GL.editor.take(answer.edited);
       }
       this.stage.frame();
@@ -550,6 +556,7 @@
       this.pointer = [x, y];
       this.placeCursor();
       if (this.stroke) return true;
+      if (this.open.kind === 'texture' && GL.unwrapper.marking) { GL.unwrapper.hover(x, y); return true; }
       const tool = this.toolOf();
       this.queue(() => this.send({ op: 'hover', ray: this.rayAt(x, y) }).then(() => this.placeCursor()), true);
       if (tool === 'gap') return true;
@@ -564,6 +571,8 @@
       if (!open || !open.ready || event.ctrlKey || event.metaKey) return false;
       // "Wait for the bake to finish."
       if (open.kind === 'texture' && GL.texturer.baking) return false;
+      // "Painting is paused while this is on."
+      if (open.kind === 'texture' && GL.unwrapper.marking) return event.button === 0 && GL.unwrapper.pressed(x, y);
       const kind = KINDS[open.kind];
       const right = event.button === 2;
       if (event.button !== 0 && !right) return false;
@@ -1412,6 +1421,8 @@
         r.blend(false);
       }
       gl.disable(gl.POLYGON_OFFSET_FILL);
+      if (open.kind === 'texture') GL.unwrapper.draw3d(frame, placing.matrix);
+      if (open.kind === 'texture' && GL.unwrapper.marking) return;
       this.drawCursor(frame);
     },
 

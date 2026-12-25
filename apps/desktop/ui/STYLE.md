@@ -734,6 +734,28 @@ they size it, with Alt a pixel at a time. The pointer goes through the image to
 the model. It opens in the middle of what the panels leave free
 (`GL.panels.free()`), lies under them, and always keeps its head on the stage.
 
+### The UV Editor (`unwrap.js`, `paint.css`)
+
+`.uv-pane`, a tool's second panel: it opens at the left of the stage, so that
+the model stands between it and the tool's own (`GL.panels.pane()`), is moved by
+its head and sized by its corner (`.uv-grip`), and stays below the toolbar and on
+the stage. Where it was put is kept while the app runs, also when a small window
+pushes it aside for a time. From the top: the head; the layer's picture, name and
+tile, the three grounds and "Unwrap"; the two settings; a strip of icon tools
+(`.uv-strip`) at the left of the canvas; a foot of two lines with what is
+selected or happening, and how many islands there are.
+
+- A tool that cannot be used is dimmed with `aria-disabled`, not disabled, so
+  its tip still comes and says why, under what it does.
+- What is laid flat is older than the paint: `.uv-unwrap.late`, a dot in
+  `--warn` at the corner of "Unwrap".
+- The canvas has the image under the islands. What is drawn over an image of
+  any brightness has its own colours, a light line on a dark one, not tokens;
+  what is chosen is in the accent. On the model a seam is red, the edge a click
+  would take yellow, a chosen island orange, as in the reference.
+- Keys go to the canvas when it has the focus: R, S, Enter, Escape, Home, F,
+  and the arrows, which move what is chosen (with Shift ten times as far).
+
 ### What is asked before a drawing is made (`svg-made.js`, `edit.css`)
 
 Small dialogs (`dialog.svg-ask`), each a promise of what was chosen:

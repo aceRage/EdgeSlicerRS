@@ -277,6 +277,37 @@
       return texture;
     }
 
+    // Triangles with a place on a picture for each corner, both plain
+    // lists of numbers (`v` up the picture).
+    textured(positions, places) {
+      const gl = this.gl;
+      const count = positions.length / 3;
+      const data = new Float32Array(5 * count);
+      for (let k = 0; k < count; k += 1) {
+        data.set(positions.subarray(3 * k, 3 * k + 3), 5 * k);
+        data.set(places.subarray(2 * k, 2 * k + 2), 5 * k + 3);
+      }
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const buffer = this.staticBuffer(data);
+      for (const [location, size, offset] of [[0, 3, 0], [1, 2, 12]]) {
+        gl.enableVertexAttribArray(location);
+        gl.vertexAttribPointer(location, size, gl.FLOAT, false, 20, offset);
+      }
+      gl.bindVertexArray(null);
+      return { vao, buffer, count, bytes: data.byteLength };
+    }
+
+    // A picture that is repeated, every other one flipped when `mirrored`.
+    wrapped(source, mirrored) {
+      const gl = this.gl;
+      const texture = this.picture(source);
+      const how = mirrored ? gl.MIRRORED_REPEAT : gl.REPEAT;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, how);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, how);
+      return texture;
+    }
+
     // Colours to look up by number: rows of 256, four bytes a colour.
     palette(rows) {
       const gl = this.gl;
@@ -415,6 +446,21 @@
       gl.uniform1i(u.u_picture, 0);
       gl.bindVertexArray(patch.vao);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // What `textured` made, `view` the part's place before the eye.
+    drawTextured(mesh, texture, matrix, view, { alpha = 1, once = false } = {}) {
+      const gl = this.gl;
+      const u = this.use('skin');
+      gl.uniformMatrix4fv(u.u_matrix, false, matrix);
+      gl.uniformMatrix4fv(u.u_view, false, view);
+      gl.uniform1f(u.u_alpha, alpha);
+      gl.uniform1i(u.u_once, once ? 1 : 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.uniform1i(u.u_picture, 0);
+      gl.bindVertexArray(mesh.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
     }
 
     // Marks what `draw` draws as selected: an outline round it, and a

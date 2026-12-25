@@ -321,6 +321,45 @@ impl Painter {
     }
 }
 
+impl Painter {
+    /// The edge of the mesh nearest to where a line of sight met it, and
+    /// the corner (`seam_edge_at`, `seam_vertex_at`): by their numbers and
+    /// where they are in the scene.
+    fn edge_at(&self, met: &Met, world: &Affine) -> Value {
+        let part = &self.parts[met.part];
+        let ids = part.mesh.triangles[met.facet];
+        let own = part.mesh.triangle(met.facet).map(|p| p.map(f64::from));
+        let far = |a: [f64; 3], b: [f64; 3]| {
+            let to = |k: usize| b[k] - a[k];
+            let at = |k: usize| met.point[k] - a[k];
+            let along: f64 = (0..3).map(|k| to(k) * to(k)).sum();
+            let on: f64 = (0..3).map(|k| at(k) * to(k)).sum();
+            let on = if along > 1e-12 {
+                (on / along).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (0..3).map(|k| (at(k) - on * to(k)).powi(2)).sum::<f64>()
+        };
+        let nearest = |far: &dyn Fn(usize) -> f64| {
+            let sides = [0, 1, 2].map(|k| (k, far(k)));
+            sides
+                .into_iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |(k, _)| k)
+        };
+        let side = nearest(&|k| far(own[k], own[(k + 1) % 3]));
+        let corner = nearest(&|k| far(own[k], own[k]));
+        let next = (side + 1) % 3;
+        json!({
+            "ids": [ids[side], ids[next]],
+            "ends": [world.apply64(own[side]), world.apply64(own[next])],
+            "corner": ids[corner],
+            "at": world.apply64(own[corner]),
+        })
+    }
+}
+
 /// The clipping plane in a part's coordinates
 /// (`get_clipping_plane_in_volume_coordinates`).
 fn clip_in(clip: Option<Clip>, world: &Affine) -> Option<Clip> {
@@ -1094,6 +1133,13 @@ impl Session {
                 laid = painter.look(args, file, &worlds, eye, clip)?;
                 answer["seen"] = json!(laid.is_some());
                 committed = laid.as_ref().map(|laid| laid.name.to_owned());
+            }
+            // The mesh's edge under the pointer, to be marked as a seam.
+            "edge" => {
+                let (origin, direction) = ray(args.get("ray").ok_or("ray was not given")?)?;
+                if let Some(met) = painter.cast(&worlds, origin, direction, clip) {
+                    answer["edge"] = painter.edge_at(&met, &worlds[met.part]);
+                }
             }
             "refresh" => {}
             other => return Err(format!("there is no painting event named {other}")),

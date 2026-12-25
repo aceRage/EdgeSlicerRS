@@ -1383,6 +1383,66 @@ Sculpt: adjust strength - then move the mouse, click or Enter to keep it, Esc to
 Sculpt: hold to invert the brush (Inflate/Deflate, Flatten/Fill, Crease/Ridge)	GUI/KBShortcutsDialog.cpp:291
 Sculpt: hold to invert the brush	GUI/KBShortcutsDialog.cpp:292
 Sculpt: cancel the stroke or the brush-size adjustment	GUI/KBShortcutsDialog.cpp:293
+# Its "Unwrap (LSCM)" and the UV Editor (src/api/texture/unwrap.rs, ui/unwrap.js).
+Press Unwrap first - there are no islands to work on yet.	GUI/UVEditorCanvas.cpp:2243
+Select an island in the UV editor first.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:2623
+This island has no neighbour it shares an edge with.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:2654
+Out of date - the paint, the seams or the seam angle changed since this unwrap was made. Press to unwrap again.	GUI/UVEditorCanvas.cpp:2201
+Paint the area on the model, then press Unwrap	GUI/UVEditorCanvas.cpp:375
+Unwrap (LSCM)	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6816
+Unwrap - flattens the painted area and maps the texture onto it with as little stretching as possible. The area is cut into pieces at its sharp edges first (see Seam angle), so each piece can lie flat on its own.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6817
+Nothing is painted yet. The UV editor's seam tool is on, so strokes on the model mark seams instead of painting - turn it off in the pane to paint.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7654
+Open UV editor	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6861
+Opens the UV editor, where you can see how the texture is laid out over the painted area, cut seams and move the pieces around.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6865
+%1% islands	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6872
+Not unwrapped yet	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6870
+Change texture - choose another one from the texture library	GUI/UVEditorCanvas.cpp:1990
+The active layer's tile size: how much of the model one repeat of the texture covers. The canvas is measured in tiles, so one grid cell is one repeat. Change it with Tiling in the layer's settings.	GUI/UVEditorCanvas.cpp:2006
+Unwrap	GUI/UVEditorCanvas.cpp:2023
+UV Editor	GUI/Plater.cpp:14234
+Edges sharper than this are cut, and the pieces either side of them are flattened separately. Lower it to cut more: each piece then lies flat with less stretching, at the cost of the texture not running continuously across the cut. Takes effect at the next Unwrap.	GUI/UVEditorCanvas.cpp:2031
+Seam angle	GUI/UVEditorCanvas.cpp:2028
+Connect islands	GUI/UVEditorCanvas.cpp:2037
+Island - work on whole islands. Click one to select it, then drag to move it, right-drag to rotate it, or press R to rotate and S to scale with the mouse (click or Enter to confirm, Esc to cancel).	GUI/UVEditorCanvas.cpp:2063
+Vertex - drag vertices to reshape an island by hand; Shift adds to the selection, Ctrl toggles one in or out of it.	GUI/UVEditorCanvas.cpp:2068
+Edge - drag edges to reshape an island by hand; Shift adds to the selection, Ctrl toggles one in or out of it.	GUI/UVEditorCanvas.cpp:2072
+Mark seams - click edges on the model to cut the unwrap along them. The edge under the cursor is highlighted yellow; click to mark it red, click a red edge again to unmark it. Painting is paused while this is on.	GUI/UVEditorCanvas.cpp:2077
+Path - instead of clicking every edge, click a start point and then an end point: the whole shortest path between them is seamed at once. Available while marking seams.	GUI/UVEditorCanvas.cpp:2082
+Clear seams - remove every seam marked on this layer	GUI/UVEditorCanvas.cpp:2085
+Average scale - give every island the same texel density	GUI/UVEditorCanvas.cpp:2087
+Cut - split the selected island across its long axis	GUI/UVEditorCanvas.cpp:2088
+Join - unfold the selected island onto its nearest neighbour along their shared edge	GUI/UVEditorCanvas.cpp:2089
+Unjoin - send the selected island back to its own packed position	GUI/UVEditorCanvas.cpp:2090
+Clear UV edits - discard all manual vertex/edge moves and return the unwrap to its automatic shape	GUI/UVEditorCanvas.cpp:2093
+Snap - stick islands together when dragging one against another	GUI/UVEditorCanvas.cpp:2094
+Frame all islands, fitting every one of them in view (Home or F).\nElsewhere on the canvas: scroll to zoom around the cursor, and middle-drag - or drag empty space - to pan.	GUI/UVEditorCanvas.cpp:2096
+What is selected, and the exact figures of the move, rotation or scale while you drag one.	GUI/UVEditorCanvas.cpp:2110
+Height map - show the layer's texture under the islands	GUI/UVEditorCanvas.cpp:2015
+Checker - a test grid; squares stay square where the unwrap does not stretch	GUI/UVEditorCanvas.cpp:2016
+Distortion - color each island by how much the unwrap stretches it	GUI/UVEditorCanvas.cpp:2017
+Lay the unwrap out as a connected net: pieces that share an edge are unfolded next to each other (a cube becomes a joined net rather than six loose squares). They stay separate islands, so you can still move any of them by hand afterwards.	GUI/UVEditorCanvas.cpp:2038
+Click an island on the canvas first, in Island mode.	GUI/UVEditorCanvas.cpp:2252
+Turn Mark seams on first - Path is a quicker way of marking them.	GUI/UVEditorCanvas.cpp:2217
+No seams are marked on this layer.	GUI/UVEditorCanvas.cpp:2220
+No islands have been reshaped by hand, so there is nothing to discard.	GUI/UVEditorCanvas.cpp:2223
+Flatten the painted area into UV islands. It is computed only when you press this, not on every edit - so paint, change the seam angle or mark seams first, then press Unwrap.	GUI/UVEditorCanvas.cpp:2203
+%.1f mm tile	GUI/UVEditorCanvas.cpp:2171
+%d islands, %s faces	GUI/UVEditorCanvas.cpp:2226
+How the painted area came out of the unwrap: the number of separate pieces it was cut into (at the seams and at edges sharper than the seam angle), and how many triangles they hold in total.	GUI/UVEditorCanvas.cpp:2229
+Moving island  |  release to drop, Esc to cancel	GUI/UVEditorCanvas.cpp:362
+Rotating island: %d°  |  Shift = snap 15°, click to confirm, Esc to cancel	GUI/UVEditorCanvas.cpp:365
+Scaling island  |  click to confirm, Esc to cancel	GUI/UVEditorCanvas.cpp:368
+Moving edge  |  release to drop	GUI/UVEditorCanvas.cpp:370
+Moving vertex  |  release to drop	GUI/UVEditorCanvas.cpp:369
+Panning	GUI/UVEditorCanvas.cpp:371
+%d vertices selected  |  drag = move together, Shift/Ctrl click = add/remove	GUI/UVEditorCanvas.cpp:379
+Vertex mode: drag a vertex to reshape  |  Shift/Ctrl click = multi-select, wheel = zoom, Home = frame	GUI/UVEditorCanvas.cpp:381
+%d edges selected  |  drag = move together, Shift/Ctrl click = add/remove	GUI/UVEditorCanvas.cpp:384
+Edge mode: drag an island edge to reshape  |  Shift/Ctrl click = multi-select, wheel = zoom, Home = frame	GUI/UVEditorCanvas.cpp:386
+%d islands selected  |  drag = move together, Shift/Ctrl click = add/remove, R/S = rotate/scale primary	GUI/UVEditorCanvas.cpp:388
+Island %d selected  |  drag = move, R = rotate, S = scale, Shift/Ctrl click = multi-select, Home = frame	GUI/UVEditorCanvas.cpp:391
+Click an island to select  |  Shift/Ctrl click = multi-select, wheel = zoom, middle-drag = pan, Home = frame all	GUI/UVEditorCanvas.cpp:394
+  |  snap ON	GUI/UVEditorCanvas.cpp:396
 # The SVG tool's "SVG (Split)" and "Shape..." (ui/svg.js, ui/svg-made.js).
 SVG (Split)	GUI/GUI_Factories.cpp:943
 Import an SVG as one part per shape. Shapes painted later cut away what they cover, so the parts keep the picture	GUI/GUI_Factories.cpp:944

@@ -25,17 +25,23 @@ use crate::Failure;
 
 pub use edge_texture::{Blend, Cancelled, Image, Tiling, edge_for};
 
+pub mod unwrapped;
+
+/// The painted pieces of triangles, each with the triangle it is of.
+type Pieces = Vec<([[f32; 3]; 3], u32)>;
+
 /// "From view" (`TextureProjectionMethod::ViewProjected`).
 pub const FROM_VIEW: u64 = 4;
 
 /// How a layer is laid on, of those there are here
-/// (`TextureProjectionMethod`: the others need an unwrapped surface).
+/// (`TextureProjectionMethod`: a model's own coordinates are not read).
 fn projection_of(says: &Map<String, Value>) -> Option<Projection> {
     let number = says.get("projection_method").and_then(Value::as_u64);
     Some(match number.unwrap_or(0) {
         0 => Projection::Box,
         1 => Projection::Cylinder,
         2 => Projection::Sphere,
+        unwrapped::UNWRAPPED => Projection::Unwrapped(None),
         FROM_VIEW => {
             let framed = says.get("view_project_projective") == Some(&Value::Bool(true));
             match numbers::<12>(says.get("view_project_matrix")).filter(|_| framed) {
@@ -188,6 +194,9 @@ pub struct Textured {
     /// How many triangles it takes and how many it was kept to, when that
     /// is fewer.
     pub limited: Option<(usize, usize)>,
+    /// Whether the pieces of an unwrap were laid out anew, as they are
+    /// others than those that were laid by hand.
+    pub relaid: bool,
 }
 
 impl Textured {
@@ -209,7 +218,7 @@ impl Texturing {
         let Some(textures) = self.part.textures() else {
             return Ok(None);
         };
-        let ready: Vec<(u8, Layer, Image, Vec<_>)> = (textures.layers.iter())
+        let mut ready: Vec<(u8, Layer, Image, Pieces)> = (textures.layers.iter())
             .filter_map(|layer| {
                 let slot = layer.slot()?;
                 let on = painted(&self.part, slot);
@@ -218,6 +227,7 @@ impl Texturing {
                 Some((slot, laid, image, on))
             })
             .collect();
+        let relaid = self.unwrap(&mut ready, stop)?;
         let layers: Vec<Laid> = (ready.iter())
             .map(|(_, layer, image, on)| Laid {
                 layer,
@@ -284,12 +294,13 @@ impl Texturing {
             paint,
             baked: slots,
             limited: baked.limited.map(|takes| (takes, fineness.triangles)),
+            relaid,
         }))
     }
 }
 
 /// The pieces of a part's triangles a layer is painted on.
-fn painted(part: &Part, slot: u8) -> Vec<([[f32; 3]; 3], u32)> {
+fn painted(part: &Part, slot: u8) -> Pieces {
     let mut out = Vec::new();
     for (triangle, text) in part.paint_codes(PaintKind::Texture(slot)) {
         if triangle as usize >= part.mesh.triangles.len() {

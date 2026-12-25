@@ -31,9 +31,11 @@
     [0, t('Triplanar (blended)'), t('Triplanar - projects the texture from all three axes at once and blends between them, so a patch wrapping around a sharp edge has no seam.')],
     [1, t('Cylindrical'), t("Cylindrical - wraps the texture around the painted area's own center, for round shapes.")],
     [2, t('Spherical'), t("Spherical - wraps the texture around the painted area's own center in both directions.")],
+    [3, t('Unwrap (LSCM)'), t('Unwrap - flattens the painted area and maps the texture onto it with as little stretching as possible. The area is cut into pieces at its sharp edges first (see Seam angle), so each piece can lie flat on its own.')],
     [4, t('From view'), t('From view - projects straight onto the painted area from where you are looking, like a slide projector.')],
   ];
   const FROM_VIEW = 4;
+  const UNWRAPPED = 3;
   // In the order of the reference's list, by the numbers projects have.
   const BLENDS = [
     [0, tc('Texture Displacement', 'Add')], [4, tc('Texture Displacement', 'Override')], [1, tc('Texture Displacement', 'Subtract')],
@@ -100,18 +102,29 @@
       else painter.panel();
     },
 
+    // Whether it was done. What the layers are now comes after it
+    // (`follow`).
     async edit(args) {
       const { open } = this.painter;
-      if (!open || this.baking) return;
+      if (!open || this.baking) return false;
       try {
         const answer = await this.host.call('texture_edit', { project: open.project, object: open.objectId, part: open.part, ...args });
         if (answer.slot !== null && answer.slot !== undefined) this.choice(open).slots[open.part] = answer.slot;
         GL.editor.take(answer);
+        return true;
       } catch (error) {
         this.host.say(error.message, true);
         // The field shows what still holds.
         if (this.painter.open === open) this.painter.panel();
+        return false;
       }
+    },
+
+    // Another "Mapping": from here on from where the page looks, or
+    // unwrapped, which opens the pane it is laid out in.
+    async lay(way, set) {
+      if (way === FROM_VIEW) { this.look(); return; }
+      if (await set(way)) GL.unwrapper.wanted = way === UNWRAPPED || GL.unwrapper.shown;
     },
 
     // ---- "From view" ----
@@ -295,6 +308,7 @@
       if (this.baking && !this.baking.stopped) this.host.say('The bake goes on. "Texture displacement" shows how far it is and can stop it.', false);
       this.choosing = false;
       GL.projector.hide();
+      GL.unwrapper.hide();
     },
 
     // ---- the panel ----
@@ -387,6 +401,7 @@
       rows.push(list, el('div', { className: 'paint-foot' }, add));
       const layer = this.layer(open);
       this.frame(open, layer);
+      GL.unwrapper.follow(open, layer);
       if (layer) rows.push(...this.settings(open, layer, busy));
       return rows;
     },
@@ -433,8 +448,9 @@
         // A project of the C++ application's may have a way that is not here.
         const known = PROJECTIONS.find(([way]) => way === layer.projection_method);
         const ways = known ? PROJECTIONS : [[layer.projection_method, '—'], ...PROJECTIONS];
-        rows.push(this.list(tc('Texture Displacement', 'Mapping'), ways, layer.projection_method, known ? known[2] : '', (way) => (way === FROM_VIEW ? this.look() : set('projection_method')(way)), busy));
+        rows.push(this.list(tc('Texture Displacement', 'Mapping'), ways, layer.projection_method, known ? known[2] : '', (way) => this.lay(way, set('projection_method')), busy));
         if (layer.projection_method === FROM_VIEW) rows.push(...this.viewed(open, layer, busy));
+        if (layer.unwrap) rows.push(...GL.unwrapper.rows(open, layer, busy));
         const base = open.texture.layers[0] === layer;
         rows.push(this.list(t('Blend'), BLENDS, base ? 0 : layer.blend_mode,
           base ? t('The base layer has nothing beneath it to combine with, so it always adds.') : t('What this layer does where it overlaps the ones below. Add and Subtract pile relief on or carve it away. Override replaces them, so only this layer\'s relief is left where it is painted. Multiply and Divide scale what is underneath, which turns this layer into a mask over it - there, Depth acts as a strength, and 1 mm leaves white areas untouched.'),
@@ -500,7 +516,7 @@
         rows.push(el('div', { className: 'texture-end' }, el('p', { className: 'edit-hint', textContent: t('Baking...') }), el('div', { className: 'texture-bake' }, bar, stop)));
       } else {
         if (state.text || state.svg) rows.push(el('p', { className: 'edit-hint', textContent: 'Baking makes the part a plain mesh: its text or drawing can no longer be changed.' }));
-        const bake = el('button', { type: 'button', className: 'primary', textContent: tc('Texture Displacement', 'Bake'), disabled: !painted, title: painted ? t('Turn the painted height maps into real geometry. The mesh is remeshed to an even density and refined where the texture bends first, so the detail has vertices to land on - all in one step.') : t('Nothing is painted yet.') });
+        const bake = el('button', { type: 'button', className: 'primary', textContent: tc('Texture Displacement', 'Bake'), disabled: !painted, title: painted ? t('Turn the painted height maps into real geometry. The mesh is remeshed to an even density and refined where the texture bends first, so the detail has vertices to land on - all in one step.') : GL.unwrapper.marking ? t("Nothing is painted yet. The UV editor's seam tool is on, so strokes on the model mark seams instead of painting - turn it off in the pane to paint.") : t('Nothing is painted yet.') });
         bake.addEventListener('click', () => this.bake());
         rows.push(el('div', { className: 'texture-end' }, el('div', { className: 'texture-bake' }, el('span', { className: 'edit-hint', textContent: fmt(t('%d triangles'), state.triangles), title: fmt(t('Model: %1% triangles - the bake refines to the resolution above, up to its budget'), state.triangles) }), bake)));
       }

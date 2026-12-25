@@ -214,6 +214,35 @@ void main() {
 }`,
   };
 
+  // A texture on a part as it is laid on it ("Texture displacement"),
+  // lit a little by how the surface stands; once, or repeated.
+  S.skin = {
+    vertex: `${head}
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec2 a_uv;
+uniform mat4 u_matrix;
+uniform mat4 u_view;
+out vec2 v_uv;
+out vec3 v_at;
+void main() {
+  v_uv = a_uv;
+  v_at = (u_view * vec4(a_position, 1.0)).xyz;
+  gl_Position = u_matrix * vec4(a_position, 1.0);
+}`,
+    fragment: `${head}
+uniform sampler2D u_picture;
+uniform float u_alpha;
+uniform bool u_once;
+in vec2 v_uv;
+in vec3 v_at;
+out vec4 out_color;
+void main() {
+  if (u_once && (v_uv.x < 0.0 || v_uv.x > 1.0 || v_uv.y < 0.0 || v_uv.y > 1.0)) discard;
+  vec3 normal = normalize(cross(dFdx(v_at), dFdy(v_at)));
+  out_color = vec4(texture(u_picture, v_uv).rgb * (0.6 + 0.4 * abs(normal.z)), u_alpha);
+}`,
+  };
+
   // The lines of a print and the moves between them: libvgcode's
   // segments shader (src/libvgcode/src/Shaders.hpp). Each move is a box
   // with a rhombus for a cross-section, as wide and as high as the line

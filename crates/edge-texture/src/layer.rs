@@ -1,16 +1,19 @@
 //! One texture and how it is laid on (`TextureDisplacementLayer`), and the
 //! height the layers make together at a point.
 
+use std::sync::Arc;
+
 use crate::Vec3;
 use crate::image::Image;
 use crate::project::{Frame, places};
+use crate::unwrap::Sheet;
 
 /// The most layers a part has (`TEXTURE_DISPLACEMENT_MAX_LAYERS`).
 pub const LAYERS: usize = 8;
 
-/// How the image comes to the surface (`TextureProjectionMethod`; those
-/// that need an unwrapped surface are not here).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// How the image comes to the surface (`TextureProjectionMethod`; a model's
+/// own coordinates are not here).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Projection {
     /// "Triplanar".
     #[default]
@@ -28,6 +31,9 @@ pub enum Projection {
     /// the third, each times (x, y, z, 1). Size, turn and offset do not
     /// change it (`view_project_matrix`).
     Window([[f64; 4]; 3]),
+    /// "Unwrap (LSCM)": as the surface lies when it is laid flat. Without
+    /// that it is laid on as on a box, as in the reference.
+    Unwrapped(Option<Arc<Sheet>>),
 }
 
 /// How a layer goes with what is under it (`TextureBlendMode`).

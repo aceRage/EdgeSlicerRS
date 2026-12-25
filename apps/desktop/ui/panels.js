@@ -194,10 +194,10 @@ window.EdgeGL = window.EdgeGL || {};
     // it is clear of a panel whose left edge is at `edge`, on a stage
     // whose free part begins at `start`: as little as will do, and to the
     // middle of what is free where it is too wide for that.
-    aside(from, to, start, edge) {
-      if (to <= edge) return 0;
+    aside(from, to, start, edge, both = false) {
+      if (to <= edge && !(both && from < start)) return 0;
       if (to - from > edge - start) return (start + edge) / 2 - (from + to) / 2;
-      return edge - to;
+      return to > edge ? edge - to : start - from;
     },
 
     // Left, top, right and bottom of the larger part of the stage that no
@@ -213,7 +213,22 @@ window.EdgeGL = window.EdgeGL || {};
         else if (from > width - to) room[2] = Math.min(room[2], from - GAP);
         else room[0] = Math.max(room[0], to + GAP);
       }
+      const pane = this.pane();
+      if (pane && pane < room[2] - LEAST) room[0] = Math.max(room[0], pane);
       return room;
+    },
+
+    // Where the stage is free of the UV Editor, when that stands at the
+    // left; 0 when there is none, or it stands elsewhere.
+    pane() {
+      const node = document.getElementById('uv-pane');
+      if (!node || node.offsetLeft > this.host.stageNode.clientWidth / 3) return 0;
+      return node.offsetLeft + node.offsetWidth + GAP;
+    },
+
+    // It opened: what the tool is about goes between it and the panel.
+    aroundPane() {
+      for (const node of this.nodes()) if (!node.hidden) this.clear(node);
     },
 
     // Moves the view so that what the tool is about is not under it.
@@ -224,7 +239,8 @@ window.EdgeGL = window.EdgeGL || {};
       if (!chosen) return;
       const { stage } = edit;
       const plates = document.getElementById('plates');
-      const start = plates && plates.offsetWidth ? plates.offsetLeft + plates.offsetWidth + GAP : GAP;
+      const beside = plates && plates.offsetWidth ? plates.offsetLeft + plates.offsetWidth + GAP : GAP;
+      const start = Math.max(beside, this.pane());
       const edge = node.offsetLeft - GAP;
       // The number fields are low; the other panels grow as their tools
       // are used, down to the stage's foot.
@@ -235,7 +251,7 @@ window.EdgeGL = window.EdgeGL || {};
         const corners = GL.math.corners(chosen.box).map((corner) => edit.toView(frame, corner));
         const [xs, ys] = [corners.map((at) => at[0]), corners.map((at) => at[1])];
         if (Math.min(...ys) > foot || Math.max(...ys) < node.offsetTop - GAP) return;
-        const by = this.aside(Math.min(...xs), Math.max(...xs), start, edge);
+        const by = this.aside(Math.min(...xs), Math.max(...xs), start, edge, start > beside);
         if (Math.abs(by) < 1) return;
         stage.camera.pan(by, 0);
         stage.frame();

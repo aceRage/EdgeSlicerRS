@@ -12,6 +12,7 @@ mod image;
 mod layer;
 mod project;
 mod thin;
+pub mod unwrap;
 mod vec3;
 
 use std::collections::HashMap;

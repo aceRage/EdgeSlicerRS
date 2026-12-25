@@ -102,6 +102,8 @@ pub struct Session {
     looks: shaping::Known,
     /// The part that is being sculpted.
     hands: sculpting::Known,
+    /// The layers of texture that were laid flat last.
+    flats: texture::Known,
     /// The picture chosen last for "Apply image fill".
     image_fill: image_fill::Chosen,
     /// The printers' connections and the files being sent to them.
@@ -1241,6 +1243,7 @@ impl Session {
             surfaces: measure::Known::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
+            flats: texture::Known::default(),
             image_fill: image_fill::Chosen::default(),
             mesh_jobs: Mutex::default(),
             step: Mutex::default(),
