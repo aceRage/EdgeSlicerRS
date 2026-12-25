@@ -568,7 +568,7 @@ out, source, shape = sys.argv[1:4]
 # back, and sets that for it; "second:=" sets nothing. An object is in
 # filament 1 unless "object:extruder=N"; "object:extruder=" gives it none, as
 # a shape with nothing set on it has none.
-changes, own, ranges, second, colour = {}, {}, {}, None, 2
+changes, own, ranges, second, colour, numbers = {}, {}, {}, None, 2, ""
 for arg in sys.argv[4:]:
     head, _, value = arg.partition("=")
     if head == "paint":
@@ -583,6 +583,8 @@ for arg in sys.argv[4:]:
     elif head.startswith("part") and ":" in head:
         number, key = head[4:].split(":", 1)
         own.setdefault(int(number), {})[key] = value
+    elif head == "numbers":
+        numbers = value
     elif head.startswith("range:"):
         _, low, high, key = head.split(":", 3)
         ranges.setdefault((low, high), {})[key] = value
@@ -665,3 +667,6 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("Metadata/layer_config_ranges.xml",
                    f'<?xml version="1.0" encoding="utf-8"?>\n<objects>\n <object id="1">{body}\n </object>\n</objects>\n')
     z.writestr("Metadata/project_settings.config", json.dumps(settings, indent=4))
+    if numbers:
+        # What `edge-parity --each-number` tries on it.
+        z.writestr("Metadata/parity_numbers.txt", numbers.replace(",", "\n") + "\n")

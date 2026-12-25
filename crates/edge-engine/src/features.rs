@@ -97,8 +97,7 @@ impl Features {
                 features.set(key, value);
             }
         }
-        // Settings that name the sparse infill's filament alone name the
-        // solid's too (PrintConfig.cpp `normalize_fdm`).
+        // As [`solid_follows_sparse`], for settings not filled in yet.
         if plate.text("solid_infill_filament").is_none() {
             features.solid = features.sparse;
         }
@@ -425,6 +424,17 @@ pub(crate) fn names_filament(filament: Option<usize>, settings: &[(String, Strin
     ];
     filament.is_some_and(|filament| filament > 0)
         || (settings.iter()).any(|(key, value)| KEYS.contains(&key.as_str()) && number(value) > 0)
+}
+
+/// Settings that name the sparse infill's filament alone name the solid's
+/// too (PrintConfig.cpp `normalize_fdm`). For before they are filled in
+/// from the defaults, which name both.
+pub(crate) fn solid_follows_sparse(settings: &mut Settings) {
+    if settings.get("solid_infill_filament").is_none()
+        && let Some(sparse) = settings.get("sparse_infill_filament").cloned()
+    {
+        settings.insert("solid_infill_filament", sparse);
+    }
 }
 
 /// The setting a project from before the surfaces had filaments has not:
@@ -901,6 +911,22 @@ mod tests {
             assert_eq!(features.outer_wall(), 2);
             assert_eq!(features.painted(4, false), Features::all_in(4));
         }
+    }
+
+    #[test]
+    fn solid_infill_goes_with_the_sparse_unless_it_is_named() {
+        let solid = |json: &str| {
+            let mut settings = plate(json);
+            solid_follows_sparse(&mut settings);
+            // As a project's settings are filled in.
+            let mut complete = edge_config::reference_defaults().clone();
+            complete.overlay(&settings);
+            Features::of_plate(&complete).solid
+        };
+        assert_eq!(solid(r#"{"sparse_infill_filament": "2"}"#), 2);
+        let both = r#"{"sparse_infill_filament": "2", "solid_infill_filament": "3"}"#;
+        assert_eq!(solid(both), 3);
+        assert_eq!(solid("{}"), 1);
     }
 
     #[test]

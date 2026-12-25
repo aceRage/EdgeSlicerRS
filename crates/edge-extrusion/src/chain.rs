@@ -65,15 +65,37 @@ pub fn chain(
     reversible: &dyn Fn(usize) -> bool,
     start: Option<Point2>,
 ) -> Vec<(usize, bool)> {
+    // With the nozzle nowhere yet, the first line is begun where it
+    // begins. (The reference, given no start, begins at whichever end
+    // its queue happens to leave free: [`chain_open`].)
+    let start = start.or_else(|| Some(ends.first()?[0]));
+    chained(ends, reversible, start)
+}
+
+/// [`chain`] with nowhere to start from: neither end of the chain is given,
+/// so no hop is longer for a line having to come first. For lines that are
+/// joined to one another before they are laid.
+/// The chain is then made shorter as `chain_polylines` makes it.
+pub fn chain_open(ends: &[[Point2; 2]]) -> Vec<(usize, bool)> {
+    crate::exchange::improve(ends, greedy_open(ends))
+}
+
+/// [`chain_open`] before it is made shorter.
+pub(crate) fn greedy_open(ends: &[[Point2; 2]]) -> Vec<(usize, bool)> {
+    chained(ends, &|_| true, None)
+}
+
+fn chained(
+    ends: &[[Point2; 2]],
+    reversible: &dyn Fn(usize) -> bool,
+    start: Option<Point2>,
+) -> Vec<(usize, bool)> {
     let count = ends.len();
     let as_pair = |point: Point2| (point.x as f64, point.y as f64);
     if count == 0 {
         return Vec::new();
     }
-    // With the nozzle nowhere yet, the first line is begun where it
-    // begins. (The reference, given no start, begins at whichever end
-    // its queue happens to leave free.)
-    let start = Some(as_pair(start.unwrap_or(ends[0][0])));
+    let start = start.map(as_pair);
     if count == 1 {
         let [head, tail] = ends[0].map(as_pair);
         let turned =
@@ -240,6 +262,19 @@ mod tests {
     }
 
     const ANY: &dyn Fn(usize) -> bool = &|_| true;
+
+    #[test]
+    fn an_open_chain_does_not_break_for_the_first_line() {
+        // Three lines end to end, the middle one first in the list.
+        let line = |from: i64| [Point2 { x: from, y: 0 }, Point2 { x: from + 90, y: 0 }];
+        let ends = [line(100), line(0), line(200)];
+        let order = |chained: Vec<(usize, bool)>| -> Vec<usize> {
+            chained.into_iter().map(|(at, _)| at).collect()
+        };
+        assert_eq!(order(chain(&ends, ANY, None))[0], 0);
+        let open = order(chain_open(&ends));
+        assert!(open == [1, 0, 2] || open == [2, 0, 1], "{open:?}");
+    }
 
     #[test]
     fn lines_are_chained_by_their_closest_ends() {

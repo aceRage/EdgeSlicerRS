@@ -6290,7 +6290,8 @@ impl Writer<'_> {
             // island's loops (`PerimeterGenerator::apply_extra_perimeters`
             // puts them first among its walls).
             // The walls of thin parts that are not loops follow the
-            // loops. Gap fill stays with the fill, as in the reference
+            // loops, but for those down the middle of a part, which go
+            // among them where the inner walls go first. Gap fill stays with the fill, as in the reference
             // (Fill.cpp, where `thin_fills` join the fills).
             let (mut over_air, mut with_walls, mut rest) = (Vec::new(), Vec::new(), Vec::new());
             let mut ironing = Vec::new();
@@ -6314,7 +6315,13 @@ impl Writer<'_> {
                 self.lines(&rest, layer.shelter)?;
             }
             self.lines(&over_air, layer.shelter)?;
-            self.walls(layer, &layer.islands[island], held.as_ref(), false)?;
+            self.walls(
+                layer,
+                &layer.islands[island],
+                held.as_ref(),
+                false,
+                &mut with_walls,
+            )?;
             self.lines(&with_walls, layer.shelter)?;
             if !self.fill_first() {
                 if pictured {
@@ -6326,7 +6333,13 @@ impl Writer<'_> {
                 // second `extrude_perimeters`). With the fill laid first
                 // nothing is held back: the fill is down already.
                 if let Some(held) = held.as_ref().filter(|held| held.any_after_fill()) {
-                    self.walls(layer, &layer.islands[island], Some(held), true)?;
+                    self.walls(
+                        layer,
+                        &layer.islands[island],
+                        Some(held),
+                        true,
+                        &mut Vec::new(),
+                    )?;
                 }
             }
             self.ironing(&ironing, layer.shelter, ironing_fan)?;
@@ -6405,12 +6418,19 @@ impl Writer<'_> {
     /// One island's walls in the configured order. With `held`, the loops
     /// over air go after the rest, innermost first, and those that wait
     /// for the fill are left out, or with `after_fill` are all that is laid.
+    ///
+    /// With the inner walls first, the inner ones of `lines` go before the
+    /// loops they lie against, so that no line is pressed in between walls
+    /// that are down (Arachne's `getRegionOrder`), and are taken out of
+    /// `lines`. The reference goes on from there to whatever is nearest and
+    /// may be laid; here the loops keep their order.
     fn walls(
         &mut self,
         layer: &Layer<'_>,
         island: &Range<usize>,
         held: Option<&unsupported::Held>,
         after_fill: bool,
+        lines: &mut Vec<&ExtrusionPath>,
     ) -> io::Result<()> {
         let s = self.settings;
         let own = &layer.loops[island.clone()];
@@ -6490,6 +6510,13 @@ impl Writer<'_> {
         let mut printed = wipe::Printed::default();
         let nominal = self.state.z;
         for wall in walls {
+            if outward && !lines.is_empty() {
+                let (first, left): (Vec<_>, Vec<_>) = std::mem::take(lines)
+                    .into_iter()
+                    .partition(|line| line.role == Role::Perimeter && lies_against(line, wall));
+                *lines = left;
+                self.lines(&first, layer.shelter)?;
+            }
             // A raised wall has its layer that much higher, and the way to
             // it and the lift after it with that (GCode.cpp `_extrude`,
             // `zaa_base_z`).
@@ -10051,6 +10078,15 @@ fn run_reversible(run: &[&ExtrusionPath]) -> bool {
         && head != tail
         && distance(head, tail) <= HOOK_REACH * path.flow.spacing;
     !hooked
+}
+
+/// Whether a line lies beside a wall with nothing between them.
+fn lies_against(line: &ExtrusionPath, wall: &ExtrusionLoop) -> bool {
+    let reach = 0.6 * (line.flow.width + wall.flow.width);
+    (line.points.iter()).any(|&point| {
+        let (_, near) = seam::project(&wall.polygon.points, point);
+        unscaled(near.x - point.x).hypot(unscaled(near.y - point.y)) < reach
+    })
 }
 
 /// An island's walls from the inside out, each wall next to the one it
