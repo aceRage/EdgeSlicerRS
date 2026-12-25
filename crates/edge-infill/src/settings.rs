@@ -832,17 +832,9 @@ impl InfillSettings {
                     "lightning",
                 ];
                 let pattern = (settings.text(key)).filter(|name| !own.contains(name));
-                let laid = pattern.and_then(pattern_named).map(|laid| match laid {
-                    Pattern::Line => Pattern::Lines,
-                    laid => laid,
-                });
+                let laid = pattern.and_then(pattern_named);
                 if let (Some(asked), None) = (pattern, laid) {
                     unsupported.push(format!("{key} \"{asked}\": laid as a zigzag"));
-                }
-                if pattern == Some("line") {
-                    unsupported.push(format!(
-                        "{key} \"line\": laid as rectilinear, joined along the walls"
-                    ));
                 }
                 Ok(crate::Band {
                     pattern: laid,
@@ -2858,9 +2850,11 @@ mod tests {
         );
         let skin =
             r#"{"sparse_infill_pattern": "lockedzag", "locked_skin_infill_pattern": "line"}"#;
-        let noted = read(skin).unwrap().unsupported;
-        assert_eq!(noted.len(), 1, "{noted:?}");
-        assert!(noted[0].starts_with("locked_skin_infill_pattern \"line\""));
+        let skin = read(skin).unwrap();
+        assert!(skin.unsupported.is_empty(), "{:?}", skin.unsupported);
+        let bands = skin.locked.unwrap();
+        assert_eq!(bands.skin.pattern, Some(Pattern::Line));
+        assert_eq!(bands.skeleton.pattern, None);
         assert!(
             read(r#"{"sparse_infill_pattern": "crosshatch"}"#)
                 .unwrap()

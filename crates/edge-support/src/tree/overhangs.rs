@@ -428,7 +428,10 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
             // enforcer and before the sharp tails (`detect_overhangs`,
             // `remove_bridges_from_contacts`).
             let bridged = job.annotations.bridged(layer)?;
-            if !out.is_empty() && !bridged.is_empty() {
+            // With none too, as in the reference, for a bridge may be of any
+            // length above nought: the clipping begins a hole's outline at
+            // another corner, and the tips along it are set from there.
+            if !out.is_empty() && (settings.max_bridge_length > 0.0 || !bridged.is_empty()) {
                 out = diff(&out, &bridged)?;
             }
             // Enforcers hold up what of the layer within them the layer

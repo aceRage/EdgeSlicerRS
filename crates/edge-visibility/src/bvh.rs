@@ -6,7 +6,13 @@
 //! (`intersect_triangle`, after Möller's `intersect_triangle1`, in double
 //! precision with its epsilon of a millionth). The tree is this crate's
 //! own: which triangle a ray meets first does not depend on the tree but
-//! where two are met at the very same distance.
+//! where two are met at the very same distance, as where two parts of an
+//! object stand face to face. There the reference takes the one its tree
+//! comes to first, so the order of the triangles in its tree is worked
+//! out beside this one (`Tree::build_recursive`, `partition_input`): they
+//! are halved by their middles along the longest side of the box round
+//! them, down to single ones, with its own way of choosing a half. Its
+//! boxes make for more than twice the work of these.
 
 use crate::Triangles;
 
@@ -41,6 +47,8 @@ pub struct Bvh {
     /// precision: what a ray is tried against, read in the order the
     /// leaves hold them and not looked up through the mesh each time.
     corners: Vec<[[f64; 3]; 3]>,
+    /// Which each triangle is in the reference's tree, from the left.
+    rank: Vec<u32>,
 }
 
 /// Triangles in a leaf, at most.
@@ -248,6 +256,120 @@ fn grow(
     here
 }
 
+/// What the reference's tree goes by of each triangle: the box round it and its
+/// middle, in single precision as the reference has them.
+struct Boxed {
+    min: [f32; 3],
+    max: [f32; 3],
+    middle: [f32; 3],
+}
+
+/// Puts the `k`th of `order` along an axis where sorting would, with none
+/// further along before it and none less far after it (`partition_input`:
+/// quick select with the middle one of three for a pivot).
+fn partition(order: &mut [u32], k: usize, along: impl Fn(u32) -> f32) {
+    let (mut left, mut right) = (0, order.len() - 1);
+    while left < right {
+        let centre = usize::midpoint(left, right);
+        if along(order[left]) > along(order[centre]) {
+            order.swap(left, centre);
+        }
+        if along(order[left]) > along(order[right]) {
+            order.swap(left, right);
+        }
+        if along(order[centre]) > along(order[right]) {
+            order.swap(centre, right);
+        }
+        let pivot = along(order[centre]);
+        if right <= left + 2 {
+            // These are sorted already.
+            return;
+        }
+        let (mut i, mut j) = (left, right - 1);
+        order.swap(centre, j);
+        loop {
+            i += 1;
+            while along(order[i]) < pivot {
+                i += 1;
+            }
+            j -= 1;
+            while along(order[j]) > pivot && i < j {
+                j -= 1;
+            }
+            if i >= j {
+                break;
+            }
+            order.swap(i, j);
+        }
+        order.swap(i, right - 1);
+        match k.cmp(&i) {
+            std::cmp::Ordering::Less => right = i - 1,
+            std::cmp::Ordering::Equal => return,
+            std::cmp::Ordering::Greater => left = i + 1,
+        }
+    }
+}
+
+/// Puts triangles in the order of the reference's tree
+/// (`build_recursive`).
+fn arrange(order: &mut [u32], boxes: &[Boxed], side_by_side: usize) {
+    if order.len() < 2 {
+        return;
+    }
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for &triangle in order.iter() {
+        let boxed = &boxes[triangle as usize];
+        for axis in 0..3 {
+            min[axis] = min[axis].min(boxed.min[axis]);
+            max[axis] = max[axis].max(boxed.max[axis]);
+        }
+    }
+    // Halved across the box's longest side, the first of those as long.
+    let mut axis = 0;
+    for other in 1..3 {
+        if max[other] - min[other] > max[axis] - min[axis] {
+            axis = other;
+        }
+    }
+    let last = (order.len() - 1) / 2;
+    partition(order, last, |triangle| {
+        boxes[triangle as usize].middle[axis]
+    });
+    let large = order.len() > side_by_side;
+    let (first, second) = order.split_at_mut(last + 1);
+    if large {
+        rayon::join(
+            || arrange(first, boxes, side_by_side),
+            || arrange(second, boxes, side_by_side),
+        );
+    } else {
+        arrange(first, boxes, side_by_side);
+        arrange(second, boxes, side_by_side);
+    }
+}
+
+/// Which each triangle of a mesh is in the reference's tree.
+fn ranks(mesh: &Triangles, side_by_side: usize) -> Vec<u32> {
+    let boxes: Vec<Boxed> = (mesh.indices.iter())
+        .map(|triangle| {
+            let [a, b, c] = triangle.map(|vertex| mesh.vertices[vertex as usize]);
+            let each = |of: &dyn Fn(usize) -> f32| [of(0), of(1), of(2)];
+            Boxed {
+                min: each(&|axis| a[axis].min(b[axis]).min(c[axis])),
+                max: each(&|axis| a[axis].max(b[axis]).max(c[axis])),
+                middle: each(&|axis| (1.0f32 / 3.0) * (a[axis] + b[axis] + c[axis])),
+            }
+        })
+        .collect();
+    let mut order: Vec<u32> = (0..boxes.len() as u32).collect();
+    arrange(&mut order, &boxes, side_by_side);
+    let mut rank = vec![0; order.len()];
+    for (at, &triangle) in order.iter().enumerate() {
+        rank[triangle as usize] = at as u32;
+    }
+    rank
+}
+
 impl Bvh {
     pub fn new(mesh: &Triangles) -> Self {
         Self::made(mesh, SIDE_BY_SIDE)
@@ -259,6 +381,7 @@ impl Bvh {
             nodes: Vec::with_capacity(count / 2 + 1),
             order: (0..count as u32).collect(),
             corners: Vec::new(),
+            rank: Vec::new(),
         };
         if count == 0 {
             return bvh;
@@ -283,6 +406,7 @@ impl Bvh {
             .map(|&triangle| [0, 1, 2].map(|which| corner(mesh, triangle, which)))
             .collect();
         bvh.order = order;
+        bvh.rank = ranks(mesh, side_by_side);
         bvh
     }
 
@@ -361,7 +485,7 @@ impl Bvh {
 
     /// The first triangle a ray meets ahead of its origin
     /// (`intersect_ray_first_hit`); of two at the very same distance,
-    /// the one of the lower number.
+    /// the one that comes first in the reference's tree.
     pub fn first_hit(
         &self,
         mesh: &Triangles,
@@ -383,7 +507,9 @@ impl Bvh {
         let mut best: Option<Hit> = None;
         self.each_hit(origin, direction, reach, |hit| {
             if best.is_none_or(|kept| {
-                hit.t < kept.t || (hit.t == kept.t && hit.triangle < kept.triangle)
+                hit.t < kept.t
+                    || (hit.t == kept.t
+                        && self.rank[hit.triangle as usize] < self.rank[kept.triangle as usize])
             }) {
                 best = Some(hit);
             }
@@ -550,6 +676,7 @@ mod tests {
         let together = Bvh::new(&mesh);
         assert_eq!(alone.nodes, together.nodes);
         assert_eq!(alone.order, together.order);
+        assert_eq!(alone.rank, together.rank);
         // And a ray finds what it found, and nothing past its reach.
         let hit = together.first_hit(&mesh, [10.5, 20.5, -1.0], [0.0, 0.0, 1.0]);
         assert_eq!(
@@ -565,5 +692,41 @@ mod tests {
             together.first_hit_within(&mesh, [10.5, 20.5, -1.0], [0.0, 0.0, 1.0], t - 1e-3),
             None
         );
+    }
+
+    #[test]
+    fn of_two_faces_met_at_once_the_first_in_the_tree_counts() {
+        // Two boxes face to face at x = 0, the wider given first: a ray
+        // from one into the other meets both faces at the same distance.
+        let mut mesh = Triangles::default();
+        for (low, high) in [(-20.0, 0.0), (0.0, 14.0)] {
+            let at = mesh.vertices.len() as u32;
+            let block = crate::tests::block([low, -8.0, 10.0], [high, 8.0, 12.0]);
+            mesh.vertices.extend(block.vertices);
+            mesh.indices
+                .extend(block.indices.iter().map(|face| face.map(|v| v + at)));
+        }
+        let bvh = Bvh::new(&mesh);
+        for (origin, direction) in [([-1.0, 1.0, 11.0], 1.0), ([1.0, 1.0, 11.0], -1.0)] {
+            let ray = [direction, 0.0, 0.0];
+            let met: Vec<u32> = (bvh.all_hits(&mesh, origin, ray).iter())
+                .filter(|hit| hit.t == 1.0)
+                .map(|hit| hit.triangle)
+                .collect();
+            assert_eq!(met.len(), 2);
+            let first = (met.iter().copied())
+                .min_by_key(|&at| bvh.rank[at as usize])
+                .unwrap();
+            assert_eq!(bvh.first_hit(&mesh, origin, ray).unwrap().triangle, first);
+        }
+        // The order is that of halves along the longest side, each half
+        // sorted no further than its middle one.
+        let along = [5.0f32, 1.0, 4.0, 1.0, 3.0, 9.0, 2.0];
+        let mut order: Vec<u32> = (0..7).collect();
+        partition(&mut order, 3, |at| along[at as usize]);
+        let kth = along[order[3] as usize];
+        assert_eq!(kth, 3.0);
+        assert!(order[..3].iter().all(|&at| along[at as usize] <= kth));
+        assert!(order[4..].iter().all(|&at| along[at as usize] >= kth));
     }
 }

@@ -5,10 +5,14 @@
 use edge_geom::{ExPolygon, Point2, Polygon, convex_hull};
 use rayon::prelude::*;
 
-use crate::edges::EdgeCache;
+use crate::edges::{EdgeCache, Walk};
 use crate::geom::{Bbox, Side, add, projection_onto, region_side, sub};
 use crate::item::Item;
 use crate::subplex;
+
+/// Two scores no further apart than this part of them are as good as one
+/// another: what rounding places to the nanometre leaves between them.
+const AS_GOOD: f64 = 1e-6;
 
 /// Where the first item goes and where the finished pile is put
 /// (`NfpPConfig::Alignment`).
@@ -299,80 +303,92 @@ impl Placer {
                 let iv = item.reference_vertex();
                 let startpos = item.translation();
                 let caches: Vec<EdgeCache> = nfps.iter().map(EdgeCache::of).collect();
-                let at = |nfp: usize, ring: usize, pos: f64| {
-                    add(sub(caches[nfp].point(ring, pos), iv), startpos)
+                let at = |(nfp, ring, walk): (usize, usize, Walk), pos: f64| {
+                    add(sub(caches[nfp].point(ring, walk, pos), iv), startpos)
                 };
                 let mut best_score = f64::MAX;
-                let mut optimum: Option<(usize, usize, f64)> = None;
+                let mut optimum: Option<((usize, usize, Walk), f64)> = None;
                 let budget = (1000.0 * config.accuracy).floor() as usize;
-                for (ch, cache) in caches.iter().enumerate() {
-                    for ring in 0..cache.ring_count() {
-                        // A search from each corner, side by side as the
-                        // reference runs them; the first best is taken, so
-                        // the answer is the same at any thread count.
-                        let found: Vec<subplex::Optimum> = cache
-                            .corners(ring)
-                            .into_par_iter()
-                            .map(|start| {
-                                let mut probe = item.clone();
-                                subplex::minimize(
-                                    |pos| {
-                                        probe.set_translation(at(ch, ring, pos));
-                                        scorer.score(&probe, &pile, &self.objective, &self.bin)
-                                    },
-                                    start,
-                                    0.0,
-                                    1.0,
-                                    budget,
-                                    1e-20,
-                                )
-                            })
-                            .collect();
-                        let mut best_here: Option<subplex::Optimum> = None;
-                        for result in found {
-                            if best_here.is_none_or(|b| result.score < b.score) {
-                                best_here = Some(result);
-                            }
+                // The sides the reference searches, in its order, and after
+                // them those it leaves out (`edges.rs`).
+                let along = |walk: Walk| {
+                    let rings = |ch: usize| (0..caches[ch].ring_count()).map(move |r| (ch, r));
+                    let each = (0..caches.len()).flat_map(rings);
+                    each.map(move |(ch, ring)| (ch, ring, walk))
+                };
+                for place in along(Walk::Open).chain(along(Walk::Closing)) {
+                    let (ch, ring, walk) = place;
+                    // A search from each corner, side by side as the
+                    // reference runs them; the first best is taken, so
+                    // the answer is the same at any thread count.
+                    let found: Vec<subplex::Optimum> = caches[ch]
+                        .corners(ring, walk)
+                        .into_par_iter()
+                        .map(|start| {
+                            let mut probe = item.clone();
+                            subplex::minimize(
+                                |pos| {
+                                    probe.set_translation(at(place, pos));
+                                    scorer.score(&probe, &pile, &self.objective, &self.bin)
+                                },
+                                start,
+                                0.0,
+                                1.0,
+                                budget,
+                                1e-20,
+                            )
+                        })
+                        .collect();
+                    let mut best_here: Option<subplex::Optimum> = None;
+                    for result in found {
+                        if best_here.is_none_or(|b| result.score < b.score) {
+                            best_here = Some(result);
                         }
-                        let Some(found) = best_here else { continue };
-                        if found.score < best_score {
-                            // The pile with it must still fit the bed.
-                            item.set_translation(at(ch, ring, found.x));
-                            let mut points: Vec<Point2> = self
-                                .merged_pile
-                                .iter()
-                                .flat_map(|r| r.contour.points.iter().copied())
-                                .collect();
-                            points.extend(item.transformed().points);
-                            let hull = convex_hull(points);
-                            let miss = if config.alignment == Align::Unaligned {
-                                // `isInside(chull, bin)`.
-                                let b = Bbox::of(&hull.points);
-                                if b.min.x >= self.bin.min.x
-                                    && b.min.y >= self.bin.min.y
-                                    && b.max.x <= self.bin.max.x
-                                    && b.max.y <= self.bin.max.y
-                                {
-                                    -1.0
-                                } else {
-                                    1.0
-                                }
+                    }
+                    let Some(found) = best_here else { continue };
+                    // Two like parts have as good a place on either side of
+                    // one another: the reference's is kept then.
+                    let to_beat = match walk {
+                        Walk::Open => best_score,
+                        Walk::Closing => best_score - AS_GOOD * best_score.abs(),
+                    };
+                    if found.score < to_beat {
+                        // The pile with it must still fit the bed.
+                        item.set_translation(at(place, found.x));
+                        let mut points: Vec<Point2> = self
+                            .merged_pile
+                            .iter()
+                            .flat_map(|r| r.contour.points.iter().copied())
+                            .collect();
+                        points.extend(item.transformed().points);
+                        let hull = convex_hull(points);
+                        let miss = if config.alignment == Align::Unaligned {
+                            // `isInside(chull, bin)`.
+                            let b = Bbox::of(&hull.points);
+                            if b.min.x >= self.bin.min.x
+                                && b.min.y >= self.bin.min.y
+                                && b.max.x <= self.bin.max.x
+                                && b.max.y <= self.bin.max.y
+                            {
+                                -1.0
                             } else {
-                                overfit(&Bbox::of(&hull.points), &self.bin)
-                            };
-                            if miss <= 0.0 {
-                                best_score = found.score;
-                                optimum = Some((ch, ring, found.x));
-                            } else {
-                                best_overfit = best_overfit.min(miss);
+                                1.0
                             }
+                        } else {
+                            overfit(&Bbox::of(&hull.points), &self.bin)
+                        };
+                        if miss <= 0.0 {
+                            best_score = found.score;
+                            optimum = Some((place, found.x));
+                        } else {
+                            best_overfit = best_overfit.min(miss);
                         }
                     }
                 }
-                if let Some((ch, ring, pos)) = optimum
+                if let Some((place, pos)) = optimum
                     && best_score < global_score
                 {
-                    final_tr = at(ch, ring, pos);
+                    final_tr = at(place, pos);
                     final_rot = initial_rot + rot;
                     can_pack = true;
                     global_score = best_score;

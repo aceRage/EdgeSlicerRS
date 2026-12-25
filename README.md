@@ -1103,7 +1103,8 @@ Working:
   such a layer was made: a 12 mm part at 0.08 mm had 149 layers, the
   reference 148; and the top taken as the reference has it, from corners
   rounded about the middle of their part, `SlicingMesh::top`: a 7 mm part
-  that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24). Each set
+  that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24, and the
+  "Variable layer height" tool shows 23 too since 2026-12-24). Each set
   of objects whose layers agree is sliced by itself, everything up to the
   order of tools, the prime tower, skirt and brim; their layers are then
   laid together by their tops, tops within `EPSILON` as one, at their
@@ -1772,7 +1773,8 @@ Known gap: typed settings (values are text until a stage needs them).
     when it stays inside one piece of the layer that is neither a top
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
-    an overhanging wall.
+    an overhanging wall. A move to a wall always pulls the filament back,
+    to one that is no loop too, down the middle of a thin part.
     A move to a line of a support's body goes unretracted inside one
     island of support, dense layers and all, on any layer but those of a
     raft under its contact layer (`support_islands`); a move to a dense
@@ -1996,11 +1998,11 @@ Known gap: typed settings (values are text until a stage needs them).
   keeps any, so a plate of parts on rafts can be refused for crossing paths
   right after. The parts of 25 plates on the U1 (by layer, by object, with
   towers, supports, brims, skirts, a second plate) stand to 0.01 mm where the
-  reference puts them, but on four: with the tower turned off it keeps
+  reference puts them, but on two: with the tower turned off it keeps
   the tower's ground all the same, and round a tower with ribs too little
-  (30 mm for 31.3 mm), which is not followed; and on two its search ends at a
-  place for the second part that it scores worse itself (0.209 against 0.200
-  here, where less is better). Why it misses the better one is not known. A
+  (30 mm for 31.3 mm), which is not followed. So do those of six of seven
+  plates on the H2D; on the seventh, seven parts round a tower, one stands
+  0.9 mm further along and the rest 0.1 mm, not explained. A
   tower is sized by the finest layers on the plate, without what objects of
   different layer heights add to it.
 - Layers an object has nothing on (`crates/edge-engine/src/empty_layers.rs`,
@@ -2036,6 +2038,8 @@ Known gap: typed settings (values are text until a stage needs them).
   sharp corner instead, `painted` one wherever the project has a brim ear
   put by hand (the desktop app's "Brim Ears"), whole in a hole too, where
   the reference cuts it to `brim_width`. No brim is laid on the first layer of supports or rafts,
+  nor inside a line of support that closes round it (the foot of a ball
+  gets none, held up from close by, as in the reference),
   on ground the printer keeps clear or off the bed. An
   automatic brim is reckoned with the plate's speeds and for an object as
   a whole; the reference takes speeds set on the object, and each group of
@@ -2144,29 +2148,36 @@ Known gap: typed settings (values are text until a stage needs them).
     | --- | --- | --- | --- |
     | normal, lines | 737 / 734 | 783 / 783 | 760 / 757 |
     | normal, honeycomb | 863 / 859 | 912 / 912 | 889 / 886 |
-    | organic, default | 536 / 525 | 713 / 703 | 690 / 681 |
-    | organic, rectilinear | 725 / 712 | 963 / 939 | 939 / 916 |
-    | organic, grid | 728 / 713 | 963 / 940 | 939 / 917 |
-    | organic, honeycomb | 656 / 631 | 870 / 839 | 847 / 816 |
-    | slim, default | 345 / 327 | 368 / 346 | 356 / 345 |
-    | slim, rectilinear | 437 / 420 | 462 / 441 | 451 / 437 |
-    | slim, honeycomb | 380 / 354 | 402 / 373 | 392 / 366 |
-    | strong, default | 570 / 585 | 628 / 618 | 588 / 587 |
-    | strong, rectilinear | 641 / 643 | 700 / 701 | 661 / 660 |
-    | strong, honeycomb | 604 / 612 | 646 / 658 | 622 / 630 |
+    | organic, default | 525 / 525 | 693 / 703 | 671 / 681 |
+    | organic, rectilinear | 719 / 712 | 944 / 939 | 920 / 916 |
+    | organic, grid | 719 / 713 | 942 / 940 | 918 / 917 |
+    | organic, honeycomb | 645 / 631 | 838 / 839 | 815 / 816 |
+    | slim, default | 326 / 327 | 345 / 346 | 344 / 345 |
+    | slim, rectilinear | 421 / 420 | 443 / 441 | 437 / 437 |
+    | slim, honeycomb | 355 / 354 | 375 / 373 | 369 / 366 |
+    | strong, default | 584 / 585 | 617 / 618 | 587 / 587 |
+    | strong, rectilinear | 644 / 643 | 703 / 701 | 661 / 660 |
+    | strong, honeycomb | 613 / 612 | 660 / 658 | 631 / 630 |
     | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
     | hybrid, honeycomb | 716 / 716 | 759 / 759 | 738 / 738 |
     | hybrid, hollow | 537 / 537 | 574 / 574 | 554 / 554 |
     | hybrid, lightning | 693 / 656 | 735 / 697 | 715 / 677 |
 
-    What is off with organic and slim trees is off with "default" too:
-    their branches join other neighbours, and which ones hangs on very
-    little. On the U1 the honeycomb was 6 % under the reference and is 4 %
-    over it since line widths are counted in whole nanometres (788, then
-    870 mm); branches 0.002 mm thicker or thinner move the reference's own
-    filament by up to 2 % (699 to 716 mm, the honeycomb's 836 to 848) and
-    this engine's as much (704 to 713, 854 to 871). Filled branches are
-    2 to 4 % over; why is not known. The
+    The branches of slim and strong trees stand where the reference's do
+    (on the U1 all 1067 loops of the slim tree are within 0.03 mm). Which
+    neighbour a branch joins hangs on the last nanometre, as the tips lie
+    on a grid of even steps: an object whose size is no whole number of
+    micrometres can still grow other branches there and here
+    (a slab of 44.3 by 37.3 mm round a post does).
+
+    The branches of organic trees met lower down than the reference's
+    and took 2 to 4 % more filament, up to 2026-12-24: where a branch may
+    be was thinned by 0.025 mm on every layer, which the reference means
+    to do and does not (`polygons_simplify` in TreeSupport3D.cpp
+    `increase_single_area`, whose result is dropped). Left whole, as
+    there, what remains is 1.5 % or less but for the honeycomb of the
+    Centauri Carbon (2 %). Branches 0.002 mm thicker or thinner move the
+    reference's own filament by as much (699 to 716 mm on the U1). The
     lightning's branches alone are 30 % more here than there: as many at
     the top, and drawn back less on the first layers under it; those of
     sparse infill differ as well ("Infill" says why), but not all one way.
@@ -2873,6 +2884,12 @@ with the plate's origin; before it, the chain started from the first
 plate's corner). With labels off
 (`exclude_object` off, not a Bambu Lab printer) and `gcode_label_objects`
 off, nothing changes.
+A support line is its own object's, wherever it lies (2026-12-24). Before,
+whose it was was told from its first point: a ball's support that began
+nearer to the block beside it was written under the block's label, so that
+whoever skipped the block lost it, and the block's brim was laid in the
+filament that lays that support. Walls and fill go by the outline they lie
+in, or else by the nearest outline.
 
 A Bambu Lab printer skips a copy by dropping its blocks, `M624` to `M625`,
 whole. What a block changes for the copies after it is therefore put right
@@ -3770,7 +3787,10 @@ its part's, and those of a modifier or a height range it runs through,
 each of which gives the paint a region of its own (PrintApply.cpp, "add
 painting regions"). A modifier with "Override paint" (`override_paint`)
 that names a filament keeps the paint off all it covers; without one it
-changes nothing. What is painted on a top or bottom
+changes nothing. Where paint in small pieces lies beside paint in large
+ones, the large are split at the small ones' corners first, as in the
+reference (`get_facets_strict`), so that no hair is left between them to
+be widened into a slot. What is painted on a top or bottom
 face is carried through the shell
 layers behind it, or as many layers as `top_color_penetration_layers` and
 `bottom_color_penetration_layers` say (Bambu Lab's H2 and P2S processes
@@ -3829,9 +3849,29 @@ and paint made with the desktop app's painting tools goes into the model
 aligned position would have can be painted on an object
 (`Sliced::planned_seams`, `seam_paint`), the app's "Auto-paint seam".
 
-Not done in G-code: seams put by Precise Seam parts (read as helpers,
-not printed, with a note). A template that needs a variable not
-provided stops the export with the variable's name.
+Parts that place seams are followed (Precise Seam, 2026-12-24;
+`crates/edge-gcode/src/precise_seam.rs`, from GCode/PreciseSeam.cpp).
+Such a part is not printed: where it cuts an outer wall it pins the seam
+to the middle, the beginning or the end of the stretch in it ("Center",
+"Left", "Right"), at any `seam_position`, or says of the stretch that
+seams are wanted in it, kept out or neither, over what is painted. On 15
+plates of blocks, posts and tubes on the U1 with every kind, at every
+position but `nearest`, on a raft, turned and stretched, one object after
+another, with scarf seams and with both kinds of walls, all 3990 outer
+walls start within 0.02 mm of the reference's. Before, on the two of those
+plates looked at, none did on the eleven objects whose seam a part moves.
+At `nearest` 238 of 240 walls of the blocks do and 233 of 300 of the posts
+and tubes; without such parts that position differs more (129 of 270).
+As there, one
+stretch of a wall counts where a part goes right through the body, and a
+part that is hollow at some height or holds a whole wall is passed over
+there; the file says so in the reference's words. Which stretch that is
+where several have as many corners is the longest here, and there the
+one its clipping library lists first. The desktop app shows such parts of
+a project and slices with them, but makes only "Center" ones.
+
+Not done in G-code: a template that needs a variable not provided stops
+the export with the variable's name.
 
 - Preview pictures: the ones a printer's screen shows, in the G-code
   itself, are those its preset asks for (`thumbnails`,
@@ -4303,6 +4343,28 @@ Normal support lines come as close to the part as the reference's
 with the same layers of air above and below. Tree supports are compared
 below.
 
+Under what hangs near the bed the dense layers go down to the bed itself
+(2026-12-24; before, all of the first layer was body). They are as wide
+and as far apart there as above it, and the body beside them spreads out,
+but not over them (SupportCommon.cpp `generate_raft_base`). On a 27 mm
+ball on a U1, support filament on the first layer in mm, reference /
+before / now:
+
+| | Body | Dense |
+| --- | --- | --- |
+| Threshold 44 | 47.87 / 58.44 / 47.88 | 5.73 / 0 / 5.73 |
+| Threshold 30 | 27.61 / 38.45 / 27.62 | 5.73 / 0 / 5.73 |
+| Threshold 50 | 53.89 / 64.77 / 53.89 | 5.73 / 0 / 5.73 |
+| Snug | 27.36 / 37.37 / 27.37 | 4.73 / 0 / 4.73 |
+| No dense layers | 58.14 / 58.44 / 58.20 | |
+
+The layers above are the same to 0.01 mm, but for one. Where the highest
+contact has no dense part, as on a slope that is only just held up, the
+reference lays nothing on that contact's own layer, so that 0.4 mm are
+left under the ball with a distance of 0.2 mm set
+(`raft_and_intermediate_support_layers`: body only up to the contact's
+bottom). Here the support goes up to the distance set: 3.65 mm against 3.45.
+
 `support_interface_loop_pattern` (set by Bambu's "0.20mm Bambu Support W"
 process) edges a normal support's top contact with a loop where it faces
 the overhang, as the reference's `LoopInterfaceProcessor` does with one
@@ -4311,7 +4373,10 @@ hexagons 1.5 line widths across are set along each outline of the
 contact that comes within half a line of the overhang, three radii
 apart and at most one a stretch of outline, cut out of it, and what is
 left within 1.5 mm of the overhang is laid as interface before the
-contact's fill, which keeps 1.1 radii off it. With dense tops only, as
+contact's fill, which keeps 1.1 radii off it. The loop goes round the
+dense part of the contact alone, and a ring's two outlines are cut as one
+(2026-12-24; the ball above, interface over the first layer: reference
+78.89 mm, before 95.91, now 78.61). With dense tops only, as
 there; tree supports have none (the reference's trees carry no
 overhang outline for it). On the X1 Carbon `mushroom` with that
 process, both lay the loop round the stem on the contact layer
@@ -4479,7 +4544,16 @@ being split differently, not these walls. Not a port of the whole of
   them among the loops by that rule and then by what is nearest
   (`getRegionOrder`). On `comb` with six walls 13 of 26 such lines went
   after the outer wall round them, on the U1, Centauri Carbon, X1C and H2D,
-  and none does now or in the reference.
+  and none does now or in the reference. Which of those that may be laid
+  is the nearest the reference takes from the first point each has from
+  the wall generator, where a loop is not begun: its seam is found later.
+  On `comb` with four walls on the Centauri Carbon travel is 2.75 m there
+  and 2.44 m here, the filament pulled back 99 times there and 100 here.
+- An inner wall behind a seam in an inward corner begins in its own corner
+  here. In the reference it misses it on such walls: the outer wall is
+  held in paths of one width each, whose ends lie on each other, so the
+  corner's next point is itself and gives no direction
+  (SeamPlacer.cpp `extract_perimeter_polygons`, `place_seam`).
 - With `inner-outer-inner` the reference first orders these walls by
   which lies against which (`reorderPerimetersByProximity`); here they
   are ordered by nesting, as the classic walls are, and then put in
@@ -5662,6 +5736,15 @@ fill, reference / here, and how much lies within 0.1 mm of the other's:
 | `holes`, skin `rectilinear`, skeleton `gyroid` | 48.98 / 48.84 | 98.4% |
 | `steps`, instead of solid | 22.57 / 22.55 | 99.8% |
 | `holes`, instead of solid | 62.32 / 62.33 | 99.8% |
+| Three parts, skin `line` | 51.57 / 51.60 | 99.3% |
+| Three parts, skeleton `line` | 51.12 / 51.12 | 100% |
+| Three parts, both `line` | 50.13 / 50.17 | 99.3% |
+| Three parts, both `line`, 40% and 12%, 0.5 and 0.6 mm wide, 4 and 2 mm deep | 50.29 / 50.29 | 100% |
+
+A project that says nothing of the bands' widths has them as wide as the
+nozzle (100%). Where its nozzles print with processes of their own the
+list for each filament had 0 for it, the width of lines nobody sets
+(0.45 mm), and the fill came out 14% too thick, until 2026-12-24.
 
 Not as there: a bridge over a locked zigzag runs across the skeleton's
 lines. The reference looks for the lines a bridge ends on as if the fill
@@ -5774,8 +5857,7 @@ narrow or wide after what the reference fills before it is taken out of it
 ten units, and were told wide before.
 
 Not laid, and printed as a grid with a note: `spiralinset`, which the
-reference offers for solid surfaces alone. `line` as the skin or skeleton of
-`lockedzag` is laid like `rectilinear`, with a note.
+reference offers for solid surfaces alone.
 
 `adaptive_infill_mode` lays gyroid, TPMS-D and TPMS-FK denser near the
 part's surface than deep inside it, down to
@@ -5977,7 +6059,8 @@ dense there, a line's spacing out from it, as under any roof. In 24
 random cases of the raft's and the supports' settings on three of these,
 14 came out the same but for what the projects differ in already.
 
-Organic trees once more, 2026-12-22, since branches merge on every layer
+Organic trees once more, 2026-12-22 (and before their branches were kept
+from thinning, 2026-12-24), since branches merge on every layer
 in the reference's order, the notches between joined branches are
 filled, square corners stay square and wide tips get all their dense
 layers (these take the place of the trees' figures above; `wide` is a
@@ -7058,6 +7141,32 @@ stabilizers): their output is what it was. One of them,
 `over_support_*`, region-level, so the part is a region of its own: its
 walls are now the reference's on every layer (3.82% apart before, 0.00%
 now), filament 615.3 mm against 615.1 (606.5 before).
+
+Its seam was at the back corner where the reference has it at the front
+one, and travel 1.95 m against 2.92 m, until 2026-12-24. Its two upper
+parts stand face to face, and a ray that looks for what hides a place
+meets both faces at the same distance: the reference takes the one its
+tree of triangles comes to first, the port took the one of the lower
+number. The order of the reference's tree settles it now
+(`crates/edge-visibility/src/bvh.rs`), the outer walls of all 60 layers
+start where the reference's do, at layers of 0.12 to 0.28 mm too, and
+travel is 2.94 m against 2.92. At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
+travel is 45 to 59% longer than the reference's: at 0.24 mm the sparse
+infill of its square column is joined from the other end, a mirror image
+of the reference's and as long. That is not followed. On a square the
+arcs of the outline between the ends of the lines come in pairs as long
+as each other, and which of two is taken first is a matter of a few
+nanometres (6.616966 and 6.616975 mm there). Neither another first
+corner of the outline nor taking arcs 20 or 100 nm apart for equal gives
+the reference's pick. The same is behind the filament of Bambu Lab files
+that differ by 0.01% or so: on two 20 mm cubes with cross hatch on the
+H2D 12 of 100 layers have more or less infill, 1.4 mm of 882 in all,
+where a pair is joined another way. On a printer with nozzles of two
+sizes the walls add to it: `seam_gap` in percent is of the nozzle that
+lays the wall here, and there of the entry of `nozzle_diameter` with the
+filament's number, which is another nozzle's where `filament_map` crosses
+them (0.04 mm for 0.06, and the other way round). With the map uncrossed
+every loop stops at the same place in both.
 
 ### Top surfaces on slopes
 

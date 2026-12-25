@@ -86,6 +86,7 @@ pub(crate) fn one_layer<'a>(
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands,
@@ -860,6 +861,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &loops,
             islands: &[0..1],
@@ -886,6 +888,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &loops,
             islands: &[0..1],
@@ -972,6 +975,7 @@ fn temperatures_change_after_the_first_layer() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops: &loops,
         islands: &[0..1],
@@ -1093,6 +1097,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops: &[],
         islands: &[],
@@ -1111,6 +1116,20 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let (text, summary) = print(&layer, &reduced);
     assert_eq!(summary.retractions, 1);
     assert!(!text.contains("Z0.600"));
+
+    // On the way to a wall it retracts whatever it crosses: a wall that is
+    // no loop, down the middle of a thin part.
+    let wall: Vec<ExtrusionPath> = (fill.iter())
+        .map(|path| ExtrusionPath {
+            role: Role::Perimeter,
+            ..path.clone()
+        })
+        .collect();
+    let thin = [Layer {
+        paths: &wall,
+        ..layer[0]
+    }];
+    assert_eq!(print(&thin, &reduced).1.retractions, 2);
 
     // The same move with a hole in the way retracts as usual.
     let mut gap = Polygon {
@@ -1598,6 +1617,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &loops,
             islands: &[0..1],
@@ -3858,6 +3878,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands: &[0..1],
@@ -5422,6 +5443,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands: &[0..1],
@@ -5515,6 +5537,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands: &[0..1],

@@ -3827,6 +3827,20 @@ mod tests {
         assert!((own.unwrap().0 - 0.17).abs() < 1e-9);
     }
 
+    /// A gap in percent is of the nozzle that lays the wall, not of the
+    /// entry of `nozzle_diameter` with the filament's number, as it is in
+    /// the reference (GCode.cpp `extrude_loop`).
+    #[test]
+    fn the_seam_gap_is_a_share_of_the_nozzle_in_use() {
+        let crossed = r#"{"nozzle_diameter": ["0.4", "0.6"], "filament_map": ["2", "1"],
+            "seam_gap": "10%"}"#;
+        let crossed = Settings::from_json(crossed).unwrap();
+        for (filament, nozzle, gap) in [(0, 0.6, 0.06), (1, 0.4, 0.04)] {
+            let own = PrintSettings::for_filament_from(&crossed, filament, Some(nozzle)).unwrap();
+            assert!((own.seam_gap - gap).abs() < 1e-9);
+        }
+    }
+
     /// PrintConfig.hpp `reduce_infill_retraction_applies`, and the switch it
     /// was before.
     #[test]

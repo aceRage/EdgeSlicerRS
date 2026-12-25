@@ -34,6 +34,8 @@ struct Kept {
     around: Vec<ExtrusionLoop>,
     support: Vec<ExtrusionPath>,
     support_own: Vec<Option<usize>>,
+    /// Whose the support lines are: the copy's own, all of them.
+    support_of: Vec<Option<usize>>,
     loops: Vec<ExtrusionLoop>,
     islands: Vec<Range<usize>>,
     paths: Vec<ExtrusionPath>,
@@ -244,6 +246,7 @@ impl Split {
                             around: stays,
                             support: held_up,
                             support_own: held_own,
+                            support_of: Vec::new(),
                             loops,
                             islands,
                             paths,
@@ -266,6 +269,7 @@ impl Split {
                         around: Vec::new(),
                         support: Vec::new(),
                         support_own: Vec::new(),
+                        support_of: Vec::new(),
                         loops: Vec::new(),
                         islands: Vec::new(),
                         paths: Vec::new(),
@@ -300,6 +304,9 @@ impl Split {
                                 .push(layer.support_own.get(at).copied().flatten());
                         }
                     }
+                }
+                for own in &mut on_layer {
+                    own.support_of = vec![Some(copy); own.support.len()];
                 }
                 let has_support = on_layer.iter().any(|kept| !kept.support.is_empty());
                 tool = on_layer.last().map(|k| base[k.entry].filament);
@@ -337,6 +344,7 @@ impl Split {
                 around: &kept.around,
                 support: &kept.support,
                 support_own: &kept.support_own,
+                support_of: &kept.support_of,
                 loops: &kept.loops,
                 islands: &kept.islands,
                 paths: &kept.paths,

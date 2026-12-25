@@ -2077,8 +2077,8 @@ impl Plan {
     /// moved to start at the tower's corner, or the tower's width and
     /// depth from it, grown by the brim as laid (whole loops and half a
     /// spacing, `m_wipe_tower_brim_width_real`). In the tower's frame from
-    /// its set corner: min x, min y, max x, max y in mm.
-    pub fn mesh_bottom(&self) -> Result<[f64; 4], ClipError> {
+    /// its set corner, in mm.
+    pub fn mesh_bottom(&self) -> Result<Vec<(f64, f64)>, ClipError> {
         let first = self.first_layer.min(self.layers.len().saturating_sub(1));
         let brim = self.laid_brim();
         let ring: Vec<(f64, f64)> = match (self.ribs, self.layers.get(first)) {
@@ -2094,17 +2094,14 @@ impl Plan {
             }
         };
         if brim <= 0.0 {
-            return Ok(bounds(ring.into_iter()));
+            return Ok(ring);
         }
         let grown = edge_clip::offset(&[region(&ring)], scaled(f64::from(brim)), Join::MITER)?;
         Ok(match grown.first() {
-            Some(next) => bounds(
-                next.contour
-                    .points
-                    .iter()
-                    .map(|p| (unscaled(p.x), unscaled(p.y))),
-            ),
-            None => bounds(ring.into_iter()),
+            Some(next) => (next.contour.points.iter())
+                .map(|p| (unscaled(p.x), unscaled(p.y)))
+                .collect(),
+            None => ring,
         })
     }
 

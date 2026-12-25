@@ -7,6 +7,7 @@
 
 use edge_extrusion::{Flow, Role};
 use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
+use edge_mesh::{Mesh, primitives::cuboid};
 
 use super::*;
 
@@ -84,6 +85,7 @@ pub(crate) fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygo
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands: &[],
@@ -284,6 +286,7 @@ fn places_are_measured_from_the_middle_of_the_object_they_are_of() {
         alone: false,
         enforcers: &[],
         blockers: &[],
+        helpers: &[],
         seam: None,
         part_joints: None,
     };
@@ -326,6 +329,7 @@ fn an_object_has_its_seams_where_it_asks_for_them() {
         alone: false,
         enforcers: &[],
         blockers: &[],
+        helpers: &[],
         seam,
         part_joints: None,
     };
@@ -891,6 +895,7 @@ fn seams_are_lined_up_past_the_layers_of_an_object_of_other_layer_heights() {
         alone: false,
         enforcers: &[],
         blockers: &[],
+        helpers: &[],
         seam,
         part_joints: None,
     };
@@ -1039,6 +1044,7 @@ fn a_seam_goes_where_the_parts_surface_is_least_seen() {
             alone: false,
             enforcers: &[],
             blockers: &[],
+            helpers: &[],
             seam: None,
             part_joints: None,
         }]
@@ -1171,6 +1177,7 @@ fn a_seam_goes_where_two_parts_meet() {
             alone: true,
             enforcers: &[],
             blockers: &[],
+            helpers: &[],
             seam: None,
             part_joints: None,
         }];
@@ -1334,6 +1341,7 @@ fn seams_go_where_they_are_painted_on_and_not_where_painted_off() {
             parts: &[],
             alone: true,
             enforcers,
+            helpers: &[],
             blockers,
             seam: None,
             part_joints: None,
@@ -1386,6 +1394,69 @@ fn seams_go_where_they_are_painted_on_and_not_where_painted_off() {
     ];
     for (x, y) in placed(&layers, Seam::Back, &[], &blocked) {
         assert!(x < 10.0 - 0.42 && (y - 19.79).abs() < 1e-6, "{x} {y}");
+    }
+}
+
+#[test]
+fn a_part_that_places_seams_is_followed_at_every_position() {
+    let loops = [wall(square(0.21, 0.21, 19.58), 0, false)];
+    let layers: Vec<Layer<'_>> = (0..8)
+        .map(|at| layer(0.2 + 0.2 * at as f64, &loops, &[]))
+        .collect();
+    let groups: Vec<Range<usize>> = (0..layers.len()).map(|at| at..at + 1).collect();
+    // Over the front from 12 to 14 mm across; the whole front is painted
+    // to be kept free.
+    let mesh = Mesh::from_triangle_soup(cuboid([12.0, -5.0, -1.0], [14.0, 5.0, 5.0]));
+    let front = [
+        [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 0.0, 10.0]],
+        [[0.0, 0.0, 0.0], [20.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
+    ];
+    for seam in [
+        Seam::Aligned,
+        Seam::AlignedBack,
+        Seam::Back,
+        Seam::Nearest,
+        Seam::Random,
+    ] {
+        for (kind, least, most) in [
+            (PreciseSeam::Center, 13.0, 13.0),
+            (PreciseSeam::Left, 12.0, 12.0),
+            (PreciseSeam::Right, 14.0, 14.0),
+            (PreciseSeam::Enforced, 12.0, 14.0),
+        ] {
+            let helpers = [SeamHelper { kind, mesh: &mesh }];
+            let objects = [SeamObject {
+                lift: 0.0,
+                min: Point2::from_mm(0.0, 0.0),
+                max: Point2::from_mm(20.0, 20.0),
+                centre: Point2::from_mm(10.0, 10.0),
+                mesh: None,
+                parts: &[],
+                alone: true,
+                enforcers: &[],
+                blockers: &front,
+                helpers: &helpers,
+                seam: None,
+                part_joints: None,
+            }];
+            let scene = SeamScene {
+                objects: &objects,
+                ..SeamScene::default()
+            };
+            let plan = Plan::new(&layers, &groups, &settings(seam), &scene);
+            assert_eq!(plan.troubles, Troubles::default());
+            for (at, layer) in layers.iter().enumerate() {
+                let wall = layer.loops.first().unwrap();
+                let nozzle = Some(Point2::from_mm(0.0, 20.0));
+                let placed = plan.place(at, wall, false, nozzle, false).unwrap();
+                let Point2 { x, y } = placed.start;
+                let (x, y) = (x as f64 * 1e-6, y as f64 * 1e-6);
+                assert!(
+                    x > least - 2e-3 && x < most + 2e-3 && (y - 0.21).abs() < 1e-3,
+                    "{seam:?} {kind:?} {x} {y}"
+                );
+            }
+        }
     }
 }
 

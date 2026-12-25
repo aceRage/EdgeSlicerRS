@@ -320,8 +320,10 @@ pub(crate) fn middle(label: &ObjectLabel) -> Point2 {
 
 /// The copy a point printed belongs to: of the copies whose outline holds
 /// it, the smallest, so a copy stood inside another's outline is told
-/// from it; failing all, the one whose middle is nearest. Each copy's
-/// toolpaths lie over its own outline, so this finds whose they are.
+/// from it; failing all, the one whose outline is nearest, not whose
+/// middle is: outlines are thinned, so a wall may lie just outside its
+/// own, and a brim or a support does. Each copy's walls and fill lie over
+/// its own outline, so this finds whose they are.
 pub(crate) fn owner(labels: &[ObjectLabel], point: Point2) -> usize {
     let holding = (labels.iter().enumerate())
         .filter(|(_, label)| in_hull(&label.hull, point))
@@ -329,12 +331,9 @@ pub(crate) fn owner(labels: &[ObjectLabel], point: Point2) -> usize {
         .map(|(at, _)| at);
     holding.unwrap_or_else(|| {
         (labels.iter().enumerate())
-            .min_by_key(|(at, label)| {
-                let m = middle(label);
-                let (dx, dy) = ((m.x - point.x) as i128, (m.y - point.y) as i128);
-                (dx * dx + dy * dy, *at)
-            })
-            .map_or(0, |(at, _)| at)
+            .map(|(at, label)| (away(&label.hull, point), at))
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map_or(0, |(_, at)| at)
     })
 }
 
@@ -549,8 +548,15 @@ mod tests {
             label("c", 2, 3, [80.0, 10.0]),
         ];
         assert_eq!(owner(&labels, Point2::from_mm(41.0, 12.0)), 1);
-        // Outside every outline: the nearest middle.
+        // Outside every outline: the nearest one, not the nearest middle.
         assert_eq!(owner(&labels, Point2::from_mm(70.0, 30.0)), 2);
+        let mut long = label("long", 3, 4, [50.0, 50.0]);
+        long.hull = [(0.0, 45.0), (100.0, 45.0), (100.0, 55.0), (0.0, 55.0)]
+            .map(|(x, y)| Point2::from_mm(x, y))
+            .to_vec();
+        let beside = [long, label("small", 4, 5, [107.0, 50.0])];
+        assert_eq!(owner(&beside, Point2::from_mm(100.3, 50.0)), 0);
+        assert_eq!(owner(&beside, Point2::from_mm(101.8, 50.0)), 1);
         // From the tower, taken backwards: the copy nearest the tower
         // last, wherever the tower stands (not from the first plate's
         // corner, where the reference's unscaled `wt_pos` started it
