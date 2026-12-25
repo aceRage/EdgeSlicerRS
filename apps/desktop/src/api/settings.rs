@@ -45,6 +45,7 @@ mod needs;
 mod nozzle_page;
 mod printer_rules;
 mod rules;
+pub(super) mod support_groups;
 pub(super) mod support_sets;
 
 use std::{

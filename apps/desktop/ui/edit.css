@@ -345,3 +345,33 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-font-sample { height: 20px; display: flex; align-items: center; justify-content: flex-end; overflow: hidden; }
 .text-font-sample .text-sample { height: 18px; max-width: 120px; fill: currentColor; }
 .text-skipped { margin: 0; font-size: var(--size-small); }
+
+/* A part's support group after its name, and the window "Support groups"
+   (support-groups.js), which leaves the object list free. */
+.obj-group { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: var(--size-small); }
+.groups-panel {
+  position: absolute;
+  z-index: calc(var(--z-overlay) + 1);
+  left: var(--stage-left);
+  right: var(--stage-inset);
+  bottom: calc(var(--stage-inset) + var(--control-m) + var(--space-3));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 1040px;
+  max-height: min(420px, calc(100% - 140px));
+  margin-inline: auto;
+  padding: var(--space-3);
+}
+.groups-panel h3 { margin: 0; }
+.groups-panel .set-note { margin: 0; }
+.groups-panel > .table-scroll { flex: 0 1 auto; min-height: 72px; overflow: auto; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); }
+.groups-panel .data-table { min-width: 860px; }
+.groups-panel .data-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.groups-panel .data-table td input { width: 100%; height: var(--control-s); }
+.groups-panel .data-table tr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.groups-notices { overflow-y: auto; color: var(--warn); font-size: var(--size-label); }
+.groups-notices:empty { display: none; }
+.groups-notices p { margin: 0 0 2px; overflow-wrap: anywhere; }
+.groups-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.groups-foot .grow { flex: 1; }

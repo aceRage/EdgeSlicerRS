@@ -372,10 +372,11 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .printer-head > button.tool + button.tool { margin-left: calc(-1 * var(--space-1)); }
 
 /* ---- support sets (support-sets.js) ---- */
-.set-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.set-row > .lb { flex: 1; min-width: 0; }
+.set-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) 2px; min-width: 0; }
+.set-row > .lb { flex: 1 1 100%; min-width: 0; }
 .set-row > button { flex: none; }
-.set-row > .lb + button { margin: 0 2px; }
+.set-row > .lb + button { margin-right: 2px; }
+.set-row > button:last-child { margin-left: auto; }
 .set-note { margin: 2px 0 0; color: var(--text-3); font-size: var(--size-label); overflow-wrap: anywhere; }
 .set-note.warns { color: var(--warn); }
 .set-note[hidden], .support-set[hidden] { display: none; }

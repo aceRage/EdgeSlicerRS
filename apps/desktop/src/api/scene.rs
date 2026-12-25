@@ -692,6 +692,8 @@ impl Session {
                             // Whether it is a text the Text tool edits.
                             "text": part.text.is_some(),
                             "settings": own_count(&part.settings(), ItemKind::Part),
+                            // Its support group, shown after its name.
+                            "group": super::settings::support_groups::group_of(part.kind, &part.settings()),
                             "errors": super::mesh::errors_json(&object.shape().part_errors()[at]),
                         })
                     }).collect::<Vec<_>>(),

@@ -744,6 +744,50 @@ No problems found	GUI/EditGCodeDialog.cpp:405
 %1% error(s), %2% warning(s). Line %3%: %4%	GUI/EditGCodeDialog.cpp:409
 Click to go to the first problem. Saving is never blocked.	GUI/EditGCodeDialog.cpp:413
 
+# Support groups (support-groups.js, src/api/settings/support_groups.rs).
+%1% (modified)	GUI/SupportGroupsDialog.cpp:352
+%1% modifiers	GUI/SupportGroupsDialog.cpp:182
+%1% parts	GUI/SupportGroupsDialog.cpp:180
+1 modifier	GUI/SupportGroupsDialog.cpp:182
+1 part	GUI/SupportGroupsDialog.cpp:180
+Apply to Groups	GUI/SupportSetEditDialog.cpp:134
+Assign the selection to a named support group. On a modifier, the group's support interface is printed where the modifier covers the supported surface	GUI/GUI_Factories.cpp:2050
+Create a group named after the set and write its resolved values onto the selection	GUI/GUI_Factories.cpp:2023
+Create a support group seeded with the object's current support settings	GUI/GUI_Factories.cpp:2028
+Delete the group: its parts go back to the object's own support settings and its modifiers stop acting on supports	GUI/SupportGroupsDialog.cpp:252
+Group "%1%" asks for a soluble interface, so this whole object uses a 0 mm top Z distance.	GUI/SupportGroupsDialog.cpp:428
+Group "%1%" asks for interface filament %2%, which is not loaded on this printer.	GUI/SupportGroupsDialog.cpp:432
+Group "%1%" references a support set that is not on this machine. Its values still apply - they live on the parts.	GUI/SupportGroupsDialog.cpp:424
+Groups	GUI/Tab.cpp:5152
+Interface filament	GUI/SupportGroupsDialog.cpp:211
+Interface layer count is object-wide for classic tree supports; use organic trees or normal supports for per-group interface layers.	GUI/SupportGroupsDialog.cpp:439
+Interface layers	GUI/SupportGroupsDialog.cpp:213
+Interface spacing	GUI/SupportGroupsDialog.cpp:215
+Load an object first: support groups are made from an object's parts.	GUI/Tab.cpp:5064
+Make a new group out of the parts or modifiers selected in the object list	GUI/SupportGroupsDialog.cpp:246
+Members	GUI/SupportGroupsDialog.cpp:210
+Name and edit this object's support groups	GUI/GUI_Factories.cpp:2470
+New group from support set	GUI/GUI_Factories.cpp:2022
+New group	GUI/GUI_Factories.cpp:2027
+None (object settings)	GUI/GUI_Factories.cpp:1974
+On Save, also update every support group that uses this set	GUI/SupportSetEditDialog.cpp:141
+Open the Support groups window for the selected object	GUI/Tab.cpp:5153
+Open the Support groups window for this object	GUI/GUI_Factories.cpp:2042
+Put the selection in the support group "%1%"	GUI/GUI_Factories.cpp:1986
+Re-apply set	GUI/SupportGroupsDialog.cpp:254
+Rename the selected group; you can also edit the name in the list	GUI/SupportGroupsDialog.cpp:249
+Saved changes to "%1%" and applied them to the groups that use it.	GUI/Tab.cpp:5019
+Select members	GUI/SupportGroupsDialog.cpp:257
+Select this group's parts and modifiers in the object list	GUI/SupportGroupsDialog.cpp:258
+Support group	GUI/GUI_Factories.cpp:1961
+Support groups of "%1%". A group's values live on its parts, so the project keeps them; the name is only a label.	GUI/SupportGroupsDialog.cpp:363
+Support groups	GUI/SupportGroupsDialog.cpp:100
+Support groups...	GUI/GUI_Factories.cpp:2041
+Take the selection out of its support group: parts follow the object's own support settings again, and a modifier stops acting on supports	GUI/GUI_Factories.cpp:1975
+This object already has a group called "%1%".	GUI/SupportGroupsDialog.cpp:483
+This object is gone. Close this window and open it again from another object.	GUI/SupportGroupsDialog.cpp:286
+Write the saved support set of the same name onto this group's parts again	GUI/SupportGroupsDialog.cpp:255
+
 # Support sets (support-sets.js, src/api/settings/support_sets.rs).
 No soluble filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:140
 No %1% filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:155
@@ -1197,3 +1241,5 @@ The number of the filament of each layer in turn, such as 1112. Numbers of two d
 # (src/api/paint/overhang_rule.rs): the C++'s words go on to name "By layer
 # (before slicing)", which is not here.
 Not shown by a face angle: bridges, sharp tails, overhangs dropped for being small, supports from the build plate only and convex corners.
+# A support group with modifiers (src/api/settings/support_groups.rs).
+Group "%1%" has modifiers, which do not act on supports here yet: what they cover keeps the support settings of its part.

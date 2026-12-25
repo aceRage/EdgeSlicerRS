@@ -27,7 +27,7 @@ use super::{
     filaments::FilamentChoices,
     lock, needed,
     scene::{Stage, kind_of},
-    settings::items,
+    settings::{items, support_groups},
     text, whole,
 };
 
@@ -1483,8 +1483,12 @@ impl Session {
                 let kind = needed(args, "kind")?;
                 let kind = kind_of(kind)
                     .ok_or_else(|| format!("there is no kind of part named {kind}"))?;
+                let (object, parts) = (whole(args, "object")?, ids(args, "parts")?);
+                if !matches!(kind, PartKind::Normal | PartKind::Modifier) {
+                    support_groups::leave(model, bed, object, &parts)?;
+                }
                 model
-                    .set_part_kind(bed, whole(args, "object")?, &ids(args, "parts")?, kind)
+                    .set_part_kind(bed, object, &parts, kind)
                     .map_err(failed)?;
                 outcome.name = "Change part type".into();
             }
@@ -1810,16 +1814,30 @@ impl Session {
         } else {
             (None, None)
         };
-        let mut outcome = Self::apply(
-            &mut model,
-            bed.as_ref(),
-            stage.plate,
-            args,
-            added.as_ref(),
-            &leave,
-            global.as_ref(),
-            arrange.as_ref(),
-        )?;
+        let op = needed(args, "op")?;
+        let mut outcome = if support_groups::OPS.contains(&op) {
+            let global = self.items_global(stage.id)?;
+            let sets = self.support_sets_kept();
+            let (name, note) =
+                support_groups::apply(&mut model, bed.as_ref(), op, args, &global, &sets)?;
+            Outcome {
+                name: name.unwrap_or_default().to_owned(),
+                note,
+                unchanged: name.is_none(),
+                ..Outcome::default()
+            }
+        } else {
+            Self::apply(
+                &mut model,
+                bed.as_ref(),
+                stage.plate,
+                args,
+                added.as_ref(),
+                &leave,
+                global.as_ref(),
+                arrange.as_ref(),
+            )?
+        };
         if outcome.unchanged {
             return self.edited(
                 stage.id,

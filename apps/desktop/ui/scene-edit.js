@@ -668,6 +668,8 @@
         null,
         [`${t('Clone')} Ctrl+K`, () => this.clone([...selection])],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
+        // GUI_Factories.cpp `create_extra_object_menu`.
+        [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
         // GUI_Factories.cpp `append_menu_item_per_object_settings`.
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
@@ -728,7 +730,9 @@
     // `part_menu`). What the model cannot do yet is left out:
     // "Separate", "Reload from disk" and the rest (UI_PARITY.md,
     // section 13).
-    partMenu(x, y) {
+    async partMenu(x, y) {
+      // Read from their folder each time, as the reference does.
+      const sets = await window.SupportGroups.sets();
       const items = this.partItems();
       const data = this.data();
       if (!items.length || !data) return;
@@ -793,6 +797,7 @@
           ],
         }]);
       }
+      menu.push(...window.SupportGroups.menuItem(object, items, sets));
       this.host.menu(x, y, menu);
     },
 

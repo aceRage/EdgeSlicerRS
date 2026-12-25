@@ -206,6 +206,8 @@
       const name = el('button', { type: 'button', className: 'obj-name', title: `${label}\n${kind}` }, icon(KIND_ICONS[part.kind] || KIND_ICONS.part), el('span', { className: 'obj-label', textContent: label }));
       const warn = GL.meshTools ? GL.meshTools.warning(part.errors) : null;
       if (warn) name.prepend(warn);
+      const badge = window.SupportGroups.badge(part);
+      if (badge) name.append(badge);
       const node = el('div', { className: `obj-row child part${part.kind === 'part' ? '' : ' helper'}` }, this.named(name, part.settings, { object: row.object.id, part: part.id }), el('span'));
       name.addEventListener('click', (event) => this.pick(node, event));
       name.addEventListener('dblclick', () => this.renamePart(row.object.id, part.id));
@@ -386,6 +388,7 @@
     // Shows which rows are selected, without drawing them anew.
     mark() {
       if (!this.node || !GL.edit) return;
+      window.SupportGroups.refresh();
       const selection = GL.edit.stage.selection();
       const parts = GL.edit.stage.parts();
       // A height range stays selected while its object alone is.
