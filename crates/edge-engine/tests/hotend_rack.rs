@@ -196,11 +196,35 @@ fn what_is_not_done_is_said() {
             "{said}"
         );
     }
-    let (_, notes) = sliced(2, r#"{"enable_pre_heating": "1"}"#).unwrap();
-    assert!(
-        notes
-            .iter()
-            .any(|note| note.starts_with("enable_pre_heating")),
-        "{notes:?}"
-    );
+}
+
+/// With `enable_pre_heating`, on in the presets, a hotend cools in the rack
+/// and is back at its temperature for its filament's next turn, by lines
+/// that name the filament; none is slipped into the change G-code.
+#[test]
+fn an_idle_hotend_cools_in_the_rack_and_is_heated_ahead() {
+    let (gcode, notes) = sliced(2, r#"{"enable_pre_heating": "1"}"#).unwrap();
+    let said = notes.iter().any(|note| note.contains("pre_heating"));
+    assert!(!said, "{notes:?}");
+    let (mut cooled, mut heated, mut changing) = ([0; 2], [0; 2], false);
+    for line in gcode.lines() {
+        match line {
+            "; FilamentChangeGCodeStart" => changing = true,
+            "; FilamentChangeGCodeEnd" => changing = false,
+            _ => {}
+        }
+        let Some((words, _)) =
+            (line.strip_prefix("M104 I")).and_then(|rest| rest.split_once(" ;Multi extruder pre "))
+        else {
+            continue;
+        };
+        assert!(!changing, "{line}");
+        let filament = usize::from(words.starts_with('1'));
+        match words.ends_with(" N0 C") {
+            true => cooled[filament] += 1,
+            false => heated[filament] += 1,
+        }
+    }
+    assert!(cooled.iter().all(|times| *times > 1), "{cooled:?}");
+    assert!(heated.iter().all(|times| *times > 1), "{heated:?}");
 }

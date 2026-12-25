@@ -23,12 +23,15 @@
 //! with no time to cool any further, is heated at once, where the reference
 //! writes no heating at all.
 //!
-//! Not done: the rack hotends of the H3C (`handle_hotend_as_extruder`; its
-//! second pass with `hotend_cooling_rate_on_rack`), which the pipeline says,
-//! and, as nothing here reaches it, EdgeSlicer's
+//! The rack hotends of the H3C and P3C (`handle_hotend_as_extruder`) have a
+//! pass of their own ([`hotends`]).
+//!
+//! Not done, as nothing here reaches it: EdgeSlicer's
 //! support interface temperature, which the reference pre-heats an idle
 //! nozzle to (`Print::support_interface_temperatures`; not a setting this
 //! engine follows).
+
+mod hotends;
 
 use edge_config::{ConfigError, Settings};
 
@@ -46,6 +49,18 @@ pub struct PreHeating {
     /// `hotend_heating_rate` at the extruder's variant; 2 for none or 0.
     pub cooling_rate: Vec<f64>,
     pub heating_rate: Vec<f64>,
+    /// Where rack hotends count as extruders
+    /// (`Settings::hotends_as_extruders`): the rate a hotend cools at in the
+    /// rack (`hotend_cooling_rate_on_rack`, `hotend_cooling_rate` without
+    /// it).
+    pub hotends: bool,
+    pub rack_cooling_rate: Vec<f64>,
+    /// Per filament there: what its hotend idles no colder than
+    /// (`min_temperature_when_ec`), whether its hotend is heated ahead
+    /// (`filament_pre_heating_enabled`) and whether it is PVA.
+    pub idle_floor: Vec<f64>,
+    pub heated_ahead: Vec<bool>,
+    pub brittle: Vec<bool>,
     /// Per extruder: the hotend a temperature line names
     /// (`physical_extruder_map`), its nozzle count
     /// (`extruder_max_nozzle_count`) and whether it is a Bowden one
@@ -65,14 +80,19 @@ pub struct PreHeating {
 }
 
 impl PreHeating {
-    /// The pass's settings on a Bambu Lab printer of two nozzles or more
+    /// The pass's settings on a Bambu Lab printer of two nozzles or more, or
+    /// of rack hotends that count as extruders,
     /// with `enable_pre_heating` on (`pre_cooling_active`); none otherwise.
     pub fn from_settings(settings: &Settings, bambu: bool) -> Result<Option<Self>, ConfigError> {
         let floats = |key: &str| -> Result<Vec<Option<f64>>, ConfigError> {
             Ok(settings.floats(key)?.unwrap_or_default())
         };
         let nozzles = floats("nozzle_diameter")?;
-        if !bambu || settings.flag("enable_pre_heating")? != Some(true) || nozzles.len() < 2 {
+        let hotends = settings.hotends_as_extruders()?;
+        if !bambu
+            || settings.flag("enable_pre_heating")? != Some(true)
+            || (nozzles.len() < 2 && !hotends)
+        {
             return Ok(None);
         }
         let filaments = settings
@@ -108,6 +128,12 @@ impl PreHeating {
         };
         let cooling_rates = floats("hotend_cooling_rate")?;
         let heating_rates = floats("hotend_heating_rate")?;
+        let rack_rates = floats("hotend_cooling_rate_on_rack")?;
+        let floors = floats("min_temperature_when_ec")?;
+        let ahead = settings
+            .texts("filament_pre_heating_enabled")
+            .unwrap_or_default();
+        let materials = settings.texts("filament_type").unwrap_or_default();
         let physical = floats("physical_extruder_map")?;
         let counts = floats("extruder_max_nozzle_count")?;
         let rate = |r: f64| if r > 0.0 { r } else { 2.0 };
@@ -130,6 +156,26 @@ impl PreHeating {
                 .collect(),
             heating_rate: (0..nozzles.len())
                 .map(|e| rate(variant_value(&heating_rates, e)))
+                .collect(),
+            hotends,
+            rack_cooling_rate: (0..nozzles.len())
+                .map(|e| {
+                    let own = variant_value(&cooling_rates, e);
+                    let parked = match rack_rates.is_empty() {
+                        true => own,
+                        false => variant_value(&rack_rates, e),
+                    };
+                    if parked > 0.0 { parked } else { rate(own) }
+                })
+                .collect(),
+            idle_floor: (0..filaments)
+                .map(|f| at(&floors, f, 0.0).max(0.0))
+                .collect(),
+            heated_ahead: (0..filaments)
+                .map(|f| !(ahead.get(f)).is_some_and(|on| matches!(on.trim(), "0" | "false")))
+                .collect(),
+            brittle: (0..filaments)
+                .map(|f| materials.get(f).is_some_and(|kind| kind.trim() == "PVA"))
                 .collect(),
             physical: (0..nozzles.len())
                 .map(|e| {
@@ -251,7 +297,8 @@ impl ExtruderBlock {
     }
 }
 
-/// An idle stretch of one extruder (`ExtruderFreeBlock`).
+/// An idle stretch of one extruder (`ExtruderFreeBlock`), or where rack
+/// hotends count as extruders of one filament, whose number `extruder` is.
 #[derive(Clone, Copy, Debug)]
 struct FreeBlock {
     lower: usize,
@@ -372,8 +419,12 @@ impl Usage {
             match tag {
                 " MACHINE_START_GCODE_END" => self.start_end = line,
                 " MACHINE_END_GCODE_START" => self.end_start = line,
-                " SKIPPABLE_START" => self.skippable.push((line, 0)),
-                " SKIPPABLE_END" => {
+                // The change G-code too, marked where rack hotends count as
+                // extruders.
+                " SKIPPABLE_START" | " FilamentChangeGCodeStart" => {
+                    self.skippable.push((line, 0));
+                }
+                " SKIPPABLE_END" | " FilamentChangeGCodeEnd" => {
                     if let Some(last) = self.skippable.last_mut() {
                         last.1 = line;
                     }
@@ -464,12 +515,12 @@ impl Usage {
     }
 }
 
-/// The idle stretches from the filament blocks, where no nozzle changes
-/// (`build_by_filament_blocks`).
-fn by_filament_blocks(usage: &Usage) -> Vec<FreeBlock> {
+/// The idle stretches from the filament blocks, where no nozzle changes,
+/// of each `chain` of them (`build_by_filament_blocks`).
+fn by_filament_blocks(usage: &Usage, chain: impl Fn(&FilamentBlock) -> i32) -> Vec<FreeBlock> {
     let mut per: std::collections::BTreeMap<i32, Vec<FilamentBlock>> = Default::default();
     for block in &usage.filament_blocks {
-        per.entry(block.extruder).or_default().push(*block);
+        per.entry(chain(block)).or_default().push(*block);
     }
     let start = FilamentBlock {
         filament: -1,
@@ -605,9 +656,12 @@ pub(crate) fn plan(
         } else {
             group.nozzle_of(filament)
         };
-        let Some(extruder) = group.extruder_of_nozzle(nozzle).map(|e| e as i32) else {
+        let Some(mut extruder) = group.extruder_of_nozzle(nozzle).map(|e| e as i32) else {
             continue;
         };
+        if params.hotends {
+            extruder = nozzle;
+        }
         let mut seconds = 0.0;
         if extruder != current_extruder && current_extruder != -1 {
             seconds += params.switch_time;
@@ -634,7 +688,12 @@ pub(crate) fn plan(
         return out;
     }
     let free = if usage.extruder_blocks.len() <= 1 {
-        by_filament_blocks(&usage)
+        by_filament_blocks(&usage, |block| match params.hotends {
+            true => block.filament,
+            false => block.extruder,
+        })
+    } else if params.hotends {
+        hotends::by_filament_chains(&usage)
     } else {
         by_extruder_blocks(&usage)
     };
@@ -744,9 +803,16 @@ impl Injector<'_> {
         for blocks in per.values() {
             for (index, block) in blocks.iter().enumerate() {
                 let is_end = index + 1 == blocks.len();
-                let pre_cooling = true;
-                let pre_heating = !is_end;
-                let current = f64::from(self.temperature(block.last_filament, true, false));
+                // A rack hotend is not cooled right after the start G-code,
+                // and is cold before its first use.
+                let pre_cooling = !p.hotends || index > 0;
+                let ahead = usize::try_from(block.next_filament)
+                    .is_ok_and(|next| p.heated_ahead.get(next) == Some(&false));
+                let pre_heating = !is_end && !(p.hotends && ahead);
+                let current = match p.hotends && block.last_filament == -1 {
+                    true => 0.0,
+                    false => f64::from(self.temperature(block.last_filament, true, false)),
+                };
                 let mut target = f64::from(self.temperature(
                     block.next_filament,
                     false,
@@ -756,7 +822,11 @@ impl Injector<'_> {
                     let print = f64::from(self.temperature(block.next_filament, false, false));
                     target = target.min(print - offset);
                 }
-                self.inject(out, block, current, target, pre_cooling, pre_heating);
+                let inject = match p.hotends {
+                    true => Self::inject_hotend,
+                    false => Self::inject,
+                };
+                inject(self, out, block, current, target, pre_cooling, pre_heating);
             }
         }
     }
@@ -993,6 +1063,7 @@ mod tests {
             switch_time: 5.6,
             load_time: 26.0,
             unload_time: 26.0,
+            ..PreHeating::default()
         }
     }
 
@@ -1194,5 +1265,181 @@ mod tests {
         assert_eq!(apart[0].1, apart[1].1);
         assert_eq!(slipped(["A", "B", "C"], true).len(), 1);
         assert_eq!(slipped(["A", "A", "A"], false).len(), 1);
+    }
+
+    /// The H3C's file in two filaments, a hotend each: `rows` lines of one
+    /// second to a turn, `turns` of them.
+    fn turns(turns: usize, rows: usize, ramming: bool) -> (String, Vec<f64>) {
+        let mut text = String::from("T0\n; MACHINE_START_GCODE_END\n;VT0\n");
+        let mut row = 0;
+        for turn in 0..turns {
+            text += "; CHANGE_LAYER\n; CHANGE_LAYER\n";
+            for _ in 0..rows {
+                row += 1;
+                text += &format!("G1 X{row} E1\n");
+            }
+            if turn + 1 < turns {
+                let (old, new) = (turn % 2, (turn + 1) % 2);
+                let marks = format!("OF{old} NF{new} ON{old} NN{new}\n");
+                text += &format!("; NOZZLE_CHANGE_START {marks}");
+                if ramming {
+                    text += "G1 X0 E2\nG1 X1 E2\n";
+                }
+                text += &format!("; NOZZLE_CHANGE_END {marks}; FilamentChangeGCodeStart\n");
+                text += &format!("G1 Z9\nT{new}\nG1 Z8\n; FilamentChangeGCodeEnd\n");
+            }
+        }
+        text += "; MACHINE_END_GCODE_START\nG1 Z50\n";
+        let time = |line: &str| if line.starts_with("G1") { 1.0 } else { 0.0 };
+        let by_line = text.lines().map(time).collect();
+        (text, by_line)
+    }
+
+    fn rack() -> (PreHeating, NozzleMap) {
+        let params = PreHeating {
+            cooling_rate: vec![2.0],
+            heating_rate: vec![4.0],
+            physical: vec![0],
+            nozzle_count: vec![8],
+            bowden: vec![false],
+            hotends: true,
+            rack_cooling_rate: vec![0.5],
+            idle_floor: vec![0.0, 0.0],
+            heated_ahead: vec![true, true],
+            brittle: vec![false, false],
+            switch_time: 0.0,
+            load_time: 0.0,
+            unload_time: 0.0,
+            ..params()
+        };
+        let map = NozzleMap {
+            hotends: true,
+            extruders: vec![1, 1],
+            nozzles: vec![0, 1],
+            ..NozzleMap::default()
+        };
+        (params, map)
+    }
+
+    /// The lines slipped in, each after the line of the file it follows.
+    fn slipped(text: &str, by_line: &[f64], params: &PreHeating, map: &NozzleMap) -> Vec<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        (plan(text, by_line, params, map).into_iter())
+            .map(|(line, added)| format!("{}> {}", lines[line], added.concat().replace('\n', "|")))
+            .collect()
+    }
+
+    /// Rack hotends that count as extruders idle by filament: each cools at
+    /// the rack's rate from in front of the change, is back at its
+    /// temperature for its next turn, and is left to cool after its last;
+    /// one not used yet is heated from cold.
+    #[test]
+    fn a_rack_hotend_idles_from_its_filaments_turn_to_the_next() {
+        let (params, map) = rack();
+        let (text, by_line) = turns(4, 60, false);
+        let got = slipped(&text, &by_line, &params, &map);
+        // Filament 2 from cold: 210 of its 220 degrees, 52.5 s at 4 a second,
+        // but no delta on the first layers only.
+        assert!(
+            got[0].starts_with("G1 X") && got[0].contains("M632 S1 N R W|M104 I1 S210 N0 W"),
+            "{got:#?}"
+        );
+        let cooled: Vec<&String> = got.iter().filter(|line| line.contains(" N0 C ")).collect();
+        assert!(
+            cooled
+                .iter()
+                .all(|line| line.starts_with("; NOZZLE_CHANGE_END")),
+            "{got:#?}"
+        );
+        assert_eq!(cooled.len(), 3, "{got:#?}");
+        // About 57 s at half a degree a second.
+        assert!(cooled[0].contains("|M104 I0 S19"), "{got:#?}");
+        assert!(cooled[2].contains("|M104 I0 S0 "), "{got:#?}");
+        let heated = got.iter().filter(|line| line.contains(" N0 W ")).count();
+        assert_eq!(heated, 3, "{got:#?}");
+        assert!(got.iter().all(|line| !line.starts_with("G1 Z")), "{got:#?}");
+        // No colder than the filament may idle.
+        let warm = PreHeating {
+            idle_floor: vec![205.0, 80.0],
+            ..params.clone()
+        };
+        let got = slipped(&text, &by_line, &warm, &map);
+        assert!(
+            got.iter().any(|line| line.contains("M104 I0 S205 N0 C")),
+            "{got:#?}"
+        );
+        assert!(
+            !got.iter().any(|line| line.contains(" S0 N0 C")),
+            "{got:#?}"
+        );
+        // A filament that is not to be heated ahead cools for as long as it
+        // idles.
+        let left = PreHeating {
+            heated_ahead: vec![false, true],
+            ..params.clone()
+        };
+        let got = slipped(&text, &by_line, &left, &map);
+        assert!(
+            !got.iter().any(|line| line.contains("M104 I0 S210 N0 W")),
+            "{got:#?}"
+        );
+        assert!(
+            got.iter().any(|line| line.contains("M104 I0 S189 ")),
+            "{got:#?}"
+        );
+        // Without a tower there are no marks: from the change on.
+        let bare: String = (text.split_inclusive('\n'))
+            .filter(|line| !line.starts_with("; NOZZLE_CHANGE"))
+            .collect();
+        let by_line: Vec<f64> = (bare.lines())
+            .map(|line| f64::from(u8::from(line.starts_with("G1"))))
+            .collect();
+        let got = slipped(&bare, &by_line, &params, &map);
+        let changes = got
+            .iter()
+            .filter(|line| line.contains("M104 I0 S19"))
+            .count();
+        assert_eq!(changes, 1, "{got:#?}");
+        assert!(got.iter().all(|line| !line.starts_with("G1 Z")), "{got:#?}");
+    }
+
+    /// Cooled while it rams, and by its own rate; PVA all the way whatever
+    /// the ramming takes, with the fan on. With no time left it is heated
+    /// again at once.
+    #[test]
+    fn a_rack_hotend_cools_while_it_rams() {
+        let (params, map) = rack();
+        let (text, by_line) = turns(3, 60, true);
+        let params = PreHeating {
+            pre_cooling: vec![180, 180],
+            ..params
+        };
+        let got = slipped(&text, &by_line, &params, &map);
+        // Two moves of a second at 2 degrees a second.
+        let ram = |got: &[String]| {
+            (got.iter())
+                .find(|line| line.contains("post extrusion"))
+                .unwrap()
+                .clone()
+        };
+        assert!(ram(&got).contains("M104 I0 S216 N0 C"), "{got:#?}");
+        assert!(!ram(&got).contains("M106"), "{got:#?}");
+        let pva = PreHeating {
+            brittle: vec![true, false],
+            ..params.clone()
+        };
+        let got = slipped(&text, &by_line, &pva, &map);
+        assert!(ram(&got).contains("M104 I0 S180 N0 C"), "{got:#?}");
+        assert!(ram(&got).contains("|M106 S255 ;"), "{got:#?}");
+        // Two seconds away: 40 degrees take ten.
+        let (text, by_line) = turns(3, 2, true);
+        let got = slipped(&text, &by_line, &pva, &map);
+        let heated = got
+            .iter()
+            .position(|line| line.contains("M104 I0 S210 N0 W"));
+        let cooled = got
+            .iter()
+            .position(|line| line.contains("M104 I0 S180 N0 C"));
+        assert!(heated > cooled && cooled.is_some(), "{got:#?}");
     }
 }

@@ -6440,16 +6440,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         &settings, &printed, tower_on,
     )?);
     if tools.len() > 1
-        && settings.hotends_as_extruders()?
-        && settings.flag("enable_pre_heating")? == Some(true)
-    {
-        order_notes.push(
-            "enable_pre_heating \"1\": not followed on a printer whose rack hotends count as \
-             extruders (H3C, P3C); each hotend is heated at its change, which takes longer"
-                .to_owned(),
-        );
-    }
-    if tools.len() > 1
         && let Some(kind) = settings.text("toolchange_ordering")
         && kind != "default"
         && kind != "cyclic"

@@ -749,20 +749,12 @@ mod tests {
             "filament_nozzle_map",
             "filament_pre_cooling_temperature",
             "filament_pre_cooling_temperature_nc",
-            // PreCoolingInjector.cpp l.126, l.205: with enable_pre_heating,
-            // on Bambu printers of two extruders or rack hotends.
-            "filament_pre_heating_enabled",
             "filament_preheat_temperature_delta",
             "filament_retract_length_nc",
             "filament_volume_map",
             "group_algo_with_time",
             "hotend_cooling_rate",
-            "hotend_cooling_rate_on_rack",
             "hotend_heating_rate",
-            // How far an idle hotend of the H3C's rack may cool
-            // (PreCoolingInjector.cpp l.948; 80 on the P3C's filaments),
-            // said with enable_pre_heating there; an H2D does not read it.
-            "min_temperature_when_ec",
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",

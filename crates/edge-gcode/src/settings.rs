@@ -685,7 +685,8 @@ pub struct PrintSettings {
     /// (`time_lapse_gcode`; GCode.cpp `process_layer`).
     pub time_lapse: Option<(String, Timelapse)>,
     /// The idle nozzle's pre-cooling and pre-heating of a Bambu Lab printer
-    /// of two nozzles (`enable_pre_heating`; GCode/PreCoolingInjector.cpp):
+    /// of two nozzles, or of a rack whose hotends count as extruders
+    /// (`enable_pre_heating`; GCode/PreCoolingInjector.cpp):
     /// done where the plate's filaments are grouped onto its nozzles.
     pub pre_heating: Option<crate::pre_heating::PreHeating>,
     /// How many tools the printer has.
@@ -2547,7 +2548,8 @@ fn physical_nozzle_properties(settings: &Settings) -> Option<String> {
 
 impl PrintSettings {
     /// Whether the idle nozzle is pre-cooled and pre-heated: on a Bambu Lab
-    /// printer of two nozzles with `enable_pre_heating`, where the plate's
+    /// printer of two nozzles, or of a rack whose hotends count as
+    /// extruders, with `enable_pre_heating`, where the plate's
     /// filaments were grouped onto the nozzles (PreCoolingInjector.cpp
     /// `pre_cooling_active`).
     pub(crate) fn pre_heats(&self) -> bool {

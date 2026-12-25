@@ -3156,8 +3156,14 @@ the time of the swap. On 34 plates of theirs (every nozzle size, 2 to 14
 filaments, with and without tower and side scrape) the changes, their order,
 the filament by kind of line and tool (0.1 mm; a tree support 0.6 %) and the
 commands of every change are the reference's, but that it changes to the
-first filament again after the prime line. Pre-heating and pre-cooling the
-hotends in the rack is not followed yet, and said; 2.85 mm filament and
+first filament again after the prime line. An idle hotend cools in the
+rack (`hotend_cooling_rate_on_rack`, no colder than
+`min_temperature_when_ec`) and is heated ahead of its filament's next turn
+(`crates/edge-gcode/src/pre_heating/hotends.rs`): the lines are the
+reference's within 1 °C (3 °C with ten filaments) on 38 plates, but for a
+heating at the end of a part, which on three falls on the other side of the
+part's end. A hotend cooled for its ramming that has no time left is heated
+at once, where the reference writes no heating. 2.85 mm filament and
 several filaments printed object by object are refused there. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
