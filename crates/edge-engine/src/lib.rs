@@ -40,6 +40,7 @@ mod followed;
 mod gcode_pictures;
 mod grouping;
 mod heatless_bed;
+mod held;
 mod holes;
 mod idle_modifiers;
 mod interface_temperature;

@@ -2875,6 +2875,16 @@ pub(crate) mod tests {
         ranges: Vec<edge_3mf::LayerRange>,
         process: &str,
     ) -> Sliced {
+        laid(loaded_two(cube, object, part, extra, ranges), process)
+    }
+
+    fn loaded_two(
+        cube: &dyn Fn(f32) -> Mesh,
+        object: &[(&str, &str)],
+        part: &[(&str, &str)],
+        extra: Vec<OwnVolume>,
+        ranges: Vec<edge_3mf::LayerRange>,
+    ) -> Loaded {
         let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
             list.iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -2890,7 +2900,7 @@ pub(crate) mod tests {
             cut: None,
         }];
         volumes.extend(extra);
-        let loaded = Loaded {
+        Loaded {
             pictures: Default::default(),
             bodies: vec![
                 edge_3mf::Body {
@@ -2947,8 +2957,7 @@ pub(crate) mod tests {
             lone: false,
             on_bed: false,
             custom_gcode: None,
-        };
-        laid(loaded, process)
+        }
     }
 
     /// The same two cubes with nothing set for either: known by their places
@@ -3831,6 +3840,56 @@ pub(crate) mod tests {
         assert!((to - (20.0 + grown / 2.0)).abs() < 1e-3, "{to}");
     }
 
+    /// A slab over a block, with a fin 0.12 mm thick under its edge that no
+    /// wall is laid in: the slab's walls hang over air there as they do
+    /// without the fin (LayerRegion.cpp `make_perimeters`,
+    /// `printable_slices`).
+    #[test]
+    fn a_fin_too_thin_to_be_printed_holds_no_wall_up() {
+        let over_air = |fin: Option<f32>| -> f64 {
+            let table = |x: f32| {
+                let mut soup = primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 1.0]);
+                soup.extend(primitives::cuboid([x, 0.0, 1.0], [x + 12.0, 10.0, 2.0]));
+                if let Some(thick) = fin {
+                    let from = x + 11.7;
+                    soup.extend(primitives::cuboid(
+                        [from, 0.0, 0.0],
+                        [from + thick, 10.0, 1.0],
+                    ));
+                }
+                Mesh::from_triangle_soup(soup)
+            };
+            let process = r#"{"wall_loops": "2", "wall_generator": "classic",
+                "layer_height": "0.2", "initial_layer_print_height": "0.2"}"#;
+            let sliced = two_of(&table, &[], &[], Vec::new(), Vec::new(), process);
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let (mut on, mut at, mut length) = (false, (0.0, 0.0), 0.0);
+            for line in text.lines() {
+                if let Some(name) = line.strip_prefix(";TYPE:") {
+                    on = name == "Overhang wall";
+                } else if line.starts_with("G1 ") {
+                    let word = |letter: char| {
+                        (line.split(' '))
+                            .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+                    };
+                    let to = (word('X').unwrap_or(at.0), word('Y').unwrap_or(at.1));
+                    if on && word('E').is_some_and(|fed| fed > 0.0) {
+                        length += (to.0 - at.0).hypot(to.1 - at.1);
+                    }
+                    at = to;
+                }
+            }
+            length
+        };
+        let without = over_air(None);
+        assert!(without > 40.0, "{without}");
+        let thin = over_air(Some(0.12));
+        assert!((thin - without).abs() < 0.05, "{thin} for {without}");
+        // One that is printed does.
+        let printed = over_air(Some(0.2));
+        assert!(printed < without - 20.0, "{printed} for {without}");
+    }
+
     /// The x of every extruding move of the G-code that says a height.
     fn heights_said(sliced: &Sliced) -> Vec<f64> {
         let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
@@ -4082,6 +4141,62 @@ pub(crate) mod tests {
         // The modifier's five layers, where its fill is the denser.
         assert_eq!(slowed("60%"), 5);
         assert_eq!(slowed("5%"), 0);
+    }
+
+    /// Layer.cpp `make_perimeters`: regions that share their walls are grown
+    /// by the safety offset to become one. A bar that sticks out of a block
+    /// at a slant meets it where no whole nanometre lies on its edge, and
+    /// what of the block it leaves is a hair off it: the walls went into
+    /// that crack and out again, right through the block. In a U1 plate of
+    /// such parts, 2143.6 mm of filament for the reference's 2130.8.
+    #[test]
+    fn walls_two_parts_share_do_not_go_in_between_them() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 1.0]))
+        };
+        let process = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "only_one_wall_top": "0", "detect_thin_wall": "0"}"#;
+        let length = |turn: f32, density: &str| -> f64 {
+            let (sin, cos) = turn.to_radians().sin_cos();
+            let turned =
+                |[x, y, z]: [f32; 3]| [17.0 + x * cos - y * sin, 5.0 + x * sin + y * cos, z];
+            let flat = primitives::cuboid([-6.0, -1.5, 0.0], [5.0, 1.5, 1.0]);
+            let bar = Mesh::from_triangle_soup(
+                flat.into_iter()
+                    .map(|own| own.map(turned))
+                    .collect::<Vec<_>>(),
+            );
+            let mut loaded = loaded_two(&block, &[], &[], Vec::new(), Vec::new());
+            loaded.bodies.push(edge_3mf::Body {
+                solid: bar.clone(),
+                part: Some((0, 1)),
+                ..loaded.bodies[1].clone()
+            });
+            loaded.own[0].volumes.push(OwnVolume {
+                placed: None,
+                kind: PartKind::Normal,
+                name: "bar".into(),
+                filament: Some(1),
+                settings: vec![("sparse_infill_density".into(), density.into())],
+                mesh: Mesh::default(),
+                cut: None,
+            });
+            let sliced = laid(loaded, process);
+            (sliced.walls_by.iter().flatten())
+                .flat_map(|walls| &walls.loops)
+                .map(|wall| {
+                    let points = &wall.polygon.points;
+                    (points.iter().zip(points.iter().cycle().skip(1)))
+                        .map(|(a, b)| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64) * 1e-6)
+                        .sum::<f64>()
+                })
+                .sum()
+        };
+        for turn in [7.0, 19.0, 23.0, 31.0, 37.0, 41.0] {
+            // As one region the two are joined as they are cut.
+            let (one, two) = (length(turn, "15%"), length(turn, "5%"));
+            assert!((one - two).abs() < 0.05, "at {turn}: {one} and {two}");
+        }
     }
 
     /// Where a modifier lies half over another, its two regions share their
