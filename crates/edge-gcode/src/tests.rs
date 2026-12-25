@@ -1112,6 +1112,20 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     assert_eq!(summary.retractions, 1);
     assert!(!text.contains("Z0.600"));
 
+    // On the way to a wall it retracts whatever it crosses: a wall that is
+    // no loop, down the middle of a thin part.
+    let wall: Vec<ExtrusionPath> = (fill.iter())
+        .map(|path| ExtrusionPath {
+            role: Role::Perimeter,
+            ..path.clone()
+        })
+        .collect();
+    let thin = [Layer {
+        paths: &wall,
+        ..layer[0]
+    }];
+    assert_eq!(print(&thin, &reduced).1.retractions, 2);
+
     // The same move with a hole in the way retracts as usual.
     let mut gap = Polygon {
         points: [(8.0, 3.0), (10.0, 3.0), (10.0, 5.0), (8.0, 5.0)]

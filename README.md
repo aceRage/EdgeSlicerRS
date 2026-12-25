@@ -1768,7 +1768,8 @@ Known gap: typed settings (values are text until a stage needs them).
     when it stays inside one piece of the layer that is neither a top
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
-    an overhanging wall.
+    an overhanging wall. A move to a wall always pulls the filament back,
+    to one that is no loop too, down the middle of a thin part.
     A move to a line of a support's body goes unretracted inside one
     island of support, dense layers and all, on any layer but those of a
     raft under its contact layer (`support_islands`); a move to a dense
@@ -4424,7 +4425,16 @@ being split differently, not these walls. Not a port of the whole of
   them among the loops by that rule and then by what is nearest
   (`getRegionOrder`). On `comb` with six walls 13 of 26 such lines went
   after the outer wall round them, on the U1, Centauri Carbon, X1C and H2D,
-  and none does now or in the reference.
+  and none does now or in the reference. Which of those that may be laid
+  is the nearest the reference takes from the first point each has from
+  the wall generator, where a loop is not begun: its seam is found later.
+  On `comb` with four walls on the Centauri Carbon travel is 2.75 m there
+  and 2.44 m here, the filament pulled back 99 times there and 100 here.
+- An inner wall behind a seam in an inward corner begins in its own corner
+  here. In the reference it misses it on such walls: the outer wall is
+  held in paths of one width each, whose ends lie on each other, so the
+  corner's next point is itself and gives no direction
+  (SeamPlacer.cpp `extract_perimeter_polygons`, `place_seam`).
 - With `inner-outer-inner` the reference first orders these walls by
   which lies against which (`reorderPerimetersByProximity`); here they
   are ordered by nesting, as the classic walls are, and then put in

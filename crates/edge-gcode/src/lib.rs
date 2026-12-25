@@ -6743,10 +6743,13 @@ impl Writer<'_> {
                     // (GCode.cpp `travel_to` asks `needs_retraction`
                     // again of the travel it planned).
                     let mut sheltered = false;
+                    // On the way to a wall the filament is always pulled
+                    // back ("need retract when long moving to print
+                    // perimeter to avoid dropping of material").
                     let asked = if self.state.routing.kind == Kind::Support {
                         path.role == Role::Support
                     } else {
-                        self.settings.reduce_infill_retraction
+                        self.settings.reduce_infill_retraction && !is_wall(path.role)
                     };
                     if asked && let Some(at) = self.state.position {
                         // A straight move as a way round: the areas
@@ -10078,6 +10081,17 @@ fn run_reversible(run: &[&ExtrusionPath]) -> bool {
         && head != tail
         && distance(head, tail) <= HOOK_REACH * path.flow.spacing;
     !hooked
+}
+
+/// Whether a line is laid as a wall (ExtrusionEntity.hpp `is_perimeter`).
+fn is_wall(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Perimeter
+            | Role::ExternalPerimeter
+            | Role::OverhangPerimeter
+            | Role::OverSupportPerimeter
+    )
 }
 
 /// Whether a line lies beside a wall with nothing between them.
