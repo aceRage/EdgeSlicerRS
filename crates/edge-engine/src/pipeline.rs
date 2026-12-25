@@ -4166,6 +4166,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             crate::support_filaments::weaves_with(
                 settings,
                 (bodies.iter()).flat_map(|body| body_filaments(settings, &own, body)),
+                names,
             )?,
         );
         let given_to = |place: Option<&usize>| -> BTreeSet<usize> {
@@ -5521,8 +5522,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
             None => 0.0,
         };
+        // Of two the same the project's lower number goes first, whatever
+        // tools they are on.
+        let mut all = all.to_vec();
+        all.sort_by_key(|filament| names.of(*filament));
         let mut pieces = Vec::with_capacity(all.len());
-        for filament in all {
+        for filament in &all {
             let kept = (0..used.len())
                 .filter(|slot| used[*slot] == *filament && regions.whole(keys[*slot]))
                 .flat_map(|slot| {
@@ -5598,7 +5603,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             || (support_filament.first())
                 .is_some_and(|lines| lines.iter().any(|filament| *filament != 0));
         if !asked {
-            first_of_all = ranking(&tools)?.first().or(tools.first()).copied();
+            let lowest = tools.iter().min_by_key(|filament| names.of(**filament));
+            first_of_all = ranking(&tools)?.first().or(lowest).copied();
         }
         tools.retain(|filament| {
             first_of_all == Some(*filament)
@@ -6008,8 +6014,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
+    // By the project's own numbers, as the reference lists them
+    // (ToolOrdering.cpp `sort_remove_duplicates`): where filaments are put on
+    // other tools than their own it names the tools only as it writes, so the
+    // order stays the one the plate would have with each on its own.
+    let by_number = |tool: &usize| names.of(tools[*tool]);
     let tools_on = |index: usize| -> Vec<usize> {
-        (0..tools.len())
+        let mut on: Vec<usize> = (0..tools.len())
             .filter(|tool| {
                 let lays_brim = index == 0 && brims_in.contains(&Some(tools[*tool]));
                 lays_brim
@@ -6019,7 +6030,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         tool_of[filament] == *tool && asks.contains(&(filament, index))
                     })
             })
-            .collect()
+            .collect();
+        on.sort_by_key(by_number);
+        on
     };
     // On the bed, each tool is judged by its smallest piece, pieces too
     // slight to print a line of not counted. A piece is measured as the
@@ -6060,10 +6073,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if !rafts.is_empty()
         && let Some((first, tool)) = (1..layers.len()).find_map(|index| {
             (0..tools.len())
-                .find(|tool| {
+                .filter(|tool| {
                     (0..used.len())
                         .any(|slot| tool_of[slot] == *tool && asks.contains(&(slot, index)))
                 })
+                .min_by_key(by_number)
                 .map(|tool| (index - 1, tool))
         })
     {
@@ -6087,6 +6101,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let fixed = crate::order::Fixed::from_settings(
         &settings,
         (settings.texts("filament_diameter")).map_or(tools.len(), <[String]>::len),
+        names,
     )?;
     let adhesion = AdhesionSettings::from_settings(&settings)?;
     // The brim is worked out object by object: each one's first layer and
@@ -6465,7 +6480,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
             for order in &mut later {
-                order.sort_unstable();
+                order.sort_by_key(by_number);
             }
             settled = settle(&on_bed, &later, None)?;
         }
@@ -7414,6 +7429,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let fixed = crate::order::Fixed::from_settings(
                 &settings,
                 (settings.texts("filament_diameter")).map_or(0, <[String]>::len),
+                names,
             )?;
             // On the first layer of its tower a filament that washes out goes
             // first where there is one, so that it is not wiped on the bed
@@ -9818,6 +9834,7 @@ impl Sliced {
                     &crate::order::Fixed::from_settings(
                         &self.settings,
                         (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
+                        crate::Names::new(self.tools.as_deref()),
                     )?,
                     &self.object_towers,
                 )?)

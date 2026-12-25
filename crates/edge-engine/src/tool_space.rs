@@ -290,7 +290,7 @@ fn names_filament(key: &str) -> bool {
 }
 
 /// Gives the filaments' lists an entry for each: a filament past the end of
-/// one reads its last ([`edge_gcode::PrintSettings::for_filament`]), which
+/// one reads its first ([`edge_gcode::PrintSettings::for_filament`]), which
 /// has to go with it to its tool.
 fn whole_lists(settings: &mut Settings, filaments: usize) {
     /// How many filaments there are is read from these.
@@ -308,9 +308,9 @@ fn whole_lists(settings: &mut Settings, filaments: usize) {
                 Value::One(item) if counted => vec![item.clone()],
                 Value::One(_) => return None,
             };
-            let last = items.last()?.clone();
+            let first = items.first()?.clone();
             (items.len() < filaments && (counted || items.len() > 1)).then(|| {
-                items.resize(filaments, last);
+                items.resize(filaments, first);
                 (key.to_owned(), items)
             })
         })
@@ -742,8 +742,8 @@ mod tests {
         settings.insert("filament_flow_ratio", many(&["0.98"]));
         renumber(&mut settings, &[3, 1, 2, 0]);
         let texts = |key: &str| settings.texts(key).unwrap().join(",");
-        assert_eq!(texts("filament_z_offset"), "0.2,0.2,0.2,0.1");
-        assert_eq!(texts("filament_settings_id"), "b,b,b,a");
+        assert_eq!(texts("filament_z_offset"), "0.1,0.2,0.1,0.1");
+        assert_eq!(texts("filament_settings_id"), "a,b,a,a");
         assert_eq!(texts("filament_flow_ratio"), "0.98");
         // Filaments the print has not: the first for supports, none for a
         // surface.

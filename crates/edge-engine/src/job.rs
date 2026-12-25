@@ -1385,7 +1385,7 @@ mod tests {
         set_entry(&mut short, "fan_min_speed", 3, 0, &Value::One("50".into()));
         assert_eq!(
             short.texts("fan_min_speed").unwrap(),
-            ["20", "30", "30", "50"]
+            ["20", "30", "20", "50"]
         );
         // One value for all of them stays that of the others.
         let mut one = settings(r#"{"fan_min_speed": ["20"]}"#);
