@@ -4187,7 +4187,9 @@ A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does
 (PerimeterGenerator.cpp `split_top_surfaces`); what stands on that surface
 and is too narrow for two walls a side, such as lettering, has none laid
-round it. A wall too narrow for any top fill is laid as if nothing were
+round it, and what goes on beside it without reaching over it covers none of
+it (till 2026-12-25 a wedge with a higher block 0.3 mm beside it had inner
+walls led round the block on an X1C). A wall too narrow for any top fill is laid as if nothing were
 exposed: the reference takes the exposed part off all the same, which
 leaves a hole of 1.5 mm in the line down a wall 1.1 mm thick beside a step.
 The last layer of an object is its own, not the plate's: one
