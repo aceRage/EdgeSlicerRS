@@ -861,7 +861,7 @@ impl Session {
     /// value by the preset, what is set over it, and what the engine and
     /// the rules say of it with the settings as they stand.
     pub(super) fn settings(&self, args: &Value, book: Book) -> Result<Value, String> {
-        let (id, choices, file, filaments) = {
+        let (id, choices, file, filaments, taken) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             (
@@ -869,11 +869,17 @@ impl Session {
                 project.choices.clone(),
                 project.file.clone(),
                 project.filament_count(),
+                project.taken.clone(),
             )
         };
         let asked = Self::asked(args, book, filaments)?;
         let (choices, basis) = self.fitted(id, choices, file.as_deref())?;
-        Ok(described(id, asked, &choices, &basis, filaments))
+        let mut answer = described(id, asked, &choices, &basis, filaments);
+        if book == Book::Process {
+            // What a change of printer took along.
+            answer["taken"] = taken.json(&choices);
+        }
+        Ok(answer)
     }
 
     /// Sets an option over the preset (`key`, `value`), gives it back to

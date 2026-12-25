@@ -79,6 +79,35 @@ pub(in crate::api) fn with_edits(
     out
 }
 
+/// What to set by hand over the process `under` for its settings to be those
+/// of `set`: each by the name and in the words the pages have for it, a
+/// value for one nozzle flow by its own.
+pub(in crate::api) fn set_over(
+    under: &Settings,
+    set: &BTreeMap<String, Setting>,
+) -> BTreeMap<String, String> {
+    let mut with = under.clone();
+    for (key, value) in set {
+        with.insert(key.clone(), value.clone());
+    }
+    let asked = Asked {
+        book: Book::Process,
+        filament: 0,
+        view: View::default(),
+        tool: None,
+    };
+    let layout = Layout::of(under);
+    let was = values_in(asked, Some(under));
+    (values_in(asked, Some(&with)).into_iter())
+        .filter(|(name, value)| {
+            let (key, place) = split(name);
+            set.contains_key(key)
+                && was.get(name) != Some(value)
+                && (place.is_some() || !layout.holds(key))
+        })
+        .collect()
+}
+
 /// Whether a setting is one of this kind of preset's: on its pages, or
 /// one of the settings that say which printers and processes it goes
 /// with.

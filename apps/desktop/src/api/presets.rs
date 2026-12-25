@@ -1508,7 +1508,7 @@ impl Session {
                         }
                     }
                     if let Some((vendor, base)) = to {
-                        self.put_on(id, &vendor, &base, false, false)?;
+                        self.put_on(id, &vendor, &base, false, false, true)?;
                     }
                 }
                 continue;

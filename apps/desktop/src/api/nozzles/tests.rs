@@ -493,6 +493,12 @@ fn mixed_u1(session: &Arc<Session>) -> u64 {
         "printer_select",
         json!({ "project": id, "variant": "0.2" }),
     );
+    // None of the process the project was on before.
+    ask(
+        session,
+        "process_set",
+        json!({ "project": id, "reset": true }),
+    );
     set(session, id, 3, "0.4", "Standard");
     height(session, id, Some("0.2"));
     // So that the speeds are the process's, not what the filament takes.
@@ -899,7 +905,9 @@ fn a_nozzles_changes_come_along_to_another_printer() {
     // One nozzle has no process of its own to show.
     select(&session, id, X1C);
     let one = page(&session, id, json!(2));
-    assert_eq!((&one["tool"], &one["set"]), (&Value::Null, &json!({})));
+    assert_eq!(one["tool"], Value::Null);
+    assert_ne!(one["set"]["wall_loops"], "5");
+    assert_ne!(one["set"]["outer_wall_speed"], "61");
 }
 
 /// The plate's process is one for the finest nozzle: another takes its

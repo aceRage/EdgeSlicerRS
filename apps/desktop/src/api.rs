@@ -191,6 +191,8 @@ struct Project {
     /// The plate's process last put in the place of one made for another
     /// nozzle size: told while the project is on it.
     replaced: Option<nozzles::Replaced>,
+    /// The process settings the last change of printer took along.
+    taken: printers::taken::Taken,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -640,6 +642,7 @@ impl Project {
             kept_gaps: BTreeSet::new(),
             dropped: Vec::new(),
             replaced: None,
+            taken: printers::taken::Taken::default(),
         }
     }
 
@@ -1810,6 +1813,9 @@ impl Session {
                 choices.from_presets = false;
                 choices.flushing = flushing::Multiplier::Own;
                 choices.nozzles = nozzles::Nozzles::default();
+                if let Some(own) = project.taken.own() {
+                    choices.over.clone_from(own);
+                }
             }
             Some(other) => return Err(format!("source cannot be {other}")),
         }
@@ -1931,6 +1937,9 @@ impl Session {
         if choices.machine != project.choices.machine {
             project.dropped.clear();
             project.replaced = None;
+        }
+        if !choices.from_presets {
+            project.taken = printers::taken::Taken::default();
         }
         project.choices = choices;
         // The choices a project starts with are not a change to it.

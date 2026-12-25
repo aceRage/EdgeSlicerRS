@@ -14,6 +14,7 @@
 # language until a pin bump brings catalogs that have them.
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
+Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707
 The current layer height is 0.1 mm or below. Enabling Subdivide Mixing Layers may cause the subdivided layer height to fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:2841
 Subdivide Mixing Layers is enabled. At a layer height of 0.1 mm or below, the subdivided layer height may fall outside the printer's supported range. This could affect print quality.	GUI/Tab.cpp:3075
 Cannot enable both Variable Layer Height and Subdivide Mix Layer.	GUI/Plater.cpp:22433

@@ -1625,6 +1625,10 @@ fn pass(
                 continue;
             }
             let last = ends.partition_point(|end| *end <= *change);
+            // Up to the change, without what it takes itself. The reference
+            // means the same (GCodeProcessor.cpp `process_T`), but counts
+            // those seconds in where a bare speed stands right before the
+            // `T`, as on the U1, and heats that much later than asked.
             let at_change = if last == 0 { 0.0 } else { elapsed[last - 1] };
             let own = format!("T{tool}");
             // RepRapFirmware's words for it (GCodeWriter.cpp
