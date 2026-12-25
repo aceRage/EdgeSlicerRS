@@ -107,8 +107,30 @@
 .texture-tile[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .texture-pick { justify-self: end; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* What it is all for stays in sight while the rest scrolls. */
-.texture-end { position: sticky; bottom: calc(-1 * var(--space-3)); display: grid; gap: var(--space-2); margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-2) var(--space-3) var(--space-3); border-top: 1px solid var(--line-1); background: var(--surface-float); }
+.texture-end { position: sticky; bottom: calc(-1 * var(--space-3)); display: grid; gap: var(--space-2); margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding: var(--space-2) var(--space-3) var(--space-3); border-top: 1px solid var(--line-1); background: var(--surface-float); box-shadow: 0 var(--space-3) 0 var(--surface-float); }
 .texture-whole { flex-wrap: wrap; }
+.texture-view { justify-content: flex-start; }
+.texture-looks { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.texture-framed { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+
+/* The projection frame (projector.js): the image over the stage, its border the edge of what is laid on. The pointer goes through it to the model. */
+.projector { position: absolute; z-index: var(--z-overlay); pointer-events: none; }
+.projector-gate { position: absolute; inset: 0; box-shadow: 0 0 0 2px var(--accent); }
+.projector-gate img { display: block; width: 100%; height: 100%; object-fit: fill; filter: grayscale(1); user-select: none; }
+.projector-gate img:not([src]) { visibility: hidden; }
+.projector-head { position: absolute; right: -2px; bottom: calc(100% + 2px); left: -2px; display: flex; align-items: center; gap: var(--space-2); height: 24px; padding-left: var(--space-2); overflow: hidden; pointer-events: auto; touch-action: none; cursor: move; border-radius: var(--radius-m) var(--radius-m) 0 0; background: var(--accent); color: var(--on-accent); font-size: var(--size-small); }
+.projector-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.projector-head button.icon { flex: none; width: 24px; height: 24px; color: inherit; }
+.projector-grip { position: absolute; pointer-events: auto; touch-action: none; }
+.projector-grip.n, .projector-grip.s { right: 8px; left: 8px; height: 8px; cursor: ns-resize; }
+.projector-grip.w, .projector-grip.e { top: 8px; bottom: 8px; width: 8px; cursor: ew-resize; }
+.projector-grip.nw, .projector-grip.ne, .projector-grip.sw, .projector-grip.se { width: 14px; height: 14px; }
+.projector-grip.nw, .projector-grip.se { cursor: nwse-resize; }
+.projector-grip.ne, .projector-grip.sw { cursor: nesw-resize; }
+.projector-grip.n, .projector-grip.nw, .projector-grip.ne { top: -2px; }
+.projector-grip.s, .projector-grip.sw, .projector-grip.se { bottom: -4px; }
+.projector-grip.w, .projector-grip.nw, .projector-grip.sw { left: -4px; }
+.projector-grip.e, .projector-grip.ne, .projector-grip.se { right: -4px; }
 .texture-whole button { white-space: nowrap; }
 .texture-bake { display: flex; align-items: center; gap: var(--space-2); }
 .texture-bake .edit-hint { flex: 1; }

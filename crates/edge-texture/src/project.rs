@@ -5,6 +5,8 @@
 //! image, so the top of an image comes to the top of the model.
 
 use crate::Vec3;
+use edge_mesh::Transform;
+
 use crate::layer::{Layer, Projection};
 use crate::vec3::{cross, dot, length, sub, unit};
 
@@ -46,6 +48,39 @@ impl Frame {
             axis: std::array::from_fn(|k| f64::from(u8::from(k == least))),
         }
     }
+}
+
+impl Projection {
+    /// The same for places that are as the part is `turned` in the scene
+    /// (`back` undoes it), which is how it is baked. The reference takes a
+    /// view's ways and a frame's rows for those of such places as they are,
+    /// so that on a part that is turned the image comes from another side
+    /// than it was seen from.
+    pub(crate) fn turned(self, turned: &Transform, back: &Transform) -> Self {
+        match self {
+            Self::View { right, up } => {
+                let way = |of: Vec3, or: Vec3| unit(turned.apply(of)).unwrap_or(or);
+                Self::View {
+                    right: way(right, [1.0, 0.0, 0.0]),
+                    up: way(up, [0.0, 1.0, 0.0]),
+                }
+            }
+            // The rows times what takes such a place to the part's own.
+            Self::Window(rows) => Self::Window(rows.map(|row| {
+                let own = [row[0], row[1], row[2]];
+                let along = |k: usize| dot(own, back.rows[k]);
+                [along(0), along(1), along(2), along(3) + row[3]]
+            })),
+            same => same,
+        }
+    }
+}
+
+/// Where a point is in a projection frame; none for one that is not before
+/// the eye (`project_uv_projective`).
+fn through(rows: &[[f64; 4]; 3], at: Vec3) -> Option<[f64; 2]> {
+    let [u, v, w] = rows.map(|row| dot([row[0], row[1], row[2]], at) + row[3]);
+    (w > 1e-6).then(|| [u / w, v / w])
 }
 
 fn side(of: f64) -> f64 {
@@ -108,6 +143,13 @@ pub(crate) fn places(
         Projection::Box => box_planes(at, normal),
         Projection::Cylinder => [(round(at, frame), 1.0), none, none],
         Projection::Sphere => [(globe(at, frame), 1.0), none, none],
+        Projection::View { right, up } => [([dot(at, right), -dot(at, up)], 1.0), none, none],
+        Projection::Window(rows) => {
+            return match through(&rows, at) {
+                Some(place) => [(place, 1.0), none, none],
+                None => [none; 3],
+            };
+        }
     };
     let size = match layer.tile_mm <= 1e-6 {
         true => 1.0,

@@ -1246,6 +1246,24 @@ Move down	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6643
 Remove this layer	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6651
 Add layer	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7175
 All %1% layers used	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7174
+Projection frame - drag over the model, then Apply	GUI/TextureProjectorFrame.cpp:23
+Projection frame	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6903
+Nothing of the model is inside the frame - move it over the part you want to project onto.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6917
+Nothing is visible from this angle - turn the model to face the part you want to project onto.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6883
+Capture current view	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6878
+Projects the texture onto the painted area from where you are looking now, like a slide projector. Faces turned away from you stretch, so line the view up with the surface you care about first.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6888
+Project only on visible	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6892
+Paints only the faces you can actually see right now - facing you and not hidden behind anything - and projects onto those. Replaces what the layer had painted.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6899
+Opens a window you drag over the model. Whatever you can see through it is what gets the texture, and its border becomes the edge of the projection.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6905
+Opacity	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6909
+How solid the frame window looks while you place it. Lower to see the model through it; it does not affect the result.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6910
+Apply projection frame	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6914
+Projects the texture through the frame from where you are looking now and paints the faces inside it. Replaces what the layer had painted; the result sticks to the model, so you can orbit afterwards.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6922
+Placed by projection frame.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6929
+From view	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6820
+From view - projects straight onto the painted area from where you are looking, like a slide projector.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6821
+Apply texture projection frame	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:2888
+Select visible faces for texture displacement	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:4360
 Triplanar (blended)	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6809
 Triplanar - projects the texture from all three axes at once and blends between them, so a patch wrapping around a sharp edge has no seam.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6810
 Cylindrical - wraps the texture around the painted area's own center, for round shapes.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6813

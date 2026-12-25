@@ -200,6 +200,22 @@ window.EdgeGL = window.EdgeGL || {};
       return edge - to;
     },
 
+    // Left, top, right and bottom of the larger part of the stage that no
+    // panel stands on.
+    free() {
+      const stage = this.host.stageNode;
+      const [width, height] = [stage.clientWidth, stage.clientHeight];
+      const room = [GAP, this.under(), width - GAP, height - GAP];
+      for (const node of this.nodes()) {
+        if (node.hidden) continue;
+        const [from, to] = [node.offsetLeft, node.offsetLeft + node.offsetWidth];
+        if (this.fixed()) room[3] = Math.min(room[3], node.offsetTop - GAP);
+        else if (from > width - to) room[2] = Math.min(room[2], from - GAP);
+        else room[0] = Math.max(room[0], to + GAP);
+      }
+      return room;
+    },
+
     // Moves the view so that what the tool is about is not under it.
     clear(node) {
       const { edit } = GL;

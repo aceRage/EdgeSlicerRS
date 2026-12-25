@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::Arc, sync::atomic::Ordering};
 
 use edge_engine::{
     PaintKind, PartKind,
-    textured::{Image, edge_for, layer_of},
+    textured::{Image, clear_frame, edge_for, framed, layer_of},
 };
 use edge_engine::{TextureLayer, Textures};
 use serde_json::{Map, Value, json};
@@ -168,6 +168,7 @@ impl Session {
                 says.remove("path_in_3mf");
                 let image = layer.image.as_deref().map(|image| Image::from_png(image));
                 says.insert("known".into(), json!(layer_of(&layer.says).is_some()));
+                says.insert("framed".into(), json!(framed(&layer.says)));
                 says.insert("image".into(), json!(matches!(image, Some(Ok(_)))));
                 says.insert(
                     "painted".into(),
@@ -211,6 +212,7 @@ impl Session {
     /// - `image`, `slot`, and `library` (a name) or `data` (a PNG in
     ///   base64) with `name`;
     /// - `set`, `slot`, `says`: any of [`SAYS`];
+    /// - `unframe`, `slot`: lets go of its projection frame ("Clear");
     /// - `fineness`: `edge` (mm, null for what suits the part), `budget`
     ///   (thousands of triangles).
     fn texture_edit(&self, args: &Value) -> Result<Value, String> {
@@ -292,6 +294,10 @@ impl Session {
                     };
                     own.layers[at].says.insert(key.clone(), value);
                 }
+                "Texture displacement"
+            }
+            "unframe" => {
+                clear_frame(&mut own.layers[at].says);
                 "Texture displacement"
             }
             "fineness" => {

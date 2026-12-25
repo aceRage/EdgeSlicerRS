@@ -12,22 +12,122 @@ use std::{
 };
 
 use edge_3mf::{MeshStat, PaintKind, Part, PartKind, TextureLayer, Textures};
-use edge_mesh::{Mesh, Transform, raycast::Tree, selector::code};
+use edge_mesh::{
+    Mesh, Transform,
+    raycast::Tree,
+    selector::{Affine, code},
+};
 use edge_texture::{Fineness, Laid, Layer, Projection};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{Bed, Model, refused};
 use crate::Failure;
 
 pub use edge_texture::{Blend, Cancelled, Image, Tiling, edge_for};
 
+/// "From view" (`TextureProjectionMethod::ViewProjected`).
+pub const FROM_VIEW: u64 = 4;
+
 /// How a layer is laid on, of those there are here
-/// (`TextureProjectionMethod`: the others need an unwrapped surface or a
-/// view that was kept).
-fn projection_of(number: u64) -> Option<Projection> {
-    [Projection::Box, Projection::Cylinder, Projection::Sphere]
-        .get(usize::try_from(number).ok()?)
-        .copied()
+/// (`TextureProjectionMethod`: the others need an unwrapped surface).
+fn projection_of(says: &Map<String, Value>) -> Option<Projection> {
+    let number = says.get("projection_method").and_then(Value::as_u64);
+    Some(match number.unwrap_or(0) {
+        0 => Projection::Box,
+        1 => Projection::Cylinder,
+        2 => Projection::Sphere,
+        FROM_VIEW => {
+            let framed = says.get("view_project_projective") == Some(&Value::Bool(true));
+            match numbers::<12>(says.get("view_project_matrix")).filter(|_| framed) {
+                Some(m) => Projection::Window(std::array::from_fn(|row| {
+                    std::array::from_fn(|k| m[4 * row + k])
+                })),
+                None => Projection::View {
+                    right: numbers(says.get("view_project_right")).unwrap_or([1.0, 0.0, 0.0]),
+                    up: numbers(says.get("view_project_up")).unwrap_or([0.0, 1.0, 0.0]),
+                },
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn numbers<const N: usize>(list: Option<&Value>) -> Option<[f64; N]> {
+    let list = list?.as_array().filter(|list| list.len() == N)?;
+    let mut out = [0.0; N];
+    for (out, number) in out.iter_mut().zip(list) {
+        *out = number.as_f64().filter(|n| n.is_finite())?;
+    }
+    Some(out)
+}
+
+/// A view an image is laid on from, in the scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    /// The projection frame, as [`Projection::Window`] has it.
+    pub frame: Option<[[f64; 4]; 3]>,
+}
+
+impl View {
+    /// The frame for places that are a part's own, which `world` takes to
+    /// the scene.
+    pub fn frame_in(&self, world: &Affine) -> Option<[[f64; 4]; 3]> {
+        Some(self.frame?.map(|row| {
+            let along = |of: [f64; 3]| row[0] * of[0] + row[1] * of[1] + row[2] * of[2];
+            let column = |k: usize| along([world.m[0][k], world.m[1][k], world.m[2][k]]);
+            [column(0), column(1), column(2), along(world.t) + row[3]]
+        }))
+    }
+
+    /// Lays a layer on from here, on a part that `world` takes to the
+    /// scene (`capture_view_projection`, `apply_projection_frame`). It is
+    /// kept in the part's own coordinates, so that it stays on it.
+    ///
+    /// A view taken anew without a frame takes the place of a frame there
+    /// was. In the reference it changes nothing then, until the frame is
+    /// cleared.
+    pub fn lay(&self, says: &mut Map<String, Value>, world: &Affine) {
+        let back = world.inverse().unwrap_or(Affine::IDENTITY);
+        let own = |way: [f64; 3], or: [f64; 3]| {
+            let way: [f64; 3] =
+                std::array::from_fn(|k| (0..3).map(|j| back.m[k][j] * way[j]).sum());
+            let length = way.iter().map(|c| c * c).sum::<f64>().sqrt();
+            json!(if length > 1e-9 {
+                way.map(|c| c / length)
+            } else {
+                or
+            })
+        };
+        let mut set = |key: &str, value: Value| says.insert(key.into(), value);
+        set("projection_method", json!(FROM_VIEW));
+        set("view_project_right", own(self.right, [1.0, 0.0, 0.0]));
+        set("view_project_up", own(self.up, [0.0, 1.0, 0.0]));
+        match self.frame_in(world) {
+            Some(rows) => {
+                set("view_project_projective", json!(true));
+                set("view_project_matrix", json!(rows.concat()));
+                // Nothing of the image goes on past the frame.
+                set("tile_enabled", json!(false));
+            }
+            None => clear_frame(says),
+        }
+    }
+}
+
+/// Lets go of a layer's projection frame: it is laid on along the frame's
+/// line of sight, sized, turned and repeated as it says ("Clear").
+pub fn clear_frame(says: &mut Map<String, Value>) {
+    if framed(says) {
+        says.insert("tile_enabled".into(), json!(true));
+    }
+    says.insert("view_project_projective".into(), json!(false));
+}
+
+/// Whether a layer is placed by a projection frame.
+pub fn framed(says: &Map<String, Value>) -> bool {
+    matches!(projection_of(says), Some(Projection::Window(_)))
 }
 
 /// What a layer says of itself, as it is baked; none for one laid on in a
@@ -60,7 +160,7 @@ pub fn layer_of(says: &Map<String, Value>) -> Option<Layer> {
             (true, 1) => Tiling::Mirror,
             (true, _) => Tiling::Repeat,
         },
-        projection: projection_of(choice("projection_method"))?,
+        projection: projection_of(says)?,
         blend: match choice("blend_mode") {
             1 => Blend::Subtract,
             2 => Blend::Multiply,

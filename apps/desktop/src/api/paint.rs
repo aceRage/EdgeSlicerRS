@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 use super::{File, Session, Work, edit::push_step, lock, needed, whole};
 
 mod auto_seam;
+mod look;
 mod overhang_rule;
 mod spray;
 
@@ -632,6 +633,12 @@ impl Session {
     ///   undo history named `name` (`LeftUp`, `RightUp`); with `all`,
     ///   every block is sent again.
     /// - `paint_all`, `state`, `name`: "Select whole model".
+    /// - `look`, `right`, `up` (the view's, in the world), `ahead` (null
+    ///   with perspective, else where it looks), `frame` (null, or twelve
+    ///   numbers: where a place of the world is in the projection frame),
+    ///   `seen`: lays the layer of texture on from there, and with `seen`
+    ///   or a frame paints what is seen and nothing else. Answers `seen`,
+    ///   false when nothing is, and nothing was changed.
     /// - `erase_all`, `name`: "Erase all painting" (the step "Reset
     ///   selection", as every gizmo names it).
     /// - `gap`, `area` (null to stop): marks what "Gap fill" would fill;
@@ -704,6 +711,7 @@ impl Session {
         let mut gaps_changed = false;
         let mut committed: Option<String> = None;
         let mut sprayed: Option<Vec<Sprayed>> = None;
+        let mut laid: Option<look::Laid> = None;
 
         // The world's place of a hit, its normal, and the part.
         let hit_value = |painter: &Painter, met: &Met| -> Value {
@@ -1082,6 +1090,11 @@ impl Session {
                 }
                 committed = Some(name.to_owned());
             }
+            "look" => {
+                laid = painter.look(args, file, &worlds, eye, clip)?;
+                answer["seen"] = json!(laid.is_some());
+                committed = laid.as_ref().map(|laid| laid.name.to_owned());
+            }
             "refresh" => {}
             other => return Err(format!("there is no painting event named {other}")),
         }
@@ -1089,6 +1102,12 @@ impl Session {
         if let Some(name) = committed {
             let mut model = file.model.clone();
             let bed = stage.bed();
+            let relaid = laid.is_some();
+            if let Some(laid) = laid {
+                model
+                    .set_textures(bed.as_ref(), painter.object, laid.part, laid.textures)
+                    .map_err(|e| e.to_string())?;
+            }
             let changed = match &sprayed {
                 Some(parts) => model.set_airbrush(bed.as_ref(), painter.object, parts),
                 None => {
@@ -1099,7 +1118,7 @@ impl Session {
                 }
             }
             .map_err(|e| e.to_string())?;
-            if changed {
+            if changed || relaid {
                 let next = Arc::new(File::of(model));
                 let mut state = lock(&self.state);
                 let at = state

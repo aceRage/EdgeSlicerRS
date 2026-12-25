@@ -354,3 +354,95 @@ fn a_circle_that_does_not_quite_meet_is_not_torn_open() {
     );
     closed(&baked.unwrap().unwrap().mesh);
 }
+
+/// Where along the scene's X the front of a part, seen from the front, was
+/// moved out, with an image whose right half is white.
+fn moved(mesh: &Mesh, placed: &Transform, layer: &Layer) -> (f64, f64) {
+    let world = |p: [f32; 3]| placed.apply(p.map(f64::from));
+    let front = |mesh: &Mesh| {
+        let ys = mesh.vertices.iter().map(|v| world(*v)[1]);
+        ys.fold(f64::INFINITY, f64::min)
+    };
+    let was = front(mesh);
+    let on = (0..mesh.triangles.len())
+        .map(|t| (mesh.triangle(t), t as u32))
+        .filter(|(t, _)| t.iter().all(|v| (world(*v)[1] - was).abs() < 1e-3))
+        .collect();
+    let laid = Laid {
+        layer,
+        image: &stripes(),
+        on,
+    };
+    let out = baked(mesh, placed, &[laid], 0.5);
+    closed(&out.mesh);
+    let xs = (out.mesh.vertices.iter().map(|v| world(*v)))
+        .filter(|at| at[1] < was - 0.9)
+        .map(|at| at[0]);
+    xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), x| {
+        (low.min(x), high.max(x))
+    })
+}
+
+#[test]
+fn an_image_from_a_view_comes_from_where_it_was_looked_from() {
+    // 20 mm wide from the front as it stands in the scene, whichever way
+    // the part itself is turned and scaled; it begins at x = 0.
+    let still = Transform::IDENTITY;
+    let quarter = Transform {
+        rows: [
+            [0.0, 2.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [20.0, 0.0, 0.0],
+        ],
+    };
+    for (mesh, placed) in [
+        (block([20.0, 10.0, 10.0]), still),
+        (block([5.0, 20.0, 10.0]), quarter),
+    ] {
+        let turned = Transform {
+            rows: [placed.rows[0], placed.rows[1], placed.rows[2], [0.0; 3]],
+        };
+        let back = turned.inverse().unwrap();
+        let own = |way: Vec3| vec3::unit(back.apply(way)).unwrap();
+        let view = Layer {
+            depth_mm: 1.0,
+            tile_mm: 20.0,
+            projection: Projection::View {
+                right: own([1.0, 0.0, 0.0]),
+                up: own([0.0, 0.0, 1.0]),
+            },
+            // The bake does not know where the part is.
+            offset: [placed.rows[3][0] / 20.0, 0.0],
+            ..Layer::default()
+        };
+        let (low, high) = moved(&mesh, &placed, &view);
+        assert!((low - 10.0).abs() < 1.0 && high > 18.5, "{low} to {high}");
+        // Through a frame from 4 to 12 mm: the white is from 8 to 12.
+        let u = own_row(&placed, [1.0 / 8.0, 0.0, 0.0, -4.0 / 8.0]);
+        let v = own_row(&placed, [0.0, 0.0, -1.0 / 10.0, 1.0]);
+        let through = Layer {
+            projection: Projection::Window([u, v, [0.0, 0.0, 0.0, 1.0]]),
+            tiling: Tiling::Once,
+            ..view.clone()
+        };
+        let (low, high) = moved(&mesh, &placed, &through);
+        assert!((low - 8.0).abs() < 1.0, "{low} to {high}");
+        assert!((high - 12.0).abs() < 1.0, "{low} to {high}");
+        // Behind the eye there is none of it.
+        let behind = Layer {
+            projection: Projection::Window([u, v, [0.0, 0.0, 0.0, -1.0]]),
+            ..through
+        };
+        assert_eq!(
+            moved(&mesh, &placed, &behind),
+            (f64::INFINITY, f64::NEG_INFINITY)
+        );
+    }
+}
+
+/// A row for places in the scene as one for the part's own.
+fn own_row(placed: &Transform, row: [f64; 4]) -> [f64; 4] {
+    let along = |k: usize| vec3::dot([row[0], row[1], row[2]], placed.rows[k]);
+    [along(0), along(1), along(2), along(3) + row[3]]
+}

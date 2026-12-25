@@ -723,6 +723,17 @@ model; it lets the pointer through. The colours of the paint in the
 scene are the reference's (enforcers, blockers, the filaments'), drawn
 with the scene's own shading, never the page's accent.
 
+### The projection frame (`projector.js`, `paint.css`)
+
+`.projector`, the image of a texture layer over the 3D view: a rectangle with
+a 2 px accent border, which is the edge of what is laid on, and over it a head
+in the accent with its title and a close button. It is moved by its head and
+sized by its sides and corners (`.projector-grip`, no mark of their own, the
+pointer's shape tells); with the head focused the arrows move it, with Shift
+they size it, with Alt a pixel at a time. The pointer goes through the image to
+the model. It opens in the middle of what the panels leave free
+(`GL.panels.free()`), lies under them, and always keeps its head on the stage.
+
 ### What is asked before a drawing is made (`svg-made.js`, `edit.css`)
 
 Small dialogs (`dialog.svg-ask`), each a promise of what was chosen:

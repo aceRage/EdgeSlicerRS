@@ -128,6 +128,102 @@ fn layers_are_made_changed_ordered_and_taken_back() {
 }
 
 #[test]
+fn a_layer_is_laid_on_from_a_view_and_through_a_frame() {
+    let tool = Tool::new();
+    tool.edit(json!({ "op": "add" }));
+    let scene = ask(&tool.session, "scene", json!({}));
+    let matrix = scene["placings"][0]["matrix"].clone();
+    let corner = |k: usize| -> [f64; 3] {
+        std::array::from_fn(|axis| scene["placings"][0]["box"][k][axis].as_f64().unwrap())
+    };
+    let (low, high) = (corner(0), corner(1));
+    let middle: [f64; 3] = std::array::from_fn(|k| (low[k] + high[k]) / 2.0);
+    let open = json!({ "kind": "texture", "slot": 0, "part": tool.part, "copy": tool.copy });
+    ask(&tool.session, "paint_open", open);
+    // From above, without perspective.
+    let look = |more: Value| -> Value {
+        let mut args = json!({
+            "op": "look", "matrix": matrix, "eye": [middle[0], middle[1], 1000.0],
+            "right": [1.0, 0.0, 0.0], "up": [0.0, 1.0, 0.0], "ahead": [0.0, 0.0, -1.0],
+        });
+        for (key, value) in more.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        let bytes = tool.session.call_bytes("paint_event", &args).unwrap();
+        let length = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        serde_json::from_slice(&bytes[4..4 + length]).unwrap()
+    };
+    let layer = || tool.state()["layers"][0].clone();
+    // The view alone paints nothing.
+    let done = look(json!({}));
+    assert_eq!(
+        (&done["seen"], &done["done"]),
+        (&json!(true), &json!("Texture displacement"))
+    );
+    let now = layer();
+    assert_eq!(
+        (&now["projection_method"], &now["known"]),
+        (&json!(4), &json!(true))
+    );
+    assert_eq!(
+        (&now["framed"], &now["painted"]),
+        (&json!(false), &json!(false))
+    );
+    let done = look(json!({ "seen": true }));
+    assert_eq!(
+        done["done"],
+        "Select visible faces for texture displacement"
+    );
+    assert_eq!(layer()["painted"], json!(true));
+    // Through a frame 10 mm square on the middle; Tile is off with it.
+    let frame = |x: f64, y: f64| {
+        json!([
+            0.1,
+            0.0,
+            0.0,
+            0.5 - x / 10.0,
+            0.0,
+            -0.1,
+            0.0,
+            0.5 + y / 10.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+        ])
+    };
+    let done = look(json!({ "frame": frame(middle[0], middle[1]) }));
+    assert_eq!(done["done"], "Apply texture projection frame");
+    let now = layer();
+    assert_eq!(
+        (&now["framed"], &now["tile_enabled"]),
+        (&json!(true), &json!(false))
+    );
+    // One beside the part changes nothing.
+    let before = tool.state();
+    let done = look(json!({ "frame": frame(high[0] + 50.0, middle[1]) }));
+    assert_eq!(
+        (&done["seen"], &done["done"]),
+        (&json!(false), &Value::Null)
+    );
+    assert_eq!(tool.state(), before);
+    // "Clear" goes back to the view, repeated again; so does a new view.
+    tool.edit(json!({ "op": "unframe", "slot": 0 }));
+    let now = layer();
+    assert_eq!(
+        (&now["framed"], &now["tile_enabled"]),
+        (&json!(false), &json!(true))
+    );
+    ask(&tool.session, "undo", json!({}));
+    assert_eq!(layer()["framed"], json!(true));
+    look(json!({}));
+    assert_eq!(
+        (&layer()["framed"], &layer()["painted"]),
+        (&json!(false), &json!(true))
+    );
+}
+
+#[test]
 fn a_painted_layer_is_baked_as_one_step_and_undone() {
     let tool = Tool::new();
     tool.edit(json!({ "op": "add" }));

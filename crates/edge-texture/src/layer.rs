@@ -10,13 +10,24 @@ pub const LAYERS: usize = 8;
 
 /// How the image comes to the surface (`TextureProjectionMethod`; those
 /// that need an unwrapped surface are not here).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Projection {
     /// "Triplanar".
     #[default]
     Box,
     Cylinder,
     Sphere,
+    /// "From view": along one line of sight, from which these ways, in the
+    /// part's own coordinates, are to the right and up.
+    View {
+        right: Vec3,
+        up: Vec3,
+    },
+    /// Through the projection frame: how far across and down the image a
+    /// point of the part is, 0 to 1 in the frame, are the first two rows by
+    /// the third, each times (x, y, z, 1). Size, turn and offset do not
+    /// change it (`view_project_matrix`).
+    Window([[f64; 4]; 3]),
 }
 
 /// How a layer goes with what is under it (`TextureBlendMode`).

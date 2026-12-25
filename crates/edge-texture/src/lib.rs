@@ -160,7 +160,12 @@ pub fn bake(
                 .map(|piece| piece.map(|p| p.map(|c| c as f32))),
         );
         let area: f64 = pieces.iter().map(|p| vec3::length(vec3::across(*p))).sum();
-        laid.push((*layer, image.smoothed(layer.smoothing), frame, region, area));
+        let layer = Layer {
+            projection: layer.projection.turned(&turned, &back),
+            ..(*layer).clone()
+        };
+        let image = image.smoothed(layer.smoothing);
+        laid.push((layer, image, frame, region, area));
     }
     if laid.is_empty() {
         return Ok(None);
