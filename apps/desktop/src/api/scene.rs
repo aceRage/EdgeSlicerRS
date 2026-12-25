@@ -229,6 +229,15 @@ fn paths_of(done: &Done) -> Paths {
         move_bytes(&mut records, step);
     }
     let mut index = index_of(source, &path);
+    // How long the layers take and the accelerations of the moves; nothing
+    // where the printer's firmware is not known.
+    index["pace"] = match &done.gcode {
+        Ok(gcode) => json!(
+            edge_engine::pace(&gcode.text, &path, &done.sliced.settings)
+                .map(|pace| pace_json(&pace))
+        ),
+        Err(_) => Value::Null,
+    };
     let line_ends: Vec<usize> = match &done.gcode {
         Ok(gcode) => {
             let text = &gcode.text;
@@ -252,6 +261,18 @@ fn paths_of(done: &Done) -> Paths {
         lines: path.lines,
         line_ends,
     }
+}
+
+/// A print's pace as the page has it: the seconds of each layer, and each
+/// stretch of moves as its first move and the accelerations of lines, of
+/// retractions and of travel.
+fn pace_json(pace: &edge_engine::Pace) -> Value {
+    json!({
+        "layers": pace.layers.iter().map(|seconds| (seconds * 1e3).round() / 1e3).collect::<Vec<_>>(),
+        "accelerations": pace.accelerations.iter()
+            .map(|run| json!([run.first, run.printing, run.retracting, run.travel]))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// A line of G-code as the G-code window shows it: no new line, and cut

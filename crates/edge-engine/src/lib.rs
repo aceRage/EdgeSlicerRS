@@ -63,6 +63,7 @@ mod object_towers;
 mod octrees;
 mod order;
 pub mod orient;
+mod pace;
 mod paint;
 mod pipeline;
 mod planned_towers;
@@ -164,6 +165,7 @@ pub use nozzle_process::{
 };
 pub use object_towers::{OwnTower, Trouble};
 pub use open_outlines::OpenOutlines;
+pub use pace::{Accelerated, Pace, pace};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};

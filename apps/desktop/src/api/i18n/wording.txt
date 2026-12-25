@@ -1076,6 +1076,21 @@ Filament changes, purge and swap time this object's paint adds, estimated after 
 The printer profile has no load/unload time; 60 s per change is assumed.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1898
 %1% changes, ~%2% g purge, ~%3% swapping	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1888
 Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
+# "Acceleration", "Layer Time" and the costs in Preview (ui/gl/stage.js, ui/costs.js).
+Acceleration: 	GUI/GCodeViewer.cpp:493
+Acceleration (mm/s²)	GUI/GCodeViewer.cpp:4566
+Spread	GUI/GCodeViewer.cpp:4149
+median	GUI/GCodeViewer.cpp:4148
+Within 2 s of median	GUI/GCodeViewer.cpp:4153
+Layers counted	GUI/GCodeViewer.cpp:4157
+Show the cost breakdown	GUI/GCodeViewer.cpp:3732
+Hide the cost breakdown	GUI/GCodeViewer.cpp:3732
+Filament: no price set (Filament settings > Price)	GUI/GCodeViewer.cpp:3746
+no price	GUI/GCodeViewer.cpp:3757
+Machine time	GUI/GCodeViewer.cpp:3778
+Machine time: not priced (Printer settings > Advanced > Time cost)	GUI/GCodeViewer.cpp:3789
+Currency symbol	GUI/Preferences.cpp:3029
+Shown before every price and cost (filament prices, machine rates, the cost after slicing). A label only: prices are never converted. Leave it empty for plain numbers.	GUI/Preferences.cpp:3030
 # Its "Gradient" and "Pattern" (ui/airfill.js).
 Linear	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1463
 Drag across the part from where the first stop goes to where the last stop goes.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1466

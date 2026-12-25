@@ -10421,3 +10421,58 @@ fn an_outer_wall_has_the_lower_acceleration_where_it_slows_for_an_overhang() {
         wall_over_a_smaller_plate(&settings(None), false)
     );
 }
+
+#[test]
+fn a_print_says_what_each_filament_went_into() {
+    // Two filaments: a wall of each, a support of the first, and the
+    // tower's lines on the second, which is also flushed by the change
+    // G-code.
+    let line = |y: f64, length: f64, role| {
+        let mut loops = wall(0.0, y, length, 0);
+        loops.role = role;
+        loops
+    };
+    let first = [
+        line(0.0, 10.0, Role::ExternalPerimeter),
+        line(20.0, 5.0, Role::Support),
+    ];
+    let second = [
+        line(0.0, 10.0, Role::ExternalPerimeter),
+        line(40.0, 7.0, Role::PrimeTower),
+    ];
+    let layers = [
+        one_layer(&first, &[0..2], &[])[0],
+        Layer {
+            z: 0.4,
+            filament: 1,
+            ..one_layer(&second, &[0..2], &[])[0]
+        },
+    ];
+    let settings = PrintSettings {
+        tools: 1,
+        nozzle_volume: 0.0,
+        change_filament_gcode: Some(
+            "T{next_extruder}\n; FLUSH_START\nG1 E10 F300\n; FLUSH_END".into(),
+        ),
+        ..basic()
+    };
+    let summary = write_tools(&mut Vec::new(), &layers, &[settings.clone(), settings]).unwrap();
+    let [one, two] = summary.filaments[..] else {
+        panic!("{:?}", summary.filaments);
+    };
+    // The lines are alike in width and height, so their volumes go by
+    // their lengths: 40 mm of wall, 20 of support, 28 of tower.
+    let near = |found: f64, expected: f64| (found - expected).abs() < 1e-3 * expected.max(1.0);
+    assert!(near(one.support, one.total / 3.0), "{one:?}");
+    assert_eq!((one.tower, one.flushed), (0.0, 0.0));
+    let flushed = 10.0 * PI * (basic().filament_diameter / 2.0).powi(2);
+    assert!(near(two.flushed, flushed), "{two:?}");
+    assert!(
+        near(two.tower, (two.total - two.flushed) * 28.0 / 68.0),
+        "{two:?}"
+    );
+    assert_eq!(two.support, 0.0);
+    // And together what the file says it uses.
+    let all = one.total + two.total;
+    assert!(near(all, summary.filament_mm3 + summary.templates_mm3));
+}

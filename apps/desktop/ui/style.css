@@ -1263,7 +1263,8 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   z-index: var(--z-overlay);
   width: var(--legend-width);
   max-width: calc(100% - var(--stage-left) - var(--stage-right));
-  max-height: calc(100% - 2 * var(--stage-inset));
+  /* Clear of the slider along the bottom, which lies under its corner. */
+  max-height: calc(100% - 2 * var(--stage-inset) - 56px);
   overflow-y: auto;
   padding: var(--space-2) var(--space-3) var(--space-3) var(--space-2);
   font-size: var(--size-label);
@@ -1301,9 +1302,22 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .eye:hover:not(:disabled) { background: none; }
 #estimate { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line-1); }
 #estimate h3 { margin: 0 0 var(--space-1); }
-#figures { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--space-3); margin: 0; }
-#figures dt { color: var(--text-2); }
-#figures dd { margin: 0; text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.figures { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--space-3); margin: 0; }
+.figures dt { color: var(--text-2); }
+.figures dd { margin: 0; text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+#stats-costs { margin-top: var(--space-3); }
+/* A cost (costs.js): the total opens into what it is made of. */
+.cost-open { display: inline-flex; align-items: center; gap: var(--space-1); height: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+.cost-open:hover:not(:disabled) { background: none; color: var(--accent); }
+.cost-fold { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--line-2); border-radius: 3px; font-size: 11px; line-height: 1; }
+.figures dd.cost-lines { grid-column: 1 / -1; text-align: left; font-family: inherit; font-size: var(--size-small); }
+.cost-lines p { margin: 2px 0 0; padding-left: var(--space-2); }
+.cost-lines p.cost-split { padding-left: var(--space-4); }
+.cost-lines span { color: var(--text-3); }
+/* What stands under a row of the legend, or after its last. */
+#legend-rows tr.note td { height: 18px; color: var(--text-2); font-size: var(--size-small); }
+#legend-rows tr.note td + td { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+#legend-rows tr.note.under td:first-child { padding-left: 20px; }
 #timed { margin-top: var(--space-1); color: var(--text-3); font-size: var(--size-small); }
 
 /* The layers slider of the view from above (the 3D one is gl/gl.css's;

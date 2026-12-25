@@ -161,6 +161,11 @@ const Prefs = (() => {
       select.addEventListener('change', () => { shown[item.key] = select.value; });
       return select;
     }
+    if (item.kind === 'text') {
+      const words = el('input', { type: 'text', value, maxLength: item.most, autocomplete: 'off', spellcheck: false });
+      words.addEventListener('change', () => { shown[item.key] = words.value.trim(); });
+      return words;
+    }
     const field = el('input', { type: 'number', value, step: item.whole ? '1' : 'any', min: String(item.least), max: String(item.most) });
     field.addEventListener('change', () => { shown[item.key] = field.value.trim(); });
     return field;

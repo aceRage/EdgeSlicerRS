@@ -54,8 +54,29 @@ fn items_set_at_layers_are_sliced_saved_and_kept_through_undo() {
     let codes = ask(&session, "layer_codes", Value::Null);
     assert_eq!(codes["items"], json!([]));
     assert_eq!(codes["sequential"], false);
-    let tops = ask(&session, "toolpath", Value::Null)["layers"]["z"].clone();
+    let path = ask(&session, "toolpath", Value::Null);
+    let tops = path["layers"]["z"].clone();
     let z = |at: usize| tops[at].as_f64().unwrap();
+
+    // Each layer's time is known, and together they are the print's but
+    // for its start G-code; and the plate's filament costs what it weighs.
+    let times: Vec<f64> = (path["pace"]["layers"].as_array().unwrap().iter())
+        .map(|seconds| seconds.as_f64().unwrap())
+        .collect();
+    assert_eq!(times.len(), tops.as_array().unwrap().len());
+    assert!(times.iter().all(|seconds| *seconds > 0.0), "{times:?}");
+    let gcode = ask(&session, "summary", Value::Null)["gcode"].clone();
+    let (all, whole) = (
+        times.iter().sum::<f64>(),
+        gcode["minutes"].as_f64().unwrap() * 60.0,
+    );
+    assert!(all <= whole && all > 0.8 * whole, "{all} of {whole}");
+    let runs = path["pace"]["accelerations"].as_array().unwrap();
+    assert!(runs.iter().all(|run| run[1].as_f64().unwrap() > 0.0));
+    let grams: f64 = (gcode["costs"]["filaments"].as_array().unwrap().iter())
+        .map(|one| one["total"]["g"].as_f64().unwrap())
+        .sum();
+    assert!((grams - gcode["grams"].as_f64().unwrap()).abs() < 1e-6);
 
     // A pause at the fifth layer, given by its height as the slider shows it.
     let set = ask(

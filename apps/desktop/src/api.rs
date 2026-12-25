@@ -17,6 +17,7 @@
 mod arrange;
 mod bambu_lan;
 mod calib;
+mod costs;
 mod device;
 mod edit;
 mod emboss;
@@ -2655,7 +2656,7 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
     let gcode = match &done.gcode {
         Err(error) => json!({ "error": error }),
         Ok(gcode) => {
-            let summary = gcode.summary;
+            let summary = &gcode.summary;
             // With what the printer's own G-code flushes and draws, as the
             // file says it.
             let used = summary.filament_mm3 + summary.templates_mm3;
@@ -2673,6 +2674,7 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
                 "retractions": summary.retractions,
                 "tool_changes": summary.tool_changes,
                 "slowed_layers": summary.slowed_layers,
+                "costs": costs::of_plate(summary, &sliced.settings, |slot| filament_of(sliced, slot)),
             })
         }
     };

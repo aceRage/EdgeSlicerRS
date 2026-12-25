@@ -143,12 +143,14 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   its file held that would not be kept (section 15).
 - **Preview**: going there slices the plate. The print in 3D, read back
   from its G-code as the C++ application's is: every line as wide and
-  as high as it is laid, by line type, filament, speed, layer height,
-  line width, flow, fan speed or temperature, with the legend to hide
+  as high as it is laid, by line type, filament, speed, acceleration,
+  layer height, line width, flow, the time its layer takes, fan speed
+  or temperature, with the legend to hide
   and show features, travels, wipes, retractions, seams and filament
   changes; a slider with two thumbs for the layers shown and one along
   the bottom for how far the print has got, with the nozzle and where
-  it is; what the print comes to; and, kept apart,
+  it is; what the print comes to, in filament, time and money at the
+  presets' prices; and, kept apart,
   what is wrong with this print, what was settled without being asked,
   and the settings the profile turns on that this engine does not follow
   yet. "Slice plate" or "Slice all", and the print button: "Export

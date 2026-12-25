@@ -31,6 +31,7 @@ edge-text.workspace = true
 edge-edit.workspace = true
 edge-sculpt.workspace = true
 edge-texture.workspace = true
+edge-time.workspace = true
 edge-tower.workspace = true
 flate2.workspace = true
 rayon.workspace = true
@@ -39,7 +40,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 edge-extrusion.workspace = true
-edge-time.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 

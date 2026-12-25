@@ -1259,6 +1259,7 @@ dependencies = [
  "edge-svg",
  "edge-text",
  "edge-texture",
+ "edge-time",
  "edge-tower",
  "flate2",
  "rayon",
