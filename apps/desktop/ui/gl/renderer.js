@@ -170,6 +170,16 @@
       return { vao, buffer, count, bytes: data.byteLength, box };
     }
 
+    // A mesh's vertices read back from the graphics card: four numbers each,
+    // the first three its place (`mesh`).
+    vertices(mesh) {
+      const gl = this.gl;
+      const out = new Float32Array(mesh.bytes / 4);
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
+      gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+      return out;
+    }
+
     // Another mesh with the same triangles, to be changed.
     copyOf(mesh) {
       const gl = this.gl;

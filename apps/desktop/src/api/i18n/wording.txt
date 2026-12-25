@@ -1112,6 +1112,9 @@ Offset: slides part 2 along the mating axis, relative to where it is now.	GUI/Gi
 Parallel distance: the exact gap between the two parallel faces. The box accepts any value.	GUI/Gizmos/GLGizmoMeasure.cpp:3547
 Orbit: moves part 2 in a circle around the other part (about its centre, along the mating axis).	GUI/Gizmos/GLGizmoMeasure.cpp:3568
 Auto-Drop	GUI/GUI_Factories.cpp:3510
+Auto-Drop is off, so this object keeps its height. Click the icon to turn Auto-Drop on and put it on the bed	GUI/GUI_ObjectList.cpp:751
+Move the selection along Z so that its lowest point touches the bed.	GUI/Gizmos/GizmoObjectManipulation.cpp:1234
+On: the object always rests on the bed. Off: it keeps the height you give it, for example to sit on top of another object.	GUI/Gizmos/GizmoObjectManipulation.cpp:1247
 Keep the object on the build plate: it drops back onto the plate after every move, rotation or scale. Turn it off to keep the object at its height.	GUI/GUI_Factories.cpp:3511
 Auto-Drop is now off for "%1%", so it stays where %2% put it. Turn it back on from the right-click menu to put it on the bed.	GUI/Plater.cpp:31858
 
@@ -1620,3 +1623,4 @@ An object that is not printable cannot fill the plate.
 There is no room for another copy on this plate.
 This file does not fit together everywhere
 A browser does not tell where a dropped file is. Add it with Import instead.
+Auto-Drop is on: an object raised off the bed goes back to it, and one under 0 is sunk into it. Turn Auto-Drop off (Move tool, or the right-click menu) to keep a height.

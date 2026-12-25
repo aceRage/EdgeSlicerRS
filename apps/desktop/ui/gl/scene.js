@@ -40,6 +40,10 @@
   // The selection's outline and the corners of its box (GLCanvas3D.cpp
   // SELECTION_OUTLINE_COLOR, Selection.cpp).
   const SELECTED = [1, 1, 1];
+  // 3DScene.cpp `SinkingContours`: the line where a sunk object goes
+  // through the bed, twice `HalfWidth` wide in mm, how far over the bed it
+  // is drawn, and what counts as under it (`SINKING_Z_THRESHOLD`).
+  const SUNK = { width: 0.5, over: 0.015, under: -0.001, colour: [1, 1, 1, 1] };
   // A filament no colour is known for (GLVolume::MODEL_COLOR, in turn).
   const SPARE = ['#ffff00', '#ff8080', '#80ff80', '#8080ff'];
 
@@ -136,6 +140,9 @@
       this.axes = null;
       this.corners = null;
       this.cornersOf = '';
+      // Of each copy sunk into the bed the lines it meets the bed in, by
+      // the copy's id (`sunkLines`).
+      this.sunk = new Map();
       // Parts of one object drawn elsewhere while a tool drags them: the
       // object's index, and for each part's index a matrix that takes the
       // object's coordinates to where the part now is in them.
@@ -507,11 +514,86 @@
       r.blend(false);
     }
 
+    // Where the copies sunk into the bed go through it: a line on the bed
+    // round what is printed of each (3DScene.cpp `SinkingContours`: a band
+    // of 0.5 mm, just over the bed). Of those `held`, which are being
+    // dragged, it is drawn over everything.
+    drawSunk(frame, zoom, held) {
+      const r = this.renderer;
+      const shown = new Set();
+      if (this.data && !this.painting && !this.cutting && !this.isolated) {
+        const matrix = M.multiply(frame.projection, frame.view);
+        const width = Math.min(Math.max(SUNK.width * zoom, 1.5), 12);
+        for (const placing of this.data.placings) {
+          const moving = this.moving && this.moving.object === placing.object;
+          if (!moving && !(placing.box && placing.box[0][2] < SUNK.under && placing.box[1][2] >= 0)) continue;
+          const mesh = this.meshOf(placing.object);
+          if (!mesh) continue;
+          shown.add(placing.id);
+          const lines = this.sunkLines(placing, mesh);
+          const over = held.has(placing.id);
+          // Else before the bed, which is too near to it to be told apart
+          // from afar.
+          if (over) r.gl.disable(r.gl.DEPTH_TEST);
+          else {
+            r.gl.enable(r.gl.POLYGON_OFFSET_FILL);
+            r.gl.polygonOffset(-1, -64);
+          }
+          r.drawLines(lines, M.multiply(matrix, M.translation(placing.matrix[12], placing.matrix[13], SUNK.over)), SUNK.colour, width);
+          if (over) r.gl.enable(r.gl.DEPTH_TEST);
+          else r.gl.disable(r.gl.POLYGON_OFFSET_FILL);
+        }
+      }
+      for (const [id, kept] of this.sunk) {
+        if (shown.has(id)) continue;
+        r.drop(kept.lines);
+        this.sunk.delete(id);
+      }
+    }
+
+    // The lines a copy's printed parts meet the bed in, from where the copy
+    // stands; worked out again when it is turned, sized, or goes up or down.
+    sunkLines(placing, mesh) {
+      const parts = this.data.objects[placing.object].part_list || [{ kind: 'part', triangles: null }];
+      const pieces = parts.map((part, at) => ({ part, matrix: this.partMatrix(placing, at).slice() })).filter(({ part }) => part.kind === 'part');
+      for (const { matrix } of pieces) for (const axis of [0, 1]) matrix[12 + axis] -= placing.matrix[12 + axis];
+      const key = JSON.stringify(pieces.map(({ matrix }) => Array.from(matrix, (value) => Math.round(value * 1e6))));
+      let kept = this.sunk.get(placing.id);
+      if (kept && kept.mesh === mesh && kept.key === key) return kept.lines;
+      if (kept) this.renderer.drop(kept.lines);
+      const points = kept && kept.mesh === mesh ? kept.points : this.renderer.vertices(mesh);
+      const ends = [];
+      for (const { part, matrix: m } of pieces) {
+        const [from, to] = part.triangles ? [part.triangles[0] * 3, (part.triangles[0] + part.triangles[1]) * 3] : [0, mesh.count];
+        for (let at = from; at < to; at += 3) {
+          const high = [0, 0, 0];
+          for (let corner = 0; corner < 3; corner += 1) {
+            const p = (at + corner) * 4;
+            high[corner] = m[2] * points[p] + m[6] * points[p + 1] + m[10] * points[p + 2] + m[14];
+          }
+          const over = (high[0] >= 0) + (high[1] >= 0) + (high[2] >= 0);
+          if (over === 0 || over === 3) continue;
+          for (let corner = 0; corner < 3; corner += 1) {
+            const next = (corner + 1) % 3;
+            if ((high[corner] >= 0) === (high[next] >= 0)) continue;
+            const [a, b] = [(at + corner) * 4, (at + next) * 4];
+            const t = high[corner] / (high[corner] - high[next]);
+            const [x, y, z] = [0, 1, 2].map((axis) => points[a + axis] + (points[b + axis] - points[a + axis]) * t);
+            ends.push(m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], 0);
+          }
+        }
+      }
+      kept = { mesh, key, points, lines: this.renderer.lines(ends) };
+      this.sunk.set(placing.id, kept);
+      return kept.lines;
+    }
+
     // What is selected (a set of copies, by their `id`): an outline, a
     // faint grey, and the corners of the box round it (Selection.cpp
     // `render_bounding_box`: a fifth of each edge at each corner). With
     // `parts` (part ids of the one copy selected) only those parts, and
-    // `box` the box round them.
+    // `box` the box round them. With "Auto-Drop" off for one of them an
+    // arrow under each foot of the box points up at it.
     drawSelection(frame, selection, parts = null, partBox = null) {
       if (!this.data || !selection.size) return;
       const r = this.renderer;
@@ -535,7 +617,8 @@
       }, SELECTED);
       const box = byPart ? partBox : this.boxOf((placing) => selection.has(placing.id));
       if (!box) return;
-      const key = JSON.stringify(box);
+      const kept = !byPart && chosen.some((placing) => !this.data.objects[placing.object].auto_drop);
+      const key = JSON.stringify([box, kept]);
       if (key !== this.cornersOf) {
         r.drop(this.corners);
         const ends = [];
@@ -545,6 +628,17 @@
             const far = corner[axis] === box[0][axis] ? box[1][axis] : box[0][axis];
             other[axis] = corner[axis] + (far - corner[axis]) * 0.2;
             ends.push(...corner, ...other);
+          }
+          // 1 mm under the box, 5 mm long, its head 2 mm (Selection.cpp
+          // `render_bounding_box`, `auto_drop_arrows`).
+          if (kept && corner[2] === box[0][2]) {
+            const tip = [corner[0], corner[1], corner[2] - 1];
+            ends.push(corner[0], corner[1], tip[2] - 5, ...tip);
+            for (const axis of [0, 1]) {
+              const wing = [tip[0], tip[1], tip[2] - 2];
+              wing[axis] += corner[axis] === box[0][axis] ? 2 : -2;
+              ends.push(...tip, ...wing);
+            }
           }
         }
         this.corners = r.lines(ends);

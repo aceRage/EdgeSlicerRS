@@ -23,7 +23,7 @@ use edge_config::Settings;
 use edge_mesh::{Mesh, Transform};
 use rayon::prelude::*;
 
-use super::{Bed, Model, refused};
+use super::{Bed, Model, SINKING, refused};
 use crate::{
     Failure,
     lay_on_face::{Mat3, transform_of},
@@ -53,7 +53,7 @@ pub enum OrientScope<'a> {
 pub struct Oriented {
     /// The copies looked at, in order.
     pub examined: Vec<u64>,
-    /// Those that were turned.
+    /// Those that were turned, or only put on the bed.
     pub turned: Vec<u64>,
 }
 
@@ -199,7 +199,7 @@ impl Model {
             })
             .collect();
         for (copy, rotation) in found {
-            let Some(rotation) = rotation.filter(|rotation| *rotation != IDENTITY) else {
+            let Some(rotation) = rotation else {
                 continue;
             };
             let (object, _) = self.copy_at(copy)?;
@@ -207,6 +207,11 @@ impl Model {
             let (scene, reach) = self
                 .in_scene(bed, copy)
                 .ok_or_else(|| refused(format!("there is no copy {copy}")))?;
+            // One that stands the best way already is only put on the bed.
+            let stands = reach.is_none_or(|[low, _]| low[2].abs() <= -SINKING);
+            if rotation == IDENTITY && stands {
+                continue;
+            }
             let middle = reach.map_or([0.0; 3], |[low, high]| {
                 std::array::from_fn(|axis| (low[axis] + high[axis]) / 2.0)
             });

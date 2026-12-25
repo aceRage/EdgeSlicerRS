@@ -1101,6 +1101,7 @@
         this.scene.drawObjects(frame, 0);
         this.scene.drawBed(frame, { current: plate, all: true, below });
         this.scene.drawObjects(frame, 1);
+        this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
         if (GL.edit) GL.edit.draw(frame);

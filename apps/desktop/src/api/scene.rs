@@ -611,6 +611,8 @@ impl Session {
                         at[0], at[1], at[2], 1.0,
                     ],
                     "box": reach,
+                    // Reaching under the bed, where it is not printed.
+                    "sunk": model.is_some_and(|model| model.sunk(copy.id()) > 0.0),
                     // Reaching over the edge of its plate or higher than the
                     // printer prints, which cannot be printed until it is
                     // wholly on the plate or off it.

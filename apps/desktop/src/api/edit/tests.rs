@@ -1894,6 +1894,68 @@ fn connectors_are_placed_on_a_bent_surface_by_a_line_of_sight() {
 }
 
 #[test]
+fn a_copy_is_sunk_by_a_move_and_dropped_on_the_bed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("box.stl"),
+        &[([0.0; 3], [30.0, 30.0, 20.0])],
+    );
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let (copy, _, _) = first_copy(&session, project);
+    let placing = || ask(&session, "scene", json!({ "project": project }))["placings"][0].clone();
+    let heights = || [0, 1].map(|end| numbers(&placing()["box"][end])[2]);
+    assert_eq!(placing()["sunk"], false);
+    let mut matrix = placing()["matrix"].clone();
+    matrix[14] = json!(matrix[14].as_f64().unwrap() - 6.5);
+    let moved = |name: &str, matrix: &Value| {
+        edit(
+            &session,
+            json!({ "project": project, "op": "transform", "name": name,
+                    "copies": [{ "id": copy, "matrix": matrix }] }),
+        )
+    };
+    moved("Gizmo-Move", &matrix);
+    assert_eq!(heights(), [-6.5, 13.5]);
+    assert_eq!(placing()["sunk"], true);
+    // "Drop", and the list's mark, which has a name of its own.
+    let dropped = edit(
+        &session,
+        json!({ "project": project, "op": "drop", "copies": [copy] }),
+    );
+    assert_eq!(dropped["done"], "Move Object");
+    assert_eq!(heights(), [0.0, 20.0]);
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(heights(), [-6.5, 13.5]);
+    let shifted = edit(
+        &session,
+        json!({ "project": project, "op": "drop", "copies": [copy], "shift": true }),
+    );
+    assert_eq!(shifted["done"], "Shift objects to bed");
+    assert_eq!(
+        (heights(), placing()["sunk"].clone()),
+        ([0.0, 20.0], json!(false))
+    );
+    // The one part of it, sunk within its object and dropped again.
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let object = &scene["objects"][0];
+    let part = &object["part_list"][0];
+    let mut stands = part["matrix"].clone();
+    stands[14] = json!(stands[14].as_f64().unwrap() - 3.0);
+    edit(
+        &session,
+        json!({ "project": project, "op": "part_transform", "object": object["id"],
+                "parts": [{ "id": part["id"], "matrix": stands }] }),
+    );
+    assert_eq!(heights(), [-3.0, 17.0]);
+    edit(
+        &session,
+        json!({ "project": project, "op": "drop", "copies": [copy], "parts": [part["id"]] }),
+    );
+    assert_eq!(heights(), [0.0, 20.0]);
+}
+
+#[test]
 fn a_drawn_cut_is_made_from_its_line_and_not_put_back_as_a_flat_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = boxes(

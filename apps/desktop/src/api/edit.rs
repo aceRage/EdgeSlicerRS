@@ -1277,6 +1277,27 @@ impl Session {
                 }
                 .into();
             }
+            // "Drop" of copies or of parts as they stand in one copy
+            // (Selection.cpp `drop`), and the list's mark of a sunk object
+            // (GUI_ObjectList.cpp, "Shift objects to bed").
+            "drop" => {
+                let copies = ids(args, "copies")?;
+                if args.get("parts").is_some() {
+                    let [copy] = copies[..] else {
+                        return Err("parts are of one copy".into());
+                    };
+                    model
+                        .drop_parts(bed, copy, &ids(args, "parts")?)
+                        .map_err(failed)?;
+                } else {
+                    model.drop_to_bed(bed, &copies).map_err(failed)?;
+                }
+                outcome.name = match args.get("shift").and_then(Value::as_bool) {
+                    Some(true) => "Shift objects to bed",
+                    _ => "Move Object",
+                }
+                .into();
+            }
             // "Assemble the selected objects to an object with multiple
             // parts" (GUI_ObjectList.cpp `merge`).
             "assemble" => {
