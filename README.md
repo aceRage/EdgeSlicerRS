@@ -4564,6 +4564,34 @@ visibility measure made beside the slicing; none of it moves the
 G-code. On one thread plate 1 takes 15.2 s (16.7 s before): painting
 6 s, the visibility measure 3.4 s, finding where parts meet 1.2 s.
 
+Whole runs, start to end, 2026-12-25, after a second pass for speed over
+whatever went through a whole layer for each line, hole, island or piece
+of paint (U1 where no printer is named; the reference takes 2.1 s to
+start and end alone; other work was running):
+
+| Project | CPU, 1 thread | | Wall clock, 18 threads | | Peak memory | |
+| --- | --- | --- | --- | --- | --- | --- |
+| | C++ | here | C++ | here | C++ | here |
+| 220 x 200 x 60 mm, gyroid | 37.9 s | 17.1 s | 11.1 s | 4.6 s | 5391 MB | 1376 MB |
+| The same with crosshatch | 30.6 s | 14.4 s | 8.1 s | 3.8 s | 3319 MB | 967 MB |
+| 400 cells with walls of 0.6 mm | 23.1 s | 14.1 s | 11.2 s | 3.7 s | 1225 MB | 574 MB |
+| 40 x 40 cells, Centauri Carbon | 3.32 s | 1.75 s | 3.1 s | 0.6 s | 410 MB | 162 MB |
+| 256 small pins | 8.83 s | 5.56 s | 4.1 s | 1.9 s | 605 MB | 233 MB |
+| 30 small parts | 17.4 s | 13.3 s | 5.1 s | 2.1 s | 792 MB | 369 MB |
+| 2 million triangles | 11.2 s | 9.70 s | 5.1 s | 2.1 s | 952 MB | 1220 MB |
+| The 3D bunny | 7.18 s | 5.23 s | 4.1 s | 0.9 s | 541 MB | 231 MB |
+| The bunny, Arachne walls | 15.2 s | 11.6 s | 3.1 s | 1.4 s | 557 MB | 189 MB |
+| The bunny, organic trees | 14.0 s | 14.6 s | 5.1 s | 2.4 s | 1048 MB | 440 MB |
+| Four colours, prime tower | 8.84 s | 7.98 s | 3.1 s | 1.3 s | 404 MB | 198 MB |
+| 3DBenchy, X1 Carbon | 2.59 s | 1.92 s | 2.1 s | 0.4 s | 183 MB | 172 MB |
+| `mcbrim_test.3mf` plate 1 | 9.73 s | 12.8 s | 4.1 s | 2.1 s | 358 MB | 528 MB |
+| A vase painted with an airbrush | 18.9 s | 49.9 s | 6.1 s | 7.9 s | 1126 MB | 1021 MB |
+
+More work than for the reference are paint in fragments, as from an
+airbrush, where this engine gives what no line fits in to a colour that
+lays it (the reference leaves a slot), and plates of copies, which the
+reference slices once and this engine one by one.
+
 By feature, in metres of extruded path, reference against this engine:
 
 | Project | Overhang wall | Internal bridge | Internal solid fill | Gap fill |
@@ -5410,7 +5438,9 @@ The `back` and `random` do not go by what is seen and are as they
 were. It costs time: 30000 points and 750000 rays an object, 0.17 s
 more on the Benchy (0.48 s to 0.65 s for the whole run, best of 7),
 0.54 s on plate 1 of `mcbrim_test.3mf` with its many objects (2.30 s to
-2.85 s), 0.02 s on the `holes` part.
+2.85 s), 0.02 s on the `holes` part. Since 2026-12-25 the rays take a
+third less (the tree is parted where its boxes are smallest, and a ray
+looks in the nearer box first), with the same hits.
 
 Lined up (the reference's lines of seams, each with its fitted curve):
 the cube at `aligned_back` goes from the other back corner on every
@@ -7422,6 +7452,11 @@ travel is 2.94 m against 2.92. A ray whose distance to both came out
 lower once rounded to single precision could still miss the one that
 counts, until 2026-12-25: of 12 parts made of eight to twelve blocks
 that touch, 8 had every seam where the reference has it, now all 12.
+Those are one mesh. Blocks that are parts of their own are not settled:
+of 20 objects of five slabs with one outline 15 have every seam where
+the reference has it. It moves each part's mesh to its own middle when it
+loads it and back in single precision, so that two faces that meet may
+lie the last bit apart; here they are taken as they are in the file.
 At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
 travel is 45 to 59% longer than the reference's: at 0.24 mm the sparse
 infill of its square column is joined from the other end, a mirror image
