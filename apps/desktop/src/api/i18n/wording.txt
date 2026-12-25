@@ -730,6 +730,20 @@ If enabled, a dialog asks for the dimensions of a primitive shape before it is a
 Brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:54
 Adjust brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:68
 
+# "Edit Custom G-code" (gcode-box.js, src/api/settings/gcode_box.rs).
+Unknown placeholder "%1%"	GUI/EditGCodeDialog.cpp:363
+'{' has no matching '}'	GUI/EditGCodeDialog.cpp:364
+'}' has no matching '{'	GUI/EditGCodeDialog.cpp:365
+'[' must enclose a placeholder name, like [bed_temperature]	GUI/EditGCodeDialog.cpp:366
+Unterminated string or regular expression	GUI/EditGCodeDialog.cpp:367
+Unbalanced parentheses or brackets	GUI/EditGCodeDialog.cpp:368
+'if' has no matching 'endif'	GUI/EditGCodeDialog.cpp:369
+'%1%' has no matching 'if'	GUI/EditGCodeDialog.cpp:370
+'endif' has no matching 'if'	GUI/EditGCodeDialog.cpp:371
+No problems found	GUI/EditGCodeDialog.cpp:405
+%1% error(s), %2% warning(s). Line %3%: %4%	GUI/EditGCodeDialog.cpp:409
+Click to go to the first problem. Saving is never blocked.	GUI/EditGCodeDialog.cpp:413
+
 # Support sets (support-sets.js, src/api/settings/support_sets.rs).
 No soluble filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:140
 No %1% filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:155

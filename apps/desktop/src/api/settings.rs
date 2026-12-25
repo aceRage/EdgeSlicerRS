@@ -38,6 +38,7 @@
 mod filament_rules;
 pub(super) mod flow_curves;
 pub(super) mod flows;
+pub(super) mod gcode_box;
 pub(super) mod items;
 pub(super) mod kept;
 mod needs;
@@ -876,7 +877,8 @@ impl Session {
     /// Sets an option over the preset (`key`, `value`), gives it back to
     /// the preset (`value` null), or gives all of the book's (and the
     /// filament's) back (`reset`). A value the option does not take, or
-    /// one the engine would stop at, is refused and nothing is changed.
+    /// one the engine would stop at, is refused and nothing is changed; but
+    /// for a G-code, which is kept as it is typed.
     pub(super) fn settings_set(&self, args: &Value, book: Book) -> Result<Value, String> {
         if let Some(nozzle) = Self::asked(args, book, usize::MAX)?.tool {
             return self.nozzle_process_set(args, nozzle);
@@ -1052,8 +1054,11 @@ impl Session {
             }
             tidy(&mut choices);
             // What the engine would stop at is not kept either, unless it
-            // stopped at the settings as they were.
-            if choices != was {
+            // stopped at the settings as they were. A G-code is kept: it is
+            // a text one works on, and losing it to a mistyped name would
+            // cost more than the slice that is refused until it is mended
+            // (the page says so, "refused"), as in the reference.
+            if choices != was && !name.ends_with("_gcode") {
                 let in_filament = asked.filament + 1;
                 // A process chosen for a nozzle that is not made for the
                 // new layer height is taken off, not a reason to refuse it.

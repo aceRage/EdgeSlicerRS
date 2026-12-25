@@ -979,6 +979,8 @@ the project is on.
 | `scene` | `project?` | the project for Prepare in 3D: `{ project, key, bare, bed { box, shape, height, model, texture }, plates: [{ id, name, origin, locked }], plate, colours, objects: [{ id, name, mesh, vertices, triangles, bytes, filaments, filament, parts }], placings: [{ id, object, plate, printable, matrix (16 numbers, column by column), box, over }] }`. An object also has `own_filament` (the filament it is set to itself, or null: what its parts set to "default" print in), `part_list: [{ id, name, kind (part, negative, modifier, support_blocker, support_enforcer, precise_seam), filament, own (the part's own filament, or null for "default"), matrix (16 numbers, column by column: the part's own coordinates to the object's), box (round the part's own mesh), triangles ([first, how many] of the object's mesh), split (whether "Split" can be done to the part), settings (how many settings of its own it has that a part's pages offer) }]`, `settings` (as many of the object's own that an object's pages offer), `ranges: [{ min_z, max_z, layer_height, settings (its own besides its layer height) }]` (its height ranges, lowest first) and `split: { objects, parts }` (whether "Split to objects" and "Split to parts" can be done to it). A part's `id` stays its own through every edit that leaves it there. An object's `id` and a copy's (a placing's) `id` stay theirs through every edit; `mesh` is the number of the object's mesh, the same for as long as the mesh is; `filament` is the object's own when its parts agree; `over` says a copy reaches over the edge of its plate |
 | `primitive` | `project?`, `shape` | the dimensions a generic shape would be added in: `{ shape, sizes: [{ label, size }], ask }`, the size kept for it or its own by the bed; `ask`: whether to ask for them first |
 | `flow_table` | `project?`, `filament`, one of `edit`: `{ row, column: "height"\|"flow"\|"speed", value }`, `add`: true, `remove`: row | a filament's "Max flow by layer height" after that edit, nothing changed: `{ value, own, unread, line_width, rows: [[height, flow, speed]] }`: `value` is the setting's text, `own` whether it has rows of its own, `unread` what to say of one that cannot be read |
+| `gcode_placeholders` | `key` | the tree of "Edit Custom G-code" for that G-code: `groups`, each `title`, `params` (`key`, `type`, `list`, `label`, `full_label`, `tooltip`) and `groups` within; `name` where the title names the G-code, `open` where it stands open |
+| `gcode_check` | `project?`, `text` | `spans` (`[start, length, style]`), `issues` (`start`, `length`, `line`, `error`, `message`), `errors`, `status`, and `reserved`, the warning of the slicer's own comments, or null; positions in UTF-16 units |
 | `support_sets` | none | the support sets kept: `sets` (names), `kept` (there is a folder for them), `note` (what a call has just done) |
 | `support_set` | `project?`, `name` | the edit window of one: `title`, `groups`, `options`, `values`, `styles`, `filaments` (each `value`, `label`, `note`, `warns`), `filament` |
 | `support_set_apply` | `project?`, `name`, `answers?` | copies a set into the project's process: `settings` (as `process`), `note`, `warns`, or a `question` |
@@ -3811,13 +3813,13 @@ page, "Nozzle rack (experimental)" on an extruder's, and the
 | A value for each nozzle flow (Standard, High Flow), picked by the variant switch over the pages (`register_flow_variant_view`) | **differs**, as on the process pages: the field shows the value the engine reads for the filament (its entry, or the list's last), and sets that entry. **not yet**: a value for each flow; the engine reads none apart |
 | The machine limits: a column for the normal mode and, with `silent_mode`, one for the silent (`append_option_line`) | **differs**: the normal mode's alone (entry 0), the silent's kept; the row is named in full ("Maximum speed X"). **not yet**: the silent column |
 | The overrides page: each option's tick box; off, the field shows the printer's value (the process's for ironing) and the option is "nil" | **added**: the tick box before the label, the field greyed with the value in force while off ("Off: the printer's value for this filament's extruder is used."); on, it starts from that value. The rules for which can be ticked are the reference's |
-| G-code boxes; "Edit Custom G-code" (the placeholders dialog) | **added**: a box of text in the fixed-width face, shown unescaped and held escaped, as profiles hold G-code. **not yet**: the placeholders dialog, and the check of the G-code as it is typed (`validate_custom_gcode`) |
+| G-code boxes; "Edit Custom G-code (%1%)" (EditGCodeDialog.cpp; GCodeTemplateLint.cpp for the check; Tab.cpp `edit_custom_gcode`, `validate_custom_gcode`) | **added**: a box of text in the fixed-width face, shown unescaped and held escaped, as profiles hold G-code; its pencil opens the window (`gcode-box.js`, `src/api/settings/gcode_box.rs`): the placeholders in the reference's groups, read from its source (`tools/make_placeholders.py`), with a search and what each one is; the text numbered, coloured and checked 0.3 s after the last key, the first problem under it and a click away. The check stops nothing. Comments only the slicer may write are told of once a G-code is set ("Reserved keywords found"). **differs**: a placeholder is put in with its braces unless the caret is in an expression (the C++ writes the bare name, which is plain text to it); a list's settings of one extruder stand under their page, not loose under "Printer settings"; a print host's user, password and key are not offered. A G-code the engine would stop at is kept, with the reason at the head of the page, and one may be emptied over the preset's |
 | "Max flow by layer height" (`filament_adaptive_flow_table`): rows of a layer height, a flow and the speed that flow is for the outer wall's line and the filament's flow ratio; either is typed, the other follows; "Add row", "Remove this row"; without rows the filament's fit, or its one limit, is shown (FlowTableField.cpp; Tab.cpp `update_adaptive_flow_table`) | **added** (`flow-curves.js`, call `flow_table`). **added** beyond the C++: a table in a wrong format is said above the rows to be unread and unused; the C++ drops it without a word |
 | Set in a dialog of its own: "Printable area" (Bed Shape), the ramming ("Set…", RammingDialog), "Compatible printers" / "Compatible process profiles" (a checklist) | **differs**: shown, greyed, with the reason in the tooltip; not offered |
 | "Extruders" (`extruders_count`), which adds or removes extruder pages | **differs**: shown, not offered: the number of extruders is the printer preset's; another printer is picked in the Printer section |
 | A filament's "Compatible printers condition", "Compatible process profiles condition" | **differs**: shown, not offered: they decide which presets are offered with which, which matters to a saved preset only |
 | What a value may be (Field.cpp) | **added**, as for the process: refused in the page and by the session, with the reason; a point is "XxY" |
-| What the engine would stop at | **added**: refused with the engine's reason, asked with the block printed in the filament being set |
+| What the engine would stop at | **added**: refused with the engine's reason, asked with the block printed in the filament being set; a G-code is kept all the same |
 | A setting set by hand that nothing read | **added**: with the print's notes, named with whose it is: `fan_max_speed (filament 1) "60": not read by the engine; it changes nothing in this print`; left out where the engine's own note on the setting says it already (`z_offset "0.2": not followed; the print is made as if it were "0"`, from the engine's table of settings it does not follow, `edge-engine/src/unfollowed.rs`, given whenever one is set to a value that changes the reference's print, by hand or by a preset; English in every language, as the engine's other notes are) |
 
 Since the sixteenth pass a filament's or the printer's preset may be one
@@ -3892,6 +3894,16 @@ Sliced and exported: `M104 T1 S245` / `M109 T1 S245`, eleven
 to the preset's (`nozzle_temperature = 220,220,…`, no `S245`). The
 screenshots are under `target/ui-shots/presets/`.
 
+"Edit Custom G-code": the reference's own tests of the check, what they
+expect unchanged, and every G-code of every shipped machine without an
+error (`gcode_box/tests.rs`). One project saved here on the U1, with
+placeholders in its start, layer change and extrusion role G-codes, gives
+the same 200 lines from both slicers. In the page, dark and light: the
+search, a double click, a missing brace, an unknown name, the click on the
+status, "OK" with a reserved comment, and a G-code emptied. Not tried: a
+Bambu Lab printer's list of reserved words in the page (it has a test), and
+the window in another language.
+
 ### Not yet
 
 | C++ | Waits for |
@@ -3900,7 +3912,7 @@ screenshots are under `target/ui-shots/presets/`.
 | A Bambu Lab printer's own prime tower (WipeTower.cpp, Bambu Studio's); on a printer of one nozzle, ramming, cooling and loading on the tower (`enable_filament_ramming`), flushing into infill, objects or support; a tower moved where it fits once its flush makes it deeper | the rest of the one-nozzle tower port. Done on `feat/single-nozzle-purge`: the flush purged into the tower where `purge_in_prime_tower` asks, blocks planned from each change's volume, tools ordered by the flush, `M104` without a tool number and no wait, the Bambu reheat, `max_layer_z` at a change (README, "Changing filament on one nozzle") |
 | AMS sync, "Sync Filament Information" | a printer connection (section 4) |
 | The physical printer and print host dialog | a list of printers of this app's own (section 4) |
-| The dialogs above (bed shape, ramming, compatible presets, Extruder settings, the G-code placeholders) | each its own piece of work |
+| The dialogs above (bed shape, ramming, compatible presets, Extruder settings) | each its own piece of work |
 | A value for each flow variant; the silent mode's limits | the engine reading them apart |
 
 ### Errors found in the C++
