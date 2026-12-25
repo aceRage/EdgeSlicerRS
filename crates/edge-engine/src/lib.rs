@@ -101,6 +101,7 @@ use std::{error::Error, fmt};
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
+pub use edge_3mf::{Band, Gap, GapUse, HeightPattern};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
@@ -138,6 +139,10 @@ pub use model::{
     ModelPlate, NEXT_COLOURS, NewPart, ObjectBoolean, OrientScope, Oriented, PRIMITIVES,
     PlateSettings, PlateStamp, Prepared, Reach, Saved, Saving, Shape, connector_mesh, open_edges,
     own_settings, primitive_size, project_settings,
+};
+pub use model::{
+    Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,
+    pattern_changes, pattern_clashes, pattern_edits, pattern_owns, pattern_problem,
 };
 pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};

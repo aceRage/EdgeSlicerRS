@@ -744,6 +744,72 @@ No problems found	GUI/EditGCodeDialog.cpp:405
 %1% error(s), %2% warning(s). Line %3%: %4%	GUI/EditGCodeDialog.cpp:409
 Click to go to the first problem. Saving is never blocked.	GUI/EditGCodeDialog.cpp:413
 
+# "Color Pattern..." (color-pattern.js, src/api/settings/color_pattern.rs).
+(used in this order; the whole sequence is repeated)	GUI/HeightPatternDialog.cpp:564
+, about %.1f g of purge	GUI/HeightPatternDialog.cpp:817
+A band prints with its filament for every part of the object inside it, replacing the part's own filament. Painted faces keep their paint.	GUI/HeightPatternDialog.cpp:63
+A fixed filament	GUI/HeightPatternDialog.cpp:531
+Add filament	GUI/HeightPatternDialog.cpp:558
+Adds about %d filament changes per object	GUI/HeightPatternDialog.cpp:815
+Adds no filament changes.	GUI/HeightPatternDialog.cpp:813
+All objects on this plate (%d more)	GUI/HeightPatternDialog.cpp:621
+Apply writes every band again; use Reset in the object list to put back only these.	GUI/HeightPatternDialog.cpp:839
+Applying replaces them.	GUI/HeightPatternDialog.cpp:805
+Band height	GUI/HeightPatternDialog.cpp:492
+Click a filament below to add it	GUI/HeightPatternDialog.cpp:584
+Click to remove filament	GUI/HeightPatternDialog.cpp:585
+Color Pattern	GUI/GUI_ObjectHeightPattern.cpp:302
+Color Pattern...	GUI/GUI_Factories.cpp:1018
+Color bands of the object by height: start, band height, gap, repeat and a filament sequence	GUI/GUI_Factories.cpp:1019
+Cycle through the sequence	GUI/HeightPatternDialog.cpp:530
+Detach (keep the ranges as plain height ranges)	GUI/GUI_ObjectHeightPattern.cpp:490
+Edit Color Pattern	GUI/HeightPatternDialog.cpp:419
+Edit...	GUI/GUI_ObjectHeightPattern.cpp:487
+Edited by hand	GUI/HeightPatternDialog.cpp:826
+Enter the start, band height and gap in millimetres or in layers of this object.	GUI/HeightPatternDialog.cpp:472
+Filament gap uses	GUI/HeightPatternDialog.cpp:551
+Filament gap	GUI/HeightPatternDialog.cpp:496
+Height of the bottom of the first band, measured from the bottom of the object.	GUI/HeightPatternDialog.cpp:487
+How many times the whole filament sequence is repeated. Every repetition uses every filament in the sequence, in order, so 5 filaments repeated 3 times make 15 bands. Only the top of the object can cut the last repetition short.	GUI/HeightPatternDialog.cpp:510
+How tall each coloured band is.	GUI/HeightPatternDialog.cpp:491
+Millimetres	GUI/HeightPatternDialog.cpp:469
+Move every band edge to the nearest layer boundary, so a band starts and ends on a whole layer. The snapped values are what is stored; the live result below shows them.	GUI/HeightPatternDialog.cpp:477
+No band fits inside the object.	GUI/GUI_ObjectHeightPattern.cpp:421
+Not applied to:	GUI/GUI_ObjectHeightPattern.cpp:355
+Object's own filament	GUI/HeightPatternDialog.cpp:529
+Open the pattern's row in the object list and use Edit to pick other filaments.	GUI/GUI_ObjectHeightPattern.cpp:539
+Put the same pattern on every object on this plate. Each object gets its own copy, worked out against its own height and layers.	GUI/HeightPatternDialog.cpp:617
+Repeat sequence	GUI/HeightPatternDialog.cpp:521
+Repeat to the top	GUI/HeightPatternDialog.cpp:519
+Replace and apply	GUI/HeightPatternDialog.cpp:780
+Reset edited bands	GUI/GUI_ObjectHeightPattern.cpp:488
+Reset the patterns to the current layer height? A pattern that uses a missing filament cannot be reset and stays as it is.	GUI/GUI_ObjectHeightPattern.cpp:544
+Resetting the pattern overlaps height ranges that were added by hand. Replace them?	GUI/GUI_ObjectHeightPattern.cpp:432
+Reverse	GUI/HeightPatternDialog.cpp:566
+Sequence gap uses	GUI/HeightPatternDialog.cpp:552
+Sequence gap	GUI/HeightPatternDialog.cpp:500
+Snap to layers	GUI/HeightPatternDialog.cpp:481
+Some color patterns in this project no longer match it:	GUI/GUI_ObjectHeightPattern.cpp:537
+Start at	GUI/HeightPatternDialog.cpp:488
+The distance between the last band of one repetition of the sequence and the first band of the next (... F3 | sequence gap | F1 ...). Used instead of the filament gap at that boundary. 0 = no sequence gap.	GUI/HeightPatternDialog.cpp:499
+The distance between the top of one band and the bottom of the next one inside one pass over the filament sequence (F1 | gap | F2 | gap | F3). 0 = no filament gap.	GUI/HeightPatternDialog.cpp:495
+The objects are not all the same height: each gets the pattern worked out from its own bottom, so the bands will not line up.	GUI/HeightPatternDialog.cpp:802
+The pattern overlaps height ranges these objects already have. Replace them?	GUI/GUI_ObjectHeightPattern.cpp:324
+The start snaps from %s to %s mm to fall on a layer boundary.	GUI/HeightPatternDialog.cpp:790
+Use Edit to pick filaments the project has.	GUI/GUI_ObjectHeightPattern.cpp:423
+What this kind of gap prints with. The object's own filament writes nothing for the gaps, so it adds the fewest filament changes. "Cycle through the sequence" steps through the sequence one entry per gap (separately from the bands) and avoids the filament of the band below and above the gap when it can; with only 1-2 filaments a match cannot be avoided.	GUI/HeightPatternDialog.cpp:548
+band %d	GUI/HeightPatternDialog.cpp:831
+cut short by the top	GUI/HeightPatternDialog.cpp:328
+filament %d instead of %d	GUI/HeightPatternDialog.cpp:835
+filament %d missing	GUI/GUI_ObjectHeightPattern.cpp:136
+gap	GUI/HeightPatternDialog.cpp:831
+layer height changed	GUI/GUI_ObjectHeightPattern.cpp:138
+made for another layer height; the bands would print with the old one	GUI/GUI_ObjectHeightPattern.cpp:526
+modified	GUI/GUI_ObjectHeightPattern.cpp:134
+moved or removed	GUI/HeightPatternDialog.cpp:834
+uses filament %d, but the project has %d	GUI/GUI_ObjectHeightPattern.cpp:528
+x sequence	GUI/HeightPatternDialog.cpp:505
+
 # Support groups (support-groups.js, src/api/settings/support_groups.rs).
 %1% (modified)	GUI/SupportGroupsDialog.cpp:352
 %1% modifiers	GUI/SupportGroupsDialog.cpp:182
@@ -1243,3 +1309,27 @@ The number of the filament of each layer in turn, such as 1112. Numbers of two d
 Not shown by a face angle: bridges, sharp tails, overhangs dropped for being small, supports from the build plate only and convex corners.
 # A support group with modifiers (src/api/settings/support_groups.rs).
 Group "%1%" has modifiers, which do not act on supports here yet: what they cover keeps the support settings of its part.
+# "Color Pattern..." (src/api/settings/color_pattern.rs): what the C++ says in
+# libslic3r, where nothing is translated, and what it puts together from pieces.
+%1% bands
+%1% x %2% filaments
+1 band
+Adds about 1 filament change per object
+Color Pattern (filaments: %1%, bands: %2%)
+Filament %1% is not in the project (%2% filaments).
+Filament numbers start at 1.
+Overlaps existing height ranges: %1%.
+Pick at least one filament for the sequence.
+Pick the filament the gaps use.
+Pick the filament the sequence gap uses.
+The band height must be above zero.
+The filament gap cannot be negative.
+The layer height must be above zero.
+The object has no height.
+The repeat count must be at least 1.
+The sequence gap cannot be negative.
+The start cannot be negative.
+bands too thin for the layers left out: %1%
+last band cut short by the top of the object
+last repeat cut off at the object top after filament %1% (of %2% planned bands)
+other settings

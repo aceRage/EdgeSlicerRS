@@ -1177,6 +1177,9 @@ fn package<W: Write + Seek>(
     // What goes by an object's place in the list, under its place now.
     let place_files = by_place_files(project, kept);
     for (name, text) in &place_files {
+        if form.is_some() && crate::bambu::left_out(name) {
+            continue;
+        }
         zip.add(name, text.as_bytes())?;
     }
 
@@ -1454,6 +1457,18 @@ fn by_place_files(project: &Project, kept: Option<&Kept>) -> Vec<(&'static str, 
     };
     if let Some(text) = xml(owns(|own| own.layer_ranges.as_ref())) {
         files.push((kept::LAYER_RANGES, text));
+    }
+    let patterns: Vec<(usize, &[crate::HeightPattern])> = (project.objects.iter().enumerate())
+        .filter_map(|(at, object)| {
+            Some((at + 1, object.kept.as_deref()?.height_patterns.as_slice()))
+        })
+        .filter(|(_, patterns)| !patterns.is_empty())
+        .collect();
+    if !patterns.is_empty() {
+        files.push((
+            kept::HEIGHT_PATTERNS,
+            crate::height_pattern::written(&patterns),
+        ));
     }
     let points = owns(|own| own.brim_points.as_ref());
     if !points.is_empty() {

@@ -27,7 +27,7 @@ use super::{
     filaments::FilamentChoices,
     lock, needed,
     scene::{Stage, kind_of},
-    settings::{items, support_groups},
+    settings::{color_pattern, items, support_groups},
     text, whole,
 };
 
@@ -1820,6 +1820,16 @@ impl Session {
             let sets = self.support_sets_kept();
             let (name, note) =
                 support_groups::apply(&mut model, bed.as_ref(), op, args, &global, &sets)?;
+            Outcome {
+                name: name.unwrap_or_default().to_owned(),
+                note,
+                unchanged: name.is_none(),
+                ..Outcome::default()
+            }
+        } else if color_pattern::OPS.contains(&op) {
+            let (global, filaments) = items::global(self, stage.id)?;
+            let (name, note) =
+                color_pattern::apply(&mut model, bed.as_ref(), op, args, &global, filaments)?;
             Outcome {
                 name: name.unwrap_or_default().to_owned(),
                 note,

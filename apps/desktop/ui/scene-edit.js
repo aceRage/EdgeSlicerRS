@@ -665,6 +665,8 @@
         // GUI_Factories.cpp `append_menu_item_layers_editing`, and "Edit
         // Process Settings" (`append_menu_item_edit_process`): objsettings.js.
         [window.ObjectSettings.WORDS.heightRange, () => window.ObjectSettings.heightRange(object.id, copies.filter((copy) => copy.object === one.object).map((copy) => copy.id)), { disabled: !object }],
+        // With it (`append_menu_item_layers_editing`), for the objects selected.
+        [t('Color Pattern...'), () => window.ColorPattern.show([...new Set(copies.map((copy) => data.objects[copy.object].id))]), { title: t('Color bands of the object by height: start, band height, gap, repeat and a filament sequence') }],
         null,
         [`${t('Clone')} Ctrl+K`, () => this.clone([...selection])],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
@@ -1306,6 +1308,7 @@
     draw(frame) {
       // The plate's own tools stand beside the plate shown.
       if (GL.plateTools) GL.plateTools.place(frame);
+      if (window.ColorPattern) window.ColorPattern.draw(frame);
       if (GL.painter && GL.painter.active()) { GL.painter.draw(frame); return; }
       if (GL.meshTools && GL.meshTools.active()) GL.meshTools.draw(frame);
       const chosen = this.tool && this.editing() ? this.chosen() : null;

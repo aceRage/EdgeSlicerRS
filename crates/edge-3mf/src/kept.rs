@@ -18,6 +18,7 @@ use quick_xml::{Reader, events::Event};
 
 use edge_config::{Settings, Value};
 
+use crate::height_pattern::HeightPattern;
 use crate::model_settings::ByComponent;
 use crate::{
     Error, Object,
@@ -153,6 +154,8 @@ pub struct ObjectKept {
     pub(crate) layer_heights: Option<String>,
     /// Inside its `<object>` of `Metadata/layer_config_ranges.xml`.
     pub(crate) layer_ranges: Option<String>,
+    /// Its records of `Metadata/edgeslicer_height_patterns.json`.
+    pub(crate) height_patterns: Vec<HeightPattern>,
     /// Its line of `Metadata/brim_ear_points.txt`, after the `|`.
     pub(crate) brim_points: Option<String>,
     /// Inside its `<object>` of `Metadata/cut_information.xml`.
@@ -683,6 +686,9 @@ impl ObjectKept {
                 .layer_ranges
                 .as_deref()
                 .map(|ranges| renumbered_ranges(ranges, map)),
+            height_patterns: (self.height_patterns.iter())
+                .map(|pattern| pattern.with_filaments(map))
+                .collect(),
             ..self.clone()
         }
     }
@@ -1553,6 +1559,7 @@ fn objects_by_id(text: &str, part: &str) -> Result<BTreeMap<usize, String>, Erro
 pub(crate) struct ByPlace {
     pub layer_heights: BTreeMap<usize, String>,
     pub layer_ranges: BTreeMap<usize, String>,
+    pub height_patterns: BTreeMap<usize, Vec<HeightPattern>>,
     pub brim_points: BTreeMap<usize, String>,
     pub brim_version: Option<String>,
     pub cut: BTreeMap<usize, String>,
@@ -1560,6 +1567,7 @@ pub(crate) struct ByPlace {
 
 pub(crate) const LAYER_HEIGHTS: &str = "Metadata/layer_heights_profile.txt";
 pub(crate) const LAYER_RANGES: &str = "Metadata/layer_config_ranges.xml";
+pub(crate) const HEIGHT_PATTERNS: &str = "Metadata/edgeslicer_height_patterns.json";
 pub(crate) const BRIM_POINTS: &str = "Metadata/brim_ear_points.txt";
 pub(crate) const CUT_INFORMATION: &str = "Metadata/cut_information.xml";
 pub(crate) const CUSTOM_GCODE: &str = "Metadata/custom_gcode_per_layer.xml";
@@ -1578,6 +1586,7 @@ impl ByPlace {
                 into.brim_points = lines_by_object(text);
             }
             LAYER_RANGES => into.layer_ranges = objects_by_id(text, file)?,
+            HEIGHT_PATTERNS => into.height_patterns = crate::height_pattern::read(text),
             CUT_INFORMATION => into.cut = objects_by_id(text, file)?,
             _ => {}
         }
@@ -1613,7 +1622,7 @@ pub(crate) fn role(name: &str, models: &[String]) -> Role {
     {
         return Role::Written;
     }
-    const WRITTEN: [&str; 11] = [
+    const WRITTEN: [&str; 12] = [
         "[content_types].xml",
         "_rels/.rels",
         "3d/3dmodel.model",
@@ -1623,6 +1632,7 @@ pub(crate) fn role(name: &str, models: &[String]) -> Role {
         "metadata/slice_info.config",
         "metadata/layer_heights_profile.txt",
         "metadata/layer_config_ranges.xml",
+        "metadata/edgeslicer_height_patterns.json",
         "metadata/brim_ear_points.txt",
         "metadata/cut_information.xml",
     ];
@@ -1657,13 +1667,8 @@ pub(crate) fn role(name: &str, models: &[String]) -> Role {
     if lower == "metadata/cut_recipe.xml" || lower.starts_with("metadata/cut_recipe/") {
         return Role::Written;
     }
-    for by_place in [
-        "metadata/edgeslicer_height_patterns.json",
-        "metadata/showcase/",
-    ] {
-        if lower.starts_with(by_place) {
-            return Role::Carried(Carry::ByObjectPlace);
-        }
+    if lower.starts_with("metadata/showcase/") {
+        return Role::Carried(Carry::ByObjectPlace);
     }
     Role::Carried(Carry::AsIs)
 }

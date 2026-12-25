@@ -910,6 +910,9 @@ Working:
     and one with a filament of its own prints what it takes in it.
     Height ranges (`Metadata/layer_config_ranges.xml`) give the object's
     parts their settings on the ranges' layers, before the modifiers.
+    Those a "Color Pattern..." made (bands of the object by height) are
+    ranges like any other; the record of what they were made from
+    (`Metadata/edgeslicer_height_patterns.json`) is kept with the object.
   - Support blockers and enforcers, and supports painted on or off
     (`paint_supports`, the downward faces projected onto the layers they
     hang over): normal supports take blockers out of the overhangs and

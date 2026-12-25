@@ -713,8 +713,13 @@ impl Session {
                             "filament": range.settings.iter().find(|(key, _)| key == "extruder").and_then(|(_, value)| value.parse::<usize>().ok()).unwrap_or(0),
                             "layer_height": range.settings.iter().find(|(key, _)| key == "layer_height").map(|(_, value)| value),
                             "settings": own_count(&besides, ItemKind::Range),
+                            // Whether it is a "Color Pattern..."'s as made:
+                            // the list shows its pattern in its stead.
+                            "pattern": edge_engine::pattern_owns(object.height_patterns(), range),
                         })
                     }).collect::<Vec<_>>(),
+                    // Whether it has any (their rows: `color_patterns`).
+                    "patterns": object.height_patterns().len(),
                     // What "Split to objects" and "Split to parts" can be
                     // done to (GUI_ObjectList.cpp `is_splittable`).
                     "split": {

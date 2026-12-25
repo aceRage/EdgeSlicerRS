@@ -1540,6 +1540,7 @@ async function openProject(path = null) {
   if (state.tab === 'device') state.tab = 'prepare';
   state.project = null;
   await applyListing(listing);
+  if (!listing.already) await window.ColorPattern.check();
 }
 
 async function selectProject(id) {

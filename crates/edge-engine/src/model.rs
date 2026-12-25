@@ -48,6 +48,8 @@ pub(crate) mod filaments;
 #[path = "filament_nozzles.rs"]
 pub(crate) mod filament_nozzles;
 
+#[path = "height_pattern.rs"]
+mod height_pattern;
 #[path = "item_settings.rs"]
 mod item_settings;
 
@@ -82,6 +84,10 @@ pub use cut::{
     FaceHit, Groove, Prepared, connector_mesh,
 };
 pub use filaments::{FlushBasis, MAX_FILAMENTS, NEXT_COLOURS};
+pub use height_pattern::{
+    Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,
+    pattern_changes, pattern_clashes, pattern_edits, pattern_owns, pattern_problem,
+};
 pub use item_settings::SettingChange;
 pub use mesh_boolean::{BooleanFailure, ObjectBoolean};
 pub use mesh_ops::{MeshErrors, open_edges};

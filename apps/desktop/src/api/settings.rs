@@ -35,6 +35,7 @@
 //!   `TabFilament::toggle_options` in [`filament_rules`],
 //!   `TabPrinter::toggle_options` in [`printer_rules`]).
 
+pub(super) mod color_pattern;
 mod filament_rules;
 pub(super) mod flow_curves;
 pub(super) mod flows;
