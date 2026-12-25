@@ -449,7 +449,13 @@ fn prepare_at(
     // here. The latter's go by the nozzles fitted, or as set by hand, and
     // not by a `filament_volume_type` in the file, as in the reference's
     // window: Standard where neither says High Flow.
+    let mut filled = Vec::new();
     if let Some(project) = &mut project_settings {
+        // What it is too old to say, as its presets have it.
+        if let Some(profiles) = overrides.profiles.as_deref().filter(|_| !loaded.lone) {
+            let (printer, process) = (chosen.machine.is_none(), chosen.process.is_none());
+            filled = crate::project_fill::fill(project, profiles, printer, process);
+        }
         variants::unpack_flow_variants(project, &flows);
         let said = overrides.settings.get("filament_volume_type").is_some();
         let own: &[Flow] = if of_nozzles.is_some() || said {
@@ -504,6 +510,7 @@ fn prepare_at(
     // Every filament a mixed one can be made of is there with it.
     let filaments = mixed.as_ref().map_or(filaments, Mixed::loaded);
     let mut remarks: Vec<String> = replaced.into_iter().map(str::to_owned).collect();
+    remarks.extend(filled);
     remarks.extend(missing.unwrap_or_default());
     remarks.extend(loaded.unread.iter().cloned());
     // As many filaments as the model prints in or presets were named for.

@@ -72,6 +72,7 @@ mod preview;
 mod priming;
 mod print_mode;
 mod printable;
+mod project_fill;
 pub mod pushfit;
 mod rack;
 mod reach;
