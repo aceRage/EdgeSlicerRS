@@ -75,6 +75,111 @@ pub(crate) fn decode(code: &str, corners: Triangle, out: &mut Vec<Facet>) -> boo
     }
 }
 
+/// Splits painted pieces wherever a neighbour's corner lies in the middle of
+/// one of their edges, so that pieces side by side share both ends of the
+/// edge between them (TriangleSelector.cpp `get_facets_strict` and
+/// `get_facets_split_by_tjoints`). Left whole, such an edge and its
+/// neighbour's two halves are rounded apart once they are placed, by a
+/// hair, and the filter for areas too thin to print opens the hair into a
+/// slot across the painted patch.
+///
+/// Done before the part is placed: a cut's middle is there the same number,
+/// bit for bit, from both sides of the edge.
+pub(crate) fn split_at_neighbours(facets: Vec<Facet>) -> Vec<Facet> {
+    let mut corners: Corners = Corners::with_capacity_and_hasher(facets.len(), Default::default());
+    corners.extend(facets.iter().flat_map(|f| f.corners).map(key));
+    let mut out = Vec::with_capacity(facets.len());
+    for Facet {
+        corners: at,
+        filament,
+    } in facets
+    {
+        split(at, [true; 3], &corners, &mut |corners| {
+            out.push(Facet { corners, filament });
+        });
+    }
+    out
+}
+
+type Corners = std::collections::HashSet<[u32; 3], std::hash::BuildHasherDefault<Mix>>;
+
+/// A quick hash: a painted part can have millions of corners.
+#[derive(Default)]
+struct Mix(u64);
+
+impl std::hash::Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(4) {
+            let mut word = [0; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.0 = (self.0.rotate_left(23) ^ u64::from(u32::from_le_bytes(word)))
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+}
+
+/// A corner by its bits, with one zero.
+fn key(corner: [f32; 3]) -> [u32; 3] {
+    corner.map(|c| (c + 0.0).to_bits())
+}
+
+/// One piece split, in the reference's order. `outer` says which edges
+/// (first to second corner, second to third, third to first) can have a
+/// neighbour: the cuts made here have none.
+fn split(at: Triangle, outer: [bool; 3], corners: &Corners, out: &mut dyn FnMut(Triangle)) {
+    let middle = |edge: usize| {
+        let (a, b) = (at[edge], at[(edge + 1) % 3]);
+        let middle: [f32; 3] = std::array::from_fn(|c| 0.5 * (a[c] + b[c]));
+        (outer[edge]
+            && key(middle) != key(a)
+            && key(middle) != key(b)
+            && corners.contains(&key(middle)))
+        .then_some(middle)
+    };
+    match [middle(0), middle(1), middle(2)] {
+        [None, None, None] => out(at),
+        [Some(a), Some(b), Some(c)] => {
+            split([at[0], a, c], [true, false, true], corners, out);
+            split([a, at[1], b], [true, true, false], corners, out);
+            split([b, at[2], c], [true, true, false], corners, out);
+            out([a, b, c]);
+        }
+        middles => {
+            let cut = middles.iter().flatten().count();
+            // One edge cut: the one opposite corner `i`. Two: all but it.
+            let odd = (0..3)
+                .find(|&edge| middles[edge].is_some() == (cut == 1))
+                .unwrap_or(0);
+            let (i, j, k) = ((odd + 2) % 3, odd, (odd + 1) % 3);
+            match (middles[i], middles[j], middles[k]) {
+                (None, Some(middle), None) => {
+                    split(
+                        [at[i], at[j], middle],
+                        [outer[i], true, false],
+                        corners,
+                        out,
+                    );
+                    split(
+                        [middle, at[k], at[i]],
+                        [true, outer[k], false],
+                        corners,
+                        out,
+                    );
+                }
+                (Some(first), None, Some(last)) => {
+                    split([at[i], first, last], [true, false, true], corners, out);
+                    split([first, at[j], last], [true, false, false], corners, out);
+                    split([at[j], at[k], last], [outer[j], true, false], corners, out);
+                }
+                _ => out(at),
+            }
+        }
+    }
+}
+
 /// The code of a triangle with each piece's filament changed by `map`
 /// (0 is unpainted), the splits as they were: what the reference writes
 /// after renumbering a volume's painted states when a filament is deleted
@@ -387,6 +492,66 @@ mod tests {
     fn a_code_that_cannot_be_read_paints_nothing() {
         for code in ["", "x", "3", "43", "C", "F"] {
             assert_eq!(painted(code), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn painted_pieces_side_by_side_share_their_corners() {
+        // Beside a triangle cut in four twice over, on one, two and three of
+        // its sides.
+        let (a, b, c) = ([0.0, 0.0, 1.0], [8.0, 0.0, 1.0], [0.0, 8.0, 1.0]);
+        let fine = |corners: Triangle| {
+            let mut out = Vec::new();
+            for piece in edge_mesh::selector::code::split_corners(corners, 3, 0) {
+                out.extend(edge_mesh::selector::code::split_corners(piece, 3, 0));
+            }
+            out
+        };
+        let across = [
+            [b, a, [0.0, -8.0, 1.0]],
+            [c, b, [8.0, 8.0, 1.0]],
+            [a, c, [-8.0, 0.0, 1.0]],
+        ];
+        for sides in 1..=3 {
+            let whole = [a, b, c];
+            let mut facets = vec![Facet {
+                corners: whole,
+                filament: 4,
+            }];
+            for beside in &across[..sides] {
+                facets.extend(fine(*beside).into_iter().map(|corners| Facet {
+                    corners,
+                    filament: 0,
+                }));
+            }
+            let split = split_at_neighbours(facets);
+            // The fine ones have no finer neighbour and stay as they are.
+            let painted: Vec<Triangle> = (split.iter())
+                .filter(|f| f.filament == 4)
+                .map(|f| f.corners)
+                .collect();
+            assert_eq!(split.len() - painted.len(), 16 * sides);
+            // Three corners more on every side, each one triangle more.
+            assert_eq!(painted.len(), 1 + 3 * sides);
+            let area = |[a, b, c]: &Triangle| {
+                0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+            };
+            assert!(painted.iter().all(|t| area(t) > 0.0));
+            assert_eq!(painted.iter().map(area).sum::<f32>(), 32.0);
+            // No corner lies inside an edge any more.
+            let corners: Vec<[f32; 3]> = split.iter().flat_map(|f| f.corners).collect();
+            for facet in &split {
+                for at in 0..3 {
+                    let (p, q) = (facet.corners[at], facet.corners[(at + 1) % 3]);
+                    assert!(!corners.iter().any(|r| {
+                        let (u, v) = ([q[0] - p[0], q[1] - p[1]], [r[0] - p[0], r[1] - p[1]]);
+                        let along = u[0] * v[0] + u[1] * v[1];
+                        u[0] * v[1] == u[1] * v[0]
+                            && along > 0.0
+                            && along < u[0] * u[0] + u[1] * u[1]
+                    }));
+                }
+            }
         }
     }
 }

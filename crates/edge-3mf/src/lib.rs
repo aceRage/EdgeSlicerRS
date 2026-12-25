@@ -768,7 +768,7 @@ impl Project {
                     };
                     match facets_of(part) {
                         Some(paint) => {
-                            for facet in &paint {
+                            for facet in &paint::split_at_neighbours(paint) {
                                 place(facet.corners, facet.filament);
                             }
                         }
