@@ -535,6 +535,9 @@ pub(crate) struct Slots<'a> {
 #[derive(Default)]
 pub(crate) struct Pictured {
     pub(crate) regions: BTreeMap<usize, crate::picture::OnRegion>,
+    /// For each slot the first of those its walls are laid with
+    /// (`crate::regions::wall_groups`).
+    pub(crate) groups: Vec<usize>,
     pub(crate) tops: Vec<f64>,
 }
 
@@ -566,6 +569,13 @@ pub(crate) fn part_out(
         }
         let home = regions.home(key);
         let picture = pictures.regions.get(&key);
+        // The slots whose lines the picture may lie on in this one, and what
+        // each is in where the picture leaves it bare.
+        let group = |slot: usize| pictures.groups.get(slot).copied().unwrap_or(slot);
+        let beside: Vec<(usize, usize)> = (0..pictures.groups.len().min(slots.shares.len()))
+            .filter(|other| picture.is_some() && group(*other) == group(slot))
+            .filter_map(|other| Some((other, pictures.regions.get(&slots.keys[other])?.base)))
+            .collect();
         // The filament the region's own slot is left with.
         let stays = regions.first_of(features.wall);
         // Fill goes with the innermost wall where each wall has its own turns.
@@ -585,8 +595,32 @@ pub(crate) fn part_out(
             let into = filaments_of(&features, walls, fills, ironing);
             let of_walls = walls.over_air.len() + walls.gap_fill.len();
             let roles = picture.map(|_| roles_of(of_walls, fills, ironing.len()));
-            // What a picture leaves bare is in the part's own filament.
-            let base = picture.map(|picture| turns.at(picture.base, home, index));
+            // What a picture leaves bare is in the part's own filament, or in
+            // the one it is painted in there. The reference has all that is
+            // laid as one in the first region's, of those there on the layer:
+            // here what is not seen.
+            let shares = &*slots.shares;
+            let hidden = picture.map(|picture| {
+                let first = beside
+                    .iter()
+                    .find(|(own, _)| !shares[*own][index].is_empty());
+                turns.at(first.map_or(picture.base, |(_, base)| *base), home, index)
+            });
+            let base_at = |at: [f64; 2]| {
+                let at = Point2::from_mm(at[0], at[1]);
+                (beside.iter().filter(|_| beside.len() > 1))
+                    .find(|(other, _)| {
+                        (shares[*other][index].iter())
+                            .any(|region| crate::support_bridges::holds(region, at))
+                    })
+                    .map(|(_, base)| turns.at(*base, home, index))
+                    .or(hidden)
+                    .unwrap_or(stays)
+            };
+            let base = hidden.map(|hidden| crate::picture::Base {
+                hidden,
+                at: &base_at,
+            });
             let on_layer = (index, pictures.tops.get(index).copied().unwrap_or_default());
             let seen = |at: [f64; 2]| {
                 let at = Point2::from_mm(at[0], at[1]);
@@ -595,28 +629,26 @@ pub(crate) fn part_out(
                 })
             };
             for (at, path) in std::mem::take(fills).into_iter().enumerate() {
-                let pieces =
-                    picture
-                        .zip(roles.as_ref())
-                        .zip(base)
-                        .and_then(|((picture, roles), base)| match roles[at] {
-                            Some(role) => picture.fill(&path, role, on_layer.1, base),
-                            // A wall that is no loop.
-                            None if picture.has_walls() && into[at] == picture.row => {
-                                let line = std::slice::from_ref(&path);
-                                Some(match path.role {
-                                    Role::ExternalPerimeter => {
-                                        (picture.wall(line, on_layer, base, seen).into_iter())
-                                            .flat_map(|(filament, lines)| {
-                                                lines.into_iter().map(move |line| (filament, line))
-                                            })
-                                            .collect()
-                                    }
-                                    _ => vec![(base, path.clone())],
-                                })
-                            }
-                            None => None,
-                        });
+                let pieces = picture.zip(roles.as_ref()).zip(base.as_ref()).and_then(
+                    |((picture, roles), base)| match roles[at] {
+                        Some(role) => picture.fill(&path, role, on_layer.1, base),
+                        // A wall that is no loop.
+                        None if picture.has_walls() && into[at] == picture.row => {
+                            let line = std::slice::from_ref(&path);
+                            Some(match path.role {
+                                Role::ExternalPerimeter => {
+                                    (picture.wall(line, on_layer, base, seen).into_iter())
+                                        .flat_map(|(filament, lines)| {
+                                            lines.into_iter().map(move |line| (filament, line))
+                                        })
+                                        .collect()
+                                }
+                                _ => vec![(base.hidden, path.clone())],
+                            })
+                        }
+                        None => None,
+                    },
+                );
                 if let Some(pieces) = pieces {
                     for (filament, piece) in pieces {
                         if filament == stays {
@@ -674,7 +706,9 @@ pub(crate) fn part_out(
             // are cut where it changes, from where they start
             // (`edge_gcode::wall_starts`), and are none; one the picture has
             // all in one filament stays a loop.
-            let by_picture = picture.zip(base).filter(|(own, _)| own.has_walls());
+            let by_picture = picture
+                .zip(base.as_ref())
+                .filter(|(own, _)| own.has_walls());
             let mut laid_in: Vec<Option<usize>> = Vec::with_capacity(walls.loops.len());
             for line in &walls.loops {
                 let own = features.wall_at(line.depth);
@@ -691,7 +725,8 @@ pub(crate) fn part_out(
                     picture.wall(&lines, on_layer, base, seen)
                 });
                 if let [] | [_] = &pieces[..] {
-                    laid_in.push(Some(pieces.first().map_or(base, |(filament, _)| *filament)));
+                    let whole = pieces.first().map(|(filament, _)| *filament);
+                    laid_in.push(Some(whole.unwrap_or(base.hidden)));
                     continue;
                 }
                 laid_in.push(None);

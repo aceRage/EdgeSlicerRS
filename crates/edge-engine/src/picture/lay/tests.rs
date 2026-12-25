@@ -39,6 +39,7 @@ fn line(points: &[(f64, f64)]) -> Vec<Point2> {
 fn in_row(apart: f32, colours: impl IntoIterator<Item = Option<Rgb>>) -> Vec<Sample> {
     (colours.into_iter().enumerate())
         .map(|(at, colour)| Sample {
+            at: [f64::from(at as f32 * apart), 0.0],
             along: at as f32 * apart,
             colour,
         })
@@ -248,18 +249,29 @@ fn where_the_picture_does_not_reach_is_the_parts_own_filament() {
         (0..30).map(|at| (!(10..20).contains(&at)).then_some(WHITE)),
     );
     let kinds = |all: Vec<Run>| all.iter().map(|run| run.filament).collect::<Vec<_>>();
+    let colours = [WHITE, WHITE, GREEN, BLUE];
+    let bare = Bare {
+        at: &|_| 3,
+        colours: &colours,
+    };
+    // Painted in two under the picture.
+    let two = Bare {
+        at: &|[x, _]| if x < 6.0 { 3 } else { 4 },
+        colours: &colours,
+    };
     assert_eq!(kinds(runs(&row, &TWO, 0.4, None)), [2]);
-    let all = runs(&row, &TWO, 0.4, Some((3, GREEN)));
+    assert_eq!(kinds(runs(&row, &TWO, 0.4, Some(&two))), [2, 3, 4, 2]);
+    let all = runs(&row, &TWO, 0.4, Some(&bare));
     assert_eq!((all[1].from, all[1].to), (4.0, 19.0 * 0.4));
     assert_eq!(kinds(all), [2, 3, 2]);
     for sample in &mut row {
         sample.colour = None;
     }
-    assert_eq!(kinds(runs(&row, &TWO, 0.4, Some((3, GREEN)))), [3]);
+    assert_eq!(kinds(runs(&row, &TWO, 0.4, Some(&bare))), [3]);
     for (at, sample) in row.iter_mut().enumerate() {
         sample.colour = (at != 15).then_some(WHITE);
     }
-    assert_eq!(kinds(runs(&row, &TWO, 1.0, Some((3, GREEN)))), [2]);
+    assert_eq!(kinds(runs(&row, &TWO, 1.0, Some(&bare))), [2]);
 }
 
 #[test]

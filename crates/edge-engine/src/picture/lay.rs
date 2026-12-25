@@ -302,6 +302,7 @@ impl Laid {
 /// The colour asked for so many mm along a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sample {
+    pub(crate) at: [f64; 2],
     pub(crate) along: f32,
     pub(crate) colour: Option<Rgb>,
 }
@@ -337,6 +338,7 @@ pub(crate) fn samples(
             };
             let at = std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * f64::from(share));
             all.push(Sample {
+                at,
                 along: before + long as f32 * share,
                 colour: colour(at, stretch),
             });
@@ -371,15 +373,22 @@ fn least(sizes: impl Iterator<Item = f32>, limit: f32) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
+/// What is laid where a picture leaves a line bare: the filament of each
+/// place, and the colours of the loaded ones.
+pub(crate) struct Bare<'a> {
+    pub(crate) at: &'a dyn Fn([f64; 2]) -> usize,
+    pub(crate) colours: &'a [Rgb],
+}
+
 /// Gives each sample the filament nearest its colour, what that is off by
 /// carried on to the next, and joins what is shorter than `shortest` to the
 /// neighbour nearer in colour (`image_fill_dither_segment`). A sample without a
-/// colour is laid in `bare`; with none, as the one before it.
+/// colour is laid in what `bare` has there; with none, as the one before it.
 pub(crate) fn runs(
     samples: &[Sample],
     filaments: &[(usize, Rgb)],
     shortest: f32,
-    bare: Option<(usize, Rgb)>,
+    bare: Option<&Bare<'_>>,
 ) -> Vec<Run> {
     let Some(first) = filaments.first() else {
         return Vec::new();
@@ -399,9 +408,9 @@ pub(crate) fn runs(
                 off = std::array::from_fn(|channel| wanted[channel] - own[channel]);
                 laid = filament;
             }
-            (None, Some((filament, _))) => {
+            (None, Some(bare)) => {
                 off = [0.0; 3];
-                laid = filament;
+                laid = (bare.at)(sample.at);
             }
             (None, None) => {}
         }
@@ -415,9 +424,10 @@ pub(crate) fn runs(
         }
     }
     let colour_of = |filament: usize| {
-        (filaments.iter().chain(bare.iter()))
-            .find(|(own, _)| *own == filament)
-            .map_or(first.1, |(_, colour)| *colour)
+        (filaments.iter().find(|(own, _)| *own == filament))
+            .map(|(_, colour)| *colour)
+            .or_else(|| bare?.colours.get(filament.checked_sub(1)?).copied())
+            .unwrap_or(first.1)
     };
     while all.len() > 1 {
         let Some(worst) = least(all.iter().map(|run| run.to - run.from), shortest) else {
