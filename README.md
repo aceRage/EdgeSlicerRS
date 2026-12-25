@@ -2466,6 +2466,19 @@ Known gap: typed settings (values are text until a stage needs them).
     it deletes it counts what prints in filament 1 for want of its own.
     Purging and the prime tower count what is printed. A model whose
     settings say nothing of filaments still has as many as it prints in.
+  - A list with fewer entries than the project has filaments gives the
+    rest its first entry (Config.hpp `get_at`; until 2026-12-25 the last,
+    and a third filament with ramming lists for two was not rammed on the
+    tower).
+  - What a project does not say of its printer and process, because it was
+    saved before the setting was there, comes from the system presets it
+    names, as in the reference (`crates/edge-engine/src/project_fill.rs`,
+    ProjectConfigFill.hpp), and is said: a U1's prime tower gets its
+    material blocks, an X2D its auxiliary fan.
+  - A filament change set at a layer is left out where the plate prints in
+    several filaments, counted over the whole plate as the reference counts
+    them, also where objects have other layer heights; printing several
+    objects one by one it is not made and is said.
   - A printer of one nozzle (`single_extruder_multi_material`: the
     Centauri Carbon, Bambu Lab's A1) is given the flushing volume from
     the filament put away to the new one at each change (`flush_length`,
@@ -2581,7 +2594,9 @@ Known gap: typed settings (values are text until a stage needs them).
     tower writer writes them: travel inside the tower at the speed in
     force, `G4 S0` when the new filament is in and when the block is
     done, no acceleration and no temperature of its own (the change
-    G-code's, and its "reheat before wipe"), the filament changed where
+    G-code's, and its "reheat before wipe"; the cooling before it is ten
+    degrees more where a filament switcher feeds a Bowden and a direct
+    drive, `has_filament_switcher`), the filament changed where
     the nozzle is and the tower reached after. In a smooth timelapse it stands on every
     layer, for a print in one filament too (below). Above the first
     layer its lines take `prime_tower_acceleration` where one is set, and
@@ -2617,7 +2632,9 @@ Known gap: typed settings (values are text until a stage needs them).
     ribs. It stands where the ends of its ribs put it, as the reference's
     does. The brim follows the wall, and above the first layer steps in
     a loop a layer from at most `prime_tower_brim_chamfer_max_width`
-    (WipeTower2.cpp `finish_layer`, `generate_rib_polygon`).
+    (WipeTower2.cpp `finish_layer`, `generate_rib_polygon`). An
+    automatic one (`prime_tower_brim_width` -1, as some Qidi and Flashforge
+    processes have it) is as wide as the tower's height asks for (l.3840).
     The wall and fill are laid by the first filament a layer changes to
     that is neither soluble nor a support's (`first_toolchange_to_nonsoluble`),
     and the fill lies close under a soluble one. With
@@ -3356,7 +3373,8 @@ line no wider than its layer is thick or more than twice as wide as the
 nozzle that prints it, supports included
 (`crates/edge-engine/src/refusal.rs`). A filament put on another tool of a toolchanger ("Print on nozzle",
 `filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
-sliced for that tool, and the G-code names it; two filaments put on one tool
+sliced for that tool, and the G-code names it; the filaments keep the order
+they have by their own numbers, as in the reference; two filaments put on one tool
 of another size than their own are refused, where the reference names each
 filament's own tool. A filament kept on the left or the right nozzle of a
 Bambu printer (`filament_side_pin`, `crates/edge-engine/src/side_pins.rs`)
