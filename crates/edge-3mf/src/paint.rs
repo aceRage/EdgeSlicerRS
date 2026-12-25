@@ -211,7 +211,7 @@ pub(crate) fn remap(code: &str, map: &dyn Fn(u8) -> u8) -> Option<Option<String>
 
 /// What a triangle can be painted with, in the order the reference writes
 /// them on a triangle (bbs_3mf.cpp `_add_mesh_to_object_stream`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PaintKind {
     /// Supports painted on or off (`supported_facets`).
     Supports,
@@ -221,14 +221,42 @@ pub enum PaintKind {
     Color,
     /// Fuzzy skin painted on (`fuzzy_skin_facets`).
     FuzzySkin,
+    /// Where a layer of texture lies, by its slot, below
+    /// [`PaintKind::TEXTURES`] (`texture_displacement_facet`).
+    Texture(u8),
 }
 
+/// `TEXTURE_DISPLACEMENT_ATTRS`.
+const TEXTURE_ATTRIBUTES: [&str; 8] = [
+    "paint_texture_0",
+    "paint_texture_1",
+    "paint_texture_2",
+    "paint_texture_3",
+    "paint_texture_4",
+    "paint_texture_5",
+    "paint_texture_6",
+    "paint_texture_7",
+];
+
 impl PaintKind {
-    pub const ALL: [PaintKind; 4] = [
+    /// How many layers of texture a part has at most
+    /// (`TEXTURE_DISPLACEMENT_MAX_LAYERS`).
+    pub const TEXTURES: usize = TEXTURE_ATTRIBUTES.len();
+
+    /// In the order the reference writes them.
+    pub const ALL: [PaintKind; 4 + TEXTURE_ATTRIBUTES.len()] = [
         PaintKind::Supports,
         PaintKind::Seam,
         PaintKind::Color,
         PaintKind::FuzzySkin,
+        PaintKind::Texture(0),
+        PaintKind::Texture(1),
+        PaintKind::Texture(2),
+        PaintKind::Texture(3),
+        PaintKind::Texture(4),
+        PaintKind::Texture(5),
+        PaintKind::Texture(6),
+        PaintKind::Texture(7),
     ];
 
     /// The attribute a project stores it under.
@@ -238,6 +266,9 @@ impl PaintKind {
             PaintKind::Seam => "paint_seam",
             PaintKind::Color => "paint_color",
             PaintKind::FuzzySkin => "paint_fuzzy_skin",
+            PaintKind::Texture(slot) => {
+                TEXTURE_ATTRIBUTES[usize::from(slot).min(Self::TEXTURES - 1)]
+            }
         }
     }
 
@@ -311,6 +342,25 @@ impl crate::Part {
         part
     }
 
+    /// The part's layers of texture, painted or not; where each lies is
+    /// ordinary paint ([`PaintKind::Texture`]).
+    pub fn textures(&self) -> Option<&Arc<crate::Textures>> {
+        self.kept.as_deref()?.textures.as_ref()
+    }
+
+    /// The part with `textures` as its layers of texture.
+    pub fn with_textures(&self, textures: Option<Arc<crate::Textures>>) -> crate::Part {
+        let mut part = self.clone();
+        if textures.is_none() && self.textures().is_none() {
+            return part;
+        }
+        let own = Arc::make_mut(part.kept.get_or_insert_with(Default::default));
+        own.entries
+            .retain(|entry| entry.key() != Some(crate::texture::KEY));
+        own.textures = textures;
+        part
+    }
+
     /// Whether any triangle of the part carries `kind`.
     pub fn has_paint(&self, kind: PaintKind) -> bool {
         crate::write::extras_of(self).is_some_and(|extras| {
@@ -351,9 +401,7 @@ impl crate::Part {
                 // it, before the later kinds and anything else.
                 let at = attributes
                     .iter()
-                    .position(|(key, _)| {
-                        PaintKind::of(key).is_none_or(|other| other as u8 > kind as u8)
-                    })
+                    .position(|(key, _)| PaintKind::of(key).is_none_or(|other| other > kind))
                     .unwrap_or(attributes.len());
                 attributes.insert(at, (kind.attribute(), code));
             }
@@ -411,7 +459,7 @@ impl crate::Part {
                 }
                 part.seam = (!facets.is_empty()).then(|| std::sync::Arc::new(facets));
             }
-            PaintKind::Supports | PaintKind::FuzzySkin => {}
+            PaintKind::Supports | PaintKind::FuzzySkin | PaintKind::Texture(_) => {}
         }
         part
     }

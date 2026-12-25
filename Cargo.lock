@@ -416,11 +416,13 @@ dependencies = [
  "edge-support",
  "edge-svg",
  "edge-text",
+ "edge-texture",
  "edge-time",
  "edge-tower",
  "flate2",
  "rayon",
  "rustc-hash",
+ "serde_json",
  "tempfile",
  "zip",
 ]
@@ -610,6 +612,16 @@ dependencies = [
  "edge-geom",
  "thiserror",
  "ttf-parser",
+]
+
+[[package]]
+name = "edge-texture"
+version = "0.0.0"
+dependencies = [
+ "edge-mesh",
+ "edge-visibility",
+ "flate2",
+ "rayon",
 ]
 
 [[package]]

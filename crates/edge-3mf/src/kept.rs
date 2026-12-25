@@ -225,6 +225,8 @@ pub struct PartKept {
     pub(crate) connector: Option<CutConnectorInfo>,
     /// What is sprayed on it with the Airbrush, and the mesh that is on.
     pub(crate) airbrush: Option<(MeshOf, Arc<Field>)>,
+    /// Its layers of texture.
+    pub(crate) textures: Option<Arc<crate::Textures>>,
 }
 
 /// A mesh, two being alike when they are the same mesh in memory.
@@ -485,6 +487,7 @@ impl PartKept {
             painted_on: None,
             connector: None,
             airbrush: None,
+            textures: self.textures.clone(),
         }
     }
 
@@ -522,6 +525,7 @@ impl PartKept {
             painted_on: None,
             connector: self.connector.clone(),
             airbrush: None,
+            textures: self.textures.clone(),
         }
     }
 

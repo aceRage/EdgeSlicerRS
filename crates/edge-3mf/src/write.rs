@@ -1289,6 +1289,16 @@ fn package<W: Write + Seek>(
     } else {
         HashMap::new()
     };
+    // The layers of texture parts have (`TEXTURE_DISPLACEMENT_DIR`),
+    // likewise.
+    let textured = if form.is_none() && sliced.is_none() {
+        crate::texture::files(project, &zip.entries)
+    } else {
+        crate::texture::Files::default()
+    };
+    for (name, bytes) in &textured.entries {
+        zip.add(name, bytes)?;
+    }
     // The drawings parts are made of. The reference writes them as it comes
     // to each part.
     let drawn = if sliced.is_none() {
@@ -1314,6 +1324,7 @@ fn package<W: Write + Seek>(
             &pictures,
             save.filaments,
             &sprayed,
+            &textured,
             &drawn,
         ),
     };
@@ -1694,6 +1705,7 @@ fn model_settings(
     pictures: &[(u32, Picture)],
     filaments: usize,
     sprayed: &crate::airbrush::Files,
+    textured: &crate::texture::Files,
     drawn: &crate::svg::Files,
 ) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
@@ -1713,7 +1725,10 @@ fn model_settings(
             let read = read.and_then(|read| read.svg.as_ref());
             crate::svg::describe(entries, read, now.svg.as_ref(), name, &now.mesh);
             if let Some((name, _)) = sprayed.get(&(index, part)) {
-                crate::airbrush::name_in(entries, name);
+                crate::airbrush::name_in(entries, crate::airbrush::KEY, name);
+            }
+            if let Some(name) = textured.names.get(&(index, part)) {
+                crate::airbrush::name_in(entries, crate::texture::KEY, name);
             }
         }
         write_entries(&mut out, &entries, "    ");

@@ -65,15 +65,15 @@ pub(crate) fn files(project: &Project, taken: &[String]) -> Files {
     out
 }
 
-/// Names a part's entry among its metadata, before its settings.
-pub(crate) fn name_in(entries: &mut Vec<Entry>, name: &str) {
+/// Names a part's entry under `key` among its metadata, before its settings.
+pub(crate) fn name_in(entries: &mut Vec<Entry>, key: &str, name: &str) {
     let at = (entries.iter())
         .position(|entry| entry.key().is_none_or(is_setting))
         .unwrap_or(entries.len());
     entries.insert(
         at,
         Entry::Meta {
-            key: KEY.into(),
+            key: key.into(),
             value: name.into(),
         },
     );

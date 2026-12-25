@@ -38,6 +38,7 @@ edge-measure = { path = "crates/edge-measure" }
 edge-svg = { path = "crates/edge-svg" }
 edge-template = { path = "crates/edge-template" }
 edge-text = { path = "crates/edge-text" }
+edge-texture = { path = "crates/edge-texture" }
 edge-time = { path = "crates/edge-time" }
 edge-visibility = { path = "crates/edge-visibility" }
 edge-tower = { path = "crates/edge-tower" }
