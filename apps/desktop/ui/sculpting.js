@@ -527,6 +527,7 @@
           : many ? t('Subdividing would exceed %1% triangles.').replace('%1%', String(is.most)) : t('The mesh here is too coarse for this brush size.')));
         const cut = button(t('Subdivide to %1% triangles').replace('%1%', String(after)), () => this.subdivide());
         cut.disabled = many || Boolean(this.working);
+        if (many) cut.title = t('Subdividing would exceed %1% triangles.').replace('%1%', String(is.most));
         rows.push(el('div', { className: 'paint-foot' }, cut));
       }
 

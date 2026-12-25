@@ -1200,6 +1200,14 @@ Subdivide to %1% triangles	GUI/Gizmos/GLGizmoSculpt.cpp:1412
 Subdividing would exceed %1% triangles.	GUI/Gizmos/GLGizmoSculpt.cpp:1404
 The mesh here is too coarse for this brush size.	GUI/Gizmos/GLGizmoSculpt.cpp:84
 This part has no flat area resting on the bed, so there is nothing to protect.	GUI/Gizmos/GLGizmoSculpt.cpp:90
+Sculpt Gizmo	GUI/KBShortcutsDialog.cpp:295
+Sculpt: apply the brush	GUI/KBShortcutsDialog.cpp:287
+Sculpt: adjust brush size	GUI/KBShortcutsDialog.cpp:288
+Sculpt: adjust brush size - then move the mouse, click or Enter to keep it, Esc to cancel	GUI/KBShortcutsDialog.cpp:289
+Sculpt: adjust strength - then move the mouse, click or Enter to keep it, Esc to cancel	GUI/KBShortcutsDialog.cpp:290
+Sculpt: hold to invert the brush (Inflate/Deflate, Flatten/Fill, Crease/Ridge)	GUI/KBShortcutsDialog.cpp:291
+Sculpt: hold to invert the brush	GUI/KBShortcutsDialog.cpp:292
+Sculpt: cancel the stroke or the brush-size adjustment	GUI/KBShortcutsDialog.cpp:293
 
 [own]
 # This app's own words on the static page, with no counterpart in the
