@@ -51,8 +51,11 @@ impl SlicingParams {
     }
 }
 
+/// As the pinned build works it out: the second product rounded, the first
+/// fused into the sum. A hair, but where a layer's middle falls on the top
+/// of an object it says whether that layer is made.
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
-    (1.0 - t) * a + t * b
+    (1.0 - t).mul_add(a, t * b)
 }
 
 fn is_approx(a: f64, b: f64) -> bool {
@@ -715,6 +718,21 @@ mod tests {
 
     fn tops(layers: &[Span]) -> Vec<f64> {
         layers.iter().map(|span| span.1).collect()
+    }
+
+    /// Blocks 1, 2 and 5 mm high on a first layer of 0.1: a layer's middle
+    /// falls on the top of each, and the reference makes that layer on the
+    /// first two and not on the third (sliced, pin 6ebfe26d14).
+    #[test]
+    fn a_top_on_a_layers_middle_is_decided_as_there() {
+        let count = |height: f64| {
+            let p = SlicingParams {
+                first_layer_height: 0.1,
+                ..params(height)
+            };
+            object_layers(&p, &profile_from_ranges(&p, &[]), false).len()
+        };
+        assert_eq!([1.0, 2.0, 5.0].map(count), [6, 11, 25]);
     }
 
     #[test]
