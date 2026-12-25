@@ -2152,7 +2152,8 @@ Known gap: typed settings (values are text until a stage needs them).
     the dense layers staying under the part, and with
     `support_on_build_plate_only` an enforcer over the part holds nothing
     up and no column comes down on a slope of the part. What starts in
-    mid-air and stays narrow is held at every step (`tails.rs`).
+    mid-air and stays narrow is held at every step (`tails.rs`), but not
+    what stands on the bed itself on a narrow foot, a ball on its tip.
   - The lines of columns and dense layers are joined along the region's
     edge as the reference's support pattern joins them (FillBase.cpp
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).
