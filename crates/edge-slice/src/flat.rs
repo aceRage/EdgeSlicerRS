@@ -22,6 +22,34 @@ pub(crate) fn edge_key(a: u32, b: u32) -> u64 {
     u64::from(low) << 32 | u64::from(high)
 }
 
+/// Whether two triangles that share an edge are one flat face: they lie in
+/// one plane and face the same way. Each is given by its corners, in mm, and
+/// the one of them that is off the shared edge.
+pub fn one_face(
+    (first, off_1): ([[f64; 3]; 3], [f64; 3]),
+    (second, off_2): ([[f64; 3]; 3], [f64; 3]),
+) -> bool {
+    let minus = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // A triangle's unit normal; none for a triangle of no area.
+    let normal = |[a, b, c]: [[f64; 3]; 3]| -> Option<[f64; 3]> {
+        let (u, v) = (minus(b, a), minus(c, a));
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = dot(normal, normal).sqrt();
+        (length > 0.0).then(|| normal.map(|part| part / length))
+    };
+    let (Some(normal_1), Some(normal_2)) = (normal(first), normal(second)) else {
+        return false;
+    };
+    dot(normal_1, normal_2) > 0.0
+        && dot(normal_1, minus(off_2, first[0])).abs() <= PLANE_DISTANCE_TOLERANCE
+        && dot(normal_2, minus(off_1, second[0])).abs() <= PLANE_DISTANCE_TOLERANCE
+}
+
 /// The edges whose two triangles lie in one plane, facing the same way.
 /// An edge of more than two triangles goes by its first and its last, as
 /// in the reference.
@@ -32,21 +60,6 @@ pub(crate) fn flat_edges(mesh: &Mesh) -> FxHashSet<u64> {
 /// [`flat_edges`], with each corner where `corner` puts it, in mm.
 pub(crate) fn flat_edges_by(mesh: &Mesh, corner: impl Fn(u32) -> [f64; 3]) -> FxHashSet<u64> {
     let corner = &corner;
-    let minus = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    // A triangle's first corner and its unit normal; none for a
-    // triangle of no area.
-    let plane = |face: usize| -> Option<([f64; 3], [f64; 3])> {
-        let [a, b, c] = mesh.triangles[face].map(corner);
-        let (u, v) = (minus(b, a), minus(c, a));
-        let normal = [
-            u[1] * v[2] - u[2] * v[1],
-            u[2] * v[0] - u[0] * v[2],
-            u[0] * v[1] - u[1] * v[0],
-        ];
-        let length = dot(normal, normal).sqrt();
-        (length > 0.0).then(|| (a, normal.map(|part| part / length)))
-    };
     // The first triangle met on each edge, and its corner off the edge.
     let mut first: FxHashMap<u64, (usize, u32)> = FxHashMap::default();
     let mut flat = FxHashSet::default();
@@ -58,17 +71,11 @@ pub(crate) fn flat_edges_by(mesh: &Mesh, corner: impl Fn(u32) -> [f64; 3]) -> Fx
                 first.insert(key, (face, opposite));
                 continue;
             };
-            let same = match (plane(other), plane(face)) {
-                (Some((origin_1, normal_1)), Some((origin_2, normal_2))) => {
-                    dot(normal_1, normal_2) > 0.0
-                        && dot(normal_1, minus(corner(opposite), origin_1)).abs()
-                            <= PLANE_DISTANCE_TOLERANCE
-                        && dot(normal_2, minus(corner(other_opposite), origin_2)).abs()
-                            <= PLANE_DISTANCE_TOLERANCE
-                }
-                _ => false,
-            };
-            if same {
+            let (one, two) = (mesh.triangles[other], mesh.triangles[face]);
+            if one_face(
+                (one.map(corner), corner(other_opposite)),
+                (two.map(corner), corner(opposite)),
+            ) {
                 flat.insert(key);
             } else {
                 flat.remove(&key);

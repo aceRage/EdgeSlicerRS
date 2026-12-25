@@ -19,6 +19,7 @@ pub use circle_compensation::{
     Circle, CircleCompensation, Marked, approx_circle, auto_circle_compensation, compensation,
 };
 pub use elephant_foot::compensate_elephant_foot;
+pub use flat::one_face;
 pub use interlocking::{Beams, Side, interlock};
 pub use open::LARGEST_GAP;
 pub use polyholes::{

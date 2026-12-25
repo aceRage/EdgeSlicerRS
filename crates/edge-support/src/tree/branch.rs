@@ -788,9 +788,15 @@ struct DrawnBranch {
 /// Cuts a branch's closed tube at each plane (`slice_mesh`): every
 /// triangle the plane crosses gives a segment from the edge it enters by
 /// to the edge it leaves by, solid on the left, and segments chain into
-/// loops by the edges they share. A lean version of `edge_slice::slice`
-/// for these small meshes, which have no flat faces at a plane.
-fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Vec<Vec<edge_geom::Polygon>> {
+/// loops by the edges they share. Where the plane crosses the diagonal of a
+/// flat side, as on a branch that runs straight, is no corner of the loop
+/// (TriangleMeshSlicer.cpp `coplanar_edges`): how notches between branches
+/// are filled goes by the corners beside them. Every loop is solid, one that
+/// runs the other way too (`SlicingMode::Positive`): where a branch leans its
+/// circles reach through one another. A lean version of
+/// `edge_slice::slice` for these small meshes, which have no flat faces at
+/// a plane.
+fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Result<Vec<Polys>, SupportError> {
     let vertex = |i: u32| {
         let p = mesh.vertices[i as usize];
         [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]
@@ -822,6 +828,17 @@ fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Vec<Vec<edge_geom::Polygon>> {
         next.clear();
         // From edge, to edge, point at the from edge.
         let mut segments: Vec<(u64, u64, Point2)> = Vec::with_capacity(triangles.len());
+        // Whether the edge between two segments' triangles is in a flat side.
+        let flat = |edge: u64, one: usize, two: usize| {
+            let side = |segment: usize| {
+                let ids = mesh.triangles[triangles[segment] as usize];
+                let off = (ids.into_iter())
+                    .find(|&id| u64::from(id) != edge >> 32 && u64::from(id) != edge & 0xffff_ffff)
+                    .unwrap_or(ids[0]);
+                (ids.map(vertex), vertex(off))
+            };
+            edge_slice::one_face(side(one), side(two))
+        };
         for &triangle in triangles {
             let ids = mesh.triangles[triangle as usize];
             let above = ids.map(|v| vertex(v)[2] >= z);
@@ -849,24 +866,38 @@ fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Vec<Vec<edge_geom::Polygon>> {
             if used[start] {
                 continue;
             }
-            let mut points = Vec::new();
+            let mut points = vec![segments[start].2];
             let mut at = start;
             loop {
                 used[at] = true;
-                let (_, to, point) = segments[at];
-                points.push(point);
-                match next.get(&to) {
-                    Some(&following) if !used[following] => at = following,
-                    _ => break,
+                let to = segments[at].1;
+                let Some(&following) = next.get(&to) else {
+                    break;
+                };
+                let corner = !flat(to, at, following);
+                if used[following] {
+                    // Round once: whether it began at a corner is known now.
+                    if following == start && !corner {
+                        points.remove(0);
+                    }
+                    break;
                 }
+                if corner {
+                    points.push(segments[following].2);
+                }
+                at = following;
             }
             if points.len() >= 3 {
-                polygons.push(edge_geom::Polygon { points });
+                let mut outline = edge_geom::Polygon { points };
+                if outline.signed_area_mm2() < 0.0 {
+                    outline.points.reverse();
+                }
+                polygons.push(outline);
             }
         }
-        out.push(polygons);
+        out.push(edge_clip::union(&polygons)?);
     }
-    out
+    Ok(out)
 }
 
 /// Whether a box lies wholly inside a convex outline (and so needs no
@@ -981,10 +1012,9 @@ pub(crate) fn draw(
                 let planes: Vec<f64> = (layer_begin..layer_end)
                     .map(|l| 0.5 * (heights.bottom(l) + heights.top(l)))
                     .collect();
-                let cut = slice_tube(&mesh, &planes);
+                let cut = slice_tube(&mesh, &planes)?;
                 let mut slices: Vec<Polys> = Vec::with_capacity(cut.len());
-                for (i, layer) in cut.iter().enumerate() {
-                    let polys = edge_clip::union_positive(layer)?;
+                for (i, polys) in cut.into_iter().enumerate() {
                     let mut polys = cut_clear(polys, layer_begin + i)?;
                     remove_small(&mut polys, tiny);
                     slices.push(polys);
@@ -1226,11 +1256,15 @@ mod tests {
         let planes: Vec<f64> = (8..12)
             .map(|l| 0.5 * (config_heights.bottom(l) + config_heights.top(l)))
             .collect();
-        for (layer, theirs) in slice_tube(&mesh, &planes)
+        for (polys, theirs) in slice_tube(&mesh, &planes)
+            .unwrap()
             .iter()
             .zip(edge_slice::slice(&mesh, &planes))
         {
-            let polys = edge_clip::union_positive(layer).unwrap();
+            // Its corners are the circle's, not where the plane crosses the
+            // diagonals of its sides.
+            assert_eq!(polys.len(), 1);
+            assert_eq!(polys[0].contour.points.len(), (a.1 - a.0) as usize);
             // The same as the general slicer's.
             let general = edge_clip::union_positive(&theirs.polygons).unwrap();
             let area_general: f64 = general.iter().map(ExPolygon::area_mm2).sum();
@@ -1243,5 +1277,43 @@ mod tests {
                 "{area_mm2} {area_general}"
             );
         }
+    }
+
+    #[test]
+    fn a_leaning_branch_leaves_no_slit_in_its_foot() {
+        let mut mesh = Mesh {
+            vertices: vec![[0.0; 3]],
+            triangles: Vec::new(),
+        };
+        // A foot of 2 mm on the bed, and the circle over it, square to a
+        // branch that goes 0.5 mm aside for 0.2 up: its low side reaches
+        // through the foot.
+        let up = [0.0, 0.0, 1.0];
+        let along = normalized([0.5, 0.0, 0.2]);
+        let mut ring =
+            |at: V3, normal: V3| discretize_circle(at, normal, 2.0, 0.015, &mut mesh.vertices);
+        let foot = ring([0.0; 3], up);
+        let over = ring([0.0, 0.0, 0.2], up);
+        let next = ring([0.5, 0.0, 0.4], along);
+        let end = mesh.vertices.len() as u32;
+        mesh.vertices
+            .push(add([0.5, 0.0, 0.4], mul(along, 2.0)).map(|v| v as f32));
+        fan(&mut mesh, 0, foot, false);
+        strip(&mut mesh, foot, over);
+        strip(&mut mesh, over, next);
+        fan(&mut mesh, end, next, true);
+        let cut = slice_tube(&mesh, &[0.1]).unwrap().remove(0);
+        assert_eq!(cut.len(), 1);
+        assert_eq!(cut[0].holes.len(), 0);
+        // The whole foot is there, and what reaches out of it.
+        let circle = edge_geom::Polygon {
+            points: (mesh.vertices[foot.0 as usize..foot.1 as usize].iter())
+                .map(|p| Point2::from_mm(f64::from(p[0]), f64::from(p[1])))
+                .collect(),
+        };
+        let circle = edge_clip::union([&circle]).unwrap();
+        let missing = edge_clip::difference(&circle, &cut).unwrap();
+        let missing: f64 = missing.iter().map(ExPolygon::area_mm2).sum();
+        assert!(missing < 1e-4, "{missing}");
     }
 }
