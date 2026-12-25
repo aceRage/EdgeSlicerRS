@@ -1326,6 +1326,7 @@ fn package<W: Write + Seek>(
             &sprayed,
             &textured,
             &drawn,
+            form.is_none() && matches!(mode, Mode::Layout(Layout::Project)),
         ),
     };
     zip.add(MODEL_SETTINGS, settings.as_bytes())?;
@@ -1699,6 +1700,10 @@ fn sliced_model_settings(
     out
 }
 
+/// `Metadata/model_settings.config`. With `folders` the parts' files are
+/// told with their folders, as the reference's "Save project" tells them
+/// (`FullPathSources`), and what is made for others does not.
+#[allow(clippy::too_many_arguments)]
 fn model_settings(
     project: &Project,
     objects_out: &[ObjectOut],
@@ -1707,6 +1712,7 @@ fn model_settings(
     sprayed: &crate::airbrush::Files,
     textured: &crate::texture::Files,
     drawn: &crate::svg::Files,
+    folders: bool,
 ) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
     for (index, (object, written)) in project.objects.iter().zip(objects_out).enumerate() {
@@ -1732,6 +1738,9 @@ fn model_settings(
             }
         }
         write_entries(&mut out, &entries, "    ");
+        if !folders {
+            parts.iter_mut().for_each(crate::kept::without_folder);
+        }
         for ((part, placed), part_entries) in
             object.parts.iter().zip(&written.components).zip(&parts)
         {

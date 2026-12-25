@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use super::{
     File, Project, Session,
     filaments::FilamentChoices,
-    lock, needed,
+    lock, needed, reloading,
     scene::{Stage, kind_of},
     settings::{color_pattern, items, support_groups},
     text, whole,
@@ -38,8 +38,9 @@ mod fill_bed;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 17] = [
+pub(super) const JSON: [&str; 18] = [
     "scene_edit",
+    "reload_files",
     "fill_bed",
     "undo",
     "redo",
@@ -1638,6 +1639,23 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Delete part".into();
             }
+            // "Separate", and "Assemble Separately" for several.
+            "part_separate" => {
+                let (object, parts) = (whole(args, "object")?, ids(args, "parts")?);
+                let (made, lifted) = model.separate(bed, object, &parts).map_err(failed)?;
+                if lifted {
+                    let name = (model.objects().iter())
+                        .find(|held| held.copies().iter().any(|copy| made.contains(&copy.id())))
+                        .map(|held| held.name().to_owned())
+                        .unwrap_or_default();
+                    outcome.note = Some(super::i18n::fill(
+                        &super::i18n::tr(super::measure::LIFTED),
+                        &[&name, &super::i18n::tr("Assemble Separately")],
+                    ));
+                }
+                outcome.made = made;
+                outcome.name = "Assemble Separately".into();
+            }
             "part_transform" => {
                 let name = text(args, "name").unwrap_or("Move Object");
                 if !TRANSFORMS.contains(&name) {
@@ -1906,6 +1924,7 @@ impl Session {
     pub(super) fn edit_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "scene_edit" => self.scene_edit(args),
+            "reload_files" => self.reload_files(args),
             "undo" | "redo" => self.step(args, name == "undo"),
             "scene_faces" => self.scene_faces(args),
             "cut_section" => self.cut_section(args),
@@ -2066,6 +2085,15 @@ impl Session {
                 unchanged: name.is_none(),
                 ..Outcome::default()
             }
+        } else if reloading::OPS.contains(&op) {
+            let done = self.reload_edit(&mut model, bed.as_ref(), op, args)?;
+            notice = done.notice;
+            Outcome {
+                name: done.name.unwrap_or_default().to_owned(),
+                note: done.note,
+                unchanged: done.name.is_none(),
+                ..Outcome::default()
+            }
         } else {
             Self::apply(
                 &mut model,
@@ -2079,10 +2107,12 @@ impl Session {
             )?
         };
         if outcome.unchanged {
-            return self.edited(
-                stage.id,
-                json!({ "done": null, "made": [], "note": outcome.note, "part": null }),
-            );
+            let mut answer =
+                json!({ "done": null, "made": [], "note": outcome.note, "part": null });
+            if let Some(notice) = notice {
+                answer["notice"] = notice;
+            }
+            return self.edited(stage.id, answer);
         }
         let next = Arc::new(File::of(model));
         {

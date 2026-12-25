@@ -834,6 +834,7 @@
         [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
         ...this.units([...new Set(copies.map((copy) => data.objects[copy.object]))].map((held) => ({ id: held.id, parts: held.part_list }))),
+        ...this.files([...new Set(copies.map((copy) => data.objects[copy.object]))], null),
         // GUI_Factories.cpp `append_menu_item_per_object_settings`.
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
         ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
@@ -918,8 +919,7 @@
 
     // The menu of the parts selected (GUI_Factories.cpp
     // `create_bbl_part_menu`, the one the object list shows, and
-    // `part_menu`). What the model cannot do yet is left out:
-    // "Separate", "Reload from disk" and the rest (UI_PARITY.md,
+    // `part_menu`). What the model cannot do yet is left out (UI_PARITY.md,
     // section 13).
     async partMenu(x, y) {
       // Read from their folder each time, as the reference does.
@@ -962,6 +962,12 @@
             [t('Along Z axis'), mirror('z'), { title: t('Mirror along the Z axis') }],
           ],
         }],
+        // "Separate", and for several "Assemble Separately" (GUI_Factories.cpp
+        // `append_menu_item_assemble_separately`): not all the printed ones.
+        [items.length === 1 ? t('Separate') : t('Assemble Separately'), () => this.commit({ op: 'part_separate', object, parts: ids }, { select: true }), {
+          disabled: !this.separates(data.objects[items[0].object], ids),
+          title: items.length === 1 ? t('Move this part into a new object, keeping its position in space') : t('Move the selected parts into a new assembly, keeping their position in space'),
+        }],
         [t('Split'), null, {
           disabled: !part,
           title: t('Split the selected object'),
@@ -977,6 +983,7 @@
           items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: kinds.size === 1 && kinds.has(kind) }]),
         }],
         ...this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
+        ...this.files([data.objects[items[0].object]], items.map((item) => item.part)),
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { disabled: items.length !== 1, title: t('Edit print parameters for a single object') }],
       ];
       // "Change Filament", for parts and modifiers, when there is more
@@ -1009,6 +1016,53 @@
         ...item(t('Convert from meters'), 'meters', false),
         ...item(t('Restore to meters'), 'meters', true),
       ];
+    },
+
+    // Whether parts can be made an object of their own: some of the printed
+    // ones, and some left (reloaded.rs `separates`).
+    separates(object, ids) {
+      const printed = object.part_list.filter((part) => part.kind === 'part');
+      const out = printed.filter((part) => ids.includes(part.id)).length;
+      return !object.cut && out > 0 && out < printed.length;
+    },
+
+    // "Reload from disk" and "Replace with STL" (GUI_Factories.cpp
+    // `append_menu_item_reload_from_disk` and its fellow): for the objects,
+    // or for `parts` of the one. A mesh is replaced for one part at a time.
+    files(objects, parts) {
+      const among = parts || objects.flatMap((object) => object.part_list);
+      const which = parts ? { object: objects[0].id, parts: parts.map((part) => part.id) } : { objects: objects.map((object) => object.id) };
+      return [
+        [t('Reload from disk'), () => attempt(() => this.reload(which)), { disabled: !among.some((part) => part.file), title: t('Reload the selected parts from disk') }],
+        [t('Replace with STL'), () => attempt(() => this.replace(objects[0].id, among[0])), { disabled: among.length !== 1 || objects.some((object) => object.cut), title: t('Replace the selected part with new STL') }],
+      ];
+    },
+
+    // Reads parts from their files again (reloading.rs). Each file that is
+    // not where it was is picked first, and what is beside it is found with
+    // it; another file is asked about, and takes the part's place.
+    async reload(which) {
+      const project = this.host.project();
+      if (!project || !this.editing()) return;
+      const found = [];
+      const name = (path) => path.split(/[\\/]/).pop();
+      for (;;) {
+        const { missing } = await this.host.call('reload_files', { project: project.id, ...which, found });
+        if (!missing) break;
+        const to = await pick('model', missing.from, `${t('Please select a file')} (${missing.name}):`);
+        if (!to) return;
+        const other = name(to).toLowerCase() !== missing.name.toLowerCase();
+        const take = !other || await confirmBox(t('Message'), `${t('Do you want to replace it')} ?\n${missing.name} → ${name(to)}`, t('Yes'), t('No'));
+        found.push({ from: missing.from, to: take ? to : null });
+      }
+      await this.commit({ op: 'reload', ...which, found });
+    },
+
+    // Another file's mesh in a part's place.
+    async replace(object, part) {
+      const path = await pick('model', '', `${t('Select a new file')}:`);
+      const how = path && await window.StepFiles.options(path);
+      if (how) await this.commit({ op: 'replace', object, part: part.id, path, ...how });
     },
 
     // How many filaments the project has to choose from.

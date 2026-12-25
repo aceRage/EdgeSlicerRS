@@ -80,6 +80,17 @@ fn together(notices: Vec<Value>) -> Option<Value> {
     Some(first)
 }
 
+/// A file as it is opened when nothing is asked of it. A project's parts
+/// say themselves where they are from.
+fn as_opened(opened: Opened) -> Model {
+    let project = opened.is_project();
+    let mut model = Model::in_window(opened);
+    if !project {
+        model.note_sources();
+    }
+    model
+}
+
 fn is_3mf(path: &Path) -> bool {
     (path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"))
 }
@@ -89,7 +100,7 @@ impl Brought {
     pub(super) fn as_it_is(path: &Path, opened: Opened) -> Self {
         Self {
             notice: step::notice(path, opened.notes()),
-            opened: Some(Model::in_window(opened)),
+            opened: Some(as_opened(opened)),
             next: Next::Nothing,
             ..Self::empty(None)
         }
@@ -313,13 +324,15 @@ impl Session {
             };
             notices.extend(step::notice(path, opened.notes()));
             if opening {
-                brought.opened = Some(Model::in_window(opened.clone()));
+                brought.opened = Some(as_opened(opened.clone()));
             }
             // A project opened is as it was saved; nothing is asked.
             let project = opening && opened.is_project();
             let mut model = Model::as_read(opened);
             let mut empty = 0;
             if !project {
+                // Before parts of several files are put together.
+                model.note_sources();
                 empty = model.drop_empty();
                 if !is_3mf(path) && turned != 0.0 {
                     model.turn_all(turned);
@@ -400,4 +413,4 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -131,9 +131,9 @@ async function askText(label, suggested = '') {
   return (await promise) ? $('ask-text').value.trim() || null : null;
 }
 
-function pick(what, suggested = '') {
-  if (tauri) return tauri.core.invoke('pick', { what, suggested: suggested || null });
-  return askText(asking[what], suggested);
+function pick(what, suggested = '', title = '') {
+  if (tauri) return tauri.core.invoke('pick', { what, suggested: suggested || null, title: title || null });
+  return askText(title || asking[what], suggested);
 }
 
 // Models to add: several at once in the window, one in a browser.

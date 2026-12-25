@@ -731,6 +731,10 @@ impl Session {
                                     SourceUnit::Inches => "inches",
                                     SourceUnit::Metres => "meters",
                                 }),
+                            // The file it can be read from again.
+                            "file": object.source_of(at).map(|source| {
+                                super::reloading::name_of(&source.file)
+                            }),
                             // Whether it is a text the Text tool edits.
                             "text": part.text.is_some(),
                             // Whether the SVG tool does.

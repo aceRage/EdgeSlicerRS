@@ -95,6 +95,9 @@
         [t('Select All'), () => this.host.stage.select(on), { disabled: !on.length, title: t('select all objects on current plate') }],
         [t('Delete All'), () => this.commit({ op: 'delete', copies: on }), { disabled: !on.length, title: t('delete all objects on current plate') }],
         [t('Arrange'), () => this.commit({ op: 'arrange', plate: id }), { disabled: !on.length, title: t('arrange current plate') }],
+        // Every plate's objects, as there (Plater.cpp `reload_all_from_disk`
+        // selects them all).
+        [t('Reload All'), () => this.edit().reload({ all: true }), { disabled: !on.length, title: t('reload all from disk') }],
         [t('Auto Rotate'), () => this.commit({ op: 'orient', plate: id }), { disabled: !on.length, title: t('auto rotate current plate') }],
         [t('Delete Plate'), () => this.commit({ op: 'delete_plate', plate: id }), { disabled: count < 2, title: t('Remove the selected plate') }],
         [t('Add Primitive'), null, { items: window.Shapes.items((shape, size) => this.commit({ op: 'primitive_add', plate: id, shape, size }, { select: true }), !this.edit().hasPrinter()).concat([null, ...this.edit().drawings('part', null)]) }],

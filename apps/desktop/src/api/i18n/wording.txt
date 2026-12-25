@@ -392,6 +392,10 @@ Gap	GUI/Gizmos/GLGizmoCut.cpp:249
 Edit cut...	GUI/GUI_Factories.cpp:2148
 Edit the cut that produced this object	GUI/GUI_Factories.cpp:2155
 Copy cut to...	GUI/GUI_Factories.cpp:2196
+Separate	GUI/GUI_Factories.cpp:2614
+Move this part into a new object, keeping its position in space	GUI/GUI_Factories.cpp:2614
+Assemble Separately	GUI/GUI_Factories.cpp:2058
+Move the selected parts into a new assembly, keeping their position in space	GUI/GUI_Factories.cpp:2058
  (this object)	GUI/GUI_Factories.cpp:2223
 Open the Cut gizmo on this object with the selected object's cut - plane, surface and connectors - applied in this object's own model space	GUI/GUI_Factories.cpp:2229
 Set this cut up on an object, ready to cut it the same way	GUI/GUI_Factories.cpp:2248
@@ -1850,3 +1854,5 @@ The bake goes on. "Texture displacement" shows how far it is and can stop it.
 Put the panel back at the side
 # What the file has on a plate but stands wholly off it (held.rs).
 Off the plate, so left out of the print: %1%
+# A part read from its file again (reloading.rs).
+The paint on "%1%" could not be kept, as its surface is another now.

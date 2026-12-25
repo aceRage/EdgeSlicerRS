@@ -37,6 +37,7 @@ use edge_mesh::{Transform, airbrush::Field, hull::Hull};
 
 #[path = "save.rs"]
 mod save;
+pub use reloaded::Reloaded;
 pub use save::{Changed, Saved, Saving, own_settings, project_settings};
 
 #[path = "plates.rs"]
@@ -80,6 +81,8 @@ pub mod emboss;
 pub mod measure;
 #[path = "other_bed.rs"]
 mod other_bed;
+#[path = "reloaded.rs"]
+mod reloaded;
 #[path = "sunk.rs"]
 mod sunk;
 
@@ -1609,13 +1612,19 @@ impl Model {
                         format!("{base}_{}", number + 1)
                     };
                     // The paint was put on the whole mesh's triangles; the
-                    // reference starts each piece without it.
+                    // reference starts each piece without it. A piece is not
+                    // what the file has, to be read again from it.
+                    let kept = part.kept.clone().map(|kept| match count {
+                        1 => kept,
+                        _ => Arc::new((*kept).clone().with_source(None)),
+                    });
                     made.push((
                         name,
                         Part {
                             mesh: Arc::new(piece),
                             paint: None,
                             seam: None,
+                            kept,
                             ..part.clone()
                         },
                     ));
@@ -2234,30 +2243,37 @@ impl Model {
         other: &Model,
         kind: PartKind,
     ) -> Result<u64, Failure> {
-        let mut mesh = edge_mesh::Mesh::default();
-        for held in &other.objects {
-            for copy in &held.copies {
-                for part in held.shape.printed() {
-                    mesh.append(&part.mesh, &part.transform.then(&copy.local));
-                }
-            }
-        }
         let name = other
             .path
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.add_part(
+        let id = self.add_part(
             bed,
             object,
             NewPart {
                 name,
                 kind,
-                mesh,
+                mesh: other.whole(),
                 transform: Transform::IDENTITY,
             },
-        )
+        )?;
+        // Where it is to be read from again (`source.input_file`).
+        if let Some(path) = &other.path {
+            let at = self.object_at(object)?;
+            let index = self.part_at(at, id)?;
+            let shape = &self.objects[at].shape;
+            let mut list = shape.parts.clone();
+            let kept = list[index].kept.as_deref().cloned().unwrap_or_default();
+            list[index].kept = Some(Arc::new(kept.with_source(Some(&edge_3mf::Source {
+                file: path.clone(),
+                of: None,
+                offset: [0.0; 3],
+            }))));
+            self.objects[at].shape = Shape::keeping(list, shape.ids.clone());
+        }
+        Ok(id)
     }
 
     /// Where a generic shape added to an object goes, in the object's

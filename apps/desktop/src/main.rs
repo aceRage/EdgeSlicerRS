@@ -71,14 +71,32 @@ fn pick_models(app: tauri::AppHandle) -> Vec<String> {
 }
 
 /// Asks the person for a model to open, a folder of profiles, or where to
-/// save G-code or a project. None when they change their mind.
+/// save G-code or a project, under `title` where the page has words of its
+/// own. None when they change their mind.
 #[tauri::command(async)]
-fn pick(app: tauri::AppHandle, what: String, suggested: Option<String>) -> Option<String> {
-    let dialog = app.dialog().file();
+fn pick(
+    app: tauri::AppHandle,
+    what: String,
+    suggested: Option<String>,
+    title: Option<String>,
+) -> Option<String> {
+    let mut dialog = app.dialog().file();
+    if let Some(title) = title {
+        dialog = dialog.set_title(title);
+    }
     let picked = match what.as_str() {
-        "model" => dialog
-            .add_filter("Models", &["3mf", "stl", "obj", "step", "stp"])
-            .blocking_pick_file(),
+        "model" => {
+            let mut dialog = dialog.add_filter("Models", &["3mf", "stl", "obj", "step", "stp"]);
+            // Where the file was, when it is one to be read again.
+            let was = suggested.map(std::path::PathBuf::from);
+            if let Some(dir) = (was.as_deref())
+                .and_then(std::path::Path::parent)
+                .filter(|dir| dir.is_dir())
+            {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog.blocking_pick_file()
+        }
         "import" => dialog
             .add_filter("Models", &["3mf", "stl", "obj", "step", "stp", "svg"])
             .blocking_pick_file(),

@@ -116,7 +116,7 @@ use std::{error::Error, fmt};
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
-pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, SourceUnit};
+pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
@@ -161,8 +161,8 @@ pub use model::{
     FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
     MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
     ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
-    Saved, Saving, Shape, Sprayed, connector_mesh, open_edges, own_settings, primitive_size,
-    project_settings,
+    Reloaded, Saved, Saving, Shape, Sprayed, connector_mesh, open_edges, own_settings,
+    primitive_size, project_settings,
 };
 pub use model::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,

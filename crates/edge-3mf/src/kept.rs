@@ -11,6 +11,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -229,6 +230,38 @@ pub struct PartKept {
     pub(crate) textures: Option<Arc<crate::Textures>>,
 }
 
+/// Where a part's mesh was read from (`ModelVolume::Source`): what "Reload
+/// from disk" goes by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// The file; its name alone where a project says no more (`source_file`).
+    pub file: PathBuf,
+    /// The object of the file and the part of that object, from 0; none for
+    /// a part that is all there is in the file.
+    pub of: Option<(usize, usize)>,
+    /// How far the mesh was moved from where the file has it, which the
+    /// reference does to have its middle at its origin (`mesh_offset`).
+    pub offset: [f64; 3],
+}
+
+/// The metadata a [`Source`] is told in.
+const SOURCE_FILE: &str = "source_file";
+const SOURCE_OF: [&str; 2] = ["source_object_id", "source_volume_id"];
+const SOURCE_OFFSET: [&str; 3] = ["source_offset_x", "source_offset_y", "source_offset_z"];
+
+/// Takes the folder off the file a part was read from, for a file that is
+/// not the person's own project.
+pub(crate) fn without_folder(entries: &mut Vec<Entry>) {
+    for entry in entries {
+        if let Entry::Meta { key, value } = entry
+            && key == SOURCE_FILE
+            && let Some(at) = value.rfind(['/', '\\'])
+        {
+            value.drain(..=at);
+        }
+    }
+}
+
 /// A mesh, two being alike when they are the same mesh in memory.
 #[derive(Clone, Debug)]
 pub(crate) struct MeshOf(pub Arc<edge_mesh::Mesh>);
@@ -262,6 +295,33 @@ impl SourceUnit {
         match self {
             SourceUnit::Inches => "source_in_inches",
             SourceUnit::Metres => "source_in_meters",
+        }
+    }
+}
+
+/// What was made millimetres of a part, which says how its file's mesh is
+/// to be taken when it is read again. The reference knows the first alone;
+/// it takes a part of the others for one that was not converted, which its
+/// mesh is not, or is not any more to look at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Converted {
+    /// Its mesh, which is larger than the file's.
+    Mesh,
+    /// Its place in its object; the mesh is as large as the file's.
+    Place,
+    /// Its mesh, and its place then made as much smaller: it is as large as
+    /// the file has it again.
+    MeshPutBack,
+}
+
+impl Converted {
+    const ALL: [Converted; 3] = [Converted::Mesh, Converted::Place, Converted::MeshPutBack];
+
+    fn says(self) -> &'static str {
+        match self {
+            Converted::Mesh => "1",
+            Converted::Place => "place",
+            Converted::MeshPutBack => "mesh",
         }
     }
 }
@@ -556,24 +616,87 @@ impl PartKept {
         }
     }
 
-    /// The unit its mesh was written in, when it was made millimetres here
-    /// or in the reference (`source_in_inches`, `source_in_meters`).
+    /// The unit its mesh was written in, and what was made millimetres of
+    /// it here or in the reference (`source_in_inches`,
+    /// `source_in_meters`).
+    pub fn converted(&self) -> Option<(SourceUnit, Converted)> {
+        SourceUnit::ALL.into_iter().find_map(|unit| {
+            let says = Entry::value_of(&self.entries, unit.key())?;
+            let how = (Converted::ALL.into_iter()).find(|how| how.says() == says)?;
+            Some((unit, how))
+        })
+    }
+
+    /// The unit it is shown as converted from.
     pub fn source_unit(&self) -> Option<SourceUnit> {
-        (SourceUnit::ALL.into_iter())
-            .find(|unit| Entry::value_of(&self.entries, unit.key()) == Some("1"))
+        (self.converted())
+            .filter(|(_, how)| *how != Converted::MeshPutBack)
+            .map(|(unit, _)| unit)
     }
 
     /// The part as converted from a unit, or from none any more.
-    pub fn written_in(mut self, unit: Option<SourceUnit>) -> PartKept {
+    pub fn written_in(mut self, unit: Option<(SourceUnit, Converted)>) -> PartKept {
         (self.entries).retain(|entry| {
             !SourceUnit::ALL
                 .iter()
                 .any(|unit| entry.key() == Some(unit.key()))
         });
-        self.entries.extend(unit.map(|unit| Entry::Meta {
+        self.entries.extend(unit.map(|(unit, how)| Entry::Meta {
             key: unit.key().to_owned(),
-            value: "1".to_owned(),
+            value: how.says().to_owned(),
         }));
+        self
+    }
+
+    /// Where its mesh was read from, when that was a file.
+    pub fn source(&self) -> Option<Source> {
+        let of = |key| Entry::value_of(&self.entries, key);
+        let file = of(SOURCE_FILE).filter(|name| !name.is_empty())?;
+        let [object, part] = SOURCE_OF.map(|key| of(key)?.trim().parse::<usize>().ok());
+        Some(Source {
+            file: file.into(),
+            of: object.zip(part),
+            offset: SOURCE_OFFSET.map(|key| {
+                (of(key).and_then(|at| at.trim().parse::<f64>().ok()))
+                    .filter(|at| at.is_finite())
+                    .unwrap_or(0.0)
+            }),
+        })
+    }
+
+    /// The part as read from a file, or from none.
+    pub fn with_source(mut self, source: Option<&Source>) -> PartKept {
+        self.entries.retain(|entry| {
+            entry.key().is_none_or(|key| {
+                key != SOURCE_FILE && !SOURCE_OF.contains(&key) && !SOURCE_OFFSET.contains(&key)
+            })
+        });
+        let Some(source) = source else {
+            return self;
+        };
+        let meta = |key: &str, value: String| Entry::Meta {
+            key: key.to_owned(),
+            value,
+        };
+        let of = match source.of {
+            Some((object, part)) => [object.to_string(), part.to_string()],
+            None => ["-1".to_owned(), "-1".to_owned()],
+        };
+        let entries = std::iter::once(meta(
+            SOURCE_FILE,
+            source.file.to_string_lossy().into_owned(),
+        ))
+        .chain((SOURCE_OF.iter().zip(of)).map(|(key, value)| meta(key, value)))
+        .chain(
+            (SOURCE_OFFSET.iter().zip(source.offset))
+                .map(|(key, value)| meta(key, value.to_string())),
+        );
+        // Before what the reference writes after them, the mesh's
+        // statistics.
+        let at = (self.entries.iter())
+            .position(|entry| matches!(entry, Entry::Raw(_)))
+            .unwrap_or(self.entries.len());
+        self.entries.splice(at..at, entries);
         self
     }
 

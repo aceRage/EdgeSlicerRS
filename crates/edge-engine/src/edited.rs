@@ -200,7 +200,7 @@ pub(super) const DEEPEST: u32 = 9;
 /// A part's paint on another mesh of nearly the same surface: a triangle
 /// that is still there keeps its pieces, another has what is painted
 /// nearest to each place of it.
-fn laid_out(part: &Part, mesh: &Mesh) -> Paint {
+pub(super) fn laid_out(part: &Part, mesh: &Mesh) -> Paint {
     let kinds: Vec<Painted> = (PaintKind::ALL.into_iter())
         .filter_map(|kind| Painted::new(part, kind))
         .collect();

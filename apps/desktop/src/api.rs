@@ -39,6 +39,7 @@ mod paint;
 mod prefs;
 mod preset_files;
 mod presets;
+mod reloading;
 mod save;
 mod scene;
 mod sculpting;

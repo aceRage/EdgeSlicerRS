@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::*;
 
 /// A block between two corners as a text STL.
-fn block(dir: &Path, name: &str, low: [f64; 3], high: [f64; 3]) -> PathBuf {
+pub(in crate::api) fn block(dir: &Path, name: &str, low: [f64; 3], high: [f64; 3]) -> PathBuf {
     let corner = |at: usize| {
         let [x, y, z] = [0, 1, 2].map(|k| if at >> k & 1 == 1 { high[k] } else { low[k] });
         format!("vertex {x} {y} {z}\n")
@@ -28,13 +28,13 @@ fn block(dir: &Path, name: &str, low: [f64; 3], high: [f64; 3]) -> PathBuf {
     path
 }
 
-fn ask(session: &Arc<Session>, name: &str, args: Value) -> Value {
+pub(in crate::api) fn ask(session: &Arc<Session>, name: &str, args: Value) -> Value {
     session
         .call(name, &args)
         .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
 }
 
-fn begin(session: &Arc<Session>, paths: &[&PathBuf]) -> Value {
+pub(in crate::api) fn begin(session: &Arc<Session>, paths: &[&PathBuf]) -> Value {
     let files: Vec<Value> = paths.iter().map(|path| json!({ "path": path })).collect();
     ask(session, "bring_begin", json!({ "files": files }))
 }
@@ -47,7 +47,7 @@ fn answer(session: &Arc<Session>, asked: &Value, yes: bool) -> Value {
     )
 }
 
-fn add(session: &Arc<Session>, asked: &Value) -> Value {
+pub(in crate::api) fn add(session: &Arc<Session>, asked: &Value) -> Value {
     assert_eq!(asked["ask"], Value::Null);
     assert_eq!(asked["nothing"], false);
     ask(
@@ -58,7 +58,7 @@ fn add(session: &Arc<Session>, asked: &Value) -> Value {
 }
 
 /// Each object's name, its parts' and the box round its first copy.
-fn objects(session: &Arc<Session>) -> Vec<(String, Vec<String>, [[f64; 3]; 2])> {
+pub(in crate::api) fn objects(session: &Arc<Session>) -> Vec<(String, Vec<String>, [[f64; 3]; 2])> {
     let scene = ask(session, "scene", json!({}));
     let placings = scene["placings"].as_array().unwrap();
     (scene["objects"].as_array().unwrap().iter().enumerate())
@@ -77,7 +77,7 @@ fn objects(session: &Arc<Session>) -> Vec<(String, Vec<String>, [[f64; 3]; 2])> 
         .collect()
 }
 
-fn size([low, high]: [[f64; 3]; 2]) -> [i64; 3] {
+pub(in crate::api) fn size([low, high]: [[f64; 3]; 2]) -> [i64; 3] {
     [0, 1, 2].map(|k| ((high[k] - low[k]) * 100.0).round() as i64)
 }
 

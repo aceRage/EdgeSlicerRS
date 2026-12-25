@@ -48,8 +48,8 @@ pub use custom_gcode::{CustomGcode, CustomItem, CustomKind, CustomMode};
 pub use height_pattern::{Band, Gap, GapUse, HeightPattern};
 pub use inside::{InsidePreset, InsideUnread, inside_entries};
 pub use kept::{
-    CutConnectorInfo, CutId, Entry, Extras, Kept, LayerRange, Left, MeshStat, ObjectKept, PartKept,
-    PlateKept, SourceUnit,
+    Converted, CutConnectorInfo, CutId, Entry, Extras, Kept, LayerRange, Left, MeshStat,
+    ObjectKept, PartKept, PlateKept, Source, SourceUnit,
 };
 use model::{ModelFile, RawObject, Shape};
 use model_settings::{ByComponent, ModelSettings, ObjectSettings};

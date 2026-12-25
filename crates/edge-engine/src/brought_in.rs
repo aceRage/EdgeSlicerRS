@@ -8,9 +8,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use edge_3mf::{PartKind, SourceUnit};
+use edge_3mf::{Converted, PartKind, SourceUnit};
 use edge_mesh::{Mesh, Transform};
 
+use super::edited::paint_of;
 use super::{Bed, Model, ModelCopy, ModelObject, Part, Shape, fresh, refused};
 use crate::Failure;
 use crate::load::{Held, Opened, raise};
@@ -100,27 +101,55 @@ impl ModelObject {
     }
 }
 
-/// A part `times` as large about its object's origin, and what it says it
-/// was written in. The mesh itself while nothing goes by its corners, so
-/// that a plain file's stays a mesh where it lies; else its place.
-fn sized(part: &mut Part, times: f64, written: Option<SourceUnit>) {
-    let plain = part.paint.is_none()
-        && part.seam.is_none()
-        && part.text.is_none()
-        && part.svg.is_none()
-        && part.kept.is_none();
-    if plain {
-        let mut mesh = (*part.mesh).clone();
-        for corner in &mut mesh.vertices {
-            *corner = corner.map(|at| (f64::from(at) * times) as f32);
-        }
-        part.mesh = Arc::new(mesh);
-        part.transform.rows[3] = part.transform.rows[3].map(|at| at * times);
+/// A part made millimetres of `unit`, or with `back` as its file has it
+/// again: so many times larger or smaller about its object's origin. The
+/// mesh itself is, as in the reference, and its paint with it; its place
+/// where something on it goes by millimetres on its surface, or is made
+/// anew at its own size (sprayed on, textures, a text, a drawing). Which of
+/// them it was is noted, for undoing it and for reading its file again.
+fn convert(part: &mut Part, unit: SourceUnit, back: bool) {
+    let by_place = part.airbrush().is_some()
+        || part.textures().is_some()
+        || part.text.is_some()
+        || part.svg.is_some();
+    let kept = part.kept.as_deref().cloned().unwrap_or_default();
+    let was = (kept.converted()).filter(|(of, _)| *of == unit);
+    let (mesh, now) = match (back, was.map(|(_, how)| how)) {
+        (false, Some(Converted::MeshPutBack)) => (false, Some(Converted::Mesh)),
+        (false, _) if by_place => (false, Some(Converted::Place)),
+        (false, _) => (true, Some(Converted::Mesh)),
+        (true, Some(Converted::Mesh)) if by_place => (false, Some(Converted::MeshPutBack)),
+        (true, Some(Converted::Mesh)) => (true, None),
+        (true, _) => (false, None),
+    };
+    let times = if back { 1.0 / unit.mm() } else { unit.mm() };
+    if mesh {
+        sized(part, times);
     } else {
         part.transform = part.transform.then(&Transform::scaling(times));
     }
     let kept = part.kept.as_deref().cloned().unwrap_or_default();
-    part.kept = Some(Arc::new(kept.written_in(written)));
+    part.kept = Some(Arc::new(kept.written_in(now.map(|how| (unit, how)))));
+}
+
+/// A part's mesh `times` as large, with what is painted on it, and it as
+/// much further from its object's origin.
+fn sized(part: &mut Part, times: f64) {
+    let mut mesh = (*part.mesh).clone();
+    for corner in &mut mesh.vertices {
+        *corner = corner.map(|at| (f64::from(at) * times) as f32);
+    }
+    let paint = paint_of(part);
+    part.transform.rows[3] = part.transform.rows[3].map(|at| at * times);
+    let next = Part {
+        mesh: Arc::new(mesh),
+        paint: None,
+        seam: None,
+        // What was repaired in it was before.
+        kept: (part.kept.as_deref()).map(|kept| Arc::new(kept.with_new_mesh(kept.mesh_stat()))),
+        ..part.clone()
+    };
+    *part = (paint.iter()).fold(next, |part, (kind, codes)| part.with_paint(*kind, codes));
 }
 
 impl Model {
@@ -184,7 +213,7 @@ impl Model {
             }
             let mut parts = object.shape.parts.clone();
             for part in &mut parts {
-                sized(part, unit.mm(), Some(unit));
+                convert(part, unit, false);
             }
             object.shape = Shape::keeping(parts, object.shape.ids.clone());
             for copy in &mut object.copies {
@@ -350,33 +379,15 @@ impl Model {
             return Err(refused("nothing is selected"));
         }
         self.settle(bed);
-        let (times, written) = match back {
-            true => (1.0 / unit.mm(), None),
-            false => (unit.mm(), Some(unit)),
-        };
         for (at, which) in found {
             let was = self.objects[at].shape.clone();
             let mut list = was.parts.clone();
             for index in which {
-                sized(&mut list[index], times, written);
+                convert(&mut list[index], unit, back);
             }
-            let ids = was.ids.clone();
-            let middles: Vec<_> = (self.objects[at].copies.iter())
-                .map(|copy| (copy.id, copy.reach.map(middle)))
-                .collect();
-            self.reshape(bed, at, list, ids);
-            for (copy, was) in middles {
-                let Some((scene, reach)) = self.in_scene(bed, copy) else {
-                    continue;
-                };
-                let (Some(was), Some(now)) = (was, self.own_reach(copy).map(middle)) else {
-                    continue;
-                };
-                // The middle is where it was on its plate.
-                if parts.is_none() && reach.is_some() {
-                    let back = [was[0] - now[0], was[1] - now[1], 0.0];
-                    self.stand_in_scene(bed, copy, scene.then(&Transform::translation(back)));
-                }
+            match parts {
+                None => self.reshape_about_middles(bed, at, list, was.ids.clone()),
+                Some(_) => self.reshape(bed, at, list, was.ids.clone()),
             }
             if let Some(kept) = &mut self.objects[at].kept
                 && !kept.brim_ears().is_empty()
@@ -385,6 +396,30 @@ impl Model {
             }
         }
         Ok(())
+    }
+
+    /// [`Model::reshape`], each copy's middle staying where it is on its
+    /// plate.
+    pub(super) fn reshape_about_middles(
+        &mut self,
+        bed: Option<&Bed>,
+        at: usize,
+        list: Vec<Part>,
+        ids: Vec<u64>,
+    ) {
+        let middles: Vec<_> = (self.objects[at].copies.iter())
+            .map(|copy| (copy.id, copy.reach.map(middle)))
+            .collect();
+        self.reshape(bed, at, list, ids);
+        for (copy, was) in middles {
+            let Some((scene, Some(_))) = self.in_scene(bed, copy) else {
+                continue;
+            };
+            if let (Some(was), Some(now)) = (was, self.own_reach(copy).map(middle)) {
+                let back = [was[0] - now[0], was[1] - now[1], 0.0];
+                self.stand_in_scene(bed, copy, scene.then(&Transform::translation(back)));
+            }
+        }
     }
 
     /// What a copy reaches on its own plate.
