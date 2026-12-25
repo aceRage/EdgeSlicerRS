@@ -677,7 +677,10 @@ pub(crate) fn part_out(
             let mut laid_in: Vec<Option<usize>> = Vec::with_capacity(walls.loops.len());
             for line in &walls.loops {
                 let own = features.wall_at(line.depth);
-                let Some((picture, base)) = by_picture.filter(|(by, _)| by.row == own) else {
+                // The first wall inside backs the outer one, whatever it is
+                // named for: one line alone lets show through what is under it.
+                let theirs = by_picture.filter(|(by, _)| by.row == own || by.takes(line.depth));
+                let Some((picture, base)) = theirs else {
                     laid_in.push(Some(of(line)));
                     continue;
                 };
