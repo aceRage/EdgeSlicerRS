@@ -197,6 +197,8 @@ pub struct Sliced {
     /// The filaments' own temperatures, where supports print at another
     /// ([`crate::interface_temperature`]): what the file's settings name.
     pub(crate) own_temperatures: std::collections::BTreeMap<String, String>,
+    /// One tool for everything, or a copy (`crate::print_mode`).
+    pub(crate) in_mode: Option<crate::print_mode::InMode>,
     /// What the filaments' flows changed in the settings, once the grouping
     /// had put them on nozzles that differ (`crate::by_flow`): it goes over
     /// the settings of a region or an object too.
@@ -1113,7 +1115,7 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 /// [`slice`], once.
 fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let Job {
-        loaded,
+        mut loaded,
         is_project,
         placed,
         mut settings,
@@ -1130,6 +1132,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         again: _,
     } = job;
     let names = crate::Names::new(put_on_tools.as_deref());
+    let mut in_mode = crate::print_mode::apply(&mut settings, &mut loaded, calibration.is_some())?;
+    if let Some(in_mode) = &mut in_mode {
+        remarks.append(&mut in_mode.notes);
+    }
     let (mut bodies, mut objects, plate) = (loaded.bodies, loaded.objects, loaded.plate);
     let instance_labels = loaded.labels;
     let plate_name = loaded.plate_name;
@@ -1273,7 +1279,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut own_temperatures = interface.own;
     remarks.extend(interface.notes);
 
-    let mut print = PrintSettings::from_settings(&settings)?;
+    let read = |settings: &Settings| -> Result<PrintSettings, Failure> {
+        let mut print = PrintSettings::from_settings(settings)?;
+        print.bed = (print.bed)
+            .map(|bed| crate::print_mode::bed_of(settings, bed))
+            .transpose()?;
+        Ok(print)
+    };
+    let mut print = read(&settings)?;
     // What vase mode refuses (`crate::spiral`): the copies on the plate
     // and the filaments the object prints in, colours painted on it
     // among them.
@@ -1338,7 +1351,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Several copies printed object by object have no prime tower, and
     // the file's settings say so.
     if sequence.is_some() && crate::sequential::tower_off(&mut settings)? {
-        print = PrintSettings::from_settings(&settings)?;
+        print = read(&settings)?;
     }
     // Every filament loaded at the start goes through the prime tower, and
     // a plate without one is refused (Print.cpp `validate`), counting a
@@ -6329,7 +6342,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     changed.insert(key.as_str(), value.clone());
                 }
             }
-            print = PrintSettings::from_settings(&own)?;
+            print = read(&own)?;
             let (x, y) = (tower_settings.x, tower_settings.y);
             tower_settings = TowerSettings::from_settings(&own, plate)?;
             (tower_settings.x, tower_settings.y) = (x, y);
@@ -7954,6 +7967,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_moved_to,
         flushes_zeroed,
         own_temperatures,
+        in_mode,
         map_mode: None,
         flow_settings,
     })
@@ -8434,6 +8448,13 @@ pub struct FirstLayer {
 }
 
 impl Sliced {
+    /// The head that prints `filament`, both from 0, on a printer with one
+    /// for each: the one of its number, which is its tool's here
+    /// ([`Self::tools`]); in a print mode the mode's.
+    fn head_of(&self, filament: usize) -> usize {
+        (self.in_mode.as_ref()).map_or(filament, |own| own.mode.head())
+    }
+
     /// Each object on the plate as the project lists its printable copies
     /// (`edge_3mf::Project::instance_meshes`), cut through the middle of
     /// the first layer: its box and area there (PrintObject.cpp
@@ -8898,6 +8919,11 @@ impl Sliced {
             Some(_) => crate::reach::Reach::of(&self.settings)?,
             None => None,
         };
+        // Of a printer with a head for each filament, what each reaches.
+        let heads = match reach {
+            None => crate::reach::Reach::of_heads(&self.settings)?,
+            Some(_) => None,
+        };
         let print_of = |settings: &Settings, filament: usize| -> Result<PrintSettings, Failure> {
             // Of nozzles of two sizes, the one the filament is on; a
             // region's own settings hold its inner walls' alone.
@@ -8912,6 +8938,12 @@ impl Sliced {
             {
                 print.bed = Some(reach.bed_of(map.extruder(filament), bed));
             }
+            if let (Some(reach), Some(bed)) = (&heads, print.bed) {
+                print.bed = Some(reach.bed_of(self.head_of(filament), bed));
+            }
+            print.bed = (print.bed)
+                .map(|bed| crate::print_mode::bed_of(&self.settings, bed))
+                .transpose()?;
             Ok(print)
         };
         let line_heights = self.lays_other_heights();
@@ -8967,6 +8999,14 @@ impl Sliced {
                     .filter(|_| key == "filament_map_mode")
                 {
                     value.clone_from(mode);
+                }
+            }
+            // What names other filaments is still the project's.
+            for (key, was) in (self.in_mode.iter()).flat_map(|own| &own.stated) {
+                match (was, print.config.iter_mut().find(|(own, _)| own == key)) {
+                    (Some(was), Some((_, value))) => value.clone_from(was),
+                    (None, Some(_)) => print.config.retain(|(own, _)| own != key),
+                    (_, None) => {}
                 }
             }
             if let Some((plate, x, y)) = self.tower_moved_to {
@@ -9364,8 +9404,14 @@ impl Sliced {
             if let Some([a, b, c, d]) = reach
                 && (a < min_x || b < min_y || c > max_x || d > max_y)
             {
+                let bed = match &self.in_mode {
+                    Some(own) if own.mode.copies() => {
+                        format!("the part of the bed {} mode leaves free", own.mode.name())
+                    }
+                    _ => "the bed".to_owned(),
+                };
                 return Err(format!(
-                    "the print reaches from {a:.1} x {b:.1} to {c:.1} x {d:.1} mm, off the bed, which runs \
+                    "the print reaches from {a:.1} x {b:.1} to {c:.1} x {d:.1} mm, off {bed}, which runs \
                      from {min_x} x {min_y} to {max_x} x {max_y} mm; no G-code was written"
                 )
                 .into());
@@ -9373,11 +9419,20 @@ impl Sliced {
         }
         // Nor a nozzle where it does not reach.
         if let (Some(reach), Some(map)) = (&reach, &self.plate_facts.nozzles) {
-            reach.check_plan(&plan, map)?;
+            reach.check_plan(&plan, &|filament| map.extruder(filament))?;
             if let Some(tower) = self.tower.footprint {
                 for layer in plan.iter().filter(|layer| !layer.visits.is_empty()) {
                     let on = map.extruder(layer.filament);
                     reach.check_tower(on, &[layer.filament as u32], tower)?;
+                }
+            }
+        }
+        if let Some(reach) = &heads {
+            let head = |filament: usize| self.head_of(filament);
+            reach.check_plan(&plan, &head)?;
+            if let Some(tower) = self.tower.footprint {
+                for layer in plan.iter().filter(|layer| !layer.tower.is_empty()) {
+                    reach.check_tower(head(layer.filament), &[layer.filament as u32], tower)?;
                 }
             }
         }

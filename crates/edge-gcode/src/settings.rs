@@ -453,6 +453,9 @@ pub struct PrintSettings {
     /// empty where the tools have one fan between them, or the firmware
     /// sees to it.
     pub tool_part_fans: Vec<(String, bool)>,
+    /// One tool for everything, or a copy laid by a second head
+    /// (`print_mode`); none for "Multi".
+    pub print_mode: Option<crate::print_mode::ModePrint>,
     /// Whether this filament has the chamber heated to its
     /// `chamber_temperature`, in °C, before the start G-code and the heater
     /// put off at the end (GCode.cpp `_do_export`; the print takes the
@@ -979,6 +982,7 @@ impl Default for PrintSettings {
             manual_filament_change: false,
             part_fan_floor: 0,
             tool_part_fans: Vec::new(),
+            print_mode: None,
             activate_chamber_temp_control: false,
             chamber_temperature: 0.0,
             chamber_controlled: true,
@@ -1613,7 +1617,10 @@ impl PrintSettings {
         let adapts = first_text("filament_adaptive_volumetric_speed")
             .is_some_and(|text| text.trim() != "nil")
             && flag("filament_adaptive_volumetric_speed", false)?;
-        let wait_dip = if even.is_some() && !bambu {
+        // Both heads would have to cool for a copy, and nothing is known of
+        // the second (GCode.cpp `consistent_layer_time_dip`).
+        let print_mode = crate::print_mode::ModePrint::of(settings)?;
+        let wait_dip = if even.is_some() && !bambu && print_mode.is_none() {
             let rate = |key: &str| -> Result<f64, ConfigError> {
                 let rates = settings.floats(key)?.unwrap_or_default();
                 Ok((rates.get(index).or(rates.last()).copied().flatten()).unwrap_or(0.0))
@@ -2100,7 +2107,12 @@ impl PrintSettings {
             },
             manual_filament_change: flag("manual_filament_change", false)?,
             part_fan_floor,
-            tool_part_fans: tool_part_fans(settings, index),
+            // One tool alone has nothing to hand over (CoolingBuffer.cpp).
+            tool_part_fans: match print_mode {
+                Some(_) => Vec::new(),
+                None => tool_part_fans(settings, index),
+            },
+            print_mode,
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
             chamber_controlled: flag("support_chamber_temp_control", true)?,

@@ -25,7 +25,7 @@ mod reader;
 
 pub use moves::Moves;
 
-use edge_config::{ConfigError, Settings};
+use edge_config::{ConfigError, PrintMode, Settings};
 
 /// Which planner the moves are timed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +139,11 @@ impl Limits {
             Some("marlin2") => Flavor::Marlin2,
             _ => Flavor::Other,
         };
+        // The start G-code of a print with a copy picks both heads for the
+        // firmware's macro, which loads and changes nothing (GCodeProcessor's
+        // `set_locked_filament`).
+        let copies = PrintMode::of(settings)?.is_some_and(|mode| mode.copies());
+        let changing = |key: &str| if copies { Ok(0.0) } else { first(key) };
         Ok(Self {
             flavor,
             max_speed: axes("machine_max_speed")?,
@@ -156,9 +161,9 @@ impl Limits {
             junction_deviation: first("machine_max_junction_deviation")?,
             min_extruding_rate: first("machine_min_extruding_rate")?,
             min_travel_rate: first("machine_min_travel_rate")?,
-            tool_change_time: first("machine_tool_change_time")?,
-            load_time: first("machine_load_filament_time")?,
-            unload_time: first("machine_unload_filament_time")?,
+            tool_change_time: changing("machine_tool_change_time")?,
+            load_time: changing("machine_load_filament_time")?,
+            unload_time: changing("machine_unload_filament_time")?,
             prepare_time: first("machine_prepare_time")?,
             minimum_cruise_ratio: 0.5,
             elegoo: match settings
@@ -197,6 +202,7 @@ impl Limits {
                 || key.starts_with("machine_tool")
                 || key.starts_with("machine_load")
                 || key.starts_with("machine_unload")
+                || ["print_mode", "print_mode_support", "nozzle_diameter"].contains(&key)
             {
                 let values: Vec<serde_json::Value> =
                     value.split(',').map(|part| part.trim().into()).collect();

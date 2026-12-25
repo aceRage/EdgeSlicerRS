@@ -129,6 +129,15 @@ impl Reach {
         Ok((!alike).then_some(Self { areas, heights }))
     }
 
+    /// [`Reach::of`] a printer with a head for each filament, three of them
+    /// or more, each at its own (the Sovol M1D's right head goes from 60 mm
+    /// on). The reference's checks go by `filament_map`, which such a printer
+    /// has none of, and it prints there without a word.
+    pub(crate) fn of_heads(settings: &Settings) -> Result<Option<Self>, Failure> {
+        let one = settings.flag("single_extruder_multi_material")? == Some(true);
+        Ok(Self::of(settings)?.filter(|reach| !one && reach.areas.len() > 2))
+    }
+
     /// Whether `extruder` (from 0) reaches every one of `points` with
     /// `half` mm round it. One the printer names no area for does.
     fn holds(&self, extruder: usize, mut points: impl Iterator<Item = Point2>, half: f64) -> bool {
@@ -329,15 +338,15 @@ impl Reach {
     }
 
     /// The last look before the G-code is written: whether each entry of the
-    /// plan is laid by a nozzle whose middle reaches all of it. `nozzles`
-    /// has each filament's extruder.
+    /// plan is laid by a nozzle whose middle reaches all of it. `nozzle`
+    /// tells each filament's extruder.
     pub(crate) fn check_plan(
         &self,
         plan: &[edge_gcode::Layer<'_>],
-        nozzles: &edge_gcode::NozzleMap,
+        nozzle: &dyn Fn(usize) -> usize,
     ) -> Result<(), Failure> {
         for layer in plan {
-            let extruder = nozzles.extruder(layer.filament);
+            let extruder = nozzle(layer.filament);
             let on = |points: &[Point2]| self.holds(extruder, points.iter().copied(), 0.0);
             let what = if !self.as_high(extruder, layer.z) {
                 "what it prints on the highest layers"
@@ -392,6 +401,17 @@ impl Reach {
     fn out_of_reach(&self, filament: usize, extruder: usize, what: &str) -> Failure {
         let name = self.name(extruder);
         let [x0, y0, x1, y1] = self.bounds(extruder);
+        if self.areas.len() > 2 {
+            return format!(
+                "Filament {} is printed with {name}, but {what} is outside what that nozzle can \
+                 reach (X:{x0:.0}-{x1:.0}, Y:{y0:.0}-{y1:.0}, Z:0-{:.0}). Move the object into \
+                 the area it reaches, or print it in a filament of another nozzle.; no G-code \
+                 was written",
+                filament + 1,
+                self.heights[extruder],
+            )
+            .into();
+        }
         format!(
             "Filament {} is assigned to the {name} nozzle, but {what} is outside what that nozzle \
              can reach (X:{x0:.0}-{x1:.0}, Y:{y0:.0}-{y1:.0}, Z:0-{:.0}). Move the object into the \
@@ -524,6 +544,33 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(merged.areas, h2d().areas);
+    }
+
+    /// The Sovol M1D: seven tools, the right head's six from 60 mm on.
+    #[test]
+    fn a_printer_with_a_head_for_each_filament_has_them_checked() {
+        let of = |rest: &str| {
+            Reach::of_heads(
+                &Settings::from_json(&format!(
+                    r#"{{"nozzle_diameter": ["0.4", "0.4", "0.4"], "printable_height": "350",
+                        "printable_area": ["0x0", "360x0", "360x300", "0x300"],
+                        "extruder_printable_area": ["0x0,300x0,300x300,0x300",
+                            "60x0,360x0,360x300,60x300", "60x0,360x0,360x300,60x300"]{rest}}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let reach = of("").unwrap();
+        let bed = [0.0, 0.0, 360.0, 300.0];
+        assert_eq!(reach.bed_of(0, bed), [0.0, 0.0, 300.0, 300.0]);
+        assert_eq!(reach.bed_of(2, bed), [60.0, 0.0, 360.0, 300.0]);
+        // One nozzle for all filaments goes by none of them; nor do Bambu's
+        // two, which have their own checks.
+        assert!(of(r#", "single_extruder_multi_material": "1""#).is_none());
+        let areas = r#"["0x0,325x0,325x320,0x320", "25x0,350x0,350x320,25x320"]"#;
+        let two = printer(areas, r#"["320", "325"]"#);
+        assert!(Reach::of_heads(&two).unwrap().is_none());
     }
 
     #[test]

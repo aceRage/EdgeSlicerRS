@@ -3124,6 +3124,21 @@ printer's (`filament_long_retractions_when_cut` and the rest, so the A1
 and X1 now pull the filament back before the cut, `M620.11 S1 … E-18`),
 a list of choices as its number (`z_hop_types[…] == 0`), and every
 number as a C++ stream writes it (six significant digits: `F523.843`).
+The print modes of the Sovol M1D (`print_mode`, `print_mode_tool`; PrintMode.cpp,
+`crates/edge-config/src/print_mode.rs`) are followed: Single prints everything
+with one tool, Copy and Mirror with the left head while the right one, in the
+slot named, lays the same beside it. Everything is in the one filament, with
+no prime tower; both heads are heated, each for what its slot holds, and the
+right one's part fan is told each speed the left one's is. On ten plates
+(supports, brims, paint, two filaments, 0.4 + 0.6 mm nozzles) the plastic is
+the reference's, 845.51 mm for 845.70 on two blocks, but for how tree supports
+differ anyway; so are the lines that take up the tool, heat and cool. Unlike the reference
+the copy's part of the bed (`print_mode_copy_exclude_area`, `_mirror_`) is
+kept clear of the skirt and of every move as well as of the objects, and a
+printer that names none is refused in these modes, as is a calibration. On
+this printer what a head lays where it does not go is refused in every mode
+(the right one starts at 60 mm; the reference says nothing). The desktop app
+has no choice of the mode yet and follows the project's.
 A Bambu Lab printer of two nozzles is sliced on the H2D (the filament
 grouping, `crates/edge-group`, and Bambu's tower on two nozzles), and on
 the H2C, whose right extruder has a rack of six hotends: changes between

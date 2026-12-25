@@ -66,6 +66,7 @@ mod plate_warnings;
 mod presets;
 mod preview;
 mod priming;
+mod print_mode;
 mod printable;
 pub mod pushfit;
 mod rack;

@@ -43,6 +43,7 @@ mod overhang;
 mod pause;
 mod pre_heating;
 mod priming;
+mod print_mode;
 mod scarf;
 mod seam;
 mod seam_align;
@@ -593,9 +594,15 @@ pub struct WriteTimings {
 
 /// What start G-code is told of the printer's tools besides the first that
 /// prints (GCode.cpp `_do_export`): the one that probes the bed, with its
-/// filament's temperature, and the print mode, which is every tool in its
-/// turn ("Multi"): the other modes are said not to be followed.
-fn start_names(variables: &mut Variables, leveling: Option<usize>, first: usize) {
+/// filament's temperature, and the print mode with the tool it is about: the
+/// one "Single" prints with, the right head's slot for a copy, and 0 where
+/// every tool prints in its turn ("Multi").
+fn start_names(
+    variables: &mut Variables,
+    leveling: Option<usize>,
+    first: usize,
+    own: Option<&print_mode::ModePrint>,
+) {
     let entry = |variables: &Variables, name: &str, place: usize, or: usize| {
         let values = variables.list(name).unwrap_or(&[]);
         (values
@@ -609,8 +616,11 @@ fn start_names(variables: &mut Variables, leveling: Option<usize>, first: usize)
     let heat = entry(variables, "nozzle_temperature", leveling, first);
     variables.set("bed_leveling_extruder", Value::Int(leveling as i64));
     variables.set("bed_leveling_nozzle_temperature", heat);
-    variables.set("print_mode_name", Value::Text("MULTI".into()));
-    variables.set("print_mode_extruder", Value::Int(0));
+    let word = own.map_or("MULTI", |own| own.mode.word());
+    let tool = own.map_or(0, |own| own.mode.tool);
+    let or = own.map_or(0, |own| own.mode.filament);
+    variables.set("print_mode_name", Value::Text(word.into()));
+    variables.set("print_mode_extruder", Value::Int(tool as i64));
     for (name, of) in [
         ("print_mode_temperature", "nozzle_temperature"),
         (
@@ -618,7 +628,7 @@ fn start_names(variables: &mut Variables, leveling: Option<usize>, first: usize)
             "nozzle_temperature_initial_layer",
         ),
     ] {
-        let heat = entry(variables, of, 0, 0);
+        let heat = entry(variables, of, tool, or);
         variables.set(name, heat);
     }
 }
@@ -868,7 +878,12 @@ fn pass(
     ] {
         variables.set(name, Value::Int(first as i64));
     }
-    start_names(&mut variables, settings[first].bed_leveling_tool, first);
+    start_names(
+        &mut variables,
+        settings[first].bed_leveling_tool,
+        first,
+        settings[first].print_mode.as_ref(),
+    );
     // The filaments printed on the first layer, every copy's own where they
     // are printed one after another (Print.cpp `process`,
     // `first_layer_used_filaments`), and what they ask of the bed: the
@@ -1218,6 +1233,7 @@ fn pass(
         spread_at: None,
         block_fans: (writer.labelling() == Some(Labelling::Bambu) && writer.copies().len() > 1)
             .then(block_fans::BlockFans::default),
+        copy_fan: (settings[first].print_mode.as_ref()).and_then(|own| own.fan.clone()),
     };
     writer.clock.remember(&writer.out);
     output.outside(&std::mem::take(&mut writer.out), writer.state.tool);
@@ -1400,6 +1416,25 @@ fn pass(
         return Ok((Summary::default(), timings, writer.even.take()));
     }
     output.flush();
+    // The head that lays a copy, or the copy, is where the printing one may
+    // not go: a move there is no print.
+    if let (Some(own), Some(bed)) = (&settings[first].print_mode, settings[first].bed)
+        && own.mode.copies()
+        && let Some([x, y]) = print_mode::leaves(
+            &output.whole[output.starts.first().copied().unwrap_or(0)..],
+            bed,
+        )
+    {
+        return Err(GcodeError::Unsupported(format!(
+            "print_mode: a move goes to {x:.3} x {y:.3} mm, off the part of the bed {} mode \
+             leaves to the printing head ({} x {} to {} x {} mm)",
+            own.mode.name(),
+            bed[0],
+            bed[1],
+            bed[2],
+            bed[3]
+        )));
+    }
     // Where each layer starts, and how much later for the layers retimed.
     let mut later = 0.0;
     for (index, reached) in reached[before_layers..].iter_mut().enumerate() {
@@ -1770,6 +1805,9 @@ struct Output {
     longer: Vec<f64>,
     /// The fans set again after a copy the printer may skip.
     block_fans: Option<block_fans::BlockFans>,
+    /// The part fan of a second head that lays a copy, set as the first's
+    /// is (`print_mode.rs`).
+    copy_fan: Option<String>,
 }
 
 impl Output {
@@ -1855,6 +1893,11 @@ impl Output {
                         self.whole.extend_from_slice(fans.before(line).as_bytes());
                     }
                     self.whole.extend_from_slice(line);
+                    if let Some(repeated) =
+                        (self.copy_fan.as_ref()).and_then(|fan| print_mode::fan_repeated(line, fan))
+                    {
+                        self.whole.extend_from_slice(repeated.as_bytes());
+                    }
                 }
             }
         }
@@ -2731,7 +2774,20 @@ impl Writer<'_> {
     /// has `G10 S P` for `M104 S T`, and waits with `M116`. `after` ends
     /// the line.
     fn heat(&self, temperature: f64, filament: usize, wait: bool, after: &str) -> String {
-        let named = self.nozzle_word(filament);
+        // One tool for everything: named, whatever else there is.
+        match &self.settings.print_mode {
+            Some(own) => self.heat_tool(temperature, own.mode.head(), wait, after),
+            None => self.heat_named(temperature, &self.nozzle_word(filament), wait, after),
+        }
+    }
+
+    /// The same of a tool by its number.
+    fn heat_tool(&self, temperature: f64, tool: usize, wait: bool, after: &str) -> String {
+        let letter = if self.settings.reprap { 'P' } else { 'T' };
+        self.heat_named(temperature, &format!(" {letter}{tool}"), wait, after)
+    }
+
+    fn heat_named(&self, temperature: f64, named: &str, wait: bool, after: &str) -> String {
         let word = match (self.settings.reprap, wait) {
             (true, _) => "G10",
             (false, true) => "M109",
@@ -2772,6 +2828,15 @@ impl Writer<'_> {
                 heat.push_str(&self.heat(temperature, tool, false, " ; set nozzle temperature"));
             }
         }
+        for copying in self.copying() {
+            let line = self.heat_tool(
+                copying.first_layer,
+                copying.tool,
+                false,
+                " ; set nozzle temperature",
+            );
+            heat.push_str(&line);
+        }
         heat
     }
 
@@ -2786,7 +2851,18 @@ impl Writer<'_> {
             true => " ; set nozzle temperature",
             false => " ; set nozzle temperature and wait for it to be reached",
         };
-        self.heat(temperature, tool, true, after)
+        let mut wait = self.heat(temperature, tool, true, after);
+        for copying in self.copying() {
+            wait.push_str(&self.heat_tool(copying.first_layer, copying.tool, true, after));
+        }
+        wait
+    }
+
+    /// The head that lays a copy, where one does.
+    fn copying(&self) -> impl Iterator<Item = &print_mode::ModeHeat> {
+        (self.settings.print_mode.iter())
+            .flat_map(|own| own.heats.iter().skip(1))
+            .filter(|heat| heat.first_layer > 0.0)
     }
 
     /// What each filament the print uses asks of the exhaust fan
@@ -3296,6 +3372,13 @@ impl Writer<'_> {
         )?;
         if s.machine_start_gcode.is_none() || s.absolute_e {
             writeln!(self.out, "G92 E0")?;
+        }
+        if let Some(own) = s
+            .print_mode
+            .as_ref()
+            .filter(|_| s.machine_start_gcode.is_some())
+        {
+            return self.start_in_mode(own);
         }
         if several && s.machine_start_gcode.is_some() {
             // A print in more than one filament starts by going through
@@ -4677,7 +4760,9 @@ impl Writer<'_> {
                 }
             }
             // One of 0 says nothing: the first layer's stays.
-            if s.nozzle_temperature > 0.0
+            if let Some(own) = &s.print_mode {
+                self.mode_temperatures(own);
+            } else if s.nozzle_temperature > 0.0
                 && s.nozzle_temperature != s.nozzle_temperature_initial_layer
                 && !grid
             {

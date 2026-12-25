@@ -640,3 +640,26 @@ fn the_labels_a_printer_cancels_objects_by_take_no_time() {
         }
     }
 }
+
+/// Taking up both heads for a copy in the start G-code changes no filament
+/// (PrintMode.cpp, GCodeProcessor's locked filament).
+#[test]
+fn a_print_with_a_copy_spends_no_time_on_changes() {
+    let times = |mode: &str| {
+        let settings = edge_config::Settings::from_json(&format!(
+            r#"{{"gcode_flavor": "klipper", "nozzle_diameter": ["0.4", "0.4"],
+                "machine_tool_change_time": "7", "machine_load_filament_time": "3",
+                "machine_unload_filament_time": "2", "print_mode_support": "1",
+                "print_mode": "{mode}"}}"#
+        ))
+        .unwrap();
+        let limits = Limits::from_settings(&settings).unwrap();
+        [
+            limits.tool_change_time,
+            limits.load_time,
+            limits.unload_time,
+        ]
+    };
+    assert_eq!(times("multi"), [7.0, 3.0, 2.0]);
+    assert_eq!(times("mirror"), [0.0; 3]);
+}

@@ -101,19 +101,6 @@ const SILENT: &[Silent] = &[
         ..silent("silent_mode", Is("0"))
     },
     // Speed and motion.
-    // PrintMode.cpp: one of two nozzles, or both at once.
-    Silent {
-        key: "print_mode",
-        off: Is("multi"),
-        with: Some(("print_mode_support", Is("0"))),
-        covers: &[
-            "print_mode_copy_exclude_area",
-            "print_mode_mirror_exclude_area",
-            "print_mode_support",
-            "print_mode_tool",
-        ],
-        many: Many::One,
-    },
     // Geometry.
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
@@ -1055,10 +1042,14 @@ mod tests {
                 }
             }
         }
-        // What a mixed filament's turns go by is read where its rows are.
-        let mixed = crates().join("edge-config").join("src").join("mixed.rs");
-        let text = std::fs::read_to_string(mixed).unwrap();
-        literals(without_tests(&text), &mut named);
+        // What a mixed filament's turns go by is read where its rows are,
+        // and a print mode where the engine, the writer and the clock share
+        // it.
+        for file in ["mixed.rs", "print_mode.rs"] {
+            let shared = crates().join("edge-config").join("src").join(file);
+            let text = std::fs::read_to_string(shared).unwrap();
+            literals(without_tests(&text), &mut named);
+        }
         // Names built at run time: `filament_{retraction}` and
         // `{bed}_initial_layer` in the writer, the machine limits by axis.
         for stem in &gcode {
