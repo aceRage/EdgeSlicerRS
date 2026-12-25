@@ -117,6 +117,16 @@ const SILENT: &[Silent] = &[
     // Geometry.
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
+    // Fill.cpp, FillWave.cpp: ledges bridged in waves from the edge that
+    // holds them. The bridges' own pattern refuses the waves.
+    gate(
+        "cantilever_bridge_pattern",
+        Is("same"),
+        &["thick_wave_bridges", "wave_bridge_speed"],
+    ),
+    // GCode/OverhangRamp.cpp: the outer wall's acceleration where it slows
+    // down for an overhang.
+    silent("overhang_ramp_acceleration", Is("0")),
     // Tool changes.
     // The prime tower: the flush laid in the tower and not dropped at the
     // chute, a tower for each object printed by object, and the nozzle's
@@ -395,6 +405,7 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             let on = silent.off.first_on(value)?;
             Some(note(silent.key, on, silent.off))
         })
+        .chain(crate::resin_rim::note(settings))
         .chain(leveling_note(settings))
         .chain(scripts_note(settings))
         .chain(even_notes(settings, printing))

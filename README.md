@@ -517,14 +517,19 @@ Working:
   and project it opens); a note says so of a project that asks for it.
   `machine_prepare_time` counts in the time the
   print is said to take, not in the file's own figure, as there.
-- Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
+- Resin rim (`resin_well_mode` at `lower_highest`, `resin_rim_layers`,
+  `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
   for, closed without a seam gap and with nothing between them, and the
   layer under them is its top surface, with the shell under that, ironed
   as a topmost layer is. Set on the plate or on an object. A rim that would
   not hold (a hole or a step in it, a floor that hangs over, walls that
   leave no opening, a top that is not solid) stops the slice with the
-  reference's message, which names the object.
+  reference's message, which names the object. This is what the reference
+  had before its resin wells (ResinWells.cpp), which cut each flat top for
+  itself, leave out what cannot hold resin and may be set on a part: the
+  other modes, and what is set on a part, are not followed yet, and a note
+  says so. A project from before the mode keeps its rim, as there.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -4434,8 +4439,8 @@ being split differently, not these walls. Not a port of the whole of
 
 ### Resin rim
 
-`resin_rim_layers`, reference against this engine, a 20 mm cube with the
-0.4 mm presets (`tools/make_fixture.py`):
+`resin_rim_layers`, the reference at cff428bd5b (before it had resin wells)
+against this engine, a 20 mm cube with the 0.4 mm presets (`tools/make_fixture.py`):
 
 | Printer, walls, rim | Off by more than 0.3 mm, features by layer | Path, m |
 |---|---|---|

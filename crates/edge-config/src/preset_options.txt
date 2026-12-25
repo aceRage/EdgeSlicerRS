@@ -53,6 +53,7 @@ process brim_type
 process brim_use_efc_outline
 process brim_width
 process calib_flowrate_topinfill_special_order
+process cantilever_bridge_pattern
 process center_of_surface_pattern
 process circle_compensation_manual_offset
 process combine_brims
@@ -274,6 +275,7 @@ process overhang_1_4_speed
 process overhang_2_4_speed
 process overhang_3_4_speed
 process overhang_4_4_speed
+process overhang_ramp_acceleration
 process overhang_reverse
 process overhang_reverse_internal_only
 process overhang_reverse_threshold
@@ -340,6 +342,7 @@ process reduce_infill_retraction_mode
 process relative_bridge_angle
 process resin_rim_layers
 process resin_rim_wall_loops
+process resin_well_mode
 process resolution
 process retract_after_outer_wall
 process role_based_wipe_speed
@@ -488,6 +491,7 @@ process support_type
 process symmetric_infill_y_axis
 process thick_bridges
 process thick_internal_bridges
+process thick_wave_bridges
 process thin_feature_line_width
 process thin_feature_min_size
 process timelapse_type
@@ -547,6 +551,7 @@ process wall_sequence
 process wall_transition_angle
 process wall_transition_filter_deviation
 process wall_transition_length
+process wave_bridge_speed
 process wipe_before_external_loop
 process wipe_inward
 process wipe_inward_distance

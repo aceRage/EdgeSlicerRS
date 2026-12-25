@@ -1011,7 +1011,8 @@ fn a_resin_rim_goes_on_with_the_turns() {
     let mut model = blocks(&[2.0], "1,2,1,50");
     let block = ids(&model)[0];
     model.set_filament(None, block, 4).unwrap();
-    let set = r#"{"resin_rim_layers": "3", "top_shell_layers": "3", "bottom_shell_layers": "2"}"#;
+    let set = r#"{"resin_well_mode": "lower_highest", "resin_rim_layers": "3",
+        "top_shell_layers": "3", "bottom_shell_layers": "2"}"#;
     let (gcode, _) = sliced(&model, set);
     assert_eq!(turns(&gcode), [[1, 2, 1, 2, 1, 2, 1, 2, 1, 2]]);
 }
