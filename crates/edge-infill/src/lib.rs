@@ -74,7 +74,7 @@ pub use reinforce::{Column, Reinforcement, reinforced, split_reinforced};
 pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,
 };
-pub use support_base::support_lines;
+pub use support_base::{support_lines, swept_lines};
 pub use support_dense::{DensePattern, iron_support, support_cells, support_pattern};
 pub use surfaces::{
     Anchoring, Beneath, Ensure, Faces, ObjectOf, OverSupport, Shells, Surface, SurfaceKind,

@@ -15,6 +15,7 @@ use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, scaled};
 
+use crate::dense::{Has, numbered};
 use crate::nozzles::{Kind, Nozzles, raft_line};
 use crate::outline::Outline;
 use crate::settings::Style;
@@ -122,11 +123,11 @@ impl Raft {
         self.heights().sum()
     }
 
-    /// The direction of the dense lines of layer `index`, in degrees.
+    /// The direction of the lines of its `turn`th dense layer, in degrees.
     /// Each dense layer is turned a quarter from the one below, slanted so
     /// that the part's first layer crosses the contact layer's
     /// (`raft_interface_angle`).
-    pub(crate) fn dense_angle(&self, index: usize, angle: f64) -> f64 {
+    pub(crate) fn dense_angle(&self, turn: usize, angle: f64) -> f64 {
         let dense = self.layers.len() - self.base;
         let straight = if self.base > 1 {
             angle + 90.0 + if dense.is_multiple_of(2) { 90.0 } else { 0.0 }
@@ -135,15 +136,29 @@ impl Raft {
         } else {
             angle + 90.0
         };
-        // `interface_id`: the dense layers counted from the lowest, but a
-        // contact layer comes after the layer under it even where that is
-        // the first layer (SupportCommon.cpp `generate_support_layers`).
-        let id = if self.layers.len() == 2 {
-            1
+        straight + if turn.is_multiple_of(2) { 45.0 } else { -45.0 }
+    }
+
+    /// What layer `index` counts as among the dense layers, `also` where
+    /// supports have dense ones of their own.
+    pub(crate) fn has(&self, index: usize, also: &[bool]) -> Has {
+        let also = also.get(index).copied().unwrap_or_default();
+        if also || (self.base..self.layers.len() - 1).contains(&index) {
+            Has::Dense
+        } else if index < self.base {
+            Has::Body
         } else {
-            index - self.base
-        };
-        straight + if id.is_multiple_of(2) { 45.0 } else { -45.0 }
+            Has::Contact
+        }
+    }
+
+    /// `interface_id` of its layers, by which their dense lines turn: the
+    /// dense layers counted from the lowest, but a contact layer comes after
+    /// the layer under it even where that is the first layer. A tree's dense
+    /// layers beside the contact count too, those in the raft's base
+    /// although nothing of them is laid there.
+    pub(crate) fn turns(&self, also: &[bool]) -> Vec<usize> {
+        numbered((0..self.layers.len()).map(|index| self.has(index, also)))
     }
 }
 
@@ -156,6 +171,8 @@ pub(crate) struct Reaching {
     pub dense: Vec<ExPolygon>,
     /// What is dense on the contact layer beside the contact.
     pub beside: Vec<ExPolygon>,
+    /// On which of the raft's layers they have dense ones.
+    pub dense_on: Vec<bool>,
     /// What stands on each layer of the raft or goes through it.
     pub bodies: Vec<Vec<ExPolygon>>,
     /// Whether those are a tree's branches, drawn as walls down to the
@@ -187,6 +204,7 @@ pub(crate) fn lay(
     }
     let union = |a: &[ExPolygon], b: &[ExPolygon]| edge_clip::union_ex(&[a, b].concat());
     let count = raft.layers.len();
+    let turns = raft.turns(&reaching.dense_on);
     let body = |index: usize| reaching.bodies.get(index).map_or(&[][..], Vec::as_slice);
     let expansion = settings.raft_expansion.max(0.0);
     let mut contact = edge_clip::offset(stands, scaled(expansion), Join::MITER)?;
@@ -248,8 +266,16 @@ pub(crate) fn lay(
             Some(_) => flow.spacing + settings.top_gap(),
             None => close,
         };
-        let angle = raft.dense_angle(0, angle);
-        contact_layer(&top, settings, close, angle, &flow, &mut out[0])?;
+        let angle = raft.dense_angle(turns[0], angle);
+        contact_layer(&contact, settings, close, angle, &flow, &mut out[0])?;
+        beside_contact(
+            &reaching.beside,
+            settings,
+            close,
+            turns[0],
+            &flow,
+            &mut out[0],
+        )?;
         let nominal = settings.flow(raft.layers[0], false)?;
         crate::dense::iron(&top, above, settings, 0, &nominal, &mut out[0])?;
         top_line.ask(&mut out[0][from..]);
@@ -310,7 +336,7 @@ pub(crate) fn lay(
         // for (TreeSupport3D.cpp, `support_params.with_sheath = true`), the
         // lines still laid as open supports' are.
         if settings.tree_wall_count > 0 || settings.style == Style::Tree {
-            let laid = settings.body_laid(Laid::Grid);
+            let laid = settings.body_laid(Laid::Swept);
             sheathed(&clear(sparse)?, (open, angle), &flow, laid, false, paths)?;
         } else {
             fill(
@@ -329,7 +355,7 @@ pub(crate) fn lay(
         own_line.ask(paths);
         if index >= raft.base {
             let area = if index + 1 == count {
-                union(&contact, &reaching.beside)?
+                contact.clone()
             } else {
                 clear(&dense)?
             };
@@ -340,11 +366,13 @@ pub(crate) fn lay(
                 None => close,
             };
             let from = paths.len();
-            let angle = raft.dense_angle(index, angle);
+            let turn = turns[index];
+            let angle = raft.dense_angle(turn, angle);
             if index + 1 == count {
                 contact_layer(&area, settings, close, angle, &flow, paths)?;
-                let turn = crate::dense::in_raft(raft);
+                beside_contact(&reaching.beside, settings, close, turn, &flow, paths)?;
                 let nominal = settings.flow(raft.layers[index], false)?;
+                let area = union(&contact, &reaching.beside)?;
                 crate::dense::iron(&area, above, settings, turn, &nominal, paths)?;
             } else {
                 let role = Role::SupportInterface;
@@ -373,6 +401,22 @@ fn contact_layer(
     }
     let role = Role::SupportInterface;
     fill(area, spacing, angle, role, flow, Laid::Base, paths)
+}
+
+/// What is dense beside a raft's contact, the `turn`th dense layer, laid by
+/// itself and as the dense layers over the raft are, not in the contact's
+/// own direction (SupportCommon.cpp `generate_support_toolpaths`, which does
+/// not merge a raft's contact with the interface layer of its height).
+fn beside_contact(
+    area: &[ExPolygon],
+    settings: &SupportSettings,
+    spacing: f64,
+    turn: usize,
+    flow: &Flow,
+    paths: &mut Vec<ExtrusionPath>,
+) -> Result<(), SupportError> {
+    let angle = settings.dense_angle(turn);
+    contact_layer(area, settings, spacing, angle, flow, paths)
 }
 
 /// The body of a support on the bed grown by `spread`, off `trimming`: in

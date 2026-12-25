@@ -188,28 +188,35 @@ pub(crate) fn safe_union(a: &[ExPolygon], b: &[ExPolygon]) -> Result<Polys, Supp
     if a.is_empty() && b.is_empty() {
         return Ok(Vec::new());
     }
-    // What is passed here alone is always the result of a boolean or an
-    // offset, already united; the reference unites it again.
-    if b.is_empty() {
-        return Ok(a.to_vec());
-    }
+    // What is passed here alone is the result of a boolean or an offset,
+    // united already, but uniting it again drops points that lie on a line
+    // since their rounding and has its rings begin elsewhere, which is where
+    // they are thinned from.
     let result = union2(a, b)?;
     if !result.is_empty() {
         return Ok(result);
     }
-    let lines: Vec<Vec<Point2>> = a
-        .iter()
-        .chain(b)
+    outlines(a.iter().chain(b), 0.002)
+}
+
+/// The ground along the outlines of areas, so many mm to either side with
+/// the corners drawn to a point (`offset(to_polylines(…), …, jtMiter, 1.2)`):
+/// what is left of an area as thin as a line still has room then.
+pub(crate) fn outlines<'a>(
+    areas: impl IntoIterator<Item = &'a ExPolygon>,
+    by: f64,
+) -> Result<Polys, SupportError> {
+    let lines: Vec<Vec<Point2>> = (areas.into_iter())
         .flat_map(ExPolygon::rings)
-        .map(|ring| {
-            let mut points = ring.points.clone();
-            points.extend(ring.points.first().copied());
-            points
-        })
+        .map(closed_line)
         .collect();
-    Ok(edge_clip::thicken(
+    Ok(edge_clip::stroke(
         lines.iter().map(Vec::as_slice),
-        scaled(0.002),
+        [],
+        by / UNIT,
+        edge_clip::StrokeJoin::Miter { limit: 2.0 },
+        edge_clip::StrokeCap::Butt,
+        0.25,
     )?)
 }
 
@@ -399,6 +406,25 @@ mod tests {
 
     fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> ExPolygon {
         rectangle(scaled(x0), scaled(y0), scaled(x1), scaled(y1))
+    }
+
+    /// The offset of an open line with mitred corners, not a square brush,
+    /// open where the ring begins.
+    #[test]
+    fn an_outline_grown_a_little_keeps_its_corners() {
+        let found = outlines(&[square(0.0, 0.0, 1.0, 1.0)], 0.005).unwrap();
+        let corner = Point2::from_mm(1.005, 1.005);
+        assert_eq!(found[0].contour.points.len(), 6, "{found:?}");
+        assert!(found[0].contour.points.contains(&corner), "{found:?}");
+    }
+
+    /// Uniting what is one region already drops the points on its sides.
+    #[test]
+    fn a_region_alone_is_united_too() {
+        let mut one = square(0.0, 0.0, 1.0, 1.0);
+        one.contour.points.insert(1, Point2::from_mm(0.5, 0.0));
+        let found = safe_union(&[one], &[]).unwrap();
+        assert_eq!(found[0].contour.points.len(), 4, "{found:?}");
     }
 
     #[test]

@@ -1382,6 +1382,7 @@ fn normal(
                 .cloned()
                 .collect(),
             beside: Vec::new(),
+            dense_on: Vec::new(),
             bodies: columns[..in_raft].to_vec(),
             trees: false,
             islands: Vec::new(),
@@ -1501,7 +1502,8 @@ fn normal(
         })
         .collect::<Result<_, _>>()?;
     let levels = folded(job, &made, claims, &tops[0], &dense[0])?;
-    let turns = dense::turns(&claims.settings, job.raft, count, |index| made[index].has);
+    let raft = job.raft.map(|raft| (raft, &[][..]));
+    let turns = dense::turns(&claims.settings, raft, count, |index| made[index].has);
     // What lies over a layer's tops is not ironed.
     let covers: Vec<Vec<ExPolygon>> = match claims.settings.iter().any(|own| own.ironing.is_some())
     {
@@ -1777,10 +1779,6 @@ pub(crate) enum Laid {
     Cells,
 }
 
-/// How far within a region its lines run and turn, in line spacings
-/// (FillRectilinear.cpp `fill_surface_by_lines`).
-const LINES_INSET: f64 = 0.05;
-const TURNS_INSET: f64 = 0.5;
 /// libslic3r's `SCALED_EPSILON`.
 const SCALED_EPSILON: i64 = 100;
 
@@ -1849,37 +1847,18 @@ pub(crate) fn fill(
         return fill(&refused, spacing, angle, role, flow, Laid::Grid, paths);
     }
     if laid != Laid::Grid {
-        // Solid lines lie half a line beside the grid open ones lie on,
-        // and a hair more.
-        let first = if flow.spacing / spacing > 0.95 {
-            (scaled(spacing) + SCALED_EPSILON) as f64 / 2.0
-        } else {
-            0.0
-        };
-        let inset = |by: f64| -scaled(by * flow.spacing);
         for region in regions {
-            let region = std::slice::from_ref(region);
-            let outer = edge_clip::offset(region, inset(LINES_INSET), Join::MITER)?;
-            let inner = edge_clip::offset(region, inset(TURNS_INSET), Join::MITER)?;
-            paths.extend(
-                edge_infill::lines::paths_turned(
-                    &outer,
-                    &inner,
-                    scaled(spacing) as f64,
-                    first,
-                    angle.to_radians(),
-                    i64::MAX / 4,
-                    edge_infill::lines::Order::Sweep,
-                )
-                .into_iter()
-                .map(|points| ExtrusionPath {
-                    points,
-                    role,
-                    flow: *flow,
-                    in_turn: false,
-                    part: 0,
-                }),
-            );
+            let density = (flow.spacing / spacing).min(1.0);
+            let middle = Some(Point2 { x: 0, y: 0 });
+            let angle = angle.to_radians();
+            let lines = edge_infill::swept_lines(region, flow.spacing, density, angle, middle)?;
+            paths.extend(lines.into_iter().map(|points| ExtrusionPath {
+                points,
+                role,
+                flow: *flow,
+                in_turn: false,
+                part: 0,
+            }));
         }
         return Ok(());
     }

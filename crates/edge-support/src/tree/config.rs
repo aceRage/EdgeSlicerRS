@@ -20,9 +20,8 @@ fn whole(mm: f64) -> Coord {
 
 #[derive(Clone, Debug)]
 pub(crate) struct TreeConfig {
-    /// Width of a support line, and of a roof's.
+    /// Width of a support line.
     pub line_width: Coord,
-    pub roof_line_width: Coord,
     pub layer_height: Coord,
     /// A branch's radius once it has left its tip, and the tip's.
     pub branch_radius: Coord,
@@ -57,11 +56,14 @@ pub(crate) struct TreeConfig {
     pub roof_line_distance: Coord,
     /// Smallest roof worth printing, in scaled units squared.
     pub minimum_roof_area: f64,
-    /// `support_line_width` as a spacing, and the roof's.
-    pub line_spacing: Coord,
     /// The body is filled with honeycomb, on whose lines tips are set too.
     pub honeycomb: bool,
-    pub roof_line_spacing: Coord,
+    /// The body is filled with plain straight lines: it is solid, or its
+    /// branches have walls of their own (SupportParameters.hpp
+    /// `base_fill_pattern`).
+    pub swept: bool,
+    /// The gap between a roof's lines, in mm.
+    pub roof_gap: f64,
     /// `Flow::spacing` as the reference's floats have it, in mm.
     pub spacing_mm: f64,
 }
@@ -114,10 +116,9 @@ impl TreeConfig {
         };
         let layers_in = |gap: f64| (whole(gap) as f64 / layer_height as f64).round() as usize;
         let nozzle = s.nozzle_diameter;
-        let roof_line_width = line_width;
+        let spacing_mm = f64::from(flow.float_spacing());
         Ok(Self {
             line_width,
-            roof_line_width,
             layer_height,
             branch_radius,
             min_radius,
@@ -143,12 +144,12 @@ impl TreeConfig {
             top_rate: (s.tree_top_rate * 100.0).max(1.0),
             roof_layers: s.interface_top_layers,
             floor_layers: s.interface_bottom_layers,
-            roof_line_distance: whole(s.top_gap()) + roof_line_width,
+            roof_line_distance: whole(s.top_gap()) + line_width,
             minimum_roof_area: (whole(1.0) as f64).powi(2),
-            line_spacing: flow.scaled_spacing(),
             honeycomb: s.base_pattern == crate::settings::Pattern::Honeycomb,
-            roof_line_spacing: flow.scaled_spacing(),
-            spacing_mm: f64::from(flow.float_spacing()),
+            swept: s.tree_wall_count > 0 || spacing_mm / (s.base_spacing + spacing_mm) > 0.95,
+            roof_gap: s.top_gap(),
+            spacing_mm,
         })
     }
 

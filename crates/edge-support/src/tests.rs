@@ -1791,8 +1791,8 @@ fn dense_layers_of_a_raft_cross_each_other() {
     let of = |layers: usize| {
         let raft = plan(&rafted(layers));
         let first = layers - layers.div_ceil(2);
-        (first..layers)
-            .map(|index| raft.dense_angle(index, 0.0).rem_euclid(180.0))
+        (raft.turns(&[])[first..].iter())
+            .map(|&turn| raft.dense_angle(turn, 0.0).rem_euclid(180.0))
             .collect::<Vec<f64>>()
     };
     assert_eq!(of(1), [135.0]);
@@ -2096,6 +2096,65 @@ fn branches_right_by_a_rafts_contact_are_dense_too() {
         beside > alone + 0.6 && beside < alone + 0.9,
         "{beside} beside branches, {alone} without"
     );
+}
+
+/// They are laid by themselves in the direction of the supports' dense
+/// layers, not along with the contact's own lines, which run aslant
+/// (SupportCommon.cpp `generate_support_toolpaths`).
+#[test]
+fn what_is_dense_beside_a_rafts_contact_runs_its_own_way() {
+    let mut layers = vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 50];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 5]);
+    for count in [1, 3] {
+        let settings = SupportSettings {
+            enabled: true,
+            style: Style::Tree,
+            ..rafted(count)
+        };
+        let upright = |layers: &[Vec<ExPolygon>]| {
+            (on_raft(layers, &settings)[count - 1].iter())
+                .filter(|path| path.role == Role::SupportInterface)
+                .flat_map(|path| path.points.windows(2))
+                .filter(|ends| {
+                    (ends[1].x - ends[0].x).abs() < 1_000
+                        && (ends[1].y - ends[0].y).abs() > 2_000_000
+                })
+                .count()
+        };
+        assert_eq!(upright(&vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 55]), 0);
+        assert!(
+            upright(&layers) >= 2,
+            "{count} layers: {}",
+            upright(&layers)
+        );
+    }
+}
+
+/// A tree's dense layers in a raft count among the raft's own, those in its
+/// base too, though nothing is laid of them there.
+#[test]
+fn a_trees_dense_layers_in_a_raft_turn_the_ones_over_them() {
+    let of = |layers: usize, also: &[bool]| plan(&rafted(layers)).turns(also);
+    assert_eq!(of(2, &[]), [0, 1]);
+    assert_eq!(of(2, &[false, true]), [0, 0]);
+    assert_eq!(of(2, &[true, true]), [0, 1]);
+    assert_eq!(of(4, &[]), [0, 0, 0, 1]);
+    assert_eq!(of(4, &[false, true, true, false]), [0, 0, 1, 2]);
+}
+
+/// The first layer of an organic tree is filled with plain straight lines
+/// joined end to end, whatever the pattern of the body over it
+/// (SupportCommon.cpp `tree_supports_generate_paths`, `ipRectilinear`).
+#[test]
+fn an_organic_trees_first_layer_is_one_run_of_straight_lines() {
+    let found = supports(&tall_mushroom(), &tree());
+    let fill: Vec<f64> = (found[0].iter())
+        .filter(|path| !is_loop(path))
+        .map(length)
+        .collect();
+    let longest = fill.iter().copied().fold(0.0, f64::max);
+    let whole: f64 = fill.iter().sum();
+    assert!(longest > 0.5 * whole, "{longest} of {whole}");
 }
 
 /// How much dense line each layer has of filament `part`, in x from `low`

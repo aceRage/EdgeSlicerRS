@@ -91,13 +91,7 @@ pub(crate) fn build(
         .collect();
     volumes.precalculate(&config, max_layer)?;
     clock.lap("volumes");
-    let mut tips = tips::place(
-        &volumes,
-        &config,
-        &overhangs,
-        job.settings.angle.to_radians(),
-        claims,
-    )?;
+    let mut tips = tips::place(&volumes, &config, &overhangs, job.settings.angle, claims)?;
     clock.lap("tips");
     let mut elements = tips.layers;
     elements.resize(max_layer, Vec::new());
@@ -126,7 +120,7 @@ pub(crate) fn build(
         .map(|dense| dense.contacts.clone())
         .collect();
     let covers = covers(claims, &layers)?;
-    let turns = turns(job, claims, &layers);
+    let turns = turns(job, claims, &layers, &reaching.dense_on);
     let levels = folded(job, claims, &mut layers)?;
     let plan = Plan {
         tops: &tops,
@@ -191,6 +185,7 @@ fn in_raft(raft: &Raft, layers: &mut Layers) -> Reaching {
     let own = &mut layers.dense[0];
     let mut dense = taken(&mut own.interfaces);
     Reaching {
+        dense_on: dense.iter().map(|polys| !polys.is_empty()).collect(),
         contacts: taken(&mut own.contacts).swap_remove(count - 1),
         // The raft is made round the lowest of them (`generate_raft_base`
         // takes the first).
@@ -486,9 +481,10 @@ fn covers(claims: &Claims, layers: &Layers) -> Result<Vec<Polys>, SupportError> 
         .collect()
 }
 
-fn turns(job: &Job<'_>, claims: &Claims, layers: &Layers) -> Vec<usize> {
+fn turns(job: &Job<'_>, claims: &Claims, layers: &Layers, in_raft: &[bool]) -> Vec<usize> {
     use crate::dense::Has;
-    crate::dense::turns(&claims.settings, job.raft, layers.base.len(), |layer| {
+    let raft = job.raft.map(|raft| (raft, in_raft));
+    crate::dense::turns(&claims.settings, raft, layers.base.len(), |layer| {
         let any = |of: fn(&Dense) -> &Vec<Polys>| {
             (layers.dense.iter()).any(|own| !of(own)[layer].is_empty())
         };
@@ -577,7 +573,7 @@ fn toolpaths(
                         settings.angle + 90.0,
                     ),
                     &flow,
-                    Laid::Grid,
+                    Laid::Swept,
                     true,
                     &mut paths,
                 )?;

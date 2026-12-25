@@ -4,7 +4,8 @@
 //! the lines a support fill would have there, a few millimetres apart, or
 //! along the overhang's outline where it is too small for lines.
 
-use std::f64::consts::{FRAC_PI_4, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f64::consts::TAU;
 
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use rayon::prelude::*;
@@ -69,10 +70,17 @@ struct Placed {
 struct Placer<'a> {
     volumes: &'a Volumes,
     config: &'a TreeConfig,
-    support_angle: f64,
+    /// Of the body's lines, in degrees.
+    support_angle: f32,
     min_xy_dist: bool,
     force_tip_to_roof: bool,
 }
+
+/// No tips are set nearer to one another along a line than this, 0.1 mm. A
+/// hair more in the reference, where it is `0.1 / 0.000001`: a tip put this
+/// far on from another along a side of the part ends on a whole unit or the
+/// one before.
+const LEAST_APART: f64 = 0.1 / super::geometry::UNIT;
 
 /// Radius of the circle a tip's influence area starts as.
 const TIP_AREA: Coord = 10_000;
@@ -181,71 +189,6 @@ impl Placer<'_> {
         false
     }
 
-    /// Lines a support fill would lay in `area` (`generate_support_infill_lines`):
-    /// zig-zags across it, the roof's at its own spacing and turned 45
-    /// degrees either way from layer to layer, the body's at
-    /// `distance` apart.
-    fn fill_lines(
-        &self,
-        area: &[ExPolygon],
-        roof: bool,
-        layer: usize,
-        distance: Coord,
-    ) -> Vec<Vec<Point2>> {
-        let c = self.config;
-        let spacing = if roof {
-            c.roof_line_spacing
-        } else {
-            c.line_spacing
-        };
-        let (gap, angle) = if roof {
-            let interface = self.support_angle + PI / 2.0;
-            (
-                c.roof_line_distance - c.roof_line_width,
-                interface
-                    + if layer & 1 == 1 {
-                        -FRAC_PI_4
-                    } else {
-                        FRAC_PI_4
-                    },
-            )
-        } else {
-            (distance, self.support_angle)
-        };
-        let pitch = spacing + gap.max(0);
-        let Ok(regions) = union(area) else {
-            return Vec::new();
-        };
-        let line = (c.spacing_mm / 0.000_001) as f32;
-        let density = f64::from(line / (line + gap.max(0) as f32));
-        let mut out = Vec::new();
-        for region in &regions {
-            if c.honeycomb && !roof {
-                // Turned a third from layer to layer, unlike the body's own
-                // (FillHoneycomb.hpp `_layer_angle`).
-                let turned = angle + PI / 3.0 * (layer % 3) as f64;
-                let line = c.spacing_mm;
-                let cells = edge_infill::support_cells(region, line, density, turned);
-                out.extend(cells.unwrap_or_default());
-                continue;
-            }
-            // The support pattern's own lines, through the middle of the
-            // region, or lines on one grid where they lie too close for it
-            // (SupportParameters.hpp: `ipRectilinear` over 0.95).
-            let lines = if density <= 0.95 {
-                edge_infill::support_lines(region, c.spacing_mm, density, angle, None)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            out.extend(lines.unwrap_or_else(|| {
-                edge_infill::lines::paths(region, pitch, &[angle], 0, 3 * pitch)
-            }));
-        }
-        out
-    }
-
     /// Takes tips off a line `distance` apart (`ensure_maximum_distance_polyline`).
     fn spaced(&self, input: &[Vec<Point2>], wanted: f64, min_points: usize) -> Vec<Vec<Point2>> {
         let mut result = Vec::new();
@@ -256,10 +199,10 @@ impl Placer<'_> {
             let mut part = part.clone();
             let length = polyline_length(&part);
             let mut line: Vec<Point2> = Vec::new();
-            let mut current_distance = wanted.max(scaled(0.1) as f64);
+            let mut current_distance = wanted.max(LEAST_APART);
             if length < 2.0 * wanted && min_points <= 1 {
                 // The point half way along.
-                line.push(point_at(&part, length / 2.0));
+                line.extend(from_end(&part, length / 2.0));
             } else {
                 let mut optimal_end = part.len() - 1;
                 if part.first() == part.last() && part.len() > 2 {
@@ -279,7 +222,7 @@ impl Placer<'_> {
                     part[n] = part[0];
                     optimal_end = (part.len() + optimal_end - start - 1) % (part.len() - 1);
                 }
-                while line.len() < min_points && current_distance >= scaled(0.1) as f64 {
+                while line.len() < min_points && current_distance >= LEAST_APART {
                     line.clear();
                     let mut current_point = part[0];
                     line.push(part[0]);
@@ -308,7 +251,7 @@ impl Placer<'_> {
                                 next_distance += current_distance;
                                 continue;
                             }
-                            next_distance = (current_distance - nearest).max(scaled(0.1) as f64);
+                            next_distance = (current_distance - nearest).max(LEAST_APART);
                             current_point = next;
                             current_index = index;
                         }
@@ -470,7 +413,14 @@ impl Placer<'_> {
                     if dtt_roof > 0 {
                         let before = dtt_roof - 1;
                         let polylines = self.spaced(
-                            &self.fill_lines(&last, true, layer - before, c.roof_line_distance),
+                            &fill_lines(
+                                self.config,
+                                self.support_angle,
+                                &last,
+                                true,
+                                layer - before,
+                                c.roof_line_distance,
+                            ),
                             connect_length as f64,
                             1,
                         );
@@ -487,19 +437,26 @@ impl Placer<'_> {
             // A roof too narrow for lines is no roof.
             if lines.is_empty()
                 && dtt_roof != 0
-                && self
-                    .fill_lines(
-                        &overhang,
+                && fill_lines(
+                    self.config,
+                    self.support_angle,
+                    &overhang,
+                    true,
+                    layer - generation_dtt,
+                    c.roof_line_distance,
+                )
+                .is_empty()
+            {
+                for (index, roof) in added.iter().enumerate() {
+                    if fill_lines(
+                        self.config,
+                        self.support_angle,
+                        roof,
                         true,
-                        layer - generation_dtt,
+                        layer - index,
                         c.roof_line_distance,
                     )
                     .is_empty()
-            {
-                for (index, roof) in added.iter().enumerate() {
-                    if self
-                        .fill_lines(roof, true, layer - index, c.roof_line_distance)
-                        .is_empty()
                     {
                         dtt_roof = index;
                         generation_dtt = dtt_roof.max(1) - 1;
@@ -519,7 +476,9 @@ impl Placer<'_> {
             let supports_roof = dtt_roof > 0;
             let continuous = !supports_roof && large_horizontal_roof;
             let mut polylines = self.spaced(
-                &self.fill_lines(
+                &fill_lines(
+                    self.config,
+                    self.support_angle,
                     &overhang,
                     supports_roof,
                     layer - generation_dtt,
@@ -546,11 +505,8 @@ impl Placer<'_> {
             if points <= min_points {
                 // Too few: lay them along the overhang's outline instead,
                 // pulled in where that still leaves it all held up.
-                let reduced = offset(
-                    &union(&overhang)?,
-                    -(c.line_width as f64 / 2.2) as Coord,
-                    MITER,
-                )?;
+                let by = f64::from((c.line_width as f64 / -2.2) as f32);
+                let reduced = edge_clip::offset_by(&union(&overhang)?, by, MITER)?;
                 let use_reduced = !reduced.is_empty()
                     && area(&offset(
                         &diff(&overhang, &reduced)?,
@@ -599,19 +555,23 @@ fn distance_sq(a: Point2, b: Point2) -> f64 {
     dx * dx + dy * dy
 }
 
-fn point_at(polyline: &[Point2], mut along: f64) -> Point2 {
-    for pair in polyline.windows(2) {
-        let length = distance(pair[0], pair[1]);
-        if length >= along && length > 0.0 {
-            let t = along / length;
-            return Point2 {
-                x: pair[0].x + ((pair[1].x - pair[0].x) as f64 * t) as Coord,
-                y: pair[0].y + ((pair[1].y - pair[0].y) as f64 * t) as Coord,
-            };
+/// The point `by` from a line's end, what a line has for its last one when
+/// that much is taken off it (Polyline.cpp `clip_end`).
+fn from_end(line: &[Point2], mut by: f64) -> Option<Point2> {
+    for pair in line.windows(2).rev() {
+        let (last, before) = (pair[1], pair[0]);
+        let length = distance(last, before);
+        if length > by {
+            let t = by / length;
+            let on = |from: Coord, to: Coord| (from as f64 + (to - from) as f64 * t) as Coord;
+            return Some(Point2 {
+                x: on(last.x, before.x),
+                y: on(last.y, before.y),
+            });
         }
-        along -= length;
+        by -= length;
     }
-    *polyline.last().expect("not empty")
+    line.first().copied()
 }
 
 /// `polyline_sample_next_point_at_distance`: the next point of a polyline,
@@ -686,6 +646,67 @@ fn split(lines: &[Line], mut keep: impl FnMut((Point2, Status)) -> bool) -> (Vec
     (kept, freed)
 }
 
+/// Lines a support fill would lay in `area` (`generate_support_infill_lines`):
+/// zig-zags across it, the roof's at its own spacing and turned 45
+/// degrees either way from layer to layer, the body's at
+/// `distance` apart.
+fn fill_lines(
+    c: &TreeConfig,
+    support_angle: f32,
+    area: &[ExPolygon],
+    roof: bool,
+    layer: usize,
+    distance: Coord,
+) -> Vec<Vec<Point2>> {
+    let line = c.spacing_mm;
+    // Every sum in floats, as there.
+    let radians = |degrees: f32| PI * degrees / 180.0;
+    let (density, angle) = if roof {
+        let interface = radians(support_angle + 90.0);
+        let aslant = if layer & 1 == 1 {
+            -FRAC_PI_4
+        } else {
+            FRAC_PI_4
+        };
+        // As solid as the roof's own lines (`top_interface_density`).
+        let density = (line / (c.roof_gap + line)).min(1.0);
+        (f64::from(density as f32), interface + aslant)
+    } else {
+        let line = (line / 0.000_001) as f32;
+        let density = line / (line + distance.max(0) as f32);
+        (f64::from(density), radians(support_angle))
+    };
+    let swept = if roof { density > 0.95 } else { c.swept };
+    let Ok(regions) = union(area) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for region in &regions {
+        if c.honeycomb && !roof {
+            // Turned a third from layer to layer, unlike the body's own
+            // (FillHoneycomb.hpp `_layer_angle`).
+            let turned = f64::from(angle + PI / 3.0 * (layer % 3) as f32);
+            let cells = edge_infill::support_cells(region, line, density, turned);
+            out.extend(cells.unwrap_or_default());
+            continue;
+        }
+        // Through the middle of the region, which has no box set round
+        // it here.
+        let lines = if swept {
+            // Which turn from layer to layer by themselves (FillBase.hpp
+            // `_layer_angle`), so that a roof's do not turn at all.
+            let across = if layer & 1 == 1 { FRAC_PI_2 } else { 0.0 };
+            edge_infill::swept_lines(region, line, density, f64::from(angle + across), None).ok()
+        } else {
+            edge_infill::support_lines(region, line, density, f64::from(angle), None)
+                .ok()
+                .flatten()
+        };
+        out.extend(lines.unwrap_or_default());
+    }
+    out
+}
+
 /// Roofs and tips under every overhang (`generate_initial_areas`).
 pub(crate) fn place(
     volumes: &Volumes,
@@ -702,7 +723,8 @@ pub(crate) fn place(
     let roof_enabled = roof_layers > 0;
     let force_tip_to_roof = roof_enabled
         && (config.z_distance_top_layers == 0
-            || (config.min_radius as f64).powi(2) * PI > config.minimum_roof_area);
+            || (config.min_radius as f64).powi(2) * std::f64::consts::PI
+                > config.minimum_roof_area);
     let connect_length = config.connect_length();
     let circle_length_to_half_linewidth_change = if config.min_radius < config.line_width {
         config.min_radius / 2
@@ -718,7 +740,7 @@ pub(crate) fn place(
     let placer = Placer {
         volumes,
         config,
-        support_angle,
+        support_angle: support_angle as f32,
         min_xy_dist,
         force_tip_to_roof,
     };
@@ -877,6 +899,90 @@ pub(crate) fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SupportSettings;
+
+    /// The lines tips are set on run as the fill lays them there: a solid
+    /// roof's, which turn by themselves from layer to layer, the same way on
+    /// every layer, an open one's across each other, and a body's that has
+    /// walls across each other as well (FillBase.hpp `_layer_angle`).
+    #[test]
+    fn tips_lie_along_lines_as_the_fill_turns_them() {
+        // Whether the first line goes up, on two layers.
+        let ways = |settings: SupportSettings, roof: bool| {
+            let job = crate::Job {
+                slices: &[],
+                first_layer_height: 0.2,
+                layer_height: 0.2,
+                settings: &settings,
+                gap_above: 1,
+                gap_below: 1,
+                bed: None,
+                annotations: &crate::NO_ANNOTATIONS,
+                raft: None,
+                nozzles: None,
+            };
+            let config = TreeConfig::new(&job).unwrap();
+            let half = 10_000_000;
+            let area = [super::super::geometry::rectangle(-half, -half, half, half)];
+            [2, 3].map(|layer| {
+                let lines = fill_lines(&config, 0.0, &area, roof, layer, 2_000_000);
+                let steepest = (lines.iter().flat_map(|line| line.windows(2)))
+                    .map(|ends| {
+                        let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+                        ((x as f64).hypot(y as f64), (y as f64).atan2(x as f64))
+                    })
+                    .fold(
+                        (0.0, 0.0),
+                        |most, one| if one.0 > most.0 { one } else { most },
+                    );
+                (steepest.1.to_degrees().rem_euclid(180.0)).round() % 180.0
+            })
+        };
+        let with = |interface_spacing, tree_wall_count| SupportSettings {
+            interface_spacing,
+            tree_wall_count,
+            ..SupportSettings::default()
+        };
+        assert_eq!(ways(with(0.0, 0), true), [135.0, 135.0]);
+        assert_eq!(ways(with(0.5, 0), true), [135.0, 45.0]);
+        assert_eq!(ways(with(0.5, 0), false), [0.0, 0.0]);
+        assert_eq!(ways(with(0.5, 1), false), [0.0, 90.0]);
+    }
+
+    /// A tenth of a millimetre is a little over 100 000 units in the
+    /// reference (0.1 / 0.000001).
+    #[test]
+    fn the_next_point_is_a_tenth_of_a_millimetre_away_and_no_less() {
+        let line = [
+            Point2 {
+                x: 14_811_461,
+                y: 3_648_068,
+            },
+            Point2 {
+                x: 14_811_461,
+                y: 4_888_445,
+            },
+        ];
+        let start = Point2 {
+            x: 14_811_461,
+            y: 4_037_936,
+        };
+        let (next, _) = next_point_at_distance(&line, start, 0, LEAST_APART).unwrap();
+        assert_eq!((next.x, next.y), (14_811_461, 4_137_936));
+    }
+
+    /// Polyline.cpp `clip_end`: what is cut to whole units is cut toward the
+    /// origin, whichever way the line runs.
+    #[test]
+    fn a_middle_is_measured_from_the_end() {
+        let at = |line: &[(i64, i64)], by: f64| {
+            let line: Vec<Point2> = line.iter().map(|&(x, y)| Point2 { x, y }).collect();
+            from_end(&line, by).map(|p| (p.x, p.y))
+        };
+        assert_eq!(at(&[(0, 0), (-3, 0)], 1.5), Some((-1, 0)));
+        assert_eq!(at(&[(0, 0), (10, 0), (10, 4)], 6.0), Some((8, 0)));
+        assert_eq!(at(&[(0, 0), (10, 0)], 10.0), Some((0, 0)));
+    }
 
     /// `m_base_circle`, whose corners are cut to whole units before it is
     /// made larger.

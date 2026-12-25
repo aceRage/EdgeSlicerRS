@@ -229,31 +229,29 @@ pub(crate) enum Has {
 }
 
 /// The numbers of the dense layers of `layers`, each group's settings in
-/// `settings`: all the same where none turns by them.
+/// `settings`: all the same where none turns by them. A raft's layers count
+/// too ([`crate::Raft::turns`]).
 pub(crate) fn turns(
     settings: &[SupportSettings],
-    raft: Option<&crate::Raft>,
+    raft: Option<(&crate::Raft, &[bool])>,
     count: usize,
     has: impl Fn(usize) -> Has,
 ) -> Vec<usize> {
     if (settings.iter()).all(|own| own.interface_pattern != InterfacePattern::Interlaced) {
         return vec![0; count];
     }
-    numbered((0..count).map(has), raft.map_or(0, in_raft))
-}
-
-/// How many dense layers of a raft lie under its contact layer.
-pub(crate) fn in_raft(raft: &crate::Raft) -> usize {
-    (raft.layers.len() - 1).saturating_sub(raft.base)
+    numbered((0..count).map(|index| match raft {
+        Some((raft, also)) if index < raft.layers.len() => raft.has(index, also),
+        _ => has(index),
+    }))
 }
 
 /// The number of each layer's dense layer, by which its lines turn
-/// (SupportCommon.cpp `generate_support_layers`, `interface_id`), `before`
-/// of them in the raft: one more than the dense layers under it, but on a
-/// layer with nothing else dense than a top one more than that of the layer
-/// this one lies on.
-pub(crate) fn numbered(layers: impl Iterator<Item = Has>, before: usize) -> Vec<usize> {
-    let mut next = before;
+/// (SupportCommon.cpp `generate_support_layers`, `interface_id`): one more
+/// than the dense layers under it, but on a layer with nothing else dense
+/// than a top one more than that of the layer this one lies on.
+pub(crate) fn numbered(layers: impl Iterator<Item = Has>) -> Vec<usize> {
+    let mut next = 0;
     let mut under = None;
     layers
         .map(|has| {
@@ -278,8 +276,7 @@ mod tests {
         let layers = [
             Body, Dense, Dense, Contact, Nothing, Contact, Dense, Body, Contact,
         ];
-        assert_eq!(numbered(layers.into_iter(), 0), [0, 0, 1, 2, 2, 2, 2, 3, 4]);
-        assert_eq!(numbered([Body, Dense].into_iter(), 3), [3, 3]);
+        assert_eq!(numbered(layers.into_iter()), [0, 0, 1, 2, 2, 2, 2, 3, 4]);
     }
 
     #[test]
