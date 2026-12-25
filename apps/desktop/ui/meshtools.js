@@ -209,7 +209,7 @@
       const there = this.target();
       if (!o || !there) return;
       const c = this.config;
-      const original = there.part.triangles ? there.part.triangles[1] : there.object.triangles;
+      const original = there.part.faces;
       const args = { object: o.object, part: o.part };
       if (c.useCount) args.wanted = countByRatio(original, c.ratio);
       else args.max_error = LEVELS[c.level][0];
@@ -338,7 +338,7 @@
       if (!o || !there) { node.hidden = true; return; }
       node.hidden = false;
       const c = this.config;
-      const original = there.part.triangles ? there.part.triangles[1] : there.object.triangles;
+      const original = there.part.faces;
       let name = there.part.name || there.object.name || this.host.project().file || '';
       if (name.length > NAME_CHARS) name = `${name.slice(0, NAME_CHARS - 3)}...`;
       // With "Detail level", the ratio and count are the preview's.
@@ -567,7 +567,7 @@
       this.seen.set(key, seen);
       for (const object of data.objects) seen.add(object.id);
       for (const object of fresh) {
-        if ((object.part_list || []).length !== 1 || object.triangles < BIG) continue;
+        if ((object.part_list || []).length !== 1 || object.part_list[0].faces < BIG) continue;
         this.notices = (this.notices || []).filter((notice) => notice.object !== object.id);
         // An object read from a bare file goes by the file's name, as the list
         // shows it.

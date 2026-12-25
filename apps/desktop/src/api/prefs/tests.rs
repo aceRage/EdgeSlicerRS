@@ -119,6 +119,17 @@ fn a_setting_is_checked_kept_and_read_again() {
         set("print_action_last", json!("sliced")).unwrap()["values"]["print_action_last"],
         "sliced"
     );
+    // Words of one's own: cut to their length, and nothing is a value too.
+    let symbol = |value: &str| {
+        set("cost_currency_symbol", json!(value)).unwrap()["values"]["cost_currency_symbol"].clone()
+    };
+    assert_eq!(
+        ask(&session, "preferences", Value::Null)["values"]["cost_currency_symbol"],
+        "$"
+    );
+    assert_eq!(symbol(" € "), "€");
+    assert_eq!(symbol("Doubloons"), "Doubloon");
+    assert_eq!(symbol(""), "");
     // Kept in the app's own settings, in the `app` section.
     let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
     let file: Value = serde_json::from_str(&text).unwrap();

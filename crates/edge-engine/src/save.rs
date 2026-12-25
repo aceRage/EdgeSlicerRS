@@ -270,7 +270,7 @@ impl Model {
         let origins: Vec<Option<(f64, f64)>> = (0..count)
             .map(|index| plate_origin(index, count, settings).or(model.plates[index].origin))
             .collect();
-        let objects = model
+        let mut objects: Vec<Object> = model
             .objects
             .iter()
             .enumerate()
@@ -315,6 +315,9 @@ impl Model {
                 kept: object.kept.clone(),
             })
             .collect();
+        for object in &mut objects {
+            crate::sole_part::to_write(object, settings);
+        }
         let plates = model
             .plates
             .iter()

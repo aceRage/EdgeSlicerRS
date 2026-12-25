@@ -76,6 +76,8 @@ mod assembled;
 pub mod emboss;
 #[path = "measure.rs"]
 pub mod measure;
+#[path = "sunk.rs"]
+mod sunk;
 
 #[path = "edited.rs"]
 pub mod edited;
@@ -94,8 +96,8 @@ pub use arrange::{ArrangeOptions, ArrangeScope, Arranged, FillLayout, FillOption
 pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Connector, ConnectorKind, ConnectorShape,
-    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
-    FaceHit, Groove, Prepared, connector_mesh,
+    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutStanding, CutThickness,
+    DrawnCut, FaceHit, Groove, Prepared, connector_mesh,
 };
 pub use edge_arrange::FILL_CAP;
 pub use filaments::{FlushBasis, MAX_FILAMENTS, NEXT_COLOURS};
@@ -1037,9 +1039,17 @@ impl Model {
         else {
             return false;
         };
-        self.objects[object].copies[at]
-            .reach
-            .is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
+        let (shape, copy) = (
+            &self.objects[object].shape,
+            &self.objects[object].copies[at],
+        );
+        // Of a sunk one only what is over the bed counts (PartPlate.cpp
+        // `check_outside`).
+        let reach = match copy.reach {
+            Some([low, _]) if low[2] < SINKING => shape.reach_over_bed(&copy.local),
+            reach => reach,
+        };
+        reach.is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
     }
 
     /// Whether a copy that stands on a plate rises over what the printer
@@ -1150,7 +1160,8 @@ impl Model {
         );
     }
 
-    /// Stands each copy named where its transform puts it in the scene.
+    /// Stands each copy named where its transform puts it in the scene. One
+    /// that is only moved can be sunk into the bed ([`Model::sunk`]).
     pub fn set_transforms(
         &mut self,
         bed: Option<&Bed>,
@@ -1170,7 +1181,7 @@ impl Model {
         }
         self.settle(bed);
         for (copy, transform) in to {
-            self.stand_in_scene(bed, *copy, *transform);
+            self.stand_moved(bed, *copy, *transform);
         }
         Ok(())
     }
@@ -1274,8 +1285,9 @@ impl Model {
 
     /// Lays a copy on the face whose outward `normal` (in the object's own
     /// coordinates) is given: turned so that face points straight down
-    /// (Selection.cpp `flattening_rotate`), then stood on the bed as any
-    /// turn is (GLCanvas3D.cpp `do_rotate`).
+    /// (Selection.cpp `flattening_rotate`), then stood on the bed, whether
+    /// it was sunk into it or its object has "Auto-Drop" off (GLCanvas3D.cpp
+    /// `do_rotate`, for "Gizmo-Place on Face").
     ///
     /// The turn is about the middle of the box round the copy. The
     /// reference turns an instance about its own origin, which it keeps in
@@ -1304,7 +1316,11 @@ impl Model {
             .then(&Transform::translation(middle.map(|value| -value)))
             .then(&lay_on_face::transform_of(&turn))
             .then(&Transform::translation(middle));
-        self.stand_in_scene(bed, copy, turned);
+        let up = (self.find(copy))
+            .and_then(|(object, _)| self.objects[object].shape.reach(&turned))
+            .map_or(0.0, |[low, _]| -low[2]);
+        let turned = turned.then(&Transform::translation([0.0, 0.0, up]));
+        self.stand_just_there(bed, copy, turned);
         Ok(())
     }
 
@@ -1634,11 +1650,26 @@ impl Model {
     /// notifies the plates of every instance of an object whose part
     /// moved). A copy that was sunk stays sunk; one that stood stands.
     fn reshape(&mut self, bed: Option<&Bed>, at: usize, parts: Vec<Part>, ids: Vec<u64>) {
+        self.reshape_as(bed, at, parts, ids, false);
+    }
+
+    /// [`Model::reshape`]; with `moved` the parts were only moved, and what
+    /// reaches under the bed then is left there.
+    fn reshape_as(
+        &mut self,
+        bed: Option<&Bed>,
+        at: usize,
+        parts: Vec<Part>,
+        ids: Vec<u64>,
+        moved: bool,
+    ) {
         self.objects[at].shape = Shape::keeping(parts, ids);
         let copies: Vec<u64> = self.objects[at].copies.iter().map(|copy| copy.id).collect();
         for copy in copies {
-            if let Some((scene, _)) = self.in_scene(bed, copy) {
-                self.stand_in_scene(bed, copy, scene);
+            match self.in_scene(bed, copy) {
+                Some((scene, _)) if moved => self.stand_sunk(bed, copy, scene),
+                Some((scene, _)) => self.stand_in_scene(bed, copy, scene),
+                None => {}
             }
         }
     }
@@ -1647,7 +1678,9 @@ impl Model {
     /// on a part): a filament of their own, counting from 1, or none, to
     /// follow their object ("default"). For a part or a modifier, the
     /// kinds the reference gives a filament to ("Change Filament",
-    /// GUI_Factories.cpp `append_menu_item_change_filament`).
+    /// GUI_Factories.cpp `append_menu_item_change_filament`). The only part
+    /// of an object gives it to the object, which stands for it in the
+    /// object list (`crate::sole_part`).
     pub fn set_part_filament(
         &mut self,
         bed: Option<&Bed>,
@@ -1672,11 +1705,19 @@ impl Model {
             ));
         }
         self.settle(bed);
-        let default = self.objects[at].default_filament();
         let mut list = shape.parts.clone();
-        for index in found {
-            list[index].own_filament = filament;
-            list[index].filament = filament.unwrap_or(default);
+        if let [part] = list.as_mut_slice()
+            && part.kind == PartKind::Normal
+        {
+            self.objects[at].filament = filament.or(self.objects[at].filament);
+            part.own_filament = None;
+            part.filament = self.objects[at].default_filament();
+        } else {
+            let default = self.objects[at].default_filament();
+            for index in found {
+                list[index].own_filament = filament;
+                list[index].filament = filament.unwrap_or(default);
+            }
         }
         self.objects[at].shape = Shape::keeping(list, shape.ids.clone());
         Ok(())
@@ -1763,7 +1804,9 @@ impl Model {
     /// Sets where parts stand within their object: each part's transform,
     /// which takes its mesh to the object's coordinates. Every copy of the
     /// object has its parts alike, as the reference's instances share
-    /// their volumes; each is then stood on the bed again.
+    /// their volumes; each is then stood on the bed again, but that parts
+    /// only moved may sink the object into the bed, as a move of all of it
+    /// may.
     pub fn set_part_transforms(
         &mut self,
         bed: Option<&Bed>,
@@ -1790,10 +1833,12 @@ impl Model {
         self.settle(bed);
         let shape = self.objects[at].shape.clone();
         let mut list = shape.parts.clone();
+        let moved = (places.iter())
+            .all(|(index, transform)| sunk::only_moves(&list[*index].transform, transform));
         for (index, transform) in places {
             list[index].transform = transform;
         }
-        self.reshape(bed, at, list, shape.ids.clone());
+        self.reshape_as(bed, at, list, shape.ids.clone(), moved);
         Ok(())
     }
 

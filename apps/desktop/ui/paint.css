@@ -77,6 +77,18 @@
 .paint-cost { margin: 0; padding-top: var(--space-2); border-top: 1px solid var(--line-1); color: var(--text-2); font-size: var(--size-small); font-variant-numeric: tabular-nums; }
 .paint-status:empty { display: none; }
 
+/* Its "Gradient" and "Pattern" (airfill.js): the ramp and its stops. */
+.paint-choices > button { flex: 1; min-width: 0; padding: 0 var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paint-panel h4 { margin: 0; font-size: var(--size-label); font-weight: 600; color: var(--text-1); }
+.paint-stops { display: grid; gap: var(--space-1); }
+.paint-ramp { height: 10px; margin-bottom: var(--space-1); border: 1px solid var(--line-swatch); border-radius: var(--radius-s); }
+.paint-stop-row { display: flex; align-items: center; gap: var(--space-2); }
+.paint-stop-row select { flex: 1; min-width: 0; }
+.paint-stop-row .unit { flex: none; width: 62px; height: var(--control-s); min-width: 0; }
+.paint-stop-row .unit input { width: 100%; min-width: 0; font-size: var(--size-small); }
+.paint-stop-row .icon { flex: none; width: 22px; }
+.paint-stop-swatch { flex: none; width: 16px; height: 16px; border: 1px solid var(--line-swatch); border-radius: var(--radius-s); background: var(--swatch); }
+
 /* ---- "Texture displacement" (texture.js) ---- */
 
 .texture-layers { display: grid; gap: 2px; }

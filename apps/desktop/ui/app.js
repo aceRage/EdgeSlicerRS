@@ -706,6 +706,7 @@ function kept(id) {
       // None until Preview opens: then Preferences' "Default preview view
       // type" picks it (prefs.js).
       viewType: null,
+      viewPicked: null,
       hidden: new Set(),
       camera: { prepare: null, preview: null },
       restored: false,
@@ -765,7 +766,7 @@ async function showProject() {
   if (!mine.restored) {
     // Where its Preview was left, as the session kept it.
     const view = project.view || {};
-    if (typeof view.type === 'string') mine.viewType = view.type;
+    if (typeof view.type === 'string') mine.viewPicked = mine.viewType = view.type;
     if (view.layers && typeof view.layers === 'object') mine.layerAt = { ...view.layers };
     if (Array.isArray(view.hidden)) mine.hidden = new Set(view.hidden);
     if (Array.isArray(view.shown)) mine.options = new Set(view.shown);
@@ -799,7 +800,7 @@ function noteView() {
   const id = activeId();
   const mine = kept(id);
   noteTimer = setTimeout(() => {
-    const view = { type: mine.viewType, layers: mine.layerAt, hidden: [...mine.hidden] };
+    const view = { type: mine.viewPicked ?? mine.viewType, layers: mine.layerAt, hidden: [...mine.hidden] };
     if (mine.options) view.shown = [...mine.options];
     call('project_set', { project: id, view }).catch(() => {});
   }, 400);
@@ -1040,6 +1041,7 @@ listbox($('bed'), { bare: true });
 Filaments.init();
 Mixes.init();
 ImageFills.init();
+Matching.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
   const to = $('process').value;
@@ -1110,6 +1112,7 @@ async function selectTab(tab) {
   // resets its gizmos.
   const { editor } = window.EdgeGL;
   if (editor.tool) editor.setTool(null);
+  if (editor.arrangeOpen) editor.closeArrangeMenu();
   state.tab = tab;
   showTabs();
   if (tab === 'device') {
@@ -2017,8 +2020,12 @@ function showLegend() {
   // In 3D the legend's rows are the 3D view's own (gl/stage.js).
   const own = stage3d.active ? stage3d.legend(mine, summary, filamentColour) : null;
   const types = own ? own.types : Object.keys(viewTypes);
-  if (mine.viewType === null && summary) mine.viewType = Prefs.defaultViewType((summary.filaments || []).length);
-  if (!types.includes(mine.viewType)) mine.viewType = 'Line Type';
+  if (mine.viewType === null && summary) mine.viewPicked = mine.viewType = Prefs.defaultViewType((summary.filaments || []).length);
+  // What was picked outlives a slice (GCodeViewer.cpp
+  // `apply_default_view_type`): while the new print is still being read
+  // there may be no such view, so it is shown again once there is.
+  if (types.includes(mine.viewPicked)) mine.viewType = mine.viewPicked;
+  else if (!types.includes(mine.viewType)) mine.viewType = 'Line Type';
   fill($('view-type'), types, mine.viewType, types.map((type) => t(type)));
   const rows = $('legend-rows');
   const head = (...names) => el('tr', {}, ...names.map((name) => el('th', { textContent: name })));
@@ -2064,6 +2071,10 @@ function showLegend() {
   if (!('error' in gcode)) {
     // In m and g, or with Preferences' "Units" Imperial in in and oz.
     figures.push([`${t('Total Filament')}:`, Prefs.filamentText(gcode.filament_m, gcode.grams, number)]);
+    // What of that is not support, flushed or on the prime tower, where some is.
+    const whole = (part) => gcode.costs.filaments.reduce((sum, one) => ({ m: sum.m + one[part].m, g: sum.g + one[part].g }), { m: 0, g: 0 });
+    const [model, total] = [whole('model'), whole('total')];
+    if (total.m - model.m > 1e-6) figures.push([`${t('Model Filament')}:`, Prefs.filamentText(model.m, gcode.grams === null ? null : model.g, number)]);
     if (gcode.tool_changes > 0) figures.push([`${t('Filament change times')}:`, String(gcode.tool_changes)]);
     figures.push([`${t('Total time')}:`, duration(gcode.minutes)]);
     const how = { klipper: 'Planned as Klipper plans it; heating is not counted.', acceleration: 'With acceleration; heating is not counted.' };
@@ -2071,12 +2082,14 @@ function showLegend() {
   } else {
     $('timed').textContent = '';
   }
-  $('figures').replaceChildren(...figures.flatMap(([name, value]) => [el('dt', { textContent: name }), el('dd', { textContent: value })]));
+  // The cost, with the two views the reference has it in.
+  const costs = !('error' in gcode) && ['Line Type', 'Filament'].includes(mine.viewType) ? Costs.section(gcode.costs, t('Cost'), 'plate', showLegend) : [];
+  $('figures').replaceChildren(...figures.flatMap(([name, value]) => [el('dt', { textContent: name }), el('dd', { textContent: value })]), ...costs);
 }
 
 $('view-type').addEventListener('change', () => {
   const mine = here();
-  mine.viewType = $('view-type').value;
+  mine.viewPicked = mine.viewType = $('view-type').value;
   Prefs.viewTypePicked(mine.viewType);
   showLegend();
   draw();
@@ -2356,6 +2369,7 @@ async function selectPlate(id) {
 async function showStats() {
   const project = state.project;
   const rows = [];
+  const costs = [];
   let [metres, grams, minutes, weighed] = [0, 0, 0, true];
   for (const plate of sliceable(project)) {
     const summary = await summaryOf(plate);
@@ -2363,6 +2377,7 @@ async function showStats() {
     const gcode = summary.gcode;
     metres += gcode.filament_m;
     minutes += gcode.minutes;
+    costs.push(gcode.costs);
     if (gcode.grams === null) weighed = false; else grams += gcode.grams;
     rows.push(el('tr', {}, el('td', { textContent: `${t('Plate')} ${plate}` }),
       el('td', { textContent: Prefs.filamentText(gcode.filament_m, null, number) }),
@@ -2378,6 +2393,18 @@ async function showStats() {
       el('td', { textContent: weighed ? Prefs.filamentText(0, grams, number).split('  ')[1] : '' }),
       el('td', { textContent: duration(minutes) }))),
   );
+  const total = Costs.sum(costs);
+  const showCosts = () => {
+    $('stats-costs').replaceChildren(
+      // Each filament's use over the plates.
+      ...total.filaments.flatMap((one) => [
+        el('dt', { textContent: `${fmt(t('Filament %d'), one.filament)}:` }),
+        el('dd', { textContent: Prefs.filamentText(one.total.m, weighed ? one.total.g : null, number) }),
+      ]),
+      ...Costs.section(total, t('Total cost'), 'all plates', showCosts),
+    );
+  };
+  showCosts();
   await modal($('stats'));
 }
 
@@ -2411,7 +2438,13 @@ stage3d.init({
 // the object list (objects.js). An edit answers with the project as it
 // then is, which `editApplied` puts on the rest of the page.
 function editApplied(project) {
-  if (project.id !== activeId()) return;
+  if (project.id !== activeId()) {
+    // A bake done after another project was gone to.
+    const other = kept(project.id);
+    other.plateViews.clear();
+    Object.assign(other, { summary: null, shown: null });
+    return;
+  }
   const before = state.project;
   state.project = project;
   const mine = here();

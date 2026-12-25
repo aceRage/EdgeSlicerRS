@@ -1113,6 +1113,9 @@ fn connectors_make_plugs_holes_and_dowels_that_fit_by_their_tolerances() {
     // the tolerances, through their faces.
     let (d_low, d_high) = bounds(&placed(dowel, 0));
     assert!(near(d_high[2] - d_low[2], 10.0, 1e-5));
+    // It stands on the bed, not half in it.
+    let (_, reach) = model.in_scene(Some(&BED), dowel.copies()[0].id()).unwrap();
+    assert!(near(reach.unwrap()[0][2], 0.0, 1e-6), "{reach:?}");
     let (a_low, a_high) = bounds(&placed(upper, 2));
     let (b_low, b_high) = bounds(&placed(lower, 2));
     assert!(

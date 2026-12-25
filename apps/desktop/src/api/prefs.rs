@@ -45,6 +45,8 @@ pub enum Kind {
         whole: bool,
         unit: &'static str,
     },
+    /// Words of the person's own, at most so many letters.
+    Text(usize),
 }
 
 /// One setting.
@@ -73,26 +75,32 @@ const fn flag(key: &'static str, label: &'static str, tip: &'static str, on: boo
 /// The view types Preview has, by the reference's names for them in
 /// `preview_default_view_type` (GCodeViewer.cpp `view_type_config_map`),
 /// with the page's own names for them, which are message ids.
-pub const VIEW_TYPES: [(&str, &str); 8] = [
+pub const VIEW_TYPES: [(&str, &str); 11] = [
     ("feature_type", "Line Type"),
     ("color_print", "Filament"),
     ("speed", "Speed"),
+    ("acceleration", "Acceleration"),
     ("height", "Layer Height"),
     ("width", "Line Width"),
     ("volumetric_flow_rate", "Flow"),
+    ("layer_time_linear", "Layer Time"),
+    ("layer_time_logarithmic", "Layer Time (log)"),
     ("fan_speed", "Fan Speed"),
     ("temperature", "Temperature"),
 ];
 
-const VIEW_CHOICES: [(&str, &str, &str); 10] = [
+const VIEW_CHOICES: [(&str, &str, &str); 13] = [
     ("auto", "Automatic", ""),
     ("last", "Last used", ""),
     ("feature_type", "Line Type", ""),
     ("color_print", "Filament", ""),
     ("speed", "Speed", ""),
+    ("acceleration", "Acceleration", ""),
     ("height", "Layer Height", ""),
     ("width", "Line Width", ""),
     ("volumetric_flow_rate", "Flow", ""),
+    ("layer_time_linear", "Layer Time", ""),
+    ("layer_time_logarithmic", "Layer Time (log)", ""),
     ("fan_speed", "Fan Speed", ""),
     ("temperature", "Temperature", ""),
 ];
@@ -334,13 +342,25 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
     (
         "Cost",
         // Preferences.cpp l.3022. A plate sliced already keeps the file it has;
-        // the next slice goes by it.
-        &[flag(
-            PRICES,
-            "Include costs in exported G-code",
-            "Write your costs into G-code you export or send to a printer, and into the settings of an exported 3MF with G-code: the filament prices (the \"; filament cost\" and \"; total filament cost\" lines, filament_cost) and the machine rate (time_cost). Off by default, so a file you share does not tell anyone what you pay for filament or charge per hour; the rest of the file is the same either way. With it off, the cost of a G-code opened on its own reads \"not in file\"; projects and sliced plates still show their cost here.",
-            false,
-        )],
+        // the next slice goes by it. The reference's currency symbol is the
+        // system's until one is set; here a dollar sign, what it falls back
+        // to.
+        &[
+            flag(
+                PRICES,
+                "Include costs in exported G-code",
+                "Write your costs into G-code you export or send to a printer, and into the settings of an exported 3MF with G-code: the filament prices (the \"; filament cost\" and \"; total filament cost\" lines, filament_cost) and the machine rate (time_cost). Off by default, so a file you share does not tell anyone what you pay for filament or charge per hour; the rest of the file is the same either way. With it off, the cost of a G-code opened on its own reads \"not in file\"; projects and sliced plates still show their cost here.",
+                false,
+            ),
+            Pref {
+                key: "cost_currency_symbol",
+                label: "Currency symbol",
+                tip: "Shown before every price and cost (filament prices, machine rates, the cost after slicing). A label only: prices are never converted. Leave it empty for plain numbers.",
+                kind: Kind::Text(8),
+                default: "$",
+                under: None,
+            },
+        ],
     ),
 ];
 
@@ -374,7 +394,7 @@ pub(super) const PRICES: &str = "gcode_include_filament_prices";
 /// Painting" follows the support settings ("Simulate Auto Supports": `auto`
 /// or `angle`), and what "Spread" is set to (GLGizmoPainterBase.cpp
 /// `save_spread_settings`).
-const KEPT_QUIETLY: [&str; 8] = [
+const KEPT_QUIETLY: [&str; 9] = [
     "preview_last_view_type",
     "print_action_last",
     "support_paint_highlight_mode",
@@ -383,6 +403,7 @@ const KEPT_QUIETLY: [&str; 8] = [
     "spread_paint_relative_to_seed",
     "spread_paint_keep_existing",
     "airbrush_brush",
+    "airbrush_fill",
 ];
 
 fn every() -> impl Iterator<Item = &'static Pref> {
@@ -436,6 +457,7 @@ pub fn checked(pref: &Pref, value: &Value) -> Result<String, String> {
                 format!("{number}")
             })
         }
+        Kind::Text(most) => Ok(text.chars().take(most).collect()),
     }
 }
 
@@ -511,6 +533,10 @@ fn described(groups: &[(&str, &[Pref])]) -> Value {
                                 item["most"] = json!(most);
                                 item["whole"] = json!(whole);
                                 item["unit"] = json!(unit);
+                            }
+                            Kind::Text(most) => {
+                                item["kind"] = json!("text");
+                                item["most"] = json!(most);
                             }
                         }
                         item

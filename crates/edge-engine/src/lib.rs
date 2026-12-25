@@ -63,6 +63,7 @@ mod object_towers;
 mod octrees;
 mod order;
 pub mod orient;
+mod pace;
 mod paint;
 mod picture;
 mod pipeline;
@@ -90,7 +91,9 @@ mod side_pins;
 mod skirt_nozzles;
 mod slabs;
 pub mod sliced_file;
+mod sole_part;
 mod spiral;
+pub mod standing;
 mod step;
 mod sublayers;
 mod support_bridges;
@@ -148,8 +151,8 @@ pub use model::textured;
 pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
-    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
-    EAR_RADIUS, FILL_CAP, FIRST_LATER_LAYER, FaceHit, FillLayout, FillOptions, FillPlan,
+    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutStanding, CutThickness,
+    DrawnCut, EAR_RADIUS, FILL_CAP, FIRST_LATER_LAYER, FaceHit, FillLayout, FillOptions, FillPlan,
     FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
     MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
     ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
@@ -168,6 +171,7 @@ pub use nozzle_process::{
 };
 pub use object_towers::{OwnTower, Trouble};
 pub use open_outlines::OpenOutlines;
+pub use pace::{Accelerated, Pace, pace};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};

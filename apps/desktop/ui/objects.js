@@ -19,6 +19,12 @@
     support_enforcer: 'M8,1.5a6.5,6.5,0,1,1,0,13a6.5,6.5,0,1,1,0-13ZM8,4.5v7M4.5,8h7',
     precise_seam: 'M2.5,2.5h11v11h-11ZM8,2.5v2M8,6.5v3M8,11.5v2',
   };
+  // The marks of the list's sinking column (`objlist_auto_drop_off`,
+  // `objlist_sinking`): a box held over the bed, and one half under it.
+  const HEIGHT_ICONS = {
+    kept: 'M4.5,1.5h7v6h-7ZM8,9.2v3.2M6.4,10.8l1.6,1.6l1.6-1.6M1.5,14.5h13',
+    sunk: 'M4,9.5v-7h8v7M1.5,9.5h13M4,12v2.5h8v-2.5',
+  };
   // GUI_ObjectList.cpp `check_last_selection`: one kind of row at a time.
   const CONFLICT_OBJECT = `${t('Selection conflicts')}\n\n${t('If the first selected item is an object, the second should also be an object.')}`;
   const CONFLICT_PART = `${t('Selection conflicts')}\n\n${t('If the first selected item is a part, the second should be a part in the same object.')}`;
@@ -169,6 +175,10 @@
       const warn = !row.child && GL.meshTools ? GL.meshTools.warning(row.object.errors) : null;
       if (warn) name.prepend(warn);
       const cell = row.child ? name : this.named(name, row.object.settings, { object: row.object.id });
+      if (!row.child) {
+        const height = this.heightMark(row, ids, label);
+        if (height) cell.append(height);
+      }
       const node = el('div', { className: `obj-row${row.child ? ' child' : ''}${printable ? '' : ' off'}` }, cell, eye);
       node.setAttribute('role', 'treeitem');
       node.dataset.copies = ids.join(',');
@@ -194,6 +204,25 @@
         node.append(el('span'));
       }
       return node;
+    },
+
+    // The mark of an object that does not stand on the bed (the list's
+    // sinking column, GUI_ObjectList.cpp, with its two icons redrawn):
+    // "Auto-Drop" off, which a click turns on, else sunk into the bed, which
+    // a click brings up to it.
+    heightMark(row, ids, label) {
+      const kept = !row.object.auto_drop;
+      if (!kept && !row.copies.some((copy) => copy.sunk)) return null;
+      const says = kept
+        ? t('Auto-Drop is off, so this object keeps its height. Click the icon to turn Auto-Drop on and put it on the bed')
+        : t('Click the icon to shift this object to the bed');
+      const mark = this.host.el('button', { type: 'button', className: 'icon tool obj-height', title: says });
+      mark.setAttribute('aria-label', `${says}: ${label}`);
+      mark.append(icon(kept ? HEIGHT_ICONS.kept : HEIGHT_ICONS.sunk));
+      mark.addEventListener('click', () => GL.edit.commit(kept
+        ? { op: 'auto_drop', objects: [row.object.id], value: true }
+        : { op: 'drop', copies: ids, shift: true }));
+      return mark;
     },
 
     // A part of an object (the reference's volume row): the mark of its

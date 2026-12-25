@@ -186,6 +186,10 @@ pub struct ToolpathLayer {
     /// The top of the layer above the bed, and how thick it is, in mm.
     pub z: f32,
     pub height: f32,
+    /// The line of the file its time is counted from, from 1: that of its
+    /// layer change, and for the first layer the one the printer's start
+    /// G-code ends before. 0 for a layer that was not read from a file.
+    pub line: u32,
 }
 
 /// A print as moves, in the order they are made.
@@ -238,6 +242,12 @@ struct Reader {
     /// starts with its first line, as the reference counts them.
     changes: usize,
     pending: bool,
+    /// The line of the last layer change.
+    changed_at: u32,
+    /// Whether the file is in the start G-code: from a custom tag before
+    /// the first move to the next tag (GCodeProcessor.cpp
+    /// `m_processing_start_custom_gcode`). None once it is past.
+    starting: Option<bool>,
     /// The next height said is the layer's; a later one is a line's own.
     height_due: bool,
     layer_z: f64,
@@ -270,6 +280,8 @@ impl Reader {
             filament: 1,
             changes: 0,
             pending: false,
+            changed_at: 1,
+            starting: Some(false),
             height_due: true,
             layer_z: 0.0,
             layer_height: 0.0,
@@ -286,6 +298,7 @@ impl Reader {
                 first: 0,
                 z: self.layer_z as f32,
                 height: self.layer_height as f32,
+                line: 1,
             });
         }
         self.out.moves.push(Move {
@@ -337,6 +350,18 @@ impl Reader {
         if let Some(name) = text.strip_prefix("TYPE:") {
             // A name this reader does not know is the file's own: custom.
             self.feature = Feature::from_name(name.trim()).unwrap_or(Feature::Custom);
+            if let Some(starting) = self.starting {
+                let moved = !self.out.moves.is_empty();
+                self.starting = (!moved).then_some(self.feature == Feature::Custom);
+                // What the start G-code takes, heating and levelling, is
+                // not the first layer's (Layers.cpp `get_layer_print_time`).
+                if moved
+                    && starting
+                    && let Some(layer) = self.out.layers.first_mut()
+                {
+                    layer.line = self.line;
+                }
+            }
             if self.feature == Feature::OuterWall {
                 self.seam_armed = true;
             }
@@ -353,6 +378,7 @@ impl Reader {
             self.note_first_layer();
         } else if text == "LAYER_CHANGE" {
             self.changes += 1;
+            self.changed_at = self.line;
             // The first change opens the layer the start G-code is already in.
             self.pending = self.changes > 1;
             self.height_due = true;
@@ -447,6 +473,7 @@ impl Reader {
                         first: self.out.moves.len(),
                         z: self.layer_z as f32,
                         height: self.layer_height as f32,
+                        line: self.changed_at,
                     });
                 }
                 if self.feature == Feature::Custom {
@@ -645,6 +672,7 @@ impl Sliced {
                 first: out.moves.len(),
                 z: z as f32,
                 height: height as f32,
+                line: 0,
             });
             for stroke in self.strokes(index) {
                 let Some(first) = stroke.points.first() else {

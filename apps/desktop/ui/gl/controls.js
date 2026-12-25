@@ -110,7 +110,10 @@
         if (!this.one) this.select(Math.abs(layer - this.high) <= Math.abs(layer - this.low) ? 'high' : 'low');
         this.move(layer);
       });
-      this.track.addEventListener('pointermove', (event) => { if (dragging) this.move(at(event)); });
+      this.track.addEventListener('pointermove', (event) => {
+        if (dragging) this.move(at(event));
+        this.track.title = this.hint && !dragging ? this.hint(at(event)) : '';
+      });
       for (const end of ['pointerup', 'pointercancel']) this.track.addEventListener(end, () => { dragging = false; });
       // The wheel moves the thumb taken up a layer at a time; five with
       // Shift or Ctrl held.
@@ -194,9 +197,11 @@
     }
 
     // The slider for `count` layers, the thumbs where they are said to be.
-    set(count, low, high, label) {
+    // `hint` says a layer's time.
+    set(count, low, high, label, hint = null) {
       this.count = count;
       this.label = label;
+      this.hint = hint;
       this.high = Math.max(0, Math.min(count - 1, high));
       this.low = this.one ? this.high : Math.max(0, Math.min(this.high, low));
       this.node.hidden = count === 0;

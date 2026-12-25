@@ -36,6 +36,11 @@
   const STYLES = ['prism', 'frustum'];
   const SHAPES = ['triangle', 'square', 'hexagon', 'circle'];
   const SIDES = { triangle: 3, square: 4, hexagon: 6, circle: 60 };
+  // Off the cut direction by more than this, a connector is told of
+  // (`CurvedConnectorTiltWarnDeg`), and the most the surface may stray from
+  // flat under one (`CutConnectorMaxSurfaceDeviation`).
+  const TILT = 60;
+  const STRAY = 0.5;
   const fixed = (value) => (Math.round(value * 100) / 100).toFixed(2);
 
   Object.assign(cutter, {
@@ -59,20 +64,37 @@
     connectorsAllowed() {
       const p = this.options;
       const parts = this.open && this.open.parts;
-      // Not on a bent surface: placing them on it is not done here yet.
-      return !this.dovetail() && !this.bent() && !this.drawing() && p.keep_upper && p.keep_lower && !p.to_parts
+      // On a drawn cut there is nothing to stand on before the line cuts.
+      const drawn = this.drawing() && this.open.draw && this.open.draw.answer;
+      if (this.drawing() && (!this.drawnReady() || drawn.empty[0] || drawn.empty[1])) return false;
+      return !this.dovetail() && p.keep_upper && p.keep_lower && !p.to_parts
         && !(parts && parts.sides.every((side) => side === parts.sides[0]));
     },
 
-    // A connector's point on the plane, in the scene.
+    // A connector's point on the plane, or off it on a bent or drawn
+    // surface, in the scene.
     connectorAt(c) {
       const o = this.open;
-      return M.add(M.along(o.middle, o.axes[0], c.x), M.scale(o.axes[1], c.y));
+      const at = M.add(M.along(o.middle, o.axes[0], c.x), M.scale(o.axes[1], c.y));
+      return this.shaped() ? M.along(at, o.axes[2], c.z || 0) : at;
+    },
+
+    // Whether the connectors stand on a bent or a drawn surface, each on a
+    // frame of its own that the session works out (`cut_place`).
+    shaped() {
+      return !this.dovetail() && (this.bent() || this.drawing());
+    },
+
+    // A point of the scene in the plane's own coordinates.
+    inPlane(at) {
+      const o = this.open;
+      const out = sub(at, o.middle);
+      return o.axes.map((axis) => M.dot(out, axis));
     },
 
     // The connectors as the session takes them.
-    connectorsArgs() {
-      return this.connectorsOf().map((c) => ({
+    connectorsArgs(list = this.connectorsOf()) {
+      return list.map((c) => ({
         at: this.connectorAt(c), radius: c.radius, height: c.height, radius_tolerance: c.radius_tolerance,
         height_tolerance: c.height_tolerance, z_angle: c.z_angle, type: c.type, style: c.style, shape: c.shape,
         pin: c.type === 'pin' ? c.pin : null,
@@ -86,8 +108,8 @@
     takeConnectors(list) {
       const o = this.open;
       o.connectors = (list || []).map((c) => {
-        const out = sub(c.at, o.middle);
-        return { ...c, x: M.dot(out, o.axes[0]), y: M.dot(out, o.axes[1]) };
+        const [x, y, z] = this.inPlane(c.at);
+        return { ...c, x, y, z };
       });
       o.selected = new Set();
     },
@@ -97,6 +119,8 @@
     connectorsMirrored(mirror) {
       for (const c of this.connectorsOf()) {
         c.y = -c.y;
+        // Flipped, the plane looks the other way; mirrored, as it did.
+        if (!mirror) c.z = -(c.z || 0);
         if (mirror && c.shape !== 'circle') c.z_angle = -c.z_angle;
       }
     },
@@ -110,7 +134,142 @@
       o.editing = true;
       o.selected = new Set();
       this.changed();
-      await this.fetchCap();
+      if (!this.shaped()) await this.fetchCap();
+    },
+
+    // ---- on a bent or drawn surface ----
+
+    // What the connectors' stands were worked out for.
+    standKey() {
+      return `${this.previewKey()}|${JSON.stringify(this.connectorsArgs())}`;
+    },
+
+    // The session's word on where connectors stand (`cut_place`): of
+    // `list`, the one at `index` moved to where the line of sight through
+    // a pixel meets the cut face first.
+    async askStands(list, pixel = null, index = -1) {
+      const o = this.open;
+      const project = this.host.project();
+      const args = {
+        project: project.id, copy: o.copy, plane: this.frame(), ...this.curvedArgs(), thickness: o.thickness, thickness_from: o.from,
+        connectors: this.connectorsArgs(list),
+      };
+      if (pixel) {
+        const ray = this.stage.camera.ray(...pixel);
+        args.ray = { from: ray.origin, toward: ray.direction, index };
+      }
+      return this.host.call('cut_place', args);
+    },
+
+    // A connector as the session placed it.
+    takeStand(c, stand) {
+      const [x, y, z] = this.inPlane(stand.at);
+      Object.assign(c, { x, y, z, stand });
+    },
+
+    // Every connector stood on the surface as it now is; one call at a
+    // time, the last state asked for next.
+    async standConnectors() {
+      const o = this.open;
+      if (!o || o.standing || !this.shaped() || !o.connectors.length || !this.previewing()) return;
+      o.standing = true;
+      try {
+        while (this.open === o && this.shaped() && this.previewing() && o.connectors.length && o.stood !== this.standKey()) {
+          const key = this.standKey();
+          const list = o.connectors.slice();
+          const answer = await this.askStands(list);
+          if (this.open !== o) return;
+          if (this.standKey() !== key) continue;
+          list.forEach((c, at) => this.takeStand(c, answer.stands[at]));
+          o.stood = this.standKey();
+        }
+      } catch (error) {
+        // Left without a place, they stop the cut and say so.
+        if (this.open === o) {
+          for (const c of o.connectors) c.stand = null;
+          o.stood = this.standKey();
+          this.host.say(error.message, true);
+        }
+      } finally {
+        o.standing = false;
+      }
+      this.connectorsChanged();
+    },
+
+    // A new connector where a click lands on the cut face through the
+    // part; a miss places nothing and lets the choice go
+    // (`unproject_on_curved_sheet`, `unproject_on_draw_surface`).
+    async addOnSurface(x, y) {
+      const o = this.open;
+      if (o.placing) return;
+      const c = this.newConnector(0, 0);
+      o.placing = true;
+      let answer = null;
+      try {
+        answer = await this.askStands([...o.connectors, c], [x, y], o.connectors.length);
+      } catch (error) {
+        this.host.say(error.message, true);
+      } finally {
+        o.placing = false;
+      }
+      if (this.open !== o || !o.editing || !answer) return;
+      if (answer.point) {
+        this.takeStand(c, answer.stands[answer.stands.length - 1]);
+        o.connectors.push(c);
+        o.selected = new Set([o.connectors.length - 1]);
+        o.stood = this.standKey();
+      } else o.selected = new Set();
+      this.connectorsChanged();
+    },
+
+    // A held connector follows the pointer over the cut face; the last
+    // place wanted is asked for next.
+    async dragOnSurface(grab, x, y) {
+      const o = this.open;
+      const c = o.connectors[grab.handle.index];
+      if (!c) return;
+      if (!grab.begun) {
+        grab.begun = true;
+        grab.was = { x: c.x, y: c.y, z: c.z, stand: c.stand };
+        // Held by where it was pressed.
+        const at = this.editor.toView(this.stage.matrices(), this.connectorAt(c));
+        grab.off = [at[0] - grab.x, at[1] - grab.y];
+        this.held = grab;
+      }
+      grab.wanted = [x + grab.off[0], y + grab.off[1]];
+      if (grab.asking) return;
+      grab.asking = true;
+      try {
+        while (grab.wanted && !grab.undone && this.open === o) {
+          const pixel = grab.wanted;
+          grab.wanted = null;
+          const answer = await this.askStands([c], pixel, 0);
+          if (grab.undone || this.open !== o) break;
+          if (answer.point) this.takeStand(c, answer.stands[0]);
+          this.checkConnectors();
+          this.stage.frame();
+        }
+      } catch (error) {
+        this.host.say(error.message, true);
+      } finally {
+        grab.asking = false;
+      }
+      if (this.open === o && this.held !== grab) this.connectorsChanged();
+    },
+
+    // The connectors that stand steeply, or not clear of the drawn
+    // surface's edge: told, the cut made either way
+    // (`update_curved_connector_warnings`,
+    // `update_draw_connector_warnings`).
+    connectorAdvice() {
+      if (!this.shaped()) return [];
+      const stands = this.connectorsOf().map((c) => c.stand).filter(Boolean);
+      const lines = [];
+      const edge = this.drawing() ? stands.filter((s) => !s.clear).length : 0;
+      const steep = stands.filter((s) => s.tilt > TILT).length;
+      if (edge) lines.push(t("%1% connector(s) are not clear of the cut surface's edge; the split may only make part of them. Move them further onto the surface.").replace('%1%', String(edge)));
+      if (steep) lines.push(t('%1% connector(s) stand more than %2%° off the cut direction; they will print at an angle and may need supports.').replace('%1%', String(steep)).replace('%2%', String(TILT)));
+      return lines;
     },
 
     // The cut face, for the connectors to stand on (`render_clipper_cut`).
@@ -210,6 +369,21 @@
     // The connector under a pixel: the nearest whose outline the line of
     // sight meets on the plane.
     connectorUnder(x, y) {
+      if (this.shaped()) {
+        const ray = this.stage.camera.ray(x, y);
+        let best = -1;
+        let near = Infinity;
+        this.connectorsOf().forEach((c, at) => {
+          if (!c.stand) return;
+          const n = c.stand.axes[2];
+          const toward = M.dot(ray.direction, n);
+          if (Math.abs(toward) < 1e-9) return;
+          const far = M.dot(sub(c.stand.at, ray.origin), n) / toward;
+          const hit = M.along(ray.origin, ray.direction, far);
+          if (far < near && M.length(sub(hit, c.stand.at)) <= c.radius) { best = at; near = far; }
+        });
+        return best;
+      }
       const hit = this.planeAt(x, y);
       if (!hit) return -1;
       let best = -1;
@@ -225,15 +399,26 @@
     checkConnectors() {
       const o = this.open;
       const list = this.connectorsOf();
-      const stats = { outside: 0, outsideBox: 0, overlap: false };
+      const stats = { outside: 0, uneven: 0, outsideBox: 0, overlap: false };
+      const shaped = this.shaped();
+      if (shaped && list.length && o.stood !== this.standKey() && !(this.held && this.held.part === 'connector')) this.standConnectors();
       const bad = new Set();
       const reach = o.section && o.section.reach;
-      const [lo, hi] = this.faces();
       list.forEach((c, at) => {
         // Its outline on the cut face (`is_outside_of_cut_contour`; the
         // reference leaves its turn out, this measures it as drawn). A
         // Flexi joint's and a TAC Joint's are their own shapes' outlines.
-        if (o.cap) {
+        if (shaped) {
+          // On a bent or drawn surface: its point inside the part, the
+          // surface flat enough under it, and its joint one that can be
+          // made there.
+          const s = c.stand;
+          if (!s) { bad.add(at); return; }
+          if (!s.inside) { stats.outside += 1; bad.add(at); return; }
+          if (!s.flat) { stats.uneven += 1; bad.add(at); return; }
+          if (c.type === 'flexi') { stats.badPin = t('A Flexi joint needs a flat cut: its two halves are parted by a flat gap of its own.'); bad.add(at); return; }
+          if (s.why) { stats.badPin = s.why; bad.add(at); return; }
+        } else if (o.cap) {
           let outside = !this.onCap(c.x, c.y);
           if (c.outline && (c.type === 'flexi' || c.type === 'tac')) {
             const [cs, sn] = [Math.cos(-c.z_angle), Math.sin(-c.z_angle)];
@@ -255,6 +440,7 @@
           // A dowel reaches its height each way, a plug or a snap over the
           // lower part's face; each as long again as the cut is thick; a pin
           // its two lengths.
+          const [lo, hi] = shaped ? c.stand.faces : this.faces();
           const [from, to] = c.type === 'pin'
             ? [-c.pin.length_lower + Math.min(lo, 0), c.pin.length_upper + Math.max(hi, 0)]
             : c.type === 'flexi' || c.type === 'tac'
@@ -272,14 +458,30 @@
             const ys = c.outline.map(([px, py]) => c.y + sn * px + cs * py);
             xy = [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]];
           }
-          const inside = xy[0][0] >= reach[0][0] - 1e-6 && xy[1][0] <= reach[1][0] + 1e-6
+          if (shaped) {
+            // The box of what it takes up as it stands, in the plane's own
+            // coordinates.
+            const axes = c.stand.axes.map((v) => o.axes.map((axis) => M.dot(v, axis)));
+            const at0 = [c.x, c.y, c.z];
+            const ring = c.type === 'tac' && c.outline;
+            const [cs, sn] = [Math.cos(-c.z_angle), Math.sin(-c.z_angle)];
+            const box = [0, 1, 2].map((k) => {
+              const side = ring
+                ? c.outline.map(([px, py]) => (cs * px - sn * py) * axes[0][k] + (sn * px + cs * py) * axes[1][k])
+                : [-1, 1].map((sign) => sign * c.radius * Math.hypot(axes[0][k], axes[1][k]));
+              const up = [from, to].map((h) => h * axes[2][k]);
+              return [at0[k] + Math.min(...side) + Math.min(...up), at0[k] + Math.max(...side) + Math.max(...up)];
+            });
+            if (box.some(([least, most], k) => least < reach[0][k] - 1e-6 || most > reach[1][k] + 1e-6)) { stats.outsideBox += 1; bad.add(at); return; }
+          }
+          const inside = shaped || xy[0][0] >= reach[0][0] - 1e-6 && xy[1][0] <= reach[1][0] + 1e-6
             && xy[0][1] >= reach[0][1] - 1e-6 && xy[1][1] <= reach[1][1] + 1e-6
             && from >= reach[0][2] - 1e-6 && to <= reach[1][2] + 1e-6;
           if (!inside) { stats.outsideBox += 1; bad.add(at); return; }
         }
         // Not over another (`is_conflict_for_connector`).
         for (let other = 0; other < list.length; other += 1) {
-          if (other !== at && Math.hypot(list[other].x - c.x, list[other].y - c.y) < list[other].radius + c.radius) {
+          if (other !== at && Math.hypot(list[other].x - c.x, list[other].y - c.y, shaped ? list[other].z - c.z : 0) < list[other].radius + c.radius) {
             stats.overlap = true;
             bad.add(at);
             return;
@@ -291,7 +493,7 @@
         if (c.type === 'pin' && c.pinInvalid) { bad.add(at); stats.badPin = c.pinInvalid; }
         // A Flexi joint or a TAC Joint that cannot be made
         // (`flexi_validate`, `tac_joint_validate`).
-        if ((c.type === 'flexi' || c.type === 'tac') && c.jointInvalid) { bad.add(at); stats.badPin = c.type === 'tac' ? t(c.jointInvalid) : c.jointInvalid; }
+        if (!shaped && (c.type === 'flexi' || c.type === 'tac') && c.jointInvalid) { bad.add(at); stats.badPin = c.type === 'tac' ? t(c.jointInvalid) : c.jointInvalid; }
       });
       o.invalid = bad;
       o.stats = stats;
@@ -304,6 +506,7 @@
       const lines = [`${t('Warning')}: ${t('Invalid connectors detected')}:`];
       const s = o.stats;
       if (s.outside) lines.push(` - ${tn('%1$d connector is out of cut contour', '%1$d connectors are out of cut contour', s.outside).replace('%1$d', String(s.outside))}`);
+      if (s.uneven) lines.push(` - ${tn('%1$d connector stands where the cut surface is not flat enough under it', '%1$d connectors stand where the cut surface is not flat enough under them', s.uneven).replace('%1$d', String(s.uneven))} ${t('(more than %1% mm off flat across the connector). Move them to a flatter spot, use smaller connectors, or flatten the surface there.').replace('%1%', String(STRAY))}`);
       if (s.outsideBox) lines.push(` - ${tn('%1$d connector is out of object', '%1$d connectors are out of object', s.outsideBox).replace('%1$d', String(s.outsideBox))}`);
       if (s.overlap) lines.push(` - ${t('Some connectors are overlapped')}`);
       if (s.badPin) lines.push(` - ${s.badPin}`);
@@ -315,18 +518,24 @@
       const hit = this.planeAt(x, y);
       if (!hit || !this.onCap(hit[0], hit[1])) return false;
       const o = this.open;
-      const s = this.connector;
-      const pin = s.type === 'pin' ? { ...this.pinShape() } : null;
-      o.connectors.push({
-        x: hit[0], y: hit[1], radius: pin ? pin.diameter / 2 : s.size / 2, height: pin ? pin.length_upper + pin.length_lower : s.depth,
-        radius_tolerance: pin ? 0 : s.sizeTolerance / 2, height_tolerance: pin ? 0 : s.depthTolerance, z_angle: s.angle,
-        type: s.type, style: pin ? 'prism' : s.style, shape: pin ? 'circle' : s.shape, pin,
-        pinInvalid: pin && this.pinInfo ? this.pinInfo.invalid : null,
-      });
-      if (s.type === 'flexi' || s.type === 'tac') this.jointOnto(o.connectors[o.connectors.length - 1]);
+      o.connectors.push(this.newConnector(hit[0], hit[1]));
       o.selected = new Set([o.connectors.length - 1]);
       this.connectorsChanged();
       return true;
+    },
+
+    // A connector of the panel's settings.
+    newConnector(x, y) {
+      const s = this.connector;
+      const pin = s.type === 'pin' ? { ...this.pinShape() } : null;
+      const c = {
+        x, y, z: 0, radius: pin ? pin.diameter / 2 : s.size / 2, height: pin ? pin.length_upper + pin.length_lower : s.depth,
+        radius_tolerance: pin ? 0 : s.sizeTolerance / 2, height_tolerance: pin ? 0 : s.depthTolerance, z_angle: s.angle,
+        type: s.type, style: pin ? 'prism' : s.style, shape: pin ? 'circle' : s.shape, pin,
+        pinInvalid: pin && this.pinInfo ? this.pinInfo.invalid : null,
+      };
+      if (s.type === 'flexi' || s.type === 'tac') this.jointOnto(c);
+      return c;
     },
 
     deleteSelected() {
@@ -425,6 +634,7 @@
       // A click on the face adds one; elsewhere lets the choice go.
       return { kind: 'cut', part: 'add', x, y, tap: () => {
         if (event.shiftKey || event.altKey) return;
+        if (this.shaped()) { this.addOnSurface(x, y); return; }
         if (!this.addConnector(x, y)) { o.selected = new Set(); this.connectorsChanged(); }
       } };
     },
@@ -433,6 +643,7 @@
     connectorDrag(grab, x, y) {
       const o = this.open;
       if (grab.part !== 'connector') { grab.cancelled = true; return; }
+      if (this.shaped()) { this.dragOnSurface(grab, x, y); return; }
       const c = o.connectors[grab.handle.index];
       const hit = this.planeAt(x, y);
       if (!c || !hit) return;
@@ -451,6 +662,13 @@
     connectorDrop(grab, done) {
       this.held = null;
       const c = this.open.connectors[grab.handle ? grab.handle.index : -1];
+      if (grab.was) {
+        if (!done) { grab.undone = true; Object.assign(c, grab.was); }
+        // The last place may still be on its way.
+        if (grab.asking && done) return;
+        this.connectorsChanged();
+        return;
+      }
       if (c && grab.begun && !done) { c.x = grab.from[0]; c.y = grab.from[1]; }
       this.connectorsChanged();
     },
@@ -504,8 +722,12 @@
     // snap over the plane from the lower part's face, a dowel each way.
     connectorMatrix(c) {
       const o = this.open;
-      const [u, v, n] = o.axes;
-      const [lo, hi] = this.faces();
+      const stand = this.shaped() ? c.stand : null;
+      const [u, v, n] = stand ? stand.axes : o.axes;
+      const [near, hi] = this.faces();
+      // On a bent or drawn surface a plug's or a snap's foot goes as deep
+      // as the surface strays.
+      const lo = stand && c.type !== 'dowel' ? near - stand.relief : near;
       const kerf = hi - lo;
       let height;
       let middle;
@@ -546,6 +768,7 @@
       this.connectorsOf().forEach((c, at) => {
         const mesh = this.connectorMeshes.get(`${this.meshKey(c)}|`);
         if (!mesh || !mesh.mesh) { this.connectorMesh(c); return; }
+        if (this.shaped() && !c.stand) return;
         // The kinds printed on their own take a dowel's colours
         // (`is_separate_pin_connector_type`), a Flexi joint a plug's.
         const dowel = c.type === 'dowel' || c.type === 'pin' || c.type === 'tac';
@@ -590,6 +813,8 @@
       const type = el('select', { disabled: busy });
       type.setAttribute('aria-label', t('Type'));
       TYPES.forEach((value, at) => type.append(new Option([t('Plug'), t('Dowel'), t('Snap'), t('Pin'), t('Flexi'), t('TAC Joint')][at], value, false, s.type === value)));
+      // A Flexi joint's gap is flat: not on a bent or drawn surface.
+      if (this.shaped()) for (const option of type.options) if (option.value === 'flexi') option.disabled = true;
       type.addEventListener('change', () => this.setConnector('type', type.value));
       rows.push(row(t('Type'), type));
       if (s.type === 'pin') {
@@ -680,6 +905,7 @@
         [`${t('Ctrl+')}A`, t('Select all connectors')],
       ]) help.append(el('span', { className: 'paint-key', textContent: key }), el('span', { textContent: does }));
       rows.push(help);
+      for (const line of this.connectorAdvice()) rows.push(el('p', { className: 'edit-hint cut-note', textContent: line }));
       for (const warning of this.connectorWarnings()) rows.push(el('p', { className: 'edit-hint cut-warning', role: 'status', textContent: warning }));
       const confirm = el('button', { type: 'button', className: 'primary', textContent: t('Confirm connectors'), disabled: busy });
       confirm.addEventListener('click', () => this.confirmConnectors());

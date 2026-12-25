@@ -618,7 +618,14 @@ impl Session {
     ///   model as the step "Airbrush"; answers `baked: { tone, above }`.
     ///   `spray_cancel`: what is not baked goes. `spray_settings`, `brush`:
     ///   every field baked anew with its grain, mix, seed and nozzle.
-    ///   `spray_reset`: "Reset to spray". The blocks of what is being
+    ///   `spray_reset`: "Reset to spray". `spray_fill`, `ray`, `recipe`
+    ///   (`Recipe::written`, without its points), `brush`: "Gradient" or
+    ///   "Pattern" pressed there; `spray_fill_move`, `ray`. They answer
+    ///   `fill: { part, filament, slots, unfilled }`, null where they missed.
+    ///   `spray_fill_end`, and `spray_fill_again` for "Re-apply last": as
+    ///   `spray_end`, with `unfilled`, why nothing was laid. Every answer to
+    ///   one of the four takes the place of the blocks that show what letting
+    ///   go would lay (from 2^30 on). The blocks of what is being
     ///   sprayed have [`spray::OVERLAY`] on their part; `sprays` is false
     ///   when none are left. `airbrush`: what the panel shows of the fields.
     /// - `commit`, `name`: puts the paint into the model as one step of the
@@ -966,9 +973,27 @@ impl Session {
                     painter.spray_move(&worlds, met, eye, t);
                 }
             }
+            "spray_fill" | "spray_fill_move" => {
+                let (origin, direction) = ray(args.get("ray").ok_or("ray was not given")?)?;
+                let met = painter.cast(&worlds, origin, direction, clip);
+                if let Some(met) = &met {
+                    hit_json = hit_value(painter, met);
+                }
+                answer["fill"] = if op == "spray_fill" {
+                    painter.fill_press(args, &worlds, met, eye)?
+                } else {
+                    painter.fill_move(&worlds, met, eye)
+                };
+            }
             "spray_hold" => painter.spray_hold(number("t", 0.0)),
             "spray_cancel" => painter.spray_drop(),
-            "spray_end" | "spray_settings" | "spray_reset" => {
+            "spray_end" | "spray_settings" | "spray_reset" | "spray_fill_end"
+            | "spray_fill_again" => {
+                answer["unfilled"] = match op {
+                    "spray_fill_end" => json!(painter.fill_end()),
+                    "spray_fill_again" => json!(painter.fill_again()),
+                    _ => Value::Null,
+                };
                 let (parts, said) = self.spray_done(op, args, painter, &worlds, &file.model)?;
                 answer["baked"] = said;
                 if !parts.is_empty() {
@@ -1181,7 +1206,12 @@ impl Session {
                 || answer.get("done").is_some()
                 || matches!(
                     op,
-                    "spray_cancel" | "spray_end" | "spray_settings" | "spray_reset"
+                    "spray_cancel"
+                        | "spray_end"
+                        | "spray_settings"
+                        | "spray_reset"
+                        | "spray_fill_end"
+                        | "spray_fill_again"
                 )
             {
                 answer["airbrush"] = painter.spray_state();

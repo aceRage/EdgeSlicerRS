@@ -507,6 +507,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     let mut project = Project::open(path).map_err(|e| named(&e))?;
     crate::bambu_mixes::take_in(&mut project)
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::sole_part::read(&mut project);
     if !project.is_reference_project() {
         stand_on_bed(&mut project);
     }
@@ -586,9 +587,9 @@ impl Opened {
 /// How far under the bed an object still stands on it, in mm (Model.hpp
 /// `SINKING_Z_THRESHOLD`).
 pub(crate) const SINKING: f64 = -0.001;
-/// How much of an object of several parts is left over the bed at the least,
+/// How much of an object is left over the bed at the least when it is sunk,
 /// in mm (`SINKING_MIN_Z_THRESHOLD`).
-const LEAST_OVER: f64 = 0.05;
+pub(crate) const LEAST_OVER: f64 = 0.05;
 
 /// Moves all of an object's copies up by `up` mm.
 fn raise(object: &mut edge_3mf::Object, up: f64) {

@@ -712,3 +712,44 @@ fn a_print_with_a_copy_spends_no_time_on_changes() {
     assert_eq!(times("multi"), [7.0, 3.0, 2.0]);
     assert_eq!(times("mirror"), [0.0; 3]);
 }
+
+#[test]
+fn the_accelerations_of_the_moves_are_those_set_held_to_the_printers() {
+    let limits = Limits {
+        flavor: Flavor::Marlin2,
+        // The axes' own limits do not come into it.
+        max_acceleration: [500.0; 4],
+        max_extruding: 2_000.0,
+        max_retracting: 0.0,
+        max_travel: 3_000.0,
+        ..Limits::default()
+    };
+    let at = |line, printing, retracting, travel| Accelerations {
+        line,
+        printing,
+        retracting,
+        travel,
+    };
+    // Until the file sets any they are the printer's most, and Marlin's
+    // 1500 for a retraction with no limit of its own.
+    let gcode = "G1 X10 F6000\nM204 P900\nM204 T5000\nG1 X20 E1\nG1 X30 E2\n\
+                 M204 P900\nG1 X40 E3\nM204 S1000 T800\nM204 P4000\n; X\nG1 E1\nM204 R700\n";
+    assert_eq!(
+        accelerations(gcode, &limits),
+        [
+            at(1, 2_000.0, 1_500.0, 3_000.0),
+            at(4, 900.0, 1_500.0, 3_000.0),
+            // Set again to what it is, nothing changes; "S" is for
+            // printing and travel, and the last word counts.
+            at(11, 2_000.0, 800.0, 1_000.0),
+        ]
+    );
+    // Klipper's own command sets both.
+    let klipper = klipper(20_000.0, 500.0);
+    let found = accelerations(
+        "SET_VELOCITY_LIMIT ACCEL=12000 VELOCITY=9\nG1 X10 F600\n",
+        &klipper,
+    );
+    assert_eq!(found, [at(2, 12_000.0, 5_000.0, 12_000.0)]);
+    assert!(accelerations("M204 S500\n", &limits).is_empty());
+}
