@@ -351,7 +351,8 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .svg-panel .svg-picture { flex: none; width: 44px; height: 44px; fill: var(--text-1); }
 .svg-panel .svg-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svg-panel .cut-note { white-space: pre-line; overflow-wrap: anywhere; }
-.svg-panel .text-number { width: 72px; }
+.svg-panel .text-number { width: 68px; }
+.svg-panel .text-unit { white-space: nowrap; }
 .svg-panel .cut-line { flex-wrap: nowrap; }
 .text-fonts { position: absolute; z-index: 30; width: 300px; max-height: 360px; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-l); box-shadow: var(--shadow-float); }
 .text-fonts .text-filter { height: var(--control-s); }

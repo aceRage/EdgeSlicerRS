@@ -260,6 +260,20 @@ fn a_drawing_is_made_again_scaled_mirrored_and_off_a_surface() {
         &mesh,
         &model.objects()[0].shape().parts()[1].mesh
     ));
+    // A mirrored one faces the camera turned as it was.
+    let turned = model.emboss_turned(Some(&BED), copy, &moved, -0.6).unwrap();
+    let angle = |frame: &Transform| {
+        edge_engine::emboss::calc_up(frame, edge_engine::emboss::UP_LIMIT).unwrap_or(0.0)
+    };
+    assert!((angle(&turned) + 0.6).abs() < 1e-9);
+    let forward = [0.0, 0.0, -1.0];
+    let facing = model
+        .emboss_facing(Some(&BED), object, copy, &turned, None, forward, true)
+        .unwrap();
+    assert!((angle(&facing) + 0.6).abs() < 1e-6, "{}", angle(&facing));
+    let scale = model.emboss_scale(Some(&BED), copy, &facing).unwrap();
+    assert!((scale[0] - 2.0).abs() < 1e-6 && (scale[1] - 1.0).abs() < 1e-6);
+    assert!(facing.determinant() < 0.0);
     // Text is not put where a drawing is, nor the only part made to cut.
     let cube = model.objects()[0].shape().part_ids()[0];
     let made = part(CORNER, 1.0, PartKind::Normal, "corner.svg");

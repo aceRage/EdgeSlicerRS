@@ -330,7 +330,7 @@
         lock.addEventListener('click', () => { o.lock = !o.lock; this.panel(); });
         const reset = this.button('M3,8a5,5,0,1,0,1.7-3.8M3,2.5v3h3', t('Reset scale'), () => this.set({ reset_scale: true }), !i.scaled);
         rows.push(this.row(t('Size'), [
-          this.number(w, SIZE, 0.1, t('Width of SVG.'), sized(0)),
+          this.number(w, SIZE, 0.1, t('Width of SVG.'), sized(0), '×'),
           this.number(h, SIZE, 0.1, t('Height of SVG.'), sized(1)),
           lock, reset,
         ]));
@@ -397,16 +397,16 @@
       return button;
     },
 
-    number(value, [lo, hi], step, label, done) {
+    number(value, [lo, hi], step, label, done, unit = 'mm') {
       const { el } = this.host;
-      const input = el('input', { type: 'number', className: 'text-number', min: lo, max: hi, step, value: round(value, 3) });
+      const input = el('input', { type: 'number', className: 'text-number', min: lo, max: hi, step, value: round(value, 2) });
       input.setAttribute('aria-label', label);
       input.addEventListener('change', () => {
         const wanted = Number(input.value);
-        if (!Number.isFinite(wanted) || input.value === '') { input.value = round(value, 3); return; }
+        if (!Number.isFinite(wanted) || input.value === '') { input.value = round(value, 2); return; }
         done(Math.min(Math.max(wanted, lo), hi));
       });
-      return el('span', { className: 'text-unit' }, input, el('span', { className: 'quiet', textContent: 'mm' }));
+      return el('span', { className: 'text-unit' }, input, el('span', { className: 'quiet', textContent: unit }));
     },
 
     slider(label, value, [lo, hi], step, unit, tip, done, resets) {

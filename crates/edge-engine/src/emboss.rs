@@ -842,7 +842,12 @@ impl Model {
         if out.rows.iter().flatten().any(|v| !v.is_finite()) {
             return Ok(*frame);
         }
-        Ok(apply_angle_distance(&out, current_angle, None))
+        // Turned as it stands in the scene, so that a mirrored or unevenly
+        // scaled frame turns the way it shows and is not sheared.
+        match current_angle {
+            Some(angle) => self.emboss_turned(bed, copy, &out, angle),
+            None => Ok(out),
+        }
     }
 }
 
