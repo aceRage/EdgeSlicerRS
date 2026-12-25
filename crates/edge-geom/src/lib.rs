@@ -130,11 +130,69 @@ impl ExPolygon {
     pub fn rings(&self) -> impl Iterator<Item = &Polygon> {
         std::iter::once(&self.contour).chain(&self.holes)
     }
+
+    /// The lowest and the highest x and y the material reaches.
+    pub fn extents(&self) -> Option<(Point2, Point2)> {
+        let mut points = self.contour.points.iter();
+        let first = *points.next()?;
+        Some(points.fold((first, first), |(low, high), p| {
+            (
+                Point2 {
+                    x: low.x.min(p.x),
+                    y: low.y.min(p.y),
+                },
+                Point2 {
+                    x: high.x.max(p.x),
+                    y: high.y.max(p.y),
+                },
+            )
+        }))
+    }
+
+    /// Whether the boxes round this region and `other` are at most `margin`
+    /// apart, along x and along y. Regions further apart than that have
+    /// nothing to do with one another; nearer ones may.
+    pub fn may_reach(&self, other: &ExPolygon, margin: Coord) -> bool {
+        let (Some((low, high)), Some((other_low, other_high))) = (self.extents(), other.extents())
+        else {
+            return false;
+        };
+        low.x <= other_high.x + margin
+            && other_low.x <= high.x + margin
+            && low.y <= other_high.y + margin
+            && other_low.y <= high.y + margin
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regions_whose_boxes_are_apart_cannot_reach_each_other() {
+        let at = |x: f64, y: f64| {
+            let mut contour = square(2.0);
+            for point in &mut contour.points {
+                *point = Point2 {
+                    x: point.x + scaled(x),
+                    y: point.y + scaled(y),
+                };
+            }
+            ExPolygon {
+                contour,
+                holes: Vec::new(),
+            }
+        };
+        let here = at(0.0, 0.0);
+        let corner = Point2::from_mm(2.0, 2.0);
+        assert_eq!(here.extents(), Some((Point2 { x: 0, y: 0 }, corner)));
+        for (x, y) in [(3.0, 0.0), (-3.0, 0.0), (0.0, 3.0), (0.0, -3.0)] {
+            assert!(!here.may_reach(&at(x, y), scaled(1.0) - 1));
+            assert!(here.may_reach(&at(x, y), scaled(1.0)));
+        }
+        assert!(here.may_reach(&at(1.0, 1.0), 0));
+        assert!(!here.may_reach(&ExPolygon::default(), scaled(9.0)));
+    }
 
     fn square(side: f64) -> Polygon {
         let corners = [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)];

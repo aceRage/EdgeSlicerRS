@@ -96,6 +96,16 @@ pub fn refit(
     Ok(changed.contains(&true))
 }
 
+/// The islands of `area` whose box comes within `margin` of `piece`'s: all
+/// that can have to do with it, of what may be hundreds on a layer painted
+/// with an airbrush.
+fn round(piece: &ExPolygon, area: &[ExPolygon], margin: Coord) -> Vec<ExPolygon> {
+    (area.iter())
+        .filter(|island| island.may_reach(piece, margin))
+        .cloned()
+        .collect()
+}
+
 /// What of `area` no wall fits in; not the tips of corners.
 fn narrow(area: &[ExPolygon], least: Least) -> Result<Vec<ExPolygon>, ClipError> {
     let mut lost = Vec::new();
@@ -119,7 +129,7 @@ fn narrow(area: &[ExPolygon], least: Least) -> Result<Vec<ExPolygon>, ClipError>
 
 /// Whether an area that is bare in `bare` leaves most of `piece` laid.
 fn laid(piece: &ExPolygon, bare: &[ExPolygon]) -> Result<bool, ClipError> {
-    let left = intersection(std::slice::from_ref(piece), bare)?;
+    let left = intersection(std::slice::from_ref(piece), &round(piece, bare, 0))?;
     let area: f64 = left.iter().map(ExPolygon::area_mm2).sum();
     Ok(area < piece.area_mm2() / 2.0)
 }
@@ -133,12 +143,61 @@ fn joined(
     if others.is_empty() {
         return union_ex(area);
     }
+    closed(area, others, shares)
+}
+
+/// The same with gaps too small to be meant closed, as they are where there
+/// is anything beside it.
+fn closed(
+    area: &[ExPolygon],
+    others: &[ExPolygon],
+    shares: &[Share],
+) -> Result<Vec<ExPolygon>, ClipError> {
     let painted: Vec<ExPolygon> = (shares.iter())
         .flat_map(|(_, own)| own.iter().cloned())
         .collect();
     let mut all = difference(others, &painted)?;
     all.extend_from_slice(area);
     offset2(&all, TOUCH, -TOUCH, Join::MITER)
+}
+
+/// Whether `piece`, part of `area`, is laid in lines of `least` with that and
+/// what of `others` no colour has taken.
+///
+/// That is settled by the islands round it, so no more is looked at, unless
+/// one of them may go on into others and is a short one or not by that. The
+/// islands of `area` alone do not: they lie apart from each other.
+fn lays(
+    piece: &ExPolygon,
+    area: &[ExPolygon],
+    others: &[ExPolygon],
+    shares: &[Share],
+    least: Least,
+) -> Result<bool, ClipError> {
+    let reach = 4 * least.width;
+    let near = |area: &[ExPolygon]| round(piece, area, reach);
+    let all = if others.is_empty() {
+        union_ex(&near(area))?
+    } else {
+        let shares: Vec<Share> = (shares.iter())
+            .map(|(colour, own)| (*colour, near(own)))
+            .collect();
+        closed(&near(area), &near(others), &shares)?
+    };
+    let mut all = round(piece, &all, least.width);
+    let goes_on = |island: &ExPolygon| {
+        let (Some((from, to)), Some((low, high))) = (piece.extents(), island.extents()) else {
+            return false;
+        };
+        let far = reach - 4 * TOUCH;
+        (from.x - low.x).max(from.y - low.y) >= far || (high.x - to.x).max(high.y - to.y) >= far
+    };
+    if !others.is_empty()
+        && (all.iter()).any(|island| goes_on(island) && island.area_mm2() < least.short)
+    {
+        all = round(piece, &joined(area, others, shares)?, least.width);
+    }
+    laid(piece, &narrow(&all, least)?)
 }
 
 /// Gives `piece` to the first colour in `shares` but `from`, the one with
@@ -158,17 +217,14 @@ fn give(
     let grown = offset(std::slice::from_ref(piece), TOUCH, Join::MITER)?;
     for at in order {
         let (colour, own) = &shares[at];
-        if intersection(&grown, own)?.is_empty() {
+        if intersection(&grown, &round(piece, own, 2 * TOUCH))?.is_empty() {
             continue;
         }
         let mut wider = own.clone();
         wider.push(piece.clone());
         let wider = union_ex(&wider)?;
         if let Some(theirs) = least.get(&usize::from(*colour))
-            && !laid(
-                piece,
-                &narrow(&joined(&wider, &beside(*colour), shares)?, *theirs)?,
-            )?
+            && !lays(piece, &wider, &beside(*colour), shares, *theirs)?
         {
             continue;
         }
@@ -192,7 +248,7 @@ fn as_it_is(
             continue;
         }
         return match least.get(&usize::from(*colour)) {
-            Some(theirs) => laid(piece, &narrow(&joined(own, &others, shares)?, *theirs)?),
+            Some(theirs) => lays(piece, own, &others, shares, *theirs),
             None => Ok(true),
         };
     }
@@ -227,7 +283,7 @@ fn beside_own(
     let mut bare = Vec::new();
     for island in own(outline, shares, taken)? {
         let single = std::slice::from_ref(&island);
-        if there.is_empty() || intersection(single, &there)?.is_empty() {
+        if there.is_empty() || intersection(single, &round(&island, &there, 0))?.is_empty() {
             bare.push(island);
         } else if let Some(least) = least.get(&0) {
             bare.extend(narrow(single, *least)?);
@@ -516,5 +572,51 @@ mod tests {
         };
         let mut shares = vec![vec![(1, vec![half(0.0, 5.0)])]];
         assert!(!refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+    }
+
+    /// Only the islands round a piece are looked at, and it is laid or not as
+    /// by the whole layer.
+    #[test]
+    fn what_lies_far_off_does_not_say_whether_a_piece_is_laid() {
+        let least = least([0.42])[&0];
+        let strip = |x0: f64, x1: f64, y0: f64, y1: f64| {
+            let points = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec();
+            ExPolygon {
+                contour: Polygon { points },
+                holes: Vec::new(),
+            }
+        };
+        let whole = |piece: &ExPolygon, area: &[ExPolygon], others: &[ExPolygon]| {
+            laid(
+                piece,
+                &narrow(&joined(area, others, &[]).unwrap(), least).unwrap(),
+            )
+            .unwrap()
+        };
+        let far: Vec<ExPolygon> = (0..40)
+            .map(|at| strip(50.0 + f64::from(at), 50.3 + f64::from(at), 0.0, 9.0))
+            .collect();
+        // 0.39 mm is room enough for a line in a short island only.
+        let piece = strip(3.0, 3.39, 0.0, 10.0);
+        let arms = [strip(3.39, 6.0, 5.0, 5.39), strip(6.0, 30.0, 5.0, 5.39)];
+        for (others, want) in [
+            (vec![], true),
+            (vec![strip(3.39, 3.8, 0.0, 10.0)], true),
+            (vec![strip(3.5, 9.0, 0.0, 10.0)], true),
+            (arms[..1].to_vec(), true),
+            // The second arm is out of reach, but makes the island long.
+            (arms.to_vec(), false),
+        ] {
+            let mut area = far.clone();
+            area.push(piece.clone());
+            let mut others = others;
+            assert_eq!(whole(&piece, &area, &others), want, "{others:?}");
+            assert_eq!(lays(&piece, &area, &others, &[], least).unwrap(), want);
+            others.extend(far.iter().cloned());
+            assert_eq!(lays(&piece, &area, &others, &[], least).unwrap(), want);
+        }
+        assert_eq!(round(&piece, &far, least.width), []);
     }
 }
