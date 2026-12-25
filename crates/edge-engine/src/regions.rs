@@ -1248,13 +1248,16 @@ impl Regions {
     /// Whether two regions' lines may be laid as one as far as mixed filaments
     /// go: not those of two objects where one is in a gradient or in thinner
     /// layers, whose turns go by its own object's (`crate::mixed::Turns::over`,
-    /// `crate::sublayers`), nor what is painted in one and what is not.
+    /// `crate::sublayers`), nor what is painted in one and what is not, nor
+    /// those of two parts where one has a picture, which lies on each its own
+    /// way.
     pub(crate) fn turn_alike(&self, a: usize, b: usize) -> bool {
         let gradient = |key: usize| {
             (self.features(key).used().iter())
                 .any(|filament| self.mixed.is_gradient(*filament) || self.split.contains(filament))
         };
         self.is_painted(a) == self.is_painted(b)
+            && self.pictured(a) == self.pictured(b)
             && (self.home(a) == self.home(b) || !(gradient(a) || gradient(b)))
     }
 
@@ -1323,7 +1326,7 @@ impl Regions {
         // What is laid in thinner layers is not one with a part in the same.
         let splits = self.split.contains(&colour);
         let part = self.pictured(key).map(|on| OnPart { base: colour, ..on });
-        let made = self.key_of(plate, colour, &overrides, home, splits, part);
+        let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
         if let Some(homes) = self.homes.get(&key).cloned() {
             self.homes.entry(made).or_default().extend(homes);
         }

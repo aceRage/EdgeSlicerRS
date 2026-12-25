@@ -48,9 +48,12 @@ fn in_row(apart: f32, colours: impl IntoIterator<Item = Option<Rgb>>) -> Vec<Sam
 #[test]
 fn a_line_has_the_colours_it_goes_over() {
     let own = laid("v=1;axis=2", [9.0, 3.0, 0.0], &HERE);
-    let all = samples(&line(&[(0.0, 1.5), (9.0, 1.5)]), 1.0, |[x, y], _| {
-        own.colour([x, y, 0.0], UP)
-    });
+    let all = samples(
+        &line(&[(0.0, 1.5), (9.0, 1.5)]),
+        1.0,
+        |a, b| (b[0] - a[0]).hypot(b[1] - a[1]),
+        |[x, y], _| own.colour([x, y, 0.0], UP),
+    );
     assert_eq!(all.len(), 10);
     assert_eq!(
         [1, 4, 7].map(|at: usize| all[at].colour),

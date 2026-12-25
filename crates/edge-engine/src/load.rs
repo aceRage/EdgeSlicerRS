@@ -184,9 +184,24 @@ pub struct OwnVolume {
     pub placed: Option<PlacedMesh>,
 }
 
-/// Whether an object sets anything for itself that slicing has to keep
-/// apart: settings of its own or of a part, a modifier, a height range, a
-/// support blocker or enforcer.
+impl PlacedMesh {
+    /// Makes it larger, across the bed about `middle` and upwards about the
+    /// bed.
+    fn stretch(&mut self, across: f64, up: f64, middle: [f64; 2]) {
+        for (row, about) in self.to_plate.iter_mut().zip([middle[0], middle[1], 0.0]) {
+            row[3] -= about;
+        }
+        for (row, by) in self.to_plate.iter_mut().zip([across, across, up]) {
+            for part in row {
+                *part *= by;
+            }
+        }
+        for (row, about) in self.to_plate.iter_mut().zip([middle[0], middle[1], 0.0]) {
+            row[3] += about;
+        }
+    }
+}
+
 /// Where a part's mesh stands.
 fn placed_mesh(mesh: &Mesh, to_plate: &edge_mesh::Transform) -> Option<PlacedMesh> {
     let (low, high) = mesh.bounds()?;
@@ -210,6 +225,9 @@ fn has_picture_row(project: &Project) -> bool {
     rows.is_some_and(|rows| rows.contains(",m3") && rows.contains(",ir"))
 }
 
+/// Whether an object sets anything for itself that slicing has to keep
+/// apart: settings of its own or of a part, a modifier, a height range, a
+/// support blocker or enforcer.
 fn sets_own(object: &edge_3mf::Object) -> bool {
     !object.settings().is_empty()
         || (object.parts.iter()).any(|part| match part.kind {
@@ -1135,6 +1153,9 @@ impl Standing<'_> {
         }
         for object in self.own {
             let middle = of(Some(object.object));
+            for at in (object.volumes.iter_mut()).filter_map(|volume| volume.placed.as_mut()) {
+                at.stretch(across, up, middle);
+            }
             let volumes = object.volumes.iter_mut().map(|volume| &mut volume.mesh);
             meshes(&mut volumes.chain([&mut object.solid]), middle);
             for cut in object.volumes.iter_mut().filter_map(|own| own.cut.as_mut()) {

@@ -137,6 +137,21 @@ impl Laid {
         })
     }
 
+    /// How far apart two places of the plate are. Where the part stands in its
+    /// own size it is told on the mesh and in single precision, as the
+    /// reference does: which of two stretches as short as each other goes
+    /// first in [`runs`] hangs on the last digit.
+    pub(crate) fn between(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
+        let on_plate = (0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>().sqrt();
+        let (a, b) = (self.there(a), self.there(b));
+        let long = f64::from((0..3).map(|c| (b[c] - a[c]).powi(2)).sum::<f32>().sqrt());
+        if (long - on_plate).abs() < 1e-4 {
+            long
+        } else {
+            on_plate
+        }
+    }
+
     fn there(&self, at: [f64; 3]) -> [f32; 3] {
         through(&self.from_plate, at).map(|along| along as f32)
     }
@@ -292,8 +307,8 @@ pub(crate) struct Sample {
 }
 
 /// Samples along a line, `spacing` mm apart on every stretch of it and at
-/// each of its points. `colour` is told the place in mm and the stretch it is
-/// on.
+/// each of its points. `between` tells how far apart two places are, and
+/// `colour` is told the place in mm and the stretch it is on.
 ///
 /// Lengths are those of the line as it is printed. The reference measures
 /// them on the part before it is scaled and cuts the printed line by them, so
@@ -302,13 +317,14 @@ pub(crate) struct Sample {
 pub(crate) fn samples(
     points: &[Point2],
     spacing: f32,
+    between: impl Fn([f64; 2], [f64; 2]) -> f64,
     mut colour: impl FnMut([f64; 2], usize) -> Option<Rgb>,
 ) -> Vec<Sample> {
     let mut all = Vec::new();
     let mut before = 0.0f32;
     for (stretch, ends) in points.windows(2).enumerate() {
         let [a, b] = [ends[0], ends[1]].map(|at| [unscaled(at.x), unscaled(at.y)]);
-        let long = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let long = between(a, b);
         let steps = match long > 1e-9 && spacing > 1e-6 {
             true => (long / f64::from(spacing)).round().max(1.0) as usize,
             false => 0,

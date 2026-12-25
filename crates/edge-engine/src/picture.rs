@@ -70,6 +70,13 @@ struct Side {
     filaments: Vec<(usize, Rgb)>,
 }
 
+impl Side {
+    /// How far apart two places at one height are ([`Laid::between`]).
+    fn between(&self, z: f64) -> impl Fn([f64; 2], [f64; 2]) -> f64 {
+        move |[ax, ay], [bx, by]| self.laid.between([ax, ay, z], [bx, by, z])
+    }
+}
+
 /// The colour of each filament, from the first.
 fn colours(settings: &Settings) -> Vec<Rgb> {
     let own = settings.texts("filament_colour").unwrap_or(&[]);
@@ -230,7 +237,7 @@ impl OnRegion {
             _ => return Some(vec![(base, path.clone())]),
         };
         let spacing = path.flow.width as f32;
-        let samples = lay::samples(&path.points, spacing, |[x, y], _| {
+        let samples = lay::samples(&path.points, spacing, side.between(z), |[x, y], _| {
             let at = [x, y, z];
             (side.laid.lands(at, way))
                 .then(|| side.laid.colour(at, way))
@@ -306,7 +313,7 @@ impl OnRegion {
                 [along[1] / long, -along[0] / long, 0.0]
             })
             .collect();
-        let samples = lay::samples(&points, spacing, |[x, y], stretch| {
+        let samples = lay::samples(&points, spacing, side.between(z), |[x, y], stretch| {
             let at = [x, y, z];
             // The rim of a surface that has the picture goes on with it.
             if tops && side.laid.lands(at, UP) && seen([x, y]) {
