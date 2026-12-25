@@ -3568,19 +3568,19 @@ mod tests {
             settings
         };
         let mut settings = changed();
-        fill(&mut settings, Some(&profiles())).unwrap();
+        fill(&mut settings, Some(&profiles()), &[]).unwrap();
         assert_eq!(
             settings.texts("nozzle_outer_wall_line_width").unwrap(),
             ["0.62"; 4]
         );
         let mut settings = changed();
-        let notes = fill(&mut settings, None).unwrap();
+        let notes = fill(&mut settings, None, &[]).unwrap();
         assert!(
             matches!(&notes[..], [note] if note.starts_with("nozzle_diameter: the nozzles are 0.6 mm")),
             "{notes:?}"
         );
         let mut settings = u1(["0"; 4]);
-        assert!(fill(&mut settings, None).unwrap().is_empty());
+        assert!(fill(&mut settings, None, &[]).unwrap().is_empty());
         assert!(settings.get("nozzle_outer_wall_line_width").is_none());
     }
 
