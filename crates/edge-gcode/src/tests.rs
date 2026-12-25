@@ -2200,6 +2200,43 @@ fn a_feature_s_acceleration_is_set_before_its_kind_is_said() {
     }
 }
 
+/// GCode.cpp `_extrude`: the solid fill's acceleration is that of lines laid
+/// as solid fill, so that a bottom surface on a raft, and a bridge where
+/// bridges have none, go with the whole print's; and where the print has
+/// none, no line is given one. On the U1 1056 mm of bottom surface on a raft
+/// go at 10000 mm/s2 in the reference and went at 3000 here.
+#[test]
+fn a_bottom_surface_has_not_the_acceleration_of_solid_fill() {
+    let settings = PrintSettings {
+        acceleration_form: AccelerationForm::PrintTravel,
+        default_acceleration: 10000.0,
+        internal_solid_infill_acceleration: FloatOrPercent::Percent(30.0),
+        outer_wall_acceleration: 5000.0,
+        ..basic()
+    };
+    let given = |role: Role, settings: &PrintSettings| -> Vec<String> {
+        let fill = [line((0.0, 0.0), (10.0, 0.0), role)];
+        let (text, _) = print(&one_layer(&[], &[], &fill), settings);
+        (text.lines())
+            .filter_map(|line| line.strip_prefix("M204 P"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let bridges_none = PrintSettings {
+        bridge_acceleration: FloatOrPercent::Value(0.0),
+        ..settings.clone()
+    };
+    assert_eq!(given(Role::SolidInfill, &settings), ["3000"]);
+    assert_eq!(given(Role::BottomSurface, &settings), ["10000"]);
+    assert_eq!(given(Role::BridgeInfill, &bridges_none), ["10000"]);
+    let none = PrintSettings {
+        default_acceleration: 0.0,
+        internal_solid_infill_acceleration: FloatOrPercent::Value(3000.0),
+        ..settings
+    };
+    assert!(given(Role::SolidInfill, &none).is_empty());
+}
+
 #[test]
 fn marlin_2_is_told_printing_and_travel_accelerations_apart() {
     let limits = |settings: &PrintSettings| -> Vec<String> {

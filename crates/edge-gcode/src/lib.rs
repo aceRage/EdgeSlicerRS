@@ -8902,12 +8902,17 @@ impl Writer<'_> {
             {
                 s.bridge_acceleration.resolve(s.outer_wall_acceleration)
             }
-            Role::OverhangPerimeter | Role::InternalBridge => s.default_acceleration,
+            // Not the solid fill's: only what is laid as that has it. A
+            // bottom surface above the bed lies on a raft or on supports.
+            Role::OverhangPerimeter
+            | Role::InternalBridge
+            | Role::BridgeInfill
+            | Role::BottomSurface => s.default_acceleration,
             Role::ExternalPerimeter => s.outer_wall_acceleration,
             Role::Perimeter => s.inner_wall_acceleration,
             Role::TopSolidInfill => s.top_surface_acceleration,
             Role::SparseInfill => s.sparse_infill_acceleration.resolve(s.default_acceleration),
-            Role::SolidInfill | Role::BottomSurface | Role::BridgeInfill => s
+            Role::SolidInfill => s
                 .internal_solid_infill_acceleration
                 .resolve(s.default_acceleration),
             // The tower's own where it is set, on this tower too, though its
@@ -8929,7 +8934,10 @@ impl Writer<'_> {
             | Role::PrimeTower
             | Role::PrimeLine => s.default_acceleration,
         };
-        let own = if own > 0.0 {
+        // With no acceleration for the whole print the printer keeps its own
+        // throughout (GCode.cpp `_extrude`, the block under
+        // `default_acceleration`).
+        let own = if own > 0.0 && s.default_acceleration > 0.0 {
             own
         } else {
             s.default_acceleration
