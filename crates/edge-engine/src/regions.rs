@@ -1545,6 +1545,14 @@ const OBJECT_WRITTEN: [&str; 4] = [
     "support_interface_nozzle_temperature",
 ];
 
+/// What an object may set for itself of its own prime tower, printing object
+/// by object (`crate::object_towers`).
+const OBJECT_TOWER: [&str; 3] = [
+    "object_prime_tower",
+    "prime_tower_offset_x",
+    "prime_tower_offset_y",
+];
+
 /// Whether `key`, object-level, is followed set on an object for the
 /// object as a whole.
 fn on_an_object(key: &str) -> bool {
@@ -1553,6 +1561,7 @@ fn on_an_object(key: &str) -> bool {
             || LAYERING_FOLLOWED.contains(&key)
             || OBJECT_WIDE.contains(&key)
             || OBJECT_WRITTEN.contains(&key)
+            || OBJECT_TOWER.contains(&key)
             || support_keys().contains(key))
 }
 

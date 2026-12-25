@@ -105,19 +105,6 @@ const SILENT: &[Silent] = &[
     // FDMHollowing.cpp.
     gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
-    // The prime tower: the flush laid in the tower and not dropped at the
-    // chute, a tower for each object printed by object, and the nozzle's
-    // run-in.
-    gate(
-        "prime_tower_per_object",
-        Is("0"),
-        &[
-            "object_prime_tower",
-            "prime_tower_offset_x",
-            "prime_tower_offset_y",
-        ],
-    )
-    .many(Many::Printing),
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
     // EdgeSlicer's per-nozzle processes and nozzle rack (NozzleProcess.cpp,

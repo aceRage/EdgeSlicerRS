@@ -25,12 +25,18 @@ use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_gcode::{CopyShares, Layer, ObjectLabel, ObjectRun};
 use edge_geom::Point2;
 
+use crate::Failure;
+use crate::object_towers::ObjectTower;
 use crate::order::Fixed;
 
 /// One entry of a copy's layer: what of a plate entry is the copy's.
+#[derive(Default)]
 struct Kept {
     /// The plate's entry it is taken from.
     entry: usize,
+    /// What it lays on the copy's own prime tower: which of the towers, and
+    /// which of its entries.
+    tower: Option<(usize, usize)>,
     around: Vec<ExtrusionLoop>,
     support: Vec<ExtrusionPath>,
     support_own: Vec<Option<usize>>,
@@ -96,27 +102,29 @@ pub(crate) struct Turns {
     pub(crate) any: bool,
 }
 
-/// The filament each of `copies`, in the order they are printed, begins
-/// with, as [`Split::new`] will have it; none on a layer a copy has not.
-pub(crate) fn begins_with(copies: &[&[Turns]], fixed: &Fixed) -> Vec<Option<usize>> {
+/// The turns of each of `copies`, in the order they are printed, as
+/// [`Split::new`] will have them: its layers, by their places among the
+/// plate's, with the filaments that print there in their order.
+pub(crate) fn turns_of(copies: &[&[Turns]], fixed: &Fixed) -> Vec<Vec<(usize, Vec<usize>)>> {
     let mut held = None;
     (copies.iter())
         .map(|layers| {
-            let mut first = None;
-            let own = layers.iter().filter(|layer| !layer.tools.is_empty());
-            for (at, Turns { tools, any }) in own.enumerate() {
-                if *any {
-                    if !held.is_some_and(|held| tools.contains(&held)) {
-                        held = tools.first().copied();
+            let own = (layers.iter().enumerate()).filter(|(_, layer)| !layer.tools.is_empty());
+            (own.enumerate())
+                .map(|(at, (index, Turns { tools, any }))| {
+                    if *any {
+                        if !held.is_some_and(|held| tools.contains(&held)) {
+                            held = tools.first().copied();
+                        }
+                        return (index, held.into_iter().collect());
                     }
-                    first = first.or(held);
-                    continue;
-                }
-                let turns = in_turn(tools, at, held, fixed);
-                first = first.or(turns.first().map(|turn| tools[*turn]));
-                held = turns.last().map(|turn| tools[*turn]);
-            }
-            first
+                    let turns = in_turn(tools, at, held, fixed);
+                    let mut order: Vec<usize> = turns.iter().map(|turn| tools[*turn]).collect();
+                    order.dedup();
+                    held = order.last().copied();
+                    (index, order)
+                })
+                .collect()
         })
         .collect()
 }
@@ -130,7 +138,8 @@ impl Split {
     /// otherwise all of a copy's go with its first turn on a layer.
     /// `brim_chosen` says whether a copy's brim is its entry's filament's to
     /// lay, and `skirt_chosen` whether a skirt is. `fixed` has the orders set for layers, counted for each copy from
-    /// its own first.
+    /// its own first. A copy with one of `towers` has the turns its tower was
+    /// laid for.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         base: &[Layer<'_>],
@@ -142,7 +151,8 @@ impl Split {
         brim_chosen: &dyn Fn(usize) -> bool,
         skirt_chosen: bool,
         fixed: &Fixed,
-    ) -> Self {
+        towers: &[ObjectTower],
+    ) -> Result<Self, Failure> {
         let shares: Vec<CopyShares> = base
             .iter()
             .map(|layer| CopyShares::of(layer, copies))
@@ -162,6 +172,12 @@ impl Split {
         for (run, &copy) in order.iter().enumerate() {
             let start = kept.len();
             let mut own_layer = 0;
+            let own_tower = towers.iter().position(|tower| tower.copy == copy);
+            let planned = |layer: usize| -> Option<&[usize]> {
+                let turns = &towers[own_tower?].turns;
+                let at = turns.binary_search_by_key(&layer, |turn| turn.0).ok()?;
+                Some(&turns[at].1)
+            };
             for range in &layers {
                 let mut on_layer: Vec<Kept> = Vec::new();
                 let mut around = Vec::new();
@@ -241,6 +257,7 @@ impl Split {
                     if lays || !stays.is_empty() {
                         on_layer.push(Kept {
                             entry,
+                            tower: None,
                             around: stays,
                             support: held_up,
                             support_own: held_own,
@@ -248,6 +265,18 @@ impl Split {
                             islands,
                             paths,
                             profiles: profiled,
+                        });
+                    }
+                }
+                let planned = planned(layer_of[range.start]);
+                for filament in planned.unwrap_or_default() {
+                    let of = |entry: &usize| base[*entry].filament == *filament;
+                    if !on_layer.iter().any(|kept| of(&kept.entry))
+                        && let Some(entry) = range.clone().find(of)
+                    {
+                        on_layer.push(Kept {
+                            entry,
+                            ..Kept::default()
                         });
                     }
                 }
@@ -263,24 +292,50 @@ impl Split {
                         .unwrap_or(range.start);
                     on_layer.push(Kept {
                         entry,
-                        around: Vec::new(),
-                        support: Vec::new(),
-                        support_own: Vec::new(),
-                        loops: Vec::new(),
-                        islands: Vec::new(),
-                        paths: Vec::new(),
-                        profiles: LayerProfiles::default(),
+                        ..Kept::default()
                     });
                 }
                 let tools: Vec<usize> = (on_layer.iter())
                     .map(|own| base[own.entry].filament)
                     .collect();
-                let turns = in_turn(&tools, own_layer, tool, fixed);
+                let turns = match planned {
+                    None => in_turn(&tools, own_layer, tool, fixed),
+                    Some(order) => {
+                        let mut turns: Vec<(usize, usize)> = (tools.iter().enumerate())
+                            .map(|(turn, own)| {
+                                let at = order.iter().position(|filament| filament == own);
+                                Some((at?, turn))
+                            })
+                            .collect::<Option<_>>()
+                            .filter(|_| order.iter().all(|filament| tools.contains(filament)))
+                            .ok_or_else(|| {
+                                format!(
+                                    "prime_tower_per_object: the prime tower of {} was not laid \
+                                     for the filaments of its layer {}; no G-code was written",
+                                    copies[copy].name,
+                                    own_layer + 1
+                                )
+                            })?;
+                        turns.sort_unstable();
+                        turns.into_iter().map(|(_, turn)| turn).collect()
+                    }
+                };
                 let mut unordered: Vec<Option<Kept>> = on_layer.into_iter().map(Some).collect();
                 let mut on_layer: Vec<Kept> = (turns.iter())
                     .filter_map(|turn| unordered[*turn].take())
                     .collect();
                 own_layer += 1;
+                if let Some(at) = own_tower {
+                    let mut before = None;
+                    for kept in &mut on_layer {
+                        let filament = base[kept.entry].filament;
+                        if before.replace(filament) != Some(filament) {
+                            kept.tower = towers[at]
+                                .turn(layer_of[range.start], filament)
+                                .map(|entry| (at, entry));
+                        }
+                    }
+                }
                 on_layer[0].around.splice(0..0, around);
                 match supports_apart {
                     None => {
@@ -309,13 +364,14 @@ impl Split {
             runs.push(ObjectRun {
                 copy,
                 entries: start..kept.len(),
+                tower: own_tower.map(|at| towers[at].stands()),
             });
         }
-        Self {
+        Ok(Self {
             kept,
             runs,
             support,
-        }
+        })
     }
 
     /// The plate's entry each of the copies' entries is taken from.
@@ -329,18 +385,29 @@ impl Split {
     }
 
     /// The copies' entries as the writer takes them, each like the
-    /// plate's it is taken from but for its lines.
-    pub(crate) fn plan<'a>(&'a self, base: &[Layer<'a>]) -> Vec<Layer<'a>> {
+    /// plate's it is taken from but for its lines, and for what it lays on
+    /// the copy's own of `towers`.
+    pub(crate) fn plan<'a>(
+        &'a self,
+        base: &[Layer<'a>],
+        towers: &'a [ObjectTower],
+    ) -> Vec<Layer<'a>> {
         self.kept
             .iter()
-            .map(|kept| Layer {
-                around: &kept.around,
-                support: &kept.support,
-                support_own: &kept.support_own,
-                loops: &kept.loops,
-                islands: &kept.islands,
-                paths: &kept.paths,
-                ..base[kept.entry]
+            .map(|kept| {
+                let own = Layer {
+                    around: &kept.around,
+                    support: &kept.support,
+                    support_own: &kept.support_own,
+                    loops: &kept.loops,
+                    islands: &kept.islands,
+                    paths: &kept.paths,
+                    ..base[kept.entry]
+                };
+                match kept.tower {
+                    Some((tower, entry)) => towers[tower].onto(entry, own),
+                    None => own,
+                }
             })
             .collect()
     }
@@ -363,6 +430,11 @@ mod tests {
         let one = [on(&[0, 1]), on(&[0, 1]), on(&[])];
         let other = [on(&[0, 1]), on(&[1])];
         let none = Fixed::from_settings(&Settings::from_json("{}").unwrap(), 2).unwrap();
+        let begins_with = |copies: &[&[Turns]], fixed: &Fixed| -> Vec<Option<usize>> {
+            (turns_of(copies, fixed).iter())
+                .map(|turns| turns.first()?.1.first().copied())
+                .collect()
+        };
         // 0 1, 1 0, and then 0 1.
         assert_eq!(begins_with(&[&one, &other], &none), [Some(0), Some(0)]);
         // 0 1, and then 1 0.
