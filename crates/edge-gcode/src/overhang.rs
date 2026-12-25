@@ -50,12 +50,55 @@ pub(crate) struct Below {
     columns: usize,
     rows: usize,
     /// The edges whose bounding box touches each cell.
-    cells: Vec<Vec<u32>>,
+    cells: Lists,
     /// The edges that cross each row of cells, for counting crossings.
-    bands: Vec<Vec<u32>>,
+    bands: Lists,
     /// For a cell with no edge in it or round it, whether it is over the
     /// layer beneath, once that has been asked: 0 not yet, 1 over it, 2 not.
     far: Vec<Cell<u8>>,
+}
+
+/// Whether (`x`, `y`) is farther than `limit` for certain, told by the squares:
+/// most edges near a point are not the nearest, and the exact distance of
+/// those need not be worked out. What the squares are rounded by is far less
+/// than the part in 10^12 they are given.
+fn farther(x: f64, y: f64, limit: f64) -> bool {
+    x * x + y * y > limit * limit * (1.0 + 1e-12)
+}
+
+/// Several lists of numbers kept as one: a layer has a hundred thousand cells
+/// and most of them are empty.
+struct Lists {
+    /// Where each list starts in `items`, and where the last one ends.
+    starts: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl Lists {
+    /// `count` lists of what `each` puts into them, as (list, number): it is
+    /// run twice, and is to put the same the second time.
+    fn new(count: usize, each: impl Fn(&mut dyn FnMut(usize, u32))) -> Self {
+        // How many each list has, two places on; then where each starts, one
+        // place on; and that moves up to where the next one starts as the
+        // list is filled.
+        let mut starts = vec![0; count + 2];
+        each(&mut |list, _| starts[list + 2] += 1);
+        for list in 2..starts.len() {
+            starts[list] += starts[list - 1];
+        }
+        let mut items = vec![0; starts[count + 1] as usize];
+        each(&mut |list, item| {
+            let at = &mut starts[list + 1];
+            items[*at as usize] = item;
+            *at += 1;
+        });
+        starts.pop();
+        Self { starts, items }
+    }
+
+    fn of(&self, list: usize) -> &[u32] {
+        &self.items[self.starts[list] as usize..self.starts[list + 1] as usize]
+    }
 }
 
 impl Below {
@@ -68,8 +111,8 @@ impl Below {
             min: (0.0, 0.0),
             columns: 1,
             rows: 1,
-            cells: vec![Vec::new()],
-            bands: vec![Vec::new()],
+            cells: Lists::new(1, |_| {}),
+            bands: Lists::new(1, |_| {}),
             far: vec![Cell::new(2)],
         }
     }
@@ -115,22 +158,39 @@ impl Below {
             min,
             columns,
             rows,
-            cells: vec![Vec::new(); columns * rows],
-            bands: vec![Vec::new(); rows],
+            cells: Lists::new(0, |_| {}),
+            bands: Lists::new(0, |_| {}),
             far: vec![Cell::new(0); columns * rows],
         };
-        for index in 0..below.edges.len() {
-            let [ax, ay, bx, by] = below.edges[index];
-            let (left, right) = (below.column(ax.min(bx)), below.column(ax.max(bx)));
-            let (low, high) = (below.row(ay.min(by)), below.row(ay.max(by)));
-            for row in low..=high {
-                below.bands[row].push(index as u32);
-                for column in left..=right {
-                    below.cells[row * columns + column].push(index as u32);
+        // Each edge's own columns and rows, first and last.
+        let over: Vec<[usize; 4]> = (below.edges.iter())
+            .map(|&[ax, ay, bx, by]| {
+                let (left, right) = (below.column(ax.min(bx)), below.column(ax.max(bx)));
+                [left, right, below.row(ay.min(by)), below.row(ay.max(by))]
+            })
+            .collect();
+        below.cells = Lists::new(columns * rows, |put| {
+            for (index, &[left, right, low, high]) in over.iter().enumerate() {
+                for row in low..=high {
+                    for column in left..=right {
+                        put(row * columns + column, index as u32);
+                    }
                 }
             }
-        }
+        });
+        below.bands = Lists::new(rows, |put| {
+            for (index, &[_, _, low, high]) in over.iter().enumerate() {
+                for row in low..=high {
+                    put(row, index as u32);
+                }
+            }
+        });
         Some(below)
+    }
+
+    /// Whether distances are told apart as far as `reach` mm.
+    pub(crate) fn reaches(&self, reach: f64) -> bool {
+        self.reach == reach
     }
 
     fn column(&self, x: f64) -> usize {
@@ -165,12 +225,16 @@ impl Below {
         let (mut nearest, mut off_line, mut inside) = (f64::MAX, 0.0, false);
         for row in row.saturating_sub(1)..=(row + 1).min(self.rows - 1) {
             for column in column.saturating_sub(1)..=(column + 1).min(self.columns - 1) {
-                for &index in &self.cells[row * self.columns + column] {
+                for &index in self.cells.of(row * self.columns + column) {
                     let [ax, ay, bx, by] = self.edges[index as usize];
                     let (dx, dy) = (bx - ax, by - ay);
                     let length_sq = dx * dx + dy * dy;
                     let along = (((x - ax) * dx + (y - ay) * dy) / length_sq).clamp(0.0, 1.0);
-                    let distance = (x - ax - along * dx).hypot(y - ay - along * dy);
+                    let (across, up) = (x - ax - along * dx, y - ay - along * dy);
+                    if farther(across, up, nearest + 1e-9) {
+                        continue;
+                    }
+                    let distance = across.hypot(up);
                     let cross = dx * (y - ay) - dy * (x - ax);
                     let off = cross.abs() / length_sq.sqrt();
                     if distance < nearest - 1e-9 || (distance < nearest + 1e-9 && off > off_line) {
@@ -186,7 +250,7 @@ impl Below {
         // ray from the point crosses.
         let mut inside = false;
         if y >= self.min.1 && y <= self.min.1 + self.rows as f64 * reach {
-            for &index in &self.bands[row] {
+            for &index in self.bands.of(row) {
                 let [ax, ay, bx, by] = self.edges[index as usize];
                 if (ay > y) != (by > y) && x < ax + (y - ay) / (by - ay) * (bx - ax) {
                     inside = !inside;
@@ -239,12 +303,15 @@ impl Below {
                 break;
             }
             let mut look = |column: i64, row: i64| {
-                for &index in &self.cells[row as usize * self.columns + column as usize] {
+                for &index in self.cells.of(row as usize * self.columns + column as usize) {
                     let [ax, ay, bx, by] = self.edges[index as usize];
                     let (dx, dy) = (bx - ax, by - ay);
                     let along =
                         (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-                    best = best.min((x - ax - along * dx).hypot(y - ay - along * dy));
+                    let (across, up) = (x - ax - along * dx, y - ay - along * dy);
+                    if !farther(across, up, best) {
+                        best = best.min(across.hypot(up));
+                    }
                 }
             };
             for at in left.max(0)..=right.min(columns - 1) {
@@ -279,7 +346,7 @@ impl Below {
         let row = ((y - self.min.1) / self.reach).floor();
         let mut inside = false;
         if row >= 0.0 && row < self.rows as f64 {
-            for &index in &self.bands[row as usize] {
+            for &index in self.bands.of(row as usize) {
                 let [ax, ay, bx, by] = self.edges[index as usize];
                 if (ay > y) != (by > y) && x < ax + (y - ay) / (by - ay) * (bx - ax) {
                     inside = !inside;
@@ -309,7 +376,7 @@ impl Below {
         let mut edges: Vec<u32> = Vec::new();
         for row in low..=high {
             for column in left..=right {
-                edges.extend_from_slice(&self.cells[row * self.columns + column]);
+                edges.extend_from_slice(self.cells.of(row * self.columns + column));
             }
         }
         edges.sort_unstable();
@@ -401,7 +468,7 @@ impl Below {
         let (bottom, top) = (self.row(low.1 - margin), self.row(high.1 + margin));
         for row in bottom..=top {
             for column in left..=right {
-                edges.extend_from_slice(&self.cells[row * self.columns + column]);
+                edges.extend_from_slice(self.cells.of(row * self.columns + column));
             }
         }
         edges.sort_unstable();
@@ -1321,6 +1388,53 @@ mod tests {
         assert_eq!(below.signed_distance(40.0, 4.0), 2.0);
         assert_eq!(below.signed_distance(23.5, 4.0), 2.0);
         assert!(Below::new(&[], 2.0).is_none());
+    }
+
+    #[test]
+    fn lists_kept_as_one_hold_what_was_put_into_each() {
+        let put = [(3, 7), (0, 1), (3, 2), (1, 9), (3, 7)];
+        let lists = Lists::new(5, |each| put.iter().for_each(|(at, item)| each(*at, *item)));
+        let all: Vec<&[u32]> = (0..5).map(|at| lists.of(at)).collect();
+        assert_eq!(all, [&[1][..], &[9], &[], &[7, 2, 7], &[]]);
+        assert!(Lists::new(1, |_| {}).of(0).is_empty());
+    }
+
+    #[test]
+    fn the_nearest_edge_is_the_one_every_edge_measured_gives() {
+        // A ragged ring of 40 corners about (10, 10).
+        let corners = (0..40).map(|at| {
+            let (turn, out) = (
+                f64::from(at) * std::f64::consts::PI / 20.0,
+                f64::from(at * 7 % 5) + 5.0,
+            );
+            Point2::from_mm(10.0 + out * turn.cos(), 10.0 + out * turn.sin())
+        });
+        let ring = ExPolygon {
+            contour: Polygon {
+                points: corners.collect(),
+            },
+            holes: Vec::new(),
+        };
+        let below = Below::new(&[ring], 1.5).unwrap();
+        let every = |x: f64, y: f64| {
+            (below.edges.iter())
+                .map(|&[ax, ay, bx, by]| {
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+                    let along = along.clamp(0.0, 1.0);
+                    (x - ax - along * dx).hypot(y - ay - along * dy)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        for at in 0..10_000 {
+            let (x, y) = (f64::from(at % 100) * 0.23, f64::from(at / 100) * 0.23);
+            let nearest = every(x, y);
+            assert_eq!(below.nearest(x, y, f64::INFINITY), nearest);
+            // Of two that are the same to a millionth of a micrometre, either.
+            let signed = below.signed_distance(x, y);
+            assert!((signed.abs() - nearest.min(1.5)).abs() < 1e-9);
+            assert!(signed == 0.0 || (signed < 0.0) == (below.distance(x, y) < 0.0));
+        }
     }
 
     #[test]

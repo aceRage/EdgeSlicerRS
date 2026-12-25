@@ -588,6 +588,10 @@ enum TowerWay {
 /// print.
 const FITTED_AHEAD: usize = 64;
 
+/// How many layers have what is beneath them made ready at once: a large
+/// plate's takes a few megabytes a layer.
+const LAID_OUT_AHEAD: usize = 16;
+
 /// Writes the whole print in one filament and reports what it used.
 pub fn write(
     out: &mut impl Write,
@@ -1368,6 +1372,7 @@ fn pass(
         below: None,
         held_by: None,
         lain_on: ((0, 0), None),
+        laid_out: HashMap::new(),
         part_height: None,
         ground: None,
         curled,
@@ -1604,6 +1609,10 @@ fn pass(
             thinned_from = group.start;
             // And so are the layers made ready to route travel on.
             writer.preroute(layers, ahead, index)?;
+        }
+        if index % LAID_OUT_AHEAD == 0 {
+            let until = groups[(index + LAID_OUT_AHEAD).min(groups.len()) - 1].end;
+            writer.lay_out_beneath(&layers[group.start..until]);
         }
         let parts = thinned.layers(&layers[group.clone()], group.start - thinned_from);
         // Which of the lines about to be laid are contoured, by where
@@ -2612,6 +2621,9 @@ struct Writer<'a> {
     /// Where the outlines `below` and `held_by` were made of are kept, and
     /// their lengths.
     lain_on: ((usize, usize), Option<(usize, usize)>),
+    /// The outlines the layers about to be written lie on, made ready to be
+    /// measured against, by where they are kept (`shared_pass.rs`).
+    laid_out: HashMap<(usize, usize), overhang::Below>,
     /// Where the part being written has slabs of several layers laid as one,
     /// how high its layer is: higher walls are slabs.
     part_height: Option<f64>,
@@ -2654,8 +2666,8 @@ struct Writer<'a> {
     /// The ways found so far on the layer being written, by where a
     /// move starts and ends and what kind it is.
     ways: HashMap<(Point2, Point2, Kind), Vec<Point2>>,
-    /// The areas a way round has been asked to stay within on the layer
-    /// being written, by where they are kept.
+    /// The areas a way round is asked to stay within on the layers made
+    /// ready to route on, by where they are kept.
     shelters: HashMap<(usize, usize), edge_avoid::Shelter>,
     /// The lines of the layer being written that are contoured in
     /// height, by where they are kept (`contour.rs`).
@@ -5174,7 +5186,6 @@ impl Writer<'_> {
         self.state.layer = index;
         self.state.top = layer.z;
         self.ways.clear();
-        self.shelters.clear();
         // The nozzle itself moves up with the layer's first travel.
         self.state.z = z;
         self.state.max_z = self.state.max_z.max(top);

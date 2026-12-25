@@ -10,6 +10,7 @@
 use std::io::{self, Write};
 
 use edge_geom::Point2;
+use rayon::prelude::*;
 
 use crate::overhang::{Below, Ground};
 use crate::{GcodeError, Layer, Writer, distance};
@@ -131,18 +132,36 @@ impl Writer<'_> {
             return;
         }
         self.lain_on.1 = from;
-        self.held_by = (layer.held_by)
-            .filter(|_| self.below.is_some())
-            .map(|held| {
-                let reach = self.reach_beneath();
-                Below::new(held, reach).unwrap_or_else(|| Below::nothing(reach))
-            });
+        let held = layer.held_by.filter(|_| self.below.is_some());
+        self.held_by = held.map(|held| {
+            let nothing = Below::nothing(self.reach_beneath());
+            self.beneath(held).unwrap_or(nothing)
+        });
+    }
+
+    /// Makes the outlines some layers lie on ready to be measured against,
+    /// ahead of writing the layers and side by side: that is the same
+    /// whatever is written before.
+    pub(crate) fn lay_out_beneath(&mut self, layers: &[Layer<'_>]) {
+        let mut outlines: Vec<_> = (layers.iter())
+            .flat_map(|layer| std::iter::once(layer.below).chain(layer.held_by))
+            .collect();
+        outlines.sort_unstable_by_key(|outline| address(outline));
+        outlines.dedup_by_key(|outline| address(outline));
+        let reach = self.reach_beneath();
+        self.laid_out = (outlines.into_par_iter())
+            .filter_map(|outline| Some((address(outline), Below::new(outline, reach)?)))
+            .collect();
     }
 
     /// What a layer's walls are measured against to find where they
     /// overhang.
-    pub(crate) fn beneath(&self, below: &[edge_geom::ExPolygon]) -> Option<Below> {
-        Below::new(below, self.reach_beneath())
+    fn beneath(&mut self, below: &[edge_geom::ExPolygon]) -> Option<Below> {
+        let reach = self.reach_beneath();
+        // One copy after another, the next may have wider nozzles.
+        (self.laid_out.remove(&address(below)))
+            .filter(|ready| ready.reaches(reach))
+            .or_else(|| Below::new(below, reach))
     }
 
     /// How far from the outline beneath distances are told apart, in mm.
