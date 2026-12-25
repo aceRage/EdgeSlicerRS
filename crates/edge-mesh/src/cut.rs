@@ -27,11 +27,12 @@
 //!   have triangles as thin, or turned over: it is laid all the same, since
 //!   an open half is worse (`crate::earcut`).
 //!
-//! What it does not close: where the cut opens a chain of edges that does
-//! not come round (a mesh that was open where the plane crosses it), no cap
-//! is laid there, and [`Cut::open`] counts it. The reference's cut of such
-//! a mesh caps what its polygon making makes of the lines; here an open
-//! mesh stays open where it was open.
+//! Where the mesh was open and the plane crosses that place, the cut opens
+//! chains of edges that do not come round. Their ends are joined over gaps
+//! under [`LARGEST_GAP`], as the reference's polygon making does and as
+//! slicing does (`edge_slice`), so the cap is laid; the hole itself stays
+//! where it was. A chain that is open by more gets no cap, and
+//! [`Cut::open`] counts it.
 
 use rustc_hash::FxHashMap;
 
@@ -40,6 +41,10 @@ use crate::{Mesh, Transform};
 /// How near the plane a corner is taken as on it, in mm: the reference's
 /// `EPSILON` (libslic3r.h), with which `cut_mesh` compares heights.
 pub const ON_PLANE: f64 = 1e-4;
+
+/// The widest gap between the ends of two chains that is closed for a cap,
+/// in mm (TriangleMeshSlicer.cpp `make_loops`, `max_gap`).
+pub const LARGEST_GAP: f64 = 2.0;
 
 /// Where a triangle of a half came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -488,6 +493,57 @@ fn finish(sided: Sided, back: &Transform, outward: bool) -> Half {
     }
 }
 
+/// Closes chains of corners whose ends nearly meet, the longest first,
+/// each carried on to the nearest start (`chain_open_polylines_close_gaps`;
+/// ends on one spot before others, and closed or carried on by the same
+/// rule as `edge_slice`'s outlines). Returns how many are left.
+fn join_chains(
+    mut chains: Vec<Vec<u32>>,
+    xy: &impl Fn(u32) -> [f64; 2],
+    loops: &mut Vec<Vec<u32>>,
+) -> usize {
+    let apart = |a: u32, b: u32| {
+        let (p, q) = (xy(a), xy(b));
+        (p[0] - q[0]).hypot(p[1] - q[1])
+    };
+    let length =
+        |chain: &[u32]| -> f64 { chain.windows(2).map(|step| apart(step[0], step[1])).sum() };
+    for gap in [ON_PLANE, LARGEST_GAP] {
+        chains.sort_by(|a, b| length(b).total_cmp(&length(a)));
+        for at in 0..chains.len() {
+            let mut own = std::mem::take(&mut chains[at]);
+            while !own.is_empty() {
+                let (first, last) = (own[0], own[own.len() - 1]);
+                // One left open before this one is there to carry on with.
+                let next = (chains.iter().enumerate())
+                    .filter(|(_, chain)| !chain.is_empty())
+                    .map(|(at, chain)| (at, apart(last, chain[0])))
+                    .filter(|(_, far)| *far < gap)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                let round = apart(last, first);
+                if own.len() > 2 && round < gap && (next.is_none() || round < 0.3 * length(&own)) {
+                    // A corner's copy is no corner of its own.
+                    if round == 0.0 {
+                        own.pop();
+                    }
+                    if own.len() > 2 {
+                        loops.push(own);
+                    }
+                    break;
+                }
+                let Some((next, far)) = next else {
+                    chains[at] = own;
+                    break;
+                };
+                let more = std::mem::take(&mut chains[next]);
+                own.extend_from_slice(&more[usize::from(far == 0.0)..]);
+            }
+        }
+        chains.retain(|chain| !chain.is_empty());
+    }
+    chains.len()
+}
+
 /// Lays caps over the edges given, which run round the lower half's face
 /// anticlockwise seen from above (holes clockwise): its triangles, turned
 /// to face up, and how many chains did not come round.
@@ -506,6 +562,7 @@ fn cap(points: &[[f64; 3]], edges: &[(u32, u32)]) -> (Vec<[u32; 3]>, usize) {
     }
     let mut used = vec![false; edges.len()];
     let mut loops: Vec<Vec<u32>> = Vec::new();
+    let mut chains: Vec<Vec<u32>> = Vec::new();
     let mut open = 0;
     for start in 0..edges.len() {
         if used[start] {
@@ -540,12 +597,15 @@ fn cap(points: &[[f64; 3]], edges: &[(u32, u32)]) -> (Vec<[u32; 3]>, usize) {
             from = at;
             at = edges[next].1;
         };
-        if closed && ring.len() >= 3 {
+        if !closed {
+            chains.push(ring);
+        } else if ring.len() >= 3 {
             loops.push(ring);
         } else {
             open += 1;
         }
     }
+    open += join_chains(chains, &xy, &mut loops);
     // Outlines (anticlockwise) and holes (clockwise), each hole in the
     // smallest outline round it.
     let area = |ring: &[u32]| {

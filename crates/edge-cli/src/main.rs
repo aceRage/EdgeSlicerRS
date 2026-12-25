@@ -833,6 +833,9 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
     }
     // The reference's command line writes nothing then either, unless it is
     // told not to check (Snapmaker_Orca.cpp, `no_check`).
+    for open in &sliced.open_outlines {
+        eprintln!("warning: {open}");
+    }
     for empty in &sliced.empty_layers {
         if !args.no_check {
             return Err(empty.to_string().into());
@@ -893,11 +896,6 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
             .sum::<usize>(),
         regions().map(ExPolygon::area_mm2).sum::<f64>(),
     );
-    let leaky = layers.iter().filter(|l| l.open_chains > 0).count();
-    if leaky > 0 {
-        println!("warning: {leaky} layers have open contours; the mesh is not watertight there");
-    }
-
     for warning in &sliced.warnings {
         println!("warning: {warning}");
     }
