@@ -1015,9 +1015,11 @@ Working:
     (`paint_supports`, the downward faces projected onto the layers they
     hang over): normal supports take blockers out of the overhangs and
     hold up what of a layer an enforcer covers that the layer below does
-    not; organic trees do the same, an enforced area grown by a tip's
-    diameter, and keep their branches out of blocker volumes
-    (TreeModelVolumes.cpp `m_anti_overhang`). `normal(manual)` and
+    not; trees do the same, an enforced area grown by 0.8 mm, and
+    organic ones keep their branches out of blocker volumes
+    (TreeModelVolumes.cpp `m_anti_overhang`). An enforcer goes to its
+    own object whole, and paint is cut with the layers' own arithmetic,
+    so tips stand on the reference's corners. `normal(manual)` and
     `tree(manual)` hold up only what is enforced. With `enable_support`
     off nothing is supported, enforcers or not, as in the reference.
     `enforce_support_layers` holds up all that hangs over on so many of
@@ -6413,6 +6415,18 @@ where they lie in memory, which moves, and loses some (6882 mm of support
 on a large model, and 6967 with room set aside so that nothing moves, as
 here).
 
+Under enforcers and paint, 2026-12-25: of 42 small parts with either or a
+blocker, in every style and on the three printers, 31 are the reference's
+on every layer. In the other eleven 143 layers differ by more than 2%
+(327 before enforcers were taken whole and paint was cut as the layers
+are). Half of those are `ballup`'s, a ball with an upright belt, along
+which the reference finds overhangs without any area and grows them by
+0.8 mm. A painted overhang on a round part is where the clipping library
+shows most: its edges run along the layers' own, it comes out with a few
+corners more here, and the reference grows an overhang by the gap to the
+part only up to a hundred corners. On a cone that is 1.2% of the dense
+lines.
+
 Of 40 random cases over twelve tree and support settings 33 came out the
 same, four had 3 to 7% more or less support, and three the reference
 refuses: a tip thinner than the support's line, which is laid here.
@@ -7386,7 +7400,8 @@ its sparse fill, as with `ensure_all`.
 
 Fixtures from `tools/make_fixture.py` on the U1 presets, against the C++
 slicer: metres of each feature, the reference's, then this engine's
-before regions were followed and after.
+before regions were followed and after; those with an enforcer, a
+blocker or paint as of 2026-12-25, at 6ebfe26d14.
 
 | Fixture | Feature | Reference | Before | After |
 | --- | --- | ---: | ---: | ---: |
@@ -7399,13 +7414,14 @@ before regions were followed and after.
 | two modifiers overlapping | inner wall / sparse | 20.85 / 21.69 | 7.44 / 14.36 | 20.85 / 21.69 |
 | height range 5-10 mm: 3 walls, 60% | inner wall / solid / sparse | 9.23 / 5.10 / 21.99 | 7.44 / 4.68 / 14.36 | 9.23 / 5.11 / 21.86 |
 | modifier, right half speeds | filament mm | 1415.9 | 1206.9 | 1416.3 |
-| mushroom, blocker, normal | support | 24.14 | 23.75 | 23.75 |
-| mushroom, blocker, tree | support / interface | 11.26 / 0.93 | 23.89 / 1.79 | 12.38 / 0.90 |
-| leaning block, enforcer, normal | support | 3.23 | 0 | 3.25 |
-| leaning block, enforcer, tree | support / interface | 2.72 / 1.48 | 0 / 0 | 3.22 / 1.00 |
-| leaning block, painted, normal | support / interface | 4.25 / 1.32 | 0 / 0 | 4.68 / 0 |
-| leaning block, painted, tree | support / interface | 6.08 / 3.25 | 0 / 0 | 5.41 / 2.20 |
-| leaning block, enforcer, `tree(manual)` | support / interface | 2.72 / 1.48 | 0 / 0 | 3.22 / 1.00 |
+| mushroom, blocker, normal | support | 24.14 | 23.75 | 24.14 |
+| mushroom, blocker, tree | support / interface | 10.72 / 0.93 | 23.89 / 1.79 | 10.71 / 0.93 |
+| leaning block, enforcer, normal | support | 3.23 | 0 | 3.26 |
+| leaning block, enforcer, tree | support / interface | 2.70 / 1.49 | 0 / 0 | 2.71 / 1.49 |
+| leaning block, enforcer, slim tree | support / interface | 2.28 / 1.37 | 0 / 0 | 2.28 / 1.37 |
+| leaning block, painted, normal | support / interface | 4.25 / 1.32 | 0 / 0 | 4.29 / 1.30 |
+| leaning block, painted, tree | support / interface | 5.98 / 3.25 | 0 / 0 | 5.25 / 3.25 |
+| leaning block, enforcer, `tree(manual)` | support / interface | 2.70 / 1.49 | 0 / 0 | 2.71 / 1.49 |
 
 Two of a shape on one plate, the second setting something for itself
 (`tools/make_fixture.py`, `second:`), against the C++ slicer at
@@ -7436,8 +7452,8 @@ layer. Left: with four walls in a narrow modifier region, sparse lines
 there are joined along the region's edge where the reference leaves
 them apart (+3.4% of sparse); travel between regions is up to a fifth
 shorter here, the order of regions within a layer being this engine's;
-painted supports come out within 11% of the reference's, the painted
-faces projected a little differently from `slice_mesh_slabs`. The
+the painted block stands on fewer branches with trees, as part of its
+paint is on an upright wall, where none is grown here. The
 reference's shipped projects with modifiers or part settings either do
 not slice in the reference from the command line (`override_paint_*`,
 `post_process_project`), stop here on a printer template variable not
