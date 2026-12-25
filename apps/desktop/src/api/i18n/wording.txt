@@ -730,6 +730,153 @@ If enabled, a dialog asks for the dimensions of a primitive shape before it is a
 Brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:54
 Adjust brim ear radius	GUI/Gizmos/GLGizmoBrimEars.cpp:68
 
+# "Edit Custom G-code" (gcode-box.js, src/api/settings/gcode_box.rs).
+Unknown placeholder "%1%"	GUI/EditGCodeDialog.cpp:363
+'{' has no matching '}'	GUI/EditGCodeDialog.cpp:364
+'}' has no matching '{'	GUI/EditGCodeDialog.cpp:365
+'[' must enclose a placeholder name, like [bed_temperature]	GUI/EditGCodeDialog.cpp:366
+Unterminated string or regular expression	GUI/EditGCodeDialog.cpp:367
+Unbalanced parentheses or brackets	GUI/EditGCodeDialog.cpp:368
+'if' has no matching 'endif'	GUI/EditGCodeDialog.cpp:369
+'%1%' has no matching 'if'	GUI/EditGCodeDialog.cpp:370
+'endif' has no matching 'if'	GUI/EditGCodeDialog.cpp:371
+No problems found	GUI/EditGCodeDialog.cpp:405
+%1% error(s), %2% warning(s). Line %3%: %4%	GUI/EditGCodeDialog.cpp:409
+Click to go to the first problem. Saving is never blocked.	GUI/EditGCodeDialog.cpp:413
+
+# "Fill bed with copies" (FillBedDialog.cpp).
+Allow rotation	GUI/FillBedDialog.cpp:134
+Compact nestles copies into whatever pocket the packer finds - denser for awkward outlines, but the result looks irregular and it is capped at a few hundred copies. Grid tiles the bed with the part's bounding box at the exact gap, tries both orientations when rotation is allowed, and skips the cells that hit an exclusion region, the wipe tower or an object already on the plate.	GUI/FillBedDialog.cpp:148
+Compact	GUI/FillBedDialog.cpp:158
+Copies: %d	GUI/FillBedDialog.cpp:349
+Distance from the front edge	GUI/FillBedDialog.cpp:220
+Estimated copies: %d	GUI/FillBedDialog.cpp:350
+Fill bed with instances	GUI/CloneDialog.cpp:55
+Fills around existing objects on this plate	GUI/FillBedDialog.cpp:240
+Grid layout will be used above %d copies.	GUI/FillBedDialog.cpp:377
+Ignore support clearance	GUI/FillBedDialog.cpp:181
+Keep every copy at least this far from all four bed edges.	GUI/FillBedDialog.cpp:198
+Keep the front edge clear	GUI/FillBedDialog.cpp:211
+Layout	GUI/FillBedDialog.cpp:155
+Let copies be turned to pack more of them in. Off keeps every copy in the template's own orientation.	GUI/FillBedDialog.cpp:138
+Minimum distance from bed edge	GUI/FillBedDialog.cpp:195
+Minimum gap between copies	GUI/FillBedDialog.cpp:124
+Printers run first-layer calibration along the front of the bed - flow dynamics purge lines, extrusion calibration patches, a purge strip - and a copy placed there collides with those extrusions even though the bed shape says the area is printable. Tick this and set how much of the front strip to keep clear. It never brings a copy closer to the front than the general edge distance above.	GUI/FillBedDialog.cpp:203
+Printing by object: the gap will be raised to the extruder clearance where it is smaller.	GUI/FillBedDialog.cpp:355
+The clear distance left between neighbouring copies, measured between their outlines. Sequential printing and tree supports may raise it to keep the extruder and the brims clear.	GUI/FillBedDialog.cpp:126
+The fill keeps copies at least a support clearance apart - 6 mm for normal supports, 24 mm for tree supports - so neighbouring supports cannot collide. Tick this to pack at exactly the gap above instead. Only safe when the copies will not actually grow supports that wide.	GUI/FillBedDialog.cpp:175
+The template's support clearance is %.1f mm, so the gap used will be at least that much. Tick "Ignore support clearance" to pack at the gap above.	GUI/FillBedDialog.cpp:367
+
+# "Color Pattern..." (color-pattern.js, src/api/settings/color_pattern.rs).
+(used in this order; the whole sequence is repeated)	GUI/HeightPatternDialog.cpp:564
+, about %.1f g of purge	GUI/HeightPatternDialog.cpp:817
+A band prints with its filament for every part of the object inside it, replacing the part's own filament. Painted faces keep their paint.	GUI/HeightPatternDialog.cpp:63
+A fixed filament	GUI/HeightPatternDialog.cpp:531
+Add filament	GUI/HeightPatternDialog.cpp:558
+Adds about %d filament changes per object	GUI/HeightPatternDialog.cpp:815
+Adds no filament changes.	GUI/HeightPatternDialog.cpp:813
+All objects on this plate (%d more)	GUI/HeightPatternDialog.cpp:621
+Apply writes every band again; use Reset in the object list to put back only these.	GUI/HeightPatternDialog.cpp:839
+Applying replaces them.	GUI/HeightPatternDialog.cpp:805
+Band height	GUI/HeightPatternDialog.cpp:492
+Click a filament below to add it	GUI/HeightPatternDialog.cpp:584
+Click to remove filament	GUI/HeightPatternDialog.cpp:585
+Color Pattern	GUI/GUI_ObjectHeightPattern.cpp:302
+Color Pattern...	GUI/GUI_Factories.cpp:1018
+Color bands of the object by height: start, band height, gap, repeat and a filament sequence	GUI/GUI_Factories.cpp:1019
+Cycle through the sequence	GUI/HeightPatternDialog.cpp:530
+Detach (keep the ranges as plain height ranges)	GUI/GUI_ObjectHeightPattern.cpp:490
+Edit Color Pattern	GUI/HeightPatternDialog.cpp:419
+Edit...	GUI/GUI_ObjectHeightPattern.cpp:487
+Edited by hand	GUI/HeightPatternDialog.cpp:826
+Enter the start, band height and gap in millimetres or in layers of this object.	GUI/HeightPatternDialog.cpp:472
+Filament gap uses	GUI/HeightPatternDialog.cpp:551
+Filament gap	GUI/HeightPatternDialog.cpp:496
+Height of the bottom of the first band, measured from the bottom of the object.	GUI/HeightPatternDialog.cpp:487
+How many times the whole filament sequence is repeated. Every repetition uses every filament in the sequence, in order, so 5 filaments repeated 3 times make 15 bands. Only the top of the object can cut the last repetition short.	GUI/HeightPatternDialog.cpp:510
+How tall each coloured band is.	GUI/HeightPatternDialog.cpp:491
+Millimetres	GUI/HeightPatternDialog.cpp:469
+Move every band edge to the nearest layer boundary, so a band starts and ends on a whole layer. The snapped values are what is stored; the live result below shows them.	GUI/HeightPatternDialog.cpp:477
+No band fits inside the object.	GUI/GUI_ObjectHeightPattern.cpp:421
+Not applied to:	GUI/GUI_ObjectHeightPattern.cpp:355
+Object's own filament	GUI/HeightPatternDialog.cpp:529
+Open the pattern's row in the object list and use Edit to pick other filaments.	GUI/GUI_ObjectHeightPattern.cpp:539
+Put the same pattern on every object on this plate. Each object gets its own copy, worked out against its own height and layers.	GUI/HeightPatternDialog.cpp:617
+Repeat sequence	GUI/HeightPatternDialog.cpp:521
+Repeat to the top	GUI/HeightPatternDialog.cpp:519
+Replace and apply	GUI/HeightPatternDialog.cpp:780
+Reset edited bands	GUI/GUI_ObjectHeightPattern.cpp:488
+Reset the patterns to the current layer height? A pattern that uses a missing filament cannot be reset and stays as it is.	GUI/GUI_ObjectHeightPattern.cpp:544
+Resetting the pattern overlaps height ranges that were added by hand. Replace them?	GUI/GUI_ObjectHeightPattern.cpp:432
+Reverse	GUI/HeightPatternDialog.cpp:566
+Sequence gap uses	GUI/HeightPatternDialog.cpp:552
+Sequence gap	GUI/HeightPatternDialog.cpp:500
+Snap to layers	GUI/HeightPatternDialog.cpp:481
+Some color patterns in this project no longer match it:	GUI/GUI_ObjectHeightPattern.cpp:537
+Start at	GUI/HeightPatternDialog.cpp:488
+The distance between the last band of one repetition of the sequence and the first band of the next (... F3 | sequence gap | F1 ...). Used instead of the filament gap at that boundary. 0 = no sequence gap.	GUI/HeightPatternDialog.cpp:499
+The distance between the top of one band and the bottom of the next one inside one pass over the filament sequence (F1 | gap | F2 | gap | F3). 0 = no filament gap.	GUI/HeightPatternDialog.cpp:495
+The objects are not all the same height: each gets the pattern worked out from its own bottom, so the bands will not line up.	GUI/HeightPatternDialog.cpp:802
+The pattern overlaps height ranges these objects already have. Replace them?	GUI/GUI_ObjectHeightPattern.cpp:324
+The start snaps from %s to %s mm to fall on a layer boundary.	GUI/HeightPatternDialog.cpp:790
+Use Edit to pick filaments the project has.	GUI/GUI_ObjectHeightPattern.cpp:423
+What this kind of gap prints with. The object's own filament writes nothing for the gaps, so it adds the fewest filament changes. "Cycle through the sequence" steps through the sequence one entry per gap (separately from the bands) and avoids the filament of the band below and above the gap when it can; with only 1-2 filaments a match cannot be avoided.	GUI/HeightPatternDialog.cpp:548
+band %d	GUI/HeightPatternDialog.cpp:831
+cut short by the top	GUI/HeightPatternDialog.cpp:328
+filament %d instead of %d	GUI/HeightPatternDialog.cpp:835
+filament %d missing	GUI/GUI_ObjectHeightPattern.cpp:136
+gap	GUI/HeightPatternDialog.cpp:831
+layer height changed	GUI/GUI_ObjectHeightPattern.cpp:138
+made for another layer height; the bands would print with the old one	GUI/GUI_ObjectHeightPattern.cpp:526
+modified	GUI/GUI_ObjectHeightPattern.cpp:134
+moved or removed	GUI/HeightPatternDialog.cpp:834
+uses filament %d, but the project has %d	GUI/GUI_ObjectHeightPattern.cpp:528
+x sequence	GUI/HeightPatternDialog.cpp:505
+
+# Support groups (support-groups.js, src/api/settings/support_groups.rs).
+%1% (modified)	GUI/SupportGroupsDialog.cpp:352
+%1% modifiers	GUI/SupportGroupsDialog.cpp:182
+%1% parts	GUI/SupportGroupsDialog.cpp:180
+1 modifier	GUI/SupportGroupsDialog.cpp:182
+1 part	GUI/SupportGroupsDialog.cpp:180
+Apply to Groups	GUI/SupportSetEditDialog.cpp:134
+Assign the selection to a named support group. On a modifier, the group's support interface is printed where the modifier covers the supported surface	GUI/GUI_Factories.cpp:2050
+Create a group named after the set and write its resolved values onto the selection	GUI/GUI_Factories.cpp:2023
+Create a support group seeded with the object's current support settings	GUI/GUI_Factories.cpp:2028
+Delete the group: its parts go back to the object's own support settings and its modifiers stop acting on supports	GUI/SupportGroupsDialog.cpp:252
+Group "%1%" asks for a soluble interface, so this whole object uses a 0 mm top Z distance.	GUI/SupportGroupsDialog.cpp:428
+Group "%1%" asks for interface filament %2%, which is not loaded on this printer.	GUI/SupportGroupsDialog.cpp:432
+Group "%1%" references a support set that is not on this machine. Its values still apply - they live on the parts.	GUI/SupportGroupsDialog.cpp:424
+Groups	GUI/Tab.cpp:5152
+Interface filament	GUI/SupportGroupsDialog.cpp:211
+Interface layer count is object-wide for classic tree supports; use organic trees or normal supports for per-group interface layers.	GUI/SupportGroupsDialog.cpp:439
+Interface layers	GUI/SupportGroupsDialog.cpp:213
+Interface spacing	GUI/SupportGroupsDialog.cpp:215
+Load an object first: support groups are made from an object's parts.	GUI/Tab.cpp:5064
+Make a new group out of the parts or modifiers selected in the object list	GUI/SupportGroupsDialog.cpp:246
+Members	GUI/SupportGroupsDialog.cpp:210
+Name and edit this object's support groups	GUI/GUI_Factories.cpp:2470
+New group from support set	GUI/GUI_Factories.cpp:2022
+New group	GUI/GUI_Factories.cpp:2027
+None (object settings)	GUI/GUI_Factories.cpp:1974
+On Save, also update every support group that uses this set	GUI/SupportSetEditDialog.cpp:141
+Open the Support groups window for the selected object	GUI/Tab.cpp:5153
+Open the Support groups window for this object	GUI/GUI_Factories.cpp:2042
+Put the selection in the support group "%1%"	GUI/GUI_Factories.cpp:1986
+Re-apply set	GUI/SupportGroupsDialog.cpp:254
+Rename the selected group; you can also edit the name in the list	GUI/SupportGroupsDialog.cpp:249
+Saved changes to "%1%" and applied them to the groups that use it.	GUI/Tab.cpp:5019
+Select members	GUI/SupportGroupsDialog.cpp:257
+Select this group's parts and modifiers in the object list	GUI/SupportGroupsDialog.cpp:258
+Support group	GUI/GUI_Factories.cpp:1961
+Support groups of "%1%". A group's values live on its parts, so the project keeps them; the name is only a label.	GUI/SupportGroupsDialog.cpp:363
+Support groups	GUI/SupportGroupsDialog.cpp:100
+Support groups...	GUI/GUI_Factories.cpp:2041
+Take the selection out of its support group: parts follow the object's own support settings again, and a modifier stops acting on supports	GUI/GUI_Factories.cpp:1975
+This object already has a group called "%1%".	GUI/SupportGroupsDialog.cpp:483
+This object is gone. Close this window and open it again from another object.	GUI/SupportGroupsDialog.cpp:286
+Write the saved support set of the same name onto this group's parts again	GUI/SupportGroupsDialog.cpp:255
+
 # Support sets (support-sets.js, src/api/settings/support_sets.rs).
 No soluble filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:140
 No %1% filament is loaded; the support interface will use the current filament.	libslic3r/SupportSet.cpp:155
@@ -853,6 +1000,44 @@ Measure the angle limit against the face you pressed on instead of against each 
 Relative to seed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:251
 Keep existing paint	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:254
 Only paint unpainted areas and leave other colours as they are. Faces painted completely in another colour stop the spread; a painted line thinner than one mesh triangle does not.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:255
+# "Airbrush" in "Color Painting" (ui/paint.js, api/paint/spray.rs).
+The airbrush sprays at most %1% different filaments per part. Erase one of them first, or pick a filament this part already uses.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:477
+Speck size, on every face. A %1% mm nozzle prints specks of about %2% mm or more cleanly; finer specks may merge or pit the surface.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1777
+Painted for a %1% mm nozzle; the selected printer has %2% mm.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1781
+Printer Nozzle Diameter	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1747
+Airbrush	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1073
+Auto (%1% mm)	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1735
+Seed	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:270
+Hardness	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:267
+How sharp the edge of the spray is: 0 fades out from the centre, 1 is an even disc.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1711
+How much colour one pass lays down. Holding still or going over an area again builds it up.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1718
+Grain	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:269
+Finer than a %1% mm nozzle prints cleanly	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1786
+The nozzle the grain is chosen for. Auto uses the selected printer. Pick another diameter when you paint the model for a different printer; it is saved with the part. Slicing always uses the real nozzle and warns when the grain is finer than it prints.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1749
+Mix steps on walls	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1788
+Smooth fades on walls and slopes print as layer-alternating mixed filaments (25/50/75%) when the project has matching ones. Tops and bottoms always get specks only.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1791
+A new random pattern of specks for the same spray.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1811
+Reroll	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1805
+This part's mesh changed since its last airbrush bake.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1829
+This part's paint was edited in an older version, so the bake cannot keep those edits.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1830
+Cancel what has not been baked yet	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:272
+Erase spray	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:265
+Hold or drag left mouse button	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:262
+Spray	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:263
+Reset to spray	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1831
+Bake the spray again. Edits made with other tools where the spray reaches are replaced; edits elsewhere stay.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1837
+Edits made with other tools (fill, brush, eraser...) where the spray reaches are kept when the spray is baked; only new spray strokes go on top of them. This bakes the spray again and replaces those edits; edits elsewhere stay.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1877
+Discard spray	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1841
+Drop the spray that has not been baked yet and leave the paint as it is.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1846
+Baking...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1815
+%ld h %02ld min	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:158
+%ld min	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:157
+Filament changes, purge and swap time this object's paint adds, estimated after each bake.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1891
+%1%%% of the sprayed area is above %2%%% coverage, where specks merge into a tone.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1894
+The printer profile has no load/unload time; 60 s per change is assumed.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1898
+%1% changes, ~%2% g purge, ~%3% swapping	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1888
+Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
+Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:260
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -1183,3 +1368,32 @@ The number of the filament of each layer in turn, such as 1112. Numbers of two d
 # (src/api/paint/overhang_rule.rs): the C++'s words go on to name "By layer
 # (before slicing)", which is not here.
 Not shown by a face angle: bridges, sharp tails, overhangs dropped for being small, supports from the build plate only and convex corners.
+# A support group with modifiers (src/api/settings/support_groups.rs).
+Group "%1%" has modifiers, which do not act on supports here yet: what they cover keeps the support settings of its part.
+# "Color Pattern..." (src/api/settings/color_pattern.rs): what the C++ says in
+# libslic3r, where nothing is translated, and what it puts together from pieces.
+%1% bands
+%1% x %2% filaments
+1 band
+Adds about 1 filament change per object
+Color Pattern (filaments: %1%, bands: %2%)
+Filament %1% is not in the project (%2% filaments).
+Filament numbers start at 1.
+Overlaps existing height ranges: %1%.
+Pick at least one filament for the sequence.
+Pick the filament the gaps use.
+Pick the filament the sequence gap uses.
+The band height must be above zero.
+The filament gap cannot be negative.
+The layer height must be above zero.
+The object has no height.
+The repeat count must be at least 1.
+The sequence gap cannot be negative.
+The start cannot be negative.
+bands too thin for the layers left out: %1%
+last band cut short by the top of the object
+last repeat cut off at the object top after filament %1% (of %2% planned bands)
+other settings
+An object made by a cut cannot fill the plate.
+An object that is not printable cannot fill the plate.
+There is no room for another copy on this plate.

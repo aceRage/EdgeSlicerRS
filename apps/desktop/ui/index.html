@@ -505,6 +505,44 @@
   </form>
 </dialog>
 
+<!-- Copies: "Clone" and "Fill bed with copies" (laying-out.js). -->
+<dialog id="clone-dialog" aria-labelledby="clone-title">
+  <form id="clone-form" method="dialog">
+    <h2 id="clone-title">Clone</h2>
+    <label class="fill-row"><span>Number of copies:</span><input type="number" id="clone-count" min="1" max="1000" step="1" value="1"></label>
+    <label class="tick"><input type="checkbox" id="clone-arrange"><span>Auto arrange plate after cloning</span></label>
+    <div class="row end">
+      <button type="button" id="clone-fill" class="aside" title="Fill bed with instances">Fill</button>
+      <button type="submit" class="primary">OK</button>
+      <button type="button" id="clone-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="fill-dialog" aria-labelledby="fill-title">
+  <form id="fill-form" method="dialog">
+    <h2 id="fill-title">Fill bed with copies</h2>
+    <p class="edit-hint" id="fill-name"></p>
+    <div class="fill-fields">
+      <label class="fill-row" title="The clear distance left between neighbouring copies, measured between their outlines. Sequential printing and tree supports may raise it to keep the extruder and the brims clear."><span>Minimum gap between copies</span><span class="unit"><input type="text" id="fill-gap" inputmode="decimal" autocomplete="off" spellcheck="false"> mm</span></label>
+      <label class="tick" title="The fill keeps copies at least a support clearance apart - 6 mm for normal supports, 24 mm for tree supports - so neighbouring supports cannot collide. Tick this to pack at exactly the gap above instead. Only safe when the copies will not actually grow supports that wide."><input type="checkbox" id="fill-ignore"><span>Ignore support clearance</span></label>
+      <label class="fill-row" title="Compact nestles copies into whatever pocket the packer finds - denser for awkward outlines, but the result looks irregular and it is capped at a few hundred copies. Grid tiles the bed with the part's bounding box at the exact gap, tries both orientations when rotation is allowed, and skips the cells that hit an exclusion region, the wipe tower or an object already on the plate."><span>Layout</span><select id="fill-layout" aria-label="Layout"><option value="compact">Compact</option><option value="grid">Grid</option></select></label>
+      <label class="tick" title="Let copies be turned to pack more of them in. Off keeps every copy in the template's own orientation."><input type="checkbox" id="fill-rotate"><span>Allow rotation</span></label>
+      <label class="fill-row" title="Keep every copy at least this far from all four bed edges."><span>Minimum distance from bed edge</span><span class="unit"><input type="text" id="fill-edge" inputmode="decimal" autocomplete="off" spellcheck="false"> mm</span></label>
+      <label class="tick" title="Printers run first-layer calibration along the front of the bed - flow dynamics purge lines, extrusion calibration patches, a purge strip - and a copy placed there collides with those extrusions even though the bed shape says the area is printable. Tick this and set how much of the front strip to keep clear. It never brings a copy closer to the front than the general edge distance above."><input type="checkbox" id="fill-keep-front"><span>Keep the front edge clear</span></label>
+      <label class="fill-row" title="Printers run first-layer calibration along the front of the bed - flow dynamics purge lines, extrusion calibration patches, a purge strip - and a copy placed there collides with those extrusions even though the bed shape says the area is printable. Tick this and set how much of the front strip to keep clear. It never brings a copy closer to the front than the general edge distance above."><span>Distance from the front edge</span><span class="unit"><input type="text" id="fill-front" inputmode="decimal" autocomplete="off" spellcheck="false"> mm</span></label>
+    </div>
+    <div class="fill-said" aria-live="polite">
+      <strong id="fill-copies"></strong>
+      <p class="edit-hint">Fills around existing objects on this plate</p>
+      <div class="warned" id="fill-warnings"></div>
+    </div>
+    <div class="row end">
+      <button type="submit" class="primary">Fill</button>
+      <button type="button" id="fill-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="confirm">
   <form method="dialog">
     <h2 id="confirm-title"></h2>

@@ -12,7 +12,7 @@ use super::config::TreeConfig;
 use super::element::{AreaIncrease, Element, State};
 use super::geometry::{
     MITER, Polys, area, diff_near, extent, intersection, intersection_near, move_inside_if_outside,
-    offset, safe_offset_inc, safe_union, simplify, tiny_area, union2,
+    offset, safe_offset_inc, safe_union, tiny_area, union2,
 };
 use super::volumes::{Avoidance, Volumes};
 use crate::SupportError;
@@ -101,12 +101,9 @@ fn increase_single_area(
                 1,
             )?;
         }
-        if settings.no_error {
-            // The reference simplifies here and drops the result
-            // (`polygons_simplify` returns a copy); the simplification is
-            // plainly meant, as round offsets add many vertices.
-            increased = simplify(&increased, edge_geom::scaled(0.025))?;
-        }
+        // The reference calls `polygons_simplify` here and drops what it
+        // returns, so its areas stay whole. Thinned by 0.025 mm on every
+        // layer they shrink, and branches meet lower down.
         increased
     } else {
         parent.area.clone()
@@ -1147,6 +1144,13 @@ mod tests {
         let together = carried(&[0.0, 9.0], 0);
         assert_eq!(together[meet + 1].len(), 2);
         assert_eq!(together[meet].len(), 1);
+
+        // Where a tip alone may be a layer down is a circle about it, whole:
+        // thinned by 0.025 mm eight corners were left of it, and its area
+        // was that of a circle 0.210 mm in radius.
+        let round = area(&left[top - 1][0].area) * 1e-12;
+        let across = (round / std::f64::consts::PI).sqrt();
+        assert!((0.215..0.22).contains(&across), "{across}");
 
         // Three dense layers a tip had no room for are its branch's
         // topmost: none, one and two dense ones over them, and none of the

@@ -11,7 +11,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use edge_3mf::{LayerRange, ObjectKept, PartKept, PartKind};
+use edge_3mf::{HeightPattern, LayerRange, ObjectKept, PartKept, PartKind};
 
 use super::{Model, ModelObject, Shape, refused};
 use crate::{Bed, Failure};
@@ -41,6 +41,14 @@ impl ModelObject {
         self.kept
             .as_deref()
             .map(ObjectKept::layer_ranges)
+            .unwrap_or_default()
+    }
+
+    /// The object's records of "Color Pattern...".
+    pub fn height_patterns(&self) -> &[HeightPattern] {
+        self.kept
+            .as_deref()
+            .map(ObjectKept::height_patterns)
             .unwrap_or_default()
     }
 }
@@ -158,9 +166,8 @@ impl Model {
     /// a top above its bottom, and none overlaps another: the reference
     /// takes a range typed over another's place in its stead and lets
     /// ranges overlap (GUI_ObjectList.cpp `edit_layer_range`), which this
-    /// refuses. A project whose file has the reference's height colour
-    /// patterns keeps its ranges as the file has them: those patterns'
-    /// bands are ranges this app does not tell apart.
+    /// refuses. A range of a "Color Pattern..." changed here is one changed
+    /// by hand to its pattern ([`crate::pattern_edits`]).
     pub fn set_height_ranges(
         &mut self,
         bed: Option<&Bed>,
@@ -168,15 +175,6 @@ impl Model {
         mut ranges: Vec<LayerRange>,
     ) -> Result<(), Failure> {
         let at = self.object_at(object)?;
-        if self
-            .kept
-            .as_deref()
-            .is_some_and(edge_3mf::Kept::has_height_patterns)
-        {
-            return Err(refused(
-                "the project has height colour patterns (\"Color Pattern...\"), whose bands are height ranges: its height ranges are kept as the file has them",
-            ));
-        }
         for range in &ranges {
             if !(range.min_z.is_finite() && range.max_z.is_finite()) || range.min_z < 0.0 {
                 return Err(refused("Invalid numeric."));

@@ -76,6 +76,8 @@ pub enum Warning {
     /// Sparse infill of many short turns laid at an acceleration that may
     /// make the printer vibrate.
     Vibrates(edge_gcode::Vibrates),
+    /// Parts that place seams that could not be followed to the letter.
+    PreciseSeam(edge_gcode::SeamTroubles),
 }
 
 /// What of its motion a printer is asked too much of.
@@ -260,6 +262,37 @@ impl Warning {
                         &edge_gcode::VIBRATES_FROM.to_string(),
                         &tr("Cross Hatch"),
                     ],
+                )
+            }
+            // SeamPlacer.cpp `precise_seam_warning_message`.
+            Self::PreciseSeam(found) => {
+                let said: Vec<String> = [
+                    (
+                        found.several,
+                        "multiple intersections with a perimeter detected",
+                    ),
+                    (
+                        found.through,
+                        "modifier fully crosses the printable perimeter",
+                    ),
+                    (
+                        found.hollow,
+                        "modifier shape is not solid (has holes inside) and was ignored",
+                    ),
+                    (
+                        found.around,
+                        "perimeter is fully contained inside modifier and was ignored",
+                    ),
+                ]
+                .into_iter()
+                .filter(|(so, _)| *so)
+                .map(|(_, text)| tr(text))
+                .collect();
+                format!(
+                    "{}: {}. {}",
+                    tr("Precise Seam"),
+                    said.join("; "),
+                    tr("Seam placement may differ from expected.")
                 )
             }
         }

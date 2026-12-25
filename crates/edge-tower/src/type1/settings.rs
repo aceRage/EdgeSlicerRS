@@ -100,6 +100,10 @@ pub struct Filament {
     /// How long the nozzle travels back over the ramming lines after it
     /// (`filament_ramming_travel_time`, `_nc`), in seconds.
     pub ramming_travel_time: (f32, f32),
+    /// `filament_idle_travel_cooling_enabled`: where rack hotends count as
+    /// extruders and it rams nothing, its nozzle cools on the way over the
+    /// tower instead of being turned off.
+    pub idle_travel_cooling: bool,
     /// The temperature the nozzle put away is cooled to while it rams
     /// (`filament_pre_cooling_temperature`, `_nc`, with
     /// `enable_pre_heating`; 0 for none), and how long that takes on each
@@ -140,6 +144,9 @@ pub struct Settings {
     pub line_width: f32,
     /// `prime_tower_line_width` as set (0: from each nozzle's diameter).
     pub tower_line_width: f32,
+    /// Its filaments' nozzles are of several sizes and lay it in slabs, each
+    /// at its own width (`set_multi_diameter_print`); set by the print.
+    pub slabs: Option<super::merge::Slabs>,
     /// `wipe_tower_filament`, from 1; 0 for none.
     pub wall_filament: usize,
     /// `prime_tower_infill_gap`, as a share of a line width (1.5 = 150%).
@@ -205,6 +212,17 @@ pub struct Settings {
     /// `prime_tower_side_scrape`: the nozzle scrapes on the tower's side
     /// before a purge (Bambu Studio 2.9.1's, set by the H3C's presets).
     pub side_scrape: Option<super::SideScrape>,
+    /// The slower end of each visit, on a printer whose rack hotends count
+    /// as extruders (`prime_tower_tail_slowdown_volume`,
+    /// `prime_tower_tail_speed_factor`); none where that is as fast.
+    pub tail: Option<super::Tail>,
+    /// Such a printer's tower goes as fast as the machine
+    /// (`machine_max_speed_x`, `_y`, the lower), in mm/min, and not
+    /// `wipe_tower_max_purge_speed`.
+    pub machine_max_speed: f32,
+    /// How fast each extruder's nozzle cools, in °C a second
+    /// (`hotend_cooling_rate`).
+    pub cooling_rates: Vec<f32>,
     /// Any of Edge's own tower interface options is on
     /// (`wipe_tower_interface_temp`, `wipe_tower_interface_run_in` with the
     /// wall gap, `wipe_tower_interface_extra_prime`;
@@ -216,7 +234,7 @@ pub struct Settings {
     /// (`wipe_tower_type` `type1`) primes `prime_volume` on every change.
     pub bambu: bool,
     /// How many nozzles the printer has (`nozzle_diameter`), and whether
-    /// each rack hotend counts as an extruder (`handle_hotend_as_extruder`).
+    /// each rack hotend counts as an extruder ([`hotend_as_extruder`]).
     pub nozzles: usize,
     pub hotend_as_extruder: bool,
     /// A printer with a nozzle rack (`extruder_max_nozzle_count` above
@@ -248,7 +266,7 @@ pub struct Settings {
 /// more than one nozzle, or whose rack hotends count as extruders. Nothing
 /// reads it on a single-nozzle Bambu printer or the H2S.
 pub fn interface_features_supported(config: &Config) -> Result<bool, ConfigError> {
-    Ok(config.flag("handle_hotend_as_extruder")?.unwrap_or(false)
+    Ok(config.hotends_as_extruders()?
         || config
             .texts("nozzle_diameter")
             .is_some_and(|nozzles| nozzles.len() > 1))
@@ -568,6 +586,9 @@ impl Settings {
             list("filament_pre_cooling_temperature_nc")?,
         );
         let pre_heating = flag("enable_pre_heating", false)?;
+        let idle_cooling = (config.texts("filament_idle_travel_cooling_enabled"))
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
         let cooling_rates: Vec<f32> = list("hotend_cooling_rate")?
             .into_iter()
             .map(|rate| rate.filter(|r| r.is_finite()).unwrap_or(0.0) as f32)
@@ -720,6 +741,8 @@ impl Settings {
                     (at(&ramming_travel.0, index, 0.0) as f32).max(0.0),
                     (at(&ramming_travel.1, index, 0.0) as f32).max(0.0),
                 ),
+                idle_travel_cooling: (idle_cooling.get(index).or(idle_cooling.first()))
+                    .is_none_or(|on| on.trim() == "1"),
                 precool_target: (
                     if pre_heating { targets.0 } else { 0 },
                     if pre_heating { targets.1 } else { 0 },
@@ -754,6 +777,16 @@ impl Settings {
             && (flag("wipe_tower_interface_temp", false)?
                 || (flag("wipe_tower_interface_run_in", false)? && wall_gap)
                 || flag("wipe_tower_interface_extra_prime", false)?);
+        let hotends = config.hotends_as_extruders()?;
+        let tail = super::Tail {
+            volume: (number("prime_tower_tail_slowdown_volume", 10.0)? as f32).max(0.0),
+            factor: match config.float_or_percent("prime_tower_tail_speed_factor")? {
+                Some(FloatOrPercent::Percent(share) | FloatOrPercent::Value(share)) => {
+                    (share as f32 / 100.0).clamp(0.1, 1.0)
+                }
+                None => 1.0,
+            },
+        };
         let mut settings = Self {
             x: placed("wipe_tower_x", 15.0)? as f32,
             y: placed("wipe_tower_y", 220.0)? as f32,
@@ -762,6 +795,7 @@ impl Settings {
             nozzle_diameter,
             line_width,
             tower_line_width,
+            slabs: None,
             wall_filament: forced,
             infill_gap,
             framework: flag("prime_tower_enable_framework", false)?,
@@ -806,7 +840,12 @@ impl Settings {
                 .or(config.text("printer_settings_id"))
                 .is_some_and(|name| name.starts_with("Bambu Lab")),
             nozzles: nozzles.len().max(1),
-            hotend_as_extruder: flag("handle_hotend_as_extruder", false)?,
+            hotend_as_extruder: hotends,
+            tail: (hotends && tail.factor < 1.0).then_some(tail),
+            machine_max_speed: first_of("machine_max_speed_x", 500.0)?
+                .min(first_of("machine_max_speed_y", 500.0)?) as f32
+                * 60.0,
+            cooling_rates: (0..extruders).map(cooling_rate).collect(),
             speed_backup: list("extruder_max_nozzle_count")?
                 .iter()
                 .any(|count| count.is_some_and(|count| count > 1.0))
@@ -944,7 +983,32 @@ impl Settings {
         }
     }
 
-    /// The filament's block, by its category (WipeTower.hpp
+    /// The block a filament purges into: its category, and in slabs its
+    /// nozzle's size besides (`get_gap_key`).
+    pub fn group_key(&self, filament: usize) -> i32 {
+        let category = self.category(filament);
+        match &self.slabs {
+            Some(_) => super::merge::block_key(category, self.nozzle_of(filament)),
+            None => category,
+        }
+    }
+
+    /// The adhesiveness category of a block's key (`block_key_category`).
+    pub(crate) fn key_category(&self, key: i32) -> i32 {
+        match self.slabs {
+            Some(_) => key >> 10,
+            None => key,
+        }
+    }
+
+    /// Whether the tower is laid in slabs (`merged_fill_active`): one laid
+    /// on every layer, or sunk where nothing changes, is not.
+    pub(crate) fn merging(&self) -> Option<&super::merge::Slabs> {
+        (self.slabs.as_ref())
+            .filter(|_| !self.skip_sparse && !self.smooth_timelapse && self.time_loops.is_none())
+    }
+
+    /// The filament's adhesiveness category (WipeTower.hpp
     /// `get_filament_category`).
     pub fn category(&self, filament: usize) -> i32 {
         self.filaments.get(filament).map_or(0, |own| own.category)

@@ -135,7 +135,10 @@
 
     const ok = el('button', { type: 'button', className: 'primary', textContent: t('Save'), title: t('Write these values back to this support set') });
     const cancel = el('button', { type: 'button', textContent: t('Cancel') });
+    // Ticked each time the window opens.
+    const groups = el('input', { type: 'checkbox', checked: true });
     dialog.append(el('h2', { id: 'set-title', textContent: set.title }), body,
+      el('label', { className: 'edit-check', title: t('On Save, also update every support group that uses this set') }, groups, t('Apply to Groups')),
       el('div', { className: 'dialog-foot' }, el('div', { className: 'grow' }, error), ok, cancel));
     document.body.append(dialog);
     for (const select of selects) listbox(select);
@@ -150,14 +153,22 @@
       dialog.showModal();
     });
     dialog.remove();
-    return said ? { values, filament } : null;
+    return said ? { values, filament, apply: groups.checked } : null;
   }
 
   async function edit() {
     const name = chosen();
     const set = await call('support_set', { ...project(), name });
     const change = await edited(set);
-    if (change) take(await call('support_set_change', { name, ...change }), name);
+    if (!change) return;
+    const answer = await call('support_set_change', { ...project(), name, ...change });
+    take(answer, name);
+    // "Apply to Groups": one step of the history.
+    if (answer.applied) {
+      const made = await window.EdgeGL.edit.commit({ op: 'support_group_apply', name });
+      if (made) note(made.note || answer.applied, Boolean(made.note));
+    }
+    window.SupportGroups.reread();
   }
 
   window.SupportSets = {
@@ -178,11 +189,17 @@
         edit: tool(ICONS.edit, t('Edit the selected support set. The current project is not changed.'), edit),
         save: tool(ICONS.save, t('Save the current support settings as a support set'), save),
         remove: tool(ICONS.remove, t('Delete the selected support set'), remove),
+        groups: el('button', { type: 'button', textContent: t('Groups'), title: t('Open the Support groups window for the selected object') }),
         note: el('p', { className: 'set-note', hidden: true }),
       };
       parts.note.setAttribute('role', 'status');
       select.addEventListener('change', () => { note(''); buttons(); });
-      const row = el('div', { className: 'set-row' }, select, parts.apply, parts.edit, parts.save, parts.remove);
+      parts.groups.addEventListener('click', () => {
+        const object = window.SupportGroups.likely();
+        note(object === null ? t('Load an object first: support groups are made from an object\'s parts.') : '', true);
+        if (object !== null) window.SupportGroups.show(object);
+      });
+      const row = el('div', { className: 'set-row' }, select, parts.apply, parts.edit, parts.save, parts.remove, parts.groups);
       parts.box = el('div', { className: 'support-set process-page' }, el('h3', { textContent: t('Support set'), title: t('A saved set of support settings. Applying one copies its values into the current process settings, which then show as modified.') }), row, parts.note);
       listbox(select);
       parts.asked = false;

@@ -2,10 +2,12 @@ use std::collections::VecDeque;
 
 use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
 
-use super::contacts::{corners, evenly};
+use super::contacts::{corners, evenly, turned_grid};
 use super::draw::{Body, Drawn, hold_holes};
 use super::nodes::{Node, Nodes, Rules, crosses, middle_of, smooth, spanning_tree};
 use super::space::{along, move_out, onto};
+use crate::tree::overhangs::detect_typed;
+use crate::{Annotations, Job, SupportSettings};
 
 fn at(x: f64, y: f64) -> Point2 {
     Point2::from_mm(x, y)
@@ -206,4 +208,47 @@ fn a_hole_goes_on_down_in_the_body_under_it() {
         // The corners are cut a hair.
         assert!((area(layer) - wanted).abs() < 0.05, "{}", area(layer));
     }
+}
+
+/// `generate_contact_points`: the grid's steps are in whole units, so that
+/// neighbours are as far apart to the last one as they are there.
+#[test]
+fn the_grid_of_tips_is_in_whole_units() {
+    let half = 15_000_000;
+    let grid = turned_grid([-half, -half, half, half], 5_000_000);
+    // Half the turned box is 19 526 856.7 units, which are cut to whole ones.
+    assert_eq!((grid[0].x, grid[0].y), (-9_900_243, -14_275_003));
+    assert_eq!((grid[1].x, grid[1].y), (-11_773_276, -9_639_084));
+}
+
+/// `detect_overhangs`: the overhangs are clipped once more where bridges may
+/// be of some length, and a hole's outline then begins a corner further on.
+#[test]
+fn tips_round_a_post_begin_where_the_last_clipping_leaves_off() {
+    let (post, cap) = (vec![square(10.0)], vec![square(30.0)]);
+    let slices: Vec<&[ExPolygon]> = vec![&post, &post, &post, &cap];
+    let start = |max_bridge_length: f64| {
+        let settings = SupportSettings {
+            enabled: true,
+            max_bridge_length,
+            ..SupportSettings::default()
+        };
+        let job = Job {
+            slices: &slices,
+            first_layer_height: 0.2,
+            layer_height: 0.2,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            bed: None,
+            annotations: &Annotations::default(),
+            raft: None,
+            nozzles: None,
+        };
+        let held = detect_typed(&job).unwrap();
+        held[3].areas[0].holes[0].points[0]
+    };
+    let (clipped, plain) = (start(10.0), start(0.0));
+    assert_eq!((clipped.x, clipped.y), (-5_332_856, -5_137_873));
+    assert_eq!((plain.x, plain.y), (-5_137_873, -5_332_856));
 }

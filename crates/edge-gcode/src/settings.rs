@@ -394,6 +394,11 @@ pub struct PrintSettings {
 
     pub nozzle_temperature: f64,
     pub nozzle_temperature_initial_layer: f64,
+    /// Where a nozzle the first layer is too thin for lays its first lines as
+    /// a slab on the bed: the layer's top, in mm, that slab is laid on. Up to
+    /// it the filament prints as on the first layer (GCode.cpp
+    /// `m_bed_slab_top_z`); 0 for one that has the first layer alone.
+    pub first_phase: f64,
     /// Absent when the settings name no bed type this engine knows.
     pub bed_temperature: Option<f64>,
     pub bed_temperature_initial_layer: Option<f64>,
@@ -456,6 +461,9 @@ pub struct PrintSettings {
     /// empty where the tools have one fan between them, or the firmware
     /// sees to it.
     pub tool_part_fans: Vec<(String, bool)>,
+    /// One tool for everything, or a copy laid by a second head
+    /// (`print_mode`); none for "Multi".
+    pub print_mode: Option<crate::print_mode::ModePrint>,
     /// Whether this filament has the chamber heated to its
     /// `chamber_temperature`, in °C, before the start G-code and the heater
     /// put off at the end (GCode.cpp `_do_export`; the print takes the
@@ -569,6 +577,11 @@ pub struct PrintSettings {
     pub change_filament_gcode: Option<String>,
     /// How far a filament is pulled back when its tool is put away.
     pub retract_length_toolchange: f64,
+    /// For PVA where rack hotends count as extruders: the printer's own
+    /// `retract_length_toolchange` and `retract_restart_extra_toolchange`,
+    /// which it is changed with in a hotend it shares
+    /// ([`crate::two_nozzles::Paths`]).
+    pub change_in_shared_hotend: Option<[f64; 2]>,
     /// The firmware pulls the filament back and gives it back by itself
     /// (`use_firmware_retraction`): the two commands for it.
     pub firmware_retraction: Option<[&'static str; 2]>,
@@ -684,7 +697,8 @@ pub struct PrintSettings {
     /// (`time_lapse_gcode`; GCode.cpp `process_layer`).
     pub time_lapse: Option<(String, Timelapse)>,
     /// The idle nozzle's pre-cooling and pre-heating of a Bambu Lab printer
-    /// of two nozzles (`enable_pre_heating`; GCode/PreCoolingInjector.cpp):
+    /// of two nozzles, or of a rack whose hotends count as extruders
+    /// (`enable_pre_heating`; GCode/PreCoolingInjector.cpp):
     /// done where the plate's filaments are grouped onto its nozzles.
     pub pre_heating: Option<crate::pre_heating::PreHeating>,
     /// How many tools the printer has.
@@ -961,6 +975,7 @@ impl Default for PrintSettings {
             prices: true,
             nozzle_temperature: 200.0,
             nozzle_temperature_initial_layer: 200.0,
+            first_phase: 0.0,
             bed_temperature: None,
             bed_temperature_initial_layer: None,
             wall_order: WallOrder::InnerOuter,
@@ -987,6 +1002,7 @@ impl Default for PrintSettings {
             manual_filament_change: false,
             part_fan_floor: 0,
             tool_part_fans: Vec::new(),
+            print_mode: None,
             activate_chamber_temp_control: false,
             chamber_temperature: 0.0,
             chamber_controlled: true,
@@ -1034,6 +1050,7 @@ impl Default for PrintSettings {
             filament_end_gcode: None,
             change_filament_gcode: None,
             retract_length_toolchange: 10.0,
+            change_in_shared_hotend: None,
             firmware_retraction: None,
             standby_temperature_delta: None,
             idle_temperature: None,
@@ -1622,7 +1639,10 @@ impl PrintSettings {
         let adapts = first_text("filament_adaptive_volumetric_speed")
             .is_some_and(|text| text.trim() != "nil")
             && flag("filament_adaptive_volumetric_speed", false)?;
-        let wait_dip = if even.is_some() && !bambu {
+        // Both heads would have to cool for a copy, and nothing is known of
+        // the second (GCode.cpp `consistent_layer_time_dip`).
+        let print_mode = crate::print_mode::ModePrint::of(settings)?;
+        let wait_dip = if even.is_some() && !bambu && print_mode.is_none() {
             let rate = |key: &str| -> Result<f64, ConfigError> {
                 let rates = settings.floats(key)?.unwrap_or_default();
                 Ok((rates.get(index).or(rates.last()).copied().flatten()).unwrap_or(0.0))
@@ -2023,6 +2043,7 @@ impl PrintSettings {
             filament_cost: number("filament_cost", 0.0)?,
             prices: true,
             nozzle_temperature: number("nozzle_temperature", defaults.nozzle_temperature)?,
+            first_phase: 0.0,
             nozzle_temperature_initial_layer: number(
                 "nozzle_temperature_initial_layer",
                 defaults.nozzle_temperature_initial_layer,
@@ -2110,7 +2131,12 @@ impl PrintSettings {
             },
             manual_filament_change: flag("manual_filament_change", false)?,
             part_fan_floor,
-            tool_part_fans: tool_part_fans(settings, index),
+            // One tool alone has nothing to hand over (CoolingBuffer.cpp).
+            tool_part_fans: match print_mode {
+                Some(_) => Vec::new(),
+                None => tool_part_fans(settings, index),
+            },
+            print_mode,
             activate_chamber_temp_control: flag("activate_chamber_temp_control", false)?,
             chamber_temperature: number("chamber_temperature", 0.0)?,
             chamber_controlled: flag("support_chamber_temp_control", true)?,
@@ -2227,6 +2253,29 @@ impl PrintSettings {
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
             )?,
+            change_in_shared_hotend: {
+                let kind = (settings.texts("filament_type"))
+                    .and_then(|kinds| kinds.get(index).or(kinds.last()));
+                let printers = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                    let list = listed.floats(key)?.unwrap_or_default();
+                    Ok(list
+                        .get(index)
+                        .or(list.last())
+                        .copied()
+                        .flatten()
+                        .unwrap_or(default))
+                };
+                match kind.is_some_and(|kind| kind == "PVA") && settings.hotends_as_extruders()? {
+                    true => Some([
+                        printers(
+                            "retract_length_toolchange",
+                            defaults.retract_length_toolchange,
+                        )?,
+                        printers("retract_restart_extra_toolchange", 0.0)?,
+                    ]),
+                    false => None,
+                }
+            },
             firmware_retraction: match (
                 settings.flag("use_firmware_retraction")?.unwrap_or(false),
                 settings.text("gcode_flavor"),
@@ -2386,7 +2435,7 @@ impl PrintSettings {
                 .collect(),
             tower_interface: TowerInterface {
                 features: settings.flag("enable_tower_interface_features")? == Some(true)
-                    && (settings.flag("handle_hotend_as_extruder")? == Some(true)
+                    && (settings.hotends_as_extruders()?
                         || settings.texts("nozzle_diameter").map_or(0, <[String]>::len) > 1),
                 purge_volume: number("filament_tower_interface_purge_volume", 20.0)?,
                 print_temperature: {
@@ -2544,7 +2593,8 @@ fn physical_nozzle_properties(settings: &Settings) -> Option<String> {
 
 impl PrintSettings {
     /// Whether the idle nozzle is pre-cooled and pre-heated: on a Bambu Lab
-    /// printer of two nozzles with `enable_pre_heating`, where the plate's
+    /// printer of two nozzles, or of a rack whose hotends count as
+    /// extruders, with `enable_pre_heating`, where the plate's
     /// filaments were grouped onto the nozzles (PreCoolingInjector.cpp
     /// `pre_cooling_active`).
     pub(crate) fn pre_heats(&self) -> bool {
@@ -3198,6 +3248,9 @@ pub struct NozzleMap {
     /// the templates read them ("0.6", "TPU High Flow"), by its number;
     /// empty where each extruder has one nozzle.
     pub rack: Vec<(String, String)>,
+    /// Every hotend of the rack keeps a filament of its own and counts as an
+    /// extruder (`handle_hotend_as_extruder`, the H3C and P3C).
+    pub hotends: bool,
 }
 
 impl NozzleMap {
@@ -3832,6 +3885,20 @@ mod tests {
         let one = Settings::from_json(one).unwrap();
         let own = PrintSettings::fine_detail_of(&one, Some(0.2)).unwrap();
         assert!((own.unwrap().0 - 0.17).abs() < 1e-9);
+    }
+
+    /// A gap in percent is of the nozzle that lays the wall, not of the
+    /// entry of `nozzle_diameter` with the filament's number, as it is in
+    /// the reference (GCode.cpp `extrude_loop`).
+    #[test]
+    fn the_seam_gap_is_a_share_of_the_nozzle_in_use() {
+        let crossed = r#"{"nozzle_diameter": ["0.4", "0.6"], "filament_map": ["2", "1"],
+            "seam_gap": "10%"}"#;
+        let crossed = Settings::from_json(crossed).unwrap();
+        for (filament, nozzle, gap) in [(0, 0.6, 0.06), (1, 0.4, 0.04)] {
+            let own = PrintSettings::for_filament_from(&crossed, filament, Some(nozzle)).unwrap();
+            assert!((own.seam_gap - gap).abs() < 1e-9);
+        }
     }
 
     /// PrintConfig.hpp `reduce_infill_retraction_applies`, and the switch it

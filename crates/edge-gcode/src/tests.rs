@@ -86,6 +86,7 @@ pub(crate) fn one_layer<'a>(
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands,
@@ -860,6 +861,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &loops,
             islands: &[0..1],
@@ -886,6 +888,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &loops,
             islands: &[0..1],
@@ -972,6 +975,7 @@ fn temperatures_change_after_the_first_layer() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops: &loops,
         islands: &[0..1],
@@ -1093,6 +1097,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops: &[],
         islands: &[],
@@ -1111,6 +1116,20 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let (text, summary) = print(&layer, &reduced);
     assert_eq!(summary.retractions, 1);
     assert!(!text.contains("Z0.600"));
+
+    // On the way to a wall it retracts whatever it crosses: a wall that is
+    // no loop, down the middle of a thin part.
+    let wall: Vec<ExtrusionPath> = (fill.iter())
+        .map(|path| ExtrusionPath {
+            role: Role::Perimeter,
+            ..path.clone()
+        })
+        .collect();
+    let thin = [Layer {
+        paths: &wall,
+        ..layer[0]
+    }];
+    assert_eq!(print(&thin, &reduced).1.retractions, 2);
 
     // The same move with a hole in the way retracts as usual.
     let mut gap = Polygon {
@@ -1598,6 +1617,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             around: &[],
             support: &[],
             support_own: &[],
+            support_of: &[],
             support_islands: &[],
             loops: &loops,
             islands: &[0..1],
@@ -3892,6 +3912,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands: &[0..1],
@@ -5456,6 +5477,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands: &[0..1],
@@ -5549,6 +5571,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         around: &[],
         support: &[],
         support_own: &[],
+        support_of: &[],
         support_islands: &[],
         loops,
         islands: &[0..1],
@@ -5784,6 +5807,41 @@ fn one_nozzle(tower: bool) -> [PrintSettings; 2] {
         ..basic()
     };
     [tool(210.0), tool(240.0)]
+}
+
+/// A filament whose first lines are a slab up to the second layer's top
+/// prints that slab as its first layer, and the bed waits for it.
+#[test]
+fn a_slab_on_the_bed_is_its_filaments_first_layer() {
+    let [a, b] = two_tools(None);
+    let hot = |own: PrintSettings, first_phase: f64| PrintSettings {
+        first_phase,
+        standby_temperature_delta: None,
+        bed_temperature: Some(55.0),
+        bed_temperature_initial_layer: Some(60.0),
+        ..own
+    };
+    let set = |first_phase: f64| {
+        let settings = [hot(a.clone(), first_phase), hot(b.clone(), 0.0)];
+        let (text, _) = in_filaments(&[&[1], &[1, 0], &[0, 1], &[1, 0]], &settings);
+        (text.split(";LAYER_CHANGE").skip(1))
+            .map(|layer| {
+                (layer.lines())
+                    .filter(|line| line.starts_with("M104 S2") || line.starts_with("M140 S5"))
+                    .map(|line| line.split(" ;").next().unwrap().to_owned())
+                    .collect()
+            })
+            .collect::<Vec<Vec<String>>>()
+    };
+    let slab = set(0.4);
+    assert!(slab[1].contains(&"M104 S240 T1".to_owned()), "{slab:?}");
+    assert!(!slab[1].iter().any(|line| line.ends_with("T0")), "{slab:?}");
+    assert!(!slab[1].contains(&"M140 S55".to_owned()), "{slab:?}");
+    assert!(slab[2].contains(&"M104 S210 T0".to_owned()), "{slab:?}");
+    assert!(slab[2].contains(&"M140 S55".to_owned()), "{slab:?}");
+    let plain = set(0.0);
+    assert!(plain[1].contains(&"M104 S210 T0".to_owned()), "{plain:?}");
+    assert!(plain[1].contains(&"M140 S55".to_owned()), "{plain:?}");
 }
 
 #[test]
@@ -7699,6 +7757,7 @@ fn two_nozzles() -> [PrintSettings; 3] {
     variables.set_list("retraction_distances_when_cut", texts(&["18", "0", "18"]));
     let plate = Plate {
         nozzles: Some(NozzleMap {
+            hotends: false,
             extruders: vec![1, 2, 1],
             nozzles: vec![0, 1, 0],
             volumes: vec![0, 0, 0],
@@ -7727,6 +7786,66 @@ fn two_nozzles() -> [PrintSettings; 3] {
         ..basic()
     };
     [filament(220.0), filament(230.0), filament(240.0)]
+}
+
+/// Which filaments share a retraction: those of one hotend where hotends
+/// count as extruders, else of one extruder, and only where the change G-code
+/// names the length. PVA in a hotend it shares is changed with the printer's
+/// own lengths.
+#[test]
+fn filaments_share_a_retraction_by_their_path() {
+    use crate::two_nozzles::Paths;
+    let settings = two_nozzles();
+    let map = NozzleMap {
+        extruders: vec![1, 2, 1],
+        nozzles: vec![0, 1, 3],
+        ..NozzleMap::default()
+    };
+    let of = |paths: &Paths| [0, 1, 2].map(|filament| paths.of(filament));
+    let paths = Paths::new(&settings, &map, &[0, 1, 2]).unwrap();
+    assert_eq!(of(&paths), [0, 1, 0]);
+    let older = settings.clone().map(|own| PrintSettings {
+        change_filament_gcode: Some("T[next_filament_id]".into()),
+        ..own
+    });
+    assert_eq!(Paths::new(&older, &map, &[0, 1, 2]), None);
+
+    let rack = settings.map(|own| PrintSettings {
+        single_nozzle: true,
+        change_in_shared_hotend: Some([2.0, 0.0]),
+        ..own
+    });
+    let map = NozzleMap {
+        extruders: vec![1; 3],
+        nozzles: vec![4, 1, 4],
+        hotends: true,
+        ..NozzleMap::default()
+    };
+    let paths = Paths::new(&rack, &map, &[0, 1, 2]).unwrap();
+    assert_eq!(of(&paths), [4, 1, 4]);
+    assert_eq!(paths.count(), 5);
+    let change = |paths: &Paths| [0, 1, 2].map(|filament| paths.change(filament));
+    assert_eq!(change(&paths), [Some([2.0, 0.0]), None, Some([2.0, 0.0])]);
+    // The other one in the hotend is not printed with.
+    let alone = Paths::new(&rack, &map, &[0, 1]).unwrap();
+    assert_eq!(change(&alone), [None; 3]);
+
+    let told = |kind: &str, own: &str| {
+        let text = format!(
+            r#"{{"printer_model": "Bambu Lab H3C", "nozzle_diameter": ["0.4"],
+                "handle_hotend_as_extruder": "{own}", "filament_type": ["PLA", "{kind}"],
+                "retract_length_toolchange": ["2"], "retract_restart_extra_toolchange": ["0.1"],
+                "filament_retract_length_toolchange": ["nil", "10"],
+                "filament_retract_restart_extra_toolchange": ["nil", "-2"]}}"#
+        );
+        let settings = edge_config::Settings::from_json(&text).unwrap();
+        let own = PrintSettings::for_filament_from(&settings, 1, None).unwrap();
+        assert_eq!(own.retract_length_toolchange, 10.0);
+        own.change_in_shared_hotend
+    };
+    assert_eq!(told("PVA", "1"), Some([2.0, 0.1]));
+    assert_eq!(told("PLA", "1"), None);
+    assert_eq!(told("PVA", "0"), None);
 }
 
 /// A Bambu Lab printer of two nozzles: the filament the start G-code
@@ -7841,6 +7960,7 @@ fn a_rack_nozzle_change_flushes_what_the_nozzle_holds() {
     let mut settings = two_nozzles();
     for s in &mut settings {
         s.plate.nozzles = Some(NozzleMap {
+            hotends: false,
             extruders: vec![2, 2, 2],
             nozzles: vec![1, 2, 1],
             volumes: vec![0, 0, 0],
@@ -7927,6 +8047,7 @@ fn two_nozzles_on_bambus_tower_ram_before_a_change_onto_the_other() {
                  [deretraction_from_wipe_tower_generator]\n[filament_start_gcode]\nG4 S0\n\
                  ; CP TOOLCHANGE WIPE\nG1 X9.000 Y2.000 E0.3000 F2000\n; CP TOOLCHANGE END\n";
     let ramming = TowerRamming {
+        cools: None,
         gcode: "; LINE_WIDTH: 1.000000\n; NOZZLE_CHANGE_START OF0 NF1 ON0 NN1\n\
                 G1 X40.000 Y1.000 E4.6555 F3000\n; NOZZLE_CHANGE_END OF0 NF1 ON0 NN1\n"
             .into(),

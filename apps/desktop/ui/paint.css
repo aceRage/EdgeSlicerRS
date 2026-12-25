@@ -10,6 +10,8 @@
 
 /* The tools: icon buttons in a row; the one in use pressed, as a toolbar's. */
 .paint-tools { display: flex; flex-wrap: wrap; gap: 2px; }
+.paint-tools:has(> :nth-child(8)) { flex-wrap: nowrap; justify-content: flex-end; gap: 0; }
+.paint-tools:has(> :nth-child(8)) .tool { width: 22px; }
 .paint-tools .tool { width: var(--control-m); height: var(--control-m); }
 .paint-tools .tool[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 
@@ -65,3 +67,12 @@
 .paint-far { height: var(--control-s); min-width: 0; }
 .paint-far input { width: 100%; min-width: 0; font-size: var(--size-small); }
 .paint-cursor.held { width: auto !important; height: auto !important; margin: 24px 0 0 24px; padding: 2px 5px; border: 0; border-radius: var(--radius-m); background: rgba(0, 0, 0, 0.67); box-shadow: none; color: #fff; font: var(--size-small) var(--font-mono); white-space: nowrap; }
+
+/* "Airbrush": the settings it sprays with, then those it is baked with. */
+.paint-panel hr { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--line-1); }
+.paint-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
+.paint-pick select { flex: 1; min-width: 104px; }
+.paint-pick .unit { width: 82px; height: var(--control-s); min-width: 0; }
+.paint-pick .unit input { width: 100%; min-width: 0; font-size: var(--size-small); }
+.paint-cost { margin: 0; padding-top: var(--space-2); border-top: 1px solid var(--line-1); color: var(--text-2); font-size: var(--size-small); font-variant-numeric: tabular-nums; }
+.paint-status:empty { display: none; }

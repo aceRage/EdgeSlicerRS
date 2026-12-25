@@ -17,6 +17,10 @@ use edge_mesh::Transform;
 use super::{Bed, MAX_PLATES, Model, ModelPlate, filaments_of, refused};
 use crate::Failure;
 
+#[path = "fill_bed.rs"]
+mod fill_bed;
+pub use fill_bed::{FillLayout, FillOptions, FillPlan};
+
 /// The options the reference offers beside its Arrange button
 /// (GLCanvas3D.cpp `_render_arrange_menu`, `ArrangeSettings`).
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +407,72 @@ fn rectangle(b: [f64; 4]) -> Polygon {
     }
 }
 
+/// What of the first `beds` beds nothing may stand on, and `params` told of
+/// it.
+fn kept_clear(
+    config: &Config<'_>,
+    options: &ArrangeOptions,
+    beds: usize,
+    params: &mut Params,
+) -> Result<Vec<Piece>, Failure> {
+    let mut fixed = Vec::new();
+    // The bed's excluded areas on every bed, and once more for the
+    // selection to try a large item against.
+    let points = crate::excluded::points(&config.texts("bed_exclude_area"));
+    for (k, area) in crate::excluded::boxes(&points)?.iter().enumerate() {
+        for b in 0..beds {
+            fixed.push(Piece {
+                outline: rectangle(*area),
+                bed: b as i32,
+                is_virtual: true,
+                height: 1.0,
+                name: format!("ExcludedRegion{k}"),
+                ..Piece::default()
+            });
+        }
+        params.excluded_regions.push(Piece {
+            outline: rectangle(*area),
+            is_virtual: true,
+            height: 1.0,
+            inflation: scaled(1.0),
+            name: format!("ExcludedRegion{k}"),
+            ..Piece::default()
+        });
+    }
+    // The extrusion calibration strip of Bambu Lab printers that scan
+    // the first layer (`preprocess_nonprefered_areas`).
+    if options.avoid_calibration
+        && config.text("printer_model").starts_with("Bambu Lab")
+        && config.flag("scan_first_layer")
+    {
+        for b in 0..beds {
+            fixed.push(Piece {
+                outline: rectangle([18.0, 0.0, 240.0, 15.0]),
+                bed: b as i32,
+                is_virtual: true,
+                is_extrusion_cali: true,
+                height: 1.0,
+                name: "NonpreferedRegion0".into(),
+                ..Piece::default()
+            });
+        }
+    }
+    Ok(fixed)
+}
+
+/// The turn about the vertical and the move an arrangement answers.
+fn moved(to: Point2, turn: f64) -> Transform {
+    let (s, c) = turn.sin_cos();
+    Transform {
+        rows: [
+            [c, s, 0.0],
+            [-s, c, 0.0],
+            [0.0, 0.0, 1.0],
+            [to.x as f64 / 1e6, to.y as f64 / 1e6, 0.0],
+        ],
+    }
+}
+
 /// One copy as the arranger takes it, with where it is in the model.
 struct Gathered {
     at: (usize, usize),
@@ -519,6 +589,80 @@ impl Model {
             .unwrap_or_else(|| config.text("print_sequence"))
     }
 
+    /// The filaments of what prints on a plate.
+    fn filaments_on(&self, plate: usize) -> Vec<usize> {
+        self.loaded_of(filaments_of(
+            self.plates[plate].order.iter().filter_map(|copy| {
+                let (o, c) = self.find(*copy)?;
+                self.objects[o].copies[c]
+                    .printable
+                    .then_some(&self.objects[o])
+            }),
+            self.own_count(),
+        ))
+    }
+
+    /// The parameters (`init_arrange_params`) for `pieces`, on every plate
+    /// or `only` one.
+    fn params_for(
+        &self,
+        config: &Config<'_>,
+        options: &ArrangeOptions,
+        only: Option<usize>,
+        is_seq: bool,
+        pieces: &[Piece],
+        command_line: bool,
+    ) -> Params {
+        let mut params = Params {
+            clearance_height_to_rod: config.number("extruder_clearance_height_to_rod"),
+            clearance_height_to_lid: config.number("extruder_clearance_height_to_lid"),
+            printable_height: config.number("printable_height"),
+            allow_rotations: options.rotate,
+            // The command line leaves it at 0 (Arrange.hpp's default).
+            nozzle_height: if command_line {
+                0.0
+            } else {
+                config.number("nozzle_height")
+            },
+            allow_multi_materials_on_same_plate: options.multi_materials,
+            avoid_extrusion_cali_region: options.avoid_calibration,
+            is_seq_print: is_seq,
+            min_obj_distance: scaled(options.spacing.max(0.0)),
+            align_to_y_axis: !options.rotate
+                && options
+                    .align_to_y
+                    .unwrap_or_else(|| config.text("printer_structure") == "i3"),
+            ..Params::default()
+        };
+        if command_line {
+            // Snapmaker_Orca.cpp l.4278: the radius alone, no skirt offset.
+            params.clearance_radius = clearance_radius(config);
+        } else {
+            let all_short = pieces.iter().all(|p| p.height < params.nozzle_height);
+            params.object_skirt_offset = object_skirt_offset(config, all_short);
+            params.clearance_radius = clearance_radius(config) + params.object_skirt_offset * 2.0;
+        }
+        // Where the printer would rather have the pile, as the
+        // application's Arrange takes it (ArrangeJob.cpp l.880
+        // `init_arrange_params`), and the command line too
+        // (Snapmaker_Orca.cpp l.5503, l.5952).
+        if let Some(best) = point_of(&config.texts("best_object_pos").join(",")) {
+            params.align_center = best;
+        }
+        if let Some(at) = only
+            && self.sequence_of(at, config) != config.text("print_sequence")
+        {
+            // A plate printed its own way: the spacing set for the
+            // project's way no longer holds, so it is "auto".
+            params.min_obj_distance = 0;
+        }
+        if is_seq {
+            params.bed_shrink_x = ea::BED_SHRINK_SEQ_PRINT;
+            params.bed_shrink_y = ea::BED_SHRINK_SEQ_PRINT;
+        }
+        params
+    }
+
     /// Arranges what `scope` names with the reference's arranger, with
     /// the print's settings (`settings`: the project's and the presets'
     /// as they would be sliced; none for the model's own) and the
@@ -617,8 +761,12 @@ impl Model {
         let bed =
             *bed.ok_or_else(|| refused("no printer is chosen: there is no bed to arrange on"))?;
         let own = self.underlying().cloned();
+        let mut asked = settings.or(own.as_deref()).cloned();
+        if let Some(asked) = &mut asked {
+            crate::print_mode::lay_out(asked)?;
+        }
         let config = Config {
-            own: settings.or(own.as_deref()),
+            own: asked.as_ref(),
         };
         let only = match scope {
             ArrangeScope::Plate(id) => {
@@ -744,71 +892,14 @@ impl Model {
             return Ok(outcome);
         }
 
-        // The parameters (`init_arrange_params`).
-        let mut params = Params {
-            clearance_height_to_rod: config.number("extruder_clearance_height_to_rod"),
-            clearance_height_to_lid: config.number("extruder_clearance_height_to_lid"),
-            printable_height,
-            allow_rotations: options.rotate,
-            // The command line leaves it at 0 (Arrange.hpp's default).
-            nozzle_height: if command_line {
-                0.0
-            } else {
-                config.number("nozzle_height")
-            },
-            allow_multi_materials_on_same_plate: options.multi_materials,
-            avoid_extrusion_cali_region: options.avoid_calibration,
-            is_seq_print: is_seq,
-            min_obj_distance: scaled(options.spacing.max(0.0)),
-            align_to_y_axis: !options.rotate
-                && options
-                    .align_to_y
-                    .unwrap_or_else(|| config.text("printer_structure") == "i3"),
-            ..Params::default()
-        };
         let pieces: Vec<Piece> = selected.iter().map(|g| g.piece.clone()).collect();
-        if command_line {
-            // Snapmaker_Orca.cpp l.4278: the radius alone, no skirt offset.
-            params.clearance_radius = clearance_radius(&config);
-        } else {
-            let all_short = pieces.iter().all(|p| p.height < params.nozzle_height);
-            params.object_skirt_offset = object_skirt_offset(&config, all_short);
-            params.clearance_radius = clearance_radius(&config) + params.object_skirt_offset * 2.0;
-        }
-        // Where the printer would rather have the pile, as the
-        // application's Arrange takes it (ArrangeJob.cpp l.880
-        // `init_arrange_params`), and the command line too
-        // (Snapmaker_Orca.cpp l.5503, l.5952).
-        if let Some(best) = point_of(&config.texts("best_object_pos").join(",")) {
-            params.align_center = best;
-        }
-        if let Some(at) = only
-            && self.sequence_of(at, &config) != global_sequence
-        {
-            // A plate printed its own way: the spacing set for the
-            // project's way no longer holds, so it is "auto".
-            params.min_obj_distance = 0;
-        }
-        if is_seq {
-            params.bed_shrink_x = ea::BED_SHRINK_SEQ_PRINT;
-            params.bed_shrink_y = ea::BED_SHRINK_SEQ_PRINT;
-        }
+        let mut params = self.params_for(&config, options, only, is_seq, &pieces, command_line);
 
         // The prime tower's ground on each bed (`prepare_wipe_tower`; for
         // one plate, its tower when it has one).
         let tower_enabled = config.flag("enable_prime_tower");
         let smooth = config.text("timelapse_type") == "1";
-        let filaments_on = |plate: usize| -> Vec<usize> {
-            self.loaded_of(filaments_of(
-                self.plates[plate].order.iter().filter_map(|copy| {
-                    let (o, c) = self.find(*copy)?;
-                    self.objects[o].copies[c]
-                        .printable
-                        .then_some(&self.objects[o])
-                }),
-                self.own_count(),
-            ))
-        };
+        let filaments_on = |plate: usize| self.filaments_on(plate);
         let tallest = pieces.iter().map(|p| p.height).fold(0.0, f64::max);
         let mut tower_at: Option<(usize, [f64; 2])> = None;
         if command_line && let Some(at) = only {
@@ -893,57 +984,12 @@ impl Model {
                 }
             }
         }
-        // The bed's excluded areas on every bed, and once more for the
-        // selection to try a large item against.
-        let kept_clear = crate::excluded::points(&config.texts("bed_exclude_area"));
-        for (k, area) in crate::excluded::boxes(&kept_clear)?.iter().enumerate() {
-            let beds = if only.is_some() {
-                1
-            } else {
-                ea::MAX_NUM_PLATES
-            };
-            for b in 0..beds {
-                fixed.push(Piece {
-                    outline: rectangle(*area),
-                    bed: b as i32,
-                    is_virtual: true,
-                    height: 1.0,
-                    name: format!("ExcludedRegion{k}"),
-                    ..Piece::default()
-                });
-            }
-            params.excluded_regions.push(Piece {
-                outline: rectangle(*area),
-                is_virtual: true,
-                height: 1.0,
-                inflation: scaled(1.0),
-                name: format!("ExcludedRegion{k}"),
-                ..Piece::default()
-            });
-        }
-        // The extrusion calibration strip of Bambu Lab printers that scan
-        // the first layer (`preprocess_nonprefered_areas`).
-        if options.avoid_calibration
-            && config.text("printer_model").starts_with("Bambu Lab")
-            && config.flag("scan_first_layer")
-        {
-            let beds = if only.is_some() {
-                1
-            } else {
-                ea::MAX_NUM_PLATES
-            };
-            for b in 0..beds {
-                fixed.push(Piece {
-                    outline: rectangle([18.0, 0.0, 240.0, 15.0]),
-                    bed: b as i32,
-                    is_virtual: true,
-                    is_extrusion_cali: true,
-                    height: 1.0,
-                    name: "NonpreferedRegion0".into(),
-                    ..Piece::default()
-                });
-            }
-        }
+        let beds = if only.is_some() {
+            1
+        } else {
+            ea::MAX_NUM_PLATES
+        };
+        fixed.extend(kept_clear(&config, options, beds, &mut params)?);
 
         let mut pieces = pieces;
         ea::update_arrange_params(&mut params, skirt_distance(&config), &pieces);
@@ -1001,20 +1047,7 @@ impl Model {
                 unplaced.push(k);
                 continue;
             };
-            let (s, c) = piece.rotation.sin_cos();
-            let turn = Transform {
-                rows: [
-                    [c, s, 0.0],
-                    [-s, c, 0.0],
-                    [0.0, 0.0, 1.0],
-                    [
-                        piece.translation.x as f64 / 1e6,
-                        piece.translation.y as f64 / 1e6,
-                        0.0,
-                    ],
-                ],
-            };
-            let local = g.local.then(&turn);
+            let local = g.local.then(&moved(piece.translation, piece.rotation));
             self.assign(g.copy, Some(plate));
             self.stand(g.at, Some(plate), local);
             placed[plate].push((piece.item_id, g.copy));

@@ -1177,6 +1177,9 @@ fn package<W: Write + Seek>(
     // What goes by an object's place in the list, under its place now.
     let place_files = by_place_files(project, kept);
     for (name, text) in &place_files {
+        if form.is_some() && crate::bambu::left_out(name) {
+            continue;
+        }
         zip.add(name, text.as_bytes())?;
     }
 
@@ -1279,10 +1282,23 @@ fn package<W: Write + Seek>(
         }
     }
 
+    // What is sprayed on each part (`AIRBRUSH_DIR`), named by the part's
+    // metadata below. Not in a file for Bambu Studio, nor a sliced one.
+    let sprayed = if form.is_none() && sliced.is_none() {
+        crate::airbrush::files(project, &zip.entries)
+    } else {
+        HashMap::new()
+    };
+    let mut names: Vec<_> = sprayed.iter().collect();
+    names.sort_unstable_by_key(|(at, _)| **at);
+    for (_, (name, bytes)) in names {
+        zip.add(name, bytes)?;
+    }
+
     // Metadata/model_settings.config.
     let settings = match sliced {
         Some(sliced) => sliced_model_settings(project, sliced, &pictures, save.filaments),
-        None => model_settings(project, &objects_out, &pictures, save.filaments),
+        None => model_settings(project, &objects_out, &pictures, save.filaments, &sprayed),
     };
     zip.add(MODEL_SETTINGS, settings.as_bytes())?;
 
@@ -1454,6 +1470,18 @@ fn by_place_files(project: &Project, kept: Option<&Kept>) -> Vec<(&'static str, 
     };
     if let Some(text) = xml(owns(|own| own.layer_ranges.as_ref())) {
         files.push((kept::LAYER_RANGES, text));
+    }
+    let patterns: Vec<(usize, &[crate::HeightPattern])> = (project.objects.iter().enumerate())
+        .filter_map(|(at, object)| {
+            Some((at + 1, object.kept.as_deref()?.height_patterns.as_slice()))
+        })
+        .filter(|(_, patterns)| !patterns.is_empty())
+        .collect();
+    if !patterns.is_empty() {
+        files.push((
+            kept::HEIGHT_PATTERNS,
+            crate::height_pattern::written(&patterns),
+        ));
     }
     let points = owns(|own| own.brim_points.as_ref());
     if !points.is_empty() {
@@ -1648,9 +1676,10 @@ fn model_settings(
     objects_out: &[ObjectOut],
     pictures: &[(u32, Picture)],
     filaments: usize,
+    sprayed: &crate::airbrush::Files,
 ) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
-    for (object, written) in project.objects.iter().zip(objects_out) {
+    for (index, (object, written)) in project.objects.iter().zip(objects_out).enumerate() {
         let keeps_height = object.kept.as_ref().is_some_and(|kept| kept.keeps_height);
         let auto_drop = if keeps_height {
             r#" auto_drop="0""#
@@ -1658,7 +1687,12 @@ fn model_settings(
             ""
         };
         let _ = writeln!(out, r#"  <object id="{}"{auto_drop}>"#, written.id);
-        let (entries, parts) = entries_of(object, &written.name);
+        let (entries, mut parts) = entries_of(object, &written.name);
+        for (part, entries) in parts.iter_mut().enumerate() {
+            if let Some((name, _)) = sprayed.get(&(index, part)) {
+                crate::airbrush::name_in(entries, name);
+            }
+        }
         write_entries(&mut out, &entries, "    ");
         for ((part, placed), part_entries) in
             object.parts.iter().zip(&written.components).zip(&parts)

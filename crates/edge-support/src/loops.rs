@@ -46,10 +46,12 @@ pub(crate) fn contact_loops(
     // Centre line of the outermost loop.
     let inner = edge_clip::offset(&edge_clip::union_ex(contact)?, -width / 2, Join::MITER)?;
     let near = edge_clip::offset(&edge_clip::union_ex(overhang)?, width / 2, Join::MITER)?;
-    let mut outlines: Vec<Polygon> = Vec::new();
+    // Of each region, those that face the overhang.
+    let mut outlines: Vec<Vec<Polygon>> = Vec::new();
     let mut circles: Vec<ExPolygon> = Vec::new();
     for region in &inner {
         let mut centres: Vec<Point2> = Vec::new();
+        let mut facing: Vec<Polygon> = Vec::new();
         let mut last = Point2 { x: 0, y: 0 };
         for ring in region.rings() {
             let points = &ring.points;
@@ -113,7 +115,10 @@ pub(crate) fn contact_loops(
                 centres.push(last);
                 index += 1;
             }
-            outlines.push(ring.clone());
+            facing.push(ring.clone());
+        }
+        if !facing.is_empty() {
+            outlines.push(facing);
         }
         circles.extend(centres.iter().map(|centre| {
             ExPolygon {
@@ -133,20 +138,27 @@ pub(crate) fn contact_loops(
     if outlines.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    // Each outline taken as an area of its own, whichever way round it
-    // goes (the reference's nonzero `diff` of bare polygons), the
-    // circles cut out of it; every ring left is a loop.
+    // The circles cut out of what the outlines of each region enclose, as
+    // the reference's nonzero `diff` of them has it: an outer outline less
+    // the holes taken with it, and a hole taken without one as an area of
+    // its own. Every ring left is a loop.
     let mut loops: Vec<Polygon> = Vec::new();
-    for outline in outlines {
-        let mut contour = outline;
-        if !contour.is_ccw() {
-            contour.points.reverse();
-        }
-        let area = [ExPolygon {
-            contour,
-            holes: Vec::new(),
-        }];
-        for region in edge_clip::difference(&area, &circles)? {
+    for outlines in outlines {
+        let (outer, mut holes): (Vec<Polygon>, Vec<Polygon>) =
+            outlines.into_iter().partition(Polygon::is_ccw);
+        let areas: Vec<ExPolygon> = match outer.into_iter().next() {
+            Some(contour) => vec![ExPolygon { contour, holes }],
+            None => {
+                holes.iter_mut().for_each(|hole| hole.points.reverse());
+                (holes.into_iter())
+                    .map(|contour| ExPolygon {
+                        contour,
+                        holes: Vec::new(),
+                    })
+                    .collect()
+            }
+        };
+        for region in edge_clip::difference(&areas, &circles)? {
             loops.extend(region.rings().cloned());
         }
     }
@@ -278,5 +290,25 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty());
+    }
+
+    /// A ring narrower than a hexagon: the hexagons part it in pieces, and
+    /// none of what is left of its two outlines lies in its hole.
+    #[test]
+    fn the_loops_of_a_narrow_ring_stay_in_it() {
+        let mut hole = square(1.0, 1.0, 19.0, 19.0);
+        hole.points.reverse();
+        let ring = vec![ExPolygon {
+            contour: square(0.0, 0.0, 20.0, 20.0),
+            holes: vec![hole],
+        }];
+        let flow = Flow::new(0.42, 0.2, 0.4).unwrap();
+        let (loops, _) = contact_loops(&ring, &ring, &flow).unwrap();
+        assert!(loops.len() > 1, "{}", loops.len());
+        for at in loops.iter().flat_map(|path| &path.points) {
+            let from_middle = [at.x, at.y].map(|at| (unscaled(at) - 10.0).abs());
+            let out = from_middle[0].max(from_middle[1]);
+            assert!((9.2..9.8).contains(&out), "{out}");
+        }
     }
 }

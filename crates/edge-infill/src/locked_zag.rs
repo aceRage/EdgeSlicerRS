@@ -225,6 +225,42 @@ mod tests {
     }
 
     #[test]
+    fn a_band_is_laid_in_the_line_pattern() {
+        let frame = Frame {
+            origin: Point2::from_mm(20.0, 20.0),
+            bounds: None,
+            turned: 0.0,
+            body: None,
+        };
+        // The ways the long lines of one band run, in whole degrees.
+        let ways = |skin: Option<Pattern>, skeleton: Option<Pattern>, width: f64| {
+            let mut params = params(false);
+            let locked = params.locked.as_mut().unwrap();
+            (locked.skin.pattern, locked.skeleton.pattern) = (skin, skeleton);
+            let paths = fill_from(&[sparse(square(0.0, 40.0))], 4, &params, &|_| frame).unwrap();
+            (paths.iter())
+                .filter(|path| (path.flow.width - width).abs() < 1e-9)
+                .flat_map(|path| path.points.windows(2))
+                .map(|ends| [ends[1].x - ends[0].x, ends[1].y - ends[0].y].map(|d| d as f64))
+                .filter(|[dx, dy]| dx.hypot(*dy) > 2.5e6)
+                .map(|[dx, dy]| (dy.atan2(dx).to_degrees().round() as i64).rem_euclid(180))
+                .collect::<std::collections::BTreeSet<i64>>()
+        };
+        // Rectilinear lines all run one way; every other one of `line` leans.
+        for skin in [true, false] {
+            let laid = |pattern| {
+                if skin {
+                    ways(Some(pattern), None, 0.5)
+                } else {
+                    ways(None, Some(pattern), 0.6)
+                }
+            };
+            let (straight, leaning) = (laid(Pattern::Lines), laid(Pattern::Line));
+            assert!(leaning.len() > straight.len(), "{straight:?} {leaning:?}");
+        }
+    }
+
+    #[test]
     fn solid_surfaces_are_skin_only_where_asked() {
         let surfaces = [
             sparse(square(0.0, 40.0)),

@@ -422,9 +422,28 @@ fn precise_seam_parts_are_read_as_helpers_not_printed_and_said_to_be_there() {
     assert_eq!(bodies.len(), 2);
     let (_, max) = bodies[0].solid.bounds().unwrap();
     assert_eq!(max, [10.0; 3]);
-    assert!(project.has_precise_seams(Some(0)));
-    assert!(!project.has_precise_seams(Some(1)));
-    assert!(project.has_precise_seams(None));
+    // What each asks for, and where it stands: with its object's parts.
+    let helpers = |plate| -> Vec<(PreciseSeam, [f32; 3])> {
+        (project.instance_parts(plate).iter())
+            .flat_map(|parts| &parts.helpers)
+            .map(|(asked, mesh)| (*asked, mesh.bounds().unwrap().1))
+            .collect()
+    };
+    assert_eq!(
+        helpers(Some(0)),
+        [
+            (PreciseSeam::Center, [2.0; 3]),
+            (PreciseSeam::Blocked, [3.0; 3])
+        ]
+    );
+    assert!(helpers(Some(1)).is_empty());
+    assert_eq!(helpers(None).len(), 2);
+    // One made such a part here is what it is written as, whatever else
+    // it named.
+    let mut made = object.parts[3].clone();
+    assert_eq!(made.precise_seam(), None);
+    made.kind = PartKind::PreciseSeam;
+    assert_eq!(made.precise_seam(), Some(PreciseSeam::Center));
 }
 
 #[test]

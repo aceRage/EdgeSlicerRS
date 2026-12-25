@@ -103,7 +103,6 @@ mod tests {
             fuzzy_painted: Vec::new(),
             settings: None,
             unread: Vec::new(),
-            precise_seams: false,
             own: Vec::new(),
             objects: Vec::new(),
             middles: Vec::new(),

@@ -142,6 +142,7 @@ impl Clock {
                 tool_change_time: 0.0,
                 load_time: 0.0,
                 unload_time: 0.0,
+                hotend_change_time: None,
                 bambu: false,
                 ..limits
             }),

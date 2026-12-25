@@ -663,6 +663,8 @@ impl Session {
                     // Whether the cut that made it can be edited again
                     // ("Edit cut...", "Copy cut to...").
                     "cut_recipe": object.cut_recipe().is_some(),
+                    // Whether a cut made it at all.
+                    "cut": object.is_cut(),
                     // Each part, in order: a number that stays its own
                     // through every edit, its name, what it is, the filament
                     // it prints in and the one it was given itself (null:
@@ -692,6 +694,8 @@ impl Session {
                             // Whether it is a text the Text tool edits.
                             "text": part.text.is_some(),
                             "settings": own_count(&part.settings(), ItemKind::Part),
+                            // Its support group, shown after its name.
+                            "group": super::settings::support_groups::group_of(part.kind, &part.settings()),
                             "errors": super::mesh::errors_json(&object.shape().part_errors()[at]),
                         })
                     }).collect::<Vec<_>>(),
@@ -711,8 +715,13 @@ impl Session {
                             "filament": range.settings.iter().find(|(key, _)| key == "extruder").and_then(|(_, value)| value.parse::<usize>().ok()).unwrap_or(0),
                             "layer_height": range.settings.iter().find(|(key, _)| key == "layer_height").map(|(_, value)| value),
                             "settings": own_count(&besides, ItemKind::Range),
+                            // Whether it is a "Color Pattern..."'s as made:
+                            // the list shows its pattern in its stead.
+                            "pattern": edge_engine::pattern_owns(object.height_patterns(), range),
                         })
                     }).collect::<Vec<_>>(),
+                    // Whether it has any (their rows: `color_patterns`).
+                    "patterns": object.height_patterns().len(),
                     // What "Split to objects" and "Split to parts" can be
                     // done to (GUI_ObjectList.cpp `is_splittable`).
                     "split": {

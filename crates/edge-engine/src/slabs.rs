@@ -203,10 +203,11 @@ fn cover(
 
 /// The top layer of the slab a nozzle lays on the bed where the first layer
 /// is too thin for it: the layers from the bed whose sum is nearest half its
-/// diameter; none where the first layer serves or none fit
-/// (`adaptive_first_slab_top`).
-pub(crate) fn bed_slab_top(heights: &[f64], diameter: f64) -> Option<usize> {
-    let range = Range::of(diameter);
+/// diameter and no higher than `most`; none where the first layer serves or
+/// none fit (`adaptive_first_slab_top`).
+pub(crate) fn bed_slab_top(heights: &[f64], diameter: f64, most: f64) -> Option<usize> {
+    let mut range = Range::of(diameter);
+    range.max = range.max.min(most);
     if heights.len() < 2 || heights[0] >= range.min - EPSILON {
         return None;
     }
@@ -289,6 +290,43 @@ pub(crate) struct Printed<'a> {
     pub size: usize,
     /// Its area on each layer, as sliced.
     pub slices: Vec<&'a [ExPolygon]>,
+    /// The top layer of the slab it lays on the bed, where it does
+    /// ([`straight_up`], [`bed_slab_top`]).
+    pub bed: Option<usize>,
+    /// The top layer of the highest slab its nozzle lays on the bed anywhere
+    /// on the plate, where it lays one: its bands go on above that, so that
+    /// one nozzle has one ladder.
+    pub from_bed: Option<usize>,
+}
+
+/// How many layers from the bed up region `at` stands as it does on the bed,
+/// to within what no line of `diameter` fits in, with nothing of the other
+/// `regions` over it. A slab on the bed is laid with the outline of the first
+/// layer, so it goes no higher than this. The reference has it go on: a rim
+/// one layer high grows to the slab's height, and a part that begins inside
+/// the slab loses its lowest layers.
+fn straight_up(slices: &[Vec<&[ExPolygon]>], at: usize, diameter: f64) -> Result<usize, ClipError> {
+    let on_bed = slices[at].first().copied().unwrap_or(&[]);
+    if on_bed.is_empty() {
+        return Ok(0);
+    }
+    for layer in 1..slices[at].len() {
+        let own = slices[at][layer];
+        let changed = |from: &[ExPolygon], to: &[ExPolygon]| -> Result<bool, ClipError> {
+            Ok(!printable(edge_clip::difference(from, to)?, diameter)?.is_empty())
+        };
+        if own.is_empty() || changed(on_bed, own)? || changed(own, on_bed)? {
+            return Ok(layer);
+        }
+        for others in (slices.iter().enumerate()).filter(|(other, _)| *other != at) {
+            let over = edge_clip::intersection(others.1[layer], on_bed)?;
+            // A strip as thin as this is where two outlines meet.
+            if !edge_clip::opening(&over, scaled(0.05), Join::MITER)?.is_empty() {
+                return Ok(layer);
+            }
+        }
+    }
+    Ok(slices[at].len())
 }
 
 /// An area laid once for several layers, on the last of them.
@@ -410,9 +448,13 @@ fn bands_of(
     let (count, range) = (heights.len(), printed.range);
     let has: Vec<bool> = (printed.slices.iter()).map(|own| !own.is_empty()).collect();
     let mut covered = vec![false; count];
-    covered[0] = true;
+    covered[..=printed.bed.unwrap_or(0)].fill(true);
     let mut bands: Vec<Band> = Vec::new();
-    for band in ladder(heights, printed.size, range, None, None) {
+    for band in ladder(heights, printed.size, range, printed.bed, printed.from_bed) {
+        // What lies on the bed is settled ([`plan`]).
+        if band.bottom == 0 {
+            continue;
+        }
         if let Some(live) = ended_at_material(band, heights, range, &has) {
             covered[live.bottom..=live.top].fill(true);
             bands.push(live);
@@ -502,7 +544,8 @@ enum Recovery {
 /// Which slabs the regions of one object lay, `heights` being its layers
 /// from the bed up and `outlines` what of the whole object is on each
 /// (PrintObject.cpp `compute_adaptive_merge_groups`). The first layer is
-/// laid as sliced by every nozzle.
+/// laid as sliced by every nozzle it is not too thin for; one it is too thin
+/// for lays a slab on the bed ([`Printed::bed`]) in the first layer's outline.
 ///
 /// A slab never takes a layer where another nozzle's lines lie in its area:
 /// there its bottom is raised over them, piece by piece, and what is too
@@ -522,6 +565,14 @@ pub(crate) fn plan(
         out.laid = laid;
         return Ok(out);
     }
+    /// A slab, and the lowest layer of the band it was made for: below its
+    /// own bottom the region lays nothing either.
+    struct Planned {
+        region: usize,
+        from: usize,
+        slab: Slab,
+    }
+    let mut planned: Vec<Planned> = Vec::new();
     let mut orphans: Vec<Orphan> = Vec::new();
     let mut events: Vec<Event> = Vec::new();
     // What of each layer is taken: every layer a slab goes through, not
@@ -541,7 +592,21 @@ pub(crate) fn plan(
             }
             continue;
         }
-        occupy(&mut occupied, 0, printed.slices[0])?;
+        for layer in 0..=printed.bed.unwrap_or(0) {
+            occupy(&mut occupied, layer, printed.slices[0])?;
+        }
+        if let Some(top) = printed.bed {
+            planned.push(Planned {
+                region,
+                from: 0,
+                slab: Slab {
+                    bottom: 0,
+                    top,
+                    height: total(heights, 0, top),
+                    area: printed.slices[0].to_vec(),
+                },
+            });
+        }
         let bands = bands_of(region, printed, heights, &mut orphans)?;
         events.extend(bands.into_iter().map(|band| Event { region, band }));
     }
@@ -559,14 +624,6 @@ pub(crate) fn plan(
             .then(a.band.top.cmp(&b.band.top))
             .then(a.region.cmp(&b.region))
     });
-    /// A slab, and the lowest layer of the band it was made for: below its
-    /// own bottom the region lays nothing either.
-    struct Planned {
-        region: usize,
-        from: usize,
-        slab: Slab,
-    }
-    let mut planned: Vec<Planned> = Vec::new();
     for Event { region, band } in events {
         let printed = &regions[region];
         let (nozzle, range) = (printed.nozzle, printed.range);
@@ -858,6 +915,8 @@ pub(crate) struct OfPlate {
 
 /// The fill of a slab.
 pub(crate) struct Fill {
+    /// Whether it lies on the bed: all of it is the part's bottom then.
+    pub on_bed: bool,
     /// How high the slab is.
     pub height: f64,
     /// How many layers it has in it.
@@ -867,13 +926,15 @@ pub(crate) struct Fill {
 
 /// The slabs of each region, those of one object (`home`) settled together
 /// over the layers it has. `share` is a region's area on a layer, `outlines`
-/// the plate's.
+/// the plate's. `from_bed` is whether a nozzle the first layer is too thin for
+/// may lay a slab there instead.
 pub(crate) fn of_plate<'a>(
     layings: &[Laying],
     home: &dyn Fn(usize) -> Option<usize>,
     heights: &[f64],
     outlines: &[&[ExPolygon]],
     share: &dyn Fn(usize, usize) -> &'a [ExPolygon],
+    from_bed: bool,
 ) -> Result<OfPlate, ClipError> {
     let mut out = OfPlate {
         laid: vec![vec![None; heights.len()]; layings.len()],
@@ -882,7 +943,7 @@ pub(crate) fn of_plate<'a>(
     let mut homes: Vec<Option<usize>> = (0..layings.len()).map(home).collect();
     homes.sort_unstable();
     homes.dedup();
-    for object in homes {
+    let slots_of = |object: Option<usize>| -> (Vec<usize>, usize) {
         let slots: Vec<usize> = (0..layings.len())
             .filter(|slot| home(*slot) == object)
             .collect();
@@ -890,12 +951,58 @@ pub(crate) fn of_plate<'a>(
             .rev()
             .find(|layer| slots.iter().any(|slot| !share(*slot, *layer).is_empty()))
             .map_or(0, |last| last + 1);
+        (slots, count)
+    };
+    // The slabs on the bed first, over the whole plate: a nozzle goes on
+    // above its highest, whatever it prints (Print.cpp
+    // `plate_bed_slab_nozzles`).
+    let mut beds: Vec<Option<usize>> = vec![None; layings.len()];
+    let first = heights.first().copied().unwrap_or(0.0);
+    let thin = |laying: &Laying| laying.size > 1 && first < Range::of(laying.nozzle).min - EPSILON;
+    if from_bed && layings.iter().any(thin) {
+        for object in &homes {
+            let (slots, count) = slots_of(*object);
+            // No slab is higher than its nozzle is wide.
+            let within = |layer: &usize| {
+                let widest = (slots.iter()).fold(0.0, |most, slot| layings[*slot].nozzle.max(most));
+                total(heights, 0, *layer) <= widest
+            };
+            let low: Vec<usize> = (0..count).take_while(within).collect();
+            let slices: Vec<Vec<&[ExPolygon]>> = (slots.iter())
+                .map(|slot| low.iter().map(|layer| share(*slot, *layer)).collect())
+                .collect();
+            for (at, slot) in slots
+                .iter()
+                .enumerate()
+                .filter(|(_, at)| thin(&layings[**at]))
+            {
+                let laying = &layings[*slot];
+                let stands = straight_up(&slices, at, laying.nozzle)?;
+                beds[*slot] = bed_slab_top(&heights[..stands], laying.nozzle, laying.range.max);
+            }
+        }
+        // The plate has a first layer: something has to be laid on it.
+        let laid = |slot: usize| beds[slot].is_none() && !share(slot, 0).is_empty();
+        if !(0..layings.len()).any(laid) {
+            beds.fill(None);
+        }
+    }
+    let from_bed = |nozzle: f64| {
+        (beds.iter().zip(layings))
+            .filter(|(_, laying)| (laying.nozzle - nozzle).abs() < EPSILON)
+            .filter_map(|(bed, _)| *bed)
+            .max()
+    };
+    for object in homes {
+        let (slots, count) = slots_of(object);
         let printed: Vec<Printed<'_>> = (slots.iter())
             .map(|slot| Printed {
                 nozzle: layings[*slot].nozzle,
                 range: layings[*slot].range,
                 size: layings[*slot].size,
                 slices: (0..count).map(|layer| share(*slot, layer)).collect(),
+                bed: beds[*slot],
+                from_bed: from_bed(layings[*slot].nozzle),
             })
             .collect();
         let own = plan(&heights[..count], &outlines[..count], &printed)?;
@@ -920,6 +1027,13 @@ impl OfPlate {
     /// Whether region `slot` lays slabs anywhere.
     pub(crate) fn takes_part(&self, slot: usize) -> bool {
         (self.laid.get(slot)).is_some_and(|own| own.iter().any(Option::is_some))
+    }
+
+    /// The top layer of the slab region `slot` lays on the bed, if it does.
+    pub(crate) fn bed(&self, slot: usize) -> Option<usize> {
+        (self.laid.get(slot)?.iter()).position(|laid| {
+            (laid.iter().flat_map(|laid| &laid.slabs)).any(|slab| slab.bottom == 0)
+        })
     }
 
     /// `outline`, of layer `layer`, less what nobody could lay of it.
@@ -953,7 +1067,8 @@ impl OfPlate {
             for slab in slabs {
                 let own = match slab.bottom.checked_sub(1) {
                     Some(below) => self.carried(below, outlines[below])?,
-                    None => Vec::new(),
+                    // The bed is under all of it.
+                    None => slab.area.clone(),
                 };
                 out = Some(match out {
                     None => own,
@@ -1008,6 +1123,24 @@ impl OfPlate {
                 continue;
             };
             for slab in &laid.slabs {
+                if slab.bottom == 0 {
+                    // The part's first layer, only thicker (PrintObject.cpp
+                    // `prepare_infill`).
+                    let all = edge_clip::union_ex(&areas(&surfaces[layer], &|_| true))?;
+                    out.push(Fill {
+                        on_bed: true,
+                        height: slab.height,
+                        layers: slab.top + 1,
+                        surfaces: (edge_clip::intersection(&all, &slab.area)?.into_iter())
+                            .map(|area| Surface {
+                                kind: SurfaceKind::Bottom,
+                                area,
+                                angle: None,
+                            })
+                            .collect(),
+                    });
+                    continue;
+                }
                 let fill = areas(&surfaces[layer], &|kind| !is_bottom(kind));
                 let bottoms = areas(&surfaces[layer], &is_bottom);
                 let area = edge_clip::intersection(&edge_clip::union_ex(&fill)?, &slab.area)?;
@@ -1050,6 +1183,7 @@ impl OfPlate {
                     claim(surface, surface.kind)?;
                 }
                 out.push(Fill {
+                    on_bed: false,
                     height: slab.height,
                     layers: slab.top - slab.bottom + 1,
                     surfaces: own,
@@ -1062,6 +1196,7 @@ impl OfPlate {
                 continue;
             };
             let within: Vec<ExPolygon> = (laid.slabs.iter())
+                .filter(|slab| slab.bottom > 0)
                 .flat_map(|slab| slab.area.iter().cloned())
                 .collect();
             let mut kept = Vec::new();
@@ -1169,9 +1304,12 @@ mod tests {
 
     #[test]
     fn the_slab_on_the_bed_is_nearest_half_the_nozzle() {
-        assert_eq!(bed_slab_top(&[0.1; 10], 0.8), Some(3));
-        assert_eq!(bed_slab_top(&[0.2; 10], 0.8), None);
-        assert_eq!(bed_slab_top(&[0.1], 0.8), None);
+        assert_eq!(bed_slab_top(&[0.1; 10], 0.8, 0.56), Some(3));
+        assert_eq!(bed_slab_top(&[0.2; 10], 0.8, 0.56), None);
+        assert_eq!(bed_slab_top(&[0.1], 0.8, 0.56), None);
+        // Where a finer nozzle prints part of it, no higher than that lays.
+        assert_eq!(bed_slab_top(&[0.1; 10], 0.8, 0.28), Some(1));
+        assert_eq!(bed_slab_top(&[0.1; 10], 0.8, 0.14), None);
     }
 
     #[test]
@@ -1216,6 +1354,8 @@ mod tests {
                 "coarse" => coarse.iter().map(Vec::as_slice).collect(),
                 _ => fine.iter().map(Vec::as_slice).collect(),
             },
+            bed: None,
+            from_bed: None,
         };
         let plan = plan(
             &heights,
@@ -1238,6 +1378,73 @@ mod tests {
             "the fine region prints as sliced"
         );
         (plan, laid)
+    }
+
+    /// What a 0.8 mm nozzle and a 0.2 mm one lay on layers of 0.1 mm:
+    /// the slab the larger lays on the bed, and the lowest layer each of its
+    /// slabs takes.
+    fn on_the_bed(
+        coarse: &[Vec<ExPolygon>],
+        fine: &[Vec<ExPolygon>],
+        most: f64,
+        may: bool,
+    ) -> (Option<usize>, Vec<(usize, usize)>) {
+        let layings = [(0.8, 4), (0.2, 1)].map(|(nozzle, size)| Laying {
+            nozzle,
+            range: Range {
+                max: Range::of(nozzle).max.min(most),
+                ..Range::of(nozzle)
+            },
+            size,
+        });
+        let all: Vec<Vec<ExPolygon>> = (coarse.iter().zip(fine))
+            .map(|(a, b)| edge_clip::union_ex(&[&a[..], &b[..]].concat()).unwrap())
+            .collect();
+        let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
+        let share = |slot: usize, layer: usize| [coarse, fine][slot][layer].as_slice();
+        let heights = vec![0.1; coarse.len()];
+        let plan = of_plate(&layings, &|_| None, &heights, &outlines, &share, may).unwrap();
+        let slabs = (plan.laid[0].iter().flatten())
+            .flat_map(|laid| &laid.slabs)
+            .map(|slab| (slab.bottom, slab.top))
+            .collect();
+        (plan.bed(0), slabs)
+    }
+
+    #[test]
+    fn a_nozzle_the_first_layer_is_too_thin_for_lays_a_slab_on_the_bed() {
+        let fine = vec![block(20.0, 30.0); 12];
+        let coarse = vec![block(0.0, 10.0); 12];
+        let (bed, slabs) = on_the_bed(&coarse, &fine, 1.0, true);
+        assert_eq!(bed, Some(3));
+        assert_eq!(slabs, [(0, 3), (4, 7), (8, 11)]);
+        // No higher than the finer nozzle of the same part lays.
+        assert_eq!(on_the_bed(&coarse, &fine, 0.28, true).0, Some(1));
+        // On a raft; and where nobody else lays the first layer.
+        assert_eq!(on_the_bed(&coarse, &fine, 1.0, false).0, None);
+        let none = vec![Vec::new(); 12];
+        assert_eq!(on_the_bed(&coarse, &none, 1.0, true).0, None);
+    }
+
+    #[test]
+    fn a_slab_on_the_bed_goes_no_higher_than_its_part_stands_straight() {
+        let fine = vec![block(20.0, 30.0); 12];
+        // A foot two layers high, and one of a single layer.
+        for (high, slab) in [(2, Some(1)), (1, None)] {
+            let mut coarse = vec![block(0.0, 10.0); 12];
+            coarse[high..].fill(block(3.0, 7.0));
+            assert_eq!(on_the_bed(&coarse, &fine, 1.0, true).0, slab, "{high}");
+            // The same where it widens there.
+            let mut coarse = vec![block(0.0, 10.0); 12];
+            coarse[..high].fill(block(3.0, 7.0));
+            assert_eq!(on_the_bed(&coarse, &fine, 1.0, true).0, slab, "{high}");
+        }
+        // Nor into what the finer nozzle prints on it.
+        let mut coarse = vec![block(0.0, 10.0); 12];
+        let mut fine = fine;
+        coarse[2..].fill(block(0.0, 5.0));
+        fine[2..].fill([block(5.0, 10.0), block(20.0, 30.0)].concat());
+        assert_eq!(on_the_bed(&coarse, &fine, 1.0, true).0, Some(1));
     }
 
     #[test]
@@ -1305,12 +1512,16 @@ mod tests {
                     range: WIDE,
                     size: 2,
                     slices: coarse.iter().map(Vec::as_slice).collect(),
+                    bed: None,
+                    from_bed: None,
                 },
                 Printed {
                     nozzle: 0.4,
                     range: Range::of(0.4),
                     size: 1,
                     slices: fine.iter().map(Vec::as_slice).collect(),
+                    bed: None,
+                    from_bed: None,
                 },
             ],
         )

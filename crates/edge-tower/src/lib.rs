@@ -1347,10 +1347,12 @@ pub struct Tower {
     /// How a tower that is no box square to the bed stands there: a turned
     /// one ([`TowerSettings::turned`]) and one with a cone round it.
     pub outline: Option<Outline>,
-    /// The same to the middle of the outermost lines only, as the reference
-    /// counts it for the skirt and the first layer's hull (Print.cpp
-    /// `first_layer_wipe_tower_corners`); none where that is `footprint`.
-    pub corners: Option<[f64; 4]>,
+    /// The corners of that ground as the reference counts it for the skirt
+    /// and the first layer's hull, on the bed (Print.cpp
+    /// `first_layer_wipe_tower_corners`): to the middle of the outermost
+    /// lines, or on Bambu Lab's tower to half a line's spacing past it, and
+    /// round a ribbed wall its own outline; none where there is no tower.
+    pub corners: Option<Polygon>,
     /// Where the nozzle goes round on its way into the tower through a
     /// gap in its wall: the box round the middles of its first layer's
     /// lines, brim and ribs included, as min x, min y, max x, max y in mm
@@ -3876,7 +3878,8 @@ pub fn plan_changes(
             })
         });
     tower.footprint = middles.map(|[a, b, c, d]| [a - half, b - half, c + half, d + half]);
-    tower.corners = middles;
+    let on_ground = (tower.layers[first_laid].finish.iter()).flat_map(|path| &path.points);
+    tower.corners = middles.map(|_| edge_geom::convex_hull(on_ground.copied()));
     tower.envelope = middles.filter(|_| settings.wall_gap);
     // Beside its sides, as far out as a run-in can start.
     let mut on_it: Vec<usize> = (changes.iter().flatten())
@@ -4434,7 +4437,11 @@ mod tests {
         // The ground it takes is known, for the skirt and the bed's
         // edge: out to the edge of the outermost line.
         // To those lines' middles, as the reference tells the skirt.
-        let corners = tower.corners.unwrap();
+        let corners = tower.corners.unwrap().points;
+        let middles: Vec<(f64, f64)> = (corners.iter())
+            .map(|p| (unscaled(p.x), unscaled(p.y)))
+            .collect();
+        let corners = bounds(middles);
         for (corner, side) in corners.iter().zip([min_x, min_y, max_x, max_y]) {
             assert!((corner - side).abs() < 1e-3, "{corners:?}");
         }

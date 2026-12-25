@@ -776,8 +776,16 @@ impl Job<'_> {
     /// as thick as the part's whatever that one is, so that they lie over
     /// one another (SupportCommon.cpp `generate_support_toolpaths`).
     pub(crate) fn open(&self, flow: &Flow) -> Result<f64, SupportError> {
-        let nominal = Flow::new(flow.width, self.layer_height, flow.nozzle_diameter)?;
-        Ok(nominal.spacing + self.settings.base_spacing)
+        Ok(self.nominal(flow)?.spacing + self.settings.base_spacing)
+    }
+
+    /// `flow` in a layer as thick as the part's.
+    fn nominal(&self, flow: &Flow) -> Result<Flow, SupportError> {
+        Ok(Flow::new(
+            flow.width,
+            self.layer_height,
+            flow.nozzle_diameter,
+        )?)
     }
 
     /// The index of the part's own first layer.
@@ -1074,11 +1082,12 @@ fn folded(
         areas: areas.cloned().unwrap_or_default(),
         down: 0,
     };
-    let mut levels: Vec<Level> = (made.iter().zip(woven))
-        .map(|(made, woven)| Level {
+    // What lies on the bed is laid as it is, and nothing is folded with it.
+    let mut levels: Vec<Level> = (made.iter().zip(woven).enumerate())
+        .map(|(index, (made, woven))| Level {
             woven,
             feet: piece(made.footings.first()),
-            dense: piece(made.interfaces.first()),
+            dense: piece(made.interfaces.first().filter(|_| index > 0)),
             body: piece(Some(&made.base)),
             ..Level::default()
         })
@@ -1182,6 +1191,10 @@ fn normal(
             beneath.push(edge_clip::union_ex(&all)?);
         }
     }
+    // A column begins at the contact's own layer. The reference lays its
+    // body up to the bottom of the highest contact only
+    // (`raft_and_intermediate_support_layers`), so where that one has no
+    // dense part it ends a layer lower than `support_top_z_distance` asks.
     let mut columns: Vec<Vec<ExPolygon>> = vec![Vec::new(); count];
     let mut above: Vec<ExPolygon> = Vec::new();
     for index in (0..count).rev() {
@@ -1271,7 +1284,7 @@ fn normal(
         outline::fill_notches(&closed, smoothing)
     };
     // What of each layer is dense, by the parts whose settings it goes by,
-    // and what is body; on the bed all of it is one.
+    // and what is body. The body on the bed is spread out as it is laid.
     let made: Vec<Made> = (0..count)
         .into_par_iter()
         .map(|index| -> Result<Made, SupportError> {
@@ -1279,20 +1292,21 @@ fn normal(
                 return Ok(Made::default());
             }
             let keep_off = job.keep_off(index)?;
+            // On the bed columns are as wide as above it, however thick and
+            // wide the first layer's own lines are (SupportMaterial.cpp takes
+            // `support_material_flow` for every layer).
             let first = index == 0;
-            let flow = settings.flow(height_of(index), first)?;
+            let height = if first {
+                layer_height
+            } else {
+                height_of(index)
+            };
+            let flow = settings.flow(height, false)?;
             let reach = outline.reach(&flow);
             let area = edge_clip::difference(
                 &edge_clip::offset(&columns[index], reach, Join::MITER)?,
                 &keep_off,
             )?;
-            if first {
-                return Ok(Made {
-                    area,
-                    ..Made::default()
-                });
-            }
-
             // The contact and the layers just under it are dense, so the
             // part has something even to rest on; the rest is sparse.
             let near_top = (dense.iter().zip(&tops).zip(&claims.settings))
@@ -1331,6 +1345,13 @@ fn normal(
                     interface = edge_clip::difference(&interface, &edge_clip::union_ex(&others)?)?;
                 }
                 interfaces.push(interface);
+            }
+            if first {
+                return Ok(Made {
+                    area,
+                    interfaces,
+                    ..Made::default()
+                });
             }
             // The first layers of a support standing on the part are dense
             // too, so it comes away from the surface under it cleanly.
@@ -1424,29 +1445,51 @@ fn normal(
             }
             let mut paths = Vec::new();
             if index == 0 {
-                // On the bed a support spreads out for a firmer footing,
-                // keeping its own small distance from the part.
+                // On the bed a support's body spreads out for a firmer
+                // footing, keeping its own small distance from the part, but
+                // not over what is dense there (SupportCommon.cpp
+                // `generate_raft_base`, without a raft).
                 let line = job.line(Kind::Body, index, 0, None, None)?;
                 let flow = line.flow;
                 let trimming =
                     edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::Square)?;
                 let spread = scaled(settings.first_layer_expansion).max(0);
-                area = raft::spread_out(area, spread, &flow, &trimming)?;
+                let dense = edge_clip::union_ex(&interfaces.concat())?;
+                // A contact on the bed is let be likewise where it is body,
+                // no dense layers being asked for.
+                let reach = outline.reach(&settings.flow(layer_height, false)?);
+                let bare: Vec<ExPolygon> = (claims.settings.iter().zip(&tops))
+                    .filter(|(own, _)| own.interface_top_layers == 0)
+                    .flat_map(|(_, tops)| tops[0].iter().cloned())
+                    .collect();
+                let bare = edge_clip::intersection(
+                    &area,
+                    &edge_clip::offset(&edge_clip::union_ex(&bare)?, reach, Join::MITER)?,
+                )?;
+                let bare = edge_clip::difference(&bare, &dense)?;
+                let still = [dense.as_slice(), &bare].concat();
+                let body = edge_clip::difference(&area, &still)?;
+                let body = raft::spread_out(body, spread, &flow, &trimming)?;
+                let body = edge_clip::difference(&body, &still)?;
+                let body = edge_clip::union_ex(&[body, bare].concat())?;
                 let spacing = flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
                 raft::sheathed(
-                    &area,
+                    &body,
                     spacing,
                     settings.angle + 90.0,
                     &flow,
-                    Laid::Grid,
+                    Laid::Swept,
                     &mut paths,
                 )?;
                 line.ask(&mut paths);
-                return Ok((paths, area));
+                if dense.is_empty() {
+                    return Ok((paths, body));
+                }
+                area = edge_clip::union_ex(&[body, dense].concat())?;
             }
             let nominal = settings.flow(height_of(index), false)?;
             let reach = outline.reach(&nominal);
-            let level = levels.as_ref().map(|levels| &levels[index]);
+            let level = (levels.as_ref().filter(|_| index > 0)).map(|levels| &levels[index]);
             let mut down = 0;
             if let Some(level) = level {
                 interfaces[0].clone_from(&level.dense.areas);
@@ -1498,6 +1541,18 @@ fn normal(
                 if !edged {
                     continue;
                 }
+                // The loop goes round what of the contact is dense: nearer
+                // the walls it is body, and has none (SupportCommon.cpp
+                // `LoopInterfaceProcessor::generate`, the contact layer's
+                // `polygons`).
+                let contact = edge_clip::intersection(
+                    &contact,
+                    &edge_clip::offset(
+                        &edge_clip::union_ex(&gathered(&tops[at]))?,
+                        reach,
+                        Join::MITER,
+                    )?,
+                )?;
                 let (mut loops, covered) =
                     loops::contact_loops(&contact, &gathered(&held), &line.flow)?;
                 if !loops.is_empty() {
@@ -1569,7 +1624,15 @@ fn normal(
                 let from = paths.len();
                 let line = job.line(Kind::Dense, index, down, level, Some(own))?;
                 let gap = own.top_gap();
-                dense::lay(&interface, own, gap, turns[index], &line.flow, &mut paths)?;
+                // On the bed they are apart as above it.
+                let apart = match index {
+                    0 => job.nominal(&line.flow)?,
+                    _ => line.flow,
+                };
+                dense::lay(&interface, own, gap, turns[index], &apart, &mut paths)?;
+                for path in &mut paths[from..] {
+                    path.flow = line.flow;
+                }
                 own.asks_for(&mut paths[from..]);
                 line.ask(&mut paths[from..]);
             }
