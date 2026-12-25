@@ -4173,9 +4173,12 @@ and the lines of a bridge alike: a bridge line that ends half over the edge of i
 slowed there. With `slowdown_for_curled_perimeters` both are slowed as well
 over edges of the layer beneath that are expected to have curled up
 (`edge-gcode` `curled.rs`; for one object or part too), and a wall with nothing under it goes at the last
-overhang speed. The estimate is the reference's with two slips put right: it
-looks for bends by lengths that are off by one piece of the wall, and puts a
-curl where a wall happens to start on a corner. How far a wall curls goes
+overhang speed. The estimate is the reference's with three slips put right: it
+looks for bends by lengths that are off by one piece of the wall, puts a
+curl where a wall happens to start on a corner, and finds no bends in walls
+laid clockwise (`wall_direction` at `cw`, every other layer with
+`overhang_reverse`): on the Centauri Carbon a post that widens is not slowed
+there at all then. How far a wall curls goes
 by its own object's layer height, whatever the plate's others have. On `flare` (a square post
 that widens; inner walls at 150 mm/s) the print takes 4m 00s there and
 4m 03s here at the speeds written, against 2m 42s and 2m 41s with the
