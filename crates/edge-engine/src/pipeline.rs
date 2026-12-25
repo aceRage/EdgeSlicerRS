@@ -1392,6 +1392,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .unwrap_or(1);
         crate::spiral::refuse(&settings, copies, materials)?;
     }
+    let changed_to = (custom_gcode.iter().flat_map(|own| &own.items))
+        .filter(|item| item.kind == edge_3mf::CustomKind::ToolChange)
+        .filter_map(|item| usize::try_from(item.extruder).ok())
+        .filter(|filament| *filament > 0);
+    let printed: std::collections::BTreeSet<usize> = (printing(&settings, &own, &bodies, &painted)
+        .into_iter())
+    .flat_map(|one| one.filaments)
+    .chain(changed_to)
+    .collect();
+    crate::layering::settle_support_heights(&mut settings, printed.len(), instance_labels.len())?;
     let on_plate = || {
         let mut used: Vec<usize> = (printing(&settings, &own, &bodies, &painted).iter())
             .flat_map(|one| one.filaments.iter().copied())

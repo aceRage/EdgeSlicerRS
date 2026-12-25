@@ -688,6 +688,27 @@ pub(crate) fn has_tower(settings: &Settings) -> Result<bool, Failure> {
                     > 1)))
 }
 
+/// Beside a prime tower support layers keep the part's heights whatever
+/// `independent_support_layer_height` says (PrintConfig.cpp
+/// `normalize_fdm_2`), and with it the gap over a raft comes in whole
+/// layers. `used` is how many filaments the plate's `copies` copies print
+/// in; printed one after another they have a tower only each for itself.
+pub(crate) fn settle_support_heights(
+    settings: &mut Settings,
+    used: usize,
+    copies: usize,
+) -> Result<(), Failure> {
+    const OWN: &str = "independent_support_layer_height";
+    if settings.flag(OWN)? != Some(true) || !tower_is_certain(settings, used)? {
+        return Ok(());
+    }
+    let one_by_one = copies > 1 && crate::sequential::by_object(settings);
+    if !one_by_one || crate::object_towers::requested(settings, used)? {
+        settings.insert(OWN, edge_config::Value::One("0".into()));
+    }
+    Ok(())
+}
+
 /// The raft that objects sliced by `settings` stand on, if any, their
 /// layers `layer_height` thick and the plate's first `first_layer_height`;
 /// `filaments` are those the objects print in, from 1, and `highest` the
@@ -1729,6 +1750,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!((layering.mixed, layering.tower_refused), (None, None));
+    }
+
+    /// Beside a tower the gap over a raft is one of whole layers: 0.1 mm
+    /// asked for is 0.2 under layers of 0.2.
+    #[test]
+    fn beside_a_prime_tower_a_raft_leaves_whole_layers_free() {
+        let gap = |extra: &str, used, copies| {
+            let mut settings = Settings::from_json(&format!(
+                r#"{{"enable_prime_tower": "1", "filament_diameter": ["1.75", "1.75"],
+                    "raft_layers": "2", "raft_contact_distance": "0.1",
+                    "independent_support_layer_height": "1"{extra}}}"#
+            ))
+            .unwrap();
+            settle_support_heights(&mut settings, used, copies).unwrap();
+            let support = edge_support::SupportSettings::from_settings(&settings).unwrap();
+            let raft = raft_of(&settings, &support, 0.2, 0.2, &[1, 2], 0.3).unwrap();
+            (raft.unwrap().gap.iter().sum::<f64>() * 100.0).round() / 100.0
+        };
+        assert_eq!(gap("", 2, 2), 0.2);
+        // No tower: one filament, none asked for, or copy after copy.
+        assert_eq!(gap("", 1, 2), 0.1);
+        assert_eq!(gap(r#", "enable_prime_tower": "0""#, 2, 2), 0.1);
+        let one_by_one = r#", "print_sequence": "by object""#;
+        assert_eq!(gap(one_by_one, 2, 2), 0.1);
+        // A tower to each copy, and a single copy, which has the plate's.
+        let each = r#", "print_sequence": "by object", "prime_tower_per_object": "1""#;
+        assert_eq!(gap(each, 2, 2), 0.2);
+        assert_eq!(gap(one_by_one, 2, 1), 0.2);
     }
 
     #[test]
