@@ -58,7 +58,7 @@ fn sprayed(dir: &Path) -> Model {
     };
     assert!(
         model
-            .set_airbrush(Some(&BED), object, &[sprayed.clone()])
+            .set_airbrush(Some(&BED), object, std::slice::from_ref(&sprayed))
             .unwrap()
     );
     // The same again changes nothing.
