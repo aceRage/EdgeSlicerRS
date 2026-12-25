@@ -601,3 +601,24 @@ fn a_support_near_another_object_stays_its_own_objects() {
     assert_eq!(of(true, false), [(Some(ball), 2)]);
     assert_eq!(of(false, true), [(Some(block), 1)]);
 }
+
+/// Between the foot of a ball and the support that closes round it there
+/// is room for a line or two of brim, but none is laid there.
+#[test]
+fn a_foot_in_a_ring_of_support_has_no_brim() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ball.stl");
+    let ball = edge_mesh::primitives::sphere(13.5);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&ball)).unwrap();
+    let model = Model::open(&path).unwrap();
+    let brims = |supported: &str| {
+        let set = format!(
+            r#"{{"brim_type": "outer_only", "brim_width": "5", "skirt_loops": "0",
+                "support_type": "normal(auto)", "support_threshold_angle": "44",
+                "enable_support": "{supported}"}}"#
+        );
+        of(&slice(&model, &set).unwrap(), 0, Role::Brim).len()
+    };
+    assert!(brims("0") >= 5, "{}", brims("0"));
+    assert_eq!(brims("1"), 0);
+}
