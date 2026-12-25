@@ -259,7 +259,10 @@ The Calibration menu (`edge_engine::calib`, `edge_gcode::calib`,
 their own: Temperature, Pressure advance (PA Tower, PA Line, PA Pattern),
 Flow rate (Pass 1, Pass 2 and the two YOLO tests, each tile an object with
 its own flow ratio), the Retraction test, and the vase-mode tests Max
-flowrate (the outer wall's speed rising with the height), VFA (its speed
+flowrate (the outer wall's speed rising with the height, at any layer
+height the nozzle prints, up to what the printer reaches; the height the
+wall fails at is saved as the filament's flow for that layer height,
+`filament_adaptive_flow_table`), VFA (its speed
 stepped block by block), Input Shaping (frequency and damping: Klipper
 `SET_INPUT_SHAPER`, RepRapFirmware and Marlin 2 `M593`) and Cornering
 (`M205 J`, or the jerk: `SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY`,

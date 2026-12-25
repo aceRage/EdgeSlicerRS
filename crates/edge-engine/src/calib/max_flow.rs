@@ -245,9 +245,9 @@ pub fn result(test: &MaxFlowTest, failure: Option<f64>, margin: f64) -> Option<M
 }
 
 const TABLES: &str = "filament_adaptive_flow_table";
-const ADAPTIVE: &str = "filament_adaptive_volumetric_speed";
+pub const ADAPTIVE: &str = "filament_adaptive_volumetric_speed";
 const SUPPORT: &str = "filament_flow_support";
-const MOST: &str = "filament_max_volumetric_speed";
+pub const MOST: &str = "filament_max_volumetric_speed";
 
 /// What saving a row writes of a filament.
 pub const WRITES: [&str; 4] = [TABLES, ADAPTIVE, SUPPORT, MOST];

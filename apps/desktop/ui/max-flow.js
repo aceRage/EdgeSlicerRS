@@ -91,7 +91,6 @@ const MaxFlow = (() => {
       const turn = ++asked;
       height.disabled = top.checked;
       margin.disabled = top.checked;
-      save.disabled = true;
       const next = await call('max_flow_result', measured());
       if (turn !== asked) return;
       answer = next;
@@ -110,7 +109,10 @@ const MaxFlow = (() => {
       undo.hidden = !saved || !canUndo;
     }
 
-    const edited = () => { saved = ''; attempt(update); };
+    // Save waits for the answer to the last edit, so a press right after it
+    // is not lost.
+    let reading = Promise.resolve();
+    const edited = () => { saved = ''; reading = attempt(update); };
 
     // The preset a first save made takes the other tests' results too.
     let made = '';
@@ -128,6 +130,7 @@ const MaxFlow = (() => {
     }
 
     async function keep() {
+      await reading;
       if (save.disabled) return;
       const args = { ...measured(), most: most.checked, name: name.value };
       if (answer.replaces && !(await confirmBox(title, answer.replaces, t('Yes'), t('No')))) return;

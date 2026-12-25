@@ -301,6 +301,7 @@ const Calib = (() => {
       values: ['5', '20', shown(0.5)],
       guide: ['Wiki Guide: Volumetric Speed Calibration', 'https://github.com/SoftFever/OrcaSlicer/wiki/volumetric-speed-calib'],
     });
+    dialog.classList.add('calib-lined');
     const numbers = () => {
       const [start, end, step] = fields.map(readNumber);
       return { start, end, step, layer_height: MaxFlow.typed(height.input) };

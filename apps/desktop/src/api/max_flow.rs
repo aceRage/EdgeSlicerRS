@@ -75,9 +75,10 @@ impl Record {
             reachable: number("reachable").unwrap_or(0.0),
             capped: value.get("capped").and_then(Value::as_bool) == Some(true),
         };
+        let time = value.get("time").and_then(Value::as_i64)?;
         let filament = text("filament")?;
         (test.valid() && test.layer_height > 0.0 && !filament.is_empty()).then(|| Self {
-            time: value.get("time").and_then(Value::as_i64).unwrap_or(0),
+            time,
             filament: filament.to_owned(),
             printer: text("printer").unwrap_or_default().to_owned(),
             flow: match text("flow_type") {
@@ -738,8 +739,13 @@ impl Session {
     /// What the open projects have set over a filament preset, before and
     /// with the row in it (`update_user_preset` changes the preset as it is
     /// edited too): only in what is set, and only where the filament prints
-    /// at the test's flow. Not in a calibration's project, whose settings
-    /// are its test's. `only` is the project where it can be the one.
+    /// at the test's flow. `only` is the project where it can be the one.
+    ///
+    /// A calibration's project keeps printing its test: the preset it stands
+    /// on now limits the flow by the layer height, and where the test raised
+    /// the max volumetric speed out of its way that limit is left out too.
+    /// The reference puts the row into the test as well, which then prints
+    /// no faster than the result it was saved with when it is sliced again.
     #[allow(clippy::type_complexity)]
     fn max_flow_over(
         &self,
@@ -759,13 +765,20 @@ impl Session {
         let projects: Vec<_> = {
             let state = lock(&self.state);
             (state.projects.iter())
-                .filter(|project| project.calibration.is_none())
                 .filter(|project| only.is_none_or(|only| project.id == only))
-                .map(|project| (project.id, project.choices.clone(), project.file.clone()))
+                .map(|project| {
+                    let test = project.calibration.is_some();
+                    (
+                        project.id,
+                        test,
+                        project.choices.clone(),
+                        project.file.clone(),
+                    )
+                })
                 .collect()
         };
         let mut out = Vec::new();
-        for (id, choices, file) in projects {
+        for (id, test, choices, file) in projects {
             let slots: Vec<usize> = (choices.filament_over.iter().enumerate())
                 .filter(|(slot, over)| {
                     (choices.filaments.get(*slot).or(choices.filaments.last()))
@@ -774,6 +787,19 @@ impl Session {
                 })
                 .map(|(slot, _)| slot)
                 .collect();
+            if test {
+                for slot in slots {
+                    let before = choices.filament_over[slot].clone();
+                    if before.contains_key(max_flow::MOST)
+                        && !before.contains_key(max_flow::ADAPTIVE)
+                    {
+                        let mut after = before.clone();
+                        after.insert(max_flow::ADAPTIVE.to_owned(), "0".to_owned());
+                        out.push((id, slot, before, after));
+                    }
+                }
+                continue;
+            }
             if slots.is_empty() || !choices.from_presets {
                 continue;
             }
@@ -820,3 +846,6 @@ impl Session {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -980,6 +980,11 @@ the project is on.
 | `scene` | `project?` | the project for Prepare in 3D: `{ project, key, bare, bed { box, shape, height, model, texture }, plates: [{ id, name, origin, locked }], plate, colours, objects: [{ id, name, mesh, vertices, triangles, bytes, filaments, filament, parts }], placings: [{ id, object, plate, printable, matrix (16 numbers, column by column), box, over }] }`. An object also has `own_filament` (the filament it is set to itself, or null: what its parts set to "default" print in), `part_list: [{ id, name, kind (part, negative, modifier, support_blocker, support_enforcer, precise_seam), filament, own (the part's own filament, or null for "default"), matrix (16 numbers, column by column: the part's own coordinates to the object's), box (round the part's own mesh), triangles ([first, how many] of the object's mesh), split (whether "Split" can be done to the part), settings (how many settings of its own it has that a part's pages offer) }]`, `settings` (as many of the object's own that an object's pages offer), `ranges: [{ min_z, max_z, layer_height, settings (its own besides its layer height), pattern (whether it is a color pattern's as made) }]` (its height ranges, lowest first), `patterns` (how many color patterns it has: `color_patterns`) and `split: { objects, parts }` (whether "Split to objects" and "Split to parts" can be done to it). A part's `id` stays its own through every edit that leaves it there. An object's `id` and a copy's (a placing's) `id` stay theirs through every edit; `mesh` is the number of the object's mesh, the same for as long as the mesh is; `filament` is the object's own when its parts agree; `over` says a copy reaches over the edge of its plate |
 | `primitive` | `project?`, `shape` | the dimensions a generic shape would be added in: `{ shape, sizes: [{ label, size }], ask }`, the size kept for it or its own by the bed; `ask`: whether to ask for them first |
 | `flow_table` | `project?`, `filament`, one of `edit`: `{ row, column: "height"\|"flow"\|"speed", value }`, `add`: true, `remove`: row | a filament's "Max flow by layer height" after that edit, nothing changed: `{ value, own, unread, line_width, rows: [[height, flow, speed]] }`: `value` is the setting's text, `own` whether it has rows of its own, `unread` what to say of one that cannot be read |
+| `max_flow_plan` | `project?`, `start?`, `end?`, `step?`, `layer_height?` | the layer height "Max flowrate" starts with, and what the printer reaches with the values typed: `{ layer_height, reach }` |
+| `max_flow_tests` | `project?`, `slot?`: the filament that asked | the tests made and the filaments a result can go to: `{ tests: [{ layer_height, time, filament, high_flow, goes_to }], filaments, test, margin, none? }` |
+| `max_flow_result` | `project?`, `test`, `filament`, `height` or `top`: true, `margin` | what that makes: `{ ok, text, note?, most?, stock, name?, replaces? }` |
+| `max_flow_save` | as `max_flow_result`, `most?`: the max volumetric speed too, `name?`: for a vendor's filament | writes the row: `{ text, filament, undo, project }` |
+| `max_flow_undo` | `project?` | the last such save put back: `{ project }` |
 | `gcode_placeholders` | `key` | the tree of "Edit Custom G-code" for that G-code: `groups`, each `title`, `params` (`key`, `type`, `list`, `label`, `full_label`, `tooltip`) and `groups` within; `name` where the title names the G-code, `open` where it stands open |
 | `gcode_check` | `project?`, `text` | `spans` (`[start, length, style]`), `issues` (`start`, `length`, `line`, `error`, `message`), `errors`, `status`, and `reserved`, the warning of the slicer's own comments, or null; positions in UTF-16 units |
 | `support_sets` | none | the support sets kept: `sets` (names), `kept` (there is a folder for them), `note` (what a call has just done) |
@@ -1923,28 +1928,43 @@ check. Not picked up, waiting for the pin bump (upstream's
 
 Max flowrate (`calib_max_vol_speed`, the dialog
 `MaxVolumetricSpeed_Test_Dlg`): "Max volumetric speed test" with
-"Settings" ("Start volumetric speed: " 5, "End volumetric speed: " 20,
-"Step: " 0.5, mm³/s after each), "Wiki Guide: Volumetric Speed
-Calibration", and its check ("Please input valid values: start > 0 …":
-start not over 0, step not over 0, or end under start + step). The project
+"Settings" ("Layer height: " in mm, 0.8 nozzle at first and read with a
+comma too; "Start volumetric speed: " 5, "End volumetric speed: " 20,
+"Step: " 0.5, mm³/s after each), under them what the printer reaches at
+that layer height as the fields are typed ("At %1% mm layers this printer
+reaches about %2% mm³/s.", and "The test stops there." or "Choose a lower
+start."; call `max_flow_plan`), what to print and what to look for, "Wiki
+Guide: Volumetric Speed Calibration", and "Already printed?" with "Save
+result…". Its checks: "Please input valid values: start > 0 …" (start not
+over 0, step not over 0, or end under start + step), "The layer height must
+be between %1% and %2% mm." (the printer's least, 0.8 nozzle), and a start
+the printer does not reach. The project
 "Max volumetric speed test": the reference's `SpeedTestStructure.step`,
 which this engine cannot read (it reads no STEP file), as the pin's own
 STEP reader makes it a mesh: tessellated once by the pin's command line
 (`--export-stl`, linear deflection 0.003 mm and angle 0.5, the GUI's
 defaults) and kept in the engine (`crates/edge-engine/calib/
 SpeedTestStructure.stl`, 70036 triangles); narrowed in X to the bed's
-width less 10 mm when wider; cut at `(end - start + 1) / step` mm. Over
+width less 10 mm when wider. What the test is, is worked out in one place
+(`calib/max_flow.rs`, MaxFlowTest.cpp `plan_max_flow_test`): the wall is
+1.75 nozzles wide; the printer reaches the slowest of its axes' top speed,
+the speed half of the wall's straight is printed at with the outer wall's
+acceleration, and what the extruder's motor feeds; the model is cut at
+`(end - start + 1) / step` mm or where that flow is reached. Over
 the process `timelapse_type` traditional, `spiral_mode` on,
-`max_volumetric_extrusion_rate_slope` 0; over the first filament
-`filament_max_volumetric_speed` at least 200 (Orca #13658: never lowered)
-and `slow_down_layer_time` 0; over the printer `resonance_avoidance` 0 and
+`spiral_starting_flow_ratio` 1, `max_volumetric_extrusion_rate_slope` 0;
+over the first filament `filament_max_volumetric_speed` at least 200 (Orca
+#13658: never lowered), `slow_down_layer_time` 0, and its max print speed
+and its flow by layer height left out where it has them; over the printer
+`resonance_avoidance` 0 and
 the first extruder's `max_layer_height` raised to the test's layer where
 under it (a list of the extruders' values is shown as each extruder's
 own, `key#extruder`, where it changed); on the object
-`enable_overhang_speed` 0, `wall_loops` 1, `alternate_extra_wall` 0,
+`enable_overhang_speed` and `enable_height_slowdown` 0, `wall_loops` 1,
+`alternate_extra_wall` 0,
 `top_shell_layers` and `bottom_shell_layers` 0, `sparse_infill_density`
 0%, `overhang_reverse` 0, `outer_wall_line_width` 1.75 nozzles,
-`layer_height` 0.8 nozzle, `brim_type` outer_and_inner, `brim_width` 5,
+`layer_height` the dialog's, `brim_type` outer_and_inner, `brim_width` 5,
 `brim_object_gap` 0. At every layer the outer wall's speed is
 `round(start' + z × step')` mm/s, z the layer's top and the dialog's
 values divided by the line's mm³ per mm times the filament's flow ratio
@@ -1952,17 +1972,38 @@ values divided by the line's mm³ per mm times the filament's flow ratio
 settings in `_extrude`); no line is written for it, the moves' F carries
 it. The vase is laid as vase mode lays any (`spiral_vase.rs`): the speed
 set at the layer change, before the spiral's ramp. Checked by the
-engine's test on a U1 and a Creality Ender-3 V3 SE (every layer's first
-wall speed against the formula, no setting left unfollowed) and the
-session's (the check, the settings shown changed, 100 layers, undo). The
-project saved and sliced by the pin's command line as a plain vase
-(`edge-parity`): 101 layers in both at the same heights, extruded path
-126.44 m in both, outer wall 114.90 m and brim 11.54 m in both, wall
-length per layer within 0.00% and each layer's extent within 0.006 mm.
-Not picked up, waiting for the pin bump (upstream's
-`calib_max_vol_speed` since): the model as `SpeedTestStructure.drc`
-(#11861), every extruder's `max_layer_height` raised,
-`precise_z_height` and `enable_wrapping_detection` off.
+engine's tests: the plan and the result against the figures of the
+reference's own (test_max_flow_test.cpp), and as its
+test_max_flow_test_gcode.cpp from 4 to 60 mm³/s in steps of 2 at 0.08, 0.2
+and 0.32 mm layers with every limit of the filament set, on a U1, an X1C,
+a Centauri Carbon and an H2D: the first wall speed of every layer is the
+one planned. Its projects of 4 to 60 mm³/s at 0.08 and 0.2 mm on a U1, an
+X1C and a Centauri Carbon, saved here and sliced by the pin's command line
+as plain vases (which does not know the test, so the speed is not in it):
+the same layers, and the same filament on every one of them.
+
+"Save max flowrate result" (MaxFlowResultDialog.cpp; `max-flow.js`,
+`src/api/max_flow.rs`), from "Save result…" and from "From a test…" at a
+filament's "Max flow by layer height": the tests made (the newest 20, in
+`max_flow_tests.json` of the data folder: the layer height, when, the
+filament; call `max_flow_tests`), the filament it goes to, "Height where
+the wall starts to fail" or "The wall is good up to the top", "Safety
+margin" 10 %, and what that comes to as it is typed ("Fails at %1%, saves
+%2%%3%", "Good up to at least …", whether the printer or the test's end was
+the limit; `max_flow_result`). "Save" (`max_flow_save`) puts the row into
+`filament_adaptive_flow_table` at the test's flow, turns
+`filament_adaptive_volumetric_speed` on, and with the tick "Also raise (or
+lower) Max volumetric speed to this" sets that too; a row already there is
+asked about. A vendor's filament is not written: a preset of the person's
+is made, "X Max Flow @printer" offered, and takes its place in the project.
+Another preset can be put back with "Undo" (`max_flow_undo`). What a
+project has set over the filament and not saved stays, with the row in it.
+**Differs**: a calibration's own project stays the test it was. The C++ puts
+the row into the test's filament as well, so that slicing the test again
+prints no faster than the result just saved. Checked by the session's tests and by
+eye at 1280, dark and light: a test at 0.08 and at 0.2 mm, the result into
+a new preset, the second row and the raised limit, Undo, and the flow
+table's button.
 
 VFA (`calib_VFA`, the dialog `VFA_Test_Dlg`): "VFA test" with "Settings"
 ("Start speed: " 40, "End speed: " 200, "Step: " 10, mm/s after each;
@@ -3887,7 +3928,7 @@ page, "Nozzle rack (experimental)" on an extruder's, and the
 | The machine limits: a column for the normal mode and, with `silent_mode`, one for the silent (`append_option_line`) | **differs**: the normal mode's alone (entry 0), the silent's kept; the row is named in full ("Maximum speed X"). **not yet**: the silent column |
 | The overrides page: each option's tick box; off, the field shows the printer's value (the process's for ironing) and the option is "nil" | **added**: the tick box before the label, the field greyed with the value in force while off ("Off: the printer's value for this filament's extruder is used."); on, it starts from that value. The rules for which can be ticked are the reference's |
 | G-code boxes; "Edit Custom G-code (%1%)" (EditGCodeDialog.cpp; GCodeTemplateLint.cpp for the check; Tab.cpp `edit_custom_gcode`, `validate_custom_gcode`) | **added**: a box of text in the fixed-width face, shown unescaped and held escaped, as profiles hold G-code; its pencil opens the window (`gcode-box.js`, `src/api/settings/gcode_box.rs`): the placeholders in the reference's groups, read from its source (`tools/make_placeholders.py`), with a search and what each one is; the text numbered, coloured and checked 0.3 s after the last key, the first problem under it and a click away. The check stops nothing. Comments only the slicer may write are told of once a G-code is set ("Reserved keywords found"). **differs**: a placeholder is put in with its braces unless the caret is in an expression (the C++ writes the bare name, which is plain text to it); a list's settings of one extruder stand under their page, not loose under "Printer settings"; a print host's user, password and key are not offered. A G-code the engine would stop at is kept, with the reason at the head of the page, and one may be emptied over the preset's |
-| "Max flow by layer height" (`filament_adaptive_flow_table`): rows of a layer height, a flow and the speed that flow is for the outer wall's line and the filament's flow ratio; either is typed, the other follows; "Add row", "Remove this row"; without rows the filament's fit, or its one limit, is shown (FlowTableField.cpp; Tab.cpp `update_adaptive_flow_table`) | **added** (`flow-curves.js`, call `flow_table`). **added** beyond the C++: a table in a wrong format is said above the rows to be unread and unused; the C++ drops it without a word |
+| "Max flow by layer height" (`filament_adaptive_flow_table`): rows of a layer height, a flow and the speed that flow is for the outer wall's line and the filament's flow ratio; either is typed, the other follows; "Add row", "Remove this row", "From a test…" ("Save max flowrate result" for this filament); without rows the filament's fit, or its one limit, is shown (FlowTableField.cpp; Tab.cpp `update_adaptive_flow_table`) | **added** (`flow-curves.js`, call `flow_table`). **added** beyond the C++: a table in a wrong format is said above the rows to be unread and unused; the C++ drops it without a word |
 | Set in a dialog of its own: "Printable area" (Bed Shape), the ramming ("Set…", RammingDialog), "Compatible printers" / "Compatible process profiles" (a checklist) | **differs**: shown, greyed, with the reason in the tooltip; not offered |
 | "Extruders" (`extruders_count`), which adds or removes extruder pages | **differs**: shown, not offered: the number of extruders is the printer preset's; another printer is picked in the Printer section |
 | A filament's "Compatible printers condition", "Compatible process profiles condition" | **differs**: shown, not offered: they decide which presets are offered with which, which matters to a saved preset only |

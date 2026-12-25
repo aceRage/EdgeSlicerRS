@@ -1115,7 +1115,6 @@ pub fn max_flowrate(
         &[
             ("enable_overhang_speed", "0"),
             ("enable_height_slowdown", "0"),
-            ("enable_height_slowdown", "0"),
             ("wall_loops", "1"),
             ("alternate_extra_wall", "0"),
             ("top_shell_layers", "0"),
