@@ -3811,11 +3811,14 @@ impl Writer<'_> {
             None => missing,
         };
         let whole = |value: f64| Value::Int(value.round() as i64);
+        // Where a timelapse's template took it from, where that is not
+        // known: the reference's writer does not follow the template.
+        let [left_x, left_y, _] = self.state.last_place;
         let position = self
             .state
             .after_change
             .or(self.state.position)
-            .map_or((0.0, 0.0), |at| (self.gcode_x(at), self.gcode_y(at)));
+            .map_or((left_x, left_y), |at| (self.gcode_x(at), self.gcode_y(at)));
         let height = self.head_height().unwrap_or(z + self.z_offset);
         // Every change so far and this one, the print's first taking up
         // of a tool included (GCode.cpp `m_toolchange_count`).

@@ -3103,6 +3103,28 @@ fn a_layer_laid_again_slower_tells_its_gcodes_the_same() {
 }
 
 #[test]
+fn a_change_after_a_timelapse_is_told_where_the_head_was() {
+    // The picture's template moves the head, and a change right after it was
+    // told to go back to X0 Y0 (GCode.cpp `set_extruder`,
+    // `x_after_toolchange`).
+    const BACK: &str = "T[next_extruder]\n; back to X[x_after_toolchange] Y[y_after_toolchange]";
+    let said = |picture: Option<&str>| -> Vec<String> {
+        let settings = two_tools(Some(BACK)).map(|tool| PrintSettings {
+            time_lapse: picture
+                .map(|template| (template.to_owned(), Timelapse::LayerStart { bambu: true })),
+            ..tool
+        });
+        let (text, _) = in_filaments(&[&[0, 1], &[0, 1], &[0, 1]], &settings);
+        let lines = text.lines().filter(|line| line.starts_with("; back to"));
+        lines.map(str::to_owned).collect()
+    };
+    let plain = said(None);
+    // The second layer's change comes after what the second tool laid.
+    assert_eq!(plain[2], "; back to X30 Y0", "{plain:?}");
+    assert_eq!(said(Some("G1 X-48.2 F30000\nM971 S11")), plain);
+}
+
+#[test]
 fn each_filament_s_lines_are_slowed_by_its_own_settings() {
     // CoolingBuffer.cpp `PerExtruderAdjustments`: the second filament asks
     // for a minute, out of reach, and goes down to its own slowest speed;
