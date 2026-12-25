@@ -85,7 +85,9 @@ pub struct Textured {
     paint: Vec<(PaintKind, Vec<(u32, String)>)>,
     /// The slots of the layers that were baked: their paint is gone.
     pub baked: Vec<u8>,
-    pub limited: bool,
+    /// How many triangles it takes and how many it was kept to, when that
+    /// is fewer.
+    pub limited: Option<(usize, usize)>,
 }
 
 impl Textured {
@@ -181,7 +183,7 @@ impl Texturing {
             mesh: baked.mesh,
             paint,
             baked: slots,
-            limited: baked.limited,
+            limited: baked.limited.map(|takes| (takes, fineness.triangles)),
         }))
     }
 }

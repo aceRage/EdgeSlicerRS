@@ -64,9 +64,9 @@ pub struct Baked {
     pub same: Vec<Option<u32>>,
     /// The mark each triangle was given.
     pub marks: Vec<u32>,
-    /// It was cut less finely than asked for, or thinned beyond what is
-    /// flat, for the number of triangles.
-    pub limited: bool,
+    /// How many triangles that carry an image there would be, when they
+    /// were kept to fewer than it takes.
+    pub limited: Option<usize>,
 }
 
 /// It was called off.
@@ -281,7 +281,7 @@ pub fn bake(
         mesh: out,
         same,
         marks: kept,
-        limited: !enough || moving > fineness.triangles,
+        limited: (!enough || moving > fineness.triangles).then_some(moving),
     }))
 }
 

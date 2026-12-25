@@ -114,7 +114,7 @@ fn layers_and_their_paint_are_saved_and_a_bake_makes_relief_of_them() {
 
     let work = model.texturing(object, part).unwrap();
     let made = work.bake(&|_| {}, &|| false).unwrap().unwrap();
-    assert_eq!((made.baked.as_slice(), made.limited), (&[0][..], false));
+    assert_eq!((made.baked.as_slice(), made.limited), (&[0][..], None));
     model.set_textured(Some(&BED), object, part, made).unwrap();
     let now = model.objects()[0].shape().parts()[0].clone();
     let volume = now.mesh.signed_volume();

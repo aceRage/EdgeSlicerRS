@@ -107,7 +107,7 @@ pub use edge_3mf::{Band, Gap, GapUse, HeightPattern};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
-    RecipeKind, RecipeSheet, TextConfiguration, TextVolume, gcode_md5,
+    RecipeKind, RecipeSheet, TextConfiguration, TextVolume, TextureLayer, Textures, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
 pub use edge_gcode::{PlannedSeam, Seam};

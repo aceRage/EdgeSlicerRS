@@ -38,6 +38,7 @@ mod save;
 mod scene;
 mod setup;
 mod svg;
+mod texture;
 mod ticks;
 
 use std::{
@@ -1269,6 +1270,7 @@ impl Session {
             name if paint::BYTES.contains(&name) => self.paint_bytes(name, args),
             name if edit::BYTES.contains(&name) => self.edit_bytes(name, args),
             name if mesh::BYTES.contains(&name) => self.mesh_bytes(name, args),
+            name if texture::BYTES.contains(&name) => self.texture_bytes(name, args),
             other => Err(format!(
                 "there is no call named {other} that answers in bytes"
             )),
@@ -1520,6 +1522,7 @@ impl Session {
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
             name if measure::JSON.contains(&name) => self.measure_json(name, args),
+            name if texture::JSON.contains(&name) => self.texture_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)
             }

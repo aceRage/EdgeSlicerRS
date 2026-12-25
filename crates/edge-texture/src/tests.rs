@@ -89,7 +89,7 @@ fn a_white_image_moves_a_face_out_by_its_depth_and_the_rest_stays() {
         "{}",
         out.mesh.triangles.len()
     );
-    assert!(!out.limited);
+    assert_eq!(out.limited, None);
     // Turned inside out by "Invert", and no lower than the ground.
     let layer = Layer {
         depth_mm: 1.0,
@@ -258,7 +258,7 @@ fn it_is_called_off_and_does_nothing_without_paint() {
             &|_| {},
             &move || stop,
         )
-        .map(|baked| baked.map(|baked| (baked.limited, baked.mesh.triangles.len())))
+        .map(|baked| baked.map(|baked| (baked.limited.is_some(), baked.mesh.triangles.len())))
     };
     assert_eq!(run(Vec::new(), false), Ok(None));
     assert_eq!(run(facing(&mesh, |_| true), true), Err(Cancelled));
