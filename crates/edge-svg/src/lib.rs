@@ -7,14 +7,19 @@
 //! in words ([`SvgError`]) when it is larger or more complicated than any
 //! drawing meant for a part, before the work it asks for is begun.
 
+mod colour;
 mod image;
 mod number;
 mod shapes;
+mod simple;
+mod split;
 mod warnings;
 mod xml;
 
 pub use image::{Curves, Image, LineCap, LineJoin, MAX_BYTES, Paint, Shape, parse};
 pub use shapes::{PathShape, count_points, shapes, tolerance};
+pub use simple::{SimpleKind, SimpleShape};
+pub use split::{Split, SplitColour, SplitPart, hex, split};
 pub use warnings::{Unsupported, Warning, warnings};
 
 /// mm per unit of the shapes: whole nanometres (`EmbossShape::scale`, the

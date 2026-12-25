@@ -119,7 +119,7 @@ pub fn open_to_slice(
         let opened = take_plate(opened, plate)?;
         let taken = opened.plate();
         return Ok(ToSlice {
-            loaded: opened.place()?,
+            loaded: opened.place_for(chosen, overrides)?,
             plate: taken,
             arranged: None,
             model: None,
@@ -142,12 +142,14 @@ pub fn open_to_slice(
     };
     let took = started.elapsed();
     let id = one.or(plate).unwrap_or(1);
-    let loaded = model.place(Some(id)).map_err(|err| -> Failure {
-        match arranged.unplaced.as_slice() {
-            [] => err,
-            names => format!("{err}; it fits no plate: {}", names.join(", ")).into(),
-        }
-    })?;
+    let loaded = model
+        .place_for(Some(id), chosen, overrides)
+        .map_err(|err| -> Failure {
+            match arranged.unplaced.as_slice() {
+                [] => err,
+                names => format!("{err}; it fits no plate: {}", names.join(", ")).into(),
+            }
+        })?;
     Ok(ToSlice {
         loaded,
         plate: Some((id, model.plates().len())),
@@ -201,6 +203,8 @@ fn take_plate(opened: Opened, plate: Option<u32>) -> Result<Opened, Failure> {
                     plate: index,
                 },
                 notes: opened.notes,
+                raised: opened.raised,
+                look: None,
             })
         }
         Held::Model(_) if plate.is_some() => Err("--plate only applies to 3MF files".into()),

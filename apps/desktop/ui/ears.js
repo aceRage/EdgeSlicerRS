@@ -320,7 +320,7 @@
         return node;
       };
       const rows = [
-        el('h3', { textContent: t('Brim Ears') }),
+        GL.panels.head(t('Brim Ears')),
         row(t('Brim ear radius'), LIMITS, this.radius === null ? LIMITS.min : this.radius, 'mm', (value, done) => this.size(value, done)),
         row(t('Max angle'), { min: 0, max: 180, step: 1 }, this.angle, '°', (value) => { this.angle = value; }),
         row(t('Detection radius'), { min: 0, max: open.longest, step: 0.1 }, this.detection, 'mm', (value) => { this.detection = value; }),

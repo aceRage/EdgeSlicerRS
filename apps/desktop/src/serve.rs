@@ -41,15 +41,19 @@ const GL: [(&str, &str); 10] = [
 /// The files of the tools that change what stands on the plates (the
 /// painting tools among them), the list of filaments, and the settings
 /// of an object, a part or a height range.
-const EDIT: [(&str, &str); 38] = [
+const EDIT: [(&str, &str); 43] = [
     ("filaments.js", include_str!("../ui/filaments.js")),
     ("mixed.js", include_str!("../ui/mixed.js")),
     ("image-fill.js", include_str!("../ui/image-fill.js")),
     ("matching.js", include_str!("../ui/matching.js")),
+    ("file-colours.js", include_str!("../ui/file-colours.js")),
     ("costs.js", include_str!("../ui/costs.js")),
     ("objsettings.js", include_str!("../ui/objsettings.js")),
+    ("panels.js", include_str!("../ui/panels.js")),
     ("paint.js", include_str!("../ui/paint.js")),
     ("airfill.js", include_str!("../ui/airfill.js")),
+    ("projector.js", include_str!("../ui/projector.js")),
+    ("unwrap.js", include_str!("../ui/unwrap.js")),
     ("texture.js", include_str!("../ui/texture.js")),
     ("cut.js", include_str!("../ui/cut.js")),
     ("connectors.js", include_str!("../ui/connectors.js")),
@@ -65,6 +69,7 @@ const EDIT: [(&str, &str); 38] = [
     ("ears.js", include_str!("../ui/ears.js")),
     ("own-towers.js", include_str!("../ui/own-towers.js")),
     ("shapes.js", include_str!("../ui/shapes.js")),
+    ("svg-made.js", include_str!("../ui/svg-made.js")),
     ("step.js", include_str!("../ui/step.js")),
     ("laying-out.js", include_str!("../ui/laying-out.js")),
     ("flow-curves.js", include_str!("../ui/flow-curves.js")),

@@ -611,15 +611,17 @@ fn part_entries(part: &Part) -> Vec<Entry> {
                 }
             }
         }
+    }
+    // Its seam type: the one chosen for it, or the one the reference gives
+    // a part made one (GUI_ObjectList.cpp `change_part_type`).
+    if was_seam != is_seam || kept.is_some_and(|kept| kept.seam.is_some()) {
         entries.retain(|entry| entry.key() != Some("precise_seam_type"));
-        if is_seam {
-            // The type the reference gives a part made one
-            // (GUI_ObjectList.cpp `change_part_type`).
+        if let Some(seam) = part.precise_seam() {
             entries.insert(
                 0,
                 Entry::Meta {
                     key: "precise_seam_type".into(),
-                    value: "precise_seam_center".into(),
+                    value: seam.name().into(),
                 },
             );
         }
@@ -729,7 +731,8 @@ fn subtype_of(part: &Part) -> String {
     let kept = part.kept.as_deref();
     let unchanged = kept
         .and_then(|kept| kept.read.as_ref())
-        .is_none_or(|read| read.kind == part.kind);
+        .is_none_or(|read| read.kind == part.kind)
+        && kept.is_none_or(|kept| kept.seam.is_none());
     match kept.and_then(|kept| kept.subtype.clone()) {
         Some(written) if unchanged => written,
         _ => subtype(part.kind).to_owned(),
@@ -1326,6 +1329,7 @@ fn package<W: Write + Seek>(
             &sprayed,
             &textured,
             &drawn,
+            form.is_none() && matches!(mode, Mode::Layout(Layout::Project)),
         ),
     };
     zip.add(MODEL_SETTINGS, settings.as_bytes())?;
@@ -1699,6 +1703,10 @@ fn sliced_model_settings(
     out
 }
 
+/// `Metadata/model_settings.config`. With `folders` the parts' files are
+/// told with their folders, as the reference's "Save project" tells them
+/// (`FullPathSources`), and what is made for others does not.
+#[allow(clippy::too_many_arguments)]
 fn model_settings(
     project: &Project,
     objects_out: &[ObjectOut],
@@ -1707,6 +1715,7 @@ fn model_settings(
     sprayed: &crate::airbrush::Files,
     textured: &crate::texture::Files,
     drawn: &crate::svg::Files,
+    folders: bool,
 ) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
     for (index, (object, written)) in project.objects.iter().zip(objects_out).enumerate() {
@@ -1732,6 +1741,9 @@ fn model_settings(
             }
         }
         write_entries(&mut out, &entries, "    ");
+        if !folders {
+            parts.iter_mut().for_each(crate::kept::without_folder);
+        }
         for ((part, placed), part_entries) in
             object.parts.iter().zip(&written.components).zip(&parts)
         {

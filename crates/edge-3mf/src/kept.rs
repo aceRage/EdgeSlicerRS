@@ -11,6 +11,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -227,6 +228,44 @@ pub struct PartKept {
     pub(crate) airbrush: Option<(MeshOf, Arc<Field>)>,
     /// Its layers of texture.
     pub(crate) textures: Option<Arc<crate::Textures>>,
+    /// What it asks of seams as a Precise Seam part, where that was chosen
+    /// here ([`crate::Part::with_precise_seam`]).
+    pub(crate) seam: Option<crate::PreciseSeam>,
+    /// The colours its mesh came in, of a file read with some: for the
+    /// person to be asked about, and not written.
+    pub(crate) look: Option<Arc<edge_mesh::obj::Look>>,
+}
+
+/// Where a part's mesh was read from (`ModelVolume::Source`): what "Reload
+/// from disk" goes by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// The file; its name alone where a project says no more (`source_file`).
+    pub file: PathBuf,
+    /// The object of the file and the part of that object, from 0; none for
+    /// a part that is all there is in the file.
+    pub of: Option<(usize, usize)>,
+    /// How far the mesh was moved from where the file has it, which the
+    /// reference does to have its middle at its origin (`mesh_offset`).
+    pub offset: [f64; 3],
+}
+
+/// The metadata a [`Source`] is told in.
+const SOURCE_FILE: &str = "source_file";
+const SOURCE_OF: [&str; 2] = ["source_object_id", "source_volume_id"];
+const SOURCE_OFFSET: [&str; 3] = ["source_offset_x", "source_offset_y", "source_offset_z"];
+
+/// Takes the folder off the file a part was read from, for a file that is
+/// not the person's own project.
+pub(crate) fn without_folder(entries: &mut Vec<Entry>) {
+    for entry in entries {
+        if let Entry::Meta { key, value } = entry
+            && key == SOURCE_FILE
+            && let Some(at) = value.rfind(['/', '\\'])
+        {
+            value.drain(..=at);
+        }
+    }
 }
 
 /// A mesh, two being alike when they are the same mesh in memory.
@@ -236,6 +275,60 @@ pub(crate) struct MeshOf(pub Arc<edge_mesh::Mesh>);
 impl PartialEq for MeshOf {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A unit a mesh was written in and made millimetres from
+/// (`ModelVolume::Source`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceUnit {
+    Inches,
+    Metres,
+}
+
+impl SourceUnit {
+    pub const ALL: [SourceUnit; 2] = [SourceUnit::Inches, SourceUnit::Metres];
+
+    /// How many millimetres one of it is.
+    pub fn mm(self) -> f64 {
+        match self {
+            SourceUnit::Inches => 25.4,
+            SourceUnit::Metres => 1000.0,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            SourceUnit::Inches => "source_in_inches",
+            SourceUnit::Metres => "source_in_meters",
+        }
+    }
+}
+
+/// What was made millimetres of a part, which says how its file's mesh is
+/// to be taken when it is read again. The reference knows the first alone;
+/// it takes a part of the others for one that was not converted, which its
+/// mesh is not, or is not any more to look at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Converted {
+    /// Its mesh, which is larger than the file's.
+    Mesh,
+    /// Its place in its object; the mesh is as large as the file's.
+    Place,
+    /// Its mesh, and its place then made as much smaller: it is as large as
+    /// the file has it again.
+    MeshPutBack,
+}
+
+impl Converted {
+    const ALL: [Converted; 3] = [Converted::Mesh, Converted::Place, Converted::MeshPutBack];
+
+    fn says(self) -> &'static str {
+        match self {
+            Converted::Mesh => "1",
+            Converted::Place => "place",
+            Converted::MeshPutBack => "mesh",
+        }
     }
 }
 
@@ -488,6 +581,8 @@ impl PartKept {
             connector: None,
             airbrush: None,
             textures: self.textures.clone(),
+            seam: self.seam,
+            look: None,
         }
     }
 
@@ -526,7 +621,104 @@ impl PartKept {
             connector: self.connector.clone(),
             airbrush: None,
             textures: self.textures.clone(),
+            seam: self.seam,
+            look: None,
         }
+    }
+
+    /// The unit its mesh was written in, and what was made millimetres of
+    /// it here or in the reference (`source_in_inches`,
+    /// `source_in_meters`).
+    pub fn converted(&self) -> Option<(SourceUnit, Converted)> {
+        SourceUnit::ALL.into_iter().find_map(|unit| {
+            let says = Entry::value_of(&self.entries, unit.key())?;
+            let how = (Converted::ALL.into_iter()).find(|how| how.says() == says)?;
+            Some((unit, how))
+        })
+    }
+
+    /// The unit it is shown as converted from.
+    pub fn source_unit(&self) -> Option<SourceUnit> {
+        (self.converted())
+            .filter(|(_, how)| *how != Converted::MeshPutBack)
+            .map(|(unit, _)| unit)
+    }
+
+    /// The part as converted from a unit, or from none any more.
+    pub fn written_in(mut self, unit: Option<(SourceUnit, Converted)>) -> PartKept {
+        (self.entries).retain(|entry| {
+            !SourceUnit::ALL
+                .iter()
+                .any(|unit| entry.key() == Some(unit.key()))
+        });
+        self.entries.extend(unit.map(|(unit, how)| Entry::Meta {
+            key: unit.key().to_owned(),
+            value: how.says().to_owned(),
+        }));
+        self
+    }
+
+    /// The colours its mesh came in, until they were asked about.
+    pub fn look(&self) -> Option<&Arc<edge_mesh::obj::Look>> {
+        self.look.as_ref()
+    }
+
+    /// The part with a look of its file's, or with none any more.
+    pub fn with_look(mut self, look: Option<Arc<edge_mesh::obj::Look>>) -> PartKept {
+        self.look = look;
+        self
+    }
+
+    /// Where its mesh was read from, when that was a file.
+    pub fn source(&self) -> Option<Source> {
+        let of = |key| Entry::value_of(&self.entries, key);
+        let file = of(SOURCE_FILE).filter(|name| !name.is_empty())?;
+        let [object, part] = SOURCE_OF.map(|key| of(key)?.trim().parse::<usize>().ok());
+        Some(Source {
+            file: file.into(),
+            of: object.zip(part),
+            offset: SOURCE_OFFSET.map(|key| {
+                (of(key).and_then(|at| at.trim().parse::<f64>().ok()))
+                    .filter(|at| at.is_finite())
+                    .unwrap_or(0.0)
+            }),
+        })
+    }
+
+    /// The part as read from a file, or from none.
+    pub fn with_source(mut self, source: Option<&Source>) -> PartKept {
+        self.entries.retain(|entry| {
+            entry.key().is_none_or(|key| {
+                key != SOURCE_FILE && !SOURCE_OF.contains(&key) && !SOURCE_OFFSET.contains(&key)
+            })
+        });
+        let Some(source) = source else {
+            return self;
+        };
+        let meta = |key: &str, value: String| Entry::Meta {
+            key: key.to_owned(),
+            value,
+        };
+        let of = match source.of {
+            Some((object, part)) => [object.to_string(), part.to_string()],
+            None => ["-1".to_owned(), "-1".to_owned()],
+        };
+        let entries = std::iter::once(meta(
+            SOURCE_FILE,
+            source.file.to_string_lossy().into_owned(),
+        ))
+        .chain((SOURCE_OF.iter().zip(of)).map(|(key, value)| meta(key, value)))
+        .chain(
+            (SOURCE_OFFSET.iter().zip(source.offset))
+                .map(|(key, value)| meta(key, value.to_string())),
+        );
+        // Before what the reference writes after them, the mesh's
+        // statistics.
+        let at = (self.entries.iter())
+            .position(|entry| matches!(entry, Entry::Raw(_)))
+            .unwrap_or(self.entries.len());
+        self.entries.splice(at..at, entries);
+        self
     }
 
     /// A part made as a cut's connector.
@@ -648,6 +840,16 @@ impl PartKept {
     /// settings, and what its triangles are painted with, a colour that
     /// is gone left unpainted (Plater.cpp `on_filaments_delete`).
     pub fn with_filaments(&self, map: &dyn Fn(usize) -> usize) -> PartKept {
+        PartKept {
+            entries: renumbered(&self.entries, map),
+            ..self.repainted(map)
+        }
+    }
+
+    /// The part with what it is painted and sprayed with renumbered by
+    /// `map`, as [`PartKept::with_filaments`] does, and its settings as
+    /// they are.
+    pub fn repainted(&self, map: &dyn Fn(usize) -> usize) -> PartKept {
         let paint = |filament: u8| -> u8 {
             match filament {
                 0 => 0,
@@ -679,7 +881,6 @@ impl PartKept {
             (mesh.clone(), Arc::new(field))
         });
         PartKept {
-            entries: renumbered(&self.entries, map),
             extras,
             airbrush,
             ..self.clone()
@@ -765,6 +966,85 @@ impl ObjectKept {
     pub fn unread(&self) -> Vec<(String, String)> {
         unread_in(&self.entries)
     }
+}
+
+impl ObjectKept {
+    /// The object without its settings and its height ranges, those of a
+    /// "Color Pattern..." among them: its name and filament stay.
+    pub fn without_settings(&self) -> ObjectKept {
+        ObjectKept {
+            layer_ranges: None,
+            height_patterns: Vec::new(),
+            ..self.without(&|_, _| true).0
+        }
+    }
+
+    /// The object without the settings, its height ranges' among them, for
+    /// which `out` says so, and how many went.
+    pub fn without(&self, out: &dyn Fn(&str, &str) -> bool) -> (ObjectKept, usize) {
+        let (entries, mut gone) = sifted(&self.entries, out);
+        let layer_ranges = (self.layer_ranges.as_deref()).map(|ranges| {
+            let (left, more) = sifted_ranges(ranges, out);
+            gone += more;
+            left
+        });
+        let object = ObjectKept {
+            entries,
+            layer_ranges,
+            ..self.clone()
+        };
+        (object, gone)
+    }
+}
+
+impl PartKept {
+    /// The part without the settings for which `out` says so, and how many
+    /// went.
+    pub fn without(&self, out: &dyn Fn(&str, &str) -> bool) -> (PartKept, usize) {
+        let (entries, gone) = sifted(&self.entries, out);
+        let part = PartKept {
+            entries,
+            ..self.clone()
+        };
+        (part, gone)
+    }
+}
+
+/// The entries but the settings `out` names, and how many those were.
+fn sifted(entries: &[Entry], out: &dyn Fn(&str, &str) -> bool) -> (Vec<Entry>, usize) {
+    let left: Vec<Entry> = (entries.iter())
+        .filter(|entry| {
+            !matches!(entry, Entry::Meta { key, value } if is_setting(key) && out(key, value))
+        })
+        .cloned()
+        .collect();
+    let gone = entries.len() - left.len();
+    (left, gone)
+}
+
+/// Height ranges without the settings `out` names, and how many those were.
+fn sifted_ranges(text: &str, out: &dyn Fn(&str, &str) -> bool) -> (String, usize) {
+    const START: &str = "<option opt_key=\"";
+    const END: &str = "</option>";
+    let (mut left, mut gone) = (String::with_capacity(text.len()), 0);
+    let mut rest = text;
+    while let Some(start) = rest.find(START) {
+        let Some(length) = rest[start..].find(END) else {
+            break;
+        };
+        let element = &rest[start..start + length + END.len()];
+        let key = element[START.len()..].split('"').next().unwrap_or_default();
+        let value_at = element.find('>').map_or(0, |at| at + 1);
+        if out(key, &element[value_at..length.max(value_at)]) {
+            left.push_str(&rest[..start]);
+            gone += 1;
+        } else {
+            left.push_str(&rest[..start + element.len()]);
+        }
+        rest = &rest[start + element.len()..];
+    }
+    left.push_str(rest);
+    (left, gone)
 }
 
 /// One height range of an object: a band of its height with settings of

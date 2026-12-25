@@ -16,13 +16,16 @@
 
 mod arrange;
 mod bambu_lan;
+mod bringing;
 mod calib;
+mod clipboard;
 mod costs;
 mod device;
 mod edit;
 mod emboss;
 mod export;
 mod filaments;
+mod file_colours;
 mod flushing;
 mod gcode_pictures;
 mod image_fill;
@@ -38,6 +41,7 @@ mod paint;
 mod prefs;
 mod preset_files;
 mod presets;
+mod reloading;
 mod save;
 mod scene;
 mod sculpting;
@@ -92,6 +96,8 @@ pub struct Session {
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
     step: Mutex<step::Held>,
+    /// The files being brought in, while they are asked about.
+    bringing: Mutex<bringing::Held>,
     /// The fonts the Text tool offers, found once a run, and those read.
     fonts: Mutex<emboss::Fonts>,
     /// The SVG tool's last drawing.
@@ -102,8 +108,12 @@ pub struct Session {
     looks: shaping::Known,
     /// The part that is being sculpted.
     hands: sculpting::Known,
+    /// The layers of texture that were laid flat last.
+    flats: texture::Known,
     /// The picture chosen last for "Apply image fill".
     image_fill: image_fill::Chosen,
+    /// The pictures of the file whose colours are asked about.
+    seen: file_colours::Seen,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -157,6 +167,8 @@ struct State {
     favorites_migrated: [bool; 2],
     /// What the last max flowrate result saved changed, for its "Undo".
     max_flow_undo: Option<max_flow::Undo>,
+    /// What "Copy" or "Cut" took last ([`clipboard`]).
+    clipboard: Option<edge_engine::Copied>,
 }
 
 /// One open project.
@@ -209,6 +221,9 @@ struct Project {
     replaced: Option<nozzles::Replaced>,
     /// The process settings the last change of printer took along.
     taken: printers::taken::Taken,
+    /// The bed its model is laid out for: the printer's, from when it is
+    /// first asked for ([`Session::on_its_bed`]).
+    bed: Option<[f64; 4]>,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -661,6 +676,7 @@ impl Project {
             dropped: Vec::new(),
             replaced: None,
             taken: printers::taken::Taken::default(),
+            bed: None,
         }
     }
 
@@ -756,6 +772,8 @@ impl Project {
         }
         self.dropped.clear();
         self.replaced = None;
+        // Where a project's objects stand is on the bed of its own printer.
+        self.bed = file.settings.as_deref().and_then(bed_of);
         self.baseline = self.choices.clone();
         self.opened = Some(file.clone());
         self.file = Some(file);
@@ -1031,19 +1049,27 @@ fn footprints(file: &File, plate: Option<u32>) -> Result<Vec<Footprint>, String>
     if file.model.objects().is_empty() {
         return Ok(Vec::new());
     }
-    let loaded = file.model.place(plate).map_err(|e| e.to_string())?;
+    let loaded = match file.model.place(plate) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            // All the file has on the plate may stand wholly off it.
+            let bed = (file.settings.as_deref()).and_then(edge_engine::Bed::in_settings);
+            let strays = plate.map_or(0, |id| file.model.strays(bed.as_ref(), id).len());
+            return match strays {
+                0 => Err(error.to_string()),
+                _ => Ok(Vec::new()),
+            };
+        }
+    };
     // A project's objects each by itself; a bare model is one.
     let solids: Vec<_> = match loaded.objects.as_slice() {
         [] => loaded.bodies.iter().map(|body| &body.solid).collect(),
         objects => objects.iter().collect(),
     };
-    let names = file
-        .plates
-        .iter()
-        .find(|listed| Some(listed.id) == plate)
-        .map(|listed| listed.objects.as_slice())
-        .filter(|names| names.len() == solids.len())
-        .unwrap_or_default();
+    let names = match loaded.objects.as_slice() {
+        [] => &[],
+        _ => loaded.labels.as_slice(),
+    };
     let mm = |units| (unscaled(units) * 1e3).round() / 1e3;
     Ok(solids
         .iter()
@@ -1057,7 +1083,9 @@ fn footprints(file: &File, plate: Option<u32>) -> Result<Vec<Footprint>, String>
                     .map(|vertex| Point2::from_mm(vertex[0].into(), vertex[1].into())),
             );
             Some(Footprint {
-                name: names.get(at).cloned().unwrap_or_default(),
+                name: names
+                    .get(at)
+                    .map_or(String::new(), |label| label.name.clone()),
                 outline: hull
                     .points
                     .iter()
@@ -1088,7 +1116,7 @@ fn slice_plate(
     prices: bool,
     work: &Work,
 ) -> Result<Done, edge_engine::Failure> {
-    let loaded = file.model.place(plate)?;
+    let loaded = file.model.place_for(plate, chosen, overrides)?;
     // What the slice asks for by name is noted, so that a setting set by
     // hand that nothing read can be said with the print.
     let reads = edge_config::Reads::default();
@@ -1220,6 +1248,7 @@ impl Session {
                 backups_left,
                 favorites_migrated: [false; 2],
                 max_flow_undo: None,
+                clipboard: None,
             }),
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
@@ -1231,9 +1260,12 @@ impl Session {
             surfaces: measure::Known::default(),
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
+            flats: texture::Known::default(),
             image_fill: image_fill::Chosen::default(),
+            seen: file_colours::Seen::default(),
             mesh_jobs: Mutex::default(),
             step: Mutex::default(),
+            bringing: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
                 queue: crate::hosts::queue::Queue::default(),
@@ -1397,6 +1429,7 @@ impl Session {
                 let state = lock(&self.state);
                 Ok(state.projects[state.target(args)?].detail())
             }
+            "clip_copy" => self.clip_copy(args),
             "project_new" => Ok(self.project_new()),
             "calibrate" => self.calibrate(args),
             "calib_vfa_check" => self.calib_vfa_check(args),
@@ -1552,6 +1585,7 @@ impl Session {
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if step::JSON.contains(&name) => self.step_json(name, args),
+            name if bringing::JSON.contains(&name) => self.bring_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
             name if measure::JSON.contains(&name) => self.measure_json(name, args),
@@ -1721,9 +1755,20 @@ impl Session {
         if let Some(answer) = place(&mut lock(&self.state)) {
             return Ok(answer);
         }
-        let opened = self.open_model(path, args)?;
-        let notice = step::notice(path, opened.notes());
-        let model = Model::from(opened.as_window_opens_it());
+        // Read and asked about before (bringing.rs), or read now; with
+        // `questions`, what there is to ask is answered first.
+        let mut brought = match args.get("brought").and_then(Value::as_u64) {
+            Some(id) => self.brought(id)?,
+            None if args.get("questions").and_then(Value::as_bool) == Some(true) => {
+                match self.bring_to_open(path, args)? {
+                    Ok(brought) => brought,
+                    Err(ask) => return Ok(json!({ "bring": ask })),
+                }
+            }
+            None => bringing::Brought::as_it_is(path, self.open_model(path, args)?),
+        };
+        let notice = brought.notice.take();
+        let (model, changed) = brought.opened()?;
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
@@ -1738,6 +1783,9 @@ impl Session {
         };
         state.projects[at].load(file);
         let id = state.projects[at].id;
+        if changed {
+            state.projects[at].opened = None;
+        }
         if !repaired {
             return Ok(match notice {
                 Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
@@ -2015,18 +2063,47 @@ impl Session {
         Ok(preset.or(project).unwrap_or_else(|| "by layer".into()))
     }
 
-    /// After another printer is chosen for a project: each plate's own bed
+    /// A project's model on the bed of the printer `choices` give it
+    /// ([`edit::follow_bed`]). It is asked for with the printer read, by
+    /// whoever shows, edits or slices it.
+    fn on_its_bed(
+        &self,
+        id: u32,
+        choices: &Choices,
+        printer: Option<&Settings>,
+    ) -> Option<Arc<File>> {
+        let mut state = lock(&self.state);
+        let at = state.index_of(id)?;
+        let project = &mut state.projects[at];
+        // Not for a printer that is not its any more.
+        if let Some(bed) = printer.and_then(bed_of)
+            && project.choices.settle_as(choices)
+        {
+            edit::follow_bed(project, bed);
+        }
+        project.file.clone()
+    }
+
+    /// After another printer is chosen for a project: its objects keep
+    /// their place about the middle of their plates, and each plate's own bed
     /// type the printer does not take is taken away, and the answer says
     /// so in the reference's words (Plater.cpp `normalize_bed_types`).
     fn with_notice(&self, args: &Value, mut answer: Value) -> Result<Value, String> {
-        let (id, choices, file) = {
+        let (id, choices, file, revision) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
-            (project.id, project.choices.clone(), project.file.clone())
+            let revision = project.history.revision();
+            (
+                project.id,
+                project.choices.clone(),
+                project.file.clone(),
+                revision,
+            )
         };
         let Some((_, printer)) = self.printer_of(&choices, file.as_deref())? else {
             return Ok(answer);
         };
+        self.on_its_bed(id, &choices, Some(&printer));
         let vendor = choices.vendor.as_deref().filter(|_| choices.from_presets);
         let plates = plates_for(&printer, vendor);
         let mut state = lock(&self.state);
@@ -2034,7 +2111,8 @@ impl Session {
             return Ok(answer);
         };
         let project = &mut state.projects[at];
-        if !edit::reset_bed_types(project, |bed| plates.takes(bed)) {
+        let reset = edit::reset_bed_types(project, |bed| plates.takes(bed));
+        if project.history.revision() == revision {
             return Ok(answer);
         }
         let text = if plates.enabled {
@@ -2048,10 +2126,12 @@ impl Session {
             if answer.contains_key("choices") {
                 answer.extend(detail.clone());
             }
-            answer.insert(
-                "notice".into(),
-                json!({ "title": i18n::tr("Plate bed types reset"), "text": i18n::tr(text) }),
-            );
+            if reset {
+                answer.insert(
+                    "notice".into(),
+                    json!({ "title": i18n::tr("Plate bed types reset"), "text": i18n::tr(text) }),
+                );
+            }
         }
         Ok(answer)
     }

@@ -1,14 +1,14 @@
 //! Precise Seam parts, from the project to the G-code.
 
 use edge_config::Settings;
-use edge_engine::{Chosen, Model, Overrides, PartKind, Unwatched, Warning};
+use edge_engine::{Chosen, Model, Overrides, PartKind, PreciseSeam, Unwatched, Warning};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 /// A block 20 x 20 x 4 mm and a box over its front from 12 to 15 mm of its
 /// left side as deep as `depth`, a part of it that is made a Precise Seam
-/// part where `placing` says so: where each layer's outer wall starts, and
-/// what there is to say of the file.
-fn starts(placing: bool, depth: f32) -> (Vec<[f64; 2]>, Vec<Warning>) {
+/// part asking for `seam`, or a modifier: where each layer's outer wall
+/// starts, and what there is to say of the file.
+fn starts(seam: Option<PreciseSeam>, depth: f32) -> (Vec<[f64; 2]>, Vec<Warning>) {
     let soup = cuboid([100.0, 100.0, 0.0], [120.0, 120.0, 4.0])
         .into_iter()
         .chain(cuboid([112.0, 95.0, 0.0], [115.0, 95.0 + depth, 4.0]));
@@ -27,13 +27,16 @@ fn starts(placing: bool, depth: f32) -> (Vec<[f64; 2]>, Vec<Warning>) {
             most[0] - least[0] < 10.0
         })
         .unwrap();
-    let kind = match placing {
-        true => PartKind::PreciseSeam,
-        false => PartKind::Modifier,
+    let kind = match seam {
+        Some(_) => PartKind::PreciseSeam,
+        None => PartKind::Modifier,
     };
     model
         .set_part_kind(None, object, &[parts[small]], kind)
         .unwrap();
+    if let Some(seam) = seam.filter(|seam| *seam != PreciseSeam::Center) {
+        (model.set_seam_type(None, object, &[parts[small]], seam)).unwrap();
+    }
     let overrides = Overrides {
         settings: Settings::from_json(r#"{"skirt_loops": "0", "seam_position": "back"}"#).unwrap(),
         ..Overrides::default()
@@ -66,16 +69,30 @@ fn starts(placing: bool, depth: f32) -> (Vec<[f64; 2]>, Vec<Warning>) {
 #[test]
 fn a_precise_seam_part_places_the_seam_and_tells_when_it_goes_right_through() {
     // At the back without one.
-    let (plain, warnings) = starts(false, 10.0);
+    let (plain, warnings) = starts(None, 10.0);
     assert_eq!(warnings, []);
-    let (front, warnings) = starts(true, 10.0);
+    let (front, warnings) = starts(Some(PreciseSeam::Center), 10.0);
     assert_eq!(warnings, []);
     assert!(front.len() >= 18 && front.len() == plain.len());
     for (front, back) in front.iter().zip(&plain) {
         assert!(back[1] - front[1] > 18.0, "{front:?} {back:?}");
         assert!((front[0] - 113.5).abs() < 2e-3, "{front:?}");
     }
-    let (_, warnings) = starts(true, 30.0);
+    // Where the stretch of wall in it begins, and where it ends.
+    for (seam, x) in [(PreciseSeam::Left, 112.0), (PreciseSeam::Right, 115.0)] {
+        let (found, _) = starts(Some(seam), 10.0);
+        assert_eq!(found.len(), plain.len());
+        for start in found {
+            assert!(
+                (start[0] - x).abs() < 0.1 && start[1] < 101.0,
+                "{seam:?} {start:?}"
+            );
+        }
+    }
+    // Kept out of it, the seam stays where it was.
+    let (blocked, _) = starts(Some(PreciseSeam::Blocked), 10.0);
+    assert_eq!(blocked, plain);
+    let (_, warnings) = starts(Some(PreciseSeam::Center), 30.0);
     let said: Vec<String> = warnings.iter().map(ToString::to_string).collect();
     assert_eq!(
         said,

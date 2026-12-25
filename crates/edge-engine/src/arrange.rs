@@ -11,11 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use edge_3mf::{PaintKind, PartKind};
 use edge_arrange::{self as ea, Params, Piece, SupportKind};
 use edge_config::Settings;
-use edge_geom::{Point2, Polygon, scaled};
+use edge_geom::{Coord, Point2, Polygon, scaled};
 use edge_mesh::Transform;
 
 use super::{Bed, MAX_PLATES, Model, ModelPlate, filaments_of, refused};
-use crate::Failure;
+use crate::{Failure, reach::Common};
 
 #[path = "fill_bed.rs"]
 mod fill_bed;
@@ -36,6 +36,9 @@ pub struct ArrangeOptions {
     /// "Avoid extrusion calibration region" (offered for Bambu Lab
     /// printers that scan the first layer).
     pub avoid_calibration: bool,
+    /// "Avoid nozzle reach zones" (offered for printers with strips of the
+    /// bed only one nozzle reaches): nothing is put on those.
+    pub avoid_reach: bool,
     /// "Align to Y axis"; none for the printer's own (an i3's: on). Off
     /// whenever turning is on, as the reference disables it then.
     pub align_to_y: Option<bool>,
@@ -48,6 +51,7 @@ impl Default for ArrangeOptions {
             rotate: false,
             multi_materials: true,
             avoid_calibration: true,
+            avoid_reach: false,
             align_to_y: None,
         }
     }
@@ -409,15 +413,75 @@ fn rectangle(b: [f64; 4]) -> Polygon {
     }
 }
 
+/// What every nozzle reaches of the bed, where that is asked for
+/// (ArrangeJob.cpp `nozzle_reach_areas`).
+fn common_reach(
+    config: &Config<'_>,
+    options: &ArrangeOptions,
+    bed: &Bed,
+) -> Result<Common, Failure> {
+    match config.own {
+        Some(own) if options.avoid_reach => {
+            crate::reach::common(own, [bed.min[0], bed.min[1], bed.max[0], bed.max[1]])
+        }
+        _ => Ok(Common::Whole),
+    }
+}
+
+/// The bed as the packer is given it, less what one nozzle alone reaches.
+/// Printed by object the bed was grown by half the clearance, and what they
+/// reach is with it.
+fn within_reach(bed: [Coord; 4], common: &Common, params: &Params) -> [Coord; 4] {
+    let Common::Within(reach) = common else {
+        return bed;
+    };
+    let grown = scaled((-params.bed_shrink_x.min(params.bed_shrink_y)).max(0.0));
+    let clipped = [
+        bed[0].max(scaled(reach[0]) - grown),
+        bed[1].max(scaled(reach[1]) - grown),
+        bed[2].min(scaled(reach[2]) + grown),
+        bed[3].min(scaled(reach[3]) + grown),
+    ];
+    if clipped[0] < clipped[2] && clipped[1] < clipped[3] {
+        clipped
+    } else {
+        bed
+    }
+}
+
 /// What of the first `beds` beds nothing may stand on, and `params` told of
 /// it.
 fn kept_clear(
     config: &Config<'_>,
     options: &ArrangeOptions,
+    common: &Common,
     beds: usize,
     params: &mut Params,
 ) -> Result<Vec<Piece>, Failure> {
     let mut fixed = Vec::new();
+    // What one nozzle alone reaches, where the rest is no rectangle to be
+    // the bed (`nozzle_reach_fallback_blockers`).
+    let strips = match common {
+        Common::Round(strips) => strips.as_slice(),
+        _ => &[],
+    };
+    for (k, strip) in strips.iter().enumerate() {
+        let piece = Piece {
+            outline: strip.clone(),
+            is_virtual: true,
+            height: 1.0,
+            name: format!("NozzleReachRegion{k}"),
+            ..Piece::default()
+        };
+        fixed.extend((0..beds).map(|b| Piece {
+            bed: b as i32,
+            ..piece.clone()
+        }));
+        params.excluded_regions.push(Piece {
+            inflation: scaled(1.0),
+            ..piece
+        });
+    }
     // The bed's excluded areas on every bed, and once more for the
     // selection to try a large item against.
     let points = crate::excluded::points(&config.texts("bed_exclude_area"));
@@ -707,6 +771,7 @@ impl Model {
             rotate: false,
             multi_materials: true,
             avoid_calibration: false,
+            avoid_reach: false,
             align_to_y: None,
         };
         self.arrange_as(
@@ -738,6 +803,7 @@ impl Model {
             rotate: false,
             multi_materials: true,
             avoid_calibration: false,
+            avoid_reach: false,
             align_to_y: None,
         };
         let mut arranged = self.clone();
@@ -1015,7 +1081,8 @@ impl Model {
         } else {
             ea::MAX_NUM_PLATES
         };
-        fixed.extend(kept_clear(&config, options, beds, &mut params)?);
+        let common = common_reach(&config, options, &bed)?;
+        fixed.extend(kept_clear(&config, options, &common, beds, &mut params)?);
 
         let mut pieces = pieces;
         ea::update_arrange_params(&mut params, skirt_distance(&config), &pieces);
@@ -1023,7 +1090,8 @@ impl Model {
         ea::update_selected_items_inflation(&mut pieces, shrunk, &mut params);
         ea::update_unselected_items_inflation(&mut fixed, &params);
         ea::update_selected_items_axis_align(&mut pieces, &params);
-        ea::arrange(&mut pieces, &fixed, shrunk, &params);
+        let within = within_reach(shrunk, &common, &params);
+        ea::arrange(&mut pieces, &fixed, within, &params);
         if command_line && only.is_some() {
             // `CLI_OBJECT_ARRANGE_FAILED`, in the reference's words, and
             // what it is about.

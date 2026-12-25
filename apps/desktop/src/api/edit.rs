@@ -20,14 +20,15 @@ use std::{
 };
 
 use edge_engine::{
-    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, Transform,
+    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, PreciseSeam,
+    SourceUnit, Transform,
 };
 use serde_json::{Value, json};
 
 use super::{
     File, Project, Session,
     filaments::FilamentChoices,
-    lock, needed,
+    lock, needed, reloading,
     scene::{Stage, kind_of},
     settings::{color_pattern, items, support_groups},
     text, whole,
@@ -38,8 +39,9 @@ mod fill_bed;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 17] = [
+pub(super) const JSON: [&str; 18] = [
     "scene_edit",
+    "reload_files",
     "fill_bed",
     "undo",
     "redo",
@@ -93,6 +95,7 @@ pub(super) fn over_the_edge(
         .iter()
         .flat_map(|object| object.copies())
         .filter(|copy| copy.printable() && on.contains(&copy.id()))
+        .filter(|copy| !model.stands_off(bed, copy.id()))
         .any(|copy| model.overhangs(bed, copy.id()) || model.rises_over(height, copy.id()))
 }
 
@@ -200,6 +203,46 @@ impl History {
     }
 }
 
+/// Stands a project's model, and what its history holds of it, on the bed
+/// of the printer it now has, each copy about the middle of its plate where
+/// it stood on the one it was laid out for. It is no step of the history, as
+/// choosing the printer is none: taking a step back brings back the layout,
+/// on the bed there is.
+pub(super) fn follow_bed(project: &mut Project, bed: [f64; 4]) {
+    let Some(was) = project.bed.replace(bed).filter(|was| *was != bed) else {
+        return;
+    };
+    let (from, to) = (Bed::of(was), Bed::of(bed));
+    let mut moved: Vec<(Arc<File>, Arc<File>)> = Vec::new();
+    let mut follow = |held: &mut Option<Arc<File>>| {
+        let Some(file) = held else { return false };
+        if let Some((_, now)) = moved.iter().find(|(was, _)| Arc::ptr_eq(was, file)) {
+            *file = now.clone();
+            return true;
+        }
+        let mut model = file.model.clone();
+        if !model.move_to_bed(&from, &to) {
+            return false;
+        }
+        let now = Arc::new(File {
+            path: file.path.clone(),
+            ..File::of(model)
+        });
+        moved.push((std::mem::replace(file, now.clone()), now));
+        true
+    };
+    let changed = follow(&mut project.file);
+    follow(&mut project.opened);
+    for step in (project.history.undo.iter_mut()).chain(&mut project.history.redo) {
+        follow(&mut step.file);
+    }
+    if changed {
+        project.history.revision += 1;
+        project.footprints.clear();
+        project.forget();
+    }
+}
+
 /// Lets go of what a change to a project's model has made stale: the
 /// slices and failures of the plates that would now slice otherwise, a
 /// slice that is running, the views from above, and a plate shown that is
@@ -286,7 +329,7 @@ fn transform_of(value: &Value) -> Result<Transform, String> {
 }
 
 /// The copies or objects a call names, by number.
-fn ids(args: &Value, key: &str) -> Result<Vec<u64>, String> {
+pub(super) fn ids(args: &Value, key: &str) -> Result<Vec<u64>, String> {
     args.get(key)
         .and_then(Value::as_array)
         .and_then(|list| list.iter().map(Value::as_u64).collect::<Option<Vec<u64>>>())
@@ -874,9 +917,10 @@ fn drawn_json(drawn: &edge_engine::RecipeDrawn) -> Value {
 
 /// What an edit by the gizmos or the number fields may be called in the
 /// history: the reference's own names for them.
-const TRANSFORMS: [&str; 9] = [
+const TRANSFORMS: [&str; 10] = [
     "Move Object",
     "Tool Move",
+    "Tool Rotate",
     "Gizmo-Move",
     "Gizmo-Rotate",
     "Gizmo-Scale",
@@ -888,25 +932,58 @@ const TRANSFORMS: [&str; 9] = [
 
 /// What an edit came to, beyond the model as it then is.
 #[derive(Default)]
-struct Outcome {
+pub(super) struct Outcome {
     /// What the history calls it.
-    name: String,
+    pub name: String,
     /// The copies it made, for the page to select.
-    made: Vec<u64>,
+    pub made: Vec<u64>,
     /// The plate to show afterwards, when the edit says.
     show: Option<u32>,
     /// Something to tell the person.
-    note: Option<String>,
+    pub note: Option<String>,
     /// The part it made, for the page to select.
     part: Option<u64>,
+    /// The parts it pasted, for the page to select.
+    pub parts: Vec<u64>,
     /// Nothing changed (a plate given the name it had): no step is taken.
     unchanged: bool,
     /// The cut put back to be made again ("Edit cut...").
     recipe: Option<Value>,
 }
 
+impl Outcome {
+    /// Of a step the history calls so.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// What there is to say of the copies made that their plate had no room
+    /// for, which stand beside the plates.
+    pub fn beside(&self, model: &Model) -> Option<String> {
+        let aside = (self.made.iter())
+            .filter(|copy| model.plate_of(**copy).is_none())
+            .count();
+        (aside > 0).then(|| {
+            format!(
+                "{aside} of the objects added did not fit on the plate and stand beside the plates."
+            )
+        })
+    }
+}
+
 /// The most copies the window "Clone" makes at once (CloneDialog.cpp).
 const MOST_CLONES: usize = 1000;
+
+/// What taking something away is called: "Cut Selected Objects" when it was
+/// copied first (Plater.cpp `cut_selection_to_clipboard`).
+fn removed(args: &Value, name: &str) -> String {
+    const CUT: &str = "Cut Selected Objects";
+    let cut = text(args, "name") == Some(CUT);
+    if cut { CUT } else { name }.to_owned()
+}
 
 /// Arranges with the options beside the Arrange button and the settings the
 /// project is sliced with; answers what there is to say of it.
@@ -1110,6 +1187,16 @@ fn filament_order(value: Option<&Value>, key: &str) -> Result<Vec<u32>, String> 
 
 /// What a plate sets for itself, as `plate_settings` gives it: each left
 /// out, or null, is the project's.
+/// What a Precise Seam part is to ask for (`seam`, by the reference's name
+/// for it), when `kind` is that and one is named.
+fn seam_of(args: &Value, kind: PartKind) -> Result<Option<PreciseSeam>, String> {
+    let named = text(args, "seam").filter(|_| kind == PartKind::PreciseSeam);
+    (named.map(|name| {
+        PreciseSeam::from_name(name).ok_or_else(|| format!("there is no seam type named {name}"))
+    }))
+    .transpose()
+}
+
 fn plate_settings_of(args: &Value) -> Result<PlateSettings, String> {
     let named = |key: &str| -> Result<Option<String>, String> {
         match args.get(key) {
@@ -1214,7 +1301,7 @@ impl Session {
         bed: Option<&Bed>,
         shown: Option<u32>,
         args: &Value,
-        added: Option<&Model>,
+        added: &[Model],
         leave: &[u32],
         global: Option<&edge_config::Settings>,
         arrange: Option<&edge_engine::ArrangeOptions>,
@@ -1254,7 +1341,7 @@ impl Session {
             }
             "delete" => {
                 model.remove(bed, &ids(args, "copies")?).map_err(failed)?;
-                outcome.name = "Delete selected".into();
+                outcome.name = removed(args, "Delete selected");
             }
             "rename" => {
                 model
@@ -1305,6 +1392,31 @@ impl Session {
                 outcome.made = vec![made];
                 outcome.name = "Assemble".into();
             }
+            // "Convert from inches", "Restore to inches" and the same for
+            // meters, of objects or of parts of one (Plater.cpp
+            // `convert_unit`).
+            "convert_units" => {
+                let unit = match needed(args, "unit")? {
+                    "inches" => SourceUnit::Inches,
+                    "meters" => SourceUnit::Metres,
+                    other => return Err(format!("unit cannot be {other}")),
+                };
+                let back = args.get("back").and_then(Value::as_bool) == Some(true);
+                let parts = match args.get("parts") {
+                    Some(_) => Some(ids(args, "parts")?),
+                    None => None,
+                };
+                model
+                    .convert_units(bed, &ids(args, "objects")?, parts.as_deref(), unit, back)
+                    .map_err(failed)?;
+                outcome.name = match (unit, back) {
+                    (SourceUnit::Inches, false) => "Convert from imperial units",
+                    (SourceUnit::Inches, true) => "Revert conversion from imperial units",
+                    (SourceUnit::Metres, false) => "Convert from meters",
+                    (SourceUnit::Metres, true) => "Revert conversion from meters",
+                }
+                .into();
+            }
             "printable" => {
                 let value = args
                     .get("value")
@@ -1327,23 +1439,29 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Change Filament".into();
             }
-            "add" => {
-                let added = added.ok_or("path was not given")?;
-                outcome.made = model
-                    .import(bed, added, plate(args).or(shown))
+            // By the keys 1 to 9 for the objects selected; 0 is "Default".
+            "filaments" => {
+                let filament = whole(args, "filament")? as usize;
+                model
+                    .set_filaments(
+                        bed,
+                        &ids(args, "objects")?,
+                        (filament > 0).then_some(filament),
+                    )
                     .map_err(failed)?;
-                outcome.name = "Import Object".into();
-                // What the plate had no room for stands beside the plates.
-                let aside = outcome
-                    .made
-                    .iter()
-                    .filter(|copy| model.plate_of(**copy).is_none())
-                    .count();
-                if aside > 0 {
-                    outcome.note = Some(format!(
-                        "{aside} of the objects added did not fit on the plate and stand beside the plates."
-                    ));
+                outcome.name = "Change Filaments".into();
+            }
+            "add" => {
+                for file in added {
+                    let made = model.import(bed, file, plate(args).or(shown));
+                    outcome.made.extend(made.map_err(failed)?);
                 }
+                outcome.name = match added {
+                    [_] => "Import Object",
+                    _ => "Import Objects",
+                }
+                .into();
+                outcome.note = outcome.beside(model);
             }
             "tower_move" => {
                 outcome.name = super::towers::moved(model, bed, args)?.into();
@@ -1410,10 +1528,7 @@ impl Session {
                         ));
                     }
                 }
-                outcome.name = text(args, "name")
-                    .filter(|name| *name == "Paste From Clipboard")
-                    .unwrap_or("Clone")
-                    .to_owned();
+                outcome.name = "Clone".into();
             }
             "add_plate" => {
                 outcome.show = Some(model.add_plate(bed).map_err(failed)?);
@@ -1553,7 +1668,24 @@ impl Session {
                 model
                     .remove_parts(bed, whole(args, "object")?, &ids(args, "parts")?)
                     .map_err(failed)?;
-                outcome.name = "Delete part".into();
+                outcome.name = removed(args, "Delete part");
+            }
+            // "Separate", and "Assemble Separately" for several.
+            "part_separate" => {
+                let (object, parts) = (whole(args, "object")?, ids(args, "parts")?);
+                let (made, lifted) = model.separate(bed, object, &parts).map_err(failed)?;
+                if lifted {
+                    let name = (model.objects().iter())
+                        .find(|held| held.copies().iter().any(|copy| made.contains(&copy.id())))
+                        .map(|held| held.name().to_owned())
+                        .unwrap_or_default();
+                    outcome.note = Some(super::i18n::fill(
+                        &super::i18n::tr(super::measure::LIFTED),
+                        &[&name, &super::i18n::tr("Assemble Separately")],
+                    ));
+                }
+                outcome.made = made;
+                outcome.name = "Assemble Separately".into();
             }
             "part_transform" => {
                 let name = text(args, "name").unwrap_or("Move Object");
@@ -1591,9 +1723,11 @@ impl Session {
                 if !matches!(kind, PartKind::Normal | PartKind::Modifier) {
                     support_groups::leave(model, bed, object, &parts)?;
                 }
-                model
-                    .set_part_kind(bed, object, &parts, kind)
-                    .map_err(failed)?;
+                match seam_of(args, kind)? {
+                    Some(seam) => model.set_seam_type(bed, object, &parts, seam),
+                    None => model.set_part_kind(bed, object, &parts, kind),
+                }
+                .map_err(failed)?;
                 outcome.name = "Change part type".into();
             }
             "part_add" => {
@@ -1601,7 +1735,7 @@ impl Session {
                 let kind = needed(args, "kind")?;
                 let kind = kind_of(kind)
                     .ok_or_else(|| format!("there is no kind of part named {kind}"))?;
-                let part = match (added, text(args, "shape")) {
+                let part = match (added.first(), text(args, "shape")) {
                     (Some(file), _) => {
                         outcome.name = if kind == PartKind::Normal {
                             "Load Part"
@@ -1619,7 +1753,12 @@ impl Session {
                     }
                     (None, None) => return Err("path or shape was not given".into()),
                 };
-                outcome.part = Some(part.map_err(failed)?);
+                let part = part.map_err(failed)?;
+                if let Some(seam) = seam_of(args, kind)?.filter(|seam| *seam != PreciseSeam::Center)
+                {
+                    (model.set_seam_type(bed, object, &[part], seam)).map_err(failed)?;
+                }
+                outcome.part = Some(part);
             }
             // What is done to a plate as a plate. The steps' names are the
             // reference's where it takes a snapshot (Plater.cpp
@@ -1823,6 +1962,7 @@ impl Session {
     pub(super) fn edit_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "scene_edit" => self.scene_edit(args),
+            "reload_files" => self.reload_files(args),
             "undo" | "redo" => self.step(args, name == "undo"),
             "scene_faces" => self.scene_faces(args),
             "cut_section" => self.cut_section(args),
@@ -1863,21 +2003,34 @@ impl Session {
         // A file to add is read before anything is changed, with the
         // session free to answer other calls.
         let mut notice = None;
+        // What was changed of the files brought in.
+        let mut said: Vec<String> = Vec::new();
         let mut taken = |path: &str| -> Result<Opened, String> {
             let opened = self.open_model(Path::new(path), args)?;
             notice = super::step::notice(Path::new(path), opened.notes());
             Ok(opened)
         };
-        let added = match (needed(args, "op")?, text(args, "path")) {
-            ("add", Some(path)) => Some(Model::from(taken(path)?.as_added())),
-            ("part_add", Some(path)) => Some(Model::from(taken(path)?)),
-            ("add", None) => return Err("path was not given".into()),
-            _ => None,
+        let brought = args.get("brought").and_then(Value::as_u64);
+        let added = match (needed(args, "op")?, text(args, "path"), brought) {
+            // Files read and asked about before (bringing.rs).
+            ("add", _, Some(id)) => {
+                let mut brought = self.brought(id)?;
+                notice = brought.notice.take();
+                said = std::mem::take(&mut brought.said);
+                brought.models().to_vec()
+            }
+            ("add", Some(path), None) => vec![Model::from(taken(path)?.as_added())],
+            ("part_add", Some(path), _) => vec![Model::from(taken(path)?)],
+            ("add", None, None) => return Err("path was not given".into()),
+            _ => Vec::new(),
         };
         let mut model = match &stage.file {
             Some(file) => file.model.clone(),
             None => Model::new(),
         };
+        // What its file has on a plate and stands wholly off it is on none
+        // from the first edit on, as it is shown and printed.
+        model.take_off_strays(bed.as_ref());
         // A plate's own bed type is one the printer takes (the dialog
         // offers no other: PlateSettingsDialog.cpp, `allowed_bed_types`).
         if needed(args, "op")? == "plate_settings"
@@ -1939,6 +2092,8 @@ impl Session {
                 unchanged: name.is_none(),
                 ..Outcome::default()
             }
+        } else if op == "paste" {
+            self.paste(&mut model, bed.as_ref(), stage.plate, args)?
         } else if op == "fill_bed" {
             let (Some(global), Some(options)) = (&global, &arrange) else {
                 return Err("no printer is chosen".into());
@@ -1973,23 +2128,38 @@ impl Session {
                 unchanged: name.is_none(),
                 ..Outcome::default()
             }
+        } else if reloading::OPS.contains(&op) {
+            let done = self.reload_edit(&mut model, bed.as_ref(), op, args)?;
+            notice = done.notice;
+            Outcome {
+                name: done.name.unwrap_or_default().to_owned(),
+                note: done.note,
+                unchanged: done.name.is_none(),
+                ..Outcome::default()
+            }
         } else {
             Self::apply(
                 &mut model,
                 bed.as_ref(),
                 stage.plate,
                 args,
-                added.as_ref(),
+                &added,
                 &leave,
                 global.as_ref(),
                 arrange.as_ref(),
             )?
         };
+        if !said.is_empty() {
+            said.splice(..0, outcome.note.take());
+            outcome.note = Some(said.join("\n"));
+        }
         if outcome.unchanged {
-            return self.edited(
-                stage.id,
-                json!({ "done": null, "made": [], "note": outcome.note, "part": null }),
-            );
+            let mut answer =
+                json!({ "done": null, "made": [], "note": outcome.note, "part": null });
+            if let Some(notice) = notice {
+                answer["notice"] = notice;
+            }
+            return self.edited(stage.id, answer);
         }
         let next = Arc::new(File::of(model));
         {
@@ -2036,7 +2206,7 @@ impl Session {
                 project.plate = Some(show);
             }
         }
-        let mut answer = json!({ "done": outcome.name, "made": outcome.made, "note": outcome.note, "part": outcome.part, "recipe": outcome.recipe });
+        let mut answer = json!({ "done": outcome.name, "made": outcome.made, "note": outcome.note, "part": outcome.part, "parts": outcome.parts, "recipe": outcome.recipe });
         if let Some(notice) = notice {
             answer["notice"] = notice;
         }

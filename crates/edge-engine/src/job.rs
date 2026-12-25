@@ -17,6 +17,22 @@ pub struct Chosen {
     pub filaments: Vec<(String, Settings)>,
 }
 
+impl Chosen {
+    /// The bed of the printer a project is sliced for: the one set by
+    /// hand, else the printer preset's, else the project's own.
+    pub(crate) fn bed(
+        &self,
+        overrides: &Overrides,
+        project: Option<&Settings>,
+    ) -> Option<crate::Bed> {
+        [Some(&overrides.settings)]
+            .into_iter()
+            .chain([self.machine.as_ref().map(|(_, preset)| preset), project])
+            .flatten()
+            .find_map(crate::Bed::in_settings)
+    }
+}
+
 /// What the person slicing sets over the presets and the project.
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {

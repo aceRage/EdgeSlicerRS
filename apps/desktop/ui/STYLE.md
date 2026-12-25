@@ -651,9 +651,9 @@ accent: what was done (undo) and what can be added are plain. The keys of a
 tool are in its tooltip, in the reference's own wording ("Move [M]"); a
 tool that cannot be used now is `disabled`, never hidden. The painting
 tools (L, P, H, N) stand in their own group after "Lay on face", as the
-reference orders its gizmos. A panel that
-belongs to the tool that is on (`.edit-panel`: the number fields) stands
-under the toolbar on the same surface, and is the only thing that does.
+reference orders its gizmos. The panel that
+belongs to the tool that is on (`.edit-panel`, below) is the only thing
+that stands under the toolbar, on the same surface.
 A tool whose thing is set by hand ("Customize current plate" on a plate
 that sets anything of its own) carries `.set`: a dot of the accent at its
 corner, the mark of what is yours, not a pressed state.
@@ -663,6 +663,21 @@ the one toolbar that stands in the scene rather than at the stage's edge:
 `plates.js` places it at the far right corner of the plate shown each time
 the scene is drawn, and hides it while that corner is out of sight. Only
 the plate shown has it.
+
+### Where a tool's panel stands (`panels.js`)
+
+Every tool's panel is an `.edit-panel`: the number fields, painting,
+"Cut", "Measure" and the rest. It stands at the stage's right, under the
+toolbar's row. If the object the tool is about would be under it when it
+opens, the view is moved sideways, no further than needed. Its first row
+is `GL.panels.head(title)` (`.panel-head`): two rows of dots, the title in
+small capitals, and it stays in sight while the rest scrolls. Dragged by
+it, all panels stand there from then on (one place, kept while the app
+runs, as a distance from the nearer side); an icon tool that shows only
+then (`.panel-back`), a double click on the header, or letting go near the
+side puts them back. Never past the stage's edge, nor over the toolbar. In
+one column (under 760 px) they stand at the stage's foot and are not
+moved.
 
 The options beside "Arrange" (`#arrange-panel`, `.edit-panel` with
 `.arrange-panel`) stand in the same place while the Arrange tool is
@@ -695,7 +710,9 @@ components:
   filament's colour with its number in the fixed-width face, black or
   white (`--ink-on-light`, `--ink-on-dark`) by the colour's lightness; the
   one painted with ringed in the accent. Its tooltip is the reference's
-  ("Shortcut Key 1", "Filament 10").
+  ("Shortcut Key 1", "Filament 10"). Under "Remap filaments"
+  (`.paint-remap`) the number is that of the filament it is to become, and
+  that one's colour is in its corner (`.to-other`).
 - **What the buttons do** (`.paint-help`): two columns at `--size-small`,
   the keys in `--text-3`, under a hairline.
 - **The engine's note** (`.paint-note`): a quiet line in `--text-3` with
@@ -708,13 +725,59 @@ model; it lets the pointer through. The colours of the paint in the
 scene are the reference's (enforcers, blockers, the filaments'), drawn
 with the scene's own shading, never the page's accent.
 
+### The projection frame (`projector.js`, `paint.css`)
+
+`.projector`, the image of a texture layer over the 3D view: a rectangle with
+a 2 px accent border, which is the edge of what is laid on, and over it a head
+in the accent with its title and a close button. It is moved by its head and
+sized by its sides and corners (`.projector-grip`, no mark of their own, the
+pointer's shape tells); with the head focused the arrows move it, with Shift
+they size it, with Alt a pixel at a time. The pointer goes through the image to
+the model. It opens in the middle of what the panels leave free
+(`GL.panels.free()`), lies under them, and always keeps its head on the stage.
+
+### The UV Editor (`unwrap.js`, `paint.css`)
+
+`.uv-pane`, a tool's second panel: it opens at the left of the stage, so that
+the model stands between it and the tool's own (`GL.panels.pane()`), is moved by
+its head and sized by its corner (`.uv-grip`), and stays below the toolbar and on
+the stage. Where it was put is kept while the app runs, also when a small window
+pushes it aside for a time. From the top: the head; the layer's picture, name and
+tile, the three grounds and "Unwrap"; the two settings; a strip of icon tools
+(`.uv-strip`) at the left of the canvas; a foot of two lines with what is
+selected or happening, and how many islands there are.
+
+- A tool that cannot be used is dimmed with `aria-disabled`, not disabled, so
+  its tip still comes and says why, under what it does.
+- What is laid flat is older than the paint: `.uv-unwrap.late`, a dot in
+  `--warn` at the corner of "Unwrap".
+- The canvas has the image under the islands. What is drawn over an image of
+  any brightness has its own colours, a light line on a dark one, not tokens;
+  what is chosen is in the accent. On the model a seam is red, the edge a click
+  would take yellow, a chosen island orange, as in the reference.
+- Keys go to the canvas when it has the focus: R, S, Enter, Escape, Home, F,
+  and the arrows, which move what is chosen (with Shift ten times as far).
+
+### What is asked before a drawing is made (`svg-made.js`, `edit.css`)
+
+Small dialogs (`dialog.svg-ask`), each a promise of what was chosen:
+
+- **Which of two ways** ("Import SVG"): `.svg-choice`, a button the width
+  of the dialog with its name in bold and under it, in `--text-2`, what it
+  does. The first has the focus; "Cancel" alone at the foot.
+- **A filament for each colour** ("Filaments of SVG colours"): rows of
+  `.svg-colours`, the drawing's colour as a swatch with its number in the
+  fixed-width face, its parts and area (in `--danger` where no filament is
+  near it), then the filament's swatch and the list. The rows scroll, the
+  title and the foot do not.
+- **A shape's sizes** ("Add shape", "Edit shape"): `.svg-field` rows, a
+  label and a `.unit` number field or a list, and beside them the shape in
+  the accent on a well with its size under it. A row is shown only for a
+  shape it means something for.
+
 ### "Cut"'s panel (`cut.js`, `edit.css`)
 
-An `.edit-panel` with `.cut-panel`, like a painting tool's, but standing
-at the stage's right under the toolbar's row rather than in the middle:
-the plane and its grip are over the middle of the object, which the
-panel must not hide (under 760 px it goes to the stage's foot as every
-tool's panel does, and scrolls). Its rows:
+An `.edit-panel` with `.cut-panel`, like a painting tool's. Its rows:
 
 - **A label and what it is about** (`.cut-row`): the label in
   `--text-2` at the left, then a value ("Build Volume", `.cut-size` in
@@ -862,7 +925,7 @@ Where each stands (`#stage` sets the margins, `--stage-inset` all round):
 | --- | --- |
 | Top left | The plates (`#plates`, a vertical toolbar): "Slice all" (or "All Plates", the statistics) over a hairline, then each plate's number; the one shown is the accent on its tint, ✓ in `--ok` for sliced, ! in `--danger` for failed, a lock at the bottom left of a locked one. The right button or the menu key on a tile opens the plate's menu |
 | By the plate shown | Its own tools (`#plate-tools`), at its far right corner |
-| Top, from `--stage-left` | Prepare's toolbar, centred; under it "Object Operations" (`.edit-panel`) or a painting tool's panel (`.paint-panel`); "Cut"'s (`.cut-panel`) under it at the right. Where the stage is narrower than 760 px the toolbar takes two rows and the panel stands under both |
+| Top, from `--stage-left` | Prepare's toolbar, centred; under it at the right the panel of the tool that is on (`.edit-panel`), until it is moved by its header. Where the stage is narrower than 760 px the toolbar takes two rows and the panel stands under both |
 | Top right, `--stage-right` in | The legend (`--legend-width`); the layer slider's labels keep the band right of it |
 | Right | The layers slider and its one-layer button; on the slider, what is set at layers (below) |
 | Right, under the legend | The G-code window (below); beside the legend, at its left, where the legend leaves too little room under it |

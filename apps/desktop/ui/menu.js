@@ -35,9 +35,11 @@ const Menu = (() => {
   let tree = null;
   let asked = '';
   let askedAt = 0;
-  // What was copied (Edit > Copy, Ctrl+C): copies of objects, and the
-  // project they are of; they are pasted into that project only.
-  const clip = { project: null, copies: [] };
+  // What was copied last (Edit > Copy, Ctrl+C): `{ parts }`, whether it is
+  // parts, or null. The session has it, and pastes it into any project that
+  // is open; `copying` is done when it has.
+  let clip = null;
+  let copying = Promise.resolve(false);
 
   const editor = () => (window.EdgeGL && window.EdgeGL.edit) || null;
   const stage = () => (typeof stage3d !== 'undefined' && stage3d.active ? stage3d : null);
@@ -50,7 +52,9 @@ const Menu = (() => {
     return {
       tab: state.tab,
       selected: selection.size > 0,
-      pasteable: clip.copies.length > 0 && clip.project === activeId(),
+      // Parts go into the one object selected (Plater.cpp
+      // `can_paste_from_clipboard`).
+      pasteable: Boolean(clip) && (!clip.parts || selection.size === 1),
       window: Boolean(tauri),
       perspective: prefs.perspective !== false,
       auto_perspective: Boolean(prefs.autoPerspective),
@@ -315,18 +319,23 @@ const Menu = (() => {
   }
 
   function copySelection() {
-    const scene = stage();
-    if (!scene || state.tab !== 'prepare' || !scene.selection().size || (editor() && editor().partMode())) return false;
-    clip.copies = [...scene.selection()];
-    clip.project = activeId();
-    refresh();
+    const edit = editor();
+    const what = stage() && edit && state.tab === 'prepare' ? edit.copied() : null;
+    if (!what) return false;
+    const now = { parts: Boolean(what.parts) };
+    clip = now;
+    copying = call('clip_copy', { project: activeId(), ...what }).then(() => true, (error) => {
+      if (clip === now) clip = null;
+      edit.host.say(error.message, true);
+      return false;
+    }).finally(refresh);
     return true;
   }
 
   function paste() {
     const edit = editor();
-    if (!edit || state.tab !== 'prepare' || !clip.copies.length || clip.project !== activeId()) return false;
-    edit.paste(clip.copies);
+    if (!edit || state.tab !== 'prepare' || !clip) return false;
+    copying.then(() => { if (clip) edit.paste(clip.parts); });
     return true;
   }
 
@@ -412,7 +421,7 @@ const Menu = (() => {
         return go(() => edit.step(id === 'edit.undo' ? 'undo' : 'redo'));
       case 'edit.cut':
         if (!copySelection()) return false;
-        return go(() => edit.remove());
+        return go(async () => { if (await copying) edit.remove('Cut Selected Objects'); });
       case 'edit.copy': return copySelection();
       case 'edit.paste': return paste();
       case 'edit.delete':

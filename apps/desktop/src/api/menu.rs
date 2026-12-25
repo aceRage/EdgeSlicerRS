@@ -1758,7 +1758,8 @@ impl Session {
         let mut state = lock(&self.state);
         let prefs = &state.store.data.prefs;
         let models = super::prefs::on(prefs, "recent_models");
-        let listed = ext(&["3mf"]) || (models && ext(&["stl", "obj", "step", "stp"]));
+        let listed =
+            ext(&["3mf"]) || (models && ext(&["stl", "obj", "step", "stp", "glb", "gltf"]));
         if !listed || !path.is_file() {
             return;
         }

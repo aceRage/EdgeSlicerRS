@@ -252,6 +252,7 @@
       this.warning = el('p', { className: 'edit-warning overlay', id: 'edit-warning', hidden: true });
       this.warning.setAttribute('role', 'status');
       this.host.stageNode.append(this.bar, this.panel, this.arrangeNode, this.warning);
+      GL.panels.init(this.host);
     },
 
     // ---- what there is ----
@@ -344,7 +345,8 @@
       const copy = [...this.stage.selection()][0];
       this.stage.adopt(project, answer.scene);
       if (select && answer.made && answer.made.length) this.stage.select(answer.made);
-      if (part && answer.part && copy !== undefined) this.stage.selectParts(copy, [answer.part]);
+      const parts = answer.part ? [answer.part] : answer.parts || [];
+      if (part && parts.length && copy !== undefined) this.stage.selectParts(copy, parts);
       this.host.applied(project);
       this.host.say(answer.note || '', false);
       this.refresh();
@@ -413,28 +415,42 @@
 
     async add() {
       if (!this.editing()) return;
-      const path = await this.host.pick('import', this.host.remembered.get('model') || '');
-      if (!path) return;
+      const paths = await pickModels(this.host.remembered.get('model') || '');
       // A drawing is an object of its own that stays one (Plater.cpp
       // `import_svg_files`).
-      if (/\.svg$/i.test(path)) { await GL.svger.add('part', null, null, { path }); return; }
-      await this.addFile(path);
+      const drawings = paths.filter((path) => /\.svg$/i.test(path));
+      const how = GL.svger && GL.svger.asking(drawings.length);
+      for (const path of drawings) await GL.svger.bring('part', null, null, { path }, how);
+      await this.addFiles(paths.filter((path) => !drawings.includes(path)));
     },
 
-    // A model's file put on the plate; a STEP file asks first what it is
-    // cut by (step.js).
-    async addFile(path) {
-      const how = await window.StepFiles.options(path);
-      if (!how) return;
-      if (await this.commit({ op: 'add', path, ...how }, { select: true })) this.host.remembered.set('model', path);
+    // Models' files put on the plate, in one step; a STEP file asks first
+    // what it is cut by (step.js), then the session what else there is to
+    // ask (app.js `bringing`). What of them cannot be read is said when the
+    // others are in.
+    async addFiles(paths, settings = 'ask') {
+      const project = this.host.project();
+      const files = [];
+      for (const path of paths) {
+        const how = await window.StepFiles.options(path);
+        if (how) files.push({ path, ...how });
+      }
+      if (!files.length || !project) return;
+      const begun = await this.host.call('bring_begin', { project: project.id, files, settings, last: this.host.remembered.get('project-action') });
+      const had = (this.data()?.objects || []).map((object) => object.id);
+      const brought = await bringing(begun);
+      const added = brought !== null && await this.commit({ op: 'add', brought }, { select: true });
+      if (added) this.host.remembered.set('model', files[0].path);
+      if (begun.failed.length) this.host.say(begun.failed.join('; '), true);
+      if (added) await window.FileColours.check(had);
     },
 
     // Files dropped on the window, by their paths (Plater.cpp
     // `load_files`): in the order of their names, the first project file
-    // before all, then the other project files' models, then the rest. One
-    // that fails or is called off does not keep back the others, and what
-    // went wrong is said when all are done: the status holds one message,
-    // and the next file's would take its place.
+    // before all, then the other project files' models, then the rest
+    // together. One that fails or is called off does not keep back the
+    // others, and what went wrong is said when all are done: the status
+    // holds one message, and the next file's would take its place.
     async takeFiles(paths) {
       const { say } = this.host;
       if (this.taking || !this.editing() || document.querySelector('dialog[open]')) return;
@@ -453,31 +469,35 @@
           if (status.className === 'error') failed.push(status.textContent);
         };
         if (project) await each(() => this.takeProject(project, name(project)));
-        for (const path of [...others, ...files.filter((path) => !is3mf(path))]) await each(() => this.addFile(path));
+        for (const some of [others, files.filter((path) => !is3mf(path))]) if (some.length) await each(() => this.addFiles(some, 'leave'));
         if (failed.length) say(failed.join('; '), true);
       } finally {
         this.taking = false;
       }
     },
 
-    // A project file dropped (`open_3mf_file`): opened, and asked about when
-    // there is something in the project already, which is the reference's
-    // "Load Behaviour" as it comes ("Ask When Relevant"). What was chosen is
-    // offered first the next time (`import_project_action`). Opened, it is a
-    // project of its own here and does not take the place of the one shown.
-    // Not here: "Import with object settings".
+    // A project file dropped (`open_3mf_file`, `determine_load_type`): what
+    // is done with it goes by "Load Behaviour", which asks when there is
+    // something in the project already as it comes ("Ask When Relevant").
+    // What was chosen is offered first the next time
+    // (`import_project_action`). Opened, it is a project of its own here and
+    // does not take the place of the one shown.
     async takeProject(path, name) {
-      const data = this.data();
-      let action = 0;
-      if (data && data.objects.length) {
+      const actions = ['open', 'geometry', 'settings'];
+      const how = Prefs.get('project_load_behaviour');
+      let action = { load_geometry_only: 1, load_geometry_with_settings: 2 }[how] || 0;
+      if (how === 'always_ask' || (how === 'ask_when_relevant' && this.data()?.objects.length)) {
         const { remembered } = this.host;
-        action = await confirmBox(t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'),
-          [t('Open as project'), t('Import geometry only')], remembered.get('project-action') === 'geometry' ? 1 : 0);
+        action = await confirmBox(t('Drop project file'), `${t('Please select an action')}: ${name}`, t('OK'), t('Cancel'), [
+          { name: t('Open as project'), tip: t('Replaces the current project with this one. Its printer, filament and process settings and all its objects come in.') },
+          { name: t('Import geometry only'), tip: t('Adds only the models to the current project. Settings set on an object or on one of its parts (and on modifiers) are not kept, so the models follow the current project\'s settings. The file\'s printer, filament and process settings are not imported.') },
+          { name: t('Import with object settings'), tip: t('Adds the models to the current project and keeps the settings set on each object, each part and each modifier (including height-range settings). Scripts, host addresses and similar settings are removed, and filaments the current project does not have become filament 1. The file\'s printer, filament and process settings are not imported.') },
+        ], Math.max(0, actions.indexOf(remembered.get('project-action'))));
         if (action === null) return;
-        remembered.set('project-action', action === 1 ? 'geometry' : 'open');
+        remembered.set('project-action', actions[action]);
       }
-      if (action === 1) await this.addFile(path);
-      else await openProject(path);
+      if (action === 0 || !this.host.project()) await openProject(path);
+      else await this.addFiles([path], action === 2 ? 'keep' : 'leave');
     },
 
     // The one object what is selected is of, or null (Plater.cpp
@@ -567,7 +587,7 @@
       const o = this.arrangeOptions;
       const node = this.arrangeNode;
       if (!o || !this.arrangeOpen) { node.hidden = true; return; }
-      node.replaceChildren();
+      node.replaceChildren(GL.panels.head(t('Arrange options')));
       node.hidden = false;
       const spacing = t('Spacing');
       const range = el('input', { type: 'range', min: '0', max: '100', step: '0.05', value: String(o.spacing) });
@@ -584,10 +604,10 @@
       const row = el('div', { className: 'arrange-row' },
         el('span', { className: 'edit-label', textContent: spacing }),
         el('span', { className: 'arrange-slide' }, range, el('span', { className: 'unit' }, number, ' mm')));
-      const check = (label, key, { disabled = false } = {}) => {
+      const check = (label, key, { disabled = false, title = '' } = {}) => {
         const box = el('input', { type: 'checkbox', checked: Boolean(o[key]), disabled });
         box.addEventListener('change', () => this.arrangeCall('arrange_options_set', { [key]: box.checked }));
-        return el('label', { className: 'edit-check' }, box, ` ${label}`);
+        return el('label', { className: 'edit-check', title }, box, ` ${label}`);
       };
       const checks = [
         check(t('Auto rotate for arrangement'), 'rotate'),
@@ -595,6 +615,12 @@
       ];
       // Only for a printer that scans its first layer.
       if (o.calibration) checks.push(check(t('Avoid extrusion calibration region'), 'avoid_calibration'));
+      // Only for a printer with strips of the bed one nozzle alone reaches.
+      if (o.reach_zones) {
+        checks.push(check(t('Avoid nozzle reach zones'), 'avoid_reach', {
+          title: t('Keep arranged objects out of the hatched strips that only one nozzle can reach, so every object can be printed with either nozzle.'),
+        }));
+      }
       // Not while turning is on.
       checks.push(check(t('Align to Y axis'), 'align_to_y', { disabled: o.rotate }));
       const arrange = el('button', { type: 'button', className: 'primary', textContent: t('Arrange') });
@@ -607,25 +633,35 @@
         el('div', { className: 'arrange-foot' }, arrange, reset));
     },
 
-    remove() {
+    // `name` is the step's when it is not its own ("Cut").
+    remove(name) {
       if (this.partMode()) {
         const items = this.partItems();
-        if (items.length) this.commit({ op: 'part_delete', object: items[0].objectId, parts: items.map((item) => item.id) });
+        if (items.length) this.commit({ op: 'part_delete', object: items[0].objectId, parts: items.map((item) => item.id), name });
         return;
       }
       const ids = [...this.stage.selection()];
-      if (ids.length) this.commit({ op: 'delete', copies: ids });
+      if (ids.length) this.commit({ op: 'delete', copies: ids, name });
     },
 
-    // "Paste": on the plate shown ("Clone" is laying-out.js).
-    paste(ids) {
-      const data = this.data();
-      if (!data) return;
-      const there = new Set(data.placings.map((placing) => placing.id));
-      const copies = ids.filter((id) => there.has(id));
-      if (!copies.length) return;
+    // "Copy": the parts selected or else the copies, as `clip_copy` takes
+    // them; null for none.
+    copied() {
+      const items = this.partMode() ? this.partItems() : [];
+      if (items.length) return { copy: items[0].copy.id, parts: items.map((item) => item.id) };
+      const copies = [...this.stage.selection()];
+      return copies.length && !this.partMode() ? { copies } : null;
+    },
+
+    // "Paste" ("Clone" is laying-out.js): objects on the plate shown, parts
+    // into the object of the one copy selected.
+    paste(parts) {
       const project = this.host.project();
-      this.commit({ op: 'clone', copies, name: 'Paste From Clipboard', plate: project.plate ?? undefined }, { select: true });
+      if (!project) return false;
+      if (!parts) return this.commit({ op: 'paste', plate: project.plate ?? undefined }, { select: true });
+      const [copy, ...more] = this.stage.selection();
+      if (copy === undefined || more.length) return false;
+      return this.commit({ op: 'paste', copy }, { part: true });
     },
 
     // Whether a tool can be opened for what is selected. "Lay on face" is
@@ -758,19 +794,22 @@
       // `append_menu_items_add_volume`), for one object: from a file
       // ("Load...") or a generic shape (shapes.js).
       const object = one ? data.objects[one.object] : null;
-      const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer']]
-        .map(([label, kind]) => [label, null, {
+      const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer'],
+        ...GL.SEAMS.map(([label, seam]) => [label, 'precise_seam', { seam }])]
+        .map(([label, kind, more = {}]) => [label, null, {
           disabled: !object,
           items: [
-            [t('Load...'), () => this.addPart(object, one, kind)],
+            [t('Load...'), () => this.addPart(object, one, kind, more)],
             null,
-            ...window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, shape, size }, { part: true }), !this.hasPrinter()),
+            ...window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, ...more, shape, size }, { part: true }), !this.hasPrinter()),
             // "Text" (`append_menu_item_add_text`), where the menu was
             // opened, for a part, a negative part and a modifier.
             // "SVG" (`append_menu_item_add_svg`) likewise.
-            ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], [t('SVG'), () => this.addSvg(kind, one, x, y)]] : []),
+            // "SVG (Split)" makes parts only.
+            ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], ...this.drawings(kind, one, x, y)] : []),
           ],
         }]);
+      adding.push([t('Add precise seam'), null, { disabled: !object, items: adding.splice(5) }]);
       const printed = object && object.part_list.find((part) => part.kind === 'part');
       const items = [
         [t('Split'), null, {
@@ -820,6 +859,8 @@
         // GUI_Factories.cpp `create_extra_object_menu`.
         [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
+        ...this.units([...new Set(copies.map((copy) => data.objects[copy.object]))].map((held) => ({ id: held.id, parts: held.part_list }))),
+        ...this.files([...new Set(copies.map((copy) => data.objects[copy.object]))], null),
         // GUI_Factories.cpp `append_menu_item_per_object_settings`.
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
         ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
@@ -868,20 +909,29 @@
       GL.texter.add(kind, copy, [x - rect.left, y - rect.top]);
     },
 
-    // "SVG" there: a drawing asked for, then added where the menu was
-    // opened.
-    addSvg(kind, copy, x, y) {
+    // "SVG", "SVG (Split)" and "Shape..." there and in a plate's menu
+    // (GUI_Factories.cpp `append_menu_item_add_svg` and its fellows): what
+    // is asked for is added where the menu was opened.
+    drawings(kind, copy, x = null, y = null) {
       const rect = this.host.stageNode.getBoundingClientRect();
-      return GL.svger.add(kind, copy, [x - rect.left, y - rect.top]);
+      const at = x === null ? null : [x - rect.left, y - rect.top];
+      return [
+        [t('SVG'), () => GL.svger.add(kind, copy, at)],
+        ...(kind === 'part' ? [[t('SVG (Split)'), () => GL.svger.split(copy, at), { title: t('Import an SVG as one part per shape. Shapes painted later cut away what they cover, so the parts keep the picture') }]] : []),
+        [`${t('Shape')}...`, () => GL.svger.addShape(kind, copy, at), { title: t('Emboss a circle, square, star or other simple shape') }],
+      ];
     },
 
     // "Load..." under "Add part" and the rest: a file's geometry as a part
     // of the object (GUI_ObjectList.cpp `load_subobject`).
-    async addPart(object, copy, kind) {
-      const path = await this.host.pick('model', this.host.remembered.get('model') || '');
+    async addPart(object, copy, kind, more = {}) {
+      // The SVG tool makes these three only.
+      const drawn = ['part', 'negative', 'modifier'].includes(kind);
+      const path = await this.host.pick(drawn ? 'import' : 'model', this.host.remembered.get('model') || '');
+      if (path && drawn && /\.svg$/i.test(path)) { await GL.svger.bring(kind, copy, null, { path }); return; }
       const how = path && await window.StepFiles.options(path);
       if (!how) return;
-      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path, ...how }, { part: true })) this.host.remembered.set('model', path);
+      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, ...more, path, ...how }, { part: true })) this.host.remembered.set('model', path);
     },
 
     // "Apply image fill..." of a part (GUI_Factories.cpp
@@ -895,8 +945,7 @@
 
     // The menu of the parts selected (GUI_Factories.cpp
     // `create_bbl_part_menu`, the one the object list shows, and
-    // `part_menu`). What the model cannot do yet is left out:
-    // "Separate", "Reload from disk" and the rest (UI_PARITY.md,
+    // `part_menu`). What the model cannot do yet is left out (UI_PARITY.md,
     // section 13).
     async partMenu(x, y) {
       // Read from their folder each time, as the reference does.
@@ -939,6 +988,12 @@
             [t('Along Z axis'), mirror('z'), { title: t('Mirror along the Z axis') }],
           ],
         }],
+        // "Separate", and for several "Assemble Separately" (GUI_Factories.cpp
+        // `append_menu_item_assemble_separately`): not all the printed ones.
+        [items.length === 1 ? t('Separate') : t('Assemble Separately'), () => this.commit({ op: 'part_separate', object, parts: ids }, { select: true }), {
+          disabled: !this.separates(data.objects[items[0].object], ids),
+          title: items.length === 1 ? t('Move this part into a new object, keeping its position in space') : t('Move the selected parts into a new assembly, keeping their position in space'),
+        }],
         [t('Split'), null, {
           disabled: !part,
           title: t('Split the selected object'),
@@ -953,6 +1008,13 @@
           disabled: items.length !== 1,
           items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: kinds.size === 1 && kinds.has(kind) }]),
         }],
+        // `append_menu_item_precise_seam_type`, for such parts alone.
+        ...(kinds.size === 1 && kinds.has('precise_seam') ? [[t('Precise Seam Type'), null, {
+          title: t('Choose precise seam subtype'),
+          items: GL.SEAMS.map(([label, seam]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind: 'precise_seam', seam }), { checked: items.some((item) => item.part.seam === seam) }]),
+        }]] : []),
+        ...this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
+        ...this.files([data.objects[items[0].object]], items.map((item) => item.part)),
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { disabled: items.length !== 1, title: t('Edit print parameters for a single object') }],
       ];
       // "Change Filament", for parts and modifiers, when there is more
@@ -970,6 +1032,68 @@
       }
       menu.push(...window.SupportGroups.menuItem(object, items, sets));
       this.host.menu(x, y, menu);
+    },
+
+    // "Convert from inches" and its fellows (GUI_Factories.cpp
+    // `append_menu_items_convert_unit`): from a unit while none of the parts
+    // was, back to it while all of them were.
+    units(objects, parts) {
+      const all = objects.flatMap((object) => object.parts);
+      const item = (label, unit, back) => (all.every((part) => (part.unit === unit) === back)
+        ? [[label, () => this.commit({ op: 'convert_units', objects: objects.map((object) => object.id), parts, unit, back }), { title: label }]] : []);
+      return [
+        ...item(t('Convert from inches'), 'inches', false),
+        ...item(t('Restore to inches'), 'inches', true),
+        ...item(t('Convert from meters'), 'meters', false),
+        ...item(t('Restore to meters'), 'meters', true),
+      ];
+    },
+
+    // Whether parts can be made an object of their own: some of the printed
+    // ones, and some left (reloaded.rs `separates`).
+    separates(object, ids) {
+      const printed = object.part_list.filter((part) => part.kind === 'part');
+      const out = printed.filter((part) => ids.includes(part.id)).length;
+      return !object.cut && out > 0 && out < printed.length;
+    },
+
+    // "Reload from disk" and "Replace with STL" (GUI_Factories.cpp
+    // `append_menu_item_reload_from_disk` and its fellow): for the objects,
+    // or for `parts` of the one. A mesh is replaced for one part at a time.
+    files(objects, parts) {
+      const among = parts || objects.flatMap((object) => object.part_list);
+      const which = parts ? { object: objects[0].id, parts: parts.map((part) => part.id) } : { objects: objects.map((object) => object.id) };
+      return [
+        [t('Reload from disk'), () => attempt(() => this.reload(which)), { disabled: !among.some((part) => part.file), title: t('Reload the selected parts from disk') }],
+        [t('Replace with STL'), () => attempt(() => this.replace(objects[0].id, among[0])), { disabled: among.length !== 1 || objects.some((object) => object.cut), title: t('Replace the selected part with new STL') }],
+      ];
+    },
+
+    // Reads parts from their files again (reloading.rs). Each file that is
+    // not where it was is picked first, and what is beside it is found with
+    // it; another file is asked about, and takes the part's place.
+    async reload(which) {
+      const project = this.host.project();
+      if (!project || !this.editing()) return;
+      const found = [];
+      const name = (path) => path.split(/[\\/]/).pop();
+      for (;;) {
+        const { missing } = await this.host.call('reload_files', { project: project.id, ...which, found });
+        if (!missing) break;
+        const to = await pick('model', missing.from, `${t('Please select a file')} (${missing.name}):`);
+        if (!to) return;
+        const other = name(to).toLowerCase() !== missing.name.toLowerCase();
+        const take = !other || await confirmBox(t('Message'), `${t('Do you want to replace it')} ?\n${missing.name} → ${name(to)}`, t('Yes'), t('No'));
+        found.push({ from: missing.from, to: take ? to : null });
+      }
+      await this.commit({ op: 'reload', ...which, found });
+    },
+
+    // Another file's mesh in a part's place.
+    async replace(object, part) {
+      const path = await pick('model', '', `${t('Select a new file')}:`);
+      const how = path && await window.StepFiles.options(path);
+      if (how) await this.commit({ op: 'replace', object, part: part.id, path, ...how });
     },
 
     // How many filaments the project has to choose from.
@@ -1004,6 +1128,8 @@
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
         return;
       }
+      // "keyboard 1-9: set filament for object/part".
+      if (/^[0-9]$/.test(key) && this.stage.selection().size) { take(() => this.digit(Number(key))); return; }
       if (key === 'a') { take(() => this.arrange(!event.shiftKey)); return; }
       if (key === 'q') { take(() => this.orient(event.shiftKey)); return; }
       for (const [tool, { key: letter }] of Object.entries(TOOLS)) {
@@ -1015,7 +1141,53 @@
       if (arrows[key] && this.chosen()) {
         const by = event.shiftKey ? 1 : 10;
         take(() => this.nudge(arrows[key][0] * by, arrows[key][1] * by));
+        return;
       }
+      // Page Up and Page Down turn it by 45 degrees (GLCanvas3D.cpp `on_key`).
+      const turns = { PageUp: 45, PageDown: -45 };
+      if (turns[key] && this.chosen()) take(() => this.turn(turns[key]));
+    },
+
+    // The filament of what is selected by its number (GLCanvas3D.cpp
+    // `on_char`): 2 to 9 at once; 1 waits half a second for a second digit,
+    // 0 to 6 for 10 to 16. 0 alone is the default.
+    digit(number) {
+      const after = this.one;
+      window.clearTimeout(after);
+      this.one = 0;
+      if (after) {
+        this.setFilament(number <= 6 ? 10 + number : number);
+      } else if (number === 1) {
+        this.one = window.setTimeout(() => { this.one = 0; this.setFilament(1); }, 500);
+      } else {
+        this.setFilament(number);
+      }
+    },
+
+    // For the objects selected, or for the parts and modifiers among the
+    // parts selected; not for one that there is not.
+    setFilament(filament) {
+      const data = this.data();
+      if (!data || !this.editing() || filament > this.filamentCount()) return;
+      if (this.partMode()) {
+        const items = this.partItems().filter((item) => ['part', 'modifier'].includes(item.part.kind));
+        if (items.length) this.commit({ op: 'part_filament', object: items[0].objectId, parts: items.map((item) => item.id), filament });
+        return;
+      }
+      const selection = this.stage.selection();
+      const objects = [...new Set(data.placings.filter((placing) => selection.has(placing.id)).map((placing) => data.objects[placing.object].id))];
+      if (objects.length) this.commit({ op: 'filaments', objects, filament });
+    },
+
+    // Turns what is selected about the upright through its middle.
+    turn(degrees) {
+      const chosen = this.chosen();
+      if (!chosen || this.busy) return;
+      const middle = chosen.pivot;
+      const [x, y, z] = M.rows.about([0, 0, 1], (degrees * Math.PI) / 180);
+      const spun = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, 0, 0, 0, 1];
+      const about = M.chain(M.translation(...middle), spun, M.translation(...middle.map((at) => -at)));
+      this.place('Tool Rotate', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(about, copy.matrix) })));
     },
 
     // Moves what is selected across the bed by this much. A key pressed
@@ -1179,16 +1351,19 @@
           const h = [0, 1, 2].map((axis) => (local[1][axis] - local[0][axis]) / 2);
           const at = (x, y, z) => M.point(m, [c[0] + x * h[0], c[1] + y * h[1], c[2] + z * h[2]]);
           const pivot = at(0, 0, 0);
+          // What stays where it is with one side scaled: across from the
+          // grip, in the object's own coordinates and in the scene.
+          const far = (x, y, z) => ({ hold: [c[0] - x * h[0], c[1] - y * h[1], c[2] - z * h[2]], far: at(-x, -y, z === 0 ? -1 : -z) });
           return [
-            ...[[0, -1, 0, 0], [0, 1, 0, 0], [1, 0, -1, 0], [1, 0, 1, 0]].map(([axis, x, y]) => ({ kind: 'scale', id: `scale-${axis}${x + y}`, axis, at: at(x, y, -1), pivot })),
-            { kind: 'scale', id: 'scale-2', axis: 2, at: at(0, 0, 1), pivot },
-            ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ kind: 'scale', id: `scale-all${x}${y}`, axis: null, at: at(x, y, -1), pivot })),
+            ...[[0, -1, 0, 0], [0, 1, 0, 0], [1, 0, -1, 0], [1, 0, 1, 0]].map(([axis, x, y]) => ({ kind: 'scale', id: `scale-${axis}${x + y}`, axis, at: at(x, y, -1), pivot, ...far(x, y, 0) })),
+            { kind: 'scale', id: 'scale-2', axis: 2, at: at(0, 0, 1), pivot, ...far(0, 0, 1) },
+            ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => ({ kind: 'scale', id: `scale-all${x}${y}`, axis: null, at: at(x, y, -1), pivot, ...far(x, y, 0) })),
           ];
         }
         // Several: all of them at once, about their middle.
         const [low, high] = chosen.box;
         return [[low[0], low[1]], [high[0], low[1]], [high[0], high[1]], [low[0], high[1]]].map(([x, y], at) => ({
-          kind: 'scale', id: `scale-all${at}`, axis: null, at: [x, y, low[2]], pivot: chosen.centre,
+          kind: 'scale', id: `scale-all${at}`, axis: null, at: [x, y, low[2]], pivot: chosen.centre, far: [low[0] + high[0] - x, low[1] + high[1] - y, low[2]],
         }));
       }
       return [];
@@ -1269,7 +1444,9 @@
         this.layOn(chosen.copies[0], handle.face);
         return { kind: 'face', cancelled: true, x, y };
       }
-      if (handle) return { kind: handle.kind, handle, x, y };
+      // With Ctrl a scale leaves the far side where it is ("Single sided
+      // scaling").
+      if (handle) return { kind: handle.kind, handle, x, y, side: event.ctrlKey || event.metaKey };
       // With Ctrl or Shift a click adds to what is selected; it is no drag.
       if (event.ctrlKey || event.metaKey || event.shiftKey) return null;
       const frame = this.stage.matrices();
@@ -1312,7 +1489,9 @@
         if (!turn) return false;
         grab.from = turn.angle;
       } else if (grab.kind === 'scale') {
-        grab.pivot = grab.handle.pivot;
+        // One side goes twice as far as with both: measured from the other
+        // (GLGizmoScale.cpp `calc_ratio`, `constraint_position`).
+        grab.pivot = grab.side && grab.handle.axis !== null ? grab.handle.far : grab.handle.pivot;
         grab.at = grab.handle.at;
         grab.sizes = grab.starts.length === 1 ? turnOf(grab.starts[0].matrix).sizes : null;
       }
@@ -1411,9 +1590,13 @@
         ratio = Math.max(ratio, 0.01);
         const axis = grab.handle.axis;
         if (grab.starts.length === 1 && grab.starts[0].local) {
-          set((start) => this.sized(start.matrix, start.local, axis === null || this.fields.uniform ? [ratio, ratio, ratio] : UNIT[axis].map((on) => (on ? ratio : 1))));
+          // A corner with Ctrl leaves the height as it is, too
+          // (`do_scale_uniform`).
+          const all = axis === null && grab.side ? [ratio, ratio, 1] : [ratio, ratio, ratio];
+          const by = axis === null || this.fields.uniform ? all : UNIT[axis].map((on) => (on ? ratio : 1));
+          set((start) => this.sized(start.matrix, start.local, by, grab.side ? grab.handle.hold : null));
         } else {
-          const grow = about(grab.pivot, M.scaling(ratio, ratio, ratio));
+          const grow = about(grab.side ? grab.handle.far : grab.pivot, M.scaling(ratio, ratio, ratio));
           set((start) => M.multiply(grow, start.matrix));
         }
         grab.said = `${round(ratio * 100, 1)}%`;
@@ -1423,12 +1606,12 @@
     },
 
     // A matrix with each of the object's own axes `by` times as long, the
-    // middle of the object's box staying where it is.
-    sized(matrix, local, by) {
+    // middle of the object's box staying where it is, or `hold`.
+    sized(matrix, local, by, hold = null) {
       const out = matrix.slice();
       for (let c = 0; c < 3; c += 1) for (let r = 0; r < 3; r += 1) out[4 * c + r] *= by[c];
-      const middle = M.centre(local);
-      const [was, now] = [M.point(matrix, middle), M.point(out, middle)];
+      const stays = hold || M.centre(local);
+      const [was, now] = [M.point(matrix, stays), M.point(out, stays)];
       for (let r = 0; r < 3; r += 1) out[12 + r] += was[r] - now[r];
       return out;
     },
@@ -1655,7 +1838,7 @@
         // GLGizmoFlatten.cpp `on_render_input_window`, its convex hull mode.
         const faces = this.faces && this.faces.list;
         const hint = !faces ? '…' : faces.length ? t('Click a highlighted face to lay the object on it.') : 'No resting faces found on the convex hull.';
-        this.panel.replaceChildren(el('h3', { textContent: t('Lay on face') }), el('p', { className: 'edit-hint', textContent: hint }));
+        this.panel.replaceChildren(GL.panels.head(t('Lay on face')), el('p', { className: 'edit-hint', textContent: hint }));
         return;
       }
       const m = this.measured(chosen);
@@ -1741,12 +1924,15 @@
           ...row(t('Scale'), m.scale, { unit: '%', key: 'scale', min: 0.01 }),
           reset(t('Reset'), () => this.typed('scale-reset'), m.one && m.scale.some((value) => Math.abs(value - 100) > 1e-6)),
           ...row(t('Size'), m.size, { unit: 'mm', key: 'size', min: 0.001 }), el('span'));
-        foot = [el('label', { className: 'edit-check' }, uniform, ` ${t('uniform scale')}`)];
+        // The keys of a drag (`show_scale_tooltip_information`).
+        const keys = [[t('Shift+'), t('Fixed step drag')], [t('Ctrl+'), t('Single sided scaling')]];
+        foot = [el('label', { className: 'edit-check' }, uniform, ` ${t('uniform scale')}`),
+          ...keys.map(([key, what]) => el('p', { className: 'edit-hint', textContent: `${key}${t('Left mouse button')}: ${what}` }))];
       }
       // GizmoObjectManipulation.cpp `update_settings_value`: one part is a
       // volume, several a group.
       const title = !this.partMode() ? t('Object Operations') : chosen.copies.length === 1 ? t('Volume Operations') : t('Group Operations');
-      this.panel.replaceChildren(el('h3', { textContent: title }), grid, ...foot);
+      this.panel.replaceChildren(GL.panels.head(title), grid, ...foot);
     },
 
     // A number typed into a field, or one of the reset buttons.

@@ -274,7 +274,7 @@
 
       const take = TAKES[how.take];
       const rows = [
-        el('h3', { textContent: t('Edit') }),
+        GL.panels.head(t('Edit')),
         choice(t('Select'), Object.entries(TAKES).map(([key, each]) => [key, each.name()]), how.take, (value) => {
           how.take = value;
           this.clear();

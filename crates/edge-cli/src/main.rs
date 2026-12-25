@@ -439,18 +439,9 @@ fn save(args: SaveArgs) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The bed of a model's printer: the box round the corners of
-/// `printable_area`, each "XxY".
+/// The bed of a model's printer.
 fn bed_of(model: &edge_engine::Model) -> Option<edge_engine::Bed> {
-    let settings = model.settings()?;
-    let mut extent: Option<[f64; 4]> = None;
-    for corner in settings.texts("printable_area")? {
-        let (x, y) = corner.split_once('x')?;
-        let (x, y): (f64, f64) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
-        let [min_x, min_y, max_x, max_y] = extent.unwrap_or([x, y, x, y]);
-        extent = Some([min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)]);
-    }
-    extent.map(edge_engine::Bed::of)
+    edge_engine::Bed::in_settings(model.settings()?)
 }
 
 /// Arranges a project with its own settings and saves it.

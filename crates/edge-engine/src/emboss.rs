@@ -129,6 +129,77 @@ pub struct NewEmboss {
     pub name: String,
 }
 
+/// One of the parts that are added together (EmbossJob.hpp
+/// `CreateVolumePart`), such as those of a drawing taken apart.
+#[derive(Clone, Debug)]
+pub struct EmbossPart {
+    pub made: NewEmboss,
+    /// How far its middle is from that of them all, along the frame they
+    /// share, in mm.
+    pub offset: [f64; 2],
+    /// A filament of its own, counting from 1; without, its object's.
+    pub filament: Option<usize>,
+}
+
+impl EmbossPart {
+    /// One that is added alone.
+    pub fn alone(made: NewEmboss) -> EmbossPart {
+        EmbossPart {
+            made,
+            offset: [0.0; 2],
+            filament: None,
+        }
+    }
+
+    /// Its frame in the one they share.
+    pub fn place(offset: [f64; 2]) -> Transform {
+        Transform::translation([offset[0], offset[1], 0.0])
+    }
+
+    /// The part it makes in a frame: in its own filament, or in `own`.
+    fn into_part(
+        self,
+        kind: PartKind,
+        frame: &Transform,
+        own: Option<usize>,
+        default: usize,
+    ) -> Part {
+        let own = self.filament.or(own);
+        let transform = EmbossPart::place(self.offset).then(frame);
+        let (text, svg) = self.made.volume.into_part();
+        Part {
+            kept: None,
+            name: Some(self.made.name),
+            kind,
+            filament: own.unwrap_or(default),
+            own_filament: own,
+            mesh: Arc::new(self.made.mesh),
+            paint: None,
+            seam: None,
+            transform,
+            decoration: true,
+            text,
+            svg,
+        }
+    }
+}
+
+/// The box round parts that are added together, in the frame they share.
+fn box_round(parts: &[EmbossPart]) -> Option<[Vec3; 2]> {
+    let each = parts.iter().filter_map(|part| {
+        let (low, high) = part.made.mesh.bounds()?;
+        let by = [part.offset[0], part.offset[1], 0.0];
+        let moved = |at: [f32; 3]| std::array::from_fn(|axis| f64::from(at[axis]) + by[axis]);
+        Some([moved(low), moved(high)])
+    });
+    each.reduce(|[low, high]: [Vec3; 2], [from, to]| {
+        [
+            std::array::from_fn(|axis| low[axis].min(from[axis])),
+            std::array::from_fn(|axis| high[axis].max(to[axis])),
+        ]
+    })
+}
+
 /// Whether a text is nothing but white space (GLGizmoEmboss.cpp
 /// `is_text_empty`).
 pub fn is_text_empty(text: &str) -> bool {
@@ -415,6 +486,20 @@ fn centre(mesh: &Mesh) -> Vec3 {
     })
 }
 
+/// Refuses parts with a filament of their own of a kind that has none.
+fn may_have_filaments(kind: PartKind, parts: &[EmbossPart]) -> Result<(), Failure> {
+    let own = || parts.iter().filter_map(|part| part.filament);
+    if own().any(|filament| filament == 0) {
+        return Err(refused("filaments are counted from 1"));
+    }
+    if own().next().is_some() && !matches!(kind, PartKind::Normal | PartKind::Modifier) {
+        return Err(refused(
+            "only a part or a modifier has a filament of its own",
+        ));
+    }
+    Ok(())
+}
+
 impl Model {
     /// Adds a text to an object as a part of `kind` (a printed part, a
     /// negative part or a modifier) and answers its number. `hit` is where
@@ -433,6 +518,28 @@ impl Model {
         kind: PartKind,
         made: NewEmboss,
     ) -> Result<u64, Failure> {
+        let parts = vec![EmbossPart::alone(made)];
+        let ids = self.add_emboss_parts(bed, object, copy, hit, angle, distance, kind, parts)?;
+        Ok(ids[0])
+    }
+
+    /// Adds several as [`Model::add_emboss`] adds one, in the order given,
+    /// in one frame they share (EmbossJob.cpp
+    /// `CreateVolumesJob::add_to_object`). Where nothing was met, they go
+    /// below the copy's box all together: the reference goes by the first
+    /// one's size only, so that a larger drawing reaches into the object.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_emboss_parts(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        copy: u64,
+        hit: Option<(Vec3, Vec3)>,
+        angle: Option<f64>,
+        distance: Option<f64>,
+        kind: PartKind,
+        parts: Vec<EmbossPart>,
+    ) -> Result<Vec<u64>, Failure> {
         if !matches!(
             kind,
             PartKind::Normal | PartKind::Negative | PartKind::Modifier
@@ -445,6 +552,7 @@ impl Model {
         if self.copy_at(copy)?.0 != at {
             return Err(refused(format!("copy {copy} is not of object {object}")));
         }
+        may_have_filaments(kind, &parts)?;
         self.settle(bed);
         let (scene, reach) = self
             .in_scene(bed, copy)
@@ -452,16 +560,15 @@ impl Model {
         let back = scene
             .inverse()
             .ok_or_else(|| refused("the object is squashed flat"))?;
-        let transform = match hit {
+        let frame = match hit {
             Some((point, normal)) => frame_on(&back, point, normal, angle, distance),
             None => {
                 // `create_volume` without a matrix: under the copy, lying on
                 // the bed, in the copy's unturned frame.
                 let [low, high] =
                     reach.ok_or_else(|| refused("the object has nothing printed in it"))?;
-                let size = made.mesh.bounds().map_or([0.0; 3], |(lo, hi)| {
-                    std::array::from_fn(|i| f64::from(hi[i] - lo[i]))
-                });
+                let size = box_round(&parts)
+                    .map_or([0.0; 3], |[lo, hi]| std::array::from_fn(|i| hi[i] - lo[i]));
                 let offset = [
                     0.0,
                     -(high[1] - low[1]) / 2.0 - size[1] / 2.0,
@@ -478,29 +585,15 @@ impl Model {
         let own = (kind == PartKind::Normal)
             .then_some(self.objects[at].filament)
             .flatten();
-        let (text, svg) = made.volume.into_part();
-        let part = Part {
-            kept: None,
-            name: Some(made.name),
-            kind,
-            filament: own.unwrap_or(self.objects[at].default_filament()),
-            own_filament: own,
-            mesh: Arc::new(made.mesh),
-            paint: None,
-            seam: None,
-            transform,
-            decoration: true,
-            text,
-            svg,
-        };
+        let default = self.objects[at].default_filament();
         let shape = self.objects[at].shape.clone();
         let mut list = shape.parts.clone();
         let mut ids = shape.ids.clone();
-        let id = fresh();
-        list.push(part);
-        ids.push(id);
+        let added: Vec<u64> = parts.iter().map(|_| fresh()).collect();
+        ids.extend(&added);
+        list.extend((parts.into_iter()).map(|part| part.into_part(kind, &frame, own, default)));
         self.reshape(bed, at, list, ids);
-        Ok(id)
+        Ok(added)
     }
 
     /// Where a text added to copy `copy` of `object` at `hit` (a point and
@@ -538,34 +631,53 @@ impl Model {
         angle: Option<f64>,
         made: NewEmboss,
     ) -> Result<u64, Failure> {
+        let name = made.name.clone();
+        self.add_emboss_object_of(bed, plate, near, angle, name, vec![EmbossPart::alone(made)])
+    }
+
+    /// Makes a new object called `name` of several, as
+    /// [`Model::add_emboss_object`] makes one (`CreateObjectsJob`).
+    pub fn add_emboss_object_of(
+        &mut self,
+        bed: Option<&Bed>,
+        plate: usize,
+        near: Option<(f64, f64)>,
+        angle: Option<f64>,
+        name: String,
+        mut parts: Vec<EmbossPart>,
+    ) -> Result<u64, Failure> {
+        if parts.is_empty() {
+            return Err(refused("there is nothing to make an object of"));
+        }
+        may_have_filaments(PartKind::Normal, &parts)?;
         if plate > self.plates.len().saturating_sub(1) && !self.plates.is_empty() {
             return Err(refused(format!("there is no plate {}", plate + 1)));
         }
         self.settle(bed);
-        let name = made.name.clone();
-        let (text, svg) = made.volume.into_part();
-        let part = Part {
-            kept: None,
-            name: Some(made.name),
-            kind: PartKind::Normal,
-            filament: 1,
-            own_filament: None,
-            mesh: Arc::new(made.mesh),
-            paint: None,
-            seam: None,
-            transform: Transform::IDENTITY,
-            decoration: true,
-            text,
-            svg,
+        // The only part's filament is the object's (`crate::sole_part`).
+        let filament = match parts.as_mut_slice() {
+            [part] => part.filament.take(),
+            _ => None,
         };
-        let shape = Shape::new(vec![part]);
+        let shape = Shape::new(
+            (parts.into_iter())
+                .map(|part| {
+                    part.into_part(
+                        PartKind::Normal,
+                        &Transform::IDENTITY,
+                        None,
+                        filament.unwrap_or(1),
+                    )
+                })
+                .collect(),
+        );
         let turned = apply_angle_distance(&Transform::IDENTITY, angle, None);
         let copy = self.seat((bed, plate), &shape, turned, near, true, &mut Vec::new());
         let id = copy.id;
         self.objects.push(super::ModelObject {
             id: fresh(),
             name,
-            filament: None,
+            filament,
             shape,
             copies: vec![copy],
             kept: None,

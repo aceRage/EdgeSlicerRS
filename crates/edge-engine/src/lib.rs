@@ -14,6 +14,7 @@
 mod arrange_to_slice;
 mod bambu_mixes;
 mod bambu_tower;
+mod bed_marks;
 mod bed_slabs;
 mod brick;
 mod brim_ground;
@@ -55,6 +56,7 @@ mod missing_filaments;
 mod mixed;
 mod open_outlines;
 pub use mixed::kinds as filament_kinds;
+mod gltf;
 mod model;
 mod names;
 mod neighbours;
@@ -82,6 +84,7 @@ mod project_fill;
 pub mod pushfit;
 mod rack;
 mod reach;
+pub use reach::has_reach_zones;
 mod refusal;
 mod regions;
 mod reserved;
@@ -114,13 +117,15 @@ mod warnings;
 use std::{error::Error, fmt};
 
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
+pub use bed_marks::{BedMarks, bed_marks};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
-pub use edge_3mf::{Band, Gap, GapUse, HeightPattern};
+pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
-    LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,
-    RecipeKind, RecipeSheet, TextConfiguration, TextVolume, TextureLayer, Textures, gcode_md5,
+    LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, PreciseSeam, RecipeDrawn,
+    RecipeGroove, RecipeKind, RecipeSheet, TextConfiguration, TextVolume, TextureLayer, Textures,
+    gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
 pub use edge_gcode::{PlannedSeam, Seam};
@@ -130,6 +135,7 @@ pub use edge_mesh::boolean::Cancel as BooleanCancel;
 /// Why a part cannot go into a boolean ("Mesh boolean"'s reasons).
 pub use edge_mesh::boolean::InputError as BooleanInputError;
 pub use edge_mesh::boolean::Op as BooleanOp;
+pub use edge_mesh::covering::Covering;
 /// Painting a mesh's triangles, and finding which one a line of sight
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify};
@@ -137,6 +143,7 @@ pub use edge_slice::layering::EditAction;
 pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use gcode_pictures::{Drawing, PictureFormat, PictureWanted, pictures_wanted, with_pictures};
+pub use gltf::is_gltf;
 pub use grouping::Grouped;
 pub use heatless_bed::{Unheated, unheated};
 pub use idle_modifiers::Idle;
@@ -144,12 +151,15 @@ pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};
 pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlacedMesh, PlateInfo, open};
 pub use model::SettingChange;
+pub use model::clipboard::Copied;
 pub use model::edited;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
+pub use model::file_colours::{ColourGroups, Decoded, Looks, colours_of, covered, coverings_of};
 pub use model::image_fill::{
     ImageFill, ImageFillNow, ImageFillPreview, ImageFilled, Picture, Projecting,
 };
+pub use model::import_mode::MadeFit;
 pub use model::measure;
 pub use model::sculpted;
 pub use model::textured;
@@ -161,8 +171,8 @@ pub use model::{
     FlushBasis, Groove, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, Look, MAX_FILAMENTS,
     MAX_PLATES, MeshErrors, Model, ModelCopy, ModelObject, ModelPlate, NEXT_COLOURS, NewPart,
     ObjectBoolean, OrientScope, Oriented, PRIMITIVES, PlateSettings, PlateStamp, Prepared, Reach,
-    Saved, Saving, Shape, Sprayed, connector_mesh, open_edges, own_settings, primitive_size,
-    project_settings,
+    Reloaded, Saved, Saving, Shape, Sprayed, connector_mesh, open_edges, own_settings,
+    primitive_size, project_settings,
 };
 pub use model::{
     Expansion, HandEdit, PatternGrid, PatternHealth, PatternProblem, expand_pattern,
