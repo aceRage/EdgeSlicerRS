@@ -18,6 +18,7 @@ mod arrange;
 mod bambu_lan;
 mod bringing;
 mod calib;
+mod clipboard;
 mod costs;
 mod device;
 mod edit;
@@ -166,6 +167,8 @@ struct State {
     favorites_migrated: [bool; 2],
     /// What the last max flowrate result saved changed, for its "Undo".
     max_flow_undo: Option<max_flow::Undo>,
+    /// What "Copy" or "Cut" took last ([`clipboard`]).
+    clipboard: Option<edge_engine::Copied>,
 }
 
 /// One open project.
@@ -1245,6 +1248,7 @@ impl Session {
                 backups_left,
                 favorites_migrated: [false; 2],
                 max_flow_undo: None,
+                clipboard: None,
             }),
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
@@ -1425,6 +1429,7 @@ impl Session {
                 let state = lock(&self.state);
                 Ok(state.projects[state.target(args)?].detail())
             }
+            "clip_copy" => self.clip_copy(args),
             "project_new" => Ok(self.project_new()),
             "calibrate" => self.calibrate(args),
             "calib_vfa_check" => self.calib_vfa_check(args),

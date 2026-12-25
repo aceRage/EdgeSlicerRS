@@ -3249,3 +3249,58 @@ fn an_objects_own_tower_is_shown_and_stays_where_it_is_dropped() {
     assert_eq!(edit(&session, back)["done"], "Reset Position");
     assert_eq!(towers(), planned);
 }
+
+#[test]
+fn what_was_cut_is_pasted_in_any_open_project() {
+    let session = Arc::new(Session::new(None));
+    let ask = |name: &str, args: Value| ask(&session, name, args);
+    let project = ask("projects", json!({}))["active"].as_u64().unwrap();
+    choose_presets(&session, project);
+    let why = refused(&session, "scene_edit", json!({ "op": "paste" }));
+    assert_eq!(why, "nothing was copied");
+    let made = edit(
+        &session,
+        json!({ "op": "primitive_add", "shape": "Cube", "size": [20, 20, 20] }),
+    );
+    let copy = made["made"][0].clone();
+    let object = made["scene"]["objects"][0]["id"].clone();
+    edit(
+        &session,
+        json!({ "op": "part_add", "object": object, "kind": "negative", "shape": "Cube", "size": [5, 5, 5] }),
+    );
+    let copied = ask("clip_copy", json!({ "copies": [copy] }));
+    assert_eq!(copied["parts"], false);
+    let cut = edit(
+        &session,
+        json!({ "op": "delete", "copies": [copy], "name": "Cut Selected Objects" }),
+    );
+    assert_eq!(cut["done"], "Cut Selected Objects");
+    assert_eq!(cut["scene"]["objects"], json!([]));
+    let pasted = edit(&session, json!({ "op": "paste" }));
+    assert_eq!(pasted["done"], "Paste From Clipboard");
+    let object = &pasted["scene"]["objects"][0];
+    assert_eq!(object["part_list"].as_array().unwrap().len(), 2);
+    let back = pasted["made"][0].clone();
+
+    // The part alone, into the object it is of and into one of a new
+    // project.
+    let part = object["part_list"][1]["id"].clone();
+    let copied = ask("clip_copy", json!({ "copy": back, "parts": [part] }));
+    assert_eq!(copied["parts"], true);
+    let again = edit(&session, json!({ "op": "paste", "copy": back }));
+    assert_eq!(again["parts"].as_array().unwrap().len(), 1);
+    let parts = |answer: &Value| {
+        answer["scene"]["objects"][0]["part_list"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(parts(&again), 3);
+    ask("clip_copy", json!({ "copies": [back] }));
+    ask("project_new", json!({}));
+    assert_eq!(ask("scene", json!({}))["objects"], json!([]));
+    let there = edit(&session, json!({ "op": "paste" }));
+    assert_eq!(parts(&there), 3);
+    ask("undo", json!({}));
+    assert_eq!(ask("scene", json!({}))["objects"], json!([]));
+}

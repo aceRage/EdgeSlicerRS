@@ -345,7 +345,8 @@
       const copy = [...this.stage.selection()][0];
       this.stage.adopt(project, answer.scene);
       if (select && answer.made && answer.made.length) this.stage.select(answer.made);
-      if (part && answer.part && copy !== undefined) this.stage.selectParts(copy, [answer.part]);
+      const parts = answer.part ? [answer.part] : answer.parts || [];
+      if (part && parts.length && copy !== undefined) this.stage.selectParts(copy, parts);
       this.host.applied(project);
       this.host.say(answer.note || '', false);
       this.refresh();
@@ -632,25 +633,35 @@
         el('div', { className: 'arrange-foot' }, arrange, reset));
     },
 
-    remove() {
+    // `name` is the step's when it is not its own ("Cut").
+    remove(name) {
       if (this.partMode()) {
         const items = this.partItems();
-        if (items.length) this.commit({ op: 'part_delete', object: items[0].objectId, parts: items.map((item) => item.id) });
+        if (items.length) this.commit({ op: 'part_delete', object: items[0].objectId, parts: items.map((item) => item.id), name });
         return;
       }
       const ids = [...this.stage.selection()];
-      if (ids.length) this.commit({ op: 'delete', copies: ids });
+      if (ids.length) this.commit({ op: 'delete', copies: ids, name });
     },
 
-    // "Paste": on the plate shown ("Clone" is laying-out.js).
-    paste(ids) {
-      const data = this.data();
-      if (!data) return;
-      const there = new Set(data.placings.map((placing) => placing.id));
-      const copies = ids.filter((id) => there.has(id));
-      if (!copies.length) return;
+    // "Copy": the parts selected or else the copies, as `clip_copy` takes
+    // them; null for none.
+    copied() {
+      const items = this.partMode() ? this.partItems() : [];
+      if (items.length) return { copy: items[0].copy.id, parts: items.map((item) => item.id) };
+      const copies = [...this.stage.selection()];
+      return copies.length && !this.partMode() ? { copies } : null;
+    },
+
+    // "Paste" ("Clone" is laying-out.js): objects on the plate shown, parts
+    // into the object of the one copy selected.
+    paste(parts) {
       const project = this.host.project();
-      this.commit({ op: 'clone', copies, name: 'Paste From Clipboard', plate: project.plate ?? undefined }, { select: true });
+      if (!project) return false;
+      if (!parts) return this.commit({ op: 'paste', plate: project.plate ?? undefined }, { select: true });
+      const [copy, ...more] = this.stage.selection();
+      if (copy === undefined || more.length) return false;
+      return this.commit({ op: 'paste', copy }, { part: true });
     },
 
     // Whether a tool can be opened for what is selected. "Lay on face" is

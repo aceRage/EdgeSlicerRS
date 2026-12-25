@@ -329,7 +329,7 @@ fn transform_of(value: &Value) -> Result<Transform, String> {
 }
 
 /// The copies or objects a call names, by number.
-fn ids(args: &Value, key: &str) -> Result<Vec<u64>, String> {
+pub(super) fn ids(args: &Value, key: &str) -> Result<Vec<u64>, String> {
     args.get(key)
         .and_then(Value::as_array)
         .and_then(|list| list.iter().map(Value::as_u64).collect::<Option<Vec<u64>>>())
@@ -932,25 +932,58 @@ const TRANSFORMS: [&str; 10] = [
 
 /// What an edit came to, beyond the model as it then is.
 #[derive(Default)]
-struct Outcome {
+pub(super) struct Outcome {
     /// What the history calls it.
-    name: String,
+    pub name: String,
     /// The copies it made, for the page to select.
-    made: Vec<u64>,
+    pub made: Vec<u64>,
     /// The plate to show afterwards, when the edit says.
     show: Option<u32>,
     /// Something to tell the person.
-    note: Option<String>,
+    pub note: Option<String>,
     /// The part it made, for the page to select.
     part: Option<u64>,
+    /// The parts it pasted, for the page to select.
+    pub parts: Vec<u64>,
     /// Nothing changed (a plate given the name it had): no step is taken.
     unchanged: bool,
     /// The cut put back to be made again ("Edit cut...").
     recipe: Option<Value>,
 }
 
+impl Outcome {
+    /// Of a step the history calls so.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// What there is to say of the copies made that their plate had no room
+    /// for, which stand beside the plates.
+    pub fn beside(&self, model: &Model) -> Option<String> {
+        let aside = (self.made.iter())
+            .filter(|copy| model.plate_of(**copy).is_none())
+            .count();
+        (aside > 0).then(|| {
+            format!(
+                "{aside} of the objects added did not fit on the plate and stand beside the plates."
+            )
+        })
+    }
+}
+
 /// The most copies the window "Clone" makes at once (CloneDialog.cpp).
 const MOST_CLONES: usize = 1000;
+
+/// What taking something away is called: "Cut Selected Objects" when it was
+/// copied first (Plater.cpp `cut_selection_to_clipboard`).
+fn removed(args: &Value, name: &str) -> String {
+    const CUT: &str = "Cut Selected Objects";
+    let cut = text(args, "name") == Some(CUT);
+    if cut { CUT } else { name }.to_owned()
+}
 
 /// Arranges with the options beside the Arrange button and the settings the
 /// project is sliced with; answers what there is to say of it.
@@ -1308,7 +1341,7 @@ impl Session {
             }
             "delete" => {
                 model.remove(bed, &ids(args, "copies")?).map_err(failed)?;
-                outcome.name = "Delete selected".into();
+                outcome.name = removed(args, "Delete selected");
             }
             "rename" => {
                 model
@@ -1428,17 +1461,7 @@ impl Session {
                     _ => "Import Objects",
                 }
                 .into();
-                // What the plate had no room for stands beside the plates.
-                let aside = outcome
-                    .made
-                    .iter()
-                    .filter(|copy| model.plate_of(**copy).is_none())
-                    .count();
-                if aside > 0 {
-                    outcome.note = Some(format!(
-                        "{aside} of the objects added did not fit on the plate and stand beside the plates."
-                    ));
-                }
+                outcome.note = outcome.beside(model);
             }
             "tower_move" => {
                 outcome.name = super::towers::moved(model, bed, args)?.into();
@@ -1505,10 +1528,7 @@ impl Session {
                         ));
                     }
                 }
-                outcome.name = text(args, "name")
-                    .filter(|name| *name == "Paste From Clipboard")
-                    .unwrap_or("Clone")
-                    .to_owned();
+                outcome.name = "Clone".into();
             }
             "add_plate" => {
                 outcome.show = Some(model.add_plate(bed).map_err(failed)?);
@@ -1648,7 +1668,7 @@ impl Session {
                 model
                     .remove_parts(bed, whole(args, "object")?, &ids(args, "parts")?)
                     .map_err(failed)?;
-                outcome.name = "Delete part".into();
+                outcome.name = removed(args, "Delete part");
             }
             // "Separate", and "Assemble Separately" for several.
             "part_separate" => {
@@ -2072,6 +2092,8 @@ impl Session {
                 unchanged: name.is_none(),
                 ..Outcome::default()
             }
+        } else if op == "paste" {
+            self.paste(&mut model, bed.as_ref(), stage.plate, args)?
         } else if op == "fill_bed" {
             let (Some(global), Some(options)) = (&global, &arrange) else {
                 return Err("no printer is chosen".into());
@@ -2184,7 +2206,7 @@ impl Session {
                 project.plate = Some(show);
             }
         }
-        let mut answer = json!({ "done": outcome.name, "made": outcome.made, "note": outcome.note, "part": outcome.part, "recipe": outcome.recipe });
+        let mut answer = json!({ "done": outcome.name, "made": outcome.made, "note": outcome.note, "part": outcome.part, "parts": outcome.parts, "recipe": outcome.recipe });
         if let Some(notice) = notice {
             answer["notice"] = notice;
         }

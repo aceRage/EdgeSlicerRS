@@ -65,6 +65,8 @@ mod plate_filaments;
 #[path = "primitives.rs"]
 mod primitives;
 
+#[path = "clipboard.rs"]
+pub mod clipboard;
 #[path = "cut.rs"]
 mod cut;
 
@@ -2663,13 +2665,9 @@ impl Model {
         let mut added = Vec::new();
         for copy in copies {
             let (object, at) = self.copy_at(*copy)?;
-            let (name, shape, filament, kept) = (
-                self.objects[object].name.clone(),
-                self.objects[object].shape.clone(),
-                self.objects[object].filament,
-                self.objects[object].kept.clone(),
-            );
-            let held = self.objects[object].copies[at].clone();
+            let mut one = self.objects[object].clone();
+            let held = one.copies.swap_remove(at);
+            one.copies = vec![held.clone()];
             let own = self.plate_of(*copy);
             let plate = onto.or(own).unwrap_or(0);
             // Beside the copy it is made of, when it goes on that copy's plate.
@@ -2677,23 +2675,7 @@ impl Model {
                 .reach
                 .filter(|_| own == Some(plate))
                 .map(|[low, high]| ((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0));
-            let seated = self.seat(
-                (bed, plate),
-                &shape,
-                held.local,
-                near,
-                held.printable,
-                &mut Vec::new(),
-            );
-            added.push(seated.id);
-            self.objects.push(ModelObject {
-                id: fresh(),
-                name,
-                filament,
-                shape,
-                copies: vec![seated],
-                kept: kept.clone(),
-            });
+            added.push(self.stand_new(bed, one, plate, near));
         }
         Ok(added)
     }
