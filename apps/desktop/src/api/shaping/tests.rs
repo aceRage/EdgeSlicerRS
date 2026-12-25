@@ -89,11 +89,12 @@ fn a_face_is_seen_pushed_and_put_back() {
     // The pick is on the same face, higher up.
     let now = tool.with("shape_look", face(json!({}))).unwrap()["is"].clone();
     assert_eq!(now["triangles"], seen["triangles"]);
-    // Letters stand 0.4 mm over it: it goes no higher than they do.
-    for by in [-1000.0, -9.0, 0.5] {
-        let why = tool.with("shape_push", face(json!({ "by": by })));
-        assert!(why.unwrap_err().contains("not applied"));
-    }
+    let why = tool.with("shape_push", face(json!({ "by": -1000 })));
+    assert!(why.unwrap_err().contains("not applied"));
+    // Letters stand 0.4 mm over it: past them they are cut into it.
+    tool.with("shape_push", face(json!({ "by": 0.5 }))).unwrap();
+    assert!((tool.height() - was - 0.8).abs() < 1e-3);
+    ask(&tool.session, "undo", json!({}));
     ask(&tool.session, "undo", json!({}));
     assert!((tool.height() - was).abs() < 1e-9);
     let curved = json!({ "take": "curved", "step": 8, "total": 20 });

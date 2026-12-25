@@ -127,7 +127,7 @@ fn a_push_is_as_far_as_it_is_told_and_keeps_the_paint() {
     near(painted(&model, PaintKind::Color)[1], 200.0, 1e-6);
     // The pick is still on the face, and one too far changes nothing.
     let done = model.edit_push(Some(&BED), &looks, &anchor, FLAT, -25.0);
-    assert_eq!(done.unwrap(), Err(PushError::Crosses));
+    assert_eq!(done.unwrap(), Err(PushError::InsideOut));
     near(bounds(&model)[1][2], 25.0, 1e-4);
     let done = model.edit_push(Some(&BED), &looks, &anchor, FLAT, -15.0);
     assert_eq!(done.unwrap(), Ok(()));

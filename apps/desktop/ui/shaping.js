@@ -186,22 +186,26 @@
 
     async send(name, more) {
       const { open } = this;
-      if (!open || !open.is || this.edit.busy) return;
+      if (!open || !open.is || this.edit.busy) return false;
       this.edit.busy = true;
       try {
         const { take, within, step, total, bend } = this.how;
         const grown = take === 'chain' ? { bend, on: 35 } : { take, within, step, total };
         this.edit.take(await this.host.call(name, { project: this.host.project().id, anchor: open.anchor, ...grown, ...more }));
+        return true;
       } catch (error) {
         this.host.say(error.message, true);
+        return false;
       } finally {
         this.edit.busy = false;
         this.edit.refresh();
       }
     },
 
-    push(by) {
-      if (by) this.send('shape_push', { by });
+    async push(by) {
+      if (!by || !await this.send('shape_push', { by })) return;
+      this.how.by = 0;
+      if (this.open) this.panel();
     },
 
     bevel() {

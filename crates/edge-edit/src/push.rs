@@ -1,8 +1,7 @@
 //! A face pushed in or pulled out.
 
-use edge_measure::vec3::{along, cross, distance, dot, length, sub};
+use edge_measure::vec3::{along, distance};
 use edge_mesh::Mesh;
-use edge_mesh::boolean::check;
 
 use crate::select::{Region, Seen};
 
@@ -15,16 +14,17 @@ pub enum PushError {
     Whole,
     /// Farther than the part is large.
     TooFar,
-    /// The part would run through itself.
-    Crosses,
+    /// The part would be turned inside out.
+    InsideOut,
 }
 
 /// The mesh with a face moved by `by` millimetres the way it faces, and
 /// what is about it stretched along (`translate_region`). The triangles
 /// stay the same ones, so what is painted on them stays.
 ///
-/// A mesh that ran through itself before may do so after: the reference
-/// refuses every push of such a one.
+/// The part may run through itself after, as it may in the reference
+/// (`GLGizmoEdit::apply_push`): a face pushed past letters that stood on it
+/// leaves them cut into it.
 pub fn push(seen: &Seen, region: &Region, by: f64) -> Result<Mesh, PushError> {
     if region.triangles.is_empty() || by == 0.0 || !by.is_finite() {
         return Err(PushError::Nothing);
@@ -50,28 +50,14 @@ pub fn push(seen: &Seen, region: &Region, by: f64) -> Result<Mesh, PushError> {
         }
     }
     let mut mesh = Mesh::clone(&seen.mesh);
-    let mut at = seen.at.clone();
     for (corner, _) in moved.iter().enumerate().filter(|(_, moved)| **moved) {
-        at[corner] = along(at[corner], region.normal, by);
-        mesh.vertices[corner] = back.apply(at[corner]).map(|c| c as f32);
+        let to = along(seen.at[corner], region.normal, by);
+        mesh.vertices[corner] = back.apply(to).map(|c| c as f32);
     }
-    // A face pushed out at the far side turns what is about it inside out,
-    // which no triangle has to run through another for.
-    let turned = (mesh.triangles.iter().enumerate()).any(|(t, ids)| {
-        let on = ids.map(|id| moved[id as usize]);
-        let Some(was) = seen.faces[t].filter(|_| on[0] != on[1] || on[1] != on[2]) else {
-            return false;
-        };
-        let [a, b, c] = ids.map(|id| at[id as usize]);
-        let out = if seen.placed.is_mirrored() { -1.0 } else { 1.0 };
-        let now = cross(sub(b, a), sub(c, a));
-        dot(now, was) * out <= 1e-9 * length(now).max(1e-9)
-    });
-    if turned {
-        return Err(PushError::Crosses);
-    }
-    if check::self_intersects(&mesh) && !check::self_intersects(&seen.mesh) {
-        return Err(PushError::Crosses);
+    // Pushed out at the far side there is nothing left of the part.
+    let (was, now) = (seen.mesh.signed_volume(), mesh.signed_volume());
+    if was != 0.0 && now * was.signum() <= 1e-6 * was.abs() {
+        return Err(PushError::InsideOut);
     }
     Ok(mesh)
 }

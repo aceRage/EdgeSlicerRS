@@ -158,7 +158,7 @@ impl Session {
                 PushError::TooFar => {
                     tr("That distance is larger than the part, so it was not applied.")
                 }
-                PushError::Crosses => {
+                PushError::InsideOut => {
                     tr("That push would make the part intersect itself, so it was not applied. Try a smaller distance.")
                 }
             })?;

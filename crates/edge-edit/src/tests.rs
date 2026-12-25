@@ -141,8 +141,8 @@ fn a_face_is_pushed_as_far_as_it_is_told_in_the_scene() {
     let made = push(&seen, &face, -5.0).unwrap();
     near(made.signed_volume(), 400.0 * 7.5, 1e-3);
     // As far as its other side, and past it.
-    assert_eq!(push(&seen, &face, -20.0).err(), Some(PushError::Crosses));
-    assert_eq!(push(&seen, &face, -24.0).err(), Some(PushError::Crosses));
+    assert_eq!(push(&seen, &face, -20.0).err(), Some(PushError::InsideOut));
+    assert_eq!(push(&seen, &face, -24.0).err(), Some(PushError::InsideOut));
     assert_eq!(push(&seen, &face, -1000.0).err(), Some(PushError::TooFar));
     assert_eq!(push(&seen, &face, 0.0).err(), Some(PushError::Nothing));
     assert_eq!(push(&seen, &face, f64::NAN).err(), Some(PushError::Nothing));
@@ -155,7 +155,7 @@ fn a_face_is_pushed_as_far_as_it_is_told_in_the_scene() {
 }
 
 #[test]
-fn a_face_pushed_into_the_part_across_from_it_is_refused() {
+fn a_face_may_be_pushed_into_the_part_across_from_it() {
     // A slot 4 wide between two blocks 8 thick on a base.
     let slot = Mesh::from_triangle_soup(cuboid([8.0, -1.0, 5.0], [12.0, 21.0, 21.0]));
     let mesh = edge_mesh::boolean::difference(&cube([20.0; 3]), &slot).unwrap();
@@ -164,7 +164,10 @@ fn a_face_pushed_into_the_part_across_from_it_is_refused() {
     let face = seen.region(wall, Grow::Flat { within: 1.0 }).unwrap();
     near(face.middle[0], 8.0, 1e-6);
     whole(&push(&seen, &face, 3.0).unwrap());
-    assert_eq!(push(&seen, &face, 5.0).err(), Some(PushError::Crosses));
+    // What it has twice counts twice.
+    let made = push(&seen, &face, 5.0).unwrap();
+    assert!(check::self_intersects(&made));
+    near(made.signed_volume(), 6800.0 + 5.0 * 300.0, 1e-2);
 }
 
 #[test]
