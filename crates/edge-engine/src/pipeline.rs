@@ -1330,13 +1330,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let supported = each_with_own(objects.len(), &own, &instance_labels);
     let model: std::collections::BTreeSet<usize> = (bodies.iter())
         .flat_map(|body| body_filaments(&settings, &own, body))
-        .chain(
+        .chain(crate::mixed::loaded_of(
+            &settings,
             (painted.iter())
                 .flat_map(|object| &object.facets)
-                .flat_map(|facet| {
-                    crate::mixed::loaded_of(&settings, [usize::from(facet.filament)])
-                }),
-        )
+                .map(|facet| usize::from(facet.filament))
+                .collect::<std::collections::BTreeSet<_>>(),
+        ))
         .collect();
     let interface = crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
     let mut own_temperatures = interface.own;
@@ -11162,8 +11162,10 @@ pub(crate) fn printing(
         });
     }
     all.retain(|one| !one.filaments.is_empty());
+    // One for each painted facet among them.
+    let mixed = edge_config::mixed::Mixed::read(plate).unwrap_or_default();
     for one in &mut all {
-        one.filaments = crate::mixed::loaded_of(plate, std::mem::take(&mut one.filaments));
+        one.filaments = crate::mixed::made_of(&mixed, std::mem::take(&mut one.filaments));
     }
     all
 }
