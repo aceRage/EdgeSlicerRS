@@ -249,6 +249,7 @@ impl FillParams {
             Pattern::Lines if self.side_by_side > 1 => vec![(along + turned, 0.0)],
             Pattern::AlignedLines if self.side_by_side > 1 => vec![(along, 0.0)],
             Pattern::Lines
+            | Pattern::Line
             | Pattern::AlignedLines
             | Pattern::ZigZag
             | Pattern::CrossZag
@@ -366,7 +367,7 @@ impl FillParams {
     pub fn internal_bridge_angle(&self, layer_index: usize) -> f64 {
         self.sparse_angle
             + match self.pattern {
-                Pattern::Lines | Pattern::ZigZag | Pattern::CrossZag => {
+                Pattern::Lines | Pattern::Line | Pattern::ZigZag | Pattern::CrossZag => {
                     if self.sparse_alternate && layer_index % 2 == 1 {
                         FRAC_PI_2
                     } else {
@@ -909,6 +910,13 @@ pub fn fill_within(
                     Lay::Zigzag,
                     &[params.sparse_angle + sparse_turned],
                 ),
+                Pattern::Line => (
+                    params.sparse,
+                    Role::SparseInfill,
+                    params.sparse_spacing / params.density,
+                    Lay::Curved,
+                    &[params.sparse_angle + sparse_turned],
+                ),
                 Pattern::Concentric => (
                     params.sparse,
                     Role::SparseInfill,
@@ -1120,7 +1128,7 @@ pub fn fill_within(
                 // (FillBase.cpp `extended_object_bounding_box`).
                 if let Some((low, high)) = frame.bounds.filter(|_| consistent) {
                     let widest = (high.x - low.x).max(high.y - low.y) as f64;
-                    let row = scaled(spacing) as f64;
+                    let row = whole_pitch(&flow, spacing);
                     first -= (0.5 * widest * std::f64::consts::SQRT_2 / row).ceil() * row;
                 }
                 // With no join allowed at all each line ends on the outline
@@ -1138,7 +1146,7 @@ pub fn fill_within(
                 for points in lines::paths_turned(
                     &outer,
                     &inner,
-                    scaled(spacing) as f64,
+                    whole_pitch(&flow, spacing),
                     first,
                     angles[0],
                     max_link,
@@ -1185,7 +1193,7 @@ pub fn fill_within(
                     | Pattern::AdaptiveCubic
                     | Pattern::SupportCubic
                     | Pattern::Lightning => 0.0,
-                    Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram => {
+                    Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram | Pattern::Line => {
                         angles[0] + FRAC_PI_2
                     }
                     _ => angles[0],
@@ -1251,6 +1259,18 @@ pub fn fill_within(
                             },
                         )
                     });
+                    if params.pattern == Pattern::Line {
+                        for points in crate::line::lines(&area, line, density)? {
+                            paths.push(ExtrusionPath {
+                                points: points.into_iter().map(back).collect(),
+                                role,
+                                flow: line_laid,
+                                in_turn: false,
+                                part,
+                            });
+                        }
+                        continue;
+                    }
                     // Corners rounded as the pattern is made, before it is
                     // cut to the area, as there.
                     let smoothing = params.smooth.filter(|_| {
@@ -1739,7 +1759,7 @@ pub fn fill_within(
                     )
                 };
                 let made = exact.unwrap_or_else(|| {
-                    lines::rows_in_order(&inside, scaled(spacing) as f64, &rows, angles)
+                    lines::rows_in_order(&inside, whole_pitch(&flow, spacing), &rows, angles)
                 });
                 let made = if params.side_by_side > 1
                     && matches!(
@@ -1821,7 +1841,7 @@ pub fn fill_within(
                 } else {
                     unlimited
                 };
-                let (mut pitch, mut flow) = (scaled(spacing) as f64, flow);
+                let (mut pitch, mut flow) = (whole_pitch(&flow, spacing), flow);
                 // Lines laid thinner than solid keep their width and
                 // are that much further apart, the distance cut to a
                 // whole number of units as FillRectilinear.cpp
@@ -2557,6 +2577,17 @@ fn along_source(source: &[Point2], pieces: &mut Vec<Vec<Point2>>) {
         .collect();
     placed.sort_by(|(a, _), (b, _)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     pieces.extend(placed.into_iter().map(|(_, piece)| piece));
+}
+
+/// How far apart solid lines `spacing` mm apart are in whole units, what is
+/// over one dropped (`coord_t(scale_(this->spacing))`). An area cut to a
+/// whole number of spacings holds one line more or less by it.
+fn whole_pitch(flow: &Flow, spacing: f64) -> f64 {
+    if spacing == flow.spacing {
+        flow.scaled_spacing() as f64
+    } else {
+        (spacing * edge_geom::UNITS_PER_MM).trunc()
+    }
 }
 
 fn fitted_pitch(width: f64, pitch: f64) -> f64 {
@@ -3303,8 +3334,8 @@ mod tests {
     #[test]
     fn solid_fill_two_lines_wide_is_narrow_where_sparse_fill_goes_first() {
         let mut own = params(Pattern::Grid, 0.2);
-        let across = 2 * own.solid.scaled_spacing();
-        let strip = |x: Coord| {
+        let two = 2 * own.solid.scaled_spacing();
+        let strip = |x: Coord, across: Coord| {
             let corner = |x, y| Point2 { x, y };
             Surface::new(
                 SurfaceKind::InternalSolid,
@@ -3321,15 +3352,22 @@ mod tests {
                 },
             )
         };
-        let mut layer = vec![strip(50_000_000), strip(60_000_000)];
+        let pair = |across: Coord| vec![strip(50_000_000, across), strip(60_000_000, across)];
         let told = |layer: &[Surface], params: &FillParams| {
             let split = told_apart(layer, params, 0.0).unwrap();
             split.map_or(0, |(_, narrow)| narrow.len())
         };
         own.curves[2] = Some((Curve::Hilbert, LoopOrder::Default));
-        // By themselves the two are made one with the safety offset, ten
-        // units out all round, and so are wide.
-        assert_eq!(told(&layer, &own), 0);
+        // Shrunk by a spacing, what is left of a strip has to be a two
+        // hundredth of it across, or it is dropped before it grows back
+        // (`ClipperOffsetShortestEdgeFactor`). By themselves the two are made one with the safety offset, ten units out all round.
+        // That is not enough for strips of two spacings, and is for wider
+        // ones just short of it. Told with the reference's own Clipper2.
+        assert_eq!(told(&pair(two), &own), 2);
+        let just_short = two + two / 400 - 5;
+        assert_eq!(told(&pair(just_short), &own), 0);
+        // After sparse fill they are not grown, and those are narrow too.
+        let mut layer = pair(just_short);
         layer.push(surface(SurfaceKind::Sparse, 20.0));
         assert_eq!(told(&layer, &own), 2);
         own.curves[2] = None;
@@ -4247,7 +4285,7 @@ mod tests {
             area: ExPolygon {
                 contour: Polygon {
                     points: {
-                        let high = 20.0 * base.solid.spacing + extra;
+                        let high = edge_geom::unscaled(20 * base.solid.scaled_spacing()) + extra;
                         [(0.0, 0.0), (10.0, 0.0), (10.0, high), (0.0, high)]
                             .map(|(x, y)| Point2::from_mm(x, y))
                             .to_vec()
@@ -4993,7 +5031,8 @@ mod tests {
             .collect();
         across.sort_by(f64::total_cmp);
         let (first, last) = (across[0], across[across.len() - 1]);
-        assert!(((high - low) / 1e6 / spacing).fract() < 1e-3);
+        let count = (high - low) / 1e6 / spacing;
+        assert!((count - count.round()).abs() < 1e-3, "{count}");
         assert!(
             (first - (low / 1e6 + 0.5 * spacing)).abs() < 1e-3,
             "{first}"

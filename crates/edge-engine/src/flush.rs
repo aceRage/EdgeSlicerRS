@@ -307,11 +307,8 @@ pub fn resized(matrix: &[f64], vector: &[f64], count: usize) -> (Vec<f64>, Vec<f
 /// The flushing volumes with filament `gone` (from 0) taken out: its row
 /// and column of the matrix and its two numbers of the vector.
 ///
-/// The reference keeps the first n - 1 rows and columns instead whichever
-/// filament goes (`update_multi_material_filament_presets` is handed the
-/// filament deleted and does not use it for the matrix), so deleting
-/// filament 2 of 3 leaves filament 3 with filament 2's volumes. That is
-/// not followed.
+/// So does the reference (`update_multi_material_filament_presets`), which
+/// once kept the first n - 1 rows and columns whichever filament went.
 pub fn without(matrix: &[f64], vector: &[f64], gone: usize) -> (Vec<f64>, Vec<f64>) {
     let old = (matrix.len() as f64).sqrt().round() as usize;
     let matrix = if old * old == matrix.len() && gone < old {

@@ -2,8 +2,9 @@
 //!
 //! This is the only crate that knows which clipping library does the work
 //! (clipper2-rs, a port of Clipper2), so replacing it touches nothing else.
-//! The reference slicer uses the older Clipper 6; results agree in area and
-//! shape but not vertex for vertex.
+//! The reference slicer uses a later Clipper2. How it moves closed outlines
+//! is ported from it ([`grow`]); its booleans and the ground round open
+//! lines agree in area and shape, not always vertex for vertex.
 
 use clipper2_rs::{
     ClipType, Clipper64, ClipperOffset, EndType, FillRule, JoinType, Path64, Paths64, Point64,
@@ -11,6 +12,7 @@ use clipper2_rs::{
 };
 use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 
+mod grow;
 mod nfp;
 pub use nfp::{inner_fit_rectangle, minkowski_sum_convex, nfp_convex, reference_vertex};
 
@@ -194,17 +196,7 @@ pub fn offset(
     if delta == 0 {
         return union_ex(regions);
     }
-    let (join_type, miter_limit, arc_tolerance) = match join {
-        Join::Miter { limit } => (JoinType::Miter, limit, 0.0),
-        Join::Round { tolerance } => (JoinType::Round, 2.0, tolerance as f64),
-        Join::Square => (JoinType::Square, 2.0, 0.0),
-    };
-    let mut offsetter = ClipperOffset::new(miter_limit, arc_tolerance, false, false);
-    offsetter.add_paths(&paths(rings(regions)), join_type, EndType::Polygon);
-    offsetter
-        .execute_tree(delta as f64)
-        .map(|tree| regions_of(&tree))
-        .map_err(ClipError::from)
+    grown(regions, delta as f64, join, false)
 }
 
 /// [`offset`], keeping points that lie in line with their neighbours
@@ -219,17 +211,52 @@ pub fn offset_keeping_points(
     if delta == 0 {
         return union_ex(regions);
     }
-    let (join_type, miter_limit, arc_tolerance) = match join {
-        Join::Miter { limit } => (JoinType::Miter, limit, 0.0),
-        Join::Round { tolerance } => (JoinType::Round, 2.0, tolerance as f64),
-        Join::Square => (JoinType::Square, 2.0, 0.0),
+    grown(regions, delta as f64, join, true)
+}
+
+/// Every ring moved by `delta` ([`grow::moved`]) and what comes of them
+/// united where they wind positively.
+fn grown(
+    regions: &[ExPolygon],
+    delta: f64,
+    join: Join,
+    keep_collinear: bool,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    let corner = match join {
+        Join::Miter { limit } => grow::Corner::Miter { limit },
+        Join::Round { tolerance } => grow::Corner::Round {
+            tolerance: tolerance as f64,
+        },
+        Join::Square => grow::Corner::Square,
     };
-    let mut offsetter = ClipperOffset::new(miter_limit, arc_tolerance, true, false);
-    offsetter.add_paths(&paths(rings(regions)), join_type, EndType::Polygon);
-    offsetter
-        .execute_tree(delta as f64)
-        .map(|tree| regions_of(&tree))
-        .map_err(ClipError::from)
+    let mut clipper = Clipper64::new();
+    clipper.set_preserve_collinear(keep_collinear);
+    clipper.add_subject(&grow::moved(&paths(rings(regions)), delta, corner));
+    let (tree, _open) = clipper.execute_tree(ClipType::Union, FillRule::Positive)?;
+    Ok(regions_of(&tree))
+}
+
+/// [`offset`] by a distance that need not be a whole number of units: half
+/// an odd one, where the reference halves a width as a float.
+pub fn offset_by(
+    regions: &[ExPolygon],
+    delta: f64,
+    join: Join,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    if delta == 0.0 {
+        return union_ex(regions);
+    }
+    grown(regions, delta, join, false)
+}
+
+/// [`offset2`] by distances as [`offset_by`] takes them.
+pub fn offset2_by(
+    regions: &[ExPolygon],
+    first: f64,
+    second: f64,
+    join: Join,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    offset_by(&offset_by(regions, first, join)?, second, join)
 }
 
 /// Two offsets in a row. Shrinking then growing by less removes whatever

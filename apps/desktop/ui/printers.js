@@ -166,13 +166,14 @@ function nozzleTile(fitted, tile, index) {
 const dotColour = (colour) => (/^#[0-9a-f]{6}/i.test(colour || '') ? colour.slice(0, 7) : 'var(--text-3)');
 
 // Which process each nozzle prints with, under the plate's own (Tab.cpp
-// `create_tool_selector`): the plate's where it is made for the nozzle's
-// size, else a list of those made for it, the one the slice picks first.
+// `create_tool_selector`): the plate's, or the one picked for its size,
+// until one is chosen from those made for the nozzle. On nozzles of one
+// size it is there while "Process per nozzle…" is open, or one is chosen.
 function showNozzleProcesses() {
   const box = $('nozzle-processes');
   const fitted = state.settled.nozzles;
   const tiles = fitted ? fitted.tiles : [];
-  const shown = tiles.some((tile) => tile.process);
+  const shown = tiles.some((tile) => tile.process) && (fitted.mixed || toolsOpen());
   const dropped = fitted ? fitted.dropped : [];
   const replaced = fitted ? fitted.replaced : null;
   box.hidden = !shown && !dropped.length && !replaced;
@@ -180,13 +181,13 @@ function showNozzleProcesses() {
   const parts = [];
   const head = el('div', { className: 'np-head' }, el('span', { id: 'nozzle-processes-title', textContent: t('Process per nozzle') }));
   parts.push(head);
-  if (tiles.some((tile) => (tile.process && tile.process.chosen) || tile.edited)) {
+  if (fitted.mixed && tiles.some(ownTool)) {
     const reset = el('button', { type: 'button', className: 'quiet', textContent: TOOL_WORDS.reset });
     reset.addEventListener('click', () => attempt(resetTools));
     head.append(reset);
   }
   if (shown) parts.push(...tiles.map(nozzleProcess));
-  if (shown && fitted.by_hand_only) {
+  if (shown && fitted.by_hand_only && fitted.mixed) {
     parts.push(el('p', { className: 'np-note warn', textContent: NOZZLE_WORDS.byHand }));
   }
   if (replaced) parts.push(el('p', { className: 'np-note', role: 'status', textContent: replaced }));
@@ -197,8 +198,9 @@ function showNozzleProcesses() {
 }
 const NOZZLE_WORDS = {
   byHand: 'With nozzles of two sizes the plate can be sliced only once every filament is put on a nozzle: "Print on" in the menu of its row.',
-  dropped: '%s: "%s" was taken off, as it is not made for this nozzle size and layer height.',
-  only: 'No other process is made for this nozzle size at the plate\'s layer height.',
+  dropped: '%s: "%s" was taken off, as it is not made for this nozzle size.',
+  lays: 'Layers of about %s mm beside a finer nozzle',
+  plates: 'Prints the plate\'s layers, not its own of %s mm',
 };
 
 function nozzleProcess(tile, index) {
@@ -207,26 +209,23 @@ function nozzleProcess(tile, index) {
   label.title = `${tile.name}: ${tile.size} mm`;
   const row = el('div', { className: 'np-row' }, label);
   row.dataset.nozzle = index + 1;
-  if (process.plate && !process.choices.length) {
-    row.append(el('span', { className: 'np-plain', textContent: t("The plate's process"), title: process.name || '' }));
-    return row;
-  }
-  if (!process.name) {
+  const offered = process.inside.length + process.user.length + process.choices.length;
+  const automatic = process.plate || process.picked === null ? t("The plate's process") : process.picked;
+  if (!process.name && !offered) {
     row.append(el('span', { className: 'np-plain error', textContent: t('No process fits this nozzle size') }));
     return row;
   }
-  // The one the slice takes when none is chosen comes first; it is not
-  // listed again under its name.
-  const automatic = process.picked || t("The plate's process");
-  const others = process.choices.filter((name) => name !== process.picked);
-  const picked = el('small', { className: 'np-picked', textContent: t('Picked for its size') });
-  if (!others.length) {
-    row.append(el('span', { className: 'np-plain' }, el('span', { className: 'np-name', textContent: process.name, title: `${process.name}\n${NOZZLE_WORDS.only}` }), picked));
-    return row;
-  }
-  const list = el('select', { ariaLabel: `${t('Process per nozzle')}, ${tile.name}` },
-    new Option(automatic, ''), ...others.map((name) => new Option(name, name)));
-  list.value = process.chosen && process.name !== process.picked ? process.name : '';
+  // What the slice takes when none is chosen comes first; the one picked
+  // is listed again under its name, which lays its own layers.
+  const list = el('select', { ariaLabel: `${t('Process per nozzle')}, ${tile.name}` });
+  Presets.fillList(list, {
+    inside: process.inside, user: process.user, system: process.choices,
+    favorites: process.favorites, favoritesTitle: t('Favorite process presets'), favKind: 'process',
+  });
+  list.prepend(new Option(process.name ? automatic : t('No process fits this nozzle size'), ''));
+  list.disabled = !offered;
+  list.value = process.chosen ? process.name : '';
+  list.title = process.name || '';
   list.addEventListener('change', () => attempt(async () => {
     try {
       await nozzlesChanged(call('nozzle_set', { project: activeId(), nozzle: index + 1, process: list.value }));
@@ -240,7 +239,10 @@ function nozzleProcess(tile, index) {
   const field = el('span', { className: 'np-field' }, list);
   row.append(field);
   listbox(list);
-  if (!list.value && process.picked) field.append(picked);
+  let note = '';
+  if (!process.chosen && process.picked) note = t('Picked for its size');
+  else if (process.layers) note = fmt(process.lays ? NOZZLE_WORDS.lays : NOZZLE_WORDS.plates, process.layers);
+  if (note) field.append(el('small', { className: 'np-picked', textContent: note }));
   return row;
 }
 
@@ -249,7 +251,7 @@ function nozzleProcess(tile, index) {
 // after a change for one nozzle, which its chip marks.
 async function refreshNozzleProcesses() {
   const fitted = state.settled && state.settled.nozzles;
-  if (!fitted || !(shownTool() || fitted.tiles.some((tile) => tile.process))) return;
+  if (!fitted || !(shownTool() || fitted.mixed || fitted.tiles.some(ownTool))) return;
   const id = activeId();
   const settled = await call('settled', { project: id });
   if (id !== activeId()) return;

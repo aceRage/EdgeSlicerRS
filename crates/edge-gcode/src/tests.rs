@@ -222,6 +222,28 @@ fn long_travels_retract_and_lift_and_short_ones_do_not() {
 }
 
 #[test]
+fn a_line_down_the_middle_goes_before_the_wall_round_it() {
+    // A thin part a wall goes round, with room for one line more, and
+    // beside a wall further in.
+    let loops = [wall(0.0, 0.0, 10.0, 0), wall(20.0, 0.0, 1.0, 0)];
+    let lines = [line((20.5, 0.4), (20.5, 0.6), Role::Perimeter)];
+    let islands = [0..1, 1..2];
+    let laid = |order: WallOrder| {
+        let settings = PrintSettings {
+            wall_order: order,
+            ..basic()
+        };
+        let (text, _) = print(&one_layer(&loops, &islands, &lines), &settings);
+        features(&text).join(", ")
+    };
+    // The first island has none to lay first.
+    let inner = "Outer wall, Inner wall, Outer wall";
+    assert_eq!(laid(WallOrder::InnerOuter), inner);
+    let outer = "Outer wall, Inner wall";
+    assert_eq!(laid(WallOrder::OuterInner), outer);
+}
+
+#[test]
 fn walls_follow_the_configured_order_island_by_island() {
     let loops = [
         wall(0.0, 0.0, 10.0, 0),

@@ -318,6 +318,11 @@ fn dense_under(
 /// wall is none. The reference measures that to the nearest corner of where
 /// they meet, and so takes the middle of a long step for one where the
 /// outline happens to have a corner there; here it is to the edge.
+///
+/// An overhang that touches several groups joins them into one. The
+/// reference (`add_overhang`) counts it for the first of them alone, so of
+/// four corners alike that a later layer's ring joins, three are dropped as
+/// small and one is kept.
 fn drop_small(
     overhangs: &mut [Vec<ExPolygon>],
     slices: &[&[ExPolygon]],

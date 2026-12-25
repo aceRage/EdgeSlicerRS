@@ -371,6 +371,21 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .printer-head > button.tool { margin-right: var(--space-1); }
 .printer-head > button.tool + button.tool { margin-left: calc(-1 * var(--space-1)); }
 
+/* ---- support sets (support-sets.js) ---- */
+.set-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.set-row > .lb { flex: 1; min-width: 0; }
+.set-row > button { flex: none; }
+.set-row > .lb + button { margin: 0 2px; }
+.set-note { margin: 2px 0 0; color: var(--text-3); font-size: var(--size-label); overflow-wrap: anywhere; }
+.set-note.warns { color: var(--warn); }
+.set-note[hidden], .support-set[hidden] { display: none; }
+.support-set.process-page { gap: 3px; }
+.set-dialog { width: min(440px, calc(100vw - 32px)); }
+.set-dialog > .process-page { margin: var(--space-3) 0; }
+.set-dialog .process-page > h3:first-child { margin-top: 0; }
+.set-dialog .opt { grid-template-columns: minmax(0, 1fr) 200px; }
+.set-dialog .opt:has(.opt-field > .lb) { grid-template-columns: minmax(0, 1fr) 200px; }
+
 /* ---- the settings with an editor of their own (flow-curves.js) ---- */
 
 /* "Max flow by layer height": rows of three fields. */
@@ -405,3 +420,31 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .curve-status { min-height: 1.4em; color: var(--text-2); }
 .curve-status.error { color: var(--danger); }
 @media (max-width: 760px) { .curve-parts { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- "Object/Part Setting" (object-table.js) ---- */
+dialog.object-table { width: min(1080px, calc(100vw - 32px)); max-height: calc(100vh - 32px); outline: none; }
+.object-table > .table-scroll { max-height: calc(100vh - 210px); margin: var(--space-3) 0; overflow: auto; border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); }
+.object-table .data-table { min-width: 960px; }
+.object-table .data-table th { padding: 0 var(--space-1) 0 var(--space-2); color: var(--text-2); font-size: var(--size-small); }
+.object-table .data-table td { height: var(--control-l); padding: 2px var(--space-1); overflow: visible; }
+.object-table .data-table tbody tr { cursor: default; }
+.object-table .data-table tbody tr.shown { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.object-table .data-table td.picked { box-shadow: inset 0 0 0 1px var(--accent); }
+.object-table .cell-printable { width: 74px; }
+.object-table .cell-plate { width: 62px; }
+.object-table td.cell-plate { padding-left: var(--space-2); color: var(--text-2); }
+.object-table .cell-filament { width: 92px; }
+.object-table .cell-layer_height, .object-table .cell-wall_loops { width: 96px; }
+.object-table .cell-sparse_infill_density { width: 104px; }
+.object-table .cell-enable_support { width: 72px; }
+.object-table .cell-brim_type { width: 150px; }
+.object-table .cell-outer_wall_speed { width: 136px; }
+.object-table td.cell-name input { width: 100%; height: var(--control-s); border-color: transparent; background: none; text-overflow: ellipsis; }
+.object-table td.cell-name input:is(:hover, :focus) { border-color: var(--line-2); background: var(--surface-raised); }
+.object-table tr.child td.cell-name { padding-left: var(--space-5, 20px); }
+.object-table tr.whole td.cell-name input { font-weight: 600; }
+.table-field { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.table-field > .opt-field, .table-field > .lb, .table-field .lb { flex: 1; min-width: 0; }
+.table-field > .swatch { flex: none; margin-left: 2px; }
+.table-field > .opt-reset { flex: none; visibility: visible; }
+.object-table td.own input:not([type="checkbox"]), .object-table td.own .lb-trigger { color: var(--accent); }

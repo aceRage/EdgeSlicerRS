@@ -296,22 +296,27 @@ impl Model {
 
     /// What the reference gives the project it starts on a printer from
     /// what it kept with that printer (PresetBundle.cpp `load_selections`
-    /// l.2456–2468): each filament's colour, as many as it has (the rest
-    /// keep theirs), and the flushing volumes where they are of its size.
+    /// l.2456–2468): as many filaments as it was left with, each one's
+    /// colour, and the flushing volumes where they are of that size.
     /// A model with settings of its own keeps them: they are its file's.
     /// Whether anything was taken.
     pub fn take_remembered(&mut self, colours: &[String], matrix: &[f64], vector: &[f64]) -> bool {
         if self.settings.is_some() {
             return false;
         }
-        let count = self.filament_count();
+        let count = (self.filament_count().max(colours.len())).min(MAX_FILAMENTS);
         let mut now = self.filament_colours();
+        if let Some(last) = now.last().cloned() {
+            now.resize(count, last);
+        }
         for (at, colour) in colours.iter().enumerate().take(count) {
             if is_colour(colour) {
                 now[at] = colour.to_ascii_uppercase();
             }
         }
-        let (mut flush_matrix, mut flush_vector) = self.flush_volumes();
+        let (flush_matrix, flush_vector) = self.flush_volumes();
+        let (mut flush_matrix, mut flush_vector) =
+            flush::resized(&flush_matrix, &flush_vector, count);
         if matrix.len() == count * count {
             flush_matrix = matrix.to_vec();
         }
@@ -580,6 +585,35 @@ impl Model {
         }
         self.relay(&sources, &|at| at, &colours, &matrix, &vector);
         Ok(())
+    }
+
+    /// What is flushed to and from `filaments` (numbers from 1) worked out
+    /// again from the colours, as after another preset is chosen for them
+    /// (`auto_calc_flushing_volumes`). Answers whether a volume changed.
+    pub fn flush_anew(&mut self, filaments: &[usize], basis: &FlushBasis) -> bool {
+        let count = self.filament_count();
+        let colours = self.filament_colours();
+        let (matrix, vector) = self.flush_volumes();
+        let (held, vector) = flush::resized(&matrix, &vector, count);
+        let mut matrix = held.clone();
+        for filament in filaments {
+            flush::auto_calc(
+                &mut matrix,
+                &colours,
+                &basis.minimums,
+                &basis.support,
+                filament - 1,
+            );
+        }
+        if matrix == held {
+            return false;
+        }
+        let held = self
+            .underlying()
+            .map_or(1, |settings| lists::count(settings));
+        let sources: Vec<usize> = (0..count).map(|at| at.min(held - 1)).collect();
+        self.relay(&sources, &|at| at, &colours, &matrix, &vector);
+        true
     }
 
     /// Every filament the objects name renumbered by `map` (old number

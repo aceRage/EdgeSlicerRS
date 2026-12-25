@@ -878,7 +878,11 @@ impl Model {
         let path = self.named();
         if self.bare {
             let mesh = self.objects[0].shape.parts[0].mesh.as_ref().clone();
-            return load::lone(&path, mesh);
+            let mut loaded = load::lone(&path, mesh)?;
+            // Its filaments' colours and flushing volumes, which a printer
+            // brings without anything being done to it.
+            loaded.settings = self.underlying().map(|settings| (**settings).clone());
+            return Ok(loaded);
         }
         let index = match plate {
             Some(id) => Some(self.plate_index(id).ok_or_else(|| {

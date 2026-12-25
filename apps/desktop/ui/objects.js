@@ -149,7 +149,7 @@
       const { el, listbox } = this.host;
       const ids = row.copies.map((copy) => copy.id);
       if (row.part) return this.partRow(row, ids, swatch);
-      if (row.layers || row.range) return this.rangeRow(row, ids);
+      if (row.layers || row.range) return this.rangeRow(row, ids, swatch);
       const label = row.child ? `Instance ${row.number}` : (row.object.name || project.file || t('Object'));
       const printable = row.copies.every((copy) => copy.printable);
       const eye = el('button', { type: 'button', className: 'icon tool obj-print', title: t('Printable'), textContent: printable ? '●' : '○' });
@@ -199,7 +199,7 @@
     // selects it as it is in the copies the row is under; its menu is the
     // part menu.
     partRow(row, ids, swatch) {
-      const { el, listbox } = this.host;
+      const { el } = this.host;
       const { part } = row;
       const kind = PART_KINDS[part.kind] || t('Part');
       const label = part.name || `${kind} ${row.number}`;
@@ -220,33 +220,38 @@
       node.dataset.copies = ids.join(',');
       node.dataset.object = String(row.object.id);
       node.dataset.part = String(part.id);
-      const cell = el('span', { className: 'obj-fila' });
-      if (part.kind === 'part' || part.kind === 'modifier') {
-        // GUI_ObjectList.cpp: "default" and each filament
-        // (ExtraRenderers.cpp `BitmapChoiceRenderer::CreateEditorCtrl`).
-        const filaments = GL.edit.filamentCount();
-        const follows = row.object.own_filament || 1;
-        const select = el('select');
-        select.setAttribute('aria-label', `${t('Filament')}: ${label}`);
-        // "default" reads in the list; closed, the cell shows the number
-        // it then prints in, as the reference's cell shows the object's.
-        const fallback = new Option(t('default'), '');
-        fallback.label = String(follows);
-        select.append(fallback);
-        for (let filament = 1; filament <= Math.max(filaments, part.own || 0); filament += 1) select.append(new Option(String(filament), String(filament)));
-        select.value = part.own ? String(part.own) : '';
-        select.title = part.own ? fmt(t('Filament %d'), part.own) : `${t('default')}: ${fmt(t('Filament %d'), follows)}`;
-        select.addEventListener('change', () => {
-          GL.edit.commit({ op: 'part_filament', object: row.object.id, parts: [part.id], filament: Number(select.value) || 0 });
-        });
-        const list = listbox(select, { bare: true, decorate: (item, option) => {
-          if (!option.value) item.querySelector('.lb-text').textContent = t('default');
-          item.prepend(swatch(option.value ? Number(option.value) : follows));
-        } });
-        cell.append(swatch(part.own || (part.kind === 'part' ? part.filament : follows)), list);
-      }
-      node.append(cell);
+      node.append(part.kind === 'part' || part.kind === 'modifier' ? this.filamentCell({
+        label, own: part.own, follows: row.object.own_filament || 1, shown: part.own || (part.kind === 'part' ? part.filament : null),
+        set: (filament) => ({ op: 'part_filament', object: row.object.id, parts: [part.id], filament }),
+      }, swatch) : el('span', { className: 'obj-fila' }));
       return node;
+    },
+
+    // The filament of a part or a height range (GUI_ObjectList.cpp):
+    // "default", which follows the object's, and each filament
+    // (ExtraRenderers.cpp `BitmapChoiceRenderer::CreateEditorCtrl`).
+    // `own` is its own, none or 0 for "default"; `set` the edit.
+    filamentCell({ label, own, follows, shown, set }, swatch) {
+      const { el, listbox } = this.host;
+      const cell = el('span', { className: 'obj-fila' });
+      const filaments = GL.edit.filamentCount();
+      const select = el('select');
+      select.setAttribute('aria-label', `${t('Filament')}: ${label}`);
+      // "default" reads in the list; closed, the cell shows the number
+      // it then prints in, as the reference's cell shows the object's.
+      const fallback = new Option(t('default'), '');
+      fallback.label = String(follows);
+      select.append(fallback);
+      for (let filament = 1; filament <= Math.max(filaments, own || 0); filament += 1) select.append(new Option(String(filament), String(filament)));
+      select.value = own ? String(own) : '';
+      select.title = own ? fmt(t('Filament %d'), own) : `${t('default')}: ${fmt(t('Filament %d'), follows)}`;
+      select.addEventListener('change', () => { GL.edit.commit(set(Number(select.value) || 0)); });
+      const list = listbox(select, { bare: true, decorate: (item, option) => {
+        if (!option.value) item.querySelector('.lb-text').textContent = t('default');
+        item.prepend(swatch(option.value ? Number(option.value) : follows));
+      } });
+      cell.append(swatch(shown || own || follows), list);
+      return cell;
     },
 
     // A name with, after it, the mark of an item that has settings of its
@@ -269,15 +274,20 @@
 
     // "Layers" under an object, and each of its height ranges ("Range
     // 0.00-2.00 (mm)", ObjectDataViewModel.cpp): a click selects it, and
-    // its settings or the ranges' heights are the Process section's.
-    rangeRow(row, ids) {
+    // its settings or the ranges' heights are the Process section's. A
+    // range has a filament as a part has one.
+    rangeRow(row, ids, swatch) {
       const { el } = this.host;
       const words = window.ObjectSettings.WORDS;
       const label = row.layers ? words.layers : window.ObjectSettings.rangeName(row.range);
       const name = el('button', { type: 'button', className: 'obj-name', title: label }, el('span', { className: 'obj-label', textContent: label }));
       const item = row.layers ? { object: row.object.id, layers: true } : { object: row.object.id, range: row.number };
       const cell = row.layers ? name : this.named(name, row.range.settings, item);
-      const node = el('div', { className: `obj-row child ${row.layers ? 'layers' : 'range'}` }, cell, el('span'), el('span'));
+      const node = el('div', { className: `obj-row child ${row.layers ? 'layers' : 'range'}` }, cell, el('span'),
+        row.layers ? el('span') : this.filamentCell({
+          label, own: row.range.filament, follows: row.object.own_filament || 1,
+          set: (filament) => ({ op: 'range_filament', object: row.object.id, range: row.number, filament }),
+        }, swatch));
       name.addEventListener('click', () => this.pickRange(item, ids));
       node.setAttribute('role', 'treeitem');
       node.dataset.copies = ids.join(',');
