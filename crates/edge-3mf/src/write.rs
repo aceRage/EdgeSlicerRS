@@ -611,15 +611,17 @@ fn part_entries(part: &Part) -> Vec<Entry> {
                 }
             }
         }
+    }
+    // Its seam type: the one chosen for it, or the one the reference gives
+    // a part made one (GUI_ObjectList.cpp `change_part_type`).
+    if was_seam != is_seam || kept.is_some_and(|kept| kept.seam.is_some()) {
         entries.retain(|entry| entry.key() != Some("precise_seam_type"));
-        if is_seam {
-            // The type the reference gives a part made one
-            // (GUI_ObjectList.cpp `change_part_type`).
+        if let Some(seam) = part.precise_seam() {
             entries.insert(
                 0,
                 Entry::Meta {
                     key: "precise_seam_type".into(),
-                    value: "precise_seam_center".into(),
+                    value: seam.name().into(),
                 },
             );
         }
@@ -729,7 +731,8 @@ fn subtype_of(part: &Part) -> String {
     let kept = part.kept.as_deref();
     let unchanged = kept
         .and_then(|kept| kept.read.as_ref())
-        .is_none_or(|read| read.kind == part.kind);
+        .is_none_or(|read| read.kind == part.kind)
+        && kept.is_none_or(|kept| kept.seam.is_none());
     match kept.and_then(|kept| kept.subtype.clone()) {
         Some(written) if unchanged => written,
         _ => subtype(part.kind).to_owned(),

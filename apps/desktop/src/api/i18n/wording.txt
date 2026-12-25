@@ -322,6 +322,15 @@ PgUp	GUI/KBShortcutsDialog.cpp:205
 Plate bed types reset	GUI/Plater.cpp:21453
 Post-processing scripts (programs run on this computer):	GUI/UntrustedSettingsGuard.cpp:123
 Precise Seam	libGCode/SeamPlacer.cpp:2074
+Add precise seam	GUI/GUI_Factories.cpp:460
+Seam Center	GUI/GUI_Factories.cpp:470
+Seam Left	GUI/GUI_Factories.cpp:471
+Seam Right	GUI/GUI_Factories.cpp:472
+Seam Enforced	GUI/GUI_Factories.cpp:473
+Seam Blocked	GUI/GUI_Factories.cpp:474
+Seam Neutral	GUI/GUI_Factories.cpp:475
+Precise Seam Type	GUI/GUI_Factories.cpp:1105
+Choose precise seam subtype	GUI/GUI_Factories.cpp:1160
 Previous open project	GUI/KBShortcutsDialog.cpp:205
 Previous Project	GUI/MainFrame.cpp:4276
 Printer page	GUI/PrinterWebView.cpp:120

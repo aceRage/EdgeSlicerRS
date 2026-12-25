@@ -3,7 +3,7 @@
 //! stands on its plate. Nothing here is used for slicing; [`Opened::place`]
 //! is what a slice starts from.
 
-use edge_3mf::{PartKind, Project};
+use edge_3mf::{Part, PartKind, PreciseSeam, Project};
 use edge_mesh::{Mesh, Transform};
 
 use crate::load::{Held, Opened, plate_origin};
@@ -20,6 +20,8 @@ pub enum Mark {
     Modifier,
     SupportBlocker,
     SupportEnforcer,
+    /// Where seams are placed or kept out.
+    PreciseSeam(PreciseSeam),
 }
 
 /// One object: every part of it in one mesh, in the object's own
@@ -84,13 +86,18 @@ pub fn plate_position(index: usize, count: usize, width: f64, depth: f64) -> (f6
     (column as f64 * width * 1.2, -(row as f64) * depth * 1.2)
 }
 
-pub(crate) fn mark_of(kind: PartKind, filament: usize) -> Mark {
-    match kind {
-        // A filament past the last a triangle can carry is shown as the last.
-        PartKind::Normal => Mark::Filament(filament.clamp(1, 255) as u8),
+/// Printed material in a filament; one past the last a triangle can carry
+/// is shown as the last.
+pub(crate) fn printed_mark(filament: usize) -> Mark {
+    Mark::Filament(filament.clamp(1, 255) as u8)
+}
+
+fn mark_of(part: &Part) -> Mark {
+    match part.kind {
+        PartKind::Normal => printed_mark(part.filament),
         PartKind::Negative => Mark::Negative,
-        // Precise Seam's helper geometry is shown as a modifier is.
-        PartKind::Modifier | PartKind::PreciseSeam => Mark::Modifier,
+        PartKind::Modifier => Mark::Modifier,
+        PartKind::PreciseSeam => Mark::PreciseSeam(part.precise_seam().unwrap_or_default()),
         PartKind::SupportBlocker => Mark::SupportBlocker,
         PartKind::SupportEnforcer => Mark::SupportEnforcer,
     }
@@ -139,7 +146,7 @@ pub(crate) fn object_of(object: &edge_3mf::Object) -> SceneObject {
                         0 => part.filament,
                         painted => usize::from(painted),
                     };
-                    scene.marks.push(mark_of(PartKind::Normal, filament));
+                    scene.marks.push(printed_mark(filament));
                 }
             }
             _ => {
@@ -151,7 +158,7 @@ pub(crate) fn object_of(object: &edge_3mf::Object) -> SceneObject {
                     }
                     scene.vertices.push(placed);
                 }
-                let mark = mark_of(part.kind, part.filament);
+                let mark = mark_of(part);
                 for [a, b, c] in &part.mesh.triangles {
                     scene.triangles.push(if mirrored {
                         [from + a, from + c, from + b]

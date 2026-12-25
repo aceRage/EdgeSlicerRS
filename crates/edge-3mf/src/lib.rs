@@ -207,11 +207,14 @@ impl Part {
     }
 
     /// What a Precise Seam part asks for; none for any other part. One
-    /// that was made such a part here asks for what it is written with,
-    /// the middle.
+    /// that was made such a part here asks for the middle until something
+    /// else is chosen ([`Part::with_precise_seam`]).
     pub fn precise_seam(&self) -> Option<PreciseSeam> {
         if self.kind != PartKind::PreciseSeam {
             return None;
+        }
+        if let Some(chosen) = self.kept.as_deref().and_then(|kept| kept.seam) {
+            return Some(chosen);
         }
         let read = (self.kept.as_deref()).filter(|kept| {
             (kept.read.as_ref()).is_none_or(|read| read.kind == PartKind::PreciseSeam)
@@ -222,6 +225,15 @@ impl Part {
                 .or_else(|| PreciseSeam::from_name(kept.subtype.as_deref()?))
         });
         Some(named.unwrap_or_default())
+    }
+
+    /// The part as a Precise Seam part that asks for `seam`.
+    pub fn with_precise_seam(mut self, seam: PreciseSeam) -> Self {
+        let mut kept = self.kept.as_deref().cloned().unwrap_or_default();
+        kept.seam = Some(seam);
+        self.kept = Some(Arc::new(kept));
+        self.kind = PartKind::PreciseSeam;
+        self
     }
 
     /// The pieces of the part's triangles painted to have supports (an
@@ -287,18 +299,36 @@ pub enum PreciseSeam {
 }
 
 impl PreciseSeam {
-    /// From the name the reference writes it by (Model.cpp
-    /// `type_from_string`).
-    fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "precise_seam_center" => Self::Center,
-            "precise_seam_left" => Self::Left,
-            "precise_seam_right" => Self::Right,
-            "precise_seam_enforced" => Self::Enforced,
-            "precise_seam_blocked" => Self::Blocked,
-            "precise_seam_neutral" => Self::Neutral,
-            _ => return None,
-        })
+    /// All of them, in the reference's order.
+    pub const ALL: [Self; 6] = [
+        Self::Center,
+        Self::Left,
+        Self::Right,
+        Self::Enforced,
+        Self::Blocked,
+        Self::Neutral,
+    ];
+
+    /// The name the reference writes it by (Model.cpp `type_to_string`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Center => "precise_seam_center",
+            Self::Left => "precise_seam_left",
+            Self::Right => "precise_seam_right",
+            Self::Enforced => "precise_seam_enforced",
+            Self::Blocked => "precise_seam_blocked",
+            Self::Neutral => "precise_seam_neutral",
+        }
+    }
+
+    /// The one of that name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|seam| seam.name() == name)
+    }
+
+    /// Whether it pins the seam to a place (`is_precise_seam_strong`).
+    pub fn is_strong(self) -> bool {
+        matches!(self, Self::Center | Self::Left | Self::Right)
     }
 }
 

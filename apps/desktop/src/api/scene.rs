@@ -74,8 +74,10 @@ pub const MARK_NEGATIVE: u8 = 251;
 pub const MARK_MODIFIER: u8 = 252;
 pub const MARK_SUPPORT_BLOCKER: u8 = 253;
 pub const MARK_SUPPORT_ENFORCER: u8 = 254;
+/// The first of the six kinds of Precise Seam part, in their order.
+pub const MARK_SEAM: u8 = 245;
 /// The highest filament a mark byte can say; one above is given as this.
-pub const MARK_LAST_FILAMENT: u8 = 250;
+pub const MARK_LAST_FILAMENT: u8 = MARK_SEAM - 1;
 
 pub(super) fn mark_byte(mark: Mark) -> u8 {
     match mark {
@@ -84,6 +86,7 @@ pub(super) fn mark_byte(mark: Mark) -> u8 {
         Mark::Modifier => MARK_MODIFIER,
         Mark::SupportBlocker => MARK_SUPPORT_BLOCKER,
         Mark::SupportEnforcer => MARK_SUPPORT_ENFORCER,
+        Mark::PreciseSeam(seam) => MARK_SEAM + seam as u8,
     }
 }
 
@@ -712,6 +715,8 @@ impl Session {
                             "id": object.shape().part_ids()[at],
                             "name": part.name,
                             "kind": part_kind(part.kind),
+                            // What a Precise Seam part asks for.
+                            "seam": part.precise_seam().map(edge_engine::PreciseSeam::name),
                             "filament": had(part.own_filament).unwrap_or(default),
                             "own": had(part.own_filament),
                             "matrix": [

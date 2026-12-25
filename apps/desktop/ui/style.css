@@ -784,10 +784,10 @@ dialog .row button { min-width: 84px; }
   animation: float-in var(--time) var(--ease);
 }
 #menu button, .menu button { position: relative; padding: 6px 12px 6px 28px; border: 0; border-radius: var(--radius-m); background: none; text-align: left; }
-#menu button:hover:not(:disabled), #menu button:focus-visible, .menu button:hover:not(:disabled), .menu button:focus-visible, #menu button[aria-expanded="true"] { background: var(--fill-active); outline: none; }
+#menu button:hover:not(:disabled), #menu button:focus-visible, .menu button:hover:not(:disabled), .menu button:focus-visible, #menu button[aria-expanded="true"], .menu button[aria-expanded="true"] { background: var(--fill-active); outline: none; }
 /* An entry that opens a menu of its own: a chevron at its end. */
-#menu button.has-sub { padding-right: 28px; }
-#menu .sub-mark { position: absolute; right: 10px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); opacity: 0.7; }
+#menu button.has-sub, .menu button.has-sub { padding-right: 28px; }
+#menu .sub-mark, .menu .sub-mark { position: absolute; right: 10px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); opacity: 0.7; }
 /* The tick of the entry in force, in a menu and in the menu beside it. */
 #menu button[aria-checked="true"]::before, .menu button[aria-checked="true"]::before {
   content: "";

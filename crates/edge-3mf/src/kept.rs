@@ -228,6 +228,9 @@ pub struct PartKept {
     pub(crate) airbrush: Option<(MeshOf, Arc<Field>)>,
     /// Its layers of texture.
     pub(crate) textures: Option<Arc<crate::Textures>>,
+    /// What it asks of seams as a Precise Seam part, where that was chosen
+    /// here ([`crate::Part::with_precise_seam`]).
+    pub(crate) seam: Option<crate::PreciseSeam>,
     /// The colours its mesh came in, of a file read with some: for the
     /// person to be asked about, and not written.
     pub(crate) look: Option<Arc<edge_mesh::obj::Look>>,
@@ -578,6 +581,7 @@ impl PartKept {
             connector: None,
             airbrush: None,
             textures: self.textures.clone(),
+            seam: self.seam,
             look: None,
         }
     }
@@ -617,6 +621,7 @@ impl PartKept {
             connector: self.connector.clone(),
             airbrush: None,
             textures: self.textures.clone(),
+            seam: self.seam,
             look: None,
         }
     }

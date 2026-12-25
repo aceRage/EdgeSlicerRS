@@ -34,9 +34,13 @@
   // all for a bed 200 mm deep.
   const [ICON, NAME, GAP_LEFT, TEXT_X, TEXT_Y] = [16, 9, 3, 1, 1];
   // 3DScene.cpp: UNPRINTABLE_COLOR, MODEL_NEGTIVE_COL, MODEL_MIDIFIER_COL,
-  // SUPPORT_BLOCKER_COL, SUPPORT_ENFORCER_COL; the marks are api/scene.rs's.
+  // SUPPORT_BLOCKER_COL, SUPPORT_ENFORCER_COL, PRECISE_SEAM_CENTER_COL to
+  // PRECISE_SEAM_NEUTRAL_COL; the marks are api/scene.rs's.
   const UNPRINTABLE = [0, 0, 0, 0.5];
-  const MARKS = { 251: [0.3, 0.3, 0.3, 0.4], 252: [1, 1, 0, 0.6], 253: [1, 0.3, 0.3, 0.4], 254: [0.3, 0.3, 1, 0.4], 255: [0.25, 0.42, 0.62, 1] };
+  const MARKS = {
+    245: [1, 0.627, 0.082, 0.6], 246: [1, 0.753, 0, 0.6], 247: [1, 0.514, 0, 0.6], 248: [0.412, 0.82, 0.412, 0.6], 249: [0.82, 0.412, 0.412, 0.6], 250: [0.655, 0.655, 0.655, 0.6],
+    251: [0.3, 0.3, 0.3, 0.4], 252: [1, 1, 0, 0.6], 253: [1, 0.3, 0.3, 0.4], 254: [0.3, 0.3, 1, 0.4], 255: [0.25, 0.42, 0.62, 1],
+  };
   // The selection's outline and the corners of its box (GLCanvas3D.cpp
   // SELECTION_OUTLINE_COLOR, Selection.cpp).
   const SELECTED = [1, 1, 1];

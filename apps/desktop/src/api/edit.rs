@@ -20,7 +20,8 @@ use std::{
 };
 
 use edge_engine::{
-    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, SourceUnit, Transform,
+    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, PreciseSeam,
+    SourceUnit, Transform,
 };
 use serde_json::{Value, json};
 
@@ -1153,6 +1154,16 @@ fn filament_order(value: Option<&Value>, key: &str) -> Result<Vec<u32>, String> 
 
 /// What a plate sets for itself, as `plate_settings` gives it: each left
 /// out, or null, is the project's.
+/// What a Precise Seam part is to ask for (`seam`, by the reference's name
+/// for it), when `kind` is that and one is named.
+fn seam_of(args: &Value, kind: PartKind) -> Result<Option<PreciseSeam>, String> {
+    let named = text(args, "seam").filter(|_| kind == PartKind::PreciseSeam);
+    (named.map(|name| {
+        PreciseSeam::from_name(name).ok_or_else(|| format!("there is no seam type named {name}"))
+    }))
+    .transpose()
+}
+
 fn plate_settings_of(args: &Value) -> Result<PlateSettings, String> {
     let named = |key: &str| -> Result<Option<String>, String> {
         match args.get(key) {
@@ -1692,9 +1703,11 @@ impl Session {
                 if !matches!(kind, PartKind::Normal | PartKind::Modifier) {
                     support_groups::leave(model, bed, object, &parts)?;
                 }
-                model
-                    .set_part_kind(bed, object, &parts, kind)
-                    .map_err(failed)?;
+                match seam_of(args, kind)? {
+                    Some(seam) => model.set_seam_type(bed, object, &parts, seam),
+                    None => model.set_part_kind(bed, object, &parts, kind),
+                }
+                .map_err(failed)?;
                 outcome.name = "Change part type".into();
             }
             "part_add" => {
@@ -1720,7 +1733,12 @@ impl Session {
                     }
                     (None, None) => return Err("path or shape was not given".into()),
                 };
-                outcome.part = Some(part.map_err(failed)?);
+                let part = part.map_err(failed)?;
+                if let Some(seam) = seam_of(args, kind)?.filter(|seam| *seam != PreciseSeam::Center)
+                {
+                    (model.set_seam_type(bed, object, &[part], seam)).map_err(failed)?;
+                }
+                outcome.part = Some(part);
             }
             // What is done to a plate as a plate. The steps' names are the
             // reference's where it takes a snapshot (Plater.cpp

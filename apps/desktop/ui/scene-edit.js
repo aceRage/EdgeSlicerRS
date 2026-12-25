@@ -777,13 +777,14 @@
       // `append_menu_items_add_volume`), for one object: from a file
       // ("Load...") or a generic shape (shapes.js).
       const object = one ? data.objects[one.object] : null;
-      const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer']]
-        .map(([label, kind]) => [label, null, {
+      const adding = [[t('Add part'), 'part'], [t('Add negative part'), 'negative'], [t('Add modifier'), 'modifier'], [t('Add support blocker'), 'support_blocker'], [t('Add support enforcer'), 'support_enforcer'],
+        ...GL.SEAMS.map(([label, seam]) => [label, 'precise_seam', { seam }])]
+        .map(([label, kind, more = {}]) => [label, null, {
           disabled: !object,
           items: [
-            [t('Load...'), () => this.addPart(object, one, kind)],
+            [t('Load...'), () => this.addPart(object, one, kind, more)],
             null,
-            ...window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, shape, size }, { part: true }), !this.hasPrinter()),
+            ...window.Shapes.items((shape, size) => this.commit({ op: 'part_add', object: object.id, copy: one.id, kind, ...more, shape, size }, { part: true }), !this.hasPrinter()),
             // "Text" (`append_menu_item_add_text`), where the menu was
             // opened, for a part, a negative part and a modifier.
             // "SVG" (`append_menu_item_add_svg`) likewise.
@@ -791,6 +792,7 @@
             ...(GL.texter && ['part', 'negative', 'modifier'].includes(kind) ? [null, [t('Text'), () => this.addText(kind, one, x, y)], ...this.drawings(kind, one, x, y)] : []),
           ],
         }]);
+      adding.push([t('Add precise seam'), null, { disabled: !object, items: adding.splice(5) }]);
       const printed = object && object.part_list.find((part) => part.kind === 'part');
       const items = [
         [t('Split'), null, {
@@ -905,14 +907,14 @@
 
     // "Load..." under "Add part" and the rest: a file's geometry as a part
     // of the object (GUI_ObjectList.cpp `load_subobject`).
-    async addPart(object, copy, kind) {
+    async addPart(object, copy, kind, more = {}) {
       // The SVG tool makes these three only.
       const drawn = ['part', 'negative', 'modifier'].includes(kind);
       const path = await this.host.pick(drawn ? 'import' : 'model', this.host.remembered.get('model') || '');
       if (path && drawn && /\.svg$/i.test(path)) { await GL.svger.bring(kind, copy, null, { path }); return; }
       const how = path && await window.StepFiles.options(path);
       if (!how) return;
-      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path, ...how }, { part: true })) this.host.remembered.set('model', path);
+      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, ...more, path, ...how }, { part: true })) this.host.remembered.set('model', path);
     },
 
     // "Apply image fill..." of a part (GUI_Factories.cpp
@@ -989,6 +991,11 @@
           disabled: items.length !== 1,
           items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: kinds.size === 1 && kinds.has(kind) }]),
         }],
+        // `append_menu_item_precise_seam_type`, for such parts alone.
+        ...(kinds.size === 1 && kinds.has('precise_seam') ? [[t('Precise Seam Type'), null, {
+          title: t('Choose precise seam subtype'),
+          items: GL.SEAMS.map(([label, seam]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind: 'precise_seam', seam }), { checked: items.some((item) => item.part.seam === seam) }]),
+        }]] : []),
         ...this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
         ...this.files([data.objects[items[0].object]], items.map((item) => item.part)),
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { disabled: items.length !== 1, title: t('Edit print parameters for a single object') }],

@@ -120,8 +120,8 @@ fn a_mesh_is_laid_out_byte_for_byte_as_written() {
         &[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0],
         &[0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0],
         &[0, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0],
-        // A filament past 250 is given as 250; then a support enforcer; a zero to fill.
-        &[1, 250, 254, 0],
+        // A filament past 244 is given as 244; then a support enforcer; a zero to fill.
+        &[1, 244, 254, 0],
     ]
     .concat();
     assert_eq!(bytes, expected);

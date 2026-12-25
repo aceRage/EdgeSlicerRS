@@ -237,8 +237,9 @@ async function callOut(name, args) {
 // `disabled`, `checked` (a mark that it is on), `title` (its tooltip) and
 // `items`: a menu of its own that opens beside it (a sub-menu, as the
 // reference's "Mirror" and "Split" are), by the pointer, a click or Right,
-// and closes with Left or Escape.
-function menuButtons(items, sub) {
+// and closes with Left or Escape; its items may have menus of their own.
+// `depth` is 0 for the menu at the point, 1 for one beside it, and so on.
+function menuButtons(items, depth) {
   return items.map((item) => {
     if (!item) return el('hr');
     const [label, action, more = {}] = item;
@@ -255,21 +256,21 @@ function menuButtons(items, sub) {
       const mark = el('span', { className: 'sub-mark' });
       mark.setAttribute('aria-hidden', 'true');
       button.append(mark);
-      const open = (focus) => showSubmenu(button, more.items, focus);
+      const open = (focus) => showSubmenu(button, more.items, focus, depth);
       button.addEventListener('click', () => open(true));
       button.addEventListener('pointerenter', () => { if (!button.disabled) open(false); });
       button.addEventListener('keydown', (event) => { if (event.key === 'ArrowRight') { event.preventDefault(); open(true); } });
       return button;
     }
-    if (!sub) button.addEventListener('pointerenter', hideSubmenu);
+    button.addEventListener('pointerenter', () => hideSubmenus(depth));
     button.addEventListener('click', () => { hideMenu(); action(); });
     return button;
   });
 }
 function showMenu(x, y, items) {
   const menu = $('menu');
-  hideSubmenu();
-  menu.replaceChildren(...menuButtons(items, false));
+  hideSubmenus();
+  menu.replaceChildren(...menuButtons(items, 0));
   menu.hidden = false;
   const box = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - box.width - 4))}px`;
@@ -277,17 +278,20 @@ function showMenu(x, y, items) {
   const first = menu.querySelector('button:not(:disabled)');
   if (first) first.focus();
 }
-function submenu() {
-  let node = $('submenu');
+// The menus beside the one at the point, each beside the one before it.
+const submenus = [];
+function submenu(depth) {
+  let node = submenus[depth];
   if (!node) {
-    node = el('div', { id: 'submenu', className: 'menu', hidden: true });
+    node = el('div', { className: 'menu', hidden: true });
+    submenus[depth] = node;
     node.setAttribute('role', 'menu');
     node.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowLeft' || event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
         const from = node.from;
-        hideSubmenu();
+        hideSubmenus(depth);
         if (from) from.focus();
       }
     });
@@ -295,15 +299,15 @@ function submenu() {
   }
   return node;
 }
-function showSubmenu(button, items, focus) {
-  const node = submenu();
+function showSubmenu(button, items, focus, depth) {
+  const node = submenu(depth);
   if (node.from === button && !node.hidden) {
     if (focus) { const first = node.querySelector('button:not(:disabled)'); if (first) first.focus(); }
     return;
   }
-  hideSubmenu();
+  hideSubmenus(depth);
   node.from = button;
-  node.replaceChildren(...menuButtons(items, true));
+  node.replaceChildren(...menuButtons(items, depth + 1));
   node.hidden = false;
   button.setAttribute('aria-expanded', 'true');
   const at = button.getBoundingClientRect();
@@ -313,16 +317,17 @@ function showSubmenu(button, items, focus) {
   node.style.top = `${Math.max(4, Math.min(at.top - 4, window.innerHeight - box.height - 4))}px`;
   if (focus) { const first = node.querySelector('button:not(:disabled)'); if (first) first.focus(); }
 }
-function hideSubmenu() {
-  const node = $('submenu');
-  if (!node || node.hidden) return;
-  node.hidden = true;
-  if (node.from) node.from.setAttribute('aria-expanded', 'false');
-  node.from = null;
+// Closes those beside the menu of a depth.
+function hideSubmenus(depth = 0) {
+  for (const node of submenus.slice(depth)) {
+    node.hidden = true;
+    if (node.from) node.from.setAttribute('aria-expanded', 'false');
+    node.from = null;
+  }
 }
-function hideMenu() { hideSubmenu(); $('menu').hidden = true; }
+function hideMenu() { hideSubmenus(); $('menu').hidden = true; }
 document.addEventListener('pointerdown', (event) => {
-  const inside = $('menu').contains(event.target) || ($('submenu') && $('submenu').contains(event.target));
+  const inside = [$('menu'), ...submenus].some((menu) => menu.contains(event.target));
   if (!$('menu').hidden && !inside) hideMenu();
 });
 

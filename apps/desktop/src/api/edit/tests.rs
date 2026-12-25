@@ -1261,6 +1261,38 @@ fn parts_are_renamed_deleted_retyped_split_and_added() {
     assert!((across[2] - 0.75).abs() < 1e-4, "{across:?}");
     ask(&session, "undo", json!({}));
 
+    // One that places seams, of a type; then of another, and as before.
+    let answer = edit(
+        &session,
+        json!({
+            "op": "part_add", "object": object, "kind": "precise_seam",
+            "seam": "precise_seam_left", "shape": "Cube", "size": [5, 5, 5],
+        }),
+    );
+    let seam = part_list(&answer["scene"])[2].clone();
+    assert_eq!(
+        (&seam["kind"], &seam["seam"]),
+        (&json!("precise_seam"), &json!("precise_seam_left"))
+    );
+    let retype = |seam: &str, part: &Value| {
+        json!({
+            "op": "part_type", "object": object, "parts": [part], "kind": "precise_seam",
+            "seam": seam,
+        })
+    };
+    let answer = edit(&session, retype("precise_seam_neutral", &seam["id"]));
+    assert_eq!(answer["done"], "Change part type");
+    assert_eq!(
+        part_list(&answer["scene"])[2]["seam"],
+        "precise_seam_neutral"
+    );
+    let args = retype("precise_seam_up", &seam["id"]);
+    let told = session.call("scene_edit", &args).unwrap_err();
+    assert_eq!(told, "there is no seam type named precise_seam_up");
+    ask(&session, "undo", json!({}));
+    let scene = ask(&session, "undo", json!({}));
+    assert_eq!(part_list(&scene["scene"]).len(), 2);
+
     // A part from a file of two shells: "Load Part", named after it.
     let answer = edit(
         &session,

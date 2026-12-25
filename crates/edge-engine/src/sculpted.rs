@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     Failure,
-    scene::{Mark, mark_of},
+    scene::{Mark, printed_mark},
 };
 
 pub use edge_sculpt::{Ray, Settings, Tool};
@@ -159,7 +159,7 @@ impl Seen {
                 .unwrap_or(self.filament);
             out.push(Shown {
                 triangle: self.first + at,
-                mark: mark_of(PartKind::Normal, filament),
+                mark: printed_mark(filament),
                 corners: if mirrored { [a, c, b] } else { [a, b, c] },
                 held,
             });

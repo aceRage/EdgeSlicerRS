@@ -30,7 +30,7 @@ use std::{
 
 use edge_3mf::{
     CustomGcode, Instance, InstanceRef, Kept, Object, ObjectKept, PaintKind, Part, PartKept,
-    PartKind, Plate, PlateKept, Project,
+    PartKind, Plate, PlateKept, PreciseSeam, Project,
 };
 use edge_config::Settings;
 use edge_mesh::{Transform, airbrush::Field, hull::Hull};
@@ -2188,6 +2188,49 @@ impl Model {
             list[index].kind = kind;
         }
         self.reshape(bed, at, list, shape.ids.clone());
+        Ok(())
+    }
+
+    /// Makes parts Precise Seam parts that ask for `seam`, or those that
+    /// are such parts ask for it (GUI_ObjectList.cpp `set_volume_type`). A
+    /// part that was none, or that pinned the seam and does not now, or the
+    /// other way round, comes after all others, as there
+    /// (`precise_seam_group_changed`).
+    pub fn set_seam_type(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        parts: &[u64],
+        seam: PreciseSeam,
+    ) -> Result<(), Failure> {
+        let at = self.object_at(object)?;
+        let found = self.parts_at(at, parts)?;
+        let shape = self.objects[at].shape.clone();
+        let was = |index: usize| shape.parts[index].precise_seam();
+        if found.iter().all(|index| was(*index) == Some(seam)) {
+            return Err(refused("the parts are of that type already"));
+        }
+        let new: Vec<u64> = (found.iter())
+            .filter(|index| was(**index).is_none())
+            .map(|index| shape.ids[*index])
+            .collect();
+        if !new.is_empty() {
+            self.set_part_kind(bed, object, &new, PartKind::PreciseSeam)?;
+        }
+        self.settle(bed);
+        let now = self.objects[at].shape.clone();
+        let mut list: Vec<(bool, u64, Part)> = (now.parts.iter().zip(&now.ids).enumerate())
+            .map(|(index, (part, id))| {
+                if !found.contains(&index) {
+                    return (false, *id, part.clone());
+                }
+                let last = was(index).is_none_or(|was| was.is_strong() != seam.is_strong());
+                (last, *id, part.clone().with_precise_seam(seam))
+            })
+            .collect();
+        list.sort_by_key(|(last, ..)| *last);
+        let (ids, parts) = list.into_iter().map(|(_, id, part)| (id, part)).unzip();
+        self.reshape(bed, at, parts, ids);
         Ok(())
     }
 
