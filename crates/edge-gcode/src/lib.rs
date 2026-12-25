@@ -60,6 +60,7 @@ mod smoothing;
 mod spiral_vase;
 mod swap;
 mod timelapse;
+mod timing;
 mod together;
 pub mod tower_cool;
 mod tower_interface;
@@ -88,6 +89,7 @@ use edge_extrusion::{
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
 use rayon::prelude::*;
+use timing::{Timed, Timing};
 
 pub use adaptive::{AdaptiveAdvance, AdvanceModel};
 pub use bambu_tower::{Cools, TowerRamming, TowerVisit};
@@ -1473,6 +1475,9 @@ fn pass(
         longer: vec![0.0; groups.len()],
         counted: 0..0,
         spread_at: None,
+        timing: (settings[first].limits)
+            .filter(|_| (writer.even.as_ref()).is_none_or(|even| even.probes.is_none()))
+            .map(Timing::new),
         block_fans: (writer.labelling() == Some(Labelling::Bambu) && writer.copies().len() > 1)
             .then(block_fans::BlockFans::default),
         copy_fan: (settings[first].print_mode.as_ref()).and_then(|own| own.fan.clone()),
@@ -1723,40 +1728,20 @@ fn pass(
         changes,
         counted,
         spread_at,
+        timing,
         ..
     } = output;
     summary.seconds_at_speeds = summary.seconds;
     summary.first_layer_seconds = writer.file.first_layer_seconds;
 
-    // With a printer profile the file is timed as its firmware will run
-    // it. `ends` is where each line ends and `elapsed` the seconds gone
-    // by then.
-    let limits = settings[first].limits;
+    // With a printer profile the file is timed as its firmware will run it.
     let text = std::str::from_utf8(&whole).ok();
-    let mut timed_by_line: Option<Vec<f64>> = None;
-    let timed = limits.zip(text).map(|(limits, text)| {
-        let model = limits.own_model();
-        let estimate = edge_time::estimate(text, &limits, model);
-        timed_by_line = Some(estimate.without_firmware());
-        let mut at = 0;
-        let ends: Vec<usize> = text
-            .split_inclusive('\n')
-            .map(|line| {
-                at += line.len();
-                at
-            })
-            .collect();
-        (model, estimate.elapsed(), ends)
-    });
+    let timed = timing.zip(text).map(|(timing, text)| timing.done(text));
     // Seconds gone when the file has been run up to `at`.
-    let gone = |at: usize| -> Option<f64> {
-        let (_, elapsed, ends) = timed.as_ref()?;
-        let lines = ends.partition_point(|end| *end <= at);
-        Some(if lines == 0 { 0.0 } else { elapsed[lines - 1] })
-    };
-    if let Some((model, elapsed, _)) = &timed {
-        summary.seconds = elapsed.last().copied().unwrap_or(0.0);
-        summary.timed = Some(*model);
+    let gone = |at: usize| timed.as_ref().map(|timed| timed.gone(at));
+    if let Some(timed) = &timed {
+        summary.seconds = timed.elapsed.last().copied().unwrap_or(0.0);
+        summary.timed = Some(timed.model);
         // The first layer, to the start of the next. The file's note has
         // everything up to there, the start G-code too (GCodeProcessor.cpp
         // `get_first_layer_time`; Orca #17328).
@@ -1810,7 +1795,7 @@ fn pass(
     // between there and the change is taken out (`; removed M104`), so
     // a tool wanted again within `preheat_time` is not cooled at all.
     let mut cut: Vec<(usize, usize)> = Vec::new();
-    if let (Some((_, elapsed, ends)), Some(text)) = (&timed, text) {
+    if let (Some(Timed { elapsed, ends, .. }), Some(text)) = (&timed, text) {
         let line_at = |index: usize| {
             let from = if index == 0 { 0 } else { ends[index - 1] };
             &text[from..ends[index]]
@@ -1949,16 +1934,15 @@ fn pass(
     // the other prints and heated back in time for its turn
     // (`enable_pre_heating`; GCodeProcessor.cpp `plan_pre_cooling`), by
     // the file's time.
-    if let (Some((_, _, ends)), Some(text), Some(params), Some(map)) = (
+    if let (Some(timed), Some(text), Some(params), Some(map)) = (
         &timed,
         text,
         settings[first].pre_heating.as_ref(),
         settings[first].plate.nozzles.as_ref(),
     ) && settings[first].pre_heats()
     {
-        let by_line = timed_by_line.as_deref().unwrap_or_default();
-        for (line, lines) in pre_heating::plan(text, by_line, params, map) {
-            if let Some(end) = ends.get(line) {
+        for (line, lines) in pre_heating::plan(text, &timed.by_line, params, map) {
+            if let Some(end) = timed.ends.get(line) {
                 slipped.push((*end, lines.concat()));
             }
         }
@@ -2017,7 +2001,7 @@ fn pass(
     )?;
     // Getting ready counts in the time the print is said to take, not in
     // what the file says (GCodeProcessor.cpp `get_time`).
-    summary.seconds += limits.map_or(0.0, |limits| limits.prepare_time);
+    summary.seconds += (settings[first].limits).map_or(0.0, |limits| limits.prepare_time);
     timings.estimate = started.elapsed();
     Ok((summary, timings, writer.even.take()))
 }
@@ -2062,6 +2046,9 @@ struct Output {
     timer: Option<layer_time::LayerTimer>,
     /// By how much that made each layer longer, in seconds.
     longer: Vec<f64>,
+    /// With a printer profile, the file being timed as its firmware will run
+    /// it.
+    timing: Option<Timing>,
     /// The fans set again after a copy the printer may skip.
     block_fans: Option<block_fans::BlockFans>,
     /// The part fan of a second head that lays a copy, set as the first's
@@ -2101,6 +2088,9 @@ impl Output {
             text = advancer.layer(&String::from_utf8_lossy(&text)).into_bytes();
         }
         self.between(&text);
+        if let Some(timing) = &mut self.timing {
+            timing.more(&self.whole);
+        }
     }
 
     /// Adds text from before the layers, or from between two copies, which

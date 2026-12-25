@@ -415,8 +415,24 @@ fn named(words: &[&str], name: &str) -> Option<f64> {
     })
 }
 
+/// Reads a file to `planner`: the seconds of each line, and those that are
+/// the firmware's own.
 pub(crate) fn read<P: Planner>(
     gcode: &str,
+    limits: &Limits,
+    model: Model,
+    planner: P,
+) -> (Vec<f64>, Vec<(usize, f64)>) {
+    read_pieces(std::iter::once((gcode, true)), limits, model, planner)
+}
+
+/// The tag before G-code of the printer's own in a Bambu Lab printer's file.
+pub(crate) const CUSTOM: &str = "; FEATURE: Custom";
+
+/// [`read`] of a file that comes in pieces of whole lines, each with whether
+/// it is the last. A Bambu Lab printer's end G-code is to be in that one.
+pub(crate) fn read_pieces<P: Planner, T: AsRef<str>>(
+    pieces: impl Iterator<Item = (T, bool)>,
     limits: &Limits,
     model: Model,
     mut planner: P,
@@ -440,381 +456,382 @@ pub(crate) fn read<P: Planner>(
     // The firmware's own flush (below), and whether the file is inside one.
     let mut firmware: Vec<(usize, f64)> = Vec::new();
     let mut flushing = false;
-    // On a Bambu Lab printer the waits of the end G-code, from the last
-    // custom tag on, are after the print (GCode.cpp `_do_export`,
-    // `start_machine_end_gcode`).
-    let end_from = if limits.bambu {
-        gcode
-            .lines()
-            .enumerate()
-            .filter(|(_, raw)| raw.trim_end() == "; FEATURE: Custom")
-            .map(|(line, _)| line)
-            .last()
-            .unwrap_or(usize::MAX)
-    } else {
-        usize::MAX
-    };
-    // The words of the line in hand, in one list for all of them: a file
-    // has millions of lines.
-    let mut words: Vec<&str> = Vec::new();
-    for (line, raw) in gcode.lines().enumerate() {
-        lines = line + 1;
-        let code = raw.split(';').next().unwrap_or_default().trim();
-        if code.is_empty() {
-            // A pause set at a layer: the printer finishes its moves and
-            // stops, for as long as no file can say (GCodeProcessor.cpp,
-            // the `PAUSE_PRINT` tag, `PAUSE_PRINTING` in a Bambu Lab
-            // printer's file: `simulate_st_synchronize`).
-            if matches!(raw.trim_end(), ";PAUSE_PRINT" | "; PAUSE_PRINTING") {
-                planner.rest(line, 0.0);
-            }
-            // What a Bambu Lab printer of the H2 kind (H2D, H2C, H2S, X2D,
-            // P2S, A2L) flushes by itself, which its change G-code only
-            // tells of: `;VG1 E<mm> F<mm/min>`, a push of the new filament
-            // in the firmware, and between `; VFLUSH_START` and
-            // `; VFLUSH_END` the waits `SYNC T<s>` (GCodeProcessor.cpp
-            // `process_virtual_flush_move`, `process_SYNC`). The moves of
-            // the file are planned as if it were not there.
-            let comment = raw.trim().trim_start_matches(';').trim_end();
-            if comment.starts_with(" VFLUSH_START") {
-                flushing = true;
-            } else if comment.starts_with(" VFLUSH_END") {
-                flushing = false;
-            } else if comment.starts_with(" NOZZLE_CHANGE_START") {
-                // `; NOZZLE_CHANGE_START OF<f> NF<f> ON<n> NN<n>`.
-                next_hotend = (comment.split(" NN").nth(1))
-                    .and_then(|number| number.split_whitespace().next()?.parse().ok());
-            } else if let Some(push) = comment.strip_prefix("VG1 ") {
-                let words: Vec<&str> = push.split_whitespace().collect();
-                let (length, feed) = (word(&words, 'E'), word(&words, 'F'));
-                if let (Some(length), Some(feed)) = (length, feed)
-                    && length > 0.0
-                    && feed > 0.0
-                {
-                    firmware.push((line, length / feed * 60.0));
-                }
-            }
-            continue;
-        }
-        split(code, &mut words);
-        if words.is_empty() {
-            continue;
-        }
-        let command = words.remove(0);
-        let command = if command.bytes().any(|letter| letter.is_ascii_lowercase()) {
-            Cow::Owned(command.to_ascii_uppercase())
+    for (piece, last) in pieces {
+        let (gcode, before) = (piece.as_ref(), lines);
+        // On a Bambu Lab printer the waits of the end G-code, from the last
+        // custom tag on, are after the print (GCode.cpp `_do_export`,
+        // `start_machine_end_gcode`).
+        let end_from = if limits.bambu && last {
+            (gcode.lines().enumerate())
+                .filter(|(_, raw)| raw.trim_end() == CUSTOM)
+                .map(|(line, _)| before + line)
+                .last()
+                .unwrap_or(usize::MAX)
         } else {
-            Cow::Borrowed(command)
+            usize::MAX
         };
-        let target = |position: &[f64; 4]| -> [f64; 4] {
-            let mut target = *position;
-            for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
-                if let Some(value) = word(&words, letter) {
-                    let is_absolute = if axis == 3 { absolute_e } else { absolute };
-                    target[axis] = if is_absolute {
-                        value
-                    } else {
-                        position[axis] + value
-                    };
-                }
-            }
-            target
-        };
-        match &*command {
-            "G0" | "G1" | "G00" | "G01" => {
-                if let Some(rate) = word(&words, 'F') {
-                    feed = rate / 60.0;
-                }
-                let to = target(&position);
-                let delta: [f64; 4] = std::array::from_fn(|axis| to[axis] - position[axis]);
-                position = to;
-                let speed = if klipper { feed * speed_factor } else { feed };
-                if delta.iter().any(|d| *d != 0.0) && speed > 0.0 {
-                    planner.go(line, delta, speed);
-                }
-            }
-            // An arc is planned as the straight moves it is run as: the
-            // reference's estimator and Klipper each cut it their own way.
-            // A line neither would run moves nothing, and what it says of
-            // the feed rate goes unheard.
-            turn @ ("G2" | "G3" | "G02" | "G03") => {
-                let clockwise = turn.ends_with('2');
-                let given = word(&words, 'F').map(|rate| rate / 60.0);
-                let to = target(&position);
-                let ends = if klipper {
-                    klipper_arc(&words, absolute, position, to, clockwise)
-                } else {
-                    reference_arc(
-                        &words,
-                        limits.flavor == Flavor::Marlin2,
-                        position,
-                        to,
-                        clockwise,
-                        given.unwrap_or(feed),
-                    )
-                };
-                if let Some(ends) = ends {
-                    feed = given.unwrap_or(feed);
-                    let speed = if klipper { feed * speed_factor } else { feed };
-                    for end in ends {
-                        let delta: [f64; 4] =
-                            std::array::from_fn(|axis| end[axis] - position[axis]);
-                        position = end;
-                        if delta.iter().any(|d| *d != 0.0) && speed > 0.0 {
-                            planner.go(line, delta, speed);
-                        }
-                    }
-                }
-            }
-            "G4" | "G04" => {
-                // Seconds win over milliseconds, as in Marlin.
-                let seconds = match word(&words, 'S') {
-                    Some(seconds) => seconds.max(0.0),
-                    None => word(&words, 'P').unwrap_or(0.0).max(0.0) / 1e3,
-                };
-                // The reference leaves the queue alone for a wait of
-                // nothing; Klipper finishes its moves before any dwell.
-                if seconds > 0.0 || klipper {
-                    planner.rest(line, seconds);
-                }
-            }
-            "G90" => absolute = true,
-            "G91" => absolute = false,
-            "M82" => absolute_e = true,
-            "M83" => absolute_e = false,
-            "G92" => {
-                let mut any = false;
-                for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
-                    if let Some(value) = word(&words, letter) {
-                        position[axis] = value;
-                        any |= axis == 3;
-                    }
-                }
-                // GCodeProcessor.cpp `process_G92`: without an E the
-                // reference has the machine come to rest.
-                if !any && !klipper {
+        // The words of the line in hand, in one list for all of them: a file
+        // has millions of lines.
+        let mut words: Vec<&str> = Vec::new();
+        for (line, raw) in (before..).zip(gcode.lines()) {
+            lines = line + 1;
+            let code = raw.split(';').next().unwrap_or_default().trim();
+            if code.is_empty() {
+                // A pause set at a layer: the printer finishes its moves and
+                // stops, for as long as no file can say (GCodeProcessor.cpp,
+                // the `PAUSE_PRINT` tag, `PAUSE_PRINTING` in a Bambu Lab
+                // printer's file: `simulate_st_synchronize`).
+                if matches!(raw.trim_end(), ";PAUSE_PRINT" | "; PAUSE_PRINTING") {
                     planner.rest(line, 0.0);
                 }
+                // What a Bambu Lab printer of the H2 kind (H2D, H2C, H2S, X2D,
+                // P2S, A2L) flushes by itself, which its change G-code only
+                // tells of: `;VG1 E<mm> F<mm/min>`, a push of the new filament
+                // in the firmware, and between `; VFLUSH_START` and
+                // `; VFLUSH_END` the waits `SYNC T<s>` (GCodeProcessor.cpp
+                // `process_virtual_flush_move`, `process_SYNC`). The moves of
+                // the file are planned as if it were not there.
+                let comment = raw.trim().trim_start_matches(';').trim_end();
+                if comment.starts_with(" VFLUSH_START") {
+                    flushing = true;
+                } else if comment.starts_with(" VFLUSH_END") {
+                    flushing = false;
+                } else if comment.starts_with(" NOZZLE_CHANGE_START") {
+                    // `; NOZZLE_CHANGE_START OF<f> NF<f> ON<n> NN<n>`.
+                    next_hotend = (comment.split(" NN").nth(1))
+                        .and_then(|number| number.split_whitespace().next()?.parse().ok());
+                } else if let Some(push) = comment.strip_prefix("VG1 ") {
+                    let words: Vec<&str> = push.split_whitespace().collect();
+                    let (length, feed) = (word(&words, 'E'), word(&words, 'F'));
+                    if let (Some(length), Some(feed)) = (length, feed)
+                        && length > 0.0
+                        && feed > 0.0
+                    {
+                        firmware.push((line, length / feed * 60.0));
+                    }
+                }
+                continue;
             }
-            "M201" => {
+            split(code, &mut words);
+            if words.is_empty() {
+                continue;
+            }
+            let command = words.remove(0);
+            let command = if command.bytes().any(|letter| letter.is_ascii_lowercase()) {
+                Cow::Owned(command.to_ascii_uppercase())
+            } else {
+                Cow::Borrowed(command)
+            };
+            let target = |position: &[f64; 4]| -> [f64; 4] {
+                let mut target = *position;
                 for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
                     if let Some(value) = word(&words, letter) {
-                        planner.set(Set::AxisMaxAcceleration(axis, value));
-                    }
-                }
-            }
-            "M203" => {
-                for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
-                    if let Some(value) = word(&words, letter) {
-                        planner.set(Set::AxisMaxSpeed(axis, value));
-                    }
-                }
-            }
-            "M204" => {
-                if let Some(value) = word(&words, 'S') {
-                    // The old form: one acceleration for printing and travel.
-                    planner.set(Set::Acceleration(value));
-                    planner.set(Set::TravelAcceleration(value));
-                    if let Some(retract) = word(&words, 'T') {
-                        planner.set(Set::RetractAcceleration(retract));
-                    }
-                } else {
-                    if let Some(value) = word(&words, 'P') {
-                        planner.set(Set::Acceleration(value));
-                    }
-                    if let Some(value) = word(&words, 'R') {
-                        planner.set(Set::RetractAcceleration(value));
-                    }
-                    if let Some(value) = word(&words, 'T') {
-                        planner.set(Set::TravelAcceleration(value));
-                    }
-                }
-            }
-            "M205" => {
-                if let Some(value) = word(&words, 'X') {
-                    planner.set(Set::AxisJerk(0, value));
-                    planner.set(Set::AxisJerk(1, value));
-                }
-                for (axis, letter) in [(1, 'Y'), (2, 'Z'), (3, 'E')] {
-                    if let Some(value) = word(&words, letter) {
-                        planner.set(Set::AxisJerk(axis, value));
-                    }
-                }
-                if let Some(value) = word(&words, 'S') {
-                    planner.set(Set::MinExtrudingRate(value));
-                }
-                if let Some(value) = word(&words, 'T') {
-                    planner.set(Set::MinTravelRate(value));
-                }
-                if let Some(value) = word(&words, 'J') {
-                    planner.set(Set::JunctionDeviation(value));
-                }
-            }
-            "M220" => {
-                if let Some(percent) = word(&words, 'S').filter(|percent| *percent > 0.0) {
-                    speed_factor = percent / 100.0;
-                }
-            }
-            // A bare S is no figure: Bambu Lab's start G-code saves and
-            // restores the soft endstops with `M221 S` and `M221 R`. The
-            // reference reads it as 0 % and has the extruder take no part
-            // in the planning from there on (`process_M221`).
-            "M221" => {
-                if let Some(percent) = word(&words, 'S') {
-                    planner.set(Set::ExtrudeFactor(percent / 100.0));
-                }
-            }
-            "M400" if line > end_from && !klipper => {}
-            "M400" => {
-                let seconds =
-                    word(&words, 'S').unwrap_or(0.0) + word(&words, 'P').unwrap_or(0.0) / 1e3;
-                if seconds > 0.0 || klipper {
-                    planner.rest(line, seconds.max(0.0));
-                }
-            }
-            "M1" | "M01" if !klipper => planner.rest(line, 0.0),
-            // Homing as the reference's estimator takes it: a move to 0 on
-            // the axes named, or on all three (GCodeProcessor.cpp
-            // `process_G28`, through `process_G1`).
-            "G28" if !klipper => {
-                let named: Vec<usize> = (['X', 'Y', 'Z'].iter().enumerate())
-                    .filter(|(_, letter)| words.iter().any(|word| word.starts_with(**letter)))
-                    .map(|(axis, _)| axis)
-                    .collect();
-                let axes = if named.is_empty() {
-                    vec![0, 1, 2]
-                } else {
-                    named
-                };
-                let mut to = position;
-                for axis in axes {
-                    to[axis] = if absolute { 0.0 } else { position[axis] };
-                }
-                let delta: [f64; 4] = std::array::from_fn(|axis| to[axis] - position[axis]);
-                position = to;
-                if delta.iter().any(|d| *d != 0.0) && feed > 0.0 {
-                    planner.go(line, delta, feed);
-                }
-            }
-            // Bambu Lab's bed levelling, 260 s, once a file
-            // (GCodeProcessor.cpp `process_G29`).
-            "G29" if !klipper && limits.bambu && !levelled => {
-                levelled = true;
-                planner.rest(line, 260.0);
-            }
-            // Waiting for the chamber to warm, 720 s above 40 °C, on any
-            // firmware (GCodeProcessor.cpp `process_M191`).
-            "M191" if word(&words, 'S').is_some_and(|heat| heat > 40.0) => {
-                planner.rest(line, 720.0);
-            }
-            // Klipper finishes its moves before it waits on a temperature
-            // or homes. How long the wait is, no file says, and the
-            // reference counts none for the nozzle or the bed either.
-            "M109" | "M190" | "G28" | "M1" | "M01" if klipper => planner.rest(line, 0.0),
-            "SYNC" if flushing => {
-                if let Some(seconds) = word(&words, 'T').filter(|seconds| *seconds > 0.0) {
-                    firmware.push((line, seconds));
-                }
-            }
-            "M6211" if limits.elegoo.is_some() => {
-                let length = word(&words, 'L').filter(|length| *length > 0.0);
-                let filament = word(&words, 'T').filter(|filament| *filament >= 0.0);
-                if let (Some(model), Some(length), Some(filament)) =
-                    (limits.elegoo, length, filament)
-                {
-                    let seconds = elegoo_purge(model, &words, length, position);
-                    let filament = filament.round() as usize;
-                    // The swap takes this in place of the machine's load
-                    // and unload times; the T line after it then picks the
-                    // filament already in hand.
-                    match tool.replace(filament) {
-                        None => planner.rest(line, seconds),
-                        Some(before) if before != filament => {
-                            planner.rest(line, seconds + limits.tool_change_time);
-                        }
-                        Some(_) => {}
-                    }
-                }
-            }
-            "SET_VELOCITY_LIMIT" => {
-                let acceleration = named(&words, "ACCEL");
-                if let Some(value) = acceleration {
-                    planner.set(Set::Acceleration(value));
-                    planner.set(Set::TravelAcceleration(value));
-                }
-                if let Some(value) = named(&words, "VELOCITY") {
-                    planner.set(Set::MaxVelocity(value));
-                }
-                if let Some(value) = named(&words, "SQUARE_CORNER_VELOCITY") {
-                    planner.set(Set::SquareCornerVelocity(value));
-                }
-                // Klipper before 0.13 and vendor forks are given the
-                // limit as ACCEL_TO_DECEL; it is the same thing said as a
-                // share of the acceleration set with it.
-                let ratio = named(&words, "MINIMUM_CRUISE_RATIO").or_else(|| {
-                    let limit = named(&words, "ACCEL_TO_DECEL")?;
-                    let acceleration = acceleration.filter(|value| *value > 0.0)?;
-                    Some(1.0 - limit / acceleration)
-                });
-                if let Some(ratio) = ratio {
-                    planner.set(Set::CruiseRatio(ratio.clamp(0.0, 0.999)));
-                }
-            }
-            other => {
-                // T<number>: another tool, which is not taken up on the fly.
-                // Past 254 no tool is taken up, as the reference's
-                // estimator reads it: Bambu Lab's own commands (`T255`,
-                // `T1000`) cost nothing (GCodeProcessor.cpp `process_T`).
-                let picked = other
-                    .strip_prefix('T')
-                    .and_then(|number| number.parse::<usize>().ok())
-                    .filter(|picked| klipper || *picked <= 254);
-                if let (Some(picked), Some(change)) = (picked, limits.hotend_change_time) {
-                    // Every hotend of the rack keeps its filament: another
-                    // one costs the swap, and loading only where it does not
-                    // hold the filament yet (`process_T`,
-                    // `hotend_as_extruder`). The reference does not book the
-                    // start's filament to its hotend where that is the
-                    // first, and loads it again at the change back to it.
-                    let hotend = next_hotend.take().unwrap_or(picked);
-                    if tool.replace(picked) != Some(picked) {
-                        let first = hotends.is_empty();
-                        let mut seconds = match in_use.replace(hotend) {
-                            Some(before) if before != hotend => change,
-                            _ => 0.0,
+                        let is_absolute = if axis == 3 { absolute_e } else { absolute };
+                        target[axis] = if is_absolute {
+                            value
+                        } else {
+                            position[axis] + value
                         };
-                        match hotends.insert(hotend, picked) {
-                            Some(before) if before == picked => {}
-                            Some(_) => seconds += limits.unload_time + limits.load_time,
-                            None => seconds += limits.load_time,
+                    }
+                }
+                target
+            };
+            match &*command {
+                "G0" | "G1" | "G00" | "G01" => {
+                    if let Some(rate) = word(&words, 'F') {
+                        feed = rate / 60.0;
+                    }
+                    let to = target(&position);
+                    let delta: [f64; 4] = std::array::from_fn(|axis| to[axis] - position[axis]);
+                    position = to;
+                    let speed = if klipper { feed * speed_factor } else { feed };
+                    if delta.iter().any(|d| *d != 0.0) && speed > 0.0 {
+                        planner.go(line, delta, speed);
+                    }
+                }
+                // An arc is planned as the straight moves it is run as: the
+                // reference's estimator and Klipper each cut it their own way.
+                // A line neither would run moves nothing, and what it says of
+                // the feed rate goes unheard.
+                turn @ ("G2" | "G3" | "G02" | "G03") => {
+                    let clockwise = turn.ends_with('2');
+                    let given = word(&words, 'F').map(|rate| rate / 60.0);
+                    let to = target(&position);
+                    let ends = if klipper {
+                        klipper_arc(&words, absolute, position, to, clockwise)
+                    } else {
+                        reference_arc(
+                            &words,
+                            limits.flavor == Flavor::Marlin2,
+                            position,
+                            to,
+                            clockwise,
+                            given.unwrap_or(feed),
+                        )
+                    };
+                    if let Some(ends) = ends {
+                        feed = given.unwrap_or(feed);
+                        let speed = if klipper { feed * speed_factor } else { feed };
+                        for end in ends {
+                            let delta: [f64; 4] =
+                                std::array::from_fn(|axis| end[axis] - position[axis]);
+                            position = end;
+                            if delta.iter().any(|d| *d != 0.0) && speed > 0.0 {
+                                planner.go(line, delta, speed);
+                            }
                         }
-                        if !first {
-                            seconds += limits.tool_change_time;
-                        }
+                    }
+                }
+                "G4" | "G04" => {
+                    // Seconds win over milliseconds, as in Marlin.
+                    let seconds = match word(&words, 'S') {
+                        Some(seconds) => seconds.max(0.0),
+                        None => word(&words, 'P').unwrap_or(0.0).max(0.0) / 1e3,
+                    };
+                    // The reference leaves the queue alone for a wait of
+                    // nothing; Klipper finishes its moves before any dwell.
+                    if seconds > 0.0 || klipper {
                         planner.rest(line, seconds);
                     }
-                } else if let Some(picked) = picked {
-                    // The first pick loads a filament and is no change:
-                    // nothing is in the nozzle to be unloaded (`process_T`,
-                    // `first_selection`). Whichever filament it is: the
-                    // reference starts out with the first one picked, so
-                    // it times no load where a print starts on that one,
-                    // and leaves the unloading out of the change after it.
-                    match tool.replace(picked) {
-                        None => planner.rest(line, limits.load_time),
-                        Some(before) if before != picked => planner.rest(
-                            line,
-                            limits.unload_time + limits.load_time + limits.tool_change_time,
-                        ),
-                        Some(_) if klipper => planner.rest(line, 0.0),
-                        Some(_) => {}
+                }
+                "G90" => absolute = true,
+                "G91" => absolute = false,
+                "M82" => absolute_e = true,
+                "M83" => absolute_e = false,
+                "G92" => {
+                    let mut any = false;
+                    for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
+                        if let Some(value) = word(&words, letter) {
+                            position[axis] = value;
+                            any |= axis == 3;
+                        }
                     }
-                } else if klipper {
-                    let plain = other.len() > 1
-                        && matches!(other.as_bytes()[0], b'G' | b'M')
-                        && other[1..].bytes().all(|b| b.is_ascii_digit() || b == b'.');
-                    if !plain && !QUIET.contains(&other) {
+                    // GCodeProcessor.cpp `process_G92`: without an E the
+                    // reference has the machine come to rest.
+                    if !any && !klipper {
                         planner.rest(line, 0.0);
+                    }
+                }
+                "M201" => {
+                    for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
+                        if let Some(value) = word(&words, letter) {
+                            planner.set(Set::AxisMaxAcceleration(axis, value));
+                        }
+                    }
+                }
+                "M203" => {
+                    for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
+                        if let Some(value) = word(&words, letter) {
+                            planner.set(Set::AxisMaxSpeed(axis, value));
+                        }
+                    }
+                }
+                "M204" => {
+                    if let Some(value) = word(&words, 'S') {
+                        // The old form: one acceleration for printing and travel.
+                        planner.set(Set::Acceleration(value));
+                        planner.set(Set::TravelAcceleration(value));
+                        if let Some(retract) = word(&words, 'T') {
+                            planner.set(Set::RetractAcceleration(retract));
+                        }
+                    } else {
+                        if let Some(value) = word(&words, 'P') {
+                            planner.set(Set::Acceleration(value));
+                        }
+                        if let Some(value) = word(&words, 'R') {
+                            planner.set(Set::RetractAcceleration(value));
+                        }
+                        if let Some(value) = word(&words, 'T') {
+                            planner.set(Set::TravelAcceleration(value));
+                        }
+                    }
+                }
+                "M205" => {
+                    if let Some(value) = word(&words, 'X') {
+                        planner.set(Set::AxisJerk(0, value));
+                        planner.set(Set::AxisJerk(1, value));
+                    }
+                    for (axis, letter) in [(1, 'Y'), (2, 'Z'), (3, 'E')] {
+                        if let Some(value) = word(&words, letter) {
+                            planner.set(Set::AxisJerk(axis, value));
+                        }
+                    }
+                    if let Some(value) = word(&words, 'S') {
+                        planner.set(Set::MinExtrudingRate(value));
+                    }
+                    if let Some(value) = word(&words, 'T') {
+                        planner.set(Set::MinTravelRate(value));
+                    }
+                    if let Some(value) = word(&words, 'J') {
+                        planner.set(Set::JunctionDeviation(value));
+                    }
+                }
+                "M220" => {
+                    if let Some(percent) = word(&words, 'S').filter(|percent| *percent > 0.0) {
+                        speed_factor = percent / 100.0;
+                    }
+                }
+                // A bare S is no figure: Bambu Lab's start G-code saves and
+                // restores the soft endstops with `M221 S` and `M221 R`. The
+                // reference reads it as 0 % and has the extruder take no part
+                // in the planning from there on (`process_M221`).
+                "M221" => {
+                    if let Some(percent) = word(&words, 'S') {
+                        planner.set(Set::ExtrudeFactor(percent / 100.0));
+                    }
+                }
+                "M400" if line > end_from && !klipper => {}
+                "M400" => {
+                    let seconds =
+                        word(&words, 'S').unwrap_or(0.0) + word(&words, 'P').unwrap_or(0.0) / 1e3;
+                    if seconds > 0.0 || klipper {
+                        planner.rest(line, seconds.max(0.0));
+                    }
+                }
+                "M1" | "M01" if !klipper => planner.rest(line, 0.0),
+                // Homing as the reference's estimator takes it: a move to 0 on
+                // the axes named, or on all three (GCodeProcessor.cpp
+                // `process_G28`, through `process_G1`).
+                "G28" if !klipper => {
+                    let named: Vec<usize> = (['X', 'Y', 'Z'].iter().enumerate())
+                        .filter(|(_, letter)| words.iter().any(|word| word.starts_with(**letter)))
+                        .map(|(axis, _)| axis)
+                        .collect();
+                    let axes = if named.is_empty() {
+                        vec![0, 1, 2]
+                    } else {
+                        named
+                    };
+                    let mut to = position;
+                    for axis in axes {
+                        to[axis] = if absolute { 0.0 } else { position[axis] };
+                    }
+                    let delta: [f64; 4] = std::array::from_fn(|axis| to[axis] - position[axis]);
+                    position = to;
+                    if delta.iter().any(|d| *d != 0.0) && feed > 0.0 {
+                        planner.go(line, delta, feed);
+                    }
+                }
+                // Bambu Lab's bed levelling, 260 s, once a file
+                // (GCodeProcessor.cpp `process_G29`).
+                "G29" if !klipper && limits.bambu && !levelled => {
+                    levelled = true;
+                    planner.rest(line, 260.0);
+                }
+                // Waiting for the chamber to warm, 720 s above 40 °C, on any
+                // firmware (GCodeProcessor.cpp `process_M191`).
+                "M191" if word(&words, 'S').is_some_and(|heat| heat > 40.0) => {
+                    planner.rest(line, 720.0);
+                }
+                // Klipper finishes its moves before it waits on a temperature
+                // or homes. How long the wait is, no file says, and the
+                // reference counts none for the nozzle or the bed either.
+                "M109" | "M190" | "G28" | "M1" | "M01" if klipper => planner.rest(line, 0.0),
+                "SYNC" if flushing => {
+                    if let Some(seconds) = word(&words, 'T').filter(|seconds| *seconds > 0.0) {
+                        firmware.push((line, seconds));
+                    }
+                }
+                "M6211" if limits.elegoo.is_some() => {
+                    let length = word(&words, 'L').filter(|length| *length > 0.0);
+                    let filament = word(&words, 'T').filter(|filament| *filament >= 0.0);
+                    if let (Some(model), Some(length), Some(filament)) =
+                        (limits.elegoo, length, filament)
+                    {
+                        let seconds = elegoo_purge(model, &words, length, position);
+                        let filament = filament.round() as usize;
+                        // The swap takes this in place of the machine's load
+                        // and unload times; the T line after it then picks the
+                        // filament already in hand.
+                        match tool.replace(filament) {
+                            None => planner.rest(line, seconds),
+                            Some(before) if before != filament => {
+                                planner.rest(line, seconds + limits.tool_change_time);
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                "SET_VELOCITY_LIMIT" => {
+                    let acceleration = named(&words, "ACCEL");
+                    if let Some(value) = acceleration {
+                        planner.set(Set::Acceleration(value));
+                        planner.set(Set::TravelAcceleration(value));
+                    }
+                    if let Some(value) = named(&words, "VELOCITY") {
+                        planner.set(Set::MaxVelocity(value));
+                    }
+                    if let Some(value) = named(&words, "SQUARE_CORNER_VELOCITY") {
+                        planner.set(Set::SquareCornerVelocity(value));
+                    }
+                    // Klipper before 0.13 and vendor forks are given the
+                    // limit as ACCEL_TO_DECEL; it is the same thing said as a
+                    // share of the acceleration set with it.
+                    let ratio = named(&words, "MINIMUM_CRUISE_RATIO").or_else(|| {
+                        let limit = named(&words, "ACCEL_TO_DECEL")?;
+                        let acceleration = acceleration.filter(|value| *value > 0.0)?;
+                        Some(1.0 - limit / acceleration)
+                    });
+                    if let Some(ratio) = ratio {
+                        planner.set(Set::CruiseRatio(ratio.clamp(0.0, 0.999)));
+                    }
+                }
+                other => {
+                    // T<number>: another tool, which is not taken up on the fly.
+                    // Past 254 no tool is taken up, as the reference's
+                    // estimator reads it: Bambu Lab's own commands (`T255`,
+                    // `T1000`) cost nothing (GCodeProcessor.cpp `process_T`).
+                    let picked = other
+                        .strip_prefix('T')
+                        .and_then(|number| number.parse::<usize>().ok())
+                        .filter(|picked| klipper || *picked <= 254);
+                    if let (Some(picked), Some(change)) = (picked, limits.hotend_change_time) {
+                        // Every hotend of the rack keeps its filament: another
+                        // one costs the swap, and loading only where it does not
+                        // hold the filament yet (`process_T`,
+                        // `hotend_as_extruder`). The reference does not book the
+                        // start's filament to its hotend where that is the
+                        // first, and loads it again at the change back to it.
+                        let hotend = next_hotend.take().unwrap_or(picked);
+                        if tool.replace(picked) != Some(picked) {
+                            let first = hotends.is_empty();
+                            let mut seconds = match in_use.replace(hotend) {
+                                Some(before) if before != hotend => change,
+                                _ => 0.0,
+                            };
+                            match hotends.insert(hotend, picked) {
+                                Some(before) if before == picked => {}
+                                Some(_) => seconds += limits.unload_time + limits.load_time,
+                                None => seconds += limits.load_time,
+                            }
+                            if !first {
+                                seconds += limits.tool_change_time;
+                            }
+                            planner.rest(line, seconds);
+                        }
+                    } else if let Some(picked) = picked {
+                        // The first pick loads a filament and is no change:
+                        // nothing is in the nozzle to be unloaded (`process_T`,
+                        // `first_selection`). Whichever filament it is: the
+                        // reference starts out with the first one picked, so
+                        // it times no load where a print starts on that one,
+                        // and leaves the unloading out of the change after it.
+                        match tool.replace(picked) {
+                            None => planner.rest(line, limits.load_time),
+                            Some(before) if before != picked => planner.rest(
+                                line,
+                                limits.unload_time + limits.load_time + limits.tool_change_time,
+                            ),
+                            Some(_) if klipper => planner.rest(line, 0.0),
+                            Some(_) => {}
+                        }
+                    } else if klipper {
+                        let plain = other.len() > 1
+                            && matches!(other.as_bytes()[0], b'G' | b'M')
+                            && other[1..].bytes().all(|b| b.is_ascii_digit() || b == b'.');
+                        if !plain && !QUIET.contains(&other) {
+                            planner.rest(line, 0.0);
+                        }
                     }
                 }
             }
