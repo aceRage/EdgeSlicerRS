@@ -20,7 +20,7 @@ use std::sync::Arc;
 use edge_config::Settings;
 use edge_config::mixed::{Mixed, Turns};
 use edge_extrusion::{ExtrusionPath, Role};
-use edge_geom::Point2;
+use edge_geom::{Point2, unscaled};
 
 use self::lay::Laid;
 use self::params::{Params, Rgb};
@@ -212,30 +212,42 @@ fn is_solid(role: Role) -> bool {
     )
 }
 
-impl OnRegion {
-    /// The filament of what the picture leaves bare, with its colour.
-    fn bare(&self, base: usize) -> (usize, Rgb) {
-        let colour = base.checked_sub(1).and_then(|at| self.colours.get(at));
-        (base, colour.copied().unwrap_or([0.0; 3]))
-    }
+/// The loaded filaments of what a picture leaves bare on a layer.
+pub(crate) struct Base<'a> {
+    /// Of what is not seen: one, whatever the regions laid as one are painted
+    /// in, as no change shows there.
+    pub(crate) hidden: usize,
+    /// Of each place that is.
+    pub(crate) at: &'a dyn Fn([f64; 2]) -> usize,
+}
 
+impl Base<'_> {
+    /// Of a line that is laid in one, by where it begins.
+    fn of(&self, points: &[Point2]) -> usize {
+        points.first().map_or(self.hidden, |at| {
+            (self.at)([unscaled(at.x), unscaled(at.y)])
+        })
+    }
+}
+
+impl OnRegion {
     /// A line of fill in as many pieces as the picture asks for, each with its
     /// filament; none where the line has nothing to do with it. `role` is that
     /// of the surface the line helps to fill, `z` where the surface is on the
-    /// plate as the parts stand on it, in mm, and `base` the loaded filament
-    /// of what the picture leaves bare on the layer.
+    /// plate as the parts stand on it, in mm, and `base` the filament of what
+    /// the picture leaves bare on the layer.
     pub(crate) fn fill(
         &self,
         path: &ExtrusionPath,
         role: Role,
         z: f64,
-        base: usize,
+        base: &Base<'_>,
     ) -> Option<Vec<(usize, ExtrusionPath)>> {
         let side = self.solid.as_ref().filter(|_| is_solid(role))?;
         let way = match role {
             Role::TopSolidInfill | Role::Ironing => [0.0, 0.0, 1.0],
             Role::BottomSurface | Role::BottomOverSupport => [0.0, 0.0, -1.0],
-            _ => return Some(vec![(base, path.clone())]),
+            _ => return Some(vec![(base.hidden, path.clone())]),
         };
         let spacing = path.flow.width as f32;
         let samples = lay::samples(&path.points, spacing, side.between(z), |[x, y], _| {
@@ -248,9 +260,13 @@ impl OnRegion {
         // reference lets it go with what is before it along a straight line of
         // a top surface, and leaves it to the part's filament only where the
         // whole line has none.
-        let runs = lay::runs(&samples, &side.filaments, spacing, Some(self.bare(base)));
+        let bare = lay::Bare {
+            at: base.at,
+            colours: &self.colours,
+        };
+        let runs = lay::runs(&samples, &side.filaments, spacing, Some(&bare));
         if runs.is_empty() {
-            return Some(vec![(base, path.clone())]);
+            return Some(vec![(base.of(&path.points), path.clone())]);
         }
         let pieces = lay::cut(&path.points, &lay::ends(&runs));
         Some(
@@ -283,15 +299,18 @@ impl OnRegion {
     /// pieces as the picture asks for, each with its filament. Material is on
     /// the left of the lines; `z` is the top of layer `layer` on the plate as
     /// the parts stand on it, in mm, `seen` whether a place is seen from
-    /// above, and `base` the loaded filament of what the picture leaves bare.
+    /// above, and `base` the filament of what the picture leaves bare.
     pub(crate) fn wall(
         &self,
         lines: &[ExtrusionPath],
         (layer, z): (usize, f64),
-        base: usize,
+        base: &Base<'_>,
         seen: impl Fn([f64; 2]) -> bool,
     ) -> Vec<(usize, Vec<ExtrusionPath>)> {
-        let whole = || vec![(base, lines.to_vec())];
+        let whole = || {
+            let begins = lines.first().map_or(&[][..], |line| &line.points);
+            vec![(base.of(begins), lines.to_vec())]
+        };
         let Some(side) = &self.walls else {
             return whole();
         };
@@ -325,7 +344,11 @@ impl OnRegion {
                 .then(|| side.laid.colour(at, way))
                 .flatten()
         });
-        let runs = lay::runs(&samples, &side.filaments, spacing, Some(self.bare(base)));
+        let bare = lay::Bare {
+            at: base.at,
+            colours: &self.colours,
+        };
+        let runs = lay::runs(&samples, &side.filaments, spacing, Some(&bare));
         if runs.is_empty() {
             return whole();
         }
@@ -409,13 +432,22 @@ mod tests {
         }
     }
 
+    /// Bare in one filament wherever it is.
+    fn cut(own: &OnRegion, wall: ExtrusionPath) -> Vec<(usize, Vec<ExtrusionPath>)> {
+        let base = Base {
+            hidden: own.base,
+            at: &|_| own.base,
+        };
+        own.wall(&[wall], (0, 1.0), &base, |_| false)
+    }
+
     /// The filaments of its pieces, each with its part of the wall in
     /// quarters.
     fn pieces(own: &OnRegion, wall: ExtrusionPath) -> Vec<(usize, f64)> {
         let whole = wall.length_mm();
         let long =
             |lines: &[ExtrusionPath]| -> f64 { lines.iter().map(ExtrusionPath::length_mm).sum() };
-        let pieces: Vec<(usize, f64)> = (own.wall(&[wall], (0, 1.0), own.base, |_| false).iter())
+        let pieces: Vec<(usize, f64)> = (cut(own, wall).iter())
             .map(|(filament, lines)| (*filament, long(lines)))
             .collect();
         let sum: f64 = pieces.iter().map(|(_, long)| long).sum();
@@ -445,10 +477,10 @@ mod tests {
     #[test]
     fn pieces_of_a_wall_keep_its_way() {
         let own = round("");
-        let cut = own.wall(&[circle(10.0, false)], (0, 1.0), 1, |_| false);
-        assert!((cut.iter().flat_map(|(_, lines)| lines)).all(ExtrusionPath::keeps_way));
+        let laid = cut(&own, circle(10.0, false));
+        assert!((laid.iter().flat_map(|(_, lines)| lines)).all(ExtrusionPath::keeps_way));
         // What it all has in one filament is as it was.
-        let whole = own.wall(&[circle(5.0, true)], (0, 1.0), 1, |_| false);
+        let whole = cut(&own, circle(5.0, true));
         assert_eq!(whole.len(), 1);
     }
 }

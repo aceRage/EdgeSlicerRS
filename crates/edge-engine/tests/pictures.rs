@@ -66,7 +66,8 @@ struct Case<'a> {
     part: &'a [(&'a str, &'a str)],
     /// Where the copies of the block stand, in the file's own way.
     items: &'a [&'a str],
-    /// The mark of the paint on all of the block.
+    /// The mark of the paint on all of the block, or those its triangles have
+    /// in turns.
     paint: &'a str,
     /// What the print is set to.
     set: &'a str,
@@ -161,11 +162,11 @@ impl Case<'_> {
             write!(mesh, r#"<vertex x="{x}" y="{y}" z="{z}"/>"#).unwrap();
         }
         mesh += "</vertices><triangles>";
-        let paint = match self.paint {
-            "" => String::new(),
-            mark => format!(r#" paint_color="{mark}""#),
-        };
-        for [a, b, c] in sides {
+        for ([a, b, c], mark) in sides.into_iter().zip(self.paint.split(' ').cycle()) {
+            let paint = match mark {
+                "" => String::new(),
+                mark => format!(r#" paint_color="{mark}""#),
+            };
             write!(mesh, r#"<triangle v1="{a}" v2="{b}" v3="{c}"{paint}/>"#).unwrap();
         }
         mesh += "</triangles>";
@@ -449,6 +450,55 @@ fn paint_beside_the_picture_is_what_it_leaves_bare() {
     };
     let share = right(&lines, "Outer wall", wanted);
     assert!(share > 0.97, "{share}");
+}
+
+/// The window that lays a picture on a part paints the part in it too, a bit
+/// here and a bit there: the walls and the solid fill are laid round and over
+/// all of it at once, and not round each bit.
+#[test]
+fn a_part_painted_in_bits_is_laid_as_one() {
+    let (lines, _) = Case {
+        picture: &halves(),
+        line: "proj=0;axis=1;rs=3",
+        // One triangle of each side in the second, the other in the fourth.
+        paint: "8 1C",
+        ..Case::default()
+    }
+    .sliced();
+    let inside = |[x, y]: [f64; 2]| x.min(y) > 101.5 && x.max(y) < 110.5;
+    for line in &lines {
+        assert!(
+            !line.kind.ends_with("wall") || !inside(line.middle()),
+            "{line:?}"
+        );
+    }
+    let wanted = |[x, y]: [f64; 2]| match (y > 111.0, x < 106.0) {
+        (true, true) => Some(2),
+        (true, false) => Some(3),
+        (false, _) => None,
+    };
+    let walls: Vec<Line> = (lines.iter())
+        .filter(|line| line.kind == "Outer wall")
+        .cloned()
+        .collect();
+    let (back, others): (Vec<Line>, Vec<Line>) =
+        (walls.into_iter()).partition(|line| wanted(line.middle()).is_some());
+    let share = right(&back, "Outer wall", |at| wanted(at).unwrap());
+    assert!(share > 0.97, "{share}");
+    // What the picture leaves bare is in the paint of each place: in front
+    // there is more of the second the lower it is.
+    let front = |layer: usize, filament: usize| -> f64 {
+        (others.iter())
+            .filter(|line| line.middle()[1] < 101.0)
+            .filter(|line| line.layer == layer && line.filament == filament)
+            .map(Line::long)
+            .sum()
+    };
+    let high = lines.iter().map(|line| line.layer).max().unwrap();
+    assert!(front(2, 2) > 8.0 && front(2, 4) > 0.5, "{others:?}");
+    assert!(front(high - 1, 4) > 8.0 && front(high - 1, 2) > 0.5);
+    // What is not seen is in one.
+    assert_eq!(filaments(&lines, "Internal solid infill").len(), 1);
 }
 
 /// A part keeps the box and the turn the picture was laid on it with, told from

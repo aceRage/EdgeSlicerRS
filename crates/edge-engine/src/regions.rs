@@ -1252,13 +1252,30 @@ impl Regions {
     /// those of two parts where one has a picture, which lies on each its own
     /// way.
     pub(crate) fn turn_alike(&self, a: usize, b: usize) -> bool {
+        self.pictured(a) == self.pictured(b) && self.walls_turn_alike(a, b)
+    }
+
+    /// The same of their walls, which one picture lies on whatever the part is
+    /// painted in under it.
+    fn walls_turn_alike(&self, a: usize, b: usize) -> bool {
+        let part = |key: usize| self.pictured(key).map(|on| on.part);
         let gradient = |key: usize| {
             (self.features(key).used().iter())
                 .any(|filament| self.mixed.is_gradient(*filament) || self.split.contains(filament))
         };
         self.is_painted(a) == self.is_painted(b)
-            && self.pictured(a) == self.pictured(b)
+            && part(a) == part(b)
             && (self.home(a) == self.home(b) || !(gradient(a) || gradient(b)))
+    }
+
+    /// Whether one picture lies on the solid fill of both regions, which may
+    /// be painted in different filaments under it.
+    pub(crate) fn one_picture_on_solid(&self, a: usize, b: usize) -> bool {
+        let solid = self.laid(a).solid;
+        self.pictures.contains(&solid)
+            && solid == self.laid(b).solid
+            && self.pictured(a).is_some()
+            && self.walls_turn_alike(a, b)
     }
 
     /// Whether filaments print with settings of their nozzle's own.
@@ -2075,7 +2092,7 @@ pub(crate) fn wall_groups(
         used[a] == used[b]
             && !alone(a)
             && !alone(b)
-            && regions.turn_alike(keys[a], keys[b])
+            && regions.walls_turn_alike(keys[a], keys[b])
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
