@@ -12,6 +12,8 @@ pub(crate) type Polys = Vec<ExPolygon>;
 /// code offsets with. ClipperLib takes no limit under 2, so a square corner
 /// stays square.
 pub(crate) const MITER: Join = Join::Miter { limit: 2.0 };
+/// A unit in mm (`SCALING_FACTOR`).
+pub(crate) const UNIT: f64 = 0.000_001;
 /// The reference's `ApplySafetyOffset::Yes`: the clip grown by 10 units.
 pub(crate) const SAFETY: Coord = 10;
 
@@ -139,6 +141,18 @@ pub(crate) fn offset(
         return Ok(Vec::new());
     }
     Ok(edge_clip::offset(regions, delta, join)?)
+}
+
+/// Regions grown by so many mm. The distance is cut to a float and not to a
+/// whole unit, as the reference has it (`offset_ex(…, scale_(…))`): branches
+/// are set along such outlines, and which of them join hangs on their last
+/// digit.
+pub(crate) fn grown(regions: &[ExPolygon], by: f64, join: Join) -> Result<Polys, SupportError> {
+    if regions.is_empty() {
+        return Ok(Polys::new());
+    }
+    let by = f64::from((by / UNIT) as f32);
+    Ok(edge_clip::offset_by(regions, by, join)?)
 }
 
 /// `polygons_simplify`: Douglas-Peucker to `tolerance` on every ring, the
@@ -301,42 +315,52 @@ pub(crate) fn contains(regions: &[ExPolygon], point: Point2) -> bool {
 }
 
 /// The nearest point on the outlines of `regions` to `from`, if any
-/// (TreeSupport3D.cpp `move_inside` with no distance).
+/// (TreeSupport3D.cpp `move_inside` with no distance). Each ring is gone
+/// round as there, from the edge that closes it: of two places as near,
+/// which a part that is the same on both sides has, the first is taken.
 pub(crate) fn nearest_on_outline(regions: &[ExPolygon], from: Point2) -> Option<Point2> {
+    let to = |a: Point2, b: Point2| (i128::from(b.x - a.x), i128::from(b.y - a.y));
+    let dot = |a: (i128, i128), b: (i128, i128)| a.0 * b.0 + a.1 * b.1;
     let mut best: Option<(i128, Point2)> = None;
     for ring in regions.iter().flat_map(ExPolygon::rings) {
-        let points = &ring.points;
-        if points.len() < 2 {
+        let [.., mut before, mut start] = ring.points[..] else {
             continue;
-        }
-        for index in 0..points.len() {
-            let a = points[index];
-            let b = points[(index + 1) % points.len()];
-            let (abx, aby) = (i128::from(b.x - a.x), i128::from(b.y - a.y));
-            let (apx, apy) = (i128::from(from.x - a.x), i128::from(from.y - a.y));
-            let length2 = abx * abx + aby * aby;
-            let foot = if length2 == 0 {
-                a
-            } else {
-                let dot = abx * apx + aby * apy;
-                if dot <= 0 {
-                    a
-                } else if dot >= length2 {
-                    b
-                } else {
-                    let t = dot as f64 / length2 as f64;
-                    Point2 {
-                        x: a.x + (abx as f64 * t) as Coord,
-                        y: a.y + (aby as f64 * t) as Coord,
-                    }
-                }
-            };
-            let (dx, dy) = (i128::from(foot.x - from.x), i128::from(foot.y - from.y));
-            let distance2 = dx * dx + dy * dy;
-            if best.is_none_or(|(least, _)| distance2 < least) {
-                best = Some((distance2, foot));
+        };
+        let edge = to(before, start);
+        // Whether `from` lies past the end of the edge before this one.
+        let mut past = dot(edge, to(before, from)) >= dot(edge, edge);
+        for &end in &ring.points {
+            let edge = to(start, end);
+            let length2 = dot(edge, edge);
+            if length2 == 0 {
+                start = end;
+                continue;
             }
+            let along = dot(edge, to(start, from));
+            let foot = if along <= 0 {
+                // A corner counts where the edges on both sides of it end
+                // short of `from`.
+                past.then_some(start)
+            } else if along >= length2 {
+                None
+            } else {
+                let t = along as f64 / length2 as f64;
+                Some(Point2 {
+                    x: start.x + (edge.0 as f64 * t) as Coord,
+                    y: start.y + (edge.1 as f64 * t) as Coord,
+                })
+            };
+            past = along >= length2;
+            if let Some(foot) = foot {
+                let away = to(foot, from);
+                let distance2 = dot(away, away);
+                if best.is_none_or(|(least, _)| distance2 < least) {
+                    best = Some((distance2, foot));
+                }
+            }
+            (before, start) = (start, end);
         }
+        let _ = before;
     }
     best.map(|(_, point)| point)
 }
@@ -385,6 +409,33 @@ mod tests {
             MITER,
         );
         assert!((area(&grown.unwrap()) / 1e12 - 36.0).abs() < 1e-6);
+    }
+
+    /// Of two places as near the first is taken, from the edge that closes
+    /// the ring on (`move_inside`).
+    #[test]
+    fn the_nearest_place_on_an_outline_is_the_first_of_those_as_near() {
+        let around = [square(-2.0, -2.0, 2.0, 2.0)];
+        let nearest = |x: f64, y: f64| nearest_on_outline(&around, Point2::from_mm(x, y)).unwrap();
+        assert_eq!(nearest(0.0, 0.0), Point2::from_mm(-2.0, 0.0));
+        assert_eq!(nearest(1.0, 1.0), Point2::from_mm(2.0, 1.0));
+        assert_eq!(nearest(3.0, 0.5), Point2::from_mm(2.0, 0.5));
+        assert_eq!(nearest(3.0, 4.0), Point2::from_mm(2.0, 2.0));
+        assert_eq!(nearest_on_outline(&[], Point2::from_mm(1.0, 1.0)), None);
+    }
+
+    /// A distance is no whole number of units.
+    #[test]
+    fn regions_grow_by_parts_of_a_unit() {
+        let corners = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+        let diamond = [ExPolygon {
+            contour: Polygon {
+                points: corners.map(|(x, y)| Point2::from_mm(x, y)).to_vec(),
+            },
+            holes: Vec::new(),
+        }];
+        let far = |by: f64| extent(&grown(&diamond, by, MITER).unwrap()).unwrap()[2];
+        assert_eq!((far(0.000_001), far(0.000_001_4)), (1_000_001, 1_000_002));
     }
 
     #[test]

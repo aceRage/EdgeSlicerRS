@@ -13,6 +13,9 @@ pub struct Placement {
     /// Where the middle of the object's box stands for this copy, in
     /// coordinate units from the project's origin (`PrintInstance::shift`).
     pub shift: [i64; 2],
+    /// How far that box reaches across the bed, in coordinate units
+    /// (`PrintObject::size`).
+    pub size: [i64; 2],
     /// For each of the object's parts, in its order: the part's mesh
     /// about the middle of its own box, and its map from there to the
     /// object's frame of cutting (`trafo_centered() * volume matrix`).
@@ -132,9 +135,11 @@ pub fn placement(object: &Object, instance: &Instance) -> Placement {
             }
         }
     }
+    let mut size = [0, 0];
     let middle = if lo[0] > hi[0] {
         [0, 0]
     } else {
+        let (mut wide, mut deep) = (hi[0] - lo[0], hi[1] - lo[1]);
         let (mut x, mut y) = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5);
         // How far this copy is turned about Z from the first: the turn
         // that takes the first's linear map to this one's. Copies that
@@ -149,8 +154,12 @@ pub fn placement(object: &Object, instance: &Instance) -> Placement {
             if angle.abs() > 1e-4 {
                 let (sin, cos) = angle.sin_cos();
                 (x, y) = (cos * x - sin * y, sin * x + cos * y);
+                // The box round the turned box (`BoundingBoxf3::transformed`).
+                let (cos, sin) = (cos.abs(), sin.abs());
+                (wide, deep) = (cos * wide + sin * deep, sin * wide + cos * deep);
             }
         }
+        size = [new_scale(wide), new_scale(deep)];
         [new_scale(x), new_scale(y)]
     };
     // The copy's map without its offset across the bed, then the middle
@@ -170,6 +179,7 @@ pub fn placement(object: &Object, instance: &Instance) -> Placement {
             new_scale(offset[0]) + middle[0],
             new_scale(offset[1]) + middle[1],
         ],
+        size,
         parts,
     }
 }

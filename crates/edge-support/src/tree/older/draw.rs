@@ -6,12 +6,14 @@ use edge_clip::Join;
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use rayon::prelude::*;
 
-use super::super::geometry::{Polys, area, diff, extent, intersection, offset, simplify, union};
+use super::super::geometry::{
+    Polys, SAFETY, area, closed_line, diff, extent, grown, intersection, offset, union,
+};
 use super::contacts::lie;
-use super::nodes::{Node, Nodes, Rules};
-use super::space::Space;
+use super::nodes::{Node, Nodes, Rules, crosses};
+use super::space::{Space, along, apart, simplified, within};
 use crate::raft::spread_out;
-use crate::{Job, NEIGHBOUR_GAP, SupportError};
+use crate::{Job, NEIGHBOUR_GAP, SupportError, top_of};
 
 /// The supports of one layer.
 #[derive(Clone, Default)]
@@ -29,6 +31,15 @@ pub(super) struct Drawn {
     pub not_woven: Polys,
 }
 
+impl Drawn {
+    fn is_empty(&self) -> bool {
+        self.base.is_empty()
+            && self.roofs.is_empty()
+            && self.lowest_roofs.is_empty()
+            && self.floors.is_empty()
+    }
+}
+
 /// One island of a support's body.
 #[derive(Clone, Default)]
 pub(super) struct Body {
@@ -39,10 +50,38 @@ pub(super) struct Body {
     pub leans: bool,
 }
 
+/// Whether one of some areas lies over a body or only touches it along an
+/// edge (`ExPolygon::overlaps`): one the dense layers were cut out of has
+/// their branches beside it, and is as much a part of them.
+pub(super) fn meets(own: &ExPolygon, areas: &[ExPolygon]) -> Result<bool, SupportError> {
+    let Some(first) = own.contour.points.first() else {
+        return Ok(false);
+    };
+    let one = std::slice::from_ref(own);
+    let Some([x0, y0, x1, y1]) = extent(one) else {
+        return Ok(false);
+    };
+    let near = areas.iter().filter(|area| {
+        extent(std::slice::from_ref(area))
+            .is_some_and(|[a, b, c, d]| a <= x1 && c >= x0 && b <= y1 && d >= y0)
+    });
+    for area in near {
+        let rings: Vec<Vec<Point2>> = area.rings().map(closed_line).collect();
+        if within(std::slice::from_ref(area), *first)
+            || !edge_clip::clip_lines(&rings, one)?.is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The width a branch's foot reaches on the bed at the least and the most,
 /// in mm (`MIN_BRANCH_RADIUS_FIRST_LAYER`, `MAX_BRANCH_RADIUS_FIRST_LAYER`).
 const FOOT: (f64, f64) = (2.0, 12.0);
 const EPSILON: f64 = 1e-4;
+/// A unit in mm.
+const UNIT: f64 = 0.000_001;
 
 /// Draws every layer. `slices` are the part's own.
 pub(super) fn draw(
@@ -60,16 +99,24 @@ pub(super) fn draw(
     } else {
         Outline::Round
     };
-    // What of the part another layer does not cover: where a support may
-    // stand on it.
+    // What of the part a support may stand on: its tops, and all of its
+    // first layer, which on the bed is a bottom that hangs over nothing
+    // (`contact_surfaces`, of `stTop` and `stBottom`).
+    let wall_width = job.settings.wall_width(job.layer_height)?;
+    let on_bed = job.raft.is_none() || job.settings.top_z_distance <= 0.0;
     let stands: Vec<Polys> = if job.settings.on_build_plate_only {
         vec![Polys::new(); slices.len()]
     } else {
         (0..slices.len())
             .into_par_iter()
-            .map(|layer| match slices.get(layer + 1) {
-                Some(over) => diff(slices[layer], over),
-                None => Ok(slices[layer].to_vec()),
+            .map(|layer| {
+                if layer == 0 && on_bed {
+                    return Ok(slices[layer].to_vec());
+                }
+                let next = |at: Option<usize>| at.and_then(|at| slices.get(at)).copied();
+                let under = next(layer.checked_sub(1)).unwrap_or_default();
+                let over = next(Some(layer + 1)).unwrap_or_default();
+                top_of(slices[layer], under, over, wall_width)
             })
             .collect::<Result<_, _>>()?
     };
@@ -117,7 +164,7 @@ impl Layer<'_> {
         stands: &[Polys],
     ) -> Result<Drawn, SupportError> {
         let settings = self.job.settings;
-        let width = scaled(self.rules.line_width);
+        let width = self.rules.line_width;
         let near = self.collision(false)?;
         let near_tail = self.collision(true)?;
         let on_bed = self.layer == 0;
@@ -127,7 +174,7 @@ impl Layer<'_> {
             if overhang.contour.points.len() > 100 || overhang.holes.len() > 1 {
                 Ok(own.to_vec())
             } else {
-                offset(own, scaled(settings.xy_distance), Join::MITER)
+                grown(own, settings.xy_distance, Join::MITER)
             }
         };
         let (mut base, mut roofs, mut lowest, mut gaps) =
@@ -165,11 +212,16 @@ impl Layer<'_> {
                 leaning.extend(area.iter().cloned());
             }
             if woven.is_some() {
-                // A deeper one's area can reach over a neighbour's topmost.
-                if node.sharp_tail || node.over < 0 || (node.roofs > 0 && node.over == 0) {
+                // A deeper one's area can reach over a neighbour's topmost. An
+                // area that took in branches is as deep as its dense layers
+                // say, not as far down as the branches are.
+                let depth = settings
+                    .interface_top_layers
+                    .saturating_sub(usize::try_from(node.roofs).unwrap_or(0));
+                if node.sharp_tail || node.over < 0 || (node.roofs > 0 && depth == 0) {
                     not_woven.extend(area.iter().cloned());
                 } else if node.roofs > 0
-                    && let Some(own) = under_top.get_mut(node.over as usize - 1)
+                    && let Some(own) = under_top.get_mut(depth - 1)
                 {
                     own.extend(area.iter().cloned());
                 }
@@ -196,12 +248,11 @@ impl Layer<'_> {
             if areas.is_empty() {
                 return Ok(Polys::new());
             }
-            let grown = offset(&union(areas)?, width, Join::MITER)?;
-            offset(&grown, -width, Join::MITER)
+            grown(&grown(areas, width, Join::MITER)?, -width, Join::MITER)
         };
         let roofs = self.on_bed(diff(&joined(&roofs)?, off)?)?;
         let lowest = if over_part {
-            diff(&joined(&lowest)?, &offset(off, width / 2, Join::MITER)?)?
+            diff(&joined(&lowest)?, &grown(off, width / 2.0, Join::MITER)?)?
         } else {
             diff(&joined(&lowest)?, off)?
         };
@@ -213,7 +264,7 @@ impl Layer<'_> {
             .collect();
         let mut base = self.on_bed(diff(&base, &dense)?)?;
         if matches!(outline, Outline::Square(_)) {
-            base = simplify(&base, width / 2)?;
+            base = simplified(&base, scaled(width / 2.0))?;
         }
         let (mut base, floors) = self.over_part(base, stands)?;
         if on_bed
@@ -229,7 +280,7 @@ impl Layer<'_> {
             under.extend(offset(
                 self.slices[layer],
                 scaled(NEIGHBOUR_GAP),
-                Join::MITER,
+                Join::Square,
             )?);
         }
         let mut base = diff(&diff(&base, &under)?, self.slices[self.layer])?;
@@ -256,15 +307,12 @@ impl Layer<'_> {
             {
                 let bottom = over - height;
                 if bottom >= top - EPSILON && bottom <= top + gap {
-                    let by = scaled(settings.xy_distance) + width;
-                    not_woven.extend(offset(slice, by, Join::MITER)?);
+                    let by = settings.xy_distance + width;
+                    not_woven.extend(grown(slice, by, Join::MITER)?);
                 }
             }
             not_woven = union(&not_woven)?;
         }
-        let meets = |own: &ExPolygon, areas: &Polys| -> Result<bool, SupportError> {
-            Ok(!intersection(std::slice::from_ref(own), areas)?.is_empty())
-        };
         Ok(Drawn {
             base: base
                 .into_iter()
@@ -297,27 +345,25 @@ impl Layer<'_> {
     /// also kept from the layers above within it.
     fn collision(&self, tail: bool) -> Result<Polys, SupportError> {
         let settings = self.job.settings;
-        let gap = settings.top_z_distance;
+        // A float in the reference, as is what it adds up below.
+        let gap = settings.top_z_distance as f32;
         let apart = if tail {
-            gap
+            f64::from(gap)
         } else if self.layer == 0 {
             settings.first_layer_gap
         } else {
             settings.xy_distance
         };
-        let mut near = offset(&self.space.outlines[self.layer], scaled(apart), Join::MITER)?;
-        let mut over = 0.0;
-        if gap > EPSILON {
+        let mut near = grown(&self.space.outlines[self.layer], apart, Join::MITER)?;
+        let mut over = 0.0f32;
+        if f64::from(gap) > EPSILON {
             for layer in self.layer + 1..self.space.outlines.len() {
-                over += self.rules.heights[layer];
-                if over > gap + EPSILON {
+                over = (f64::from(over) + self.rules.heights[layer]) as f32;
+                if over > gap {
                     break;
                 }
-                near.extend(offset(
-                    &self.space.outlines[layer],
-                    scaled(gap),
-                    Join::MITER,
-                )?);
+                let outline = &self.space.outlines[layer];
+                near.extend(grown(outline, f64::from(gap), Join::MITER)?);
             }
         }
         union(&near)
@@ -326,29 +372,34 @@ impl Layer<'_> {
     /// A branch where it passes the layer: longer the way it leans, and
     /// wider where it stands on the bed.
     fn branch(&self, node: &Node, outline: Outline) -> Result<Polys, SupportError> {
-        let radius = scaled(node.radius) as f64;
+        let own = self.rules.base_radius / UNIT;
+        let scale = node.radius / self.rules.base_radius;
         let (x, y) = (
-            node.movement.x as f64 / radius,
-            node.movement.y as f64 / radius,
+            node.movement.x as f64 / (scale * own),
+            node.movement.y as f64 / (scale * own),
         );
         let (count, turn) = match outline {
             Outline::Round => (100, 0.0),
             Outline::Square(angle) => (4, std::f64::consts::FRAC_PI_4 + angle),
         };
-        let leans = count > 4 && x.abs() > 0.001 && y.abs() > 0.001;
-        let by = if leans {
-            0.5 / (0.01 + x.hypot(y))
-        } else {
-            0.0
-        };
+        let leans = (count > 4 && x.abs() > 0.001 && y.abs() > 0.001)
+            .then(|| 0.5 / (0.01 + (x * x + y * y).sqrt()));
+        // A circle of the least radius, its corners in whole units, made as
+        // large as this branch is there.
         let points = (0..count)
             .map(|at| {
-                let (sin, cos) =
-                    (f64::from(at) / f64::from(count) * std::f64::consts::TAU + turn).sin_cos();
-                let along = (x * cos + y * sin) * by;
+                let turned = f64::from(at) / f64::from(count) * std::f64::consts::TAU + turn;
+                let (a, b) = ((turned.cos() * own).round(), (turned.sin() * own).round());
+                let (a, b) = match leans {
+                    Some(by) => (
+                        (scale * (1.0 + x * x * by) * a + scale * (x * y * by) * b).round(),
+                        (scale * (x * y * by) * a + scale * (1.0 + y * y * by) * b).round(),
+                    ),
+                    None => ((a * scale).round(), (b * scale).round()),
+                };
                 Point2 {
-                    x: node.position.x + (radius * (cos + x * along)) as Coord,
-                    y: node.position.y + (radius * (sin + y * along)) as Coord,
+                    x: node.position.x + a as Coord,
+                    y: node.position.y + b as Coord,
                 }
             })
             .collect();
@@ -365,7 +416,7 @@ impl Layer<'_> {
         } else {
             settings.tree_brim_width
         };
-        offset(&circle, scaled(brim), Join::MITER)
+        grown(&circle, brim, Join::MITER)
     }
 
     /// Leaves the gap over what of the part a support stands on, and makes
@@ -391,7 +442,7 @@ impl Layer<'_> {
                 base = diff(&base, stands)?;
             } else if from < gap + dense - EPSILON {
                 let floor = intersection(&base, stands)?;
-                base = diff(&base, &floor)?;
+                base = diff(&base, &offset(&floor, SAFETY, Join::MITER)?)?;
                 floors.extend(floor);
             }
         }
@@ -425,49 +476,229 @@ impl Layer<'_> {
 
 /// Has walls under the walls of a hollow body's holes: a hole over a layer
 /// that has none there goes on down in it, a quarter of a line wider all
-/// round on each, until it meets the outside (`draw_circles`, "move the
-/// holes to contour so they can be well supported").
+/// round on each and half a line towards an outline that passes through it,
+/// until it meets one (`draw_circles`, "move the holes to contour so they
+/// can be well supported"). From there it goes on the way it went, half a
+/// line narrower on each layer, for no more than [`KEPT`].
 ///
-/// The reference means to move it to the nearest outline as well, but reads
-/// where that is only where the two already meet, so there it does not
-/// move either.
-pub(super) fn hold_holes(layers: &mut [Drawn], width: f64) -> Result<(), SupportError> {
+/// Then the lowest dense layer inside such a hole is made as large as it
+/// (`expand the interface`), clear of the part and of the other dense
+/// layers.
+pub(super) fn hold_holes(
+    layers: &mut [Drawn],
+    space: &Space,
+    width: f64,
+) -> Result<(), SupportError> {
+    // How each hole that was made here goes on, by the body it is in.
+    let mut made: Vec<Vec<Option<Going>>> = Vec::new();
     for layer in (1..layers.len()).rev() {
         let (under, over) = layers.split_at_mut(layer);
-        let Some(under) = under.iter_mut().rev().find(|under| !under.base.is_empty()) else {
+        let own = &mut over[0];
+        if own.is_empty() {
+            continue;
+        }
+        let Some(under) = under.iter_mut().rev().find(|under| !under.is_empty()) else {
             break;
         };
-        for hole in over[0].base.iter().flat_map(|body| &body.area.holes) {
-            let mut points = hole.points.clone();
-            points.reverse();
-            let hole = [ExPolygon {
-                contour: Polygon { points },
-                holes: Vec::new(),
-            }];
-            for at in 0..under.base.len() {
-                let body = std::slice::from_ref(&under.base[at].area);
-                if !diff(&hole, body)?.is_empty() {
-                    continue;
-                }
-                let wider = offset(&hole, scaled(width / 4.0), Join::Square)?;
-                let left = diff(body, &wider)?;
-                let body = under.base.remove(at);
-                under.base.extend(left.into_iter().map(|area| Body {
-                    area,
-                    ..body.clone()
-                }));
-                break;
+        let mut next: Vec<Vec<Option<Going>>> = (under.base.iter())
+            .map(|body| vec![None; body.area.holes.len()])
+            .collect();
+        for (at, body) in own.base.iter().enumerate() {
+            for (index, hole) in body.area.holes.iter().enumerate() {
+                let going = made.get(at).and_then(|of| of.get(index)).copied().flatten();
+                go_on(hole, going, &mut under.base, &mut next, width)?;
+                fill(hole, &mut own.lowest_roofs, |areas| {
+                    diff(&diff(areas, &space.collision(0.0, layer)?)?, &own.roofs)
+                })?;
             }
         }
+        made = next;
     }
     Ok(())
 }
 
-/// The largest of some regions alone (`avoid_object_remove_extra_small_parts`).
-fn largest(regions: Polys) -> Polys {
-    let size = |region: &ExPolygon| area(std::slice::from_ref(region));
-    (regions.into_iter())
-        .max_by(|a, b| size(a).total_cmp(&size(b)))
-        .into_iter()
-        .collect()
+/// For how many layers a hole goes on after it met an outline.
+const KEPT: usize = 25;
+
+/// How a hole goes on in the layers under it: for how many, by how much
+/// aside on each, and the point of it that was furthest from an outline.
+#[derive(Clone, Copy)]
+struct Going {
+    left: usize,
+    aside: Point2,
+    far: Point2,
+}
+
+/// Makes the hole under `hole` in the first of `bodies` that takes it.
+fn go_on(
+    hole: &Polygon,
+    going: Option<Going>,
+    bodies: &mut [Body],
+    next: &mut [Vec<Option<Going>>],
+    width: f64,
+) -> Result<(), SupportError> {
+    let Some(&first) = hole.points.first() else {
+        return Ok(());
+    };
+    let aside = |by: Point2| Polygon {
+        points: (hole.points.iter())
+            .map(|p| Point2 {
+                x: p.x + by.x,
+                y: p.y + by.y,
+            })
+            .collect(),
+    };
+    for (body, next) in bodies.iter_mut().zip(next) {
+        let whole = |point: Point2| {
+            let contour = ExPolygon {
+                contour: body.area.contour.clone(),
+                holes: Vec::new(),
+            };
+            within(&[contour], point)
+        };
+        let clear = match whole(first) {
+            true => clear_of(hole, &body.area)?,
+            false => None,
+        };
+        let (into, by) = if let Some((from, to, far)) = clear {
+            let towards = Point2 {
+                x: to.x - from.x,
+                y: to.y - from.y,
+            };
+            let aside = along(towards, width / 2.0);
+            let left = KEPT;
+            (Going { left, aside, far }, width / 4.0)
+        } else if let Some(going) = going.filter(|going| going.left > 0 && whole(going.far)) {
+            let far = Point2 {
+                x: going.far.x + going.aside.x * 2,
+                y: going.far.y + going.aside.y * 2,
+            };
+            let left = going.left - 1;
+            (Going { left, far, ..going }, -width / 2.0)
+        } else {
+            continue;
+        };
+        let mut moved = aside(into.aside);
+        moved.points.reverse();
+        let moved = [ExPolygon {
+            contour: moved,
+            holes: Vec::new(),
+        }];
+        if let Some(mut wider) = grown(&moved, by, Join::Square)?.into_iter().next() {
+            wider.contour.points.reverse();
+            body.area.holes.push(wider.contour);
+            next.push(Some(into));
+        }
+        break;
+    }
+    Ok(())
+}
+
+/// Whether no outline of `area` passes through `hole` with a corner near one
+/// of the hole's (`intersects_contour`). Then: the corner of the hole that
+/// is nearest to one of the outlines', that one, and the hole's furthest
+/// from any; all at the origin where none passes through it at all.
+fn clear_of(
+    hole: &Polygon,
+    area: &ExPolygon,
+) -> Result<Option<(Point2, Point2, Point2)>, SupportError> {
+    let mut within = hole.clone();
+    within.points.reverse();
+    let within = [ExPolygon {
+        contour: within,
+        holes: Vec::new(),
+    }];
+    let zero = Point2 { x: 0, y: 0 };
+    let passes = area.rings().any(|ring| {
+        let points = &ring.points;
+        (0..points.len()).any(|at| crosses(&within, points[at], points[(at + 1) % points.len()]))
+    });
+    if !passes {
+        return Ok(Some((zero, zero, zero)));
+    }
+    let (mut near, mut far) = ((f32::MAX, zero, zero), (0.0f32, zero));
+    for &from in &hole.points {
+        for ring in area.rings() {
+            let Some((off, to)) = (ring.points.iter())
+                .map(|&to| (apart(from, to).powi(2), to))
+                .reduce(|best, next| if next.0 < best.0 { next } else { best })
+            else {
+                continue;
+            };
+            if off < f64::from(near.0) {
+                near = (off as f32, from, to);
+            }
+            if off > f64::from(far.0) {
+                far = (off as f32, from);
+            }
+            if off < MEETS * MEETS {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some((near.1, near.2, far.1)))
+}
+
+/// How near two corners are where a hole meets an outline, in mm.
+const MEETS: f64 = 0.1;
+
+/// Makes the first of the `dense` areas that lies in `hole` as large as it,
+/// `trimmed` and clear of the others.
+///
+/// Not as the reference, which goes on with whichever piece the trimming
+/// leaves first: in a hole round the whole part that is where another dense
+/// area lies, which is then laid twice, and nothing where this one was.
+fn fill(
+    hole: &Polygon,
+    dense: &mut Polys,
+    trimmed: impl Fn(&[ExPolygon]) -> Result<Polys, SupportError>,
+) -> Result<(), SupportError> {
+    let mut whole = hole.clone();
+    whole.points.reverse();
+    let whole = [ExPolygon {
+        contour: whole,
+        holes: Vec::new(),
+    }];
+    let inside = |area: &ExPolygon| (area.contour.points.iter()).all(|p| within(&whole, *p));
+    let Some(at) = dense.iter().position(inside) else {
+        return Ok(());
+    };
+    let own = dense.swap_remove(at);
+    let filled = ExPolygon {
+        contour: own.contour.clone(),
+        holes: Vec::new(),
+    };
+    let both = union(&[filled, whole[0].clone()])?;
+    let wider = both.into_iter().next().map(|both| ExPolygon {
+        contour: both.contour,
+        holes: own.holes.clone(),
+    });
+    let mut most = (0.0, own.clone());
+    for piece in diff(&trimmed(wider.as_slice())?, dense)? {
+        let kept = area(&intersection(
+            std::slice::from_ref(&piece),
+            std::slice::from_ref(&own),
+        )?);
+        if kept > most.0 {
+            most = (kept, piece);
+        }
+    }
+    dense.push(most.1);
+    let last = dense.len() - 1;
+    dense.swap(at, last);
+    Ok(())
+}
+
+/// The largest of some regions alone, the first of those as large
+/// (`avoid_object_remove_extra_small_parts`).
+pub(super) fn largest(regions: Polys) -> Polys {
+    let mut most = 0.0f32;
+    let mut found = None;
+    for region in regions {
+        let size = area(std::slice::from_ref(&region));
+        if size > f64::from(most) {
+            (most, found) = (size as f32, Some(region));
+        }
+    }
+    found.into_iter().collect()
 }

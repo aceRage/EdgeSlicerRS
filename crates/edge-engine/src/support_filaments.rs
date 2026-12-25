@@ -15,7 +15,8 @@ use edge_support::Nozzle;
 
 use crate::flush_into_support::Taken;
 
-/// Takes the filament each line is asked to be laid in off the lines
+/// Takes the filament each line is asked to be laid in off the lines, and
+/// nothing else their part numbers say
 /// (`edge_support::generate_with`), those above `count` the first, as the
 /// reference has it (PrintObject.cpp `clamp_exturder_to_default`). The
 /// body's stripes in woven layers are asked for in `woven` where no
@@ -29,12 +30,15 @@ pub(crate) fn taken(
     (supports.iter_mut())
         .map(|lines| {
             (lines.iter_mut())
-                .map(|line| match std::mem::take(&mut line.part) {
-                    edge_support::WOVEN => woven,
-                    asked => match edge_support::made_for(asked) {
-                        Some((own, planned)) => usize::from(planned) * own as usize,
-                        None => asked as usize,
-                    },
+                .map(|line| {
+                    let round = edge_support::round(line.part);
+                    match std::mem::replace(&mut line.part, round) {
+                        edge_support::WOVEN => woven,
+                        asked => match edge_support::made_for(asked) {
+                            Some((own, planned)) => usize::from(planned) * own as usize,
+                            None => (asked & !round) as usize,
+                        },
+                    }
                 })
                 .map(|asked| match asked {
                     beyond if beyond > count => 1,
@@ -466,6 +470,21 @@ mod tests {
             weaves_with(&plate, [1, 2], crate::Names::default()).unwrap(),
             0
         );
+    }
+
+    /// A line that may begin anywhere still may once its filament is known.
+    #[test]
+    fn a_line_that_goes_round_still_does() {
+        let round = ExtrusionPath::ROUND;
+        let mut lines = vec![vec![
+            line(Role::Support, round),
+            line(Role::SupportInterface, round | 2),
+            line(Role::SupportInterface, 2),
+        ]];
+        assert_eq!(taken(&mut lines, 4, 0), [[0, 2, 2]]);
+        let parts: Vec<u32> = lines[0].iter().map(|line| line.part).collect();
+        assert_eq!(parts, [round, round, 0]);
+        assert!(lines[0][1].goes_round() && !lines[0][2].goes_round());
     }
 
     fn lean(own: usize, others: &[usize]) -> Option<Lean> {

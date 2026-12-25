@@ -110,7 +110,7 @@ impl Line {
     pub(crate) fn ask(&self, lines: &mut [ExtrusionPath]) {
         if let Some(filament) = self.filament {
             for line in lines {
-                line.part = filament | self.mark;
+                line.part = filament | self.mark | crate::round(line.part);
             }
         }
     }

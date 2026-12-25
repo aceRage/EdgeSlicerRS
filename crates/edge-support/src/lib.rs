@@ -475,6 +475,9 @@ pub struct Annotations {
     /// The parts whose dense layers have settings of their own, first those
     /// that go by the object's; none where all do.
     pub groups: Vec<PartGroup>,
+    /// How far the part's model reaches along the bed, which may be further
+    /// than any of its layers does (`PrintObject::size`), where known.
+    pub size: Option<Point2>,
 }
 
 impl Annotations {
@@ -514,7 +517,7 @@ impl Annotations {
 
 /// The filament of a line that any will do for, whatever its object asks
 /// for, until [`generate_with`] has given the others the object's.
-const ANY: u32 = u32::MAX;
+const ANY: u32 = 1 << 26;
 
 /// The filament of a woven stripe of the body's ([`Interlock`]) where none
 /// is chosen for it: one the part is printed in, other than the dense
@@ -528,6 +531,16 @@ const LEANS: u32 = 1 << 30;
 /// And, on nozzles of two sizes, a body stripe of a woven layer.
 const STRIPE: u32 = 1 << 28;
 
+/// What says of a line's `part` that it goes round
+/// ([`ExtrusionPath::ROUND`]), whatever filament it is asked for.
+pub fn round(part: u32) -> u32 {
+    if part < 2 * LEANS {
+        part & ExtrusionPath::ROUND
+    } else {
+        0
+    }
+}
+
 /// The filament a line of `part` is made for where, on nozzles of two
 /// sizes, none is chosen for it, and whether that one has to lay it: it
 /// has where a slab or a dense layer was planned for its nozzle. Else any
@@ -537,6 +550,7 @@ pub fn made_for(part: u32) -> Option<(u32, bool)> {
     if part >= 2 * LEANS {
         return None;
     }
+    let part = part & !ExtrusionPath::ROUND;
     let own = part & !(LEANS | PLANNED | STRIPE);
     (own != part).then_some((own, part & PLANNED != 0))
 }
@@ -555,6 +569,7 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     blocking_volumes: Vec::new(),
     bridges: Vec::new(),
     groups: Vec::new(),
+    size: None,
 };
 
 /// [`generate`], with support enforcers and blockers and parts that have
@@ -632,9 +647,13 @@ pub fn generate_with(
             .collect()
     };
     let annotations = if annotations.is_empty() {
-        Annotations::default()
+        Annotations {
+            size: annotations.size,
+            ..Annotations::default()
+        }
     } else {
         Annotations {
+            size: annotations.size,
             enforcers: shift(&annotations.enforcers),
             blockers: shift(&annotations.blockers),
             blocking_volumes: shift(&annotations.blocking_volumes),
@@ -681,13 +700,14 @@ pub fn generate_with(
         moved_nozzles.as_ref(),
     )?;
     for path in supports.lines.iter_mut().flatten() {
-        if path.part == 0 {
-            path.part = match path.role {
+        let round = round(path.part);
+        if path.part == round {
+            path.part |= match path.role {
                 Role::SupportInterface | Role::SupportIroning => settings.interface_filament,
                 _ => settings.filament,
             } as u32;
-        } else if path.part == ANY {
-            path.part = 0;
+        } else if path.part == ANY | round {
+            path.part = round;
         }
         // A stripe of the body's in whichever filament is in use: not in the
         // dense layers', which may be all its layer has.
@@ -1537,10 +1557,10 @@ fn normal(
                 let spacing = flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
                 raft::sheathed(
                     &body,
-                    spacing,
-                    settings.angle + 90.0,
+                    (spacing, settings.angle + 90.0),
                     &flow,
                     Laid::Swept,
+                    true,
                     &mut paths,
                 )?;
                 line.ask(&mut paths);
@@ -1667,7 +1687,7 @@ fn normal(
                     // Within walls the reference lays them as any straight
                     // fill (SupportParameters.hpp, `base_fill_pattern`).
                     let laid = settings.body_laid(Laid::Swept);
-                    raft::sheathed(areas, open, angle, flow, laid, &mut paths)?;
+                    raft::sheathed(areas, (open, angle), flow, laid, false, &mut paths)?;
                 } else {
                     let (role, laid) = (Role::Support, settings.body_laid(Laid::Grid));
                     fill(areas, open, angle, role, flow, laid, &mut paths)?;

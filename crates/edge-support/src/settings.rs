@@ -605,10 +605,11 @@ impl SupportSettings {
     /// Has `lines`, dense ones, laid in the filament of these settings.
     pub(crate) fn asks_for(&self, lines: &mut [ExtrusionPath]) {
         for line in lines {
-            line.part = match self.interface_filament {
+            let asked = match self.interface_filament {
                 0 => crate::ANY,
                 filament => filament as u32,
             };
+            line.part = asked | crate::round(line.part);
         }
     }
 

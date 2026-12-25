@@ -528,11 +528,11 @@ fn toolpaths(
     // then, whatever `tree_support_wall_count` is, in the reference too).
     let body = |areas: &[ExPolygon], flow: &Flow, under: usize, paths: &mut Vec<_>| {
         if matches!(settings.base_pattern, Pattern::Default | Pattern::Hollow) {
-            return paths::walls(areas, flow, settings.double_wall_over(), true, paths);
+            return paths::walls(areas, flow, settings.double_wall_over(), paths);
         }
         let (open, angle) = (job.open(flow)?, settings.body_angle(under));
         let laid = settings.body_laid(Laid::Swept);
-        sheathed(areas, open, angle, flow, laid, paths)
+        sheathed(areas, (open, angle), flow, laid, false, paths)
     };
     (0..count)
         .into_par_iter()
@@ -572,10 +572,13 @@ fn toolpaths(
                 // Outlined, and filled at the first layer's density.
                 sheathed(
                     &base,
-                    flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
-                    settings.angle + 90.0,
+                    (
+                        flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
+                        settings.angle + 90.0,
+                    ),
                     &flow,
                     Laid::Grid,
+                    true,
                     &mut paths,
                 )?;
             } else {

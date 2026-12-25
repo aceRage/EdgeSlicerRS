@@ -58,6 +58,10 @@ pub struct Loaded {
     /// seams and supports are laid about. Empty for a bare model, and may
     /// be where an object is not placed from a project.
     pub middles: Vec<[i64; 2]>,
+    /// How far each of those objects reaches across the bed, in coordinate
+    /// units (`edge_3mf::Project::instance_sizes`), which the tips of tree
+    /// supports are laid over. Empty as the middles are.
+    pub sizes: Vec<[i64; 2]>,
     /// How far each of those objects is turned from how it is modelled, in
     /// radians (`edge_3mf::Project::instance_turns`), which fill goes with
     /// where `align_infill_direction_to_model` asks.
@@ -828,6 +832,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         unread: Vec::new(),
         objects: Vec::new(),
         middles: Vec::new(),
+        sizes: Vec::new(),
         turns: Vec::new(),
         // One copy, named as the file is.
         labels: vec![InstanceLabel {
@@ -934,6 +939,7 @@ pub(crate) fn placed(
         unread: unread_on_objects(project, plate),
         objects,
         middles,
+        sizes: project.instance_sizes(plate),
         turns: project.instance_turns(plate),
         labels,
         negatives,

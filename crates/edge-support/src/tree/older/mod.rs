@@ -23,13 +23,13 @@ mod tests;
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
-use edge_geom::{ExPolygon, Point2, scaled};
+use edge_geom::{ExPolygon, Point2, Polygon, scaled};
 use rayon::prelude::*;
 
-use super::geometry::{offset, offset2, union};
+use super::geometry::{Polys, diff, offset, offset2, union};
 use super::{overhangs, paths};
 use crate::nozzles::{Kind, Level, Piece};
-use crate::raft::{Reaching, sheathed};
+use crate::raft::{Reaching, in_order, sheathed};
 use crate::settings::{OlderTree, Pattern};
 use crate::{Claims, Job, Laid, SupportError, SupportSettings, fill};
 use draw::{Body, Drawn};
@@ -88,7 +88,13 @@ pub(crate) fn build(
         roofs: settings.interface_top_layers,
         gap: settings.top_z_distance,
     };
-    let placed = contacts::place(&rules, &space, &held[ground..], &layout)?;
+    let placed = contacts::place(
+        &rules,
+        &space,
+        &held[ground..],
+        &layout,
+        job.annotations.size,
+    )?;
     let mut nodes = nodes::Nodes {
         all: placed.all.clone(),
         by_layer: placed.by_layer.clone(),
@@ -110,7 +116,7 @@ pub(crate) fn build(
         false => vec![Vec::new(); drawn.len()],
     };
     if filled == Filled::Nothing && !lightning {
-        draw::hold_holes(&mut drawn, rules.line_width)?;
+        draw::hold_holes(&mut drawn, &space, rules.line_width)?;
     }
     let covers = match claims.settings.iter().any(|own| own.ironing.is_some()) {
         true => (drawn.iter())
@@ -377,14 +383,18 @@ fn toolpaths(
         let line = job.line(Kind::Body, whole, down, level, None)?;
         let flow = line.flow;
         for body in bodies {
-            let own = std::slice::from_ref(&body.area);
+            let own = &with_strays(&body.area)?[..];
+            let from = out.len();
             if first {
                 sheathed(
                     own,
-                    flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
-                    settings.angle,
+                    (
+                        flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
+                        settings.angle,
+                    ),
                     &flow,
                     Laid::Swept,
+                    true,
                     &mut out,
                 )?;
             } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
@@ -395,7 +405,7 @@ fn toolpaths(
                 } else {
                     settings.double_wall_over()
                 };
-                paths::walls(own, &flow, double_over, true, &mut out)?;
+                paths::walls(own, &flow, double_over, &mut out)?;
                 let branches = &plan.branches[layer];
                 if !branches.is_empty() {
                     let within = offset(own, -flow.scaled_spacing(), Join::MITER)?;
@@ -410,6 +420,8 @@ fn toolpaths(
                     }));
                 }
             }
+            // Its walls first and then what is in them (`base_eec`).
+            in_order(&mut out[from..]);
         }
         line.ask(&mut out[from..]);
     }
@@ -485,6 +497,37 @@ fn toolpaths(
     Ok(out)
 }
 
+/// A body as it is laid: with what of its holes lies beside it as bodies of
+/// their own.
+///
+/// A hole on its way down goes to the first body that takes it, which is not
+/// always the one it was in: one that is not moved aside is taken to reach
+/// the object's middle (`draw_circles`, `pt_far_on_poly`), and so a branch
+/// there gets the holes of the others. The reference lays their outlines all
+/// the same, as it goes by which way round an outline is only within one that
+/// is round it, and they are needed: a wall stands on them.
+fn with_strays(area: &ExPolygon) -> Result<Polys, SupportError> {
+    let holes: Polys = (area.holes.iter())
+        .map(|hole| ExPolygon {
+            contour: Polygon {
+                points: hole.points.iter().rev().copied().collect(),
+            },
+            holes: Vec::new(),
+        })
+        .collect();
+    let whole = [ExPolygon {
+        contour: area.contour.clone(),
+        holes: Vec::new(),
+    }];
+    let strays = diff(&holes, &whole)?;
+    if strays.is_empty() {
+        return Ok(vec![area.clone()]);
+    }
+    let mut out = diff(&whole, &holes)?;
+    out.extend(strays);
+    Ok(out)
+}
+
 /// A body with lines `spacing` mm apart in it (`make_perimeter_and_infill`): as many walls as
 /// are set, or none but where it is too thin to stand without.
 fn infilled(
@@ -502,27 +545,100 @@ fn infilled(
         walls => walls,
     };
     let step = flow.scaled_spacing();
-    let mut wall = offset(area, -step / 2, Join::Square)?;
-    for number in 0..walls {
-        if number > 0 {
-            wall = offset2(&wall, -step * 7 / 5, step * 2 / 5)?;
+    // From the outside in, one piece and what is in it after another
+    // (`_make_loops`).
+    let mut whole = offset(area, -step / 2, Join::Square)?;
+    whole.reverse();
+    let mut left = vec![(walls, whole)];
+    while let Some((walls, mut pieces)) = left.pop() {
+        let Some(piece) = pieces.pop().filter(|_| walls > 0) else {
+            continue;
+        };
+        let piece = [piece];
+        outlines(&piece, flow, Role::Support, out);
+        left.push((walls, pieces));
+        if walls > 1 {
+            left.push((walls - 1, offset2(&piece, -step * 7 / 5, step * 2 / 5)?));
         }
-        outlines(&wall, flow, Role::Support, out);
     }
     let within = offset(area, -step * walls as i64, Join::Square)?;
     let laid = settings.body_laid(Laid::Swept);
-    fill(
-        &within,
-        spacing,
-        settings.angle,
-        Role::Support,
-        flow,
-        laid,
-        out,
-    )
+    let mut lines = Vec::new();
+    let mut beside = match walls {
+        0 => offset(area, -step / 2, Join::Square)?,
+        _ => Polys::new(),
+    };
+    for region in within {
+        let from = lines.len();
+        let region = [region];
+        fill(
+            &region,
+            spacing,
+            settings.angle,
+            Role::Support,
+            flow,
+            laid,
+            &mut lines,
+        )?;
+        if !beside.is_empty() {
+            beside = off_lines(beside, &lines[from..], settings.angle, flow)?;
+        }
+    }
+    // What is left beside the lines has a wall round it, where it is wide
+    // enough for one.
+    let width = flow.scaled_width();
+    for piece in beside {
+        let piece = [piece];
+        if !offset(&piece, -width, Join::MITER)?.is_empty() {
+            outlines(&piece, flow, Role::Support, out);
+        }
+    }
+    out.append(&mut lines);
+    Ok(())
 }
 
-/// The outlines of some regions, each a closed line.
+/// What of `area` lies past the first or the last of some `lines` that go
+/// along `angle` (`make_perimeter_and_infill`, "extend bounding box on
+/// x-axis"): their box is taken off, and 10 mm beyond their ends.
+fn off_lines(
+    area: Polys,
+    lines: &[ExtrusionPath],
+    angle: f64,
+    flow: &Flow,
+) -> Result<Polys, SupportError> {
+    let points = || lines.iter().flat_map(|line| &line.points);
+    let Some(&first) = points().next() else {
+        return Ok(area);
+    };
+    let (mut low, mut high) = (first, first);
+    for point in points() {
+        (low.x, low.y) = (low.x.min(point.x), low.y.min(point.y));
+        (high.x, high.y) = (high.x.max(point.x), high.y.max(point.y));
+    }
+    let past = scaled(10.0);
+    let angle = angle.to_radians();
+    if angle.cos() >= angle.sin() {
+        (low.x, high.x) = (low.x - past, high.x + past);
+    } else {
+        (low.y, high.y) = (low.y - past, high.y + past);
+    }
+    let corners = [
+        (low.x, low.y),
+        (high.x, low.y),
+        (high.x, high.y),
+        (low.x, high.y),
+    ];
+    let reached = ExPolygon {
+        contour: Polygon {
+            points: corners.map(|(x, y)| Point2 { x, y }).to_vec(),
+        },
+        holes: Vec::new(),
+    };
+    let half = 0.5 * flow.scaled_width() as f64;
+    diff(&area, &edge_clip::offset_by(&[reached], half, Join::MITER)?)
+}
+
+/// The outlines of some regions, each a loop begun anywhere on it.
 fn outlines(regions: &[ExPolygon], flow: &Flow, role: Role, out: &mut Vec<ExtrusionPath>) {
     for ring in regions.iter().flat_map(ExPolygon::rings) {
         out.push(ExtrusionPath {
@@ -530,7 +646,7 @@ fn outlines(regions: &[ExPolygon], flow: &Flow, role: Role, out: &mut Vec<Extrus
             role,
             flow: *flow,
             in_turn: false,
-            part: 0,
+            part: ExtrusionPath::ROUND,
         });
     }
 }

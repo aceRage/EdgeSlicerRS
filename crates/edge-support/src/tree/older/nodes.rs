@@ -9,12 +9,14 @@ use edge_geom::{Coord, ExPolygon, Point2, scaled, unscaled};
 use rayon::prelude::*;
 
 use super::super::geometry::{Polys, contains, diff};
-use super::space::{RESOLUTION, Space, along, apart, length, move_out, onto};
+use super::space::{RESOLUTION, Space, along, apart, length, move_out, onto, within};
 use crate::SupportError;
 
 pub(super) const MIN_RADIUS: f64 = 0.4;
 const MAX_RADIUS: f64 = 10.0;
 const EPSILON: f64 = 1e-4;
+/// How far under a sharp tail its branch goes straight down, in mm.
+const TAIL: f64 = 3.0;
 
 /// A branch where it passes a layer, or an area of support as wide as what
 /// it holds up (`SupportNode`).
@@ -81,6 +83,9 @@ impl Rules {
     /// layer is not enough, we need to split it into multiple layers").
     pub fn gap(&self, layer: usize, gap: f64) -> (usize, f64) {
         const EPSILON: f64 = 1e-4;
+        // A float in the reference (`top_z_distance`): how far a branch
+        // moves from its first layer on goes by it.
+        let gap = f64::from(gap as f32);
         let height = self.heights[layer];
         if gap < EPSILON || (gap - height).abs() < EPSILON {
             return (usize::from(gap > 0.0), gap);
@@ -244,27 +249,53 @@ pub(super) fn spanning_tree(points: &[Point2]) -> Vec<Vec<usize>> {
     beside
 }
 
-/// Whether the line from `a` to `b` meets an outline (`intersection_ln`).
+/// Whether any of the line from `a` to `b` lies in some regions, all of it
+/// as much as a piece (`intersection_ln`); not where it only touches them.
 pub(super) fn crosses(regions: &[ExPolygon], a: Point2, b: Point2) -> bool {
-    let side = |a: Point2, b: Point2, p: Point2| -> i128 {
-        (i128::from(b.x - a.x) * i128::from(p.y - a.y)
-            - i128::from(b.y - a.y) * i128::from(p.x - a.x))
-        .signum()
-    };
+    let (x, y) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let square = x * x + y * y;
+    if square == 0.0 {
+        return false;
+    }
     let (low, high) = ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)));
-    regions.iter().flat_map(ExPolygon::rings).any(|ring| {
-        let points = &ring.points;
-        (0..points.len()).any(|at| {
-            let (c, d) = (points[at], points[(at + 1) % points.len()]);
+    // Where on the line, from 0 to 1, it meets an outline.
+    let mut meets = vec![0.0, 1.0];
+    for ring in regions.iter().flat_map(ExPolygon::rings) {
+        for at in 0..ring.points.len() {
+            let (c, d) = (ring.points[at], ring.points[(at + 1) % ring.points.len()]);
             if c.x.min(d.x) > high.0
                 || c.x.max(d.x) < low.0
                 || c.y.min(d.y) > high.1
                 || c.y.max(d.y) < low.1
             {
-                return false;
+                continue;
             }
-            side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0
-        })
+            let beside = |p: Point2| x * (p.y - a.y) as f64 - y * (p.x - a.x) as f64;
+            let (from, to) = (beside(c), beside(d));
+            if from != to {
+                let part = from / (from - to);
+                if (0.0..=1.0).contains(&part) {
+                    let meet = (
+                        (c.x - a.x) as f64 + (d.x - c.x) as f64 * part,
+                        (c.y - a.y) as f64 + (d.y - c.y) as f64 * part,
+                    );
+                    meets.push(((meet.0 * x + meet.1 * y) / square).clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+    meets.sort_by(f64::total_cmp);
+    meets.windows(2).any(|pair| {
+        let middle = (pair[0] + pair[1]) / 2.0;
+        // Longer than a unit.
+        (pair[1] - pair[0]) * square.sqrt() > 1.0
+            && contains(
+                regions,
+                Point2 {
+                    x: a.x + (x * middle).round() as Coord,
+                    y: a.y + (y * middle).round() as Coord,
+                },
+            )
     })
 }
 
@@ -325,7 +356,7 @@ pub(super) fn drop(nodes: &mut Nodes, space: &Space, rules: &Rules) -> Result<()
                 let own = std::slice::from_ref;
                 let inside = parts
                     .iter()
-                    .position(|part| contains(own(part), node.position));
+                    .position(|part| within(own(part), node.position));
                 let part = inside.unwrap_or_else(|| {
                     let near = |part: &ExPolygon| {
                         (part.contour.points.iter())
@@ -444,7 +475,7 @@ fn merge(
                                 x: other.position.x + x,
                                 y: other.position.y + y,
                             };
-                            contains(over, point)
+                            within(over, point)
                         })
                 };
                 return Ok(Merge::Take(
@@ -471,7 +502,7 @@ fn merge(
                 return Ok(Merge::Pair {
                     other: ids[other],
                     position,
-                    to_bed: !contains(&space.collision(0.0, next)?, position),
+                    to_bed: !within(&space.collision(0.0, next)?, position),
                 });
             }
             // Not one at the end of a line, which would have to move
@@ -552,7 +583,7 @@ fn fate(
         return Ok(Move::Area(diff(over, &space.collision(0.0, layer - 1)?)?));
     }
     let near = space.collision(0.0, layer)?;
-    if group > 0 && contains(&near, node.position) {
+    if group > 0 && within(&near, node.position) {
         // So far in that nothing of it is left once cut by the gap.
         if apart(onto(&near, node.position), node.position) >= node.radius {
             return Ok(if rules.on_bed_only {
@@ -598,7 +629,7 @@ fn step(
     // Nothing leans this near the bed, but for slim trees.
     let upright = if rules.slim { 0.0 } else { 5.0 };
     let top = rules.tops[layer];
-    let mut together = (0.0, 0.0);
+    let mut together = Point2 { x: 0, y: 0 };
     let gathers = match near {
         [] => false,
         [other] => apart(nodes.all[*other].position, from) >= node.reach,
@@ -617,19 +648,22 @@ fn step(
                 continue;
             }
             let towards = away(other.position);
-            let by = if rules.strong { 1.0 } else { 1.0 / (far * far) };
-            together.0 += towards.x as f64 * by;
-            together.1 += towards.y as f64 * by;
+            // In whole units for each neighbour, by a float.
+            let by = match rules.strong {
+                true => 1.0,
+                false => f64::from(1.0 / (far * far) as f32),
+            };
+            together.x += (towards.x as f64 * by).round() as Coord;
+            together.y += (towards.y as f64 * by).round() as Coord;
         }
     }
-    let together = Point2 {
-        x: together.0 as Coord,
-        y: together.1 as Coord,
-    };
+    if rules.strong && length(together) > node.reach {
+        together = along(together, node.reach);
+    }
     let radius = rules.radius(node.drop + rules.heights[next]);
     let avoid = space.avoidance(radius, next)?;
     let mut outward = away(onto(&avoid, from));
-    if !contains(&avoid, from)
+    if !within(&avoid, from)
         || length(outward) > furthest * layer as f64
         || crosses(outline, from, onto(&avoid, from))
     {
@@ -643,7 +677,11 @@ fn step(
             Point2 { x: 0, y: 0 }
         };
     }
-    let movement = if outward.x != 0 || outward.y != 0 {
+    // What holds up a sharp tail goes straight down at first: it leans the
+    // way the wall over it does, and only one painted on has any.
+    let movement = if node.sharp_tail && node.drop < TAIL {
+        Point2 { x: 0, y: 0 }
+    } else if outward.x != 0 || outward.y != 0 {
         along(outward, node.reach)
     } else {
         along(together, node.reach)
@@ -655,7 +693,7 @@ fn step(
     let part = space.collision(0.0, next)?;
     Ok(Move::To {
         position,
-        to_bed: !contains(&part, position),
+        to_bed: !within(&part, position),
         // Not as the reference, which measures to the object's middle
         // where the layer has no part on it.
         room: if part.is_empty() {
@@ -686,8 +724,8 @@ pub(super) fn middle_of(area: &ExPolygon) -> Point2 {
         return *first;
     }
     Point2 {
-        x: first.x + (x / (3.0 * whole)) as Coord,
-        y: first.y + (y / (3.0 * whole)) as Coord,
+        x: first.x + (x / (3.0 * whole)).round() as Coord,
+        y: first.y + (y / (3.0 * whole)).round() as Coord,
     }
 }
 

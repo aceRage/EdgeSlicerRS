@@ -868,6 +868,7 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
     objects: &[(Point2, Point2, Point2)],
+    sizes: &[Point2],
     middle: Point2,
     first_layer_height: f64,
     layer_height: f64,
@@ -878,10 +879,19 @@ fn supports_by_object(
     nozzles: &[edge_support::Nozzles],
     apart: &crate::conflicts::Apart,
 ) -> Result<(edge_support::Supports, Vec<Vec<usize>>), edge_support::SupportError> {
+    // By its bounds where it is not known.
+    let size = |at: usize| {
+        let bounds = |(low, high, _): &(Point2, Point2, Point2)| Point2 {
+            x: high.x - low.x,
+            y: high.y - low.y,
+        };
+        (sizes.get(at).copied()).or_else(|| objects.get(at).map(bounds))
+    };
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         let annotations = &edge_support::Annotations {
             groups: groups.into_iter().next().unwrap_or_default(),
+            size: size(0),
             ..annotations.clone()
         };
         let made = edge_support::generate_with(
@@ -940,6 +950,7 @@ fn supports_by_object(
             blocking_volumes: own_blocking[at].clone(),
             bridges: own_bridges[at].clone(),
             groups,
+            size: size(at),
         };
         let made = edge_support::generate_with(
             &as_slices(&own_outlines[at]),
@@ -1207,6 +1218,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut brim_ears = loaded.brim_ears;
     let mut object_middles = loaded.middles;
     let object_turns = loaded.turns;
+    let object_sizes = loaded.sizes;
     let mut negatives = loaded.negatives;
     let mut seam_parts = loaded.parts;
     let mut painted = loaded.painted;
@@ -1541,6 +1553,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 ),
             )
         })
+        .collect();
+    // How far each reaches across the bed, as the reference reckons it.
+    let sizes: Vec<Point2> = (objects.iter().enumerate())
+        .filter(|(_, mesh)| mesh.bounds().is_some())
+        .filter_map(|(at, _)| object_sizes.get(at))
+        .map(|&[x, y]| Point2 { x, y })
         .collect();
     // How far each is turned from how it is modelled.
     let turned_by: Vec<f64> = (objects.iter().enumerate())
@@ -4240,6 +4258,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         ) = supports_by_object(
             &outlines,
             &middles,
+            &sizes,
             middle,
             bed_layer_height,
             layer_height,
@@ -11877,6 +11896,7 @@ mod tests {
         let made = supports_by_object(
             &outlines,
             &objects,
+            &[],
             Point2::from_mm(0.0, 0.0),
             0.2,
             0.2,

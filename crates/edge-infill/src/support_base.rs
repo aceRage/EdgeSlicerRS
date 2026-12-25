@@ -115,7 +115,7 @@ fn length_of(line: &[Point2]) -> f64 {
         .sum()
 }
 
-/// `MultiPoint::clip_end`: `distance` taken off the end of a line.
+/// Polyline.cpp `clip_end`: `distance` taken off the end of a line.
 fn clip_end(line: &mut Line, mut distance: f64) {
     while distance > 0.0 {
         let Some(last) = line.pop() else { return };
@@ -123,7 +123,11 @@ fn clip_end(line: &mut Line, mut distance: f64) {
         let (a, b) = (as_f(last), as_f(before));
         let length = (b.0 - a.0).hypot(b.1 - a.1);
         if length > distance {
-            line.push(lerp(last, before, distance / length));
+            let t = distance / length;
+            line.push(Point2 {
+                x: (a.0 + (b.0 - a.0) * t) as Coord,
+                y: (a.1 + (b.1 - a.1) * t) as Coord,
+            });
             return;
         }
         distance -= length;

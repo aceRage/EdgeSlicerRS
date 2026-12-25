@@ -3819,6 +3819,85 @@ fn a_tree_branch_s_wall_is_laid_hook_first() {
     assert!(text.contains("G1 X40.000 Y0.000 E"));
 }
 
+/// `extrude_support` lays a body's walls before what is in them, whatever
+/// is nearer (`no_sort`), though walls may begin anywhere and lines not.
+#[test]
+fn a_support_s_walls_go_down_before_what_is_in_them() {
+    let mut ring = line((30.0, 10.0), (20.0, 10.0), Role::Support);
+    ring.points
+        .extend([(20.0, 0.0), (30.0, 0.0), (30.0, 10.0)].map(|(x, y)| Point2::from_mm(x, y)));
+    ring.part = ExtrusionPath::ROUND;
+    // Beside the nozzle, which comes from the left.
+    let mut within = line((11.0, 5.0), (29.0, 5.0), Role::Support);
+    let order = |within: &ExtrusionPath| {
+        let supports = [
+            line((0.0, 5.0), (10.0, 5.0), Role::Support),
+            ring.clone(),
+            within.clone(),
+        ];
+        let part = [wall(50.0, 50.0, 10.0, 0)];
+        let layer = Layer {
+            support: &supports,
+            ..one_layer(&part, &[0..1], &[])[0]
+        };
+        let (text, _) = print(&[layer], &basic());
+        let at = |start: &str| {
+            text.find(start)
+                .unwrap_or_else(|| panic!("{start} in {text}"))
+        };
+        at("G1 X20.000 Y0.000 E") < at("G1 X29.000 Y5.000 E")
+    };
+    assert!(!order(&within));
+    within.in_turn = true;
+    assert!(order(&within));
+}
+
+/// `GCode::extrude_loop`: the walls of the older trees' branches are loops,
+/// begun where the nozzle is nearest and stopped short by the seam gap.
+#[test]
+fn a_support_s_loop_begins_nearest_and_stops_short() {
+    let before = line((0.0, 5.0), (10.0, 5.0), Role::Support);
+    let mut ring = line((30.0, 10.0), (20.0, 10.0), Role::Support);
+    ring.points
+        .extend([(20.0, 0.0), (30.0, 0.0), (30.0, 10.0)].map(|(x, y)| Point2::from_mm(x, y)));
+    ring.part = ExtrusionPath::ROUND;
+    let with = |ring: &ExtrusionPath, arc_fitting: bool| {
+        let supports = [before.clone(), ring.clone()];
+        let part = [wall(50.0, 50.0, 10.0, 0)];
+        let layer = Layer {
+            support: &supports,
+            ..one_layer(&part, &[0..1], &[])[0]
+        };
+        let settings = PrintSettings {
+            seam_gap: 0.25,
+            arc_fitting,
+            ..basic()
+        };
+        print(&[layer], &settings)
+    };
+    let (text, summary) = with(&ring, false);
+    let laid: Vec<&str> = moves(&text)
+        .filter(|line| line.starts_with("G1 X2") || line.starts_with("G1 X3"))
+        .collect();
+    assert!(laid[0].starts_with("G1 X20.000 Y5.000"), "{laid:?}");
+    assert!(!laid[0].contains(" E"), "{laid:?}");
+    assert!(laid[5].starts_with("G1 X20.000 Y5.250 E"), "{laid:?}");
+    let part = 40.0 - 0.25;
+    let volume = (10.0 + 40.0 - 0.25 + part) * flow().mm3_per_mm();
+    assert!((summary.filament_mm3 - volume).abs() < 1e-9);
+
+    // A round one is laid as arcs from there, as far.
+    let corner = |step: i32| {
+        let turn = f64::from(step) * std::f64::consts::TAU / 100.0;
+        Point2::from_mm(25.0 + 5.0 * turn.cos(), 5.0 + 5.0 * turn.sin())
+    };
+    ring.points = (0..=100).map(corner).collect();
+    let (straight, arced) = (with(&ring, false), with(&ring, true));
+    assert!(!straight.0.contains("G3 X") && arced.0.contains("G3 X"));
+    let apart = straight.1.filament_mm3 - arced.1.filament_mm3;
+    assert!(apart.abs() < 0.01 * flow().mm3_per_mm(), "{apart}");
+}
+
 #[test]
 fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
     // A tower from 40 x 40 to 60 x 60, its gap on the left at y 50.

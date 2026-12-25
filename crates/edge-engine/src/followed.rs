@@ -68,6 +68,7 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
         own: Vec::new(),
         objects: Vec::new(),
         middles: Vec::new(),
+        sizes: Vec::new(),
         turns: Vec::new(),
         labels: Vec::new(),
         negatives: Vec::new(),

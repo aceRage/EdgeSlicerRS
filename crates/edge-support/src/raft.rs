@@ -18,7 +18,7 @@ use edge_geom::{ExPolygon, scaled};
 use crate::nozzles::{Kind, Nozzles, raft_line};
 use crate::outline::Outline;
 use crate::settings::Style;
-use crate::tree::paths::walls;
+use crate::tree::paths::{loops, walls};
 use crate::{Laid, SupportError, SupportSettings, fill};
 
 /// How far a raft's dense layers reach past its contact layer, in mm, on
@@ -233,10 +233,10 @@ pub(crate) fn lay(
             columns = edge_clip::difference(&columns, &dense)?;
             sheathed(
                 &columns,
-                first_spacing,
-                angle + 90.0,
+                (first_spacing, angle + 90.0),
                 &first_flow,
                 Laid::Swept,
+                true,
                 &mut out[0],
             )?;
             first_line.ask(&mut out[0]);
@@ -282,10 +282,10 @@ pub(crate) fn lay(
             }
             sheathed(
                 &area,
-                first_spacing,
-                first_angle,
+                (first_spacing, first_angle),
                 &first_flow,
                 Laid::Base,
+                true,
                 paths,
             )?;
             first_line.ask(paths);
@@ -311,7 +311,7 @@ pub(crate) fn lay(
         // lines still laid as open supports' are.
         if settings.tree_wall_count > 0 || settings.style == Style::Tree {
             let laid = settings.body_laid(Laid::Grid);
-            sheathed(&clear(sparse)?, open, angle, &flow, laid, paths)?;
+            sheathed(&clear(sparse)?, (open, angle), &flow, laid, false, paths)?;
         } else {
             fill(
                 &clear(sparse)?,
@@ -324,7 +324,7 @@ pub(crate) fn lay(
             )?;
         }
         if !through.is_empty() {
-            walls(through, &flow, settings.double_wall_over(), true, paths)?;
+            walls(through, &flow, settings.double_wall_over(), paths)?;
         }
         own_line.ask(paths);
         if index >= raft.base {
@@ -395,25 +395,38 @@ pub(crate) fn spread_out(
 }
 
 /// `area` outlined and filled with lines `spacing` mm apart
-/// (SupportCommon.cpp `fill_expolygons_with_sheath_generate_paths`).
+/// (SupportCommon.cpp `fill_expolygons_with_sheath_generate_paths`). With
+/// `edge_first` an island's outlines go down first and then its fill, as on
+/// the bed, where the fill holds on to them; or else they are laid in
+/// whatever order is the shortest.
 pub(crate) fn sheathed(
     area: &[ExPolygon],
-    spacing: f64,
-    angle: f64,
+    (spacing, angle): (f64, f64),
     flow: &Flow,
     laid: Laid,
+    edge_first: bool,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
-    walls(area, flow, f64::MAX, false, paths)?;
-    let inner = edge_clip::offset(
-        &edge_clip::offset2(
-            area,
-            SCALED_EPSILON,
-            -(SCALED_EPSILON + flow.scaled_width() / 2),
-            Join::MITER,
-        )?,
-        -(0.4 * flow.scaled_spacing() as f64) as i64,
-        Join::MITER,
-    )?;
-    fill(&inner, spacing, angle, Role::Support, flow, laid, paths)
+    let crack = SCALED_EPSILON as f64;
+    let half = 0.5 * flow.scaled_width() as f64;
+    for island in edge_clip::offset2_by(area, crack, -(crack + half), Join::MITER)? {
+        let island = std::slice::from_ref(&island);
+        let from = paths.len();
+        loops(island, flow, false, paths)?;
+        let reach = -0.4 * flow.scaled_spacing() as f64;
+        let inner = edge_clip::offset_by(island, reach, Join::MITER)?;
+        fill(&inner, spacing, angle, Role::Support, flow, laid, paths)?;
+        if edge_first {
+            in_order(&mut paths[from..]);
+        }
+    }
+    Ok(())
+}
+
+/// Lines that go down one after another as they are, whatever is near
+/// (`no_sort`).
+pub(crate) fn in_order(lines: &mut [ExtrusionPath]) {
+    for line in lines.iter_mut().skip(1) {
+        line.in_turn = true;
+    }
 }

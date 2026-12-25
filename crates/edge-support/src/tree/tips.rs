@@ -74,18 +74,24 @@ struct Placer<'a> {
     force_tip_to_roof: bool,
 }
 
-/// A small circle of `SUPPORT_TREE_CIRCLE_RESOLUTION` corners: the
-/// influence area a tip starts with.
-fn circle(centre: Point2, radius: Coord) -> ExPolygon {
-    let corners = 25;
+/// Radius of the circle a tip's influence area starts as.
+const TIP_AREA: Coord = 10_000;
+
+/// That circle, `times` as large (`m_base_circle`). The reference gives its
+/// `SUPPORT_TREE_CIRCLE_RESOLUTION` to `make_circle` as how far the corners
+/// may leave the circle, 25 units, which comes to 45 corners.
+fn circle(centre: Point2, times: Coord) -> ExPolygon {
+    let radius = TIP_AREA as f64;
+    let corners = (TAU / (2.0 * (1.0 - 25.0 / radius).acos())).ceil() as usize;
+    let step = TAU / corners as f64;
     ExPolygon {
         contour: Polygon {
             points: (0..corners)
                 .map(|corner| {
-                    let angle = TAU * f64::from(corner) / f64::from(corners);
+                    let angle = step * corner as f64;
                     Point2 {
-                        x: centre.x + (radius as f64 * angle.cos()).round() as Coord,
-                        y: centre.y + (radius as f64 * angle.sin()).round() as Coord,
+                        x: centre.x + (angle.cos() * radius) as Coord * times,
+                        y: centre.y + (angle.sin() * radius) as Coord * times,
                     }
                 })
                 .collect(),
@@ -210,14 +216,15 @@ impl Placer<'_> {
         let Ok(regions) = union(area) else {
             return Vec::new();
         };
-        let density = spacing as f64 / pitch as f64;
+        let line = (c.spacing_mm / 0.000_001) as f32;
+        let density = f64::from(line / (line + gap.max(0) as f32));
         let mut out = Vec::new();
         for region in &regions {
             if c.honeycomb && !roof {
                 // Turned a third from layer to layer, unlike the body's own
                 // (FillHoneycomb.hpp `_layer_angle`).
                 let turned = angle + PI / 3.0 * (layer % 3) as f64;
-                let line = edge_geom::unscaled(spacing);
+                let line = c.spacing_mm;
                 let cells = edge_infill::support_cells(region, line, density, turned);
                 out.extend(cells.unwrap_or_default());
                 continue;
@@ -226,15 +233,9 @@ impl Placer<'_> {
             // region, or lines on one grid where they lie too close for it
             // (SupportParameters.hpp: `ipRectilinear` over 0.95).
             let lines = if density <= 0.95 {
-                edge_infill::support_lines(
-                    region,
-                    edge_geom::unscaled(spacing),
-                    density,
-                    angle,
-                    None,
-                )
-                .ok()
-                .flatten()
+                edge_infill::support_lines(region, c.spacing_mm, density, angle, None)
+                    .ok()
+                    .flatten()
             } else {
                 None
             };
@@ -366,7 +367,7 @@ impl Placer<'_> {
         out.tips.push(Element {
             state,
             parents: Vec::new(),
-            area: vec![circle(point, scaled(0.01))],
+            area: vec![circle(point, 1)],
         });
     }
 
@@ -402,7 +403,7 @@ impl Placer<'_> {
             let circles: Polys = lines
                 .iter()
                 .flatten()
-                .map(|(p, _)| circle(*p, self.config.min_radius))
+                .map(|(p, _)| circle(*p, self.config.min_radius / TIP_AREA))
                 .collect();
             if !circles.is_empty() {
                 out.roofs
@@ -706,9 +707,10 @@ pub(crate) fn place(
     let circle_length_to_half_linewidth_change = if config.min_radius < config.line_width {
         config.min_radius / 2
     } else {
-        let r = config.min_radius as f64;
-        let inner = (config.min_radius - config.line_width / 2) as f64;
-        (r * r - inner * inner).sqrt() as Coord
+        let mm = |units: Coord| units as f64 * 0.000_001;
+        let r = mm(config.min_radius);
+        let inner = mm(config.min_radius - config.line_width / 2);
+        ((r * r - inner * inner).sqrt() / 0.000_001) as Coord
     };
     // Not less where tips may come nearer the part (Orca #18228, EdgeSlicer
     // #1431): the lag that once made up for it is gone.
@@ -870,4 +872,22 @@ pub(crate) fn place(
         });
     }
     Ok(Tips { layers, roofs })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `m_base_circle`, whose corners are cut to whole units before it is
+    /// made larger.
+    #[test]
+    fn a_tip_starts_as_a_circle_of_45_corners() {
+        let found = circle(Point2 { x: 5, y: -3 }, 1).contour.points;
+        assert_eq!(found.len(), 45);
+        assert_eq!((found[0].x, found[0].y), (10_005, -3));
+        // 9902.68 by 1391.73.
+        assert_eq!((found[1].x, found[1].y), (9_907, 1_388));
+        let wide = circle(Point2 { x: 0, y: 0 }, 40).contour.points;
+        assert_eq!((wide[1].x, wide[1].y), (396_080, 55_640));
+    }
 }

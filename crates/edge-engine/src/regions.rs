@@ -2663,6 +2663,7 @@ pub(crate) fn support_annotations(
         bridges: Vec::new(),
         blocking_volumes: vec![Vec::new(); planes.len()],
         groups: Vec::new(),
+        size: None,
     };
     for (at, object) in own.iter().enumerate() {
         let volumes: Vec<&crate::OwnVolume> = (object.volumes.iter())
@@ -2943,6 +2944,7 @@ pub(crate) mod tests {
             }],
             objects: vec![cube(0.0), cube(15.0)],
             middles: Vec::new(),
+            sizes: Vec::new(),
             turns: Vec::new(),
             labels: Vec::new(),
             negatives: vec![Mesh::default(), Mesh::default()],
@@ -2984,6 +2986,7 @@ pub(crate) mod tests {
             own: Vec::new(),
             objects: vec![cube(0.0), cube(15.0)],
             middles: Vec::new(),
+            sizes: Vec::new(),
             turns: Vec::new(),
             labels: Vec::new(),
             negatives: vec![Mesh::default(), Mesh::default()],

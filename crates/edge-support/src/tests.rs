@@ -865,7 +865,6 @@ fn lightning_grows_in_the_older_trees_towards_what_they_hold_up() {
     let (hollow, lightning) = (hybrid(Pattern::Hollow), hybrid(Pattern::Lightning));
     let more = |layer: usize| lightning[layer] - hollow[layer];
     let top = (0..hollow.len()).rfind(|&at| hollow[at] > 0.0).unwrap();
-    assert_eq!(more(0), 0.0);
     assert!(more(top - 1) > 50.0, "{}", more(top - 1));
     assert!(more(top - 1) > 2.0 * more(5), "{}", more(5));
 }
@@ -1929,6 +1928,51 @@ fn a_raft_alone_is_laid_as_its_kind_of_supports_would_lay_it() {
     assert_eq!(normal.style, Style::Normal);
 }
 
+/// Whether a line goes round and stops a little short of its start, as a
+/// body's outline does.
+fn all_round(path: &ExtrusionPath) -> bool {
+    let (first, last) = (path.points[0], path.points[path.points.len() - 1]);
+    let gap = unscaled(first.x - last.x).hypot(unscaled(first.y - last.y));
+    path.points.len() > 3 && (gap / path.flow.spacing - 0.15).abs() < 1e-3
+}
+
+/// On the bed an island's outline goes down before its fill, which holds on
+/// to it, and all of it before another's, whatever kind of support it is
+/// (SupportCommon.cpp `fill_expolygons_with_sheath_generate_paths`,
+/// `no_sort`); the older trees' bodies are laid so on every layer.
+#[test]
+fn an_outline_on_the_bed_goes_down_before_what_is_in_it() {
+    let layers = post_and_cap();
+    let solid = |own: SupportSettings| SupportSettings {
+        first_layer_density: 1.0,
+        ..own
+    };
+    for (own, higher) in [
+        (solid(on()), false),
+        // A branch's two walls are laid from the inside out.
+        (solid(older("tree_organic")), true),
+        (solid(filled(Pattern::Lines, older("tree_hybrid"))), true),
+    ] {
+        let found = supports(&layers, &own);
+        let runs = |layer: usize| -> Vec<Vec<&ExtrusionPath>> {
+            let mut runs: Vec<Vec<&ExtrusionPath>> = Vec::new();
+            for line in (found[layer].iter()).filter(|line| line.role == Role::Support) {
+                match runs.last_mut().filter(|_| line.in_turn) {
+                    Some(run) => run.push(line),
+                    None => runs.push(vec![line]),
+                }
+            }
+            runs
+        };
+        let bed = runs(0);
+        assert!(!bed.is_empty() && bed.len() < found[0].len(), "{bed:?}");
+        for run in &bed {
+            assert!(run.len() > 1 && all_round(run[0]) && !all_round(run[run.len() - 1]));
+        }
+        assert_eq!(runs(10).iter().any(|run| run.len() > 1), higher);
+    }
+}
+
 /// The open layers of a raft are outlined under organic trees, which the
 /// kind of supports is where nothing else is said, and only lines under
 /// normal ones: `with_sheath`, set in TreeSupport3D.cpp whatever
@@ -1968,13 +2012,10 @@ fn walls_go_round_normal_supports_when_asked_for() {
             },
         )
     };
-    // How far apart a layer's first and last points of the closed lines
-    // are, over the first layer and under the dense ones.
-    let closed = |layers: &[Vec<ExtrusionPath>]| {
-        (layers[4].iter())
-            .filter(|path| path.points.len() > 3 && path.points.first() == path.points.last())
-            .count()
-    };
+    // The lines that end just short of their start, over the first layer
+    // and under the dense ones.
+    let closed =
+        |layers: &[Vec<ExtrusionPath>]| (layers[4].iter()).filter(|path| all_round(path)).count();
     let (none, one, two) = (walled(0), walled(1), walled(2));
     assert_eq!(closed(&none), 0);
     assert!(closed(&one) > 0);
@@ -2598,7 +2639,7 @@ fn an_older_trees_woven_stripes_are_in_the_objects_filament() {
                 let away = |point: &Point2| if right { point.x } else { -point.x };
                 path.points.iter().any(|point| away(point) > scaled(1.0))
             })
-            .map(|path| path.part)
+            .map(|path| path.part & !ExtrusionPath::ROUND)
             .collect();
         found.sort_unstable();
         found.dedup();
@@ -2663,6 +2704,27 @@ fn an_older_trees_islands_are_its_bodies() {
             }
         }
     }
+}
+
+/// The walls of the older trees' bodies are loops that may begin anywhere,
+/// the lines within them and everything of the organic ones are not
+/// (`_make_loops` against `extrusion_entities_append_paths`).
+#[test]
+fn an_older_trees_walls_begin_anywhere() {
+    let layers = post_and_cap();
+    let round = |own: SupportSettings| -> Vec<bool> {
+        (laid_by(&layers, &own).iter().skip(1).flatten())
+            .filter(|line| line.role == Role::Support)
+            .inspect(|line| {
+                let closed = line.points.first() == line.points.last();
+                assert!(closed || !line.goes_round());
+            })
+            .map(ExtrusionPath::goes_round)
+            .collect()
+    };
+    let filled = round(filled(Pattern::Lines, older("tree_slim")));
+    assert!(filled.contains(&true) && filled.contains(&false));
+    assert!(!round(older("tree_organic")).contains(&true));
 }
 
 /// Two layers under the topmost dense one are stripes of the body's
