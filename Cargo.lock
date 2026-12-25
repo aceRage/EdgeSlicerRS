@@ -577,6 +577,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-svg"
+version = "0.0.0"
+dependencies = [
+ "edge-clip",
+ "edge-geom",
+ "edge-text",
+ "thiserror",
+]
+
+[[package]]
 name = "edge-template"
 version = "0.0.0"
 dependencies = [

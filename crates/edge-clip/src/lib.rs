@@ -626,6 +626,84 @@ pub fn thicken_mitred<'a>(
         .map_err(ClipError::from)
 }
 
+/// How the corners of a drawn line are filled ([`stroke`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StrokeJoin {
+    /// To a point, cut square where it would reach further than `limit`
+    /// times the half width.
+    Miter {
+        limit: f64,
+    },
+    Round,
+    Bevel,
+}
+
+/// How the ends of a drawn line are finished ([`stroke`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrokeCap {
+    Butt,
+    Round,
+    Square,
+}
+
+/// The ground a pen covers that draws `lines` (open) and `rings` (closed)
+/// `half_width` to either side: a line drawn as SVG draws a stroke. No
+/// point of an arc is more than `tolerance` off a true one.
+pub fn stroke<'a>(
+    lines: impl IntoIterator<Item = &'a [Point2]>,
+    rings: impl IntoIterator<Item = &'a [Point2]>,
+    half_width: f64,
+    join: StrokeJoin,
+    cap: StrokeCap,
+    tolerance: f64,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    // A line of one point is a dot, where the caps give it one.
+    let least = |ring: bool| if ring || cap == StrokeCap::Butt { 2 } else { 1 };
+    let to_paths = |lines: Vec<&[Point2]>, least: usize| -> Paths64 {
+        lines
+            .into_iter()
+            .filter(|line| line.len() >= least)
+            .map(|line| line.iter().map(|p| Point64::new(p.x, p.y)).collect())
+            .collect()
+    };
+    let lines = to_paths(lines.into_iter().collect(), least(false));
+    let rings = to_paths(rings.into_iter().collect(), least(true));
+    if (lines.is_empty() && rings.is_empty()) || half_width <= 0.0 {
+        return Ok(Vec::new());
+    }
+    let (corner, limit) = match join {
+        StrokeJoin::Miter { limit } => (JoinType::Miter, limit),
+        StrokeJoin::Round => (JoinType::Round, 2.0),
+        StrokeJoin::Bevel => (JoinType::Bevel, 2.0),
+    };
+    let end = match cap {
+        StrokeCap::Butt => EndType::Butt,
+        StrokeCap::Round => EndType::Round,
+        StrokeCap::Square => EndType::Square,
+    };
+    let mut offsetter = ClipperOffset::new(limit, tolerance, false, false);
+    // A dot has no corners; Clipper shapes it by the join all the same.
+    let (dots, lines): (Paths64, Paths64) = lines.into_iter().partition(|line| line.len() == 1);
+    if !dots.is_empty() {
+        let shape = if cap == StrokeCap::Round {
+            JoinType::Round
+        } else {
+            JoinType::Square
+        };
+        offsetter.add_paths(&dots, shape, end);
+    }
+    if !lines.is_empty() {
+        offsetter.add_paths(&lines, corner, end);
+    }
+    if !rings.is_empty() {
+        offsetter.add_paths(&rings, corner, EndType::Joined);
+    }
+    offsetter
+        .execute_tree(half_width)
+        .map(|tree| regions_of(&tree))
+        .map_err(ClipError::from)
+}
+
 /// Drops vertices that deviate from the outline by no more than `tolerance`
 /// (Douglas-Peucker on each ring, anchored at its first point), then
 /// re-unites the rings in case simplifying made them cross. Matches the

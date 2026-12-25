@@ -32,14 +32,25 @@ fn square_3x3(at: Point2) -> Polygon {
     square(at, [(-1, -1), (1, -1), (1, 1), (-1, 1)])
 }
 
-/// A glyph's contours united by the non-zero rule, cleaned of points
-/// that nearly meet, and healed (`heal_polygons`).
-pub(crate) fn heal_polygons(
+/// Contours united by the non-zero rule, or the even-odd one, cleaned of
+/// points that nearly meet, and healed (`heal_polygons`); whether they came
+/// out healed.
+///
+/// What the first union made is united again by the non-zero rule under
+/// either: the reference unites by the even-odd one a second time, which
+/// cuts the squares laid over double points out of the shape instead of
+/// joining them to it.
+pub fn heal_polygons(
     shape: &[Polygon],
+    even_odd: bool,
     max_iteration: u32,
-) -> Result<Vec<ExPolygon>, TextError> {
+) -> Result<(Vec<ExPolygon>, bool), TextError> {
     // `SimplifyPolygons`, then `CleanPolygons`.
-    let united = edge_clip::union(shape)?;
+    let united = if even_odd {
+        edge_clip::union_even_odd(shape)?
+    } else {
+        edge_clip::union(shape)?
+    };
     let mut polygons: Vec<Polygon> = united
         .iter()
         .flat_map(ExPolygon::rings)
@@ -47,7 +58,7 @@ pub(crate) fn heal_polygons(
         .filter(|ring| ring.points.len() >= 3)
         .collect();
     if polygons.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     // "Overlap all duplicit points by rectangle 3x3".
     let points: Vec<Point2> = polygons.iter().flat_map(|p| p.points.clone()).collect();
@@ -55,8 +66,8 @@ pub(crate) fn heal_polygons(
         polygons.push(square_3x3(p));
     }
     let mut result = edge_clip::union(&polygons)?;
-    heal(&mut result, max_iteration)?;
-    Ok(result)
+    let healed = heal(&mut result, max_iteration)?;
+    Ok((result, healed))
 }
 
 /// The points that are in `points` more than once, each once, in order
@@ -193,33 +204,26 @@ fn crossings(shape: &[ExPolygon]) -> Vec<Point2> {
         }
     }
     let mut found = Vec::new();
-    let boxes: Vec<[Coord; 4]> = lines
-        .iter()
-        .map(|(a, b)| [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
-        .collect();
-    for i in 0..lines.len() {
-        for j in i + 2..lines.len() {
-            let (bi, bj) = (boxes[i], boxes[j]);
-            if bi[0] > bj[2] || bj[0] > bi[2] || bi[1] > bj[3] || bj[1] > bi[3] {
-                continue;
-            }
-            let ((a, b), (c, d)) = (lines[i], lines[j]);
-            if a == c || a == d || b == c || b == d {
-                // "it is duplicit point not intersection"
-                continue;
-            }
-            if let Some(p) = meet(a, b, c, d) {
-                found.push(p);
-            }
+    crate::pairs::each_pair(&lines, 0, usize::MAX, |i, j| {
+        let ((a, b), (c, d)) = (lines[i], lines[j]);
+        // "it is duplicit point not intersection"
+        if a != c
+            && a != d
+            && b != c
+            && b != d
+            && let Some(p) = meet(a, b, c, d)
+        {
+            found.push(p);
         }
-    }
+        true
+    });
     found.sort_unstable_by_key(|p| (p.x, p.y));
     found.dedup();
     found
 }
 
 /// Where segments `a b` and `c d` meet, touching included.
-fn meet(a: Point2, b: Point2, c: Point2, d: Point2) -> Option<Point2> {
+pub(crate) fn meet(a: Point2, b: Point2, c: Point2, d: Point2) -> Option<Point2> {
     let cross = |o: Point2, p: Point2, q: Point2| {
         i128::from(p.x - o.x) * i128::from(q.y - o.y)
             - i128::from(p.y - o.y) * i128::from(q.x - o.x)
