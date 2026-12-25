@@ -28,6 +28,7 @@ mod contour;
 mod cooling;
 mod copy_order;
 mod curled;
+mod decimals;
 mod even;
 mod fan_mover;
 mod fans;
@@ -9659,13 +9660,14 @@ impl Writer<'_> {
     fn go(&mut self, to: Point2, z: Option<f64>, speed: f64, length: f64) -> io::Result<()> {
         self.feed(speed);
         let feed_word = self.feed_word();
-        let height = z.map_or(String::new(), |z| format!(" Z{z:.3}"));
-        writeln!(
-            self.out,
-            "G1 X{:.3} Y{:.3}{height}{feed_word}",
-            self.gcode_x(to),
-            self.gcode_y(to)
-        )?;
+        let [x, y] = [self.gcode_x(to), self.gcode_y(to)];
+        decimals::word(&mut self.out, "G1 X", x, 3);
+        decimals::word(&mut self.out, " Y", y, 3);
+        if let Some(z) = z {
+            decimals::word(&mut self.out, " Z", z, 3);
+        }
+        self.out.extend_from_slice(feed_word.as_bytes());
+        self.out.push(b'\n');
         // The very first move has no known start, so it is not counted.
         if length.is_finite() {
             self.state.summary.travel_mm += length;
@@ -10004,58 +10006,44 @@ impl Writer<'_> {
         if self.smoother.is_some() && !matches!(role, Role::PrimeTower | Role::PrimeLine) {
             feed_word.push_str(&smoothing::mark(role, self.state.tool, held));
         }
-        match (turn, &sloping) {
+        // GCodeWriter.cpp `extrude_arc_to_xy`: G3 goes round
+        // counter-clockwise and G2 clockwise.
+        self.out.extend_from_slice(match &turn {
+            Some(arc) if arc.ccw => b"G3",
+            Some(_) => b"G2",
+            None => b"G1",
+        });
+        let [x, y] = [self.gcode_x(to), self.gcode_y(to)];
+        decimals::word(&mut self.out, " X", x, 3);
+        decimals::word(&mut self.out, " Y", y, 3);
+        if let Some(arc) = &turn {
+            // Where the centre is from where the move starts, to the same
+            // three places as X and Y.
+            let across = |centre, start| thousandths(unscaled(centre) - unscaled(start));
+            let (i, j) = (
+                across(arc.center.x, arc.start.x),
+                across(arc.center.y, arc.start.y),
+            );
+            decimals::word(&mut self.out, " I", i, 3);
+            decimals::word(&mut self.out, " J", j, 3);
+        } else if let Some(z) = (contoured.as_ref().filter(|_| sloping.is_none()))
+            .map(|contoured| contoured.z)
+            .or(sloping.as_ref().map(|sloping| sloping.z))
+        {
             // GCodeWriter.cpp `extrude_to_xyz`: every move of a scarf
             // says its height, the way down too, which stays level.
             // So does every move of a contoured line.
-            (None, None) if let Some(contoured) = &contoured => {
-                writeln!(
-                    self.out,
-                    "G1 X{:.3} Y{:.3} Z{:.3} E{feed:.5}{feed_word}",
-                    self.gcode_x(to),
-                    self.gcode_y(to),
-                    contoured.z
-                )?;
-                self.state.height = Some(contoured.z);
-            }
-            (None, Some(sloping)) => {
-                writeln!(
-                    self.out,
-                    "G1 X{:.3} Y{:.3} Z{:.3} E{feed:.5}{feed_word}",
-                    self.gcode_x(to),
-                    self.gcode_y(to),
-                    sloping.z
-                )?;
-                self.state.height = Some(sloping.z);
-            }
-            // GCodeWriter.cpp `extrude_to_xy`: a move that feeds nothing
-            // (the ironing flow calibration's 0 %) says no E.
-            (None, None) if feed.abs() <= f64::EPSILON => writeln!(
-                self.out,
-                "G1 X{:.3} Y{:.3}{feed_word}",
-                self.gcode_x(to),
-                self.gcode_y(to)
-            )?,
-            (None, None) => writeln!(
-                self.out,
-                "G1 X{:.3} Y{:.3} E{feed:.5}{feed_word}",
-                self.gcode_x(to),
-                self.gcode_y(to)
-            )?,
-            // GCodeWriter.cpp `extrude_arc_to_xy`: G3 goes round
-            // counter-clockwise and G2 clockwise, and I and J say where
-            // the centre is from where the move starts, to the same
-            // three places as X and Y.
-            (Some(arc), _) => writeln!(
-                self.out,
-                "G{} X{:.3} Y{:.3} I{:.3} J{:.3} E{feed:.5}{feed_word}",
-                if arc.ccw { 3 } else { 2 },
-                self.gcode_x(to),
-                self.gcode_y(to),
-                thousandths(unscaled(arc.center.x) - unscaled(arc.start.x)),
-                thousandths(unscaled(arc.center.y) - unscaled(arc.start.y)),
-            )?,
+            decimals::word(&mut self.out, " Z", z, 3);
+            self.state.height = Some(z);
         }
+        // GCodeWriter.cpp `extrude_to_xy`: a move that feeds nothing (the
+        // ironing flow calibration's 0 %) says no E.
+        let level = turn.is_none() && sloping.is_none() && contoured.is_none();
+        if !(level && feed.abs() <= f64::EPSILON) {
+            decimals::word(&mut self.out, " E", feed, 5);
+        }
+        self.out.extend_from_slice(feed_word.as_bytes());
+        self.out.push(b'\n');
         self.state.primed = true;
         self.state.line_speed = motion.speed;
         self.state.wipe_speed = self.settings.wipe_speed;
@@ -10341,18 +10329,15 @@ impl Writer<'_> {
                 if length == 0.0 {
                     continue;
                 }
-                let pulled = if during > 0.0 {
-                    format!(" E-{:.5}", during * length / reach)
-                } else {
-                    String::new()
-                };
                 let height = self.wipe_height(heights.as_deref(), pair[1]);
-                writeln!(
-                    self.out,
-                    "G1 X{:.3} Y{:.3}{height}{pulled}",
-                    self.gcode_x(pair[1]),
-                    self.gcode_y(pair[1])
-                )?;
+                let [x, y] = [self.gcode_x(pair[1]), self.gcode_y(pair[1])];
+                decimals::word(&mut self.out, "G1 X", x, 3);
+                decimals::word(&mut self.out, " Y", y, 3);
+                self.out.extend_from_slice(height.as_bytes());
+                if during > 0.0 {
+                    decimals::word(&mut self.out, " E-", during * length / reach, 5);
+                }
+                self.out.push(b'\n');
                 self.state.summary.travel_mm += length;
                 self.spend(length / wipe_speed);
                 self.state.position = Some(pair[1]);
