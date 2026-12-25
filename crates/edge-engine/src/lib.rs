@@ -89,6 +89,7 @@ mod side_pins;
 mod skirt_nozzles;
 mod slabs;
 pub mod sliced_file;
+mod sole_part;
 mod spiral;
 mod step;
 mod sublayers;

@@ -1647,7 +1647,9 @@ impl Model {
     /// on a part): a filament of their own, counting from 1, or none, to
     /// follow their object ("default"). For a part or a modifier, the
     /// kinds the reference gives a filament to ("Change Filament",
-    /// GUI_Factories.cpp `append_menu_item_change_filament`).
+    /// GUI_Factories.cpp `append_menu_item_change_filament`). The only part
+    /// of an object gives it to the object, which stands for it in the
+    /// object list (`crate::sole_part`).
     pub fn set_part_filament(
         &mut self,
         bed: Option<&Bed>,
@@ -1672,11 +1674,19 @@ impl Model {
             ));
         }
         self.settle(bed);
-        let default = self.objects[at].default_filament();
         let mut list = shape.parts.clone();
-        for index in found {
-            list[index].own_filament = filament;
-            list[index].filament = filament.unwrap_or(default);
+        if let [part] = list.as_mut_slice()
+            && part.kind == PartKind::Normal
+        {
+            self.objects[at].filament = filament.or(self.objects[at].filament);
+            part.own_filament = None;
+            part.filament = self.objects[at].default_filament();
+        } else {
+            let default = self.objects[at].default_filament();
+            for index in found {
+                list[index].own_filament = filament;
+                list[index].filament = filament.unwrap_or(default);
+            }
         }
         self.objects[at].shape = Shape::keeping(list, shape.ids.clone());
         Ok(())

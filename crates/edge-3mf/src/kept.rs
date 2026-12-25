@@ -542,6 +542,13 @@ impl PartKept {
         self.connector.as_ref()
     }
 
+    /// The part without one of its settings.
+    pub fn without_setting(&self, key: &str) -> PartKept {
+        let mut part = self.clone();
+        part.entries.retain(|entry| entry.key() != Some(key));
+        part
+    }
+
     /// The part without its settings: what is left of it once they are
     /// given to its object.
     pub fn without_settings(&self) -> PartKept {
@@ -996,14 +1003,21 @@ impl ObjectKept {
     pub fn with_settings_of(&self, part: &PartKept) -> ObjectKept {
         let mut object = self.clone();
         for (key, value) in part.settings() {
-            match object
-                .entries
-                .iter_mut()
-                .find(|entry| entry.key() == Some(key.as_str()))
-            {
-                Some(entry) => *entry = Entry::Meta { key, value },
-                None => object.entries.push(Entry::Meta { key, value }),
-            }
+            object = object.with_setting(&key, &value);
+        }
+        object
+    }
+
+    /// The object with one setting of its own, in place of the one it has.
+    pub fn with_setting(&self, key: &str, value: &str) -> ObjectKept {
+        let mut object = self.clone();
+        let own = Entry::Meta {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        };
+        match (object.entries.iter_mut()).find(|entry| entry.key() == Some(key)) {
+            Some(entry) => *entry = own,
+            None => object.entries.push(own),
         }
         object
     }

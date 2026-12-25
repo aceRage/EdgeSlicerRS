@@ -2481,6 +2481,10 @@ Known gap: typed settings (values are text until a stage needs them).
     colours, and one with a single colour it prints with the first
     filament alone. A file short of colours has the first again for the
     rest, in what is sliced and in what is saved.
+  - An object of one part prints in the object's filament, whatever its file
+    has on the part, and the filaments that part names for its walls, fills
+    and surfaces are the object's, as the reference reads such a file
+    (`sole_part.rs`). A filament set on a lone part here is the object's.
   - What asks for a filament the project does not have prints as in the
     reference, with a note that names it and the number (bbs_3mf.cpp as a
     project is read, PrintObject.cpp `clamp_exturder_to_default`,
