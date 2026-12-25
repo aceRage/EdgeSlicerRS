@@ -2578,16 +2578,7 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
             filament - 1
         )
     }));
-    let leaky = sliced
-        .layers
-        .iter()
-        .filter(|layer| layer.open_chains > 0)
-        .count();
-    if leaky > 0 {
-        problems.push(format!(
-            "{leaky} layers have open contours; the mesh is not watertight there."
-        ));
-    }
+    problems.extend(sliced.open_outlines.iter().map(ToString::to_string));
     problems.extend((sliced.warnings.iter()).map(|warning| warning.said_in(&i18n::tr)));
     let skipped: usize = sliced
         .walls_by

@@ -50,6 +50,7 @@ mod layering;
 mod load;
 mod missing_filaments;
 mod mixed;
+mod open_outlines;
 pub use mixed::kinds as filament_kinds;
 mod model;
 mod names;
@@ -160,6 +161,7 @@ pub use nozzle_process::{
     plate_replacement,
 };
 pub use object_towers::{OwnTower, Trouble};
+pub use open_outlines::OpenOutlines;
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};

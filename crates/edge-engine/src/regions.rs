@@ -2241,13 +2241,16 @@ pub(crate) fn lay_over_parts(
                 becomes.insert(*key, regions.key_in(plate, features.wall, &overrides, home));
             }
             met.extend(becomes.values().copied());
-            let cut: Vec<Vec<edge_geom::ExPolygon>> = match &modifier.cut {
+            let cut = match &modifier.cut {
                 Some(cut) => edge_slice::slice_cut(cut, planes),
                 None => edge_slice::slice(&modifier.mesh, planes),
+            };
+            for (layer, cut) in layers.iter_mut().zip(&cut) {
+                layer.open_chains += cut.open_chains;
             }
-            .into_par_iter()
-            .map(|layer| making.mode.regions(layer.polygons))
-            .collect::<Result<_, _>>()?;
+            let cut: Vec<Vec<edge_geom::ExPolygon>> = (cut.into_par_iter())
+                .map(|layer| making.mode.regions(layer.polygons))
+                .collect::<Result<_, _>>()?;
             steps.push(Step {
                 span: (f64::NEG_INFINITY, f64::INFINITY),
                 cut: Some(cut),

@@ -7,6 +7,7 @@ pub mod cut;
 mod earcut;
 pub mod hull;
 pub mod obj;
+pub mod orient;
 pub mod primitives;
 #[cfg(test)]
 mod raw;

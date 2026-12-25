@@ -411,6 +411,9 @@ pub struct Sliced {
     /// Objects with layers nothing is laid on between those that print.
     /// They are not fit to print; whoever slices says so, or refuses them.
     pub empty_layers: Vec<crate::EmptyLayers>,
+    /// Objects that are not whole: their mesh has a hole too wide to
+    /// close, and what is behind it is not printed.
+    pub open_outlines: Vec<crate::OpenOutlines>,
     /// The calibration sliced for, which the G-code changes from layer
     /// to layer.
     pub calibration: Option<crate::calib::CalibParams>,
@@ -2147,6 +2150,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             plate_settings,
             own_set,
         )?;
+
+        let open = layers.iter().any(|layer| layer.open_chains > 0);
 
         // Overhangs are made printable by growing the layers under them
         // (`make_overhang_printable`), before anything else is done to the
@@ -5058,6 +5063,39 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect()
         };
+        // Whose mesh it is that is open: looked for only if one is.
+        let mut open_in = Vec::new();
+        // A plate that lists no objects is one.
+        let listed = places.len().max(1);
+        for at in 0..if open { listed } else { 0 } {
+            let slice = |mesh: &Mesh, cut: Option<&edge_mesh::SlicingMesh>| match cut {
+                Some(cut) => edge_slice::slice_cut(cut, &planes),
+                None => edge_slice::slice(mesh, &planes),
+            };
+            let mut cuts = Vec::new();
+            let theirs = match places.is_empty() {
+                true => (0..bodies.len()).collect(),
+                false => bodies_of(at),
+            };
+            for body in theirs.into_iter().map(|body| borrowed[body]) {
+                cuts.push(slice(body.solid, body.cut.map(|(cut, _)| cut)));
+                cuts.extend(
+                    body.negative
+                        .map(|negative| slice(negative, body.cut.and_then(|(_, cut)| cut))),
+                );
+            }
+            open_in.extend(crate::open_outlines::Found::of(at, false, &cuts, &heights));
+            let modifiers: Vec<_> = (own.iter())
+                .filter(|of| places.get(at).is_none_or(|place| of.object == *place))
+                .flat_map(|of| &of.volumes)
+                .filter(|volume| volume.kind == edge_3mf::PartKind::Modifier)
+                .map(|volume| slice(&volume.mesh, volume.cut.as_ref()))
+                .collect();
+            open_in.extend(crate::open_outlines::Found::of(
+                at, true, &modifiers, &heights,
+            ));
+        }
+
         let raised;
         let found = crate::empty_layers::Group {
             heights: match &raft {
@@ -5110,6 +5148,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let ground = slabs.ground(&outlines)?;
         let stage = ObjectStage {
             found,
+            open: open_in,
             planes,
             heights,
             first_layers: vec![first_layer],
@@ -5170,8 +5209,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let crossed;
     let mut conflict_time;
     let empty_layers;
+    let open_outlines;
     let ObjectStage {
         found: _,
+        open: _,
         planes: _,
         heights,
         first_layers,
@@ -5274,7 +5315,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             (instance_labels.get(place))
                 .map_or_else(|| "The object".into(), |label| label.name.clone())
         };
-        if let Some(refusal) = crate::empty_layers::refusal(&found, name) {
+        // Each once for all copies of an object.
+        let mut open: Vec<crate::OpenOutlines> = Vec::new();
+        for one in stages.iter().flat_map(|stage| &stage.open) {
+            let one = one.clone().named(name(one.place));
+            if !open.contains(&one) {
+                open.push(one);
+            }
+        }
+        if let Some(mut refusal) = crate::empty_layers::refusal(&found, name) {
+            // An open mesh is the likely reason.
+            for one in &open {
+                refusal = format!("{refusal}\n{one}");
+            }
             return Err(refusal.into());
         }
         // That a trial's block has no room for a well says nothing of a model.
@@ -5287,6 +5340,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         if let (Some(refusal), false) = (crate::resin_wells::check(wells), trial) {
             return Err(refusal.into());
         }
+        open_outlines = open;
         let mut said: Vec<crate::EmptyLayers> = Vec::new();
         for one in found {
             let one = crate::EmptyLayers {
@@ -8377,6 +8431,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         warnings: crate::warnings::once_each(warnings),
         conflict,
         empty_layers,
+        open_outlines,
         calibration,
         timings: Timings {
             slice: slice_time,
@@ -8464,6 +8519,8 @@ pub(crate) struct OverRaft {
 pub(crate) struct ObjectStage {
     /// The objects with nothing on some layer.
     pub(crate) found: Vec<crate::empty_layers::Found>,
+    /// The objects with a mesh open too wide.
+    pub(crate) open: Vec<crate::open_outlines::Found>,
     /// What is laid in thinner layers, by slot (`crate::sublayers`).
     pub(crate) rises: crate::sublayers::Rises,
     pub(crate) planes: Vec<f64>,

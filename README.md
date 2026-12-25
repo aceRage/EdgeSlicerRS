@@ -321,16 +321,26 @@ Working:
   object, its modifiers and negative parts too, and not above a vase's
   bottom. Deterministic across thread
   counts. Every 3MF in the reference repository slices with no open contours.
-  Where two parts of one object overlap, the later one has the overlap, or
-  with `enable_order_independent_overlap_carving` the one whose box holds
-  less, wherever it stands in the object (PrintObjectSlice.cpp
-  `slices_to_regions`): a block inside a plate and listed before it is then
-  printed, where it was lost. On such a part (`tools/make_fixture.py`,
-  `inside`, block and plate in two filaments) both slicers write 24
-  tool commands on the U1 with it and 4 without, and lay 287.8 mm of filament in
-  the outer walls with it and 74.4 without. With height ranges the
-  reference takes the box of what lies in the range; here it is the whole
-  part's.
+  Where a mesh is not closed (a missing triangle, a seam that is off,
+  corners that are not shared), the pieces of its outlines are joined as
+  the reference joins them: on the mesh's own edges and corners first, then
+  over gaps under 2 mm, first the way they run and then turned round
+  (TriangleMeshSlicer.cpp `make_loops`). Pieces that end on one spot are
+  joined before any gap is closed, and a short piece is not closed on
+  itself while another fits it, so a 3MF whose triangles share no corners
+  is printed (the reference's print of it is empty). Triangles that face
+  the wrong way are turned first, the fewer of each shell, or a hole with
+  some of its walls turned would be filled; the reference does that to an
+  STL as it reads it, and so does this, and slicing does it for any other
+  file. Of 104 small files (52 meshes, most of them bad in one way, each as
+  STL and 3MF) filament is within 0.1 % of the reference on 81; on the
+  others the reference loses the part, fills it or moves its corners, but
+  for two shells overlapping with one inside out (+0.5 %, sparse infill)
+  and a triangle standing by itself, which it takes out of an STL (-1.0 %,
+  the part stands elsewhere). What a hole 2 mm wide or wider leaves open is
+  not printed there either; here the object and the heights are named. The
+  corners the reference moves together on reading an STL, up to the mesh's
+  shortest edge apart, are left where they are.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled
