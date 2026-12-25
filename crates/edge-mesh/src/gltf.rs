@@ -2,7 +2,7 @@
 //! "Import" (libslic3r/Format/GLTF.cpp `load_gltf`): every triangle the
 //! file's scene draws, where its nodes put it, turned from Y up to Z up;
 //! each primitive a part of its own with the colour of its material or of
-//! its corners.
+//! its corners, and the picture its material is covered with.
 //!
 //! Corners at one place are one vertex, since the format splits them at
 //! every seam of its pictures and normals. Points and lines are left out.
@@ -10,13 +10,18 @@
 //! network. Lengths are the file's own: the format's are metres, and what
 //! brings the file in asks about one that is far too small.
 //!
-//! Not read: the pictures of materials (they are named), Draco and meshopt
-//! compression (the file is refused and the extension named).
+//! Not read: Draco and meshopt compression (the file is refused and the
+//! extension named), and a picture that is turned on its surface
+//! (`KHR_texture_transform`; it is named as one that could not be read).
+//! Where that extension only moves or sizes a picture it is followed; the
+//! reference passes over it.
 
 use std::{
+    cell::RefCell,
     collections::HashSet,
     fs, io,
     path::{Component, Path},
+    sync::Arc,
 };
 
 use rustc_hash::FxHashMap;
@@ -24,6 +29,7 @@ use serde_json::Value;
 
 use crate::{
     Mesh, Transform,
+    covering::{Covering, LARGEST_FILE, Laid, shown_as},
     obj::{Colours, Look},
 };
 
@@ -112,6 +118,8 @@ pub fn parse(bytes: &[u8], dir: &Path) -> Result<Scene> {
     let file = File {
         buffers: buffers(&doc, packed, dir)?,
         doc: &doc,
+        dir,
+        pictures: RefCell::default(),
     };
     file.scene()
 }
@@ -323,6 +331,9 @@ struct Draw {
 struct File<'a> {
     doc: &'a Value,
     buffers: Vec<Vec<u8>>,
+    dir: &'a Path,
+    /// The pictures read so far, by their numbers.
+    pictures: RefCell<FxHashMap<usize, Covering>>,
 }
 
 fn index(value: &Value) -> Option<usize> {
@@ -665,11 +676,15 @@ impl File<'_> {
             .collect();
         let mut mesh = Mesh::default();
         let (mut numbers, mut from) = (FxHashMap::<u32, u32>::default(), Vec::new());
-        for face in faces {
-            let face = face.map(|at| stands[at as usize]);
+        // The corners as they were: at one place they may lie on others of
+        // a picture.
+        let mut split = Vec::new();
+        for own in faces {
+            let face = own.map(|at| stands[at as usize]);
             if face[0] == face[1] || face[1] == face[2] || face[2] == face[0] {
                 continue;
             }
+            split.push(own);
             mesh.triangles.push(face.map(|at| {
                 *numbers.entry(at).or_insert_with(|| {
                     mesh.vertices.push(corners[at as usize]);
@@ -682,7 +697,8 @@ impl File<'_> {
             return Ok(None);
         }
         let look = self.look(primitive, &mesh, colours.as_ref(), &from);
-        Ok(Some((mesh, look)))
+        let look = look.map(|look| self.covered(primitive, look, colours.as_ref(), &split));
+        Ok(Some((mesh, look.transpose()?)))
     }
 
     /// The colours of a primitive: its corners' or its material's.
@@ -699,18 +715,6 @@ impl File<'_> {
             (shown.and_then(|shown| shown["baseColorFactor"][at].as_f64())).unwrap_or(1.0)
         };
         let base = [base(0), base(1), base(2)];
-        let picture = shown.and_then(|shown| {
-            let texture = index(&shown["baseColorTexture"]["index"])?;
-            let image = index(&self.doc["textures"][texture]["source"])?;
-            let image = &self.doc["images"][image];
-            let name = image["uri"]
-                .as_str()
-                .filter(|uri| !uri.starts_with("data:"));
-            Some(match name.or(image["name"].as_str()) {
-                Some(name) => percent(name),
-                None => format!("{}", texture + 1),
-            })
-        });
         let colours = match colours {
             Some(read) => Colours::Vertices(
                 (from.iter())
@@ -727,20 +731,122 @@ impl File<'_> {
         };
         Some(Look {
             colours,
-            pictures: picture.into_iter().collect(),
+            pictures: Vec::new(),
+            laid: Vec::new(),
         })
     }
-}
 
-/// A part of a colour as light has it, as a screen has it (sRGB).
-fn shown_as(part: f64) -> u8 {
-    let part = part.clamp(0.0, 1.0);
-    let bent = if part <= 0.003_130_8 {
-        part * 12.92
-    } else {
-        1.055 * part.powf(1.0 / 2.4) - 0.055
-    };
-    (bent * 255.0).round() as u8
+    /// The look with the picture of the primitive's material on it, and
+    /// where each of its triangles, `split` having their corners, lies on
+    /// it (`base_color_texture`). A triangle's own colour, its corners'
+    /// together, is on the picture, as the format has it; the reference
+    /// takes the corners' alone where all parts have some, so that a scan
+    /// with white ones is white.
+    fn covered(
+        &self,
+        primitive: &Value,
+        mut look: Look,
+        colours: Option<&Numbers>,
+        split: &[[u32; 3]],
+    ) -> Result<Look> {
+        let material = index(&primitive["material"]).map(|at| &self.doc["materials"][at]);
+        let shown = material.map_or(&Value::Null, |material| &material["pbrMetallicRoughness"]);
+        let covering = &shown["baseColorTexture"];
+        let Some(texture) = index(&covering["index"]) else {
+            return Ok(look);
+        };
+        let texture_of = &self.doc["textures"][texture];
+        let image = index(&texture_of["source"])
+            .or_else(|| index(&texture_of["extensions"]["EXT_texture_webp"]["source"]));
+        look.pictures = vec![match image {
+            Some(image) => self.picture(image),
+            None => Covering {
+                name: format!("{}", texture + 1),
+                file: None,
+            },
+        }];
+        // A picture's place may be moved and sized once more.
+        let more = &covering["extensions"]["KHR_texture_transform"];
+        let set = index(&more["texCoord"]).or(index(&covering["texCoord"]));
+        let set = format!("TEXCOORD_{}", set.unwrap_or(0));
+        let Some(places) = index(&primitive["attributes"][set.as_str()]) else {
+            return Ok(look);
+        };
+        if more["rotation"].as_f64().is_some_and(|by| by != 0.0) {
+            return Ok(look);
+        }
+        let places = self.numbers(places)?;
+        if places.width != 2 {
+            return Err(damaged());
+        }
+        let two = |value: &Value, plain: f64| [0, 1].map(|at| value[at].as_f64().unwrap_or(plain));
+        let (moved, sized) = (two(&more["offset"], 0.0), two(&more["scale"], 1.0));
+        let factor = [0, 1, 2].map(|at| shown["baseColorFactor"][at].as_f64().unwrap_or(1.0));
+        look.laid = (split.iter())
+            .map(|face| {
+                let [a, b, c] = face.map(|at| {
+                    let place = places.each.get(at as usize * 2..)?.first_chunk::<2>()?;
+                    Some([0, 1].map(|k| (place[k] * sized[k] + moved[k]) as f32))
+                });
+                let times = [0, 1, 2].map(|k| {
+                    let own = colours.map(|read| {
+                        let of = |at: u32| read.each[at as usize * read.width + k];
+                        face.iter().map(|at| of(*at)).sum::<f64>() / 3.0
+                    });
+                    (factor[k] * own.unwrap_or(1.0)) as f32
+                });
+                Some(Laid {
+                    on: 0,
+                    corners: [a?, b?, c?],
+                    times,
+                })
+            })
+            .collect();
+        Ok(look)
+    }
+
+    /// A picture of the file: packed in it, within its text or beside it;
+    /// without a file when it is nowhere, too large or not to be fetched
+    /// (`image_bytes`).
+    fn picture(&self, at: usize) -> Covering {
+        if let Some(known) = self.pictures.borrow().get(&at) {
+            return known.clone();
+        }
+        let image = &self.doc["images"][at];
+        let uri = image["uri"].as_str();
+        let within = uri.and_then(|uri| uri.strip_prefix("data:"));
+        let file = match (index(&image["bufferView"]), within, uri) {
+            (Some(view), ..) => self.view(view).map(<[u8]>::to_vec),
+            (_, Some(data), _) => data
+                .split_once(";base64,")
+                .filter(|(_, text)| text.len() / 4 * 3 <= LARGEST_FILE)
+                .and_then(|(_, text)| base64(text)),
+            (.., Some(uri)) => beside(self.dir, uri).ok(),
+            _ => None,
+        };
+        // What all of them may be together.
+        let held: usize = (self.pictures.borrow().values())
+            .filter_map(|picture| Some(picture.file.as_ref()?.len()))
+            .sum();
+        let fits =
+            |file: &Vec<u8>| file.len() <= LARGEST_FILE && (held + file.len()) as u64 <= MOST_BYTES;
+        let name = uri.filter(|_| within.is_none()).or(image["name"].as_str());
+        let picture = Covering {
+            name: name.map_or_else(|| format!("{}", at + 1), percent),
+            file: file.filter(fits).map(Arc::new),
+        };
+        self.pictures.borrow_mut().insert(at, picture.clone());
+        picture
+    }
+
+    /// The bytes of a view of a buffer.
+    fn view(&self, at: usize) -> Option<&[u8]> {
+        let view = &self.doc["bufferViews"][at];
+        let from = size(&view["byteOffset"]).ok()?;
+        let length = index(&view["byteLength"])?;
+        let buffer = self.buffers.get(index(&view["buffer"])?)?;
+        buffer.get(from..from.checked_add(length)?)
+    }
 }
 
 /// Whether a placing turns the inside out.

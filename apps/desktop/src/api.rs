@@ -111,6 +111,8 @@ pub struct Session {
     flats: texture::Known,
     /// The picture chosen last for "Apply image fill".
     image_fill: image_fill::Chosen,
+    /// The pictures of the file whose colours are asked about.
+    seen: file_colours::Seen,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -1256,6 +1258,7 @@ impl Session {
             hands: sculpting::Known::default(),
             flats: texture::Known::default(),
             image_fill: image_fill::Chosen::default(),
+            seen: file_colours::Seen::default(),
             mesh_jobs: Mutex::default(),
             step: Mutex::default(),
             bringing: Mutex::default(),

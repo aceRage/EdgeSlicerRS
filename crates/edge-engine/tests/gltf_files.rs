@@ -68,7 +68,7 @@ fn a_file_is_one_object_whose_parts_print_in_their_materials_colours() {
     let groups = ColourGroups::new(&colours_of(&looks), None);
     assert_eq!(groups.colours, [[255, 0, 0], [0, 0, 255]]);
     let object = object.id();
-    model.print_in_colours(None, object, None, &[2, 1]).unwrap();
+    (model.print_in_colours(None, object, &looks, None, &[2, 1])).unwrap();
     let parts = model.objects()[0].shape().parts();
     assert_eq!(
         parts.iter().map(|part| part.filament).collect::<Vec<_>>(),

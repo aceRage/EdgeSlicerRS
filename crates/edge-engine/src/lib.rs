@@ -131,6 +131,7 @@ pub use edge_mesh::boolean::Cancel as BooleanCancel;
 /// Why a part cannot go into a boolean ("Mesh boolean"'s reasons).
 pub use edge_mesh::boolean::InputError as BooleanInputError;
 pub use edge_mesh::boolean::Op as BooleanOp;
+pub use edge_mesh::covering::Covering;
 /// Painting a mesh's triangles, and finding which one a line of sight
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify};
@@ -149,7 +150,7 @@ pub use model::SettingChange;
 pub use model::edited;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
-pub use model::file_colours::{ColourGroups, colours_of};
+pub use model::file_colours::{ColourGroups, Decoded, Looks, colours_of, covered, coverings_of};
 pub use model::image_fill::{
     ImageFill, ImageFillNow, ImageFillPreview, ImageFilled, Picture, Projecting,
 };

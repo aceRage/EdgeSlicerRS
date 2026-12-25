@@ -161,7 +161,7 @@ fn nodes_put_each_primitive_in_its_place() {
 }
 
 #[test]
-fn corners_colours_go_with_the_material_and_its_picture_is_named() {
+fn corners_colours_go_with_the_material_and_its_picture() {
     let (mut doc, mut packed) = file(json!({
         "materials": [{ "pbrMetallicRoughness": {
             "baseColorFactor": [0.5, 1.0, 1.0, 1.0], "baseColorTexture": { "index": 0 },
@@ -185,7 +185,9 @@ fn corners_colours_go_with_the_material_and_its_picture_is_named() {
     primitive["attributes"]["COLOR_0"] = 2.into();
     let scene = parse(&glb(&doc, &packed), Path::new("")).unwrap();
     let look = scene.pieces[0].look.as_ref().unwrap();
-    assert_eq!(look.pictures, ["wood grain.png"]);
+    // Its picture is not there, nor do its corners have a place on it.
+    assert_eq!(look.pictures[0].name, "wood grain.png");
+    assert_eq!((&look.pictures[0].file, &look.laid[..]), (&None, &[][..]));
     let Colours::Vertices(each) = &look.colours else {
         panic!("{look:?}");
     };
@@ -194,6 +196,83 @@ fn corners_colours_go_with_the_material_and_its_picture_is_named() {
     assert_eq!(each.len(), 8);
     assert_eq!(each[..4], [Some([188, 0, 0]); 4]);
     assert_eq!(each[4..], [Some([188, 124, 0]); 4]);
+}
+
+#[test]
+fn triangles_lie_on_the_picture_of_their_material() {
+    let (mut doc, mut packed) = file(json!({
+        "materials": [{ "pbrMetallicRoughness": {
+            "baseColorFactor": [0.5, 1.0, 1.0, 1.0],
+            "baseColorTexture": { "index": 0, "texCoord": 1, "extensions": {
+                "KHR_texture_transform": { "offset": [0.25, 0.0], "scale": [2.0, 1.0] },
+            } },
+        } }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "bufferView": 2, "mimeType": "image/png" }],
+        // Mirrored: its triangles are wound the other way.
+        "nodes": [{ "mesh": 0, "scale": [-1.0, 1.0, 1.0] }],
+    }));
+    let picture = packed.len();
+    packed.extend(b"picture.");
+    let from = packed.len();
+    // Each side is the whole picture; its corners are bright in green.
+    for part in [[0.0_f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+        .repeat(6)
+        .as_flattened()
+    {
+        packed.extend(part.to_le_bytes());
+    }
+    let bright = packed.len();
+    packed.extend([255_u8, 0, 255, 0].repeat(12));
+    packed.extend([255_u8, 255, 255, 0].repeat(12));
+    doc["buffers"][0]["byteLength"] = packed.len().into();
+    let views = doc["bufferViews"].as_array_mut().unwrap();
+    views.push(json!({ "buffer": 0, "byteOffset": picture, "byteLength": 7 }));
+    views.push(json!({ "buffer": 0, "byteOffset": from, "byteLength": bright - from }));
+    views.push(json!({
+        "buffer": 0, "byteOffset": bright, "byteLength": 96, "byteStride": 4,
+    }));
+    let accessors = doc["accessors"].as_array_mut().unwrap();
+    accessors.push(json!({
+        "bufferView": 3, "componentType": 5126, "count": 24, "type": "VEC2",
+    }));
+    accessors.push(json!({
+        "bufferView": 4, "componentType": 5121, "normalized": true, "count": 24, "type": "VEC3",
+    }));
+    let primitive = &mut doc["meshes"][0]["primitives"][0];
+    primitive["material"] = 0.into();
+    primitive["attributes"]["TEXCOORD_1"] = 2.into();
+    let look = |doc: &Value| {
+        let scene = parse(&glb(doc, &packed), Path::new("")).unwrap();
+        scene.pieces[0].look.clone().unwrap()
+    };
+    let told = look(&doc);
+    assert_eq!(told.pictures[0].name, "1");
+    let held = told.pictures[0].file.as_ref().unwrap();
+    assert_eq!(held.as_slice(), b"picture");
+    assert_eq!(told.laid.len(), 12);
+    let laid = |times: [f32; 3]| {
+        // (0, 1, 2) of a side, turned back.
+        let corners = [[0.25, 0.0], [2.25, 1.0], [2.25, 0.0]];
+        Some(Laid {
+            on: 0,
+            corners,
+            times,
+        })
+    };
+    assert_eq!(told.laid[0], laid([0.5, 1.0, 1.0]));
+    // With colours on the corners too, both are on the picture.
+    let mut both = doc.clone();
+    both["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = 3.into();
+    let told = look(&both);
+    assert!(matches!(told.colours, Colours::Vertices(_)));
+    assert_eq!(told.laid[0], laid([0.5, 0.0, 1.0]));
+    assert_eq!(told.laid[11].unwrap().times, [0.5, 1.0, 1.0]);
+    // A picture that is turned is named and not laid.
+    let transform = "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions";
+    doc.pointer_mut(transform).unwrap()["KHR_texture_transform"]["rotation"] = 0.5.into();
+    let told = look(&doc);
+    assert_eq!((told.pictures.len(), told.laid.len()), (1, 0));
 }
 
 #[test]

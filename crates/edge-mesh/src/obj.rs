@@ -4,11 +4,11 @@
 //!
 //! `v x y z` makes a vertex, and three numbers more its colour; `f` makes a
 //! face of the vertices it names, by number from 1 or, below 0, counted
-//! back from the last vertex read so far; a face's `/texture/normal`
-//! numbers are read past. `mtllib` names files of materials, which are
-//! looked for in the OBJ's own folder alone, and `usemtl` the material of
-//! the faces after it. Every other statement (`vt`, `vn`, `o`, `g`, `s`,
-//! comments) is ignored.
+//! back from the last vertex read so far, and, after a stroke, the places
+//! (`vt`) its corners have on its material's picture. `mtllib` names files
+//! of materials, which are looked for in the OBJ's own folder alone, with
+//! their pictures, and `usemtl` the material of the faces after it. Every
+//! other statement (`vn`, `o`, `g`, `s`, comments) is ignored.
 //! A line may end with a carriage return, a line feed or both, and one that
 //! ends with a backslash goes on in the next.
 //!
@@ -33,9 +33,11 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use crate::Mesh;
+use crate::covering::{Covering, LARGEST_FILE, Laid};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ObjError {
@@ -57,12 +59,15 @@ pub enum Colours {
     Vertices(Vec<Option<[u8; 3]>>),
     /// For each triangle of the mesh, by its material.
     Triangles(Vec<Option<[u8; 3]>>),
+    /// For each of the [`PIECES`](crate::covering::PIECES) of each triangle
+    /// of the mesh, by the picture on it.
+    Pieces(Vec<Option<[u8; 3]>>),
 }
 
 impl Colours {
     pub fn each(&self) -> &[Option<[u8; 3]>] {
         match self {
-            Colours::Vertices(each) | Colours::Triangles(each) => each,
+            Colours::Vertices(each) | Colours::Triangles(each) | Colours::Pieces(each) => each,
         }
     }
 }
@@ -71,9 +76,11 @@ impl Colours {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub colours: Colours,
-    /// The pictures its materials are covered with, which are not read
-    /// (`map_Kd`).
-    pub pictures: Vec<String>,
+    /// The pictures it is covered with, whose colours are not among those
+    /// ([`Look::seen`]).
+    pub pictures: Vec<Covering>,
+    /// Where each triangle lies on one of them, or nothing at all.
+    pub laid: Vec<Option<Laid>>,
 }
 
 /// A mesh and what it looks like, where the file says so.
@@ -88,14 +95,17 @@ pub struct Coloured {
 struct Material {
     ambient: Option<[f32; 3]>,
     diffuse: Option<[f32; 3]>,
+    /// What `map_Kd` says: options and the name of a picture.
     picture: Option<String>,
 }
 
 impl Material {
     /// The colour it is shown in: what it scatters, with what it gives off
     /// of the light around where both together are no more than white.
+    /// A picture alone is on white.
     fn colour(&self) -> Option<[u8; 3]> {
-        let diffuse = self.diffuse?;
+        let white = self.picture.as_ref().map(|_| [1.0; 3]);
+        let diffuse = self.diffuse.or(white)?;
         let both = self.ambient.map(|ambient| {
             let mut sum = diffuse;
             sum.iter_mut().zip(ambient).for_each(|(c, a)| *c += a);
@@ -105,6 +115,24 @@ impl Material {
             .filter(|sum| sum.iter().all(|c| *c <= 1.0))
             .unwrap_or(diffuse)))
     }
+}
+
+/// The name of a `map_Kd`, after its options, and how often the picture goes
+/// on the span of one (`-s`) and how far it is moved (`-o`).
+fn picture_of(said: &str) -> (&str, [[f32; 2]; 2]) {
+    if !said.starts_with('-') {
+        return (said, [[1.0; 2], [0.0; 2]]);
+    }
+    let words: Vec<&str> = said.split_ascii_whitespace().collect();
+    let two = |option: &str, plain: f32| {
+        let at = words.iter().position(|word| *word == option);
+        let after = at.map_or(&[][..], |at| &words[at + 1..words.len() - 1]);
+        let mut numbers = (after.iter())
+            .map_while(|word| word.parse::<f32>().ok())
+            .filter(|number| number.is_finite());
+        [0, 1].map(|_| numbers.next().unwrap_or(plain))
+    };
+    (words[words.len() - 1], [two("-s", 1.0), two("-o", 0.0)])
 }
 
 fn rgb(colour: [f32; 3]) -> [u8; 3] {
@@ -140,7 +168,6 @@ fn materials(bytes: &[u8], known: &mut HashMap<String, Material>) {
         match word {
             "Ka" => material.ambient = three(rest.split_ascii_whitespace()),
             "Kd" => material.diffuse = three(rest.split_ascii_whitespace()),
-            // Its options come before its name.
             "map_Kd" if !rest.is_empty() => material.picture = Some(rest.to_owned()),
             _ => {}
         }
@@ -165,19 +192,24 @@ pub fn load(path: impl AsRef<Path>) -> Result<Mesh, ObjError> {
     parse(&fs::read(path)?)
 }
 
-/// Reads a file with its colours, the materials it names with it. One whose
-/// materials are not there is read without them.
+/// Reads a file with its colours, the materials it names and their pictures
+/// with it. One whose materials are not there is read without them.
 pub fn load_coloured(path: impl AsRef<Path>) -> Result<Coloured, ObjError> {
     let path = path.as_ref();
     let dir = path.parent().unwrap_or(Path::new(""));
-    read(&fs::read(path)?, &|name| fs::read(beside(dir, name)?).ok())
+    read(&fs::read(path)?, &|name| {
+        let path = beside(dir, name)?;
+        let small = fs::metadata(&path).ok()?.len() <= LARGEST_FILE as u64;
+        small.then(|| fs::read(path).ok())?
+    })
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
     Ok(read(bytes, &|_| None)?.mesh)
 }
 
-/// Reads an OBJ; `file` answers what is in a file of materials it names.
+/// Reads an OBJ; `file` answers what is in a file of materials or in a
+/// picture that it names.
 fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured, ObjError> {
     let text = String::from_utf8_lossy(bytes);
     let mut vertices: Vec<[f32; 3]> = Vec::new();
@@ -189,6 +221,10 @@ fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured
     let mut names: Vec<String> = Vec::new();
     let mut now: Option<usize> = None;
     let mut of: Vec<Option<usize>> = Vec::new();
+    // The places on pictures, and which of them each triangle's corners
+    // have: one past all where they have none.
+    let mut places: Vec<[f32; 2]> = Vec::new();
+    let mut lying: Vec<[u32; 3]> = Vec::new();
     for (number, line) in lines(&text) {
         let mut words = (line.split('#').next().unwrap_or_default()).split_ascii_whitespace();
         match words.next() {
@@ -211,6 +247,11 @@ fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured
                 }
                 vertices.push(corner);
             }
+            Some("vt") => {
+                let mut next = || words.next().and_then(|word| word.parse::<f32>().ok());
+                // One number alone goes along the bottom.
+                places.push([next().unwrap_or(f32::NAN), next().unwrap_or(0.0)]);
+            }
             Some("mtllib") => {
                 if let Some(bytes) = file(rest_of(&line, "mtllib")) {
                     materials(&bytes, &mut known);
@@ -226,8 +267,10 @@ fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured
             }
             Some("f") => {
                 let mut corners: Vec<u32> = Vec::new();
+                let mut on: Vec<u32> = Vec::new();
                 for word in words {
-                    let index = word.split('/').next().unwrap_or_default();
+                    let mut numbers = word.split('/');
+                    let index = numbers.next().unwrap_or_default();
                     let index: i64 = index
                         .parse()
                         .map_err(|_| malformed(number, "a face corner that is not a number"))?;
@@ -243,6 +286,12 @@ fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured
                         ));
                     }
                     corners.push(at as u32);
+                    let place = numbers.next().and_then(|word| word.parse::<i64>().ok());
+                    let place = match place.unwrap_or(0) {
+                        back if back < 0 => places.len() as i64 + back,
+                        number => number - 1,
+                    };
+                    on.push(u32::try_from(place).unwrap_or(u32::MAX));
                 }
                 if corners.len() < 3 {
                     return Err(ObjError::Malformed(
@@ -264,6 +313,7 @@ fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured
                     {
                         triangles.push(triangle);
                         of.push(now);
+                        lying.push([on[0], on[at], on[at + 1]]);
                     }
                 }
             }
@@ -277,12 +327,36 @@ fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured
     }
     // A file with colours on its vertices goes by them alone.
     let used: Vec<Option<&Material>> = (names.iter()).map(|name| known.get(name)).collect();
-    let mut pictures: Vec<String> = Vec::new();
+    let mut pictures: Vec<Covering> = Vec::new();
+    let mut laid: Vec<Option<Laid>> = Vec::new();
     let colours = if colours.is_empty() {
-        for picture in (used.iter().flatten()).filter_map(|material| material.picture.as_ref()) {
-            if !pictures.contains(picture) {
-                pictures.push(picture.clone());
-            }
+        // The picture of each material, which several may have.
+        let covered: Vec<Option<(usize, [[f32; 2]; 2])>> = (used.iter())
+            .map(|material| {
+                let (name, set) = picture_of(material.as_ref()?.picture.as_ref()?);
+                let known = pictures.iter().position(|picture| picture.name == name);
+                let on = known.unwrap_or_else(|| {
+                    pictures.push(Covering {
+                        name: name.to_owned(),
+                        file: file(name).map(Arc::new),
+                    });
+                    pictures.len() - 1
+                });
+                Some((on, set))
+            })
+            .collect();
+        if !pictures.is_empty() {
+            laid = (of.iter().zip(&lying))
+                .map(|(material, lying)| {
+                    let (on, [times, moved]) = covered[(*material)?]?;
+                    let [a, b, c] = lying.map(|at| places.get(at as usize));
+                    // From the bottom up here, from the top down there.
+                    let corners = [*a?, *b?, *c?]
+                        .map(|[u, v]| [u * times[0] + moved[0], 1.0 - (v * times[1] + moved[1])]);
+                    let times = [1.0; 3];
+                    Some(Laid { on, corners, times })
+                })
+                .collect();
         }
         let each: Vec<Option<[u8; 3]>> = (of.iter())
             .map(|material| used[(*material)?]?.colour())
@@ -311,10 +385,17 @@ fn read(bytes: &[u8], file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Coloured
         for triangle in &mut mesh.triangles {
             triangle.swap(1, 2);
         }
+        for laid in laid.iter_mut().flatten() {
+            laid.corners.swap(1, 2);
+        }
     }
     Ok(Coloured {
         mesh,
-        look: colours.map(|colours| Look { colours, pictures }),
+        look: colours.map(|colours| Look {
+            colours,
+            pictures,
+            laid,
+        }),
     })
 }
 
@@ -448,10 +529,52 @@ mod tests {
             look.colours,
             Colours::Triangles(vec![None, red, red, None, wood])
         );
-        assert_eq!(look.pictures, ["wood.png"]);
+        // Its picture is not there, and no face has a place on it.
+        assert_eq!(look.pictures[0].name, "wood.png");
+        assert_eq!(look.pictures[0].file, None);
+        assert_eq!(look.laid, vec![None; 5]);
         let plain = load(&path).unwrap();
         assert_eq!(read.mesh.vertices, plain.vertices);
         assert_eq!(read.mesh.triangles, plain.triangles);
+    }
+
+    #[test]
+    fn faces_lie_on_the_pictures_of_their_materials() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sheet.obj");
+        // Wound inside out: the last face is turned back.
+        let text = "mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nvt 1 0\nvt 0 0.25\n\
+                    usemtl a\nf 1/1 2/2 3/3\nf 1 3 4\nusemtl b\nf 1/-3/9 4/-2/9 2/-1/9\n\
+                    usemtl c\nf 2/1 4/2 3/7\n";
+        fs::write(&path, text).unwrap();
+        let of = "newmtl a\nmap_Kd in/of a.png\nnewmtl b\nKd 0 0 1\nmap_Kd -s 2 4 1 -o 0.5 b.png\n\
+                  newmtl c\nmap_Kd in/of a.png\n";
+        fs::write(dir.path().join("a.mtl"), of).unwrap();
+        fs::create_dir(dir.path().join("in")).unwrap();
+        fs::write(dir.path().join("in/of a.png"), "its bytes").unwrap();
+        let look = load_coloured(&path).unwrap().look.unwrap();
+        let files: Vec<_> = (look.pictures.iter())
+            .map(|picture| (&*picture.name, picture.file.as_ref().map(|file| file.len())))
+            .collect();
+        assert_eq!(files, [("in/of a.png", Some(9)), ("b.png", None)]);
+        let (white, blue) = (Some([255; 3]), Some([0, 0, 255]));
+        assert_eq!(
+            look.colours,
+            Colours::Triangles(vec![white, white, blue, white])
+        );
+        let laid = |on: usize, corners: [[f32; 2]; 3]| {
+            let times = [1.0; 3];
+            Some(Laid { on, corners, times })
+        };
+        assert_eq!(
+            look.laid,
+            [
+                laid(0, [[0.0, 1.0], [0.0, 0.75], [1.0, 1.0]]),
+                None,
+                laid(1, [[0.5, 1.0], [0.5, 0.0], [2.5, 1.0]]),
+                None,
+            ]
+        );
     }
 
     #[test]

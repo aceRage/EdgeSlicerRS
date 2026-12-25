@@ -2,25 +2,34 @@
 //! ("Obj file Import color": ObjColorDialog.cpp, ObjColorUtils.hpp
 //! `QuantKMeans`): colours alike are put together, each group is given a
 //! filament, and the part is painted with them (Model.cpp
-//! `paint_volume_from_vertex_colors`, `paint_volume_from_face_colors`).
+//! `paint_volume_from_vertex_colors`, `paint_volume_from_face_colors`,
+//! `import_multi_volume_face_color_deal`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use edge_config::mixed::{colour_distance, lab};
 use edge_mesh::Mesh;
+use edge_mesh::covering::{self, Covering, PIECES};
 use edge_mesh::obj::{Colours, Look};
 use edge_mesh::selector::code::{self, Node};
 
 use super::{Model, ModelObject, Shape, refused};
+use crate::picture::png::Pixels;
 use crate::{Bed, Failure, PaintKind};
 
 type Rgb = [u8; 3];
+
+/// What the parts of an object look like, by their places in it.
+pub type Looks = Vec<(usize, Arc<Look>)>;
 
 /// The most groups colours are put into (`max_cluster`).
 pub const MOST_GROUPS: usize = 15;
 /// How often groups are drawn anew at the most.
 const ROUNDS: usize = 300;
+/// How many colours are told apart. Of more, as a photograph has, those
+/// next to each other are one, eight steps of each channel at a time.
+const MOST_COLOURS: usize = 4096;
 
 /// The colours of a file, those alike together, in the order they are first
 /// met in it.
@@ -40,14 +49,17 @@ impl ColourGroups {
     /// colours make the same groups every time, which the reference's,
     /// begun at random, need not.
     pub fn new(each: &[Option<Rgb>], count: Option<usize>) -> Self {
-        let mut places: HashMap<Rgb, usize> = HashMap::new();
-        let mut distinct: Vec<(Rgb, f64)> = Vec::new();
-        for colour in each.iter().flatten() {
-            let at = *places.entry(*colour).or_insert_with(|| {
-                distinct.push((*colour, 0.0));
-                distinct.len() - 1
-            });
-            distinct[at].1 += 1.0;
+        let (mut places, mut distinct) = distinct(each, |colour| colour);
+        let coarse = distinct.len() > MOST_COLOURS;
+        let place = |colour: Rgb| {
+            if coarse {
+                colour.map(|part| part >> 3)
+            } else {
+                colour
+            }
+        };
+        if coarse {
+            (places, distinct) = self::distinct(each, place);
         }
         let count = count.unwrap_or(MOST_GROUPS).clamp(1, MOST_GROUPS);
         let group = if distinct.len() <= count {
@@ -77,7 +89,7 @@ impl ColourGroups {
                 .collect(),
             shares: sums.iter().map(|(_, times)| times / all).collect(),
             of: (each.iter())
-                .map(|colour| Some(group[places[&(*colour)?]]))
+                .map(|colour| Some(group[places[&place((*colour)?)]]))
                 .collect(),
         }
     }
@@ -95,6 +107,28 @@ impl ColourGroups {
             })
             .collect()
     }
+}
+
+/// The colours there are, in the order they are first met, and how often:
+/// those with the same `place` are one, the middle of them. With where each
+/// place is among them.
+fn distinct(
+    each: &[Option<Rgb>],
+    place: impl Fn(Rgb) -> Rgb,
+) -> (HashMap<Rgb, usize>, Vec<(Rgb, f64)>) {
+    let mut places: HashMap<Rgb, usize> = HashMap::new();
+    let mut sums: Vec<([f64; 3], f64)> = Vec::new();
+    for colour in each.iter().flatten() {
+        let at = *places.entry(place(*colour)).or_insert_with(|| {
+            sums.push(([0.0; 3], 0.0));
+            sums.len() - 1
+        });
+        let (sum, times) = &mut sums[at];
+        (sum.iter_mut().zip(colour)).for_each(|(sum, part)| *sum += f64::from(*part));
+        *times += 1.0;
+    }
+    let middle = |(sum, times): ([f64; 3], f64)| (sum.map(|c| (c / times).round() as u8), times);
+    (places, sums.into_iter().map(middle).collect())
 }
 
 /// How far apart two places in Lab are, squared.
@@ -218,9 +252,9 @@ fn between(corners: [[f32; 3]; 3], states: [u8; 3]) -> Option<String> {
     Some(code::write(&nodes))
 }
 
-/// What a mesh is painted with, each of its vertices or triangles in the
-/// filament `prints` has for it, but for what prints in the part's `own`
-/// and what has none.
+/// What a mesh is painted with, each of its vertices, triangles or their
+/// pieces in the filament `prints` has for it, but for what prints in the
+/// part's `own` and what has none.
 fn painted(
     mesh: &Mesh,
     colours: &Colours,
@@ -234,11 +268,17 @@ fn painted(
     };
     (mesh.triangles.iter().enumerate())
         .filter_map(|(index, triangle)| {
-            let states = match colours {
-                Colours::Vertices(_) => triangle.map(|at| state(at as usize)),
-                Colours::Triangles(_) => [state(index); 3],
+            let whole = |states| between(mesh.triangle(index), states);
+            let code = match colours {
+                Colours::Vertices(_) => whole(triangle.map(|at| state(at as usize))),
+                Colours::Triangles(_) => whole([state(index); 3]),
+                Colours::Pieces(_) => {
+                    let states: [u8; PIECES] =
+                        std::array::from_fn(|piece| state(index * PIECES + piece));
+                    code::evenly(&states)
+                }
             };
-            Some((index as u32, between(mesh.triangle(index), states)?))
+            Some((index as u32, code?))
         })
         .collect()
 }
@@ -263,20 +303,26 @@ impl ModelObject {
     fn file_look(&self, at: usize) -> Option<&Arc<Look>> {
         let part = &self.shape.parts[at];
         let look = part.kept.as_deref()?.look()?;
-        let of = match &look.colours {
-            Colours::Vertices(_) => part.mesh.vertices.len(),
-            Colours::Triangles(_) => part.mesh.triangles.len(),
-        };
-        (look.colours.each().len() == of).then_some(look)
+        fits(look, &part.mesh).then_some(look)
     }
 
     /// The colours its file has, by the places of its parts; nothing when
     /// it has none or they were asked about.
-    pub fn file_looks(&self) -> Vec<(usize, Arc<Look>)> {
+    pub fn file_looks(&self) -> Looks {
         (0..self.shape.parts.len())
             .filter_map(|at| Some((at, self.file_look(at)?.clone())))
             .collect()
     }
+}
+
+/// Whether there is a colour for each piece of the mesh.
+fn fits(look: &Look, mesh: &Mesh) -> bool {
+    look.colours.each().len()
+        == match &look.colours {
+            Colours::Vertices(_) => mesh.vertices.len(),
+            Colours::Triangles(_) => mesh.triangles.len(),
+            Colours::Pieces(_) => mesh.triangles.len() * PIECES,
+        }
 }
 
 /// All the colours of an object's parts, one part's after another's.
@@ -286,29 +332,81 @@ pub fn colours_of(looks: &[(usize, Arc<Look>)]) -> Vec<Option<Rgb>> {
         .collect()
 }
 
+/// A picture's pixels, for the colours it gives what it covers.
+pub struct Decoded(Pixels);
+
+impl Decoded {
+    /// Reads a PNG file of 8 bits a channel: whoever shows an object has it
+    /// made one, whatever kind the picture is.
+    pub fn read(file: &[u8]) -> Result<Self, String> {
+        Pixels::read(file).map(Self)
+    }
+}
+
+/// The pictures an object's parts are covered with, each once.
+pub fn coverings_of(looks: &[(usize, Arc<Look>)]) -> Vec<Covering> {
+    let mut found: Vec<Covering> = Vec::new();
+    for picture in looks.iter().flat_map(|(_, look)| &look.pictures) {
+        if !found.contains(picture) {
+            found.push(picture.clone());
+        }
+    }
+    found
+}
+
+/// What the parts look like with the pictures' colours on them; `pictures`
+/// are those of [`coverings_of`] in its order, none for one that could not
+/// be read ([`Look::seen`]).
+pub fn covered(looks: &[(usize, Arc<Look>)], pictures: &[Option<Decoded>]) -> Looks {
+    let all = coverings_of(looks);
+    (looks.iter())
+        .map(|(at, look)| {
+            let own: Vec<Option<covering::Pixels<'_>>> = (look.pictures.iter())
+                .map(|picture| {
+                    let of = all.iter().position(|other| other == picture)?;
+                    let Decoded(read) = pictures.get(of)?.as_ref()?;
+                    Some(covering::Pixels {
+                        width: read.width,
+                        height: read.height,
+                        rgb: read.rgb(),
+                    })
+                })
+                .collect();
+            (*at, Arc::new(look.seen(&own)))
+        })
+        .collect()
+}
+
 impl Model {
-    /// Prints an object in the colours of its file, put together in `count`
-    /// groups ([`ColourGroups::new`]); `filaments` has the number of each
-    /// group's filament, from 1. A part prints in the filament most of it
-    /// takes, and the rest is painted on.
+    /// Prints an object in the colours of its file, `looks` being what its
+    /// parts look like ([`ModelObject::file_looks`], [`covered`]), put
+    /// together in `count` groups ([`ColourGroups::new`]); `filaments` has
+    /// the number of each group's filament, from 1. A part prints in the
+    /// filament most of it takes, and the rest is painted on.
     pub fn print_in_colours(
         &mut self,
         bed: Option<&Bed>,
         object: u64,
+        looks: &[(usize, Arc<Look>)],
         count: Option<usize>,
         filaments: &[usize],
     ) -> Result<(), Failure> {
         let index = self.object_at(object)?;
-        let looks = self.objects[index].file_looks();
-        if looks.is_empty() {
+        let held = &self.objects[index];
+        let own = |(at, look): &(usize, Arc<Look>)| {
+            *at < held.shape.parts.len()
+                && held.file_look(*at).is_some()
+                && fits(look, &held.shape.parts[*at].mesh)
+        };
+        if looks.is_empty() || !looks.iter().all(own) {
             return Err(refused("the file of this object had no colours"));
         }
-        let groups = ColourGroups::new(&colours_of(&looks), count);
+        let groups = ColourGroups::new(&colours_of(looks), count);
         if filaments.len() != groups.colours.len() || filaments.contains(&0) {
             return Err(refused("each colour of the file needs a filament"));
         }
         let mut from = 0;
-        for (at, look) in &looks {
+        for (at, look) in looks {
             let of = &groups.of[from..from + look.colours.each().len()];
             from += of.len();
             let prints: Vec<Option<usize>> = (of.iter())
@@ -324,7 +422,7 @@ impl Model {
         // They were asked about.
         let shape = &self.objects[index].shape;
         let (mut parts, ids) = (shape.parts.clone(), shape.ids.clone());
-        for (at, _) in &looks {
+        for (at, _) in looks {
             let kept = parts[*at].kept.take().map(Arc::unwrap_or_clone);
             parts[*at].kept = kept.map(|kept| Arc::new(kept.with_look(None)));
         }

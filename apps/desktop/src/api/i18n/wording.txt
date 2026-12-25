@@ -1865,6 +1865,6 @@ Put the panel back at the side
 # What the file has on a plate but stands wholly off it (held.rs).
 Off the plate, so left out of the print: %1%
 # The colours of a file (file-colours.js).
-The colours are the materials' own. The picture on them is not read: %1%
+A picture on this model could not be read. What it covers keeps its material's colour: %1%
 # A part read from its file again (reloading.rs).
 The paint on "%1%" could not be kept, as its surface is another now.

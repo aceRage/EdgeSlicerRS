@@ -33,9 +33,11 @@ use super::{Choices, File, Project, Session, lock, needed, settings, whole};
 use super::{file_colours, matching, mixed};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 7] = [
+pub(super) const JSON: [&str; 9] = [
     "filament_edit",
     "file_colours",
+    "file_picture",
+    "file_picture_seen",
     "filament_uses",
     "flush_volumes",
     "flush_calc",
@@ -413,6 +415,8 @@ impl Session {
         match name {
             "filament_edit" => self.filament_edit(args),
             "file_colours" => self.file_colours(args),
+            "file_picture" => self.file_picture(args),
+            "file_picture_seen" => self.file_picture_seen(args),
             "filament_uses" => self.filament_uses(args),
             "flush_volumes" => self.flush_volumes(args),
             "flush_calc" => self.flush_calc(args),
@@ -910,14 +914,17 @@ impl Session {
                 match &asked {
                     None => "Add one filament",
                     Some(asked) => {
+                        let looks = self.looks_seen((stage.id, asked.object), &model);
                         model
                             .print_in_colours(
                                 bed.as_ref(),
                                 asked.object,
+                                &looks,
                                 asked.count,
                                 &asked.numbers(count),
                             )
                             .map_err(|e| e.to_string())?;
+                        self.forget_seen();
                         "Obj file Import color"
                     }
                 }

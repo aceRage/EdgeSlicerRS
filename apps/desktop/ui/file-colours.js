@@ -10,6 +10,9 @@
 window.FileColours = (() => {
   // The most filaments, with the new ones (`g_max_color`).
   const MOST = 16;
+  // The longest side of a picture that is looked at: a triangle has the
+  // colours of sixteen places on it.
+  const LONGEST = 2048;
   const parts = {};
   let which = null;     // { project, object }
   let told = null;      // the session's answer for the count shown
@@ -131,10 +134,39 @@ window.FileColours = (() => {
     }
   }
 
+  // A picture of any kind the browser reads, as a PNG of its pixels; none
+  // when it cannot.
+  async function png(data) {
+    let picture;
+    try {
+      picture = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (byte) => byte.charCodeAt(0))]));
+    } catch {
+      return null;
+    }
+    const share = Math.min(1, LONGEST / Math.max(picture.width, picture.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(picture.width * share));
+    canvas.height = Math.max(1, Math.round(picture.height * share));
+    canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
+    picture.close();
+    return canvas.toDataURL('image/png');
+  }
+
+  // Reads the pictures the file covers the object with, for the session.
+  async function look() {
+    for (let at = 0; ; at += 1) {
+      const picture = await call('file_picture', { ...which, at });
+      if (!picture) return;
+      const data = picture.data && await png(picture.data);
+      if (data) await call('file_picture_seen', { ...which, at, data });
+    }
+  }
+
   // What an object's file looked like, asked about; done or called off when
   // it comes back. Nothing for one whose file had no colours.
   async function ask(project, object) {
     which = { project, object };
+    await look();
     const answer = await call('file_colours', which);
     if (!answer) return;
     told = answer;
@@ -142,7 +174,7 @@ window.FileColours = (() => {
     parts.count.value = String(told.colours.length);
     parts.recommended.textContent = `(${told.most} ${t('Recommended ').trim()})`;
     parts.pictures.hidden = !told.pictures.length;
-    parts.pictures.textContent = fmt(t('The colours are the materials\' own. The picture on them is not read: %1%'), told.pictures.join(', '));
+    parts.pictures.textContent = fmt(t('A picture on this model could not be read. What it covers keeps its material\'s colour: %1%'), told.pictures.join(', '));
     match();
     parts.dialog.showModal();
     await new Promise((done) => { settle = done; });
