@@ -23,10 +23,10 @@ mod tests;
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
-use edge_geom::{ExPolygon, Point2, Polygon, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use rayon::prelude::*;
 
-use super::geometry::{Polys, diff, offset, offset2, union};
+use super::geometry::{Polys, contains, diff, offset, offset2, union};
 use super::{overhangs, paths};
 use crate::nozzles::{Kind, Level, Piece};
 use crate::raft::{Reaching, in_order, sheathed};
@@ -397,11 +397,10 @@ fn toolpaths(
         let line = job.line(Kind::Body, whole, down, level, None)?;
         let flow = line.flow;
         for body in bodies {
-            let own = &with_strays(&body.area)?[..];
             let from = out.len();
             if first {
                 sheathed(
-                    own,
+                    &with_strays(&body.area)?,
                     (
                         flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
                         settings.angle,
@@ -412,6 +411,7 @@ fn toolpaths(
                     &mut out,
                 )?;
             } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
+                let own = std::slice::from_ref(&body.area);
                 infilled(own, settings, job.open(&flow)?, &flow, &mut out)?;
             } else {
                 let double_over = if body.leans && settings.tree_wall_count == 0 {
@@ -419,6 +419,7 @@ fn toolpaths(
                 } else {
                     settings.double_wall_over()
                 };
+                let own = &with_strays(&body.area)?[..];
                 paths::walls(own, &flow, double_over, &mut out)?;
                 let branches = &plan.branches[layer];
                 if !branches.is_empty() {
@@ -511,35 +512,39 @@ fn toolpaths(
     Ok(out)
 }
 
-/// A body as it is laid: with what of its holes lies beside it as bodies of
-/// their own.
+/// A body as it is laid.
 ///
 /// A hole on its way down goes to the first body that takes it, which is not
 /// always the one it was in: one that is not moved aside is taken to reach
 /// the object's middle (`draw_circles`, `pt_far_on_poly`), and so a branch
-/// there gets the holes of the others. The reference lays their outlines all
-/// the same, as it goes by which way round an outline is only within one that
-/// is round it, and they are needed: a wall stands on them.
+/// there gets the holes of the others. What of a hole lies beside its body is
+/// none of it as long as each reaches into it. Where one does not, or is
+/// larger than the body, all is laid but what is in one hole and no more:
+/// the reference goes by which way round an outline is only within one that
+/// is round it (ClipperUtils.cpp `c2_offset_as_group`, and what follows where
+/// it does not hold). The walls over them stand on it.
 fn with_strays(area: &ExPolygon) -> Result<Polys, SupportError> {
-    let holes: Polys = (area.holes.iter())
-        .map(|hole| ExPolygon {
-            contour: Polygon {
-                points: hole.points.iter().rev().copied().collect(),
-            },
-            holes: Vec::new(),
+    let box_of = |ring: &Polygon| {
+        let far = (Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN);
+        ring.points.iter().fold(far, |to, p| {
+            (to.0.min(p.x), to.1.min(p.y), to.2.max(p.x), to.3.max(p.y))
         })
-        .collect();
+    };
+    let size = |ring: &Polygon| ring.signed_area_mm2().abs();
+    let (own, round) = (size(&area.contour), box_of(&area.contour));
     let whole = [ExPolygon {
         contour: area.contour.clone(),
         holes: Vec::new(),
     }];
-    let strays = diff(&holes, &whole)?;
-    if strays.is_empty() {
-        return Ok(vec![area.clone()]);
+    let beside = |hole: &Polygon| {
+        let of = box_of(hole);
+        let boxed = round.0 < of.0 && round.1 < of.1 && round.2 > of.2 && round.3 > of.3;
+        !boxed || size(hole) > own || !hole.points.iter().any(|&p| contains(&whole, p))
+    };
+    match area.holes.iter().any(beside) {
+        true => union(std::slice::from_ref(area)),
+        false => Ok(vec![area.clone()]),
     }
-    let mut out = diff(&whole, &holes)?;
-    out.extend(strays);
-    Ok(out)
 }
 
 /// A body with lines `spacing` mm apart in it (`make_perimeter_and_infill`): as many walls as

@@ -401,6 +401,39 @@ fn a_hole_beside_its_body_is_laid_by_itself() {
     assert_eq!(super::with_strays(&body).unwrap(), [body]);
 }
 
+/// Where every hole reaches into the body, what of one lies in a notch of the
+/// body's outline is left empty as well; where one does not, that is laid,
+/// and so is what two holes have in common (`c2_offset_as_group`).
+#[test]
+fn what_of_a_hole_is_beside_the_body_is_laid_with_a_hole_that_is_all_beside_it() {
+    let backwards = |mut ring: Polygon| {
+        ring.points.reverse();
+        ring
+    };
+    // A notch 2 mm wide and 5 mm deep from above, in 10 mm by 10 mm.
+    let corners = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (1.0, 5.0)];
+    let notch = [(1.0, 0.0), (-1.0, 0.0), (-1.0, 5.0), (-5.0, 5.0)];
+    let mut body = ExPolygon {
+        contour: ring(&[corners, notch].concat()),
+        holes: Vec::new(),
+    };
+    // Across the notch, and one that shares 1 mm by 1 mm with it.
+    let across = backwards(ring(&[(-3.0, 2.0), (3.0, 2.0), (3.0, 4.0), (-3.0, 4.0)]));
+    let shares = backwards(ring(&[(2.0, 1.0), (4.0, 1.0), (4.0, 3.0), (2.0, 3.0)]));
+    body.holes = vec![across, shares];
+    assert_eq!(super::with_strays(&body).unwrap(), [body.clone()]);
+    let far = backwards(moved(&square(2.0), 10.0, 0.0).contour);
+    body.holes.push(far);
+    let found = super::with_strays(&body).unwrap();
+    let laid: f64 = found.iter().map(ExPolygon::area_mm2).sum();
+    // 90 of the body less 8 and 4 of the holes in it, of which 1 is in both
+    // and laid with the body; 4 in the notch; and 4 far off.
+    assert!(
+        (laid - (90.0 - 8.0 - 4.0 + 2.0 + 4.0 + 4.0)).abs() < 1e-6,
+        "{laid}"
+    );
+}
+
 /// Draws one area of support on the topmost of some layers.
 fn drawn(slices: &[&[ExPolygon]], settings: &SupportSettings, node: Node) -> Drawn {
     let rules = rules(false);
