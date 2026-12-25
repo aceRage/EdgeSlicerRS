@@ -154,6 +154,7 @@ pub use nozzle_process::{
     NozzleOffer, NozzleProcess, NozzleProcesses, OwnProcess, ProcessReplacement, plate_nozzle,
     plate_replacement,
 };
+pub use object_towers::{OwnTower, Trouble};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;

@@ -122,9 +122,63 @@ pub(crate) struct Plan {
     /// What each copy's own tower keeps off: its hull, with its supports
     /// where they are counted ([`Wish::propped`]).
     kept_off: Vec<Polygon>,
-    /// A line for each copy printed without the tower asked for, or whose
-    /// tower is not where it was dragged.
-    pub warnings: Vec<String>,
+    /// The copies printed without the tower asked for, or whose tower is not
+    /// where it was dragged: which copy, and why.
+    pub warnings: Vec<(usize, Trouble)>,
+}
+
+/// Why a copy has no tower of its own, or not where it was dragged to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    /// The plate has [`MOST`] already.
+    TooMany,
+    /// It cannot stand where it was dragged to, and stands elsewhere.
+    MovedAside,
+    NoRoom,
+    /// There is room only where it leaves no order to print the copies in.
+    NoOrder,
+    /// It came out larger than planned, and meets something.
+    Larger,
+    /// It could not be laid.
+    NotLaid(String),
+}
+
+impl Trouble {
+    /// In the reference's words (Print.cpp `plan_object_towers`,
+    /// `_make_object_wipe_towers`).
+    pub(crate) fn said_in(&self, name: &str, tr: &dyn Fn(&str) -> String) -> String {
+        let most = MOST.to_string();
+        let (text, more) = match self {
+            Self::TooMany => (
+                "%1% prints without a prime tower: at most %2% prime towers are made per plate.",
+                most.as_str(),
+            ),
+            Self::MovedAside => (
+                "The prime tower of %1% is not clear where it was moved to (off the bed, too \
+                 close to an object, or outside what every nozzle reaches), so it is placed \
+                 automatically.",
+                "",
+            ),
+            Self::NoRoom => (
+                "%1% prints without a prime tower: there is no room for one beside it.",
+                "",
+            ),
+            Self::NoOrder => (
+                "%1% prints without a prime tower: there is no room for one beside it that \
+                 keeps a print order (the object is taller than the X rod clearance, and a \
+                 tower in front of or behind it would reach the other objects). Move the \
+                 objects apart in Y, or drag its tower beside it.",
+                "",
+            ),
+            Self::Larger => (
+                "%1% prints without a prime tower: the tower came out larger than planned and \
+                 would be too close to other objects.",
+                "",
+            ),
+            Self::NotLaid(why) => ("%1% prints without a prime tower: %2%", why.as_str()),
+        };
+        crate::warnings::fill(&tr(text), &[name, more])
+    }
 }
 
 impl Plan {
@@ -400,12 +454,8 @@ pub(crate) fn plan(
         if !wish.wanted || wish.filaments.len() < 2 {
             continue;
         }
-        let name = copy.name;
         if plan.towers.len() >= MOST {
-            plan.warnings.push(format!(
-                "{name} prints without a prime tower: at most {MOST} prime towers are made per \
-                 plate."
-            ));
+            plan.warnings.push((at, Trouble::TooMany));
             continue;
         }
         let height = copy.tall();
@@ -518,11 +568,7 @@ pub(crate) fn plan(
             match clear_at(anchor)? {
                 Some((outline, _)) => placed = Some((anchor, outline)),
                 None => {
-                    plan.warnings.push(format!(
-                        "The prime tower of {name} is not clear where it was moved to (off the \
-                         bed, too close to an object, or outside what every nozzle reaches), so \
-                         it is placed automatically."
-                    ));
+                    plan.warnings.push((at, Trouble::MovedAside));
                 }
             }
         }
@@ -558,16 +604,11 @@ pub(crate) fn plan(
             }
         }
         if placed.is_none() {
-            plan.warnings.push(if blocked {
-                format!(
-                    "{name} prints without a prime tower: there is no room for one beside it that \
-                     keeps a print order (the object is taller than the X rod clearance, and a \
-                     tower in front of or behind it would reach the other objects). Move the \
-                     objects apart in Y, or drag its tower beside it."
-                )
-            } else {
-                format!("{name} prints without a prime tower: there is no room for one beside it.")
-            });
+            let why = match blocked {
+                true => Trouble::NoOrder,
+                false => Trouble::NoRoom,
+            };
+            plan.warnings.push((at, why));
         }
         let (anchor, outline) = placed.map_or((None, Polygon::default()), |(anchor, outline)| {
             (Some(mm(anchor)), outline)
@@ -707,8 +748,9 @@ pub(crate) type CopyTurns = Vec<(usize, Vec<usize>)>;
 
 /// A copy's own tower as it is laid.
 pub(crate) struct ObjectTower {
-    /// The copy, by its place among the labels.
+    /// The copy, by its place among the labels, and its name.
     pub copy: usize,
+    pub name: String,
     pub at: [f64; 2],
     pub tower: Tower,
     /// How far it is turned about its corner, in degrees.
@@ -718,6 +760,18 @@ pub(crate) struct ObjectTower {
     pub turns: CopyTurns,
     /// What each turn on one of the tower's layers lays there.
     pub entries: Vec<Entry>,
+}
+
+/// Where a copy's own prime tower stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnTower {
+    /// The copy's name.
+    pub name: String,
+    /// The least and greatest x and y of its ground, its brim included.
+    pub ground: [f64; 4],
+    /// How many layers it is laid on, and how many changes of filament.
+    pub layers: usize,
+    pub changes: usize,
 }
 
 /// What the towers are laid by.
@@ -880,6 +934,7 @@ pub(crate) fn lay(
     }
     Ok(Some(ObjectTower {
         copy,
+        name: String::new(),
         at,
         turned: settings.turned,
         tower,

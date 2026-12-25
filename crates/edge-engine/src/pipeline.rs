@@ -1417,6 +1417,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     copies_at.sort_by_key(|at| (instance_labels[*at].object, instance_labels[*at].copy));
     let across = stretch.as_ref().map_or(1.0, |stretch| stretch.across);
     let mut own_towers: Option<crate::object_towers::Plan> = None;
+    let mut no_own_towers: Option<&'static str> = None;
     // What they were planned by, to do it again beside supports.
     let mut planned_by = None;
     let sequence = {
@@ -1432,7 +1433,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         if copies.len() > 1 && crate::object_towers::requested(&settings, used.len())? {
             let mut plan = crate::object_towers::Plan::default();
             match crate::object_towers::hindered(&settings)? {
-                Some(why) => plan.warnings.push(why.to_owned()),
+                Some(why) => no_own_towers = Some(why),
                 None => {
                     let view = crate::nozzle_process::tower_view(&settings, &used)?;
                     let place = match groups_onto_nozzles(&settings) {
@@ -7258,12 +7259,33 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     // Each copy's own prime tower, as it is laid.
     let mut object_towers: Vec<crate::object_towers::ObjectTower> = Vec::new();
+    let copy_named = |copy: usize| {
+        (labelled.get(copy))
+            .and_then(|place| instance_labels.get(*place))
+            .map_or(String::new(), |label| label.name.clone())
+    };
+    let without = |copy: usize, why: crate::object_towers::Trouble| {
+        let name = copy_named(copy);
+        (0, crate::warnings::Warning::OwnTower { name, why })
+    };
     if let Some(plan) = &own_towers {
-        order_notes.extend(plan.warnings.iter().cloned());
+        let said = plan.warnings.iter().cloned();
+        warnings.extend(said.map(|(copy, why)| without(copy, why)));
+        // Nor does the reference, which does not say so.
+        if settings.flag("preload_all_filaments")? == Some(true) && groups_onto_nozzles(&settings) {
+            order_notes.push(
+                "preload_all_filaments: not done with a prime tower for each object; each \
+                 filament is loaded where it is first printed"
+                    .to_owned(),
+            );
+        }
     }
+    let hindered = no_own_towers.map(crate::warnings::Warning::NoOwnTowers);
+    warnings.extend(hindered.map(|warning| (0, warning)));
     if let Some(plan) = own_towers.as_ref().filter(|_| with_towers) {
         if !rises.is_empty() {
-            order_notes.push(crate::object_towers::SUBLAYERS.to_owned());
+            let why = crate::object_towers::SUBLAYERS;
+            warnings.push((0, crate::warnings::Warning::NoOwnTowers(why)));
         } else if raised_first_layer || !beds.slabs.is_empty() || in_slabs.contains(&true) {
             order_notes.push(
                 "prime_tower_per_object: not done yet beside what a larger nozzle lays in slabs \
@@ -7302,22 +7324,23 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let Some((placed, at)) = placed.and_then(|own| Some((own, own.at?))) else {
                     continue;
                 };
-                let Some(own) = crate::object_towers::lay(&laying, *label, at, turns)? else {
-                    continue;
+                let own = match crate::object_towers::lay(&laying, *label, at, turns) {
+                    Ok(Some(own)) => own,
+                    Ok(None) => continue,
+                    Err(why) => {
+                        let why = crate::object_towers::Trouble::NotLaid(why.to_string());
+                        warnings.push(without(*label, why));
+                        continue;
+                    }
                 };
                 if let Some((ground, _)) = own.ground()
                     && !plan.takes(placed, &ground)?
                 {
-                    let name = (labelled.get(*label))
-                        .and_then(|place| instance_labels.get(*place))
-                        .map_or("", |label| &label.name);
-                    order_notes.push(format!(
-                        "{name} prints without a prime tower: the tower came out larger than \
-                         planned and would be too close to other objects."
-                    ));
+                    warnings.push(without(*label, crate::object_towers::Trouble::Larger));
                     continue;
                 }
-                object_towers.push(own);
+                let name = copy_named(*label);
+                object_towers.push(crate::object_towers::ObjectTower { name, ..own });
             }
         }
     }
@@ -9029,6 +9052,24 @@ impl Sliced {
             || (self.fills_by.iter()).any(|layers| layers.iter().enumerate().any(thicker))
     }
 
+    /// The prime towers that stand each beside a copy, printed object by
+    /// object, in the order they are printed.
+    pub fn own_towers(&self) -> Vec<crate::object_towers::OwnTower> {
+        (self.object_towers.iter())
+            .filter_map(|own| {
+                let laid = own.tower.layers.iter();
+                Some(crate::object_towers::OwnTower {
+                    name: own.name.clone(),
+                    ground: own.tower.footprint?,
+                    layers: (laid.clone())
+                        .filter(|layer| !layer.finish.is_empty() || !layer.changes.is_empty())
+                        .count(),
+                    changes: laid.map(|layer| layer.changes.len()).sum(),
+                })
+            })
+            .collect()
+    }
+
     /// What the settings asked for that is not done, each with what is
     /// done instead.
     pub fn notes(&self) -> impl Iterator<Item = &String> {
@@ -10090,21 +10131,25 @@ fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Ve
         .collect()
 }
 
-/// The filaments anything on the plate prints in. What only a modifier or a
+/// The filaments anything on the plate prints in, or of it the object at the
+/// place `only`. What only a modifier or a
 /// height range prints in counts, and an object's own support filament,
 /// which is refused on nozzles with processes of their own; of a mixed one
 /// those it is made of.
 fn all_filaments<'a>(
     plate: &Settings,
     own: &[crate::OwnObject],
+    only: Option<usize>,
     bodies: impl Iterator<Item = &'a Body>,
     painted: impl Iterator<Item = &'a edge_3mf::Painted>,
 ) -> std::collections::BTreeSet<usize> {
+    // A body names its object by the place in all of `own`.
+    let of = || (own.iter()).filter(|own| only.is_none_or(|only| own.object == only));
     let painted = painted
         .flat_map(|object| &object.facets)
         .map(|facet| usize::from(facet.filament));
-    let supports = (own.iter()).flat_map(|own| support_filaments(plate, Some(own)));
-    let within = (own.iter()).flat_map(|own| {
+    let supports = of().flat_map(|own| support_filaments(plate, Some(own)));
+    let within = of().flat_map(|own| {
         let modifiers = (own.volumes.iter())
             .filter(|volume| volume.kind == edge_3mf::PartKind::Modifier)
             .flat_map(|volume| named_filaments(volume.filament, &volume.settings));
@@ -10181,7 +10226,8 @@ fn tower_wish(
     };
     let mut filaments = all_filaments(
         plate,
-        theirs.map_or(&[], std::slice::from_ref),
+        own,
+        Some(place),
         (bodies.iter()).filter(|body| body.object.unwrap_or(0) == place),
         (painted.iter()).filter(|painted| painted.object.unwrap_or(0) == place),
     );
@@ -10217,7 +10263,7 @@ fn prints_otherwise(
     bodies: &[Body],
     painted: &[edge_3mf::Painted],
 ) -> bool {
-    (all_filaments(plate, own, bodies.iter(), painted.iter()).into_iter())
+    (all_filaments(plate, own, None, bodies.iter(), painted.iter()).into_iter())
         .filter_map(|filament| nozzle.get(filament.checked_sub(1)?))
         .any(|own| !own.is_empty())
 }
