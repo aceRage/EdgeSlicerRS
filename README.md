@@ -931,7 +931,10 @@ Working:
   solid fill over it whole. (Till 2026-12-25 any such modifier split them
   at its edge: on a U1, a top of 40 by 30 mm with a modifier of 40 % in one
   corner has 126 lines in both programs, and had 206 here; on the
-  Centauri Carbon with one in the middle 126 and 236.) Unlike the reference
+  Centauri Carbon with one in the middle 126 and 236.) So is the sparse
+  fill laid for several layers at once (`infill_combination`): 16.16 mm of
+  filament a layer on an X1C block of 30 by 25 mm with a modifier, as in
+  the reference, and 18.33 till then. Unlike the reference
   a modifier's own flow for bridges over sparse fill
   (`internal_bridge_flow`) is followed there: its groups leave that out,
   and the first region's is used for all. The single set of walls that tells walls
@@ -1325,7 +1328,9 @@ Known gap: typed settings (values are text until a stage needs them).
   shows on a surface: the area falls into regions that can each be
   zigzagged in one go, and a region waits for everything beside its
   first row on the side already swept (FillRectilinear.cpp
-  `generate_montonous_regions`). Of the two ends of its first row a
+  `generate_montonous_regions`). Rows are beside each other where the
+  outline leads from an end of one to an end of the other, so a strip
+  narrower than the rows are apart, crossed aslant, is one zigzag too. Of the two ends of its first row a
   region begins at the one from which the turns between its rows come
   out shorter, as the reference's order by length does; plain joined
   lines begin at the first row's far end. The writer lays such lines in the

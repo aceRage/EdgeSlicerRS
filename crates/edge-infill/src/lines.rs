@@ -864,7 +864,8 @@ fn join(
         let turns = if joining.order == Order::Across {
             across(&crossings, segments, by_row)
         } else {
-            monotonic(&crossings, segments, &round, &turn)
+            let around = |end: usize| free[end].map(|own| [own.prev, own.next]);
+            monotonic(&crossings, segments, &round, &around, &turn)
         };
         let mut links = Vec::new();
         for pair in turns.windows(2) {
@@ -1293,10 +1294,10 @@ fn across(
 /// Stretches of one row that are joined round the outline between them
 /// ([`joins_round`]) count as one, as the reference's "vertical runs" do.
 ///
-/// Two stretches on neighbouring rows are beside each other when they
-/// overlap along the rows. The reference follows the outline between
-/// them, which differs only where a gap narrower than a row slants
-/// between two parts of the area.
+/// Two stretches on neighbouring rows are beside each other when the
+/// outline leads from an end of one to an end of the other, whether they
+/// overlap along the rows or not: in a strip narrower than the rows are
+/// apart, crossed aslant, they do not, and yet it is one zigzag.
 /// The most regions whose every order is tried: with more, the table of
 /// orders grows past a few megabytes.
 const EXACT_REGIONS: usize = 12;
@@ -1309,6 +1310,7 @@ fn monotonic(
     crossings: &[Crossing],
     segments: &[[usize; 2]],
     round: &[Option<(usize, bool)>],
+    around: &dyn Fn(usize) -> Option<[usize; 2]>,
     turn: &dyn Fn(usize, usize) -> Option<(f64, bool)>,
 ) -> Vec<(usize, usize)> {
     let line_of = |segment: usize| {
@@ -1343,23 +1345,36 @@ fn monotonic(
         }
     }
     let line_of = |run: usize| line_of(runs[run][0]);
-    // The runs of a row that have a stretch beside one of this run's.
-    let beside = |run: usize, line: (usize, i64)| -> Vec<usize> {
-        rows.get(&line).map_or_else(Vec::new, |others| {
-            others
-                .iter()
-                .copied()
-                .filter(|&other| {
-                    runs[run].iter().any(|&own| {
-                        let (low, high) = span(own);
-                        runs[other].iter().any(|&theirs| {
-                            let (from, to) = span(theirs);
-                            from < high && to > low
-                        })
-                    })
-                })
-                .collect()
-        })
+    let mut run_of = vec![usize::MAX; segments.len()];
+    for (run, members) in runs.iter().enumerate() {
+        for &segment in members {
+            run_of[segment] = run;
+        }
+    }
+    // The runs of a row beside this one: from the lowest to the highest
+    // that the outline leads to from one of its ends, with those between
+    // (`overlap_bottom`, `overlap_top`).
+    let beside = |run: usize, line: (usize, i64)| -> &[usize] {
+        let Some(others) = rows.get(&line) else {
+            return &[];
+        };
+        let mut found: Option<(usize, usize)> = None;
+        for &end in runs[run].iter().flat_map(|&own| &segments[own]) {
+            for other in around(end).into_iter().flatten() {
+                let there = &crossings[other];
+                let Some(segment) = there.segment else {
+                    continue;
+                };
+                if (there.direction, there.row) != line {
+                    continue;
+                }
+                let Some(at) = others.iter().position(|&other| other == run_of[segment]) else {
+                    continue;
+                };
+                found = Some(found.map_or((at, at), |(low, high)| (low.min(at), high.max(at))));
+            }
+        }
+        found.map_or(&[], |(low, high)| &others[low..=high])
     };
 
     const NONE: usize = usize::MAX;
@@ -1374,7 +1389,7 @@ fn monotonic(
             let (mut run, mut at, mut line) = (vec![seed], seed, line);
             loop {
                 let next = (line.0, line.1 + 1);
-                let [only] = beside(at, next)[..] else { break };
+                let &[only] = beside(at, next) else { break };
                 if beside(only, line) != [at] || region_of[only] != NONE {
                     break;
                 }
@@ -1389,14 +1404,23 @@ fn monotonic(
     // What each region waits for, and what it leads into.
     let mut before: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
     let mut after: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
+    let mut waits = |region: usize, other: usize| {
+        if other != region && !before[region].contains(&other) {
+            before[region].push(other);
+            after[other].push(region);
+        }
+    };
     for (region, run) in regions.iter().enumerate() {
-        let line = line_of(run[0]);
-        for earlier in beside(run[0], (line.0, line.1 - 1)) {
-            let other = region_of[earlier];
-            if other != region && !before[region].contains(&other) {
-                before[region].push(other);
-                after[other].push(region);
-            }
+        let (first, last) = (run[0], run[run.len() - 1]);
+        let line = line_of(first);
+        for &earlier in beside(first, (line.0, line.1 - 1)) {
+            waits(region, region_of[earlier]);
+        }
+        // A stretch that begins behind a hole is beside this one, though
+        // the outline does not lead from it back to here.
+        let line = line_of(last);
+        for &later in beside(last, (line.0, line.1 + 1)) {
+            waits(region_of[later], region);
         }
     }
 
@@ -1778,6 +1802,29 @@ mod tests {
         // With nothing to choose between them, at the low end.
         let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (0.0, 4.0)];
         assert_eq!(begun(&square), (0.0, 0.5));
+    }
+
+    /// A strip narrower than its rows are apart, crossed at 45°: no two of
+    /// its lines overlap along the rows, and still they are one zigzag,
+    /// whether or not the lines are joined. A bottom beside a modifier
+    /// 1.75 mm from the edge is laid so by the reference; each line of the
+    /// strip was a path of its own here, all run the same way.
+    #[test]
+    fn a_strip_narrower_than_the_rows_is_one_zigzag() {
+        let strip = ExPolygon {
+            contour: rect(0.0, 0.0, 10.0, 0.28),
+            holes: Vec::new(),
+        };
+        let (outer, inner) = drawn_in(&strip, 0.0);
+        let turn = std::f64::consts::FRAC_PI_4;
+        let joined = paths_turned(&outer, &inner, 0.46e6, 0.0, turn, 1_500_000, Order::Monotonic);
+        assert_eq!(joined.len(), 1, "{joined:?}");
+        let apart = paths_turned(&outer, &inner, 0.46e6, 0.0, turn, 0, Order::Monotonic);
+        assert!(apart.len() > 10);
+        for pair in apart.windows(2) {
+            let up = |line: &[Point2]| line[line.len() - 1].y > line[0].y;
+            assert_ne!(up(&pair[0]), up(&pair[1]));
+        }
     }
 
     #[test]
