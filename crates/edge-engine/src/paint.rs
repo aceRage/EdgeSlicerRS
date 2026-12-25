@@ -424,6 +424,22 @@ fn drop_near_duplicates(ring: &mut edge_geom::Polygon) {
     }
 }
 
+/// Which of `bodies` are painted parts of `object`, by their places; all of
+/// its bodies where it is not known which.
+pub(crate) fn painted_bodies(object: &edge_3mf::Painted, bodies: &[edge_3mf::Body]) -> Vec<usize> {
+    let its: Vec<usize> = (bodies.iter().enumerate())
+        .filter(|(_, body)| object.object.is_some() && body.object == object.object)
+        .map(|(at, _)| at)
+        .collect();
+    if object.painted_parts.len() != its.len() {
+        return its;
+    }
+    (its.into_iter().zip(&object.painted_parts))
+        .filter(|(_, painted)| **painted)
+        .map(|(at, _)| at)
+        .collect()
+}
+
 /// Five times the reference's `EPSILON` (1e-4 mm), in scaled units.
 const PAINT_OPENING: edge_geom::Coord = 500;
 /// Ten times the reference's `EPSILON`, in scaled units.
@@ -594,6 +610,7 @@ mod tests {
                 cube([0.0, 0.0, 0.0], [10.0, 10.0, 1.0]),
                 cube([10.0 + gap, 0.0, 0.0], [20.0, 10.0, 1.0]),
             ],
+            painted_parts: Vec::new(),
             part_cuts: Vec::new(),
             negative_cut: None,
         }

@@ -2095,6 +2095,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         for (body, key) in bodies.iter().zip(&body_keys) {
             regions.met(*key, body.part.map(|(object, _)| object));
         }
+        // Which bodies are painted, by the painted object they are of.
+        let painted_bodies: Vec<Vec<usize>> = (painted.iter())
+            .map(|object| crate::paint::painted_bodies(object, bodies))
+            .collect();
+        for &at in painted_bodies.iter().flatten() {
+            if let Some((object, _)) = bodies[at].part {
+                regions.met_painted(body_keys[at], object);
+            }
+        }
         let borrowed: Vec<edge_slice::Body<'_>> = bodies
             .iter()
             .zip(&body_keys)
@@ -2305,7 +2314,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // painting regions"). By object: the region it is cut from, and
             // where each colour goes from each region.
             let mut weighed = Vec::with_capacity(painted.len());
-            for object in painted {
+            for (object, on) in painted.iter().zip(&painted_bodies) {
                 let its = |body: &&Body| object.object.is_some() && body.object == object.object;
                 let first = bodies.iter().position(|body| its(&body)).unwrap_or(0);
                 let from = body_keys.get(first).copied().unwrap_or(base);
@@ -2400,7 +2409,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let mut same = colours.clone();
                 let mut becomes = crate::paint::Becomes::new();
                 let mut over = crate::resin_wells::PaintedOver::new();
+                let place = (bodies.get(first))
+                    .and_then(|body| body.part)
+                    .map(|(place, _)| place);
                 for (under, own_sparse) in under {
+                    // A part without paint keeps what it has.
+                    let takes = on.iter().any(|&at| body_keys[at] == under)
+                        || place.is_some_and(|place| regions.takes_paint(under, place));
+                    if !takes && !on.is_empty() {
+                        becomes.extend(colours.iter().map(|&colour| ((under, colour), under)));
+                        continue;
+                    }
                     for &colour in &colours {
                         let key = regions.painted(
                             under,

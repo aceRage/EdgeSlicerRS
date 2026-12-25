@@ -4025,9 +4025,11 @@ through the reference's graph (`MMU_Graph`, `extract_colored_segments`).
 Colour prints with the settings of what it is painted on: its object's,
 its part's, and those of a modifier or a height range it runs through,
 each of which gives the paint a region of its own (PrintApply.cpp, "add
-painting regions"). A modifier with "Override paint" (`override_paint`)
-that names a filament keeps the paint off all it covers; without one it
-changes nothing. Where paint in small pieces lies beside paint in large
+painting regions"). It takes from painted parts alone: a plain part beside
+or inside a painted one, in a filament or with settings of its own, keeps
+all it has (`mm_paint_applies_to_parent_region`). A modifier with
+"Override paint" (`override_paint`) that names a filament keeps the paint
+off all it covers; without one it changes nothing. Where paint in small pieces lies beside paint in large
 ones, the large are split at the small ones' corners first, as in the
 reference (`get_facets_strict`), so that no hair is left between them to
 be widened into a slot. What is painted on a top or bottom

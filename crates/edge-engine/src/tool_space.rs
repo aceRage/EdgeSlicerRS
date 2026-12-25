@@ -568,6 +568,7 @@ mod tests {
             negative: None,
             facets: vec![facet(0), facet(3)],
             parts: Vec::new(),
+            painted_parts: Vec::new(),
             part_cuts: Vec::new(),
             negative_cut: None,
         });
