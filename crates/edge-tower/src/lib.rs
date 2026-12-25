@@ -519,8 +519,9 @@ impl TowerSettings {
         let ramming: Vec<Option<Ramming>> = settings
             .texts("filament_multitool_ramming")
             .map(|rammed| {
-                rammed
-                    .iter()
+                // A filament the lists have no entry for goes by the first.
+                (0..rammed.len().max(filament_count(settings)))
+                    .filter_map(|filament| rammed.get(filament).or(rammed.first()))
                     .enumerate()
                     .map(|(filament, rammed)| {
                         let of = |values: &[Option<f64>]| {
@@ -5495,6 +5496,16 @@ mod tests {
             ]
         );
         assert!(!rammed.wall_gap && rammed.ram_width == 4.0);
+        // Lists for two, and a third filament, which goes by the first's.
+        let short = read(
+            r##"{"filament_colour": ["#FFFFFF", "#202020", "#FF0000"], "filament_multitool_ramming": ["1", "1"],
+                "filament_multitool_ramming_volume": ["10", "30"],
+                "filament_multitool_ramming_flow": ["8", "4"], "single_extruder_multi_material": "0"}"##,
+            0,
+        );
+        assert_eq!(short.ramming.len(), 3);
+        assert_eq!(short.ramming[2], short.ramming[0]);
+        assert_ne!(short.ramming[2], short.ramming[1]);
         // A cone and a turn, but not on Bambu's tower, where the turn is said.
         let json = r#"{"enable_prime_tower": "1", "wipe_tower_wall_type": "cone",
             "wipe_tower_cone_angle": "15", "wipe_tower_rotation_angle": "90",
