@@ -1,14 +1,16 @@
 //! A prime tower to each copy that changes filament, printed object by
 //! object (`prime_tower_per_object`): where each stands, how large it comes
 //! out and what is said where one has no room are held to what the reference
-//! makes of the same plates (EdgeSlicer at cff428bd5b, whose figures are
-//! given here).
+//! makes of the same plates (EdgeSlicer at cff428bd5b and 6ebfe26d14, whose
+//! figures are given here).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, Model, Overrides, Unwatched};
+use edge_engine::{
+    Arrange, ArrangeOptions, ArrangeScope, Bed, Chosen, Model, Overrides, Unwatched,
+};
 
 fn reference(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -178,10 +180,27 @@ struct Done {
 }
 
 fn slice(printer: &Printer, objects: &[Object], set: &str) -> Result<Done, String> {
+    sliced(printer, objects, set, Arrange::Off)
+}
+
+/// The same, arranged first where it is told to (`--arrange 1`).
+fn sliced(
+    printer: &Printer,
+    objects: &[Object],
+    set: &str,
+    arrange: Arrange,
+) -> Result<Done, String> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("blocks.3mf");
     project(&path, objects);
-    let model = Model::open(&path).unwrap();
+    let (chosen, overrides) = told(printer, set);
+    let opened = edge_engine::open_to_slice(&path, None, arrange, &chosen, &overrides)
+        .map_err(|error| error.to_string())?;
+    printed(opened.loaded, &chosen, &overrides)
+}
+
+/// The printer's presets with what these plates share and `set`.
+fn told(printer: &Printer, set: &str) -> (Chosen, Overrides) {
     let vendor = Vendor::open(&reference("resources/profiles"), printer.vendor).unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let chosen = Chosen {
@@ -202,8 +221,15 @@ fn slice(printer: &Printer, objects: &[Object], set: &str) -> Result<Done, Strin
         profiles: Some(reference("resources/profiles")),
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
-        .map_err(|error| error.to_string())?;
+    (chosen, overrides)
+}
+
+fn printed(
+    loaded: edge_engine::Loaded,
+    chosen: &Chosen,
+    overrides: &Overrides,
+) -> Result<Done, String> {
+    let job = edge_engine::prepare(loaded, chosen, overrides).map_err(|error| error.to_string())?;
     let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
     Ok(Done {
         notes: sliced.gaps(),
@@ -623,4 +649,160 @@ fn the_file_is_the_same_at_any_number_of_threads() {
         });
         assert!(one == four);
     }
+}
+
+/// Arranged, a block and its tower are one piece (ModelArrange.cpp
+/// `reserve_object_prime_tower`): the blocks, 5 mm apart in the file, and the
+/// towers stand where the reference's `--arrange 1` puts them.
+#[test]
+fn arranging_leaves_room_for_the_towers() {
+    type Told = &'static [(&'static str, &'static str)];
+    // A block, and the tower beside it.
+    type Stands = ([f64; 4], Option<[f64; 4]>);
+    let plain: Told = &[];
+    let out: Told = &[("object_prime_tower", "0")];
+    let moved: Told = &[
+        ("prime_tower_offset_x", "-10"),
+        ("prime_tower_offset_y", "25"),
+    ];
+    let places: [(&Printer, Told, [Stands; 2]); 6] = [
+        (
+            &U1,
+            plain,
+            [
+                (
+                    [103.143, 69.393, 122.723, 88.973],
+                    Some([92.362, 25.045, 131.287, 64.072]),
+                ),
+                (
+                    [103.143, 183.027, 122.723, 202.607],
+                    Some([92.362, 205.813, 131.287, 244.840]),
+                ),
+            ],
+        ),
+        (
+            &U1,
+            out,
+            [
+                (
+                    [103.143, 79.959, 122.723, 99.540],
+                    Some([92.362, 35.612, 131.287, 74.639]),
+                ),
+                ([103.143, 183.027, 122.723, 202.607], None),
+            ],
+        ),
+        (
+            &U1,
+            moved,
+            [
+                (
+                    [51.236, 100.598, 70.816, 120.178],
+                    Some([46.112, 130.474, 85.037, 169.501]),
+                ),
+                (
+                    [159.960, 111.165, 179.541, 130.745],
+                    Some([182.746, 100.384, 221.671, 139.411]),
+                ),
+            ],
+        ),
+        (
+            &X1C,
+            plain,
+            [
+                (
+                    [98.125, 64.125, 117.705, 83.705],
+                    Some([91.380, 24.969, 122.873, 57.787]),
+                ),
+                (
+                    [98.125, 168.295, 117.705, 187.875],
+                    Some([91.380, 191.310, 122.873, 224.128]),
+                ),
+            ],
+        ),
+        (
+            &X1C,
+            out,
+            [
+                (
+                    [98.125, 72.209, 117.705, 91.790],
+                    Some([91.380, 33.054, 122.873, 65.872]),
+                ),
+                ([98.125, 168.295, 117.705, 187.875], None),
+            ],
+        ),
+        (
+            &X1C,
+            moved,
+            [
+                (
+                    [51.296, 93.253, 70.876, 112.833],
+                    Some([47.379, 123.011, 78.872, 155.829]),
+                ),
+                (
+                    [150.210, 101.338, 169.791, 120.918],
+                    Some([174.550, 93.268, 206.043, 126.086]),
+                ),
+            ],
+        ),
+    ];
+    let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.03);
+    for (printer, own, places) in places {
+        let blocks = [
+            Object {
+                own,
+                ..halves(printer.tall, [90.0, 90.0])
+            },
+            halves(printer.tall, [115.0, 90.0]),
+        ];
+        let done = sliced(printer, &blocks, "", Arrange::On).unwrap();
+        let turns = turns(printer, &done.text);
+        assert_eq!(turns.len(), 2, "{}: {own:?}", printer.machine);
+        for (block, tower) in places {
+            let same = |turn: &Turn| {
+                near(turn.print, block)
+                    && match (turn.tower, tower) {
+                        (Some((stands, _)), Some(tower)) => near(stands, tower),
+                        (stands, tower) => stands.is_none() && tower.is_none(),
+                    }
+            };
+            assert!(
+                turns.iter().any(same),
+                "{}: {own:?} {turns:?}",
+                printer.machine
+            );
+        }
+        assert!(!done.warnings.iter().any(|said| said.contains("tower")));
+    }
+}
+
+/// The Arrange button's way (ArrangeJob.cpp `prepare_arrange_polygon`) keeps
+/// the same room: a tower dragged well to the right of its block, where the
+/// next would stand, stays there.
+#[test]
+fn the_arrange_button_leaves_room_for_the_towers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blocks.3mf");
+    let blocks = [90.0, 115.0].map(|x| Object {
+        own: &[("prime_tower_offset_x", "40")],
+        ..halves(U1.tall, [x, 90.0])
+    });
+    project(&path, &blocks);
+    let (chosen, overrides) = told(&U1, "");
+    let settings = edge_engine::settled(&chosen, &overrides, None).unwrap();
+    let bed = Bed::of([0.5, 1.0, 270.5, 271.0]);
+    let mut model = Model::open(&path).unwrap();
+    let options = ArrangeOptions::default();
+    let all = ArrangeScope::All { leave: &[] };
+    (model.arrange_with(Some(&bed), Some(&settings), &options, all)).unwrap();
+    assert_eq!(model.plates().len(), 1);
+    let done = printed(model.place(None).unwrap(), &chosen, &overrides).unwrap();
+    let turns = turns(&U1, &done.text);
+    assert_eq!(turns.len(), 2);
+    for turn in &turns {
+        let ([left, ..], _) = turn.tower.unwrap();
+        let middle = (turn.print[0] + turn.print[2]) / 2.0;
+        // Its corner, less its brim.
+        assert!((left - middle - 40.0 + 4.914).abs() < 0.03, "{turns:?}");
+    }
+    assert!(!done.warnings.iter().any(|said| said.contains("tower")));
 }

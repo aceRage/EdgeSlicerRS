@@ -1439,15 +1439,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             match crate::object_towers::hindered(&settings)? {
                 Some(why) => no_own_towers = Some(why),
                 None => {
-                    let view = crate::nozzle_process::tower_view(&settings, &used)?;
-                    let place = match groups_onto_nozzles(&settings) {
-                        true => &settings,
-                        false => view.as_ref().unwrap_or(&settings),
-                    };
-                    let mut tower = TowerSettings::from_settings(place, plate)?;
-                    tower.several();
-                    // What it does without is said once they are laid.
-                    crate::object_towers::settle(&mut tower, &mut Vec::new());
+                    let tower = crate::object_towers::settings_for(&settings, plate, &used)?;
                     let wishes: Vec<crate::object_towers::Wish> = (copies_at.iter())
                         .map(|at| tower_wish(&settings, &own, &bodies, &painted, *at, layer_height))
                         .collect();
@@ -10121,7 +10113,10 @@ fn mixed_in_use(
 }
 
 /// What a modifier or a height range prints in filaments of its own.
-fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Vec<usize> {
+pub(crate) fn named_filaments(
+    filament: Option<usize>,
+    settings: &[(String, String)],
+) -> Vec<usize> {
     const FEATURES: [&str; 7] = [
         "wall_filament",
         "outer_wall_filament",

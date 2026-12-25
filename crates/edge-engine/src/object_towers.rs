@@ -42,6 +42,25 @@ pub(crate) fn requested(settings: &Settings, filaments: usize) -> Result<bool, F
         && filaments > 1)
 }
 
+/// What the towers are sized by, on a plate that prints in `used` filaments,
+/// from 1.
+pub(crate) fn settings_for(
+    settings: &Settings,
+    plate: usize,
+    used: &[usize],
+) -> Result<TowerSettings, Failure> {
+    let view = crate::nozzle_process::tower_view(settings, used)?;
+    let place = match crate::pipeline::groups_onto_nozzles(settings) {
+        true => settings,
+        false => view.as_ref().unwrap_or(settings),
+    };
+    let mut tower = TowerSettings::from_settings(place, plate)?;
+    tower.several();
+    // What it does without is said once they are laid.
+    settle(&mut tower, &mut Vec::new());
+    Ok(tower)
+}
+
 /// What a mixed colour laid in thinner layers has its objects told.
 pub(crate) const SUBLAYERS: &str = "Prime tower per object does not work with mixed colour \
      sublayers. The objects print without prime towers.";
