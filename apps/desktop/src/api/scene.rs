@@ -694,6 +694,9 @@ impl Session {
                             ],
                             "box": part.mesh.bounds().map(|(low, high)| [low, high]),
                             "triangles": mesh.parts.get(at),
+                            // How many its own mesh has: paint cuts those
+                            // drawn into more.
+                            "faces": part.mesh.triangles.len(),
                             "split": object.shape().part_splits(at),
                             // Whether it is a text the Text tool edits.
                             "text": part.text.is_some(),

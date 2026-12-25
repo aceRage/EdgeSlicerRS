@@ -1076,6 +1076,35 @@ Filament changes, purge and swap time this object's paint adds, estimated after 
 The printer profile has no load/unload time; 60 s per change is assumed.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1898
 %1% changes, ~%2% g purge, ~%3% swapping	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1888
 Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
+# Its "Gradient" and "Pattern" (ui/airfill.js).
+Linear	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1463
+Drag across the part from where the first stop goes to where the last stop goes.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1466
+Radial	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1463
+Drag out from the centre: the first stop is at the centre, the last at the end of the drag, measured over the surface. Before the first stop and past the last one the colour is solid.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1467
+Along Z	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1464
+Drag up or down the part to set the heights of the first and last stops. A click without a drag uses the part's whole height.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1469
+Noise	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1481
+Speckle	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1481
+Camo	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1482
+Marble	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1482
+Brush area	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1498
+Only the brush radius around the cursor gets it, softened at the rim by Hardness, and only the side facing you. A radial gradient stays inside the circle of the drag.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1548
+Whole part	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1552
+Covers the whole part, front and back.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1557
+Pattern seed	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1520
+Brush area: paint the pattern where you drag, like the spray. Whole part: click to cover the part. Camo gives each colour one hard-edged band.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1498
+The size of the pattern's features, in mm on the printed part.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1503
+Contrast	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1504
+Detail	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1507
+Amount	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1514
+New pattern	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1530
+Apply to	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1540
+100% replaces what is sprayed on the part; less lays the gradient or pattern over it as a glaze.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1625
+Re-apply last	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1640
+Applies each part's last gradient or pattern again, with the settings it was made with.	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1644
+Not applied: %1%	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1649
+Part colour	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1575
+Add colour	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1610
 Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:260
 Step file import parameters	GUI/StepMeshDialog.cpp:76
 Smaller linear and angular deflections result in higher-quality transformations but increase the processing time.	GUI/StepMeshDialog.cpp:119

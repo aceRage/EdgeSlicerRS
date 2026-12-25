@@ -1,4 +1,5 @@
-//! "Airbrush" of "Color Painting", its "Spray"
+//! "Airbrush" of "Color Painting", its "Spray" (and in [`fill`] its
+//! "Gradient" and "Pattern")
 //! (GLGizmoMmuSegmentationAirbrush.cpp): the colour is laid on a field of
 //! the part's own (`edge_mesh::airbrush`), shown over the object as it is
 //! sprayed, and baked into specks of filament when the button is let go.
@@ -20,6 +21,7 @@ use super::*;
 use crate::api::i18n;
 
 mod cost;
+mod fill;
 
 /// Set on a block's part where the block is of what is being sprayed.
 pub const OVERLAY: u32 = 1 << 31;
@@ -82,6 +84,28 @@ struct Working {
     stuck: Option<&'static str>,
 }
 
+impl Working {
+    fn of(field: Field) -> Working {
+        Working {
+            field,
+            blocks: HashMap::new(),
+            dirty: BTreeSet::new(),
+            stuck: None,
+        }
+    }
+
+    /// Cells that were sprayed.
+    fn touch(&mut self, cells: Vec<u64>) {
+        for key in cells {
+            let block = airbrush::block_of(key);
+            let next = self.blocks.len() as u32;
+            let (_, held) = (self.blocks.entry(block)).or_insert_with(|| (next, BTreeSet::new()));
+            held.insert(key);
+            self.dirty.insert(block);
+        }
+    }
+}
+
 /// The button held.
 struct Spraying {
     part: usize,
@@ -96,13 +120,14 @@ struct Spraying {
 #[derive(Default)]
 pub(super) struct Spray {
     held: Option<Spraying>,
+    filling: Option<fill::Filling>,
     working: BTreeMap<usize, Working>,
     surfaces: HashMap<usize, Arc<Surface>>,
 }
 
 impl Spray {
     pub(super) fn is_idle(&self) -> bool {
-        self.held.is_none() && self.working.is_empty()
+        self.held.is_none() && self.filling.is_none() && self.working.is_empty()
     }
 }
 
@@ -190,6 +215,15 @@ impl Painter {
         })
     }
 
+    /// A part's field to lay colour on, first as the model has it.
+    fn work(&mut self, index: usize) -> &mut Working {
+        if !self.spray.working.contains_key(&index) {
+            let field = (self.kept(index).1).map_or_else(Field::default, |field| (*field).clone());
+            self.spray.working.insert(index, Working::of(field));
+        }
+        (self.spray.working.entry(index)).or_insert_with(|| Working::of(Field::default()))
+    }
+
     /// Where a line of sight meets the part held, or any, with the way back
     /// to the eye.
     fn aim(&self, worlds: &[Affine], met: &Met, eye: [f64; 3]) -> Hit {
@@ -226,14 +260,8 @@ impl Painter {
                 flow: held.air.flow,
                 facing: hit.facing,
             };
-            for key in working.field.dab(&surface, &mut held.stroke, &dab) {
-                let block = airbrush::block_of(key);
-                let next = working.blocks.len() as u32;
-                let (_, cells) =
-                    (working.blocks.entry(block)).or_insert_with(|| (next, BTreeSet::new()));
-                cells.insert(key);
-                working.dirty.insert(block);
-            }
+            let changed = working.field.dab(&surface, &mut held.stroke, &dab);
+            working.touch(changed);
         }
     }
 
@@ -255,19 +283,7 @@ impl Painter {
             return Ok(Value::Null);
         };
         let index = met.part;
-        if !self.spray.working.contains_key(&index) {
-            let field = (self.kept(index).1).map_or_else(Field::default, |field| (*field).clone());
-            let working = Working {
-                field,
-                blocks: HashMap::new(),
-                dirty: BTreeSet::new(),
-                stuck: None,
-            };
-            self.spray.working.insert(index, working);
-        }
-        let Some(working) = self.spray.working.get_mut(&index) else {
-            return Ok(Value::Null);
-        };
+        let working = self.work(index);
         let slot = match state {
             0 => None,
             filament => match working.field.slot(filament) {
@@ -337,6 +353,7 @@ impl Painter {
     /// sprayed since the last bake goes.
     pub(super) fn spray_drop(&mut self) {
         self.spray.held = None;
+        self.spray.filling = None;
         self.spray.working.clear();
     }
 
@@ -391,12 +408,7 @@ impl Painter {
             let Some(baked) = baked else {
                 let other_mesh = field.record.facets as usize != mesh.triangles.len();
                 let why = if other_mesh { "mesh" } else { "paint" };
-                let working = self.spray.working.entry(index).or_insert(Working {
-                    field,
-                    blocks: HashMap::new(),
-                    dirty: BTreeSet::new(),
-                    stuck: None,
-                });
+                let working = (self.spray.working.entry(index)).or_insert(Working::of(field));
                 working.stuck = Some(why);
                 continue;
             };
@@ -425,6 +437,8 @@ impl Painter {
     pub(super) fn spray_state(&self) -> Value {
         let mut settings = Value::Null;
         let mut touched = false;
+        // Whether "Re-apply last" has one to apply.
+        let mut filled = false;
         for index in 0..self.parts.len() {
             let (codes, Some(field)) = self.kept(index) else {
                 continue;
@@ -435,11 +449,12 @@ impl Painter {
                 settings = json!({ "grain": tidy(params.grain), "mix": params.steps >= 2, "seed": params.seed, "nozzle": tidy(params.nozzle) });
             }
             touched |= airbrush::touched_up(&field, &self.parts[index].mesh, &codes);
+            filled |= field.recipe().is_some();
         }
         let stuck: Vec<&str> = (self.spray.working.values())
             .filter_map(|working| working.stuck)
             .collect();
-        json!({ "settings": settings, "touched": touched && stuck.is_empty(), "stuck": stuck.first() })
+        json!({ "settings": settings, "touched": touched && stuck.is_empty(), "stuck": stuck.first(), "filled": filled })
     }
 
     /// The blocks of what is being sprayed that changed, or all: for each
@@ -455,20 +470,32 @@ impl Painter {
                     continue;
                 }
                 sent += 1;
-                let squares = working.field.squares(cells.iter().copied());
-                body.extend_from_slice(&(*index as u32 | OVERLAY).to_le_bytes());
-                body.extend_from_slice(&number.to_le_bytes());
-                body.extend_from_slice(&(2 * squares.len() as u32).to_le_bytes());
-                for ([a, b, c, d], filament, level) in squares {
-                    let slot = (working.field.slots().iter()).position(|slot| *slot == filament);
-                    let mark = slot.map_or(0, |slot| 5 * slot as u8 + level);
-                    let part = &self.parts[*index];
-                    push_triangle(body, part.placed([a, b, c]), mark);
-                    push_triangle(body, part.placed([a, c, d]), mark);
-                }
+                let which = [*index as u32 | OVERLAY, *number];
+                let cells = cells.iter().copied();
+                push_squares(body, which, &self.parts[*index], &working.field, cells);
             }
         }
-        sent
+        sent + self.shown_blocks(body)
+    }
+}
+
+/// A block of cells of a field, as [`Painter::spray_blocks`] says.
+fn push_squares(
+    body: &mut Vec<u8>,
+    which: [u32; 2],
+    part: &Painted,
+    field: &Field,
+    cells: impl Iterator<Item = u64>,
+) {
+    let squares = field.squares(cells);
+    for word in [which[0], which[1], 2 * squares.len() as u32] {
+        body.extend_from_slice(&word.to_le_bytes());
+    }
+    for ([a, b, c, d], filament, level) in squares {
+        let slot = (field.slots().iter()).position(|slot| *slot == filament);
+        let mark = slot.map_or(0, |slot| 5 * slot as u8 + level);
+        push_triangle(body, part.placed([a, b, c]), mark);
+        push_triangle(body, part.placed([a, c, d]), mark);
     }
 }
 
