@@ -6959,7 +6959,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     let mut tower_corners = match outline {
         Some(outline) => outline.corners.points.clone(),
-        None => (tower.corners.or(tower.footprint)).map_or(Vec::new(), square),
+        None => match &tower.corners {
+            Some(corners) => corners.points.clone(),
+            None => tower.footprint.map_or(Vec::new(), square),
+        },
     };
     // Nor where a purge runs in from outside it, also above the first layer,
     // where a skirt as tall as the print would stand in its way.

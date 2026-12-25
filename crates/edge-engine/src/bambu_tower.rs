@@ -7,7 +7,7 @@
 use edge_config::Settings;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_gcode::TowerVisit;
-use edge_geom::Point2;
+use edge_geom::{Point2, Polygon};
 use edge_tower::{Block, Change, Stand, Tower, TowerLayer, TowerSettings, type1};
 
 use crate::Failure;
@@ -207,9 +207,20 @@ pub(crate) fn plan(
     // 3 mm right of the tower's first layer, brim included, else 3 mm left
     // of it, within X 100 to 250 (Bambu's numbers for its 350 mm beds),
     // else X 110.
-    let [a, b, c, d] = planned.mesh_bottom()?;
     let (x, y) = (f64::from(t1.x), f64::from(t1.y));
-    tower.mesh_bottom = Some([x + a, y + b, x + c, y + d]);
+    let stands: Vec<(f64, f64)> = (planned.mesh_bottom()?.into_iter())
+        .map(|(along, up)| (x + along, y + up))
+        .collect();
+    tower.mesh_bottom = Some(stands.iter().fold(
+        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+        |[a, b, c, d], (x, y)| [a.min(*x), b.min(*y), c.max(*x), d.max(*y)],
+    ));
+    // The skirt and the first layer's hull go round the same.
+    tower.corners = Some(Polygon {
+        points: (stands.iter())
+            .map(|(x, y)| Point2::from_mm(*x, *y))
+            .collect(),
+    });
     // The brim as laid: whole loops and half a spacing
     // (`m_wipe_tower_brim_width_real`).
     let brim = {
