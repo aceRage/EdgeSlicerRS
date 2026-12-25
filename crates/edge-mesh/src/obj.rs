@@ -8,6 +8,8 @@
 //! last vertex read so far; a face's `/texture/normal` numbers are read
 //! past. Every other statement (`vt`, `vn`, `o`, `g`, `s`, `usemtl`,
 //! `mtllib`, comments) is ignored: colours and materials are not read.
+//! A line may end with a carriage return, a line feed or both, and one that
+//! ends with a backslash goes on in the next.
 //!
 //! A triangle is taken as it is and a quad is cut into two along its
 //! first corner, as the reference cuts it. The reference refuses a face of
@@ -16,6 +18,8 @@
 //! which is the same cut the quad gets, and only a face that is not
 //! convex is refused. A mesh that encloses a negative volume (wound
 //! inside out) is turned the right way out, as the reference turns it.
+//! Vertices that no face names are left out: the reference counts them in
+//! the object's size, so a stray one stands the part off the bed.
 //!
 //! Where this reader differs from the reference on purpose: a face that
 //! names vertex 0 is refused as naming no vertex. The reference makes it
@@ -23,7 +27,7 @@
 //! silently cut in two and the faces after it are read from the wrong
 //! corners.
 
-use std::{fs, io, path::Path};
+use std::{borrow::Cow, fs, io, path::Path};
 
 use crate::Mesh;
 
@@ -48,9 +52,8 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
     let text = String::from_utf8_lossy(bytes);
     let mut vertices: Vec<[f32; 3]> = Vec::new();
     let mut triangles: Vec<[u32; 3]> = Vec::new();
-    for (number, line) in text.lines().enumerate() {
-        let number = number + 1;
-        let mut words = line.split_ascii_whitespace();
+    for (number, line) in lines(&text) {
+        let mut words = (line.split('#').next().unwrap_or_default()).split_ascii_whitespace();
         match words.next() {
             Some("v") => {
                 let mut corner = [0.0f32; 3];
@@ -118,12 +121,47 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, ObjError> {
         vertices,
         triangles,
     };
+    mesh.drop_unused_vertices();
     if mesh.signed_volume() < 0.0 {
         for triangle in &mut mesh.triangles {
             triangle.swap(1, 2);
         }
     }
     Ok(mesh)
+}
+
+/// The file's lines with their numbers from 1, those joined by a backslash
+/// as one.
+fn lines(text: &str) -> impl Iterator<Item = (usize, Cow<'_, str>)> {
+    let mut rest = text;
+    let mut number = 0;
+    let mut next = move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(['\n', '\r']).unwrap_or(rest.len());
+        let line = &rest[..end];
+        rest = &rest[end..];
+        rest = (rest.strip_prefix("\r\n")).unwrap_or(rest.get(1..).unwrap_or_default());
+        number += 1;
+        Some((number, line))
+    };
+    std::iter::from_fn(move || {
+        let (number, line) = next()?;
+        let Some(start) = line.strip_suffix('\\') else {
+            return Some((number, Cow::Borrowed(line)));
+        };
+        let mut whole = format!("{start} ");
+        while let Some((_, line)) = next() {
+            let Some(part) = line.strip_suffix('\\') else {
+                whole.push_str(line);
+                break;
+            };
+            whole.push_str(part);
+            whole.push(' ');
+        }
+        Some((number, Cow::Owned(whole)))
+    })
 }
 
 /// Whether the face through `corners` is flat enough and convex: every
@@ -188,6 +226,44 @@ mod tests {
         let mesh = parse(text.as_bytes()).unwrap();
         assert_eq!(mesh.triangles.len(), 2);
         assert_eq!(mesh.triangles[1], [0, 1, 3]);
+    }
+
+    #[test]
+    fn lines_end_and_go_on_as_other_programs_write_them() {
+        let whole = parse(CUBE.as_bytes()).unwrap();
+        for text in [
+            CUBE.replace('\n', "\r"),
+            CUBE.replace('\n', "\r\n"),
+            CUBE.replace("f 1 4 3 2", "f 1 4 \\\n3 \\\n2"),
+            CUBE.replace('\n', " # said\n"),
+            CUBE.trim_end().to_string(),
+        ] {
+            assert_eq!(parse(text.as_bytes()).unwrap().triangles, whole.triangles);
+        }
+        let error = parse(CUBE.replace("f 5 6 7 8", "f 5 \\\n6 x 8").as_bytes()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "line 13: a face corner that is not a number"
+        );
+    }
+
+    #[test]
+    fn a_vertex_no_face_names_does_not_count() {
+        let stray = CUBE.replacen("v 0 0 0", "v 900 0 -50\nv 0 0 0", 1);
+        let stray: String = (stray.lines())
+            .map(|line| match line.strip_prefix("f ") {
+                Some(face) => {
+                    let corners = face.split(' ').map(|at| at.parse::<u32>().unwrap() + 1);
+                    let corners: Vec<String> = corners.map(|at| at.to_string()).collect();
+                    format!("f {}\n", corners.join(" "))
+                }
+                None => format!("{line}\n"),
+            })
+            .collect();
+        let mesh = parse(stray.as_bytes()).unwrap();
+        assert_eq!(mesh.bounds(), Some(([0.0; 3], [10.0; 3])));
+        assert_eq!(mesh.vertices.len(), 8);
+        assert_eq!(mesh.triangles, parse(CUBE.as_bytes()).unwrap().triangles);
     }
 
     #[test]

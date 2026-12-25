@@ -301,6 +301,9 @@ pub struct Sliced {
     /// What lies under each layer's objects where objects of their own
     /// heights are laid together (`ObjectStage::below`).
     pub(crate) below: Option<Vec<Vec<ExPolygon>>>,
+    /// What lies under each layer as one outline, where objects touch or
+    /// overlap, which have an outline each; empty where none do.
+    under_touching: Vec<Vec<ExPolygon>>,
     /// What of each layer comes to lie on support material; empty where
     /// nothing is laid any differently for it (`over_support_surfaces`).
     landings: Vec<Landing>,
@@ -670,6 +673,17 @@ fn islands_by_object(
         }
     }
     by
+}
+
+/// Whether the boxes of any two objects touch, as seen from above.
+fn touch(objects: &[Mesh]) -> bool {
+    let mut boxes: Vec<_> = objects.iter().filter_map(Mesh::bounds).collect();
+    boxes.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]));
+    (boxes.iter().enumerate()).any(|(at, (low, high))| {
+        (boxes[at + 1..].iter())
+            .take_while(|(other, _)| other[0] <= high[0])
+            .any(|(other_low, other_high)| other_low[1] <= high[1] && low[1] <= other_high[1])
+    })
 }
 
 /// The last layer of each object: a plate is sliced as one, and a layer
@@ -2050,17 +2064,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // With Z contouring every layer but the first is sliced `zaa_min_z`
         // above its bottom (`crate::contour`).
         let zaa = edge_contour::ZaaSettings::read(settings)?;
+        let layer_middles = planes.clone();
         if let Some(contouring) = &zaa.zaa {
             crate::contour::plane(contouring, &mut planes, &heights, min[2].into())?;
         }
         // How many of the layers an object ending at `own` has: the first
         // whose middle is not below its top is not made (Slicing.cpp
         // `generate_object_layers`), though a taller object beside it has
-        // that layer.
+        // that layer. With "Precise Z height" the layers are not all as high
+        // as set, so it goes by their middles as they are.
+        let evenly = settings.flag("precise_z_height")? != Some(true);
         let layers_to = |own: f64| {
             let count = match own_layers {
                 _ if own >= top => planes.len(),
-                None => planes_to(own).len(),
+                None if evenly => planes_to(own).len(),
+                None => layer_middles.partition_point(|middle| *middle < own),
                 Some(spans) => (spans.iter())
                     .take_while(|(low, high)| f64::from(min[2]) + low + 0.5 * (high - low) < own)
                     .count(),
@@ -5660,6 +5678,27 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map_or(layers[index].regions.as_slice(), Vec::as_slice)
         })
         .collect();
+    // A wall that runs along another object, or in it, hangs over neither:
+    // what lies under a layer is one outline, however many objects it is.
+    let mut below = below;
+    let mut under_touching = Vec::new();
+    if touch(&objects) {
+        let united = |layer: &[ExPolygon]| edge_clip::union_ex(layer);
+        if let Some(below) = &mut below {
+            for layer in below {
+                *layer = united(layer)?;
+            }
+        } else {
+            under_touching = std::iter::once(Ok(Vec::new()))
+                .chain(
+                    (outlines.par_iter())
+                        .map(|layer| united(layer))
+                        .collect::<Vec<_>>(),
+                )
+                .take(outlines.len())
+                .collect::<Result<_, _>>()?;
+        }
+    }
     // The filament of each object's brim, where one is chosen for it. One
     // that prints nothing else on the first layer has a turn there all the
     // same (ToolOrdering.cpp `collect_extruders`), and a slot with no lines
@@ -8710,6 +8749,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         layers,
         modelled,
         below,
+        under_touching,
         landings,
         ground,
         seams,
@@ -10064,6 +10104,7 @@ impl Sliced {
                             ground[index].as_deref().unwrap_or(&[])
                         }
                         (Some(below), _) => &below[index],
+                        (None, _) if !self.under_touching.is_empty() => &self.under_touching[index],
                         (None, _) if index > 0 => outlines[index - 1],
                         (None, _) => &[],
                     },

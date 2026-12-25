@@ -9,11 +9,10 @@
 //! supports crossing one another. Supports through another object's walls or
 //! the tower do.
 //!
-//! How it is found differs. The reference makes every object's paths apart
-//! and looks for two that cross; this engine unites objects that overlap
-//! before it lays a line, so there are none to find. What is looked at here
-//! is where each object's outermost lines would run, half a line inside its
-//! outline, and whether two objects' share any ground. Two that merely
+//! How it is found differs. The reference looks for two paths that cross;
+//! what is looked at here is where each object's outermost lines would run,
+//! half a line inside its outline, and whether two objects' share any
+//! ground. Two that merely
 //! touch, or overlap by less than a line, do not, there or here.
 //!
 //! Not as the reference:

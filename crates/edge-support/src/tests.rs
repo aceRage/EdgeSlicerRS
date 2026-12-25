@@ -3193,6 +3193,50 @@ fn a_long_step_beside_a_wall_is_too_small_to_support_and_a_fin_in_mid_air_is_not
     assert!(laid_within(&found[8], Role::SupportInterface, -3.0..11.0) > 5.0);
 }
 
+/// What standing on its tip is held up of a ball 6 mm across, on the bed or
+/// on a raft of `raft` layers.
+fn ball_held(raft: Option<&Raft>) -> f64 {
+    let ground = raft.map_or(0, Raft::count);
+    let mut layers = vec![Vec::new(); ground];
+    for step in 0..14 {
+        let up = 0.2 + 0.2 * f64::from(step);
+        let half = (3.0 * 3.0 - (3.0 - up) * (3.0 - up)).sqrt();
+        layers.push(vec![rect(-half, -half, half, half)]);
+    }
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let annotations = Annotations::default();
+    let settings = on();
+    let job = Job {
+        slices: &slices,
+        first_layer_height: 0.2,
+        layer_height: 0.2,
+        settings: &settings,
+        gap_above: 1,
+        gap_below: 1,
+        bed: None,
+        annotations: &annotations,
+        raft,
+        nozzles: None,
+    };
+    let held = overhangs(&job).unwrap();
+    // Above where it hangs over by more than its angle allows.
+    (held[ground + 5..].iter().flatten())
+        .map(ExPolygon::area_mm2)
+        .sum()
+}
+
+#[test]
+fn what_stands_on_the_bed_is_no_tail() {
+    // The bed holds it, however narrow its foot is; a raft's contact layer
+    // does not (SupportMaterial.cpp `layer_id_start`).
+    assert_eq!(ball_held(None), 0.0);
+    let settings = SupportSettings {
+        raft_layers: 3,
+        ..on()
+    };
+    assert!(ball_held(Some(&plan(&settings))) > 5.0);
+}
+
 #[test]
 fn a_tail_hanging_in_mid_air_is_held_at_every_step() {
     // A post, and beside it a spike that widens from its tip by 0.1 mm a

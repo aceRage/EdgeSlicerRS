@@ -48,6 +48,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_odd_plates.py` | Writes plates of odd shapes at random (open, thin, sunk, tiny, touching, mirrored, with modifiers, height ranges and settings of their own) into copies of a project, to compare with the reference on: `OUT_DIR SETTINGS_FROM.3mf FIRST_SEED COUNT`; from seed 1000 on without the kinds the reference is known to get wrong |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -318,7 +319,11 @@ Working:
 - STL and 3MF in, per-layer regions out: outer boundaries counter-clockwise
   with their holes clockwise, overlapping parts united, negative parts
   subtracted from their own object, and cracks between flush parts closed by
-  `slice_closing_radius` as the reference does. `slicing_mode` says what of
+  `slice_closing_radius` as the reference does. Objects that touch or overlap
+  a little keep an outline and walls each, as there; left to do: where
+  `xy_contour_compensation` has them overlap by more than it takes off, they
+  are one. An object has the layers it has alone beside a taller one too: one
+  whose top is the middle of a layer has none there. `slicing_mode` says what of
   a part's shells is material: by the way they run, "Even-odd" (models made
   of shells through one another) or "Close holes"; for a plate or one
   object, its modifiers and negative parts too, and not above a vase's
@@ -344,6 +349,14 @@ Working:
   not printed there either; here the object and the heights are named. The
   corners the reference moves together on reading an STL, up to the mesh's
   shortest edge apart, are left where they are.
+  A binary STL whose count of triangles is 0, -1 or wrong is read by its
+  size, as there; a few bytes after its last triangle are passed over
+  (there the file is refused), a triangle with a corner that is no number
+  is left out, and STL and OBJ lines may end with a carriage return alone.
+  Vertices no triangle uses do not count in a part's size, which there has
+  such a part off the bed or in the air. What a 3MF holds and is not
+  printed is named on opening it: the beams of a lattice, an extension the
+  file says a reader has to know, objects without triangles or flat.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled
@@ -2108,9 +2121,8 @@ Known gap: typed settings (values are text until a stage needs them).
   is printed, or its G-code or sliced 3MF written, the app asks (OK or
   Cancel, Cancel the default), as the nozzle may hit what is already
   printed. Skirts, brims and two objects' supports among
-  themselves do not count. The reference compares lines; here overlapping
-  objects are united before lines are laid, so what is compared is where
-  their outermost lines would run. A raft that reaches under another
+  themselves do not count. The reference compares lines; here what is
+  compared is where the objects' outermost lines would run. A raft that reaches under another
   object on a raft counts, as there. Of 5108 projects at hand 28 were
   refused, 25 of them by the reference too, which stops at another error
   in one and arranges the last two further apart; where both have the
@@ -2213,7 +2225,8 @@ Known gap: typed settings (values are text until a stage needs them).
     the dense layers staying under the part, and with
     `support_on_build_plate_only` an enforcer over the part holds nothing
     up and no column comes down on a slope of the part. What starts in
-    mid-air and stays narrow is held at every step (`tails.rs`).
+    mid-air and stays narrow is held at every step (`tails.rs`), but not
+    what stands on the bed itself on a narrow foot, a ball on its tip.
   - The lines of columns and dense layers are joined along the region's
     edge as the reference's support pattern joins them (FillBase.cpp
     `connect_base_support`, `crates/edge-infill/src/support_base.rs`).

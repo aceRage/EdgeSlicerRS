@@ -354,7 +354,8 @@ impl Body<'_> {
 pub struct LayerRegions {
     /// Height of the cutting plane in millimetres.
     pub z: f64,
-    /// Disjoint regions; overlapping and touching shells are merged.
+    /// Disjoint regions, overlapping and touching shells merged; those of
+    /// two objects that touch or overlap are not.
     pub regions: Vec<ExPolygon>,
     /// The same material shared out among the filaments it is printed in,
     /// in ascending order of filament; empty when there is only one.
@@ -411,8 +412,8 @@ pub fn slice_regions_vase(
 /// with the same entry are one object's parts, in the object's order; an
 /// empty list makes every body one object. Bodies of one object with the
 /// same `filament` are one region. Parts and objects standing closer than
-/// twice the closing radius are not joined, but where objects overlap
-/// they are still united afterwards. `simplify` is the largest a ring may
+/// twice the closing radius are not joined, and objects that touch or
+/// overlap keep an outline each. `simplify` is the largest a ring may
 /// be moved by dropping its points (Douglas-Peucker), zero for none.
 pub fn slice_regions_by_object(
     bodies: &[Body<'_>],
@@ -536,11 +537,10 @@ pub fn slice_regions_by_object(
                     }
                 }
             }
-            // Objects closed apart are united where they overlap.
             if groups.len() > 1 {
-                regions = edge_clip::union_ex(&regions)?;
+                regions = apart(regions)?;
                 for (_, material) in by_filament.iter_mut().chain(&mut cut_by_filament) {
-                    *material = edge_clip::union_ex(material)?;
+                    *material = apart(std::mem::take(material))?;
                 }
                 by_filament.sort_by_key(|(filament, _)| *filament);
                 cut_by_filament.sort_by_key(|(filament, _)| *filament);
@@ -554,6 +554,18 @@ pub fn slice_regions_by_object(
             })
         })
         .collect()
+}
+
+/// The regions of several objects, each object's own disjoint, in the order
+/// the clipping library gives them. Where objects touch or overlap they
+/// keep an outline each, as in the reference, which slices every object by
+/// itself: each has its walls, and they come off the bed as two.
+fn apart(regions: Vec<ExPolygon>) -> Result<Vec<ExPolygon>, ClipError> {
+    let united = edge_clip::union_ex(&regions)?;
+    Ok(match united.len() == regions.len() {
+        true => united,
+        false => regions,
+    })
 }
 
 /// What the reference unites the parts of one region with: a closing by
@@ -1462,7 +1474,8 @@ mod tests {
             apart.sort_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(apart, [(99.5, 0), (100.0, 0)], "{objects:?}");
         }
-        // Parts and objects that overlap are still one region.
+        // Parts that overlap or touch are one region, objects are not: walls
+        // run between them.
         let over = Mesh::from_triangle_soup(cuboid([5.0, 0.0, 0.0], [15.0, 10.0, 10.0]));
         let bodies = [&left, &over].map(|solid| Body {
             solid,
@@ -1470,10 +1483,21 @@ mod tests {
             filament: 1,
             cut: None,
         });
-        for objects in [[Some(0), Some(0)], [Some(0), Some(1)]] {
-            let both = slice_regions_by_object(&bodies, &objects, &[5.0], radius, &[], 0);
-            assert_eq!(shapes(&both.unwrap()[0]), [(150.0, 0)]);
-        }
+        let cut = |bodies: &[Body<'_>], objects: [Option<usize>; 2]| {
+            let layers = slice_regions_by_object(bodies, &objects, &[5.0], radius, &[], 0);
+            shapes(&layers.unwrap()[0])
+        };
+        assert_eq!(cut(&bodies, [Some(0); 2]), [(150.0, 0)]);
+        assert_eq!(cut(&bodies, [Some(0), Some(1)]), [(100.0, 0); 2]);
+        let beside = Mesh::from_triangle_soup(cuboid([10.0, 0.0, 0.0], [20.0, 10.0, 10.0]));
+        let bodies = [&left, &beside].map(|solid| Body {
+            solid,
+            negative: None,
+            filament: 1,
+            cut: None,
+        });
+        assert_eq!(cut(&bodies, [Some(0); 2]), [(200.0, 0)]);
+        assert_eq!(cut(&bodies, [Some(0), Some(1)]), [(100.0, 0); 2]);
     }
 
     #[test]

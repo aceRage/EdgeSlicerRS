@@ -1865,7 +1865,7 @@ impl Session {
         let mut notice = None;
         let mut taken = |path: &str| -> Result<Opened, String> {
             let opened = self.open_model(Path::new(path), args)?;
-            notice = super::step::notice(opened.notes());
+            notice = super::step::notice(Path::new(path), opened.notes());
             Ok(opened)
         };
         let added = match (needed(args, "op")?, text(args, "path")) {
