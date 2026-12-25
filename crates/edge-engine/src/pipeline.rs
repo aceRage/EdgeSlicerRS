@@ -4112,11 +4112,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if !extra.is_empty() {
                     for (index, layer) in surfaces.iter_mut().enumerate() {
                         if edge_infill::extra_solid_layer(extra, index) {
-                            for surface in layer.iter_mut() {
-                                if surface.kind == edge_infill::SurfaceKind::Sparse {
-                                    surface.kind = edge_infill::SurfaceKind::InternalSolid;
-                                }
-                            }
+                            edge_infill::make_solid(layer).map_err(|e| e.to_string())?;
                         }
                     }
                 }

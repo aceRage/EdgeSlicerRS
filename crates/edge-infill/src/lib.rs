@@ -78,7 +78,7 @@ pub use support_base::support_lines;
 pub use support_dense::{DensePattern, iron_support, support_cells, support_pattern};
 pub use surfaces::{
     Anchoring, Beneath, Ensure, Faces, ObjectOf, OverSupport, Shells, Surface, SurfaceKind,
-    WallsAround, anchor, classify, classify_over, inside_walls, internal, shell_depths,
+    WallsAround, anchor, classify, classify_over, inside_walls, internal, make_solid, shell_depths,
     shell_faces,
 };
 pub use turns::{TurnTemplate, TurnedObject, Turns};
