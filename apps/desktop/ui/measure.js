@@ -375,7 +375,7 @@
       };
       const row = (label, ...what) => el('div', { className: 'measure-row' }, el('span', { className: 'edit-label', textContent: label }), ...what);
       const plain = (words) => words.replace(/\s*\n\s*/g, ' ');
-      const rows = [el('h3', { textContent: this.assembling() ? t('Assemble') : t('Measure') })];
+      const rows = [GL.panels.head(this.assembling() ? t('Assemble') : t('Measure'))];
       const mode = MODES[this.mode];
       if (this.assembling()) {
         const select = el('select', {}, ...Object.entries(MODES).map(([key, each]) => el('option', { value: key, textContent: each.name(), selected: key === this.mode })));

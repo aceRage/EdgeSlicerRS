@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 use super::{File, Session, Work, edit::push_step, lock, needed, whole};
 
 mod auto_seam;
+mod look;
 mod overhang_rule;
 mod spray;
 
@@ -317,6 +318,45 @@ impl Painter {
             }
         }
         best.filter(|met| (self.only).is_none_or(|only| self.parts[met.part].id == only))
+    }
+}
+
+impl Painter {
+    /// The edge of the mesh nearest to where a line of sight met it, and
+    /// the corner (`seam_edge_at`, `seam_vertex_at`): by their numbers and
+    /// where they are in the scene.
+    fn edge_at(&self, met: &Met, world: &Affine) -> Value {
+        let part = &self.parts[met.part];
+        let ids = part.mesh.triangles[met.facet];
+        let own = part.mesh.triangle(met.facet).map(|p| p.map(f64::from));
+        let far = |a: [f64; 3], b: [f64; 3]| {
+            let to = |k: usize| b[k] - a[k];
+            let at = |k: usize| met.point[k] - a[k];
+            let along: f64 = (0..3).map(|k| to(k) * to(k)).sum();
+            let on: f64 = (0..3).map(|k| at(k) * to(k)).sum();
+            let on = if along > 1e-12 {
+                (on / along).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (0..3).map(|k| (at(k) - on * to(k)).powi(2)).sum::<f64>()
+        };
+        let nearest = |far: &dyn Fn(usize) -> f64| {
+            let sides = [0, 1, 2].map(|k| (k, far(k)));
+            sides
+                .into_iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |(k, _)| k)
+        };
+        let side = nearest(&|k| far(own[k], own[(k + 1) % 3]));
+        let corner = nearest(&|k| far(own[k], own[k]));
+        let next = (side + 1) % 3;
+        json!({
+            "ids": [ids[side], ids[next]],
+            "ends": [world.apply64(own[side]), world.apply64(own[next])],
+            "corner": ids[corner],
+            "at": world.apply64(own[corner]),
+        })
     }
 }
 
@@ -632,8 +672,19 @@ impl Session {
     ///   undo history named `name` (`LeftUp`, `RightUp`); with `all`,
     ///   every block is sent again.
     /// - `paint_all`, `state`, `name`: "Select whole model".
+    /// - `look`, `right`, `up` (the view's, in the world), `ahead` (null
+    ///   with perspective, else where it looks), `frame` (null, or twelve
+    ///   numbers: where a place of the world is in the projection frame),
+    ///   `seen`: lays the layer of texture on from there, and with `seen`
+    ///   or a frame paints what is seen and nothing else. Answers `seen`,
+    ///   false when nothing is, and nothing was changed.
     /// - `erase_all`, `name`: "Erase all painting" (the step "Reset
     ///   selection", as every gizmo names it).
+    /// - `remap`, `map` (`[[from, to], ...]`, filaments from 1): "Remap":
+    ///   what the object is painted and sprayed with and what its parts
+    ///   print in goes from each first to its second, all at once, as one
+    ///   step ("Remap filament assignments"). Every answer of the colour
+    ///   tool has `filaments`, what each part prints in unpainted.
     /// - `gap`, `area` (null to stop): marks what "Gap fill" would fill;
     ///   `gap_fill`, `area`, `name`: "Perform" (the colour gizmo's step is
     ///   "Gap fill", the support gizmo's "Reset selection").
@@ -704,6 +755,8 @@ impl Session {
         let mut gaps_changed = false;
         let mut committed: Option<String> = None;
         let mut sprayed: Option<Vec<Sprayed>> = None;
+        let mut laid: Option<look::Laid> = None;
+        let mut remap: Option<Vec<(usize, usize)>> = None;
 
         // The world's place of a hit, its normal, and the part.
         let hit_value = |painter: &Painter, met: &Met| -> Value {
@@ -1043,6 +1096,20 @@ impl Session {
                         .to_owned(),
                 );
             }
+            "remap" => {
+                if painter.kind != PaintKind::Color {
+                    return Err("only colours are painted in filaments".into());
+                }
+                let map: Vec<(usize, usize)> =
+                    serde_json::from_value(args.get("map").cloned().unwrap_or_default())
+                        .map_err(|e| format!("map: {e}"))?;
+                let last = usize::from(painter.max_state);
+                if let Some(beyond) = map.iter().flat_map(|(a, b)| [a, b]).find(|f| **f > last) {
+                    return Err(format!("there is no filament {beyond}"));
+                }
+                remap = Some(map);
+                committed = Some("Remap filament assignments".to_owned());
+            }
             "gap" => {
                 painter.gap = args
                     .get("area")
@@ -1082,6 +1149,18 @@ impl Session {
                 }
                 committed = Some(name.to_owned());
             }
+            "look" => {
+                laid = painter.look(args, file, &worlds, eye, clip)?;
+                answer["seen"] = json!(laid.is_some());
+                committed = laid.as_ref().map(|laid| laid.name.to_owned());
+            }
+            // The mesh's edge under the pointer, to be marked as a seam.
+            "edge" => {
+                let (origin, direction) = ray(args.get("ray").ok_or("ray was not given")?)?;
+                if let Some(met) = painter.cast(&worlds, origin, direction, clip) {
+                    answer["edge"] = painter.edge_at(&met, &worlds[met.part]);
+                }
+            }
             "refresh" => {}
             other => return Err(format!("there is no painting event named {other}")),
         }
@@ -1089,9 +1168,16 @@ impl Session {
         if let Some(name) = committed {
             let mut model = file.model.clone();
             let bed = stage.bed();
-            let changed = match &sprayed {
-                Some(parts) => model.set_airbrush(bed.as_ref(), painter.object, parts),
-                None => {
+            let relaid = laid.is_some();
+            if let Some(laid) = laid {
+                model
+                    .set_textures(bed.as_ref(), painter.object, laid.part, laid.textures)
+                    .map_err(|e| e.to_string())?;
+            }
+            let changed = match (&remap, &sprayed) {
+                (Some(map), _) => model.remap_filaments(bed.as_ref(), painter.object, map),
+                (_, Some(parts)) => model.set_airbrush(bed.as_ref(), painter.object, parts),
+                _ => {
                     let codes: Vec<(u64, Vec<(u32, String)>)> = (painter.parts.iter())
                         .map(|part| (part.id, part.selector.serialize()))
                         .collect();
@@ -1099,7 +1185,7 @@ impl Session {
                 }
             }
             .map_err(|e| e.to_string())?;
-            if changed {
+            if changed || relaid {
                 let next = Arc::new(File::of(model));
                 let mut state = lock(&self.state);
                 let at = state
@@ -1123,6 +1209,14 @@ impl Session {
                     .find(|object| object.id() == painter.object)
                     .ok_or("the object painted is gone")?;
                 painter.shape = object.shape().clone();
+                // The tool's own copies hold the filaments that were.
+                if remap.is_some() {
+                    painter.parts =
+                        self.painted_parts(&next.model, object, painter.kind, painter.max_state);
+                    painter.fill_part = None;
+                    painter.spray = spray::Spray::default();
+                    all = true;
+                }
                 // The tool's own paint, as the bake left it.
                 for baked in sprayed.iter().flatten() {
                     let part = painter.parts.iter_mut().find(|part| part.id == baked.part);
@@ -1176,6 +1270,10 @@ impl Session {
                 .flat_map(|part| part.selector.states())
                 .collect::<BTreeSet<u8>>()
         );
+        if painter.kind == PaintKind::Color {
+            let printed = painter.parts.iter().map(|part| part.filament);
+            answer["filaments"] = json!(printed.collect::<Vec<usize>>());
+        }
         answer["marked"] = json!(painter.parts.iter().any(|part| part.selector.has_fill()));
         let mut body = Vec::new();
         let mut blocks_sprayed = 0;

@@ -35,6 +35,11 @@ impl Pixels {
         std::array::from_fn(|channel| f32::from(self.rgb[from + channel]) / 255.0)
     }
 
+    /// All of them, three bytes to each.
+    pub(crate) fn rgb(&self) -> &[u8] {
+        &self.rgb
+    }
+
     /// Reads a file.
     pub(crate) fn read(file: &[u8]) -> Result<Self, String> {
         if file.len() > LARGEST_FILE {

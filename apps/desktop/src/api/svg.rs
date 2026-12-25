@@ -20,7 +20,7 @@ use edge_engine::{
     Failure, Model, PartKind, Transform,
     emboss::{
         self,
-        svg::{DEFAULT_DEPTH, Drawing, DrawnShape, SvgError, Unsupported, Warning, stem},
+        svg::{Drawing, DrawnShape, SimpleShape, SvgError, Unsupported, Warning, stem},
     },
 };
 use serde_json::{Value, json};
@@ -33,7 +33,14 @@ use super::{
 };
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 4] = ["svg_part", "svg_edit", "svg_save_as", "svg_paths"];
+pub(super) const JSON: [&str; 6] = [
+    "svg_part",
+    "svg_edit",
+    "svg_save_as",
+    "svg_paths",
+    "svg_split",
+    "svg_shape",
+];
 
 /// UntrustedInput.hpp `SVG_MAX_FILE_BYTES`.
 const MAX_BYTES: u64 = 8 << 20;
@@ -186,6 +193,8 @@ fn number(args: &Value, key: &str) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
+mod add;
+
 impl Session {
     pub(super) fn svg_json(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
@@ -193,6 +202,8 @@ impl Session {
             "svg_edit" => self.svg_edit(args),
             "svg_save_as" => self.svg_save_as(args),
             "svg_paths" => self.svg_paths(args),
+            "svg_split" => self.svg_split(args),
+            "svg_shape" => self.svg_shape(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -256,7 +267,15 @@ impl Session {
             data: svg.data.clone(),
             path: path.clone().or(svg.shape.svg_path_in_3mf.clone()),
         };
-        let name = source.path.as_deref().map(stem).unwrap_or_default();
+        // What was made without a file, or of a piece of one, goes by the
+        // part's name: its entry's in the project says nothing to a person.
+        let shape = SimpleShape::read(&svg.data).map(|shape| add::told(&shape));
+        let made = shape.is_some() || add::is_piece(svg.shape.svg_path_in_3mf.as_deref());
+        let name = if path.is_none() && made {
+            add::part_of(model, object, part)?.1
+        } else {
+            source.path.as_deref().map(stem).unwrap_or_default()
+        };
         // A drawing that can be read no more is still told of, with why.
         let (size, picture, warnings) = match self.drawn(&source, scale[0].max(scale[1])) {
             Ok(shape) => {
@@ -281,6 +300,12 @@ impl Session {
             "object": object,
             "part": part,
             "name": name,
+            // Whether it never had a file of its own.
+            "made": path.is_none() && made,
+            // Of a simple shape, what it was made of.
+            "shape": shape,
+            "own_depth": svg.shape.depth,
+            "filament": held.shape().parts()[at].own_filament.unwrap_or(0),
             "path": path,
             "on_disk": path.as_deref().is_some_and(|path| Path::new(path).is_file()),
             "picture": picture,
@@ -298,8 +323,9 @@ impl Session {
         }))
     }
 
-    /// `svg_edit`, one step of the history: `op` "add" makes a part (or,
-    /// with no object, an object) of a drawing; "set" changes one as asked;
+    /// `svg_edit`, one step of the history: `op` "add" makes parts (or,
+    /// with no object, an object) of a drawing or a simple shape; "set"
+    /// changes one as asked; "shape" makes a simple shape another one;
     /// "bake" makes it a mesh like any other; "forget" lets go of its
     /// file's path. With `merge`, a change of the same kind as the last is
     /// one step with it, as a slider drawn along.
@@ -317,6 +343,11 @@ impl Session {
             "set" => {
                 let (object, part) = ids()?;
                 let name = self.svg_set(&stage, &mut model, object, part, args)?;
+                (name, Some(part), None)
+            }
+            "shape" => {
+                let (object, part) = ids()?;
+                let name = self.svg_reshape(&stage, &mut model, object, part, args)?;
                 (name, Some(part), None)
             }
             "bake" => {
@@ -345,83 +376,6 @@ impl Session {
             other => return Err(format!("there is no SVG edit {other}")),
         };
         self.embossed(&stage, model, name, merge, part, made)
-    }
-
-    /// Adds a drawing as `kind` (GLGizmoSVG.cpp `create_volume`,
-    /// `CreateVolumeJob`): where the line of sight meets the copy, following
-    /// its surface where it can, else below the object; with no object, an
-    /// object of its own.
-    #[allow(clippy::type_complexity)]
-    fn svg_add(
-        &self,
-        stage: &super::scene::Stage,
-        model: &mut Model,
-        args: &Value,
-    ) -> Result<(&'static str, Option<u64>, Option<u64>), String> {
-        let bed = stage.bed();
-        let source = source_of(args)?;
-        let shape = self.drawn(&source, 1.0)?;
-        let kind = kind_of(text(args, "kind"))?;
-        let raise = |kind, surface: Option<&emboss::Surface>| {
-            shape
-                .raise(DEFAULT_DEPTH, kind, surface, source.path.clone(), None)
-                .map_err(fail)
-        };
-        let Some(object) = args.get("object").and_then(Value::as_u64) else {
-            if model.plates().is_empty() {
-                model.add_plate(bed.as_ref()).map_err(fail)?;
-            }
-            let plate = stage
-                .plate
-                .and_then(|id| model.plates().iter().position(|plate| plate.id() == id))
-                .unwrap_or(0);
-            let near = args
-                .get("at")
-                .and_then(Value::as_array)
-                .and_then(|at| Some((at.first()?.as_f64()?, at.get(1)?.as_f64()?)));
-            let copy = model
-                .add_emboss_object(
-                    bed.as_ref(),
-                    plate,
-                    near,
-                    None,
-                    raise(PartKind::Normal, None)?,
-                )
-                .map_err(fail)?;
-            let part = (model.objects().last())
-                .and_then(|object| object.shape().part_ids().first().copied());
-            return Ok(("Add SVG", part, Some(copy)));
-        };
-        let copy = whole(args, "copy")?;
-        let hit = match (args.get("origin"), args.get("direction")) {
-            (Some(_), Some(_)) => model
-                .face_hit(
-                    bed.as_ref(),
-                    copy,
-                    three(args, "origin")?,
-                    three(args, "direction")?,
-                )
-                .map_err(fail)?
-                .map(|hit| (hit.point, hit.normal)),
-            _ => None,
-        };
-        let mut made = None;
-        if let Some(hit) = hit {
-            let frame = model
-                .emboss_frame_on(bed.as_ref(), copy, hit, None, None)
-                .map_err(fail)?;
-            if let Some(surface) = self.text_surface(model, object, None, &frame)? {
-                made = raise(kind, Some(&surface)).ok();
-            }
-        }
-        let made = match made {
-            Some(made) => made,
-            None => raise(kind, None)?,
-        };
-        let part = model
-            .add_emboss(bed.as_ref(), object, copy, hit, None, None, kind, made)
-            .map_err(fail)?;
-        Ok(("Add SVG", Some(part), None))
     }
 
     /// Changes a drawing's part in what the call names, and leaves the rest:
@@ -584,21 +538,20 @@ impl Session {
         } else {
             None
         };
-        let now = match kind {
-            Some(kind) => kind,
-            None => (model.objects().iter())
-                .find(|held| held.id() == object)
-                .and_then(|held| {
-                    let at = (held.shape().part_ids().iter()).position(|id| *id == part)?;
-                    Some(held.shape().parts()[at].kind)
-                })
-                .ok_or("there is no such part")?,
-        };
+        let (now, called) = add::part_of(model, object, part)?;
+        let now = kind.unwrap_or(now);
+        // It keeps a name that is not its old file's (`process`).
+        let old = (was.shape.svg_path.as_deref()).or(was.shape.svg_path_in_3mf.as_deref());
+        let named =
+            args.get("file").is_none_or(Value::is_null) || old.map(stem) != Some(called.clone());
         scale = scale_of(model, &frame)?;
         let shape = self.drawn(&source, scale[0].max(scale[1]))?;
-        let made = shape
+        let mut made = shape
             .raise(depth, now, surface.as_deref(), source.path, in_3mf)
             .map_err(fail)?;
+        if named && !called.is_empty() {
+            made.name = called;
+        }
         model
             .set_emboss(bed.as_ref(), object, part, made, Some(frame), kind)
             .map_err(fail)?;

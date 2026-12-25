@@ -10,10 +10,13 @@ use std::{path::PathBuf, sync::Arc, sync::atomic::Ordering};
 
 use edge_engine::{
     PaintKind, PartKind,
-    textured::{Image, edge_for, layer_of},
+    textured::{Image, clear_frame, edge_for, framed, layer_of, unwrapped::UNWRAPPED},
 };
 use edge_engine::{TextureLayer, Textures};
 use serde_json::{Map, Value, json};
+
+mod unwrap;
+pub(super) use unwrap::Known;
 
 use super::{
     Session,
@@ -25,14 +28,14 @@ use super::{
 /// The calls answered here.
 pub(super) const JSON: [&str; 3] = ["texture_state", "texture_edit", "texture_bake"];
 /// The calls here answered in bytes.
-pub(super) const BYTES: [&str; 1] = ["texture_image"];
+pub(super) const BYTES: [&str; 2] = ["texture_image", "texture_unwrap"];
 
 /// The largest file read as a texture.
 const MOST_BYTES: u64 = 64 << 20;
 
 /// What a layer says that can be changed here, with what it may be from and
 /// to; a flag has none.
-const SAYS: [(&str, Option<[f64; 2]>); 11] = [
+const SAYS: [(&str, Option<[f64; 2]>); 12] = [
     ("depth_mm", Some([0.01, 10.0])),
     ("tiling_scale", Some([0.2, 200.0])),
     ("rotation_deg", Some([0.0, 360.0])),
@@ -42,8 +45,9 @@ const SAYS: [(&str, Option<[f64; 2]>); 11] = [
     ("tile_enabled", None),
     // Whole numbers.
     ("tile_method", Some([0.0, 1.0])),
-    ("projection_method", Some([0.0, 2.0])),
+    ("projection_method", Some([0.0, 3.0])),
     ("blend_mode", Some([0.0, 4.0])),
+    ("lscm_seam_angle_deg", Some(unwrap::ANGLES)),
     ("name", None),
 ];
 
@@ -78,6 +82,9 @@ impl Session {
     /// The image of a layer (`object`, `part`, `slot`) or of the library
     /// (`library`: its name), as a file.
     pub(super) fn texture_bytes(&self, name: &str, args: &Value) -> Result<Vec<u8>, String> {
+        if name == "texture_unwrap" {
+            return self.texture_unwrap(args);
+        }
         if name != "texture_image" {
             return Err(format!(
                 "there is no call named {name} that answers in bytes"
@@ -154,6 +161,7 @@ impl Session {
             .textures()
             .map(|own| (**own).clone())
             .unwrap_or_default();
+        let work = model.texturing(object.id(), **id).map_err(fail)?;
         let layers: Vec<Value> = (own.layers.iter())
             .filter_map(|layer| {
                 let slot = layer.slot()?;
@@ -168,7 +176,13 @@ impl Session {
                 says.remove("path_in_3mf");
                 let image = layer.image.as_deref().map(|image| Image::from_png(image));
                 says.insert("known".into(), json!(layer_of(&layer.says).is_some()));
+                says.insert("framed".into(), json!(framed(&layer.says)));
                 says.insert("image".into(), json!(matches!(image, Some(Ok(_)))));
+                if says["projection_method"] == json!(UNWRAPPED) {
+                    let own =
+                        unwrap::state(&layer.says, (&part.mesh, &part.transform), &work, slot);
+                    says.insert("unwrap".into(), own);
+                }
                 says.insert(
                     "painted".into(),
                     json!(part.has_paint(PaintKind::Texture(slot))),
@@ -211,8 +225,10 @@ impl Session {
     /// - `image`, `slot`, and `library` (a name) or `data` (a PNG in
     ///   base64) with `name`;
     /// - `set`, `slot`, `says`: any of [`SAYS`];
+    /// - `unframe`, `slot`: lets go of its projection frame ("Clear");
     /// - `fineness`: `edge` (mm, null for what suits the part), `budget`
-    ///   (thousands of triangles).
+    ///   (thousands of triangles);
+    /// - what is done to a layer that is unwrapped ([`unwrap::EDITS`]).
     fn texture_edit(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let file = stage.file.as_ref().ok_or("the project has no model")?;
@@ -294,6 +310,10 @@ impl Session {
                 }
                 "Texture displacement"
             }
+            "unframe" => {
+                clear_frame(&mut own.layers[at].says);
+                "Texture displacement"
+            }
             "fineness" => {
                 let edge = args.get("edge").and_then(Value::as_f64);
                 let budget = args.get("budget").and_then(Value::as_f64).unwrap_or(750.0);
@@ -304,6 +324,9 @@ impl Session {
                     json!(budget.round().clamp(1.0, 4000.0) as u64),
                 );
                 "Texture displacement"
+            }
+            other if unwrap::EDITS.contains(&other) => {
+                self.unwrap_edit(other, args, &mut own, at, (&file.model, object, part))?
             }
             other => return Err(format!("there is no texture edit {other}")),
         };
@@ -359,6 +382,10 @@ impl Session {
             };
             note.push(' ');
             note.push_str(&fill(&tr("The triangle budget limited the detail: this resolution needs %1% triangles, the budget kept %2%. Raise Budget or use a coarser Resolution for the full detail."), &[&count(takes), &count(kept)]));
+        }
+        if made.relaid {
+            note.push(' ');
+            note.push_str("The painted area is not the one that was unwrapped, so its islands were laid out anew.");
         }
         let mut model = file.model.clone();
         model

@@ -24,13 +24,18 @@
   const MIDLEVEL = { min: 0, max: 10, step: 0.05, most: 1 };
   const SMOOTHING = { min: 0, max: 1, step: 0.05 };
   const RESOLUTION = { min: 0.05, max: 5, step: 0.05, power: true };
+  const OPACITY = { min: 20, max: 255, step: 1 };
   const BUDGET = { min: 1, max: 4000, step: 50, power: true };
 
   const PROJECTIONS = [
     [0, t('Triplanar (blended)'), t('Triplanar - projects the texture from all three axes at once and blends between them, so a patch wrapping around a sharp edge has no seam.')],
     [1, t('Cylindrical'), t("Cylindrical - wraps the texture around the painted area's own center, for round shapes.")],
     [2, t('Spherical'), t("Spherical - wraps the texture around the painted area's own center in both directions.")],
+    [3, t('Unwrap (LSCM)'), t('Unwrap - flattens the painted area and maps the texture onto it with as little stretching as possible. The area is cut into pieces at its sharp edges first (see Seam angle), so each piece can lie flat on its own.')],
+    [4, t('From view'), t('From view - projects straight onto the painted area from where you are looking, like a slide projector.')],
   ];
+  const FROM_VIEW = 4;
+  const UNWRAPPED = 3;
   // In the order of the reference's list, by the numbers projects have.
   const BLENDS = [
     [0, tc('Texture Displacement', 'Add')], [4, tc('Texture Displacement', 'Override')], [1, tc('Texture Displacement', 'Subtract')],
@@ -52,6 +57,8 @@
     // The bake under way: { progress, stopped }, or null. It goes on when
     // the tool closes, as the reference's job does.
     baking: null,
+    // "Project only on visible".
+    visible: false,
 
     init(host, painter) {
       this.host = host;
@@ -95,18 +102,106 @@
       else painter.panel();
     },
 
+    // Whether it was done. What the layers are now comes after it
+    // (`follow`).
     async edit(args) {
       const { open } = this.painter;
-      if (!open || this.baking) return;
+      if (!open || this.baking) return false;
       try {
         const answer = await this.host.call('texture_edit', { project: open.project, object: open.objectId, part: open.part, ...args });
         if (answer.slot !== null && answer.slot !== undefined) this.choice(open).slots[open.part] = answer.slot;
         GL.editor.take(answer);
+        return true;
       } catch (error) {
         this.host.say(error.message, true);
         // The field shows what still holds.
         if (this.painter.open === open) this.painter.panel();
+        return false;
       }
+    },
+
+    // Another "Mapping": from here on from where the page looks, or
+    // unwrapped, which opens the pane it is laid out in.
+    async lay(way, set) {
+      if (way === FROM_VIEW) { this.look(); return; }
+      if (await set(way)) GL.unwrapper.wanted = way === UNWRAPPED || GL.unwrapper.shown;
+    },
+
+    // ---- "From view" ----
+
+    // Lays the layer on from where the page looks (`capture_view_projection`),
+    // with `frame` through the projection frame.
+    async look(frame = false) {
+      const { painter } = this;
+      const { open } = painter;
+      if (!open || !open.ready || this.baking) return;
+      const { camera, renderer } = painter.stage;
+      painter.stage.matrices();
+      const args = { op: 'look', right: camera.right, up: camera.up, ahead: camera.perspective ? null : camera.forward, seen: this.visible };
+      if (frame) args.frame = camera.through(GL.projector.over(renderer.canvas));
+      await painter.queue(async () => {
+        const answer = await painter.send(args);
+        if (!answer || painter.open !== open) return;
+        if (!answer.seen) {
+          this.host.say(frame ? t('Nothing of the model is inside the frame - move it over the part you want to project onto.')
+            : t('Nothing is visible from this angle - turn the model to face the part you want to project onto.'), true);
+        }
+        await this.follow(open);
+      });
+    },
+
+    // The projection frame, over a layer that is laid on from a view.
+    frame(open, layer) {
+      const { projector } = GL;
+      if (!projector.shown) return;
+      if (!layer || layer.projection_method !== FROM_VIEW) { projector.hide(); return; }
+      this.project(open, layer);
+    },
+
+    project(open, layer) {
+      const picture = (image) => {
+        const key = `whole:${this.key(open, layer)}`;
+        if (image.dataset.key === key) return;
+        image.dataset.key = key;
+        this.show(image, key, { project: open.project, object: open.texture.object, part: open.part, slot: layer.slot }, LONGEST);
+      };
+      GL.projector.show(this.host.el, picture, () => { if (this.painter.open === open) this.painter.panel(); });
+    },
+
+    // The rows of a layer laid on from a view.
+    viewed(open, layer, busy) {
+      const { el } = this.host;
+      const { projector } = GL;
+      const off = busy || !open.ready;
+      const button = (label, title, act) => {
+        const node = el('button', { type: 'button', textContent: label, title, disabled: off });
+        node.addEventListener('click', act);
+        return node;
+      };
+      const rows = [
+        el('div', { className: 'paint-foot texture-view' }, button(t('Capture current view'), t('Projects the texture onto the painted area from where you are looking now, like a slide projector. Faces turned away from you stretch, so line the view up with the surface you care about first.'), () => this.look())),
+        el('div', { className: 'paint-checks texture-looks' },
+          this.check(t('Project only on visible'), this.visible, t('Paints only the faces you can actually see right now - facing you and not hidden behind anything - and projects onto those. Replaces what the layer had painted.'), (on) => {
+            this.visible = on;
+            // What a frame has placed stays until the next view is taken.
+            if (on && !layer.framed) this.look();
+          }, off),
+          this.check(t('Projection frame'), projector.shown, t('Opens a window you drag over the model. Whatever you can see through it is what gets the texture, and its border becomes the edge of the projection.'), (on) => {
+            if (on) this.project(open, layer); else projector.hide();
+            this.painter.panel();
+          }, off)),
+      ];
+      if (projector.shown) {
+        rows.push(
+          this.number(t('Opacity'), OPACITY, projector.opacity, '', t('How solid the frame window looks while you place it. Lower to see the model through it; it does not affect the result.'), (value) => projector.fade(Math.round(value)), off),
+          el('div', { className: 'paint-foot texture-view' }, button(t('Apply projection frame'), t('Projects the texture through the frame from where you are looking now and paints the faces inside it. Replaces what the layer had painted; the result sticks to the model, so you can orbit afterwards.'), () => this.look(true))),
+        );
+      }
+      if (layer.framed) {
+        rows.push(el('div', { className: 'texture-framed' }, el('span', { className: 'edit-hint', textContent: t('Placed by projection frame.') }),
+          button(t('Clear'), '', () => this.edit({ op: 'unframe', slot: layer.slot }))));
+      }
+      return rows;
     },
 
     choose(part, slot) {
@@ -121,15 +216,16 @@
 
     // ---- the images ----
 
-    // Shows an image in `node` once it is here, small.
-    async show(node, key, args) {
+    // Shows an image in `node` once it is here, small unless `most` says
+    // otherwise.
+    async show(node, key, args, most = 96) {
       if (!this.images.has(key)) {
         this.images.set(key, (async () => {
           const bytes = new Uint8Array(await this.host.bytes('texture_image', args));
           let text = '';
           for (let at = 0; at < bytes.length; at += 32768) text += String.fromCharCode(...bytes.subarray(at, at + 32768));
           const image = await picture(`data:image/png;base64,${btoa(text)}`);
-          return drawn(image, 96).toDataURL('image/png');
+          return drawn(image, most).toDataURL('image/png');
         })());
       }
       try {
@@ -211,6 +307,8 @@
     closed() {
       if (this.baking && !this.baking.stopped) this.host.say('The bake goes on. "Texture displacement" shows how far it is and can stop it.', false);
       this.choosing = false;
+      GL.projector.hide();
+      GL.unwrapper.hide();
     },
 
     // ---- the panel ----
@@ -302,6 +400,8 @@
       add.addEventListener('click', () => this.edit({ op: 'add' }));
       rows.push(list, el('div', { className: 'paint-foot' }, add));
       const layer = this.layer(open);
+      this.frame(open, layer);
+      GL.unwrapper.follow(open, layer);
       if (layer) rows.push(...this.settings(open, layer, busy));
       return rows;
     },
@@ -331,8 +431,8 @@
       if (this.choosing) rows.push(this.gallery(open, layer, busy));
       rows.push(
         this.number(t('Depth'), DEPTH, layer.depth_mm, t('mm'), t('Height of the relief: how far white in the texture lifts the surface, in millimetres. Black does not move it at all, unless Midlevel says otherwise.'), set('depth_mm'), busy),
-        this.number(t('Tile size'), TILE, layer.tiling_scale, t('mm'), t('How wide one copy of the texture is on the model. Smaller repeats the pattern more often and makes its detail finer; with Tile off, this is the size of the single copy.'), set('tiling_scale'), busy),
-        this.number(t('Rotation'), ROTATION, layer.rotation_deg, '°', t('Turns the texture on the surface, in degrees - for lining a pattern up with an edge of the model.'), set('rotation_deg'), busy),
+        this.number(t('Tile size'), TILE, layer.tiling_scale, t('mm'), t('How wide one copy of the texture is on the model. Smaller repeats the pattern more often and makes its detail finer; with Tile off, this is the size of the single copy.'), set('tiling_scale'), busy || layer.framed),
+        this.number(t('Rotation'), ROTATION, layer.rotation_deg, '°', t('Turns the texture on the surface, in degrees - for lining a pattern up with an edge of the model.'), set('rotation_deg'), busy || layer.framed),
       );
       const more = el('button', { type: 'button', className: 'link', textContent: this.more ? t('Fewer settings') : t('More settings') });
       more.addEventListener('click', () => { this.more = !this.more; this.painter.panel(); });
@@ -348,7 +448,9 @@
         // A project of the C++ application's may have a way that is not here.
         const known = PROJECTIONS.find(([way]) => way === layer.projection_method);
         const ways = known ? PROJECTIONS : [[layer.projection_method, '—'], ...PROJECTIONS];
-        rows.push(this.list(tc('Texture Displacement', 'Mapping'), ways, layer.projection_method, known ? known[2] : '', set('projection_method'), busy));
+        rows.push(this.list(tc('Texture Displacement', 'Mapping'), ways, layer.projection_method, known ? known[2] : '', (way) => this.lay(way, set('projection_method')), busy));
+        if (layer.projection_method === FROM_VIEW) rows.push(...this.viewed(open, layer, busy));
+        if (layer.unwrap) rows.push(...GL.unwrapper.rows(open, layer, busy));
         const base = open.texture.layers[0] === layer;
         rows.push(this.list(t('Blend'), BLENDS, base ? 0 : layer.blend_mode,
           base ? t('The base layer has nothing beneath it to combine with, so it always adds.') : t('What this layer does where it overlaps the ones below. Add and Subtract pile relief on or carve it away. Override replaces them, so only this layer\'s relief is left where it is painted. Multiply and Divide scale what is underneath, which turns this layer into a mask over it - there, Depth acts as a strength, and 1 mm leaves white areas untouched.'),
@@ -414,7 +516,7 @@
         rows.push(el('div', { className: 'texture-end' }, el('p', { className: 'edit-hint', textContent: t('Baking...') }), el('div', { className: 'texture-bake' }, bar, stop)));
       } else {
         if (state.text || state.svg) rows.push(el('p', { className: 'edit-hint', textContent: 'Baking makes the part a plain mesh: its text or drawing can no longer be changed.' }));
-        const bake = el('button', { type: 'button', className: 'primary', textContent: tc('Texture Displacement', 'Bake'), disabled: !painted, title: painted ? t('Turn the painted height maps into real geometry. The mesh is remeshed to an even density and refined where the texture bends first, so the detail has vertices to land on - all in one step.') : t('Nothing is painted yet.') });
+        const bake = el('button', { type: 'button', className: 'primary', textContent: tc('Texture Displacement', 'Bake'), disabled: !painted, title: painted ? t('Turn the painted height maps into real geometry. The mesh is remeshed to an even density and refined where the texture bends first, so the detail has vertices to land on - all in one step.') : GL.unwrapper.marking ? t("Nothing is painted yet. The UV editor's seam tool is on, so strokes on the model mark seams instead of painting - turn it off in the pane to paint.") : t('Nothing is painted yet.') });
         bake.addEventListener('click', () => this.bake());
         rows.push(el('div', { className: 'texture-end' }, el('div', { className: 'texture-bake' }, el('span', { className: 'edit-hint', textContent: fmt(t('%d triangles'), state.triangles), title: fmt(t('Model: %1% triangles - the bake refines to the resolution above, up to its budget'), state.triangles) }), bake)));
       }

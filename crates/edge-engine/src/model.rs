@@ -29,14 +29,15 @@ use std::{
 };
 
 use edge_3mf::{
-    CustomGcode, Instance, InstanceRef, Kept, Object, ObjectKept, PaintKind, Part, PartKind, Plate,
-    PlateKept, Project,
+    CustomGcode, Instance, InstanceRef, Kept, Object, ObjectKept, PaintKind, Part, PartKept,
+    PartKind, Plate, PlateKept, PreciseSeam, Project,
 };
 use edge_config::Settings;
 use edge_mesh::{Transform, airbrush::Field, hull::Hull};
 
 #[path = "save.rs"]
 mod save;
+pub use reloaded::Reloaded;
 pub use save::{Changed, Saved, Saving, own_settings, project_settings};
 
 #[path = "plates.rs"]
@@ -64,6 +65,8 @@ mod plate_filaments;
 #[path = "primitives.rs"]
 mod primitives;
 
+#[path = "clipboard.rs"]
+pub mod clipboard;
 #[path = "cut.rs"]
 mod cut;
 
@@ -72,10 +75,20 @@ mod mesh_boolean;
 
 #[path = "assembled.rs"]
 mod assembled;
+#[path = "brought_in.rs"]
+mod brought_in;
 #[path = "emboss.rs"]
 pub mod emboss;
+#[path = "file_colours.rs"]
+pub mod file_colours;
+#[path = "import_mode.rs"]
+pub mod import_mode;
 #[path = "measure.rs"]
 pub mod measure;
+#[path = "other_bed.rs"]
+mod other_bed;
+#[path = "reloaded.rs"]
+mod reloaded;
 #[path = "sunk.rs"]
 mod sunk;
 
@@ -113,7 +126,7 @@ pub use plates::{FIRST_LATER_LAYER, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequenc
 pub use primitives::{PRIMITIVES, primitive_size};
 
 use crate::{
-    Failure, Loaded, PlateInfo,
+    Chosen, Failure, Loaded, Overrides, PlateInfo,
     lay_on_face::{self, Face, Filter},
     load::{self, Held, Opened, plate_origin},
     scene::{SceneObject, object_of},
@@ -156,6 +169,35 @@ impl Bed {
             min: [extent[0], extent[1]],
             max: [extent[2], extent[3]],
         }
+    }
+
+    /// The box round the corners of `printable_area`, each "XxY"; none
+    /// where the settings do not say how large the bed is.
+    pub fn in_settings(settings: &Settings) -> Option<Self> {
+        let mut extent: Option<[f64; 4]> = None;
+        for corner in settings.texts("printable_area")? {
+            let (x, y) = corner.split_once('x')?;
+            let (x, y): (f64, f64) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+            let [min_x, min_y, max_x, max_y] = extent.unwrap_or([x, y, x, y]);
+            extent = Some([min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)]);
+        }
+        extent.map(Self::of)
+    }
+
+    /// Whether what reaches this far, in the coordinates of its plate,
+    /// stands wholly beside the bed: a hair (`BuildVolume::SceneEpsilon`)
+    /// is let pass, and what touches the bed is not off it.
+    pub(crate) fn clear_of(&self, reach: &Reach) -> bool {
+        const NEAR: f64 = 1e-4;
+        !overlaps(
+            reach,
+            [
+                self.min[0] - NEAR,
+                self.min[1] - NEAR,
+                self.max[0] + NEAR,
+                self.max[1] + NEAR,
+            ],
+        )
     }
 
     /// Whole millimetres, as the reference takes a bed's size.
@@ -407,6 +449,16 @@ impl Look {
     /// A number that is this look's alone.
     pub fn stamp(&self) -> u64 {
         self.stamp
+    }
+}
+
+impl ModelCopy {
+    fn raise(&mut self, up: f64) {
+        self.world.rows[3][2] += up;
+        self.local.rows[3][2] += up;
+        for end in self.reach.iter_mut().flatten() {
+            end[2] += up;
+        }
     }
 }
 
@@ -703,9 +755,19 @@ impl Model {
     }
 
     /// [`Model::open`], as the reference's window opens a project
-    /// ([`Opened::as_window_opens_it`]).
+    /// ([`Model::in_window`]).
     pub fn open_in_window(path: &Path) -> Result<Self, Failure> {
-        Ok(Self::from(crate::open(path, None)?.as_window_opens_it()))
+        Ok(Self::in_window(crate::open(path, None)?))
+    }
+
+    /// A file that was read, as the reference's window opens it: its objects
+    /// as high as [`Opened::as_window_opens_it`] has them, each on the plate
+    /// it stands on.
+    pub fn in_window(opened: Opened) -> Self {
+        let mut model = Self::from(opened.as_window_opens_it());
+        let bed = (model.settings.as_deref()).and_then(Bed::in_settings);
+        model.join_plates(bed.as_ref());
+        model
     }
 
     /// [`Model::open`], for objects to add to a plate
@@ -942,7 +1004,20 @@ impl Model {
     /// Everything on a plate, where it sits on the bed: what
     /// [`crate::prepare`] takes. `plate` is the plate's number; left out,
     /// it is plate 1 when the model has plates, as [`crate::open`] has it.
+    ///
+    /// What stands wholly off the bed the model's own settings have is left
+    /// out; for another printer's, see [`Model::place_for`].
     pub fn place(&self, plate: Option<u32>) -> Result<Loaded, Failure> {
+        self.place_for(plate, &Chosen::default(), &Overrides::default())
+    }
+
+    /// [`Model::place`] on the bed of the printer it is sliced for.
+    pub fn place_for(
+        &self,
+        plate: Option<u32>,
+        chosen: &Chosen,
+        overrides: &Overrides,
+    ) -> Result<Loaded, Failure> {
         let path = self.named();
         if self.bare {
             let mesh = self.objects[0].shape.parts[0].mesh.as_ref().clone();
@@ -977,7 +1052,8 @@ impl Model {
             })
             .transpose()?;
         let settings = self.underlying().map(|settings| (**settings).clone());
-        let mut loaded = load::placed(&path, &self.project(), index, origin, settings)?;
+        let bed = chosen.bed(overrides, settings.as_ref());
+        let mut loaded = load::placed(&path, &self.project(), index, origin, settings, bed)?;
         loaded.placed = self.placed;
         Ok(loaded)
     }
@@ -1032,6 +1108,34 @@ impl Model {
         Some((held.local.then(&Transform::translation([x, y, 0.0])), moved))
     }
 
+    /// Whether a copy its file has on a plate stands wholly beside that
+    /// plate's bed: it is left out of the plate's print, as the reference
+    /// does (BuildVolume.cpp `object_state`, `Outside`).
+    pub fn stands_off(&self, bed: Option<&Bed>, copy: u64) -> bool {
+        let (Some(bed), Some(_), Some((object, at))) = (bed, self.plate_of(copy), self.find(copy))
+        else {
+            return false;
+        };
+        (self.objects[object].copies[at].reach).is_some_and(|reach| bed.clear_of(&reach))
+    }
+
+    /// The objects with a copy to be printed on plate `plate`, by its
+    /// number, that stands wholly off it ([`Model::stands_off`]), each
+    /// named once.
+    pub fn strays(&self, bed: Option<&Bed>, plate: u32) -> Vec<&str> {
+        let on = (self.plates.iter())
+            .find(|held| held.id == plate)
+            .map_or(&[][..], |held| &held.order);
+        (self.objects.iter())
+            .filter(|object| {
+                (object.copies.iter()).any(|copy| {
+                    copy.printable && on.contains(&copy.id) && self.stands_off(bed, copy.id)
+                })
+            })
+            .map(|object| object.name.as_str())
+            .collect()
+    }
+
     /// Whether a copy reaches over the edge of the plate it is on: such a
     /// plate cannot be printed until the copy is moved wholly on or off it.
     pub fn overhangs(&self, bed: Option<&Bed>, copy: u64) -> bool {
@@ -1050,6 +1154,7 @@ impl Model {
             reach => reach,
         };
         reach.is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
+            && !self.stands_off(Some(bed), copy.id)
     }
 
     /// Whether a copy that stands on a plate rises over what the printer
@@ -1063,6 +1168,48 @@ impl Model {
             return false;
         };
         (self.objects[object].copies[at].reach).is_some_and(|reach| reach[1][2] >= height + 1e-4)
+    }
+
+    /// Puts what the file has on no plate, or on one it stands wholly
+    /// beside, on the plate it does stand on, as the reference's window
+    /// does with a project it opens (PartPlate.cpp `reload_all_objects`).
+    /// What stands on none is left as the file has it.
+    fn join_plates(&mut self, bed: Option<&Bed>) {
+        let Some(bed) = bed else { return };
+        let count = self.plates.len();
+        for (copy, scene, reach) in self.strays_in_scene(bed, true) {
+            if (0..count).any(|plate| overlaps(&reach, bed.at(bed.origin(plate, count)))) {
+                self.stand_just_there(Some(bed), copy, scene);
+            }
+        }
+    }
+
+    /// Takes the copies that stand wholly beside the bed of the plate they
+    /// are on off that plate, each left where it stands: on another plate
+    /// it reaches, or on none (PartPlate.cpp `notify_instance_update`).
+    pub fn take_off_strays(&mut self, bed: Option<&Bed>) {
+        let Some(bed) = bed else { return };
+        for (copy, scene, _) in self.strays_in_scene(bed, false) {
+            self.stand_just_there(Some(bed), copy, scene);
+        }
+    }
+
+    /// The copies that stand wholly beside the bed of the plate they are
+    /// on, and those on no plate where `loose`: where each stands in the
+    /// scene and how far it reaches there.
+    fn strays_in_scene(&self, bed: &Bed, loose: bool) -> Vec<(u64, Transform, Reach)> {
+        (self.objects.iter())
+            .flat_map(|object| &object.copies)
+            .map(ModelCopy::id)
+            .filter(|copy| match self.plate_of(*copy) {
+                Some(_) => self.stands_off(Some(bed), *copy),
+                None => loose,
+            })
+            .filter_map(|copy| {
+                let (scene, reach) = self.in_scene(Some(bed), copy)?;
+                Some((copy, scene, reach?))
+            })
+            .collect()
     }
 
     /// Makes of a model as it was read one that can be edited: a bare
@@ -1258,6 +1405,39 @@ impl Model {
         Ok(())
     }
 
+    /// Sets the filament several objects print in, counting from 1, or with
+    /// none leaves them the first ("keyboard 1-9: set filament for
+    /// object/part", GUI_ObjectList.cpp `set_extruder_for_selected_items`):
+    /// their printed parts take it, and a modifier keeps its own.
+    pub fn set_filaments(
+        &mut self,
+        bed: Option<&Bed>,
+        objects: &[u64],
+        filament: Option<usize>,
+    ) -> Result<(), Failure> {
+        let found = (objects.iter())
+            .map(|object| self.object_at(*object))
+            .collect::<Result<Vec<_>, _>>()?;
+        if filament == Some(0) {
+            return Err(refused("filaments are counted from 1"));
+        }
+        self.settle(bed);
+        for at in found {
+            self.objects[at].filament = filament;
+            let default = self.objects[at].default_filament();
+            let shape = self.objects[at].shape.clone();
+            let mut parts = shape.parts.clone();
+            for part in &mut parts {
+                if part.kind == PartKind::Normal {
+                    part.own_filament = None;
+                }
+                part.filament = part.own_filament.unwrap_or(default);
+            }
+            self.objects[at].shape = Shape::keeping(parts, shape.ids.clone());
+        }
+        Ok(())
+    }
+
     /// The faces a copy can be laid on, largest first, as the reference's
     /// "Lay on face" offers them for its turn and size (LayOnFace.cpp
     /// `lay_on_face_planes` with the gizmo's filter).
@@ -1438,13 +1618,19 @@ impl Model {
                         format!("{base}_{}", number + 1)
                     };
                     // The paint was put on the whole mesh's triangles; the
-                    // reference starts each piece without it.
+                    // reference starts each piece without it. A piece is not
+                    // what the file has, to be read again from it.
+                    let kept = part.kept.clone().map(|kept| match count {
+                        1 => kept,
+                        _ => Arc::new((*kept).clone().with_source(None)),
+                    });
                     made.push((
                         name,
                         Part {
                             mesh: Arc::new(piece),
                             paint: None,
                             seam: None,
+                            kept,
                             ..part.clone()
                         },
                     ));
@@ -2007,6 +2193,49 @@ impl Model {
         Ok(())
     }
 
+    /// Makes parts Precise Seam parts that ask for `seam`, or those that
+    /// are such parts ask for it (GUI_ObjectList.cpp `set_volume_type`). A
+    /// part that was none, or that pinned the seam and does not now, or the
+    /// other way round, comes after all others, as there
+    /// (`precise_seam_group_changed`).
+    pub fn set_seam_type(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        parts: &[u64],
+        seam: PreciseSeam,
+    ) -> Result<(), Failure> {
+        let at = self.object_at(object)?;
+        let found = self.parts_at(at, parts)?;
+        let shape = self.objects[at].shape.clone();
+        let was = |index: usize| shape.parts[index].precise_seam();
+        if found.iter().all(|index| was(*index) == Some(seam)) {
+            return Err(refused("the parts are of that type already"));
+        }
+        let new: Vec<u64> = (found.iter())
+            .filter(|index| was(**index).is_none())
+            .map(|index| shape.ids[*index])
+            .collect();
+        if !new.is_empty() {
+            self.set_part_kind(bed, object, &new, PartKind::PreciseSeam)?;
+        }
+        self.settle(bed);
+        let now = self.objects[at].shape.clone();
+        let mut list: Vec<(bool, u64, Part)> = (now.parts.iter().zip(&now.ids).enumerate())
+            .map(|(index, (part, id))| {
+                if !found.contains(&index) {
+                    return (false, *id, part.clone());
+                }
+                let last = was(index).is_none_or(|was| was.is_strong() != seam.is_strong());
+                (last, *id, part.clone().with_precise_seam(seam))
+            })
+            .collect();
+        list.sort_by_key(|(last, ..)| *last);
+        let (ids, parts) = list.into_iter().map(|(_, id, part)| (id, part)).unzip();
+        self.reshape(bed, at, parts, ids);
+        Ok(())
+    }
+
     /// Adds a part to an object and answers its number: a mesh of the
     /// kind given, named, placed in the object's coordinates by
     /// `transform` (GUI_ObjectList.cpp `load_modifier` for a file,
@@ -2063,30 +2292,37 @@ impl Model {
         other: &Model,
         kind: PartKind,
     ) -> Result<u64, Failure> {
-        let mut mesh = edge_mesh::Mesh::default();
-        for held in &other.objects {
-            for copy in &held.copies {
-                for part in held.shape.printed() {
-                    mesh.append(&part.mesh, &part.transform.then(&copy.local));
-                }
-            }
-        }
         let name = other
             .path
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.add_part(
+        let id = self.add_part(
             bed,
             object,
             NewPart {
                 name,
                 kind,
-                mesh,
+                mesh: other.whole(),
                 transform: Transform::IDENTITY,
             },
-        )
+        )?;
+        // Where it is to be read from again (`source.input_file`).
+        if let Some(path) = &other.path {
+            let at = self.object_at(object)?;
+            let index = self.part_at(at, id)?;
+            let shape = &self.objects[at].shape;
+            let mut list = shape.parts.clone();
+            let kept = list[index].kept.as_deref().cloned().unwrap_or_default();
+            list[index].kept = Some(Arc::new(kept.with_source(Some(&edge_3mf::Source {
+                file: path.clone(),
+                of: None,
+                offset: [0.0; 3],
+            }))));
+            self.objects[at].shape = Shape::keeping(list, shape.ids.clone());
+        }
+        Ok(id)
     }
 
     /// Where a generic shape added to an object goes, in the object's
@@ -2367,14 +2603,23 @@ impl Model {
                 .copies
                 .iter()
                 .map(|copy| {
-                    self.seat(
+                    let mut held = self.seat(
                         (bed, plate),
                         &object.shape,
                         copy.local,
                         None,
                         copy.printable,
                         &mut seated,
-                    )
+                    );
+                    // With "Auto-Drop" off it keeps the height it has, but
+                    // starts no lower than the bed (Plater.cpp
+                    // `load_model_objects`).
+                    if !object.auto_drop()
+                        && let Some([low, _]) = object.shape.reach(&copy.local)
+                    {
+                        held.raise(low[2].max(0.0));
+                    }
+                    held
                 })
                 .collect();
             added.extend(copies.iter().map(|copy| copy.id));
@@ -2420,13 +2665,9 @@ impl Model {
         let mut added = Vec::new();
         for copy in copies {
             let (object, at) = self.copy_at(*copy)?;
-            let (name, shape, filament, kept) = (
-                self.objects[object].name.clone(),
-                self.objects[object].shape.clone(),
-                self.objects[object].filament,
-                self.objects[object].kept.clone(),
-            );
-            let held = self.objects[object].copies[at].clone();
+            let mut one = self.objects[object].clone();
+            let held = one.copies.swap_remove(at);
+            one.copies = vec![held.clone()];
             let own = self.plate_of(*copy);
             let plate = onto.or(own).unwrap_or(0);
             // Beside the copy it is made of, when it goes on that copy's plate.
@@ -2434,23 +2675,7 @@ impl Model {
                 .reach
                 .filter(|_| own == Some(plate))
                 .map(|[low, high]| ((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0));
-            let seated = self.seat(
-                (bed, plate),
-                &shape,
-                held.local,
-                near,
-                held.printable,
-                &mut Vec::new(),
-            );
-            added.push(seated.id);
-            self.objects.push(ModelObject {
-                id: fresh(),
-                name,
-                filament,
-                shape,
-                copies: vec![seated],
-                kept: kept.clone(),
-            });
+            added.push(self.stand_new(bed, one, plate, near));
         }
         Ok(added)
     }
@@ -2609,6 +2834,7 @@ impl From<Opened> for Model {
         let path = Some(opened.path().to_owned());
         match opened.held {
             Held::Model(mesh) => {
+                let look = opened.look.map(Arc::new);
                 let shape = Shape::new(vec![Part {
                     name: None,
                     kind: PartKind::Normal,
@@ -2621,7 +2847,7 @@ impl From<Opened> for Model {
                     decoration: false,
                     text: None,
                     svg: None,
-                    kept: None,
+                    kept: look.map(|look| Arc::new(PartKept::default().with_look(Some(look)))),
                 }]);
                 let reach = shape.reach(&Transform::IDENTITY);
                 // Named after its file, as the reference names what it

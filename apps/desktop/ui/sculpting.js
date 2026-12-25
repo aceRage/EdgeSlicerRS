@@ -492,7 +492,7 @@
       const strength = percent(t('Strength'), PERCENT, 'strength');
       strength.title = `Shift+${t('F, then move the mouse: strength')}`;
       const rows = [
-        el('h3', { textContent: t('Sculpt') }),
+        GL.panels.head(t('Sculpt')),
         list,
         size,
         strength,

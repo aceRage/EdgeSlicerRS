@@ -7,9 +7,12 @@ use std::{path::Path, sync::Arc};
 use edge_3mf::{TextureLayer, Textures};
 use edge_engine::{
     Bed, Model, PaintKind, Saving,
-    textured::{Image, layer_of},
+    textured::{
+        Image, layer_of,
+        unwrapped::{self, How, Island},
+    },
 };
-use edge_mesh::{Mesh, primitives::cuboid};
+use edge_mesh::{Mesh, Transform, primitives::cuboid};
 use serde_json::{Map, Value, json};
 
 const BED: Bed = Bed {
@@ -69,7 +72,7 @@ fn paint(model: &mut Model, object: u64, part: u64, kind: PaintKind, codes: Vec<
 fn layers_and_their_paint_are_saved_and_a_bake_makes_relief_of_them() {
     let dir = tempfile::tempdir().unwrap();
     let (mut model, object, part) = block(dir.path());
-    let own = layers(&[json!({}), json!({ "slot": 3, "projection_method": 3 })]);
+    let own = layers(&[json!({}), json!({ "slot": 3, "projection_method": 5 })]);
     model
         .set_textures(Some(&BED), object, part, own.clone())
         .unwrap();
@@ -262,4 +265,163 @@ fn a_part_renamed_or_moved_is_the_one_a_bake_was_begun_on_but_not_one_painted_on
     let deep = layers(&[json!({ "depth_mm": 2.0 })]);
     deeper.set_textures(Some(&BED), object, part, deep).unwrap();
     assert!(!still(&deeper));
+}
+
+/// A part's volume above its own top, left and right of its middle, and in
+/// front of it and behind.
+fn raised(made: &edge_engine::textured::Textured) -> [f64; 4] {
+    let mesh = made.mesh();
+    let mut out = [0.0; 4];
+    for t in 0..mesh.triangles.len() {
+        let [a, b, c] = mesh.triangle(t).map(|v| v.map(f64::from));
+        let across = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if across <= 0.0 {
+            continue;
+        }
+        let high = (a[2] + b[2] + c[2]) / 3.0 - 10.0;
+        let middle = [0, 1].map(|k| (a[k] + b[k] + c[k]) / 3.0 - 10.0);
+        let volume = high * across / 2.0;
+        out[usize::from(middle[0] > 0.0)] += volume;
+        out[2 + usize::from(middle[1] > 0.0)] += volume;
+    }
+    out
+}
+
+#[test]
+fn an_unwrapped_layer_lies_as_its_pieces_were_laid() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, object, part) = block(dir.path());
+    // The left half of the image is white, and it is as large as the top.
+    let half = (0..32 * 32).map(|k| if k % 32 < 16 { 255 } else { 0 });
+    let mut own = layers(&[json!({ "projection_method": 3, "tiling_scale": 20.0 })]);
+    own.layers[0].image = Some(Arc::new(
+        Image::new(32, 32, half.collect()).unwrap().to_png(),
+    ));
+    model
+        .set_textures(Some(&BED), object, part, own.clone())
+        .unwrap();
+    let codes = top(&model, "4");
+    paint(&mut model, object, part, PaintKind::Texture(0), codes);
+    let bake = |model: &Model| {
+        let work = model.texturing(object, part).unwrap();
+        let made = work.bake(&|_| {}, &|| false).unwrap().unwrap();
+        (raised(&made), made.relaid)
+    };
+    let ([left, right, ..], relaid) = bake(&model);
+    assert!(!relaid && left > 170.0 && right < 20.0, "{left} {right}");
+
+    // Moved by half its size, a quarter turn on, and both.
+    let says = own.layers[0].says.clone();
+    let flat = |model: &Model| {
+        let work = model.texturing(object, part).unwrap();
+        let flat = work.flat(0, &|| false).unwrap().unwrap();
+        (flat, work.flat_word(0).unwrap())
+    };
+    let lay = |model: &mut Model, island: Island| {
+        let mut own = own.clone();
+        flat(model).0.keep(&mut own.layers[0].says, &[island]);
+        model.set_textures(Some(&BED), object, part, own).unwrap();
+    };
+    let (_, word) = flat(&model);
+    let moved = Island {
+        shift: [10.0, 0.0],
+        ..Island::default()
+    };
+    lay(&mut model, moved);
+    let ([left, right, ..], relaid) = bake(&model);
+    assert!(!relaid && left < 20.0 && right > 170.0, "{left} {right}");
+    assert_eq!(flat(&model).1, word);
+    // Down is to the front of the top, so white is there now, or behind.
+    lay(
+        &mut model,
+        Island {
+            turn_deg: 90.0,
+            ..Island::default()
+        },
+    );
+    let ([.., front, back], _) = bake(&model);
+    assert!(front.min(back) < 20.0 && front.max(back) > 170.0);
+    lay(&mut model, moved);
+
+    // Turned on the plate and twice as large it lies as it did: the image
+    // goes on for two tiles then, and starts where it did.
+    let path = dir.path().join("laid.3mf");
+    let copy = model.objects()[0].copies()[0].clone();
+    let sized = Transform::scaling(1.5);
+    let turned = Transform {
+        rows: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0; 3]],
+    };
+    let mut other = model.clone();
+    other
+        .set_transforms(Some(&BED), &[(copy.id(), turned.then(&copy.transform()))])
+        .unwrap();
+    let ([left, right, ..], relaid) = bake(&other);
+    assert!(!relaid && left < 20.0 && right > 170.0, "{left} {right}");
+    let mut other = model.clone();
+    other
+        .set_transforms(Some(&BED), &[(copy.id(), sized.then(&copy.transform()))])
+        .unwrap();
+    let (larger, _) = flat(&other);
+    let mut now = other.textures(object, part).unwrap().unwrap().layers[0]
+        .says
+        .clone();
+    let (islands, how) = larger.settle(&now);
+    assert_eq!(how, How::Kept);
+    assert!((islands[0].shift[0] - 15.0).abs() < 1e-6, "{islands:?}");
+    larger.keep(&mut now, &islands);
+    assert!((unwrapped::islands(&now)[0].shift[0] - 15.0).abs() < 1e-6);
+
+    // Corners moved by hand: the white left half is drawn over all.
+    let mut hand = own.clone();
+    let (now, _) = flat(&model);
+    let corners: Vec<(u32, [f64; 2])> = (now.places().iter().enumerate())
+        .map(|(k, at)| (k as u32, at.map(|c| c * 0.4 + 1.0)))
+        .collect();
+    now.move_corners(&mut hand.layers[0].says, &corners);
+    now.keep(&mut hand.layers[0].says, &[Island::default()]);
+    let mut drawn = model.clone();
+    drawn.set_textures(Some(&BED), object, part, hand).unwrap();
+    let ([left, right, ..], relaid) = bake(&drawn);
+    assert!(!relaid && left > 170.0 && right > 170.0, "{left} {right}");
+    let kept = drawn.textures(object, part).unwrap().unwrap();
+    assert!(unwrapped::moved(&kept.layers[0].says));
+    assert_eq!(flat(&drawn).0.settle(&kept.layers[0].says).1, How::Kept);
+
+    // It is saved with the project.
+    model.save(&path, &Saving::None, Some(&BED)).unwrap();
+    let read = Model::open(&path).unwrap();
+    let (object, part) = {
+        let own = &read.objects()[0];
+        (own.id(), own.shape().part_ids()[0])
+    };
+    let work = read.texturing(object, part).unwrap();
+    assert_eq!(work.flat_word(0).unwrap(), word);
+    let made = work.bake(&|_| {}, &|| false).unwrap().unwrap();
+    let [left, right, ..] = raised(&made);
+    assert!(!made.relaid && left < 20.0 && right > 170.0);
+
+    // One half of the top painted is another piece: that is laid out by
+    // itself, and said. A layout without the word on what it was made for
+    // is the reference's, and is taken when it fits.
+    let one = top(&read, "4")[..1].to_vec();
+    let mut less = read.clone();
+    paint(&mut less, object, part, PaintKind::Texture(0), one);
+    let work = less.texturing(object, part).unwrap();
+    assert_ne!(work.flat_word(0).unwrap(), word);
+    let made = work.bake(&|_| {}, &|| false).unwrap().unwrap();
+    assert!(made.relaid);
+    let mut theirs = says;
+    theirs.insert("islands".into(), json!([[10.0, 0.0, 0.0, 1.0]]));
+    let flat = read
+        .texturing(object, part)
+        .unwrap()
+        .flat(0, &|| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(flat.settle(&theirs), (vec![moved], How::Kept));
+    theirs.insert(
+        "islands".into(),
+        json!([[10.0, 0.0, 0.0, 1.0], [0, 0, 0, 1]]),
+    );
+    assert_eq!(flat.settle(&theirs).1, How::Changed);
 }

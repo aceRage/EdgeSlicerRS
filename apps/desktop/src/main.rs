@@ -58,17 +58,56 @@ fn call_bytes(
         .map(tauri::ipc::Response::new)
 }
 
-/// Asks the person for a model to open, a folder of profiles, or where to
-/// save G-code or a project. None when they change their mind.
+/// Asks the person for models to add to the project shown, one or several
+/// (GUI_App.cpp `import_model`). None when they change their mind.
 #[tauri::command(async)]
-fn pick(app: tauri::AppHandle, what: String, suggested: Option<String>) -> Option<String> {
-    let dialog = app.dialog().file();
+fn pick_models(app: tauri::AppHandle) -> Vec<String> {
+    let picked = (app.dialog().file())
+        .add_filter(
+            "Models",
+            &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+        )
+        .blocking_pick_files();
+    (picked.unwrap_or_default().into_iter())
+        .filter_map(|file| Some(file.into_path().ok()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// Asks the person for a model to open, a folder of profiles, or where to
+/// save G-code or a project, under `title` where the page has words of its
+/// own. None when they change their mind.
+#[tauri::command(async)]
+fn pick(
+    app: tauri::AppHandle,
+    what: String,
+    suggested: Option<String>,
+    title: Option<String>,
+) -> Option<String> {
+    let mut dialog = app.dialog().file();
+    if let Some(title) = title {
+        dialog = dialog.set_title(title);
+    }
     let picked = match what.as_str() {
-        "model" => dialog
-            .add_filter("Models", &["3mf", "stl", "obj", "step", "stp"])
-            .blocking_pick_file(),
+        "model" => {
+            let mut dialog = dialog.add_filter(
+                "Models",
+                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf"],
+            );
+            // Where the file was, when it is one to be read again.
+            let was = suggested.map(std::path::PathBuf::from);
+            if let Some(dir) = (was.as_deref())
+                .and_then(std::path::Path::parent)
+                .filter(|dir| dir.is_dir())
+            {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog.blocking_pick_file()
+        }
         "import" => dialog
-            .add_filter("Models", &["3mf", "stl", "obj", "step", "stp", "svg"])
+            .add_filter(
+                "Models",
+                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+            )
             .blocking_pick_file(),
         "svg" => dialog
             .set_title("Choose SVG file for emboss:")
@@ -256,6 +295,7 @@ fn main() {
             call,
             call_bytes,
             pick,
+            pick_models,
             hand_off,
             close_window
         ])

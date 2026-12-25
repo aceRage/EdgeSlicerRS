@@ -321,6 +321,40 @@ fn a_bambu_filament_at_high_flow_reads_the_high_flow_values() {
     assert_eq!(known(), false);
 }
 
+/// "Avoid nozzle reach zones": offered where one nozzle alone reaches some
+/// of the bed, kept for when such a printer comes back, and the scene is
+/// told what the bed is marked with.
+#[test]
+fn arranging_clear_of_what_one_nozzle_reaches_is_offered_where_it_matters() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = on(&session, H2D);
+    let options = |session: &Arc<Session>| {
+        let options = ask(session, "arrange_options", json!({ "project": id }));
+        (
+            options["reach_zones"] == true,
+            options["avoid_reach"] == true,
+        )
+    };
+    let marks = || {
+        let bed = ask(&session, "scene", json!({ "project": id }))["bed"].clone();
+        let pieces = |of: &Value| of.as_array().unwrap().len();
+        (pieces(&bed["excluded"]), pieces(&bed["one_nozzle"]))
+    };
+    assert_eq!(options(&session), (true, false));
+    assert_eq!(marks().1, 2);
+    let args = json!({ "project": id, "avoid_reach": true });
+    ask(&session, "arrange_options_set", args);
+    assert_eq!(options(&session), (true, true));
+    select(&session, id, X1C);
+    assert_eq!(options(&session), (false, false));
+    assert_eq!(marks(), (1, 0));
+    select(&session, id, H2D);
+    assert_eq!(options(&session), (true, true));
+    ask(&session, "arrange_options_reset", json!({ "project": id }));
+    assert_eq!(options(&session), (true, false));
+}
+
 /// The saved project says the flows itself, so it is sliced the same when
 /// it is opened again, by its own settings.
 #[test]

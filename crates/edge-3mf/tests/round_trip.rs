@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use edge_3mf::{Project, Save, write_to};
+use edge_3mf::{Layout, Project, Save, Source, write_to, write_to_as};
 
 fn reference() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer")
@@ -398,6 +398,50 @@ fn two_copies() -> Project {
         ("Auxiliaries/notes.txt", "kept"),
     ])))
     .unwrap()
+}
+
+/// The person's own project tells where a part's file is, folder and all,
+/// so that it can be read again; a file made for others tells its name.
+#[test]
+fn a_parts_file_is_told_with_its_folder_in_a_project_alone() {
+    let mut project = two_copies();
+    let part = &mut project.objects[0].parts[0];
+    for of in [None, Some((2, 1))] {
+        let source = Source {
+            file: "/models/of mine/tetra.stl".into(),
+            of,
+            offset: [1.5, -2.25, 0.125],
+        };
+        let kept = part.kept.take().unwrap_or_default();
+        part.kept = Some(
+            std::sync::Arc::unwrap_or_clone(kept)
+                .with_source(Some(&source))
+                .into(),
+        );
+        assert_eq!(part.kept.as_ref().unwrap().source(), Some(source));
+    }
+    let settings = |layout| {
+        let save = Save {
+            project: &project,
+            settings: None,
+            presets: true,
+            inside: None,
+            filaments: 1,
+        };
+        let mut out = Cursor::new(Vec::new());
+        write_to_as(&save, &mut out, layout).unwrap();
+        Project::read(Cursor::new(out.into_inner())).unwrap()
+    };
+    let read = |project: &Project| {
+        let kept = project.objects[0].parts[0].kept.as_ref().unwrap();
+        kept.source().unwrap()
+    };
+    let own = settings(Layout::Project);
+    assert_eq!(read(&own), read(&project));
+    assert!(differences(&project, &own).is_empty());
+    let given = read(&settings(Layout::Core));
+    assert_eq!(given.file, Path::new("tetra.stl"));
+    assert_eq!(given.of, Some((2, 1)));
 }
 
 #[test]

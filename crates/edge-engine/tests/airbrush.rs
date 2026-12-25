@@ -124,6 +124,18 @@ fn other_paint_and_filaments_leave_it_true() {
     let mut model = sprayed(dir.path());
     let (object, part) = ids(&model);
     let mesh = model.objects()[0].shape().parts()[0].mesh.clone();
+    // Another filament for the spray, and back.
+    for (from, to) in [(3, 1), (1, 3)] {
+        assert!(
+            model
+                .remap_filaments(Some(&BED), object, &[(from, to)])
+                .unwrap()
+        );
+        let (codes, field) = held(&model);
+        let field = field.unwrap();
+        assert_eq!(field.slots(), [to as u8]);
+        assert!(!touched_up(&field, &mesh, &codes));
+    }
     // Filament 2 goes: what was sprayed with 3 is 2 now, here and there.
     model.remove_filament(Some(&BED), 2, None).unwrap();
     let (codes, field) = held(&model);

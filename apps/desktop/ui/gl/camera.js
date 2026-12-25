@@ -237,6 +237,24 @@
       return { origin: M.along(through, this.back, this.distance), direction: this.forward };
     }
 
+    // Where a place of the scene is in a rectangle of the view (left, top,
+    // width and height in pixels): how far across and down it, 0 to 1
+    // inside, are the first and the second four of these twelve numbers by
+    // the last four, each times (x, y, z, 1). Below 0 the last are behind
+    // the eye (GLGizmoTextureDisplacement.cpp `apply_projection_frame`).
+    through([left, top, wide, high]) {
+      const eye = this.position;
+      const row = (way) => [...way, -M.dot(way, eye)];
+      const [across, up] = [row(this.right), row(this.up)];
+      const depth = this.perspective ? row(this.forward) : [0, 0, 0, 1];
+      const scale = this.perspective ? this.zoom * this.distance : this.zoom;
+      return [
+        ...depth.map((d, k) => ((this.viewport[0] / 2 - left) * d + scale * across[k]) / wide),
+        ...depth.map((d, k) => ((this.viewport[1] / 2 - top) * d - scale * up[k]) / high),
+        ...depth,
+      ];
+    }
+
     // Where the line of sight through a pixel meets the plane z = `height`.
     onGround(x, y, height = 0) {
       const { origin, direction } = this.ray(x, y);

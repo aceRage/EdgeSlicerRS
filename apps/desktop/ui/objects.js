@@ -9,6 +9,12 @@
 (function (GL) {
   // What a part is, in the reference's words (ModelVolumeType).
   const PART_KINDS = { part: t('Part'), negative: t('Negative Part'), modifier: t('Modifier'), support_blocker: t('Support Blocker'), support_enforcer: t('Support Enforcer'), precise_seam: t('Precise Seam') };
+  // What a Precise Seam part asks for (GUI_Factories.cpp
+  // `PRECISE_SEAM_MENU_TYPES`).
+  const SEAMS = [
+    [t('Seam Center'), 'precise_seam_center'], [t('Seam Left'), 'precise_seam_left'], [t('Seam Right'), 'precise_seam_right'],
+    [t('Seam Enforced'), 'precise_seam_enforced'], [t('Seam Blocked'), 'precise_seam_blocked'], [t('Seam Neutral'), 'precise_seam_neutral'],
+  ];
   // Each kind's own mark before a part's name, as the reference marks
   // its volumes (`ADD_VOLUME_MENU_ITEMS`' icons): the page's own drawings.
   const KIND_ICONS = {
@@ -233,7 +239,8 @@
     partRow(row, ids, swatch) {
       const { el } = this.host;
       const { part } = row;
-      const kind = PART_KINDS[part.kind] || t('Part');
+      const seam = SEAMS.find(([, name]) => name === part.seam);
+      const kind = seam ? `${PART_KINDS.precise_seam}: ${seam[0]}` : PART_KINDS[part.kind] || t('Part');
       const label = part.name || `${kind} ${row.number}`;
       const name = el('button', { type: 'button', className: 'obj-name', title: `${label}\n${kind}` }, icon(KIND_ICONS[part.kind] || KIND_ICONS.part), el('span', { className: 'obj-label', textContent: label }));
       const warn = GL.meshTools ? GL.meshTools.warning(part.errors) : null;
@@ -495,4 +502,5 @@
   };
 
   GL.objectList = objects;
+  GL.SEAMS = SEAMS;
 })(window.EdgeGL);

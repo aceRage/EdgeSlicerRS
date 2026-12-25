@@ -29,7 +29,7 @@ pub(super) const JSON: [&str; 3] = ["measure_pick", "measure", "measure_edit"];
 pub(super) const MOST_SHOWN: usize = 4000;
 
 /// Plater.cpp `turn_off_auto_drop_after_lift`.
-const LIFTED: &str = "Auto-Drop is now off for \"%1%\", so it stays where %2% put it. Turn it back on from the right-click menu to put it on the bed.";
+pub(super) const LIFTED: &str = "Auto-Drop is now off for \"%1%\", so it stays where %2% put it. Turn it back on from the right-click menu to put it on the bed.";
 
 fn fail(why: impl std::fmt::Display) -> String {
     why.to_string()

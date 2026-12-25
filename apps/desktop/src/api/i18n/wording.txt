@@ -12,6 +12,16 @@
 # The C++ application's own words (`_L`), newer than its catalog: they
 # go through t() / tr() like any message id, and read in English in every
 # language until a pin bump brings catalogs that have them.
+# What of a project file comes along (bringing.rs).
+Import project file	GUI/Plater.cpp:26279
+Import with object settings	GUI/Plater.cpp:26347
+Adds only the models to the current project. Settings set on an object or on one of its parts (and on modifiers) are not kept, so the models follow the current project's settings. The file's printer, filament and process settings are not imported.	GUI/Plater.cpp:26340
+Adds the models to the current project and keeps the settings set on each object, each part and each modifier (including height-range settings). Scripts, host addresses and similar settings are removed, and filaments the current project does not have become filament 1. The file's printer, filament and process settings are not imported.	GUI/Plater.cpp:26341
+Replaces the current project with this one. Its printer, filament and process settings and all its objects come in.	GUI/Plater.cpp:26339
+Post-processing scripts and similar settings from "%1%" were removed.	GUI/Plater.cpp:15989
+"%1%" uses filament %2%, but this project has %3% filament(s). Everything assigned to a missing filament now uses filament 1.	GUI/Plater.cpp:15992
+Should printer/filament/process settings be loaded when opening a .3mf? "Load Geometry Only" adds the models without their object settings; "Load Geometry With Object Settings" adds the models and keeps the settings set on each object, part and modifier.	GUI/Preferences.cpp:2782
+Load Geometry With Object Settings	GUI/Preferences.cpp:2780
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
 Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707
@@ -312,6 +322,15 @@ PgUp	GUI/KBShortcutsDialog.cpp:205
 Plate bed types reset	GUI/Plater.cpp:21453
 Post-processing scripts (programs run on this computer):	GUI/UntrustedSettingsGuard.cpp:123
 Precise Seam	libGCode/SeamPlacer.cpp:2074
+Add precise seam	GUI/GUI_Factories.cpp:460
+Seam Center	GUI/GUI_Factories.cpp:470
+Seam Left	GUI/GUI_Factories.cpp:471
+Seam Right	GUI/GUI_Factories.cpp:472
+Seam Enforced	GUI/GUI_Factories.cpp:473
+Seam Blocked	GUI/GUI_Factories.cpp:474
+Seam Neutral	GUI/GUI_Factories.cpp:475
+Precise Seam Type	GUI/GUI_Factories.cpp:1105
+Choose precise seam subtype	GUI/GUI_Factories.cpp:1160
 Previous open project	GUI/KBShortcutsDialog.cpp:205
 Previous Project	GUI/MainFrame.cpp:4276
 Printer page	GUI/PrinterWebView.cpp:120
@@ -392,6 +411,10 @@ Gap	GUI/Gizmos/GLGizmoCut.cpp:249
 Edit cut...	GUI/GUI_Factories.cpp:2148
 Edit the cut that produced this object	GUI/GUI_Factories.cpp:2155
 Copy cut to...	GUI/GUI_Factories.cpp:2196
+Separate	GUI/GUI_Factories.cpp:2614
+Move this part into a new object, keeping its position in space	GUI/GUI_Factories.cpp:2614
+Assemble Separately	GUI/GUI_Factories.cpp:2058
+Move the selected parts into a new assembly, keeping their position in space	GUI/GUI_Factories.cpp:2058
  (this object)	GUI/GUI_Factories.cpp:2223
 Open the Cut gizmo on this object with the selected object's cut - plane, surface and connectors - applied in this object's own model space	GUI/GUI_Factories.cpp:2229
 Set this cut up on an object, ready to cut it the same way	GUI/GUI_Factories.cpp:2248
@@ -1131,6 +1154,8 @@ Please input a valid value (0.01 < angle deflection < 1.0)	GUI/StepMeshDialog.cp
 Split compound and compsolid into multiple objects	GUI/StepMeshDialog.cpp:243
 Number of triangular facets	GUI/StepMeshDialog.cpp:250
 Calculating, please wait...	GUI/StepMeshDialog.cpp:349
+Auto-Drop imported models	GUI/Preferences.cpp:2793
+Imported models start with Auto-Drop on, so they rest on the build plate. When off, they start with Auto-Drop off and keep the Z position stored in the file. Each object's Auto-Drop can be changed later from its right-click menu.	GUI/Preferences.cpp:2794
 
 # "Measure" and "Assemble" (src/api/measure.rs, ui/measure.js) and
 # "Auto-Drop".
@@ -1246,6 +1271,24 @@ Move down	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6643
 Remove this layer	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6651
 Add layer	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7175
 All %1% layers used	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7174
+Projection frame - drag over the model, then Apply	GUI/TextureProjectorFrame.cpp:23
+Projection frame	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6903
+Nothing of the model is inside the frame - move it over the part you want to project onto.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6917
+Nothing is visible from this angle - turn the model to face the part you want to project onto.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6883
+Capture current view	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6878
+Projects the texture onto the painted area from where you are looking now, like a slide projector. Faces turned away from you stretch, so line the view up with the surface you care about first.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6888
+Project only on visible	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6892
+Paints only the faces you can actually see right now - facing you and not hidden behind anything - and projects onto those. Replaces what the layer had painted.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6899
+Opens a window you drag over the model. Whatever you can see through it is what gets the texture, and its border becomes the edge of the projection.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6905
+Opacity	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6909
+How solid the frame window looks while you place it. Lower to see the model through it; it does not affect the result.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6910
+Apply projection frame	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6914
+Projects the texture through the frame from where you are looking now and paints the faces inside it. Replaces what the layer had painted; the result sticks to the model, so you can orbit afterwards.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6922
+Placed by projection frame.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6929
+From view	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6820
+From view - projects straight onto the painted area from where you are looking, like a slide projector.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6821
+Apply texture projection frame	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:2888
+Select visible faces for texture displacement	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:4360
 Triplanar (blended)	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6809
 Triplanar - projects the texture from all three axes at once and blends between them, so a patch wrapping around a sharp edge has no seam.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6810
 Cylindrical - wraps the texture around the painted area's own center, for round shapes.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6813
@@ -1365,6 +1408,100 @@ Sculpt: adjust strength - then move the mouse, click or Enter to keep it, Esc to
 Sculpt: hold to invert the brush (Inflate/Deflate, Flatten/Fill, Crease/Ridge)	GUI/KBShortcutsDialog.cpp:291
 Sculpt: hold to invert the brush	GUI/KBShortcutsDialog.cpp:292
 Sculpt: cancel the stroke or the brush-size adjustment	GUI/KBShortcutsDialog.cpp:293
+# Its "Unwrap (LSCM)" and the UV Editor (src/api/texture/unwrap.rs, ui/unwrap.js).
+Press Unwrap first - there are no islands to work on yet.	GUI/UVEditorCanvas.cpp:2243
+Select an island in the UV editor first.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:2623
+This island has no neighbour it shares an edge with.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:2654
+Out of date - the paint, the seams or the seam angle changed since this unwrap was made. Press to unwrap again.	GUI/UVEditorCanvas.cpp:2201
+Paint the area on the model, then press Unwrap	GUI/UVEditorCanvas.cpp:375
+Unwrap (LSCM)	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6816
+Unwrap - flattens the painted area and maps the texture onto it with as little stretching as possible. The area is cut into pieces at its sharp edges first (see Seam angle), so each piece can lie flat on its own.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6817
+Nothing is painted yet. The UV editor's seam tool is on, so strokes on the model mark seams instead of painting - turn it off in the pane to paint.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7654
+Open UV editor	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6861
+Opens the UV editor, where you can see how the texture is laid out over the painted area, cut seams and move the pieces around.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6865
+%1% islands	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6872
+Not unwrapped yet	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:6870
+Change texture - choose another one from the texture library	GUI/UVEditorCanvas.cpp:1990
+The active layer's tile size: how much of the model one repeat of the texture covers. The canvas is measured in tiles, so one grid cell is one repeat. Change it with Tiling in the layer's settings.	GUI/UVEditorCanvas.cpp:2006
+Unwrap	GUI/UVEditorCanvas.cpp:2023
+UV Editor	GUI/Plater.cpp:14234
+Edges sharper than this are cut, and the pieces either side of them are flattened separately. Lower it to cut more: each piece then lies flat with less stretching, at the cost of the texture not running continuously across the cut. Takes effect at the next Unwrap.	GUI/UVEditorCanvas.cpp:2031
+Seam angle	GUI/UVEditorCanvas.cpp:2028
+Connect islands	GUI/UVEditorCanvas.cpp:2037
+Island - work on whole islands. Click one to select it, then drag to move it, right-drag to rotate it, or press R to rotate and S to scale with the mouse (click or Enter to confirm, Esc to cancel).	GUI/UVEditorCanvas.cpp:2063
+Vertex - drag vertices to reshape an island by hand; Shift adds to the selection, Ctrl toggles one in or out of it.	GUI/UVEditorCanvas.cpp:2068
+Edge - drag edges to reshape an island by hand; Shift adds to the selection, Ctrl toggles one in or out of it.	GUI/UVEditorCanvas.cpp:2072
+Mark seams - click edges on the model to cut the unwrap along them. The edge under the cursor is highlighted yellow; click to mark it red, click a red edge again to unmark it. Painting is paused while this is on.	GUI/UVEditorCanvas.cpp:2077
+Path - instead of clicking every edge, click a start point and then an end point: the whole shortest path between them is seamed at once. Available while marking seams.	GUI/UVEditorCanvas.cpp:2082
+Clear seams - remove every seam marked on this layer	GUI/UVEditorCanvas.cpp:2085
+Average scale - give every island the same texel density	GUI/UVEditorCanvas.cpp:2087
+Cut - split the selected island across its long axis	GUI/UVEditorCanvas.cpp:2088
+Join - unfold the selected island onto its nearest neighbour along their shared edge	GUI/UVEditorCanvas.cpp:2089
+Unjoin - send the selected island back to its own packed position	GUI/UVEditorCanvas.cpp:2090
+Clear UV edits - discard all manual vertex/edge moves and return the unwrap to its automatic shape	GUI/UVEditorCanvas.cpp:2093
+Snap - stick islands together when dragging one against another	GUI/UVEditorCanvas.cpp:2094
+Frame all islands, fitting every one of them in view (Home or F).\nElsewhere on the canvas: scroll to zoom around the cursor, and middle-drag - or drag empty space - to pan.	GUI/UVEditorCanvas.cpp:2096
+What is selected, and the exact figures of the move, rotation or scale while you drag one.	GUI/UVEditorCanvas.cpp:2110
+Height map - show the layer's texture under the islands	GUI/UVEditorCanvas.cpp:2015
+Checker - a test grid; squares stay square where the unwrap does not stretch	GUI/UVEditorCanvas.cpp:2016
+Distortion - color each island by how much the unwrap stretches it	GUI/UVEditorCanvas.cpp:2017
+Lay the unwrap out as a connected net: pieces that share an edge are unfolded next to each other (a cube becomes a joined net rather than six loose squares). They stay separate islands, so you can still move any of them by hand afterwards.	GUI/UVEditorCanvas.cpp:2038
+Click an island on the canvas first, in Island mode.	GUI/UVEditorCanvas.cpp:2252
+Turn Mark seams on first - Path is a quicker way of marking them.	GUI/UVEditorCanvas.cpp:2217
+No seams are marked on this layer.	GUI/UVEditorCanvas.cpp:2220
+No islands have been reshaped by hand, so there is nothing to discard.	GUI/UVEditorCanvas.cpp:2223
+Flatten the painted area into UV islands. It is computed only when you press this, not on every edit - so paint, change the seam angle or mark seams first, then press Unwrap.	GUI/UVEditorCanvas.cpp:2203
+%.1f mm tile	GUI/UVEditorCanvas.cpp:2171
+%d islands, %s faces	GUI/UVEditorCanvas.cpp:2226
+How the painted area came out of the unwrap: the number of separate pieces it was cut into (at the seams and at edges sharper than the seam angle), and how many triangles they hold in total.	GUI/UVEditorCanvas.cpp:2229
+Moving island  |  release to drop, Esc to cancel	GUI/UVEditorCanvas.cpp:362
+Rotating island: %d°  |  Shift = snap 15°, click to confirm, Esc to cancel	GUI/UVEditorCanvas.cpp:365
+Scaling island  |  click to confirm, Esc to cancel	GUI/UVEditorCanvas.cpp:368
+Moving edge  |  release to drop	GUI/UVEditorCanvas.cpp:370
+Moving vertex  |  release to drop	GUI/UVEditorCanvas.cpp:369
+Panning	GUI/UVEditorCanvas.cpp:371
+%d vertices selected  |  drag = move together, Shift/Ctrl click = add/remove	GUI/UVEditorCanvas.cpp:379
+Vertex mode: drag a vertex to reshape  |  Shift/Ctrl click = multi-select, wheel = zoom, Home = frame	GUI/UVEditorCanvas.cpp:381
+%d edges selected  |  drag = move together, Shift/Ctrl click = add/remove	GUI/UVEditorCanvas.cpp:384
+Edge mode: drag an island edge to reshape  |  Shift/Ctrl click = multi-select, wheel = zoom, Home = frame	GUI/UVEditorCanvas.cpp:386
+%d islands selected  |  drag = move together, Shift/Ctrl click = add/remove, R/S = rotate/scale primary	GUI/UVEditorCanvas.cpp:388
+Island %d selected  |  drag = move, R = rotate, S = scale, Shift/Ctrl click = multi-select, Home = frame	GUI/UVEditorCanvas.cpp:391
+Click an island to select  |  Shift/Ctrl click = multi-select, wheel = zoom, middle-drag = pan, Home = frame all	GUI/UVEditorCanvas.cpp:394
+  |  snap ON	GUI/UVEditorCanvas.cpp:396
+# The SVG tool's "SVG (Split)" and "Shape..." (ui/svg.js, ui/svg-made.js).
+SVG (Split)	GUI/GUI_Factories.cpp:943
+Import an SVG as one part per shape. Shapes painted later cut away what they cover, so the parts keep the picture	GUI/GUI_Factories.cpp:944
+Emboss a circle, square, star or other simple shape	GUI/GUI_Factories.cpp:923
+Import SVG	GUI/SvgSplitDialog.cpp:291
+How should "%1%" be imported?	GUI/SvgSplitDialog.cpp:294
+One part: all shapes of the SVG together, in one filament.	GUI/SvgSplitDialog.cpp:304
+One part per shape. Shapes painted later cut away what they cover, so the parts keep the picture; the colours of the SVG can get their own filaments.	GUI/SvgSplitDialog.cpp:306
+Use this answer for the other SVG files of this import	GUI/SvgSplitDialog.cpp:321
+Filaments of SVG colours	GUI/SvgSplitDialog.cpp:74
+"%1%" is split into %2% parts of %3% colours. Choose a filament for each colour.	GUI/SvgSplitDialog.cpp:82
+1 part	GUI/SvgSplitDialog.cpp:96
+%1% parts	GUI/SvgSplitDialog.cpp:96
+Filament of the parts of this colour. By default the filament with the nearest colour.	GUI/SvgSplitDialog.cpp:102
+No filament of a close colour in the project	GUI/SvgSplitDialog.cpp:177
+Add filaments for unmatched colours	GUI/SvgSplitDialog.cpp:117
+Add a new filament of the colour for every colour without a close filament in the project.	GUI/SvgSplitDialog.cpp:118
+Keep all parts on the default filament of the object	GUI/SvgSplitDialog.cpp:125
+Add shape	GUI/SimpleShapeDialog.cpp:95
+Edit shape	GUI/SimpleShapeDialog.cpp:95
+Pentagon	GUI/SimpleShapeDialog.cpp:133
+Octagon	GUI/SimpleShapeDialog.cpp:135
+Star	GUI/SimpleShapeDialog.cpp:136
+Ring	GUI/SimpleShapeDialog.cpp:137
+Points	GUI/SimpleShapeDialog.cpp:152
+Inner size	GUI/SimpleShapeDialog.cpp:156
+Corner radius	GUI/SimpleShapeDialog.cpp:159
+Project onto surface	GUI/SimpleShapeDialog.cpp:170
+Wrap the shape onto the curved surface of the object instead of a flat plate.	GUI/SimpleShapeDialog.cpp:172
+Size: %s x %s	GUI/SimpleShapeDialog.cpp:303
+Star: size of the inner corners, ring: size of the hole, relative to the outer size.	GUI/SimpleShapeDialog.cpp:155
+Height above the surface, or depth of the cut for negative volume.	GUI/SimpleShapeDialog.cpp:148
+Width of the shape, the height follows its proportions. It can be changed later by the size in the SVG tool, also without keeping the ratio.	GUI/SimpleShapeDialog.cpp:143
+Change the shape, its proportions or corners.	GUI/Gizmos/GLGizmoSVG.cpp:2687
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -1375,6 +1512,8 @@ Back to the sidebar [Esc]
 Browse ...
 Change…
 A Flexi joint needs a flat cut: its two halves are parted by a flat gap of its own.
+Left nozzle only area
+Right nozzle only area
 Collapse all groups
 Drag to widen or narrow the sidebar; double-click for its usual width
 EdgeSlicerRS
@@ -1732,3 +1871,11 @@ A browser does not tell where a dropped file is. Add it with Import instead.
 Auto-Drop is on: an object raised off the bed goes back to it, and one under 0 is sunk into it. Turn Auto-Drop off (Move tool, or the right-click menu) to keep a height.
 The bake was stopped by another tool working on a mesh. The paint is as it was.
 The bake goes on. "Texture displacement" shows how far it is and can stop it.
+# The tools' panels, moved by their header (panels.js).
+Put the panel back at the side
+# What the file has on a plate but stands wholly off it (held.rs).
+Off the plate, so left out of the print: %1%
+# The colours of a file (file-colours.js).
+A picture on this model could not be read. What it covers keeps its material's colour: %1%
+# A part read from its file again (reloading.rs).
+The paint on "%1%" could not be kept, as its surface is another now.

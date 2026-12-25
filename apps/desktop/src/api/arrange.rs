@@ -2,8 +2,9 @@
 //! `_render_arrange_menu`, `load_arrange_settings`, `ArrangeSettings`):
 //! "Spacing" (0 is "auto"), "Auto rotate for arrangement", "Allow multiple
 //! materials on same plate", "Avoid extrusion calibration region" (shown
-//! for Bambu Lab printers that scan the first layer) and "Align to Y axis",
-//! with "Reset".
+//! for Bambu Lab printers that scan the first layer), "Avoid nozzle reach
+//! zones" (for printers with strips of the bed one nozzle alone reaches) and
+//! "Align to Y axis", with "Reset".
 //!
 //! They are kept as the reference keeps them, under its keys in its
 //! `arrange` section ([`super::store::Data::arrange`]): the spacing and
@@ -24,6 +25,8 @@ struct Facts {
     seq_print: bool,
     /// "Avoid extrusion calibration region" is offered.
     calibration: bool,
+    /// "Avoid nozzle reach zones" is.
+    reach_zones: bool,
     /// "Align to Y axis" when it has not been set: on for an i3.
     align_default: bool,
     /// The printer preset the session's "Align to Y axis" was set for.
@@ -36,6 +39,7 @@ fn facts(global: &Settings) -> Facts {
         seq_print: text("print_sequence") == "by object",
         calibration: text("printer_model").starts_with("Bambu Lab")
             && global.flag("scan_first_layer").ok().flatten() == Some(true),
+        reach_zones: edge_engine::has_reach_zones(global),
         align_default: text("printer_structure") == "i3",
         printer: text("printer_settings_id"),
     }
@@ -51,6 +55,7 @@ fn keys(seq_print: bool) -> (String, String) {
 
 const MULTI: &str = "allow_multi_materials_on_same_plate";
 const AVOID: &str = "avoid_extrusion_cali_region";
+const REACH: &str = "avoid_nozzle_reach_zones";
 
 fn flag(text: Option<&String>, default: bool) -> bool {
     text.map_or(default, |text| text == "1" || text == "true")
@@ -85,6 +90,9 @@ impl Session {
                 // Offered only where the printer has the region; off
                 // elsewhere, as the menu sets it.
                 avoid_calibration: facts.calibration && flag(kept.get(AVOID), true),
+                // Kept for when such a printer comes back; followed only
+                // where there are such strips.
+                avoid_reach: facts.reach_zones && flag(kept.get(REACH), false),
                 align_to_y: Some(align && !rotate),
             },
             global,
@@ -103,14 +111,16 @@ impl Session {
             "multi_materials": options.multi_materials,
             "avoid_calibration": options.avoid_calibration,
             "calibration": facts.calibration,
+            "avoid_reach": options.avoid_reach,
+            "reach_zones": facts.reach_zones,
             "align_to_y": options.align_to_y.unwrap_or(false),
             "seq_print": facts.seq_print,
         }))
     }
 
     /// `arrange_options_set`: changes the options given (`spacing`,
-    /// `rotate`, `multi_materials`, `avoid_calibration`, `align_to_y`),
-    /// kept at once as the menu keeps them.
+    /// `rotate`, `multi_materials`, `avoid_calibration`, `avoid_reach`,
+    /// `align_to_y`), kept at once as the menu keeps them.
     pub(super) fn arrange_options_set(&self, args: &Value) -> Result<Value, String> {
         let id = self.project_id(args)?;
         let global = self.items_global(id)?;
@@ -136,10 +146,11 @@ impl Session {
                     .ok_or_else(|| format!("{key} must be true or false")),
             }
         };
-        let (rotate, multi, avoid, align) = (
+        let (rotate, multi, avoid, reach, align) = (
             switch("rotate")?,
             switch("multi_materials")?,
             switch("avoid_calibration")?,
+            switch("avoid_reach")?,
             switch("align_to_y")?,
         );
         {
@@ -162,6 +173,9 @@ impl Session {
                 if let Some(avoid) = avoid {
                     data.arrange.insert(AVOID.into(), bit(avoid));
                 }
+                if let Some(reach) = reach {
+                    data.arrange.insert(REACH.into(), bit(reach));
+                }
             })?;
         }
         self.arrange_options(args)
@@ -177,7 +191,7 @@ impl Session {
             let mut state = lock(&self.state);
             state.arrange_align = None;
             state.store.change(|data| {
-                for key in [distance.as_str(), rotation.as_str(), MULTI, AVOID] {
+                for key in [distance.as_str(), rotation.as_str(), MULTI, AVOID, REACH] {
                     data.arrange.remove(key);
                 }
             })?;

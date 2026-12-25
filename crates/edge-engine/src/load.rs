@@ -1,18 +1,25 @@
 use std::path::{Path, PathBuf};
 
-use edge_3mf::{Body, InstanceParts, Painted, PartKind, PlateKept, Project};
+use edge_3mf::{Body, InstanceParts, InstanceRef, Painted, PartKind, PlateKept, Project};
 use edge_config::{Settings, Value};
 use edge_gcode::PrintSettings;
 use edge_mesh::Mesh;
 
-use crate::Failure;
+use crate::{Bed, Chosen, Failure, Overrides};
 
 /// A model file read, before anything is placed on a bed.
+#[derive(Clone)]
 pub struct Opened {
     pub(crate) path: PathBuf,
     pub(crate) held: Held,
     /// What of the file does not fit together, in words for a person.
     pub(crate) notes: Vec<String>,
+    /// How far each object of a file that is no project was raised to stand
+    /// on the bed ([`stand_on_bed`]), for whoever asks how they lie in the
+    /// file ([`crate::Model::as_read`]); empty where none was.
+    pub(crate) raised: Vec<f64>,
+    /// The colours a mesh came in.
+    pub(crate) look: Option<edge_mesh::obj::Look>,
 }
 
 impl Opened {
@@ -22,10 +29,19 @@ impl Opened {
             path: PathBuf::from(name),
             held: Held::Model(mesh),
             notes: Vec::new(),
+            raised: Vec::new(),
+            look: None,
         }
+    }
+
+    /// Whether it is a project of the reference's or of its kin, which is
+    /// opened with its settings as it was saved, and not a model alone.
+    pub fn is_project(&self) -> bool {
+        matches!(&self.held, Held::Project { project, .. } if project.is_reference_project())
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Held {
     Model(Mesh),
     Project {
@@ -46,8 +62,9 @@ pub struct Loaded {
     pub fuzzy_painted: Vec<Painted>,
     /// For a project, the settings it was saved with.
     pub settings: Option<Settings>,
-    /// For a project, what its objects' own settings of Bambu Studio's say
-    /// that is not read here, a sentence each.
+    /// For a project, what there is to say of its objects, a sentence each:
+    /// their own settings of Bambu Studio's that are not read here, and
+    /// those left out of the print for where they stand.
     pub unread: Vec<String>,
     /// For a project, each object on the plate by itself, for what depends
     /// on which object is which. Empty for a bare model, which is one object.
@@ -473,7 +490,7 @@ fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
     used
 }
 
-/// Reads an STL (binary or ASCII), an OBJ (its geometry), a STEP file (cut at
+/// Reads an STL (binary or ASCII), an OBJ, a glTF file, a STEP file (cut at
 /// the deflections the reference's command line takes, Snapmaker_Orca.cpp
 /// l.2407) or a 3MF project. `plate` is the number of the plate to take from
 /// a project; left out, it is plate 1 when the project has plates.
@@ -489,18 +506,24 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         if crate::is_step(path) {
             return crate::open_step(path, crate::Fineness::default(), false);
         }
+        if crate::is_gltf(path) {
+            return crate::gltf::open_gltf(path);
+        }
         let is_obj = path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("obj"));
-        let solid = if is_obj {
-            edge_mesh::obj::load(path).map_err(|e| named(&e))?
+        let (solid, look) = if is_obj {
+            let read = edge_mesh::obj::load_coloured(path).map_err(|e| named(&e))?;
+            (read.mesh, read.look)
         } else {
-            edge_mesh::stl::load(path).map_err(|e| named(&e))?
+            (edge_mesh::stl::load(path).map_err(|e| named(&e))?, None)
         };
         return Ok(Opened {
             path: path.to_owned(),
             held: Held::Model(solid),
             notes: Vec::new(),
+            raised: Vec::new(),
+            look,
         });
     }
 
@@ -508,9 +531,10 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     crate::bambu_mixes::take_in(&mut project)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     crate::sole_part::read(&mut project);
-    if !project.is_reference_project() {
-        stand_on_bed(&mut project);
-    }
+    let raised = match project.is_reference_project() {
+        true => Vec::new(),
+        false => stand_on_bed(&mut project),
+    };
     // One saved here before each filament was given its colour.
     if let Some(settings) = &mut project.settings
         && settings.get("filament_colour").is_some()
@@ -526,6 +550,8 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
             plate,
         },
         notes,
+        raised,
+        look: None,
     })
 }
 
@@ -578,20 +604,60 @@ fn not_printed(project: &Project) -> Vec<String> {
     notes
 }
 
+/// A file whose parts are one object, standing on the bed.
+pub(crate) fn one_object(
+    path: &Path,
+    name: Option<String>,
+    parts: Vec<edge_3mf::Part>,
+    notes: Vec<String>,
+) -> Opened {
+    let mut project = Project {
+        objects: vec![edge_3mf::Object {
+            id: 1,
+            name,
+            filament: None,
+            parts,
+            instances: vec![edge_3mf::Instance {
+                transform: edge_mesh::Transform::IDENTITY,
+                printable: true,
+            }],
+            kept: None,
+        }],
+        plates: Vec::new(),
+        settings: None,
+        custom_gcode: Default::default(),
+        kept: None,
+    };
+    let raised = stand_on_bed(&mut project);
+    Opened {
+        path: path.to_owned(),
+        held: Held::Project {
+            project: Box::new(project),
+            plate: None,
+        },
+        notes,
+        raised,
+        look: None,
+    }
+}
+
 /// Stands every object of a file that is no project of the reference's on
 /// the bed by itself, as the reference does with a plain model
 /// (Snapmaker_Orca.cpp l.2621, Model.cpp `ensure_on_bed`): all its copies
-/// go up or down by what the first one needs.
-pub(crate) fn stand_on_bed(project: &mut Project) {
-    for object in &mut project.objects {
-        let stays = (object.kept.as_ref()).is_some_and(|kept| kept.keeps_height);
-        if let Some([low, _]) = object.reach_up()
-            && low != 0.0
-            && !stays
-        {
-            raise(object, -low);
-        }
-    }
+/// go up or down by what the first one needs. Answers how far each went.
+pub(crate) fn stand_on_bed(project: &mut Project) -> Vec<f64> {
+    (project.objects.iter_mut())
+        .map(|object| {
+            let stays = (object.kept.as_ref()).is_some_and(|kept| kept.keeps_height);
+            match object.reach_up() {
+                Some([low, _]) if low != 0.0 && !stays => {
+                    raise(object, -low);
+                    -low
+                }
+                _ => 0.0,
+            }
+        })
+        .collect()
 }
 
 impl Opened {
@@ -642,35 +708,79 @@ pub(crate) const SINKING: f64 = -0.001;
 pub(crate) const LEAST_OVER: f64 = 0.05;
 
 /// Moves all of an object's copies up by `up` mm.
-fn raise(object: &mut edge_3mf::Object, up: f64) {
+pub(crate) fn raise(object: &mut edge_3mf::Object, up: f64) {
     for copy in &mut object.instances {
         copy.transform.rows[3][2] += up;
     }
 }
 
-/// The project without the copies that lie wholly under the bed:
-/// the reference takes them for outside what the printer reaches
-/// (BuildVolume.cpp `object_state`) and prints the rest. None when there
-/// are none.
-fn without_buried(project: &Project) -> Option<Project> {
-    let buried: Vec<(usize, usize)> = (project.objects.iter().enumerate())
-        .flat_map(|(at, object)| {
-            (0..object.instances.len())
-                .filter(|copy| {
-                    (object.instances[*copy].printable)
-                        && (object.reach_up_of(*copy)).is_some_and(|[_, high]| high <= 0.0)
-                })
-                .map(move |copy| (at, copy))
-        })
-        .collect();
-    if buried.is_empty() {
-        return None;
+/// The project without the copies of a plate that stand wholly off its bed,
+/// beside it or under it, and what is said of them. The reference takes
+/// them for outside what the printer reaches and prints the rest, without a
+/// word (Model.cpp `ModelInstance::calc_print_volume_state`, BuildVolume.cpp
+/// `object_state`). One that is partly on the bed stays, for the slice to
+/// refuse. None when there are none.
+fn without_strays(
+    project: &Project,
+    plate: Option<usize>,
+    origin: Option<(f64, f64)>,
+    bed: Option<Bed>,
+) -> Option<(Project, Vec<String>)> {
+    let copies: Vec<InstanceRef> = match plate {
+        Some(plate) => project.plates[plate].instances.clone(),
+        None => (project.objects.iter().enumerate())
+            .flat_map(|(object, of)| {
+                (0..of.instances.len()).map(move |instance| InstanceRef { object, instance })
+            })
+            .collect(),
+    };
+    let (x, y) = origin.unwrap_or((0.0, 0.0));
+    let mut rest = None;
+    // Of each object, how many of its copies on the plate are beside the
+    // bed, under it, and there at all.
+    let mut strays: std::collections::BTreeMap<usize, [usize; 3]> = Default::default();
+    for InstanceRef { object, instance } in copies {
+        let of = &project.objects[object];
+        if !of.instances[instance].printable {
+            continue;
+        }
+        let Some([mut low, mut high]) = of.reach_of(instance) else {
+            continue;
+        };
+        for corner in [&mut low, &mut high] {
+            corner[0] -= x;
+            corner[1] -= y;
+        }
+        let count = strays.entry(object).or_default();
+        count[2] += 1;
+        let off = if high[2] <= 0.0 {
+            1
+        } else if bed.is_some_and(|bed| bed.clear_of(&[low, high])) {
+            0
+        } else {
+            continue;
+        };
+        count[off] += 1;
+        let rest = rest.get_or_insert_with(|| project.clone());
+        rest.objects[object].instances[instance].printable = false;
     }
-    let mut rest = project.clone();
-    for (object, copy) in buried {
-        rest.objects[object].instances[copy].printable = false;
+    let mut notes = Vec::new();
+    for (object, [beside, under, all]) in strays {
+        let name = project.objects[object].name.as_deref().unwrap_or_default();
+        for (count, place) in [(beside, "off the bed"), (under, "under the bed")] {
+            match (count, all) {
+                (0, _) => {}
+                (_, 1) => notes.push(format!(
+                    "object \"{name}\" stands wholly {place}, so it is left out of the print"
+                )),
+                _ => notes.push(format!(
+                    "object \"{name}\": {count} of its {all} copies {} wholly {place}, so nothing is printed there",
+                    if count == 1 { "stands" } else { "stand" }
+                )),
+            }
+        }
     }
-    Some(rest)
+    rest.map(|rest| (rest, notes))
 }
 
 /// The position of plate `plate` in a project, the first plate when left
@@ -777,8 +887,15 @@ impl Opened {
         }
     }
 
-    /// Everything on the plate, moved to where it sits on the bed.
+    /// Everything on the plate, moved to where it sits on the bed. What
+    /// stands wholly off the bed the project has is left out; for another
+    /// printer's, see [`Opened::place_for`].
     pub fn place(self) -> Result<Loaded, Failure> {
+        self.place_for(&Chosen::default(), &Overrides::default())
+    }
+
+    /// [`Opened::place`] on the bed of the printer it is sliced for.
+    pub fn place_for(self, chosen: &Chosen, overrides: &Overrides) -> Result<Loaded, Failure> {
         let path = self.path;
         match self.held {
             Held::Model(solid) => lone(&path, solid),
@@ -790,7 +907,8 @@ impl Opened {
                     })
                     .transpose()?;
                 let settings = project.settings.clone();
-                placed(&path, &project, plate, origin, settings)
+                let bed = chosen.bed(overrides, settings.as_ref());
+                placed(&path, &project, plate, origin, settings, bed)
             }
         }
     }
@@ -858,16 +976,21 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
 
 /// What stands on a project's plate (or all of the project for no plate)
 /// as what to slice, measured from `origin`, which is where the plate
-/// stands in the project's own coordinates.
+/// stands in the project's own coordinates. `bed` is the one it is sliced
+/// for, when that is known.
 pub(crate) fn placed(
     path: &Path,
     project: &Project,
     plate: Option<usize>,
     origin: Option<(f64, f64)>,
     settings: Option<Settings>,
+    bed: Option<Bed>,
 ) -> Result<Loaded, Failure> {
-    let rest = without_buried(project);
-    let project = rest.as_ref().unwrap_or(project);
+    let rest = without_strays(project, plate, origin, bed);
+    let (project, strays) = match &rest {
+        Some((rest, notes)) => (rest, notes.as_slice()),
+        None => (project, &[][..]),
+    };
     let first_layer_sequence = plate
         .map(|index| project.plates[index].first_layer_sequence.clone())
         .unwrap_or_default();
@@ -925,13 +1048,20 @@ pub(crate) fn placed(
         }
         .shift(-x, -y);
     }
-    let bounds = bounds_of(path, &bodies)?;
+    let bounds = bounds_of(path, &bodies).map_err(|error| -> Failure {
+        match strays {
+            [] => error,
+            _ => format!("{error}: {}", strays.join("; ")).into(),
+        }
+    })?;
+    let mut unread = unread_on_objects(project, plate);
+    unread.extend_from_slice(strays);
     Ok(Loaded {
         bodies,
         painted,
         fuzzy_painted,
         settings,
-        unread: unread_on_objects(project, plate),
+        unread,
         objects,
         middles,
         turns: project.instance_turns(plate),
@@ -1425,6 +1555,7 @@ mod tests {
             &project,
             Some(0),
             Some((80.0, 40.0)),
+            None,
             None,
         )
         .unwrap();

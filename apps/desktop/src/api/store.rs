@@ -84,7 +84,8 @@ pub struct Data {
     /// `load_arrange_settings`, `_render_arrange_menu`):
     /// `min_object_distance_fff` and `_fff_seq_print`,
     /// `enable_rotation_fff` and `_fff_seq_print`,
-    /// `allow_multi_materials_on_same_plate`, `avoid_extrusion_cali_region`.
+    /// `allow_multi_materials_on_same_plate`, `avoid_extrusion_cali_region`,
+    /// `avoid_nozzle_reach_zones`.
     pub arrange: BTreeMap<String, String>,
     /// What "Fill bed with copies" was last filled with, under the
     /// reference's keys in its `fill_bed` section (FillBedDialog.cpp

@@ -527,6 +527,8 @@ dependencies = [
  "manifold-rust",
  "rayon",
  "rustc-hash",
+ "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
@@ -621,6 +623,7 @@ dependencies = [
  "edge-clip",
  "edge-geom",
  "edge-text",
+ "serde_json",
  "thiserror",
 ]
 

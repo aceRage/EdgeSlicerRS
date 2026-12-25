@@ -297,7 +297,7 @@
       if (!o) { node.hidden = true; return; }
       node.hidden = false;
       const busy = this.editor.busy;
-      const rows = [el('h3', { textContent: t('Mesh Boolean') })];
+      const rows = [GL.panels.head(t('Mesh Boolean'))];
       // "Union", "Difference", "Intersection": two joined buttons, as
       // STYLE.md has a choice of one of a few.
       const modes = el('div', { className: 'joined segmented boolean-modes' });

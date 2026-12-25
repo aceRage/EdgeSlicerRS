@@ -23,7 +23,7 @@ use std::{
 };
 
 use edge_config::Settings;
-use edge_engine::{Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, Toolpath};
+use edge_engine::{Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Toolpath};
 use serde_json::{Value, json};
 
 use super::{
@@ -74,8 +74,10 @@ pub const MARK_NEGATIVE: u8 = 251;
 pub const MARK_MODIFIER: u8 = 252;
 pub const MARK_SUPPORT_BLOCKER: u8 = 253;
 pub const MARK_SUPPORT_ENFORCER: u8 = 254;
+/// The first of the six kinds of Precise Seam part, in their order.
+pub const MARK_SEAM: u8 = 245;
 /// The highest filament a mark byte can say; one above is given as this.
-pub const MARK_LAST_FILAMENT: u8 = 250;
+pub const MARK_LAST_FILAMENT: u8 = MARK_SEAM - 1;
 
 pub(super) fn mark_byte(mark: Mark) -> u8 {
     match mark {
@@ -84,6 +86,7 @@ pub(super) fn mark_byte(mark: Mark) -> u8 {
         Mark::Modifier => MARK_MODIFIER,
         Mark::SupportBlocker => MARK_SUPPORT_BLOCKER,
         Mark::SupportEnforcer => MARK_SUPPORT_ENFORCER,
+        Mark::PreciseSeam(seam) => MARK_SEAM + seam as u8,
     }
 }
 
@@ -544,6 +547,7 @@ impl Session {
         let printer = self
             .printer_of(&choices, file.as_deref())?
             .map(|(_, settings)| settings);
+        let file = self.on_its_bed(id, &choices, printer.as_deref()).or(file);
         Ok(Stage {
             id,
             file,
@@ -608,7 +612,10 @@ impl Session {
                 else {
                     continue;
                 };
-                let plate = model.and_then(|model| model.plate_of(copy.id()));
+                // On none when it stands wholly off the one its file has it
+                // on: it is not printed with it.
+                let off = model.is_some_and(|model| model.stands_off(grid.as_ref(), copy.id()));
+                let plate = (model.and_then(|model| model.plate_of(copy.id()))).filter(|_| !off);
                 let rows = transform.rows;
                 let at: [f64; 3] = std::array::from_fn(|axis| rows[3][axis] + settle[axis]);
                 // Its corners where it stands in the scene.
@@ -637,7 +644,7 @@ impl Session {
                     // Reaching over the edge of its plate or higher than the
                     // printer prints, which cannot be printed until it is
                     // wholly on the plate or off it.
-                    "over": model.is_some_and(|model| {
+                    "over": !off && model.is_some_and(|model| {
                         model.overhangs(grid.as_ref(), copy.id())
                             || model.rises_over(height, copy.id())
                     }),
@@ -699,12 +706,17 @@ impl Session {
                     // mesh, where its triangles are in the object's mesh
                     // (the first and how many), whether "Split" can be done
                     // to it, and how many settings of its own it carries.
+                    // Whether its file came with colours that were not
+                    // asked about yet.
+                    "coloured": !object.file_looks().is_empty(),
                     "part_list": object.shape().parts().iter().enumerate().map(|(at, part)| {
                         let rows = part.transform.rows;
                         json!({
                             "id": object.shape().part_ids()[at],
                             "name": part.name,
                             "kind": part_kind(part.kind),
+                            // What a Precise Seam part asks for.
+                            "seam": part.precise_seam().map(edge_engine::PreciseSeam::name),
                             "filament": had(part.own_filament).unwrap_or(default),
                             "own": had(part.own_filament),
                             "matrix": [
@@ -719,6 +731,18 @@ impl Session {
                             // drawn into more.
                             "faces": part.mesh.triangles.len(),
                             "split": object.shape().part_splits(at),
+                            // The unit it was converted from, when it was
+                            // ("Restore to inches").
+                            "unit": (part.kept.as_deref())
+                                .and_then(|kept| kept.source_unit())
+                                .map(|unit| match unit {
+                                    SourceUnit::Inches => "inches",
+                                    SourceUnit::Metres => "meters",
+                                }),
+                            // The file it can be read from again.
+                            "file": object.source_of(at).map(|source| {
+                                super::reloading::name_of(&source.file)
+                            }),
                             // Whether it is a text the Text tool edits.
                             "text": part.text.is_some(),
                             // Whether the SVG tool does.
@@ -780,6 +804,9 @@ impl Session {
             path.as_ref()
                 .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
         };
+        let marks = printer
+            .and_then(|printer| edge_engine::bed_marks(printer).ok())
+            .unwrap_or_default();
         json!({
             "project": stage.id,
             // The project's own: an object's mesh is kept by the page under
@@ -789,6 +816,12 @@ impl Session {
             "bed": {
                 "box": bed,
                 "shape": printer.map(bed_shape).unwrap_or_default(),
+                // What is kept clear, and what one nozzle alone reaches, in
+                // convex pieces.
+                "excluded": marks.excluded,
+                "one_nozzle": (marks.one_nozzle.iter())
+                    .map(|(nozzle, pieces)| json!({ "nozzle": nozzle, "pieces": pieces }))
+                    .collect::<Vec<Value>>(),
                 "height": printer.and_then(|printer| printer.float("printable_height").ok().flatten()),
                 "model": named(&files.model),
                 "texture": named(&files.texture),

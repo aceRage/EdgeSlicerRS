@@ -182,6 +182,59 @@ fn a_filament_merged_into_another_prints_in_it() {
     assert!(model.remove_filament(Some(&U1), 2, Some(2)).is_err());
 }
 
+/// "Remap filaments": every filament of an object goes to another at once,
+/// so two change places; what its printed parts are painted and print in,
+/// and nothing of the other objects.
+#[test]
+fn an_objects_filaments_change_places() {
+    let opened = Model::open(&reference("tests/mcbrim_test.3mf")).unwrap();
+    let mut model = opened.clone();
+    let count = opened.filament_count();
+    let round: Vec<(usize, usize)> = (1..=count).map(|f| (f, f % count + 1)).collect();
+    let back: Vec<(usize, usize)> = round.iter().map(|(from, to)| (*to, *from)).collect();
+    let printed = |model: &Model, at: usize| -> Vec<(usize, Vec<u8>)> {
+        let object = &model.objects()[at];
+        (object.shape().parts().iter())
+            .zip(&filaments(model)[at].1)
+            .map(|(part, (_, _, paint))| (model.part_filament(object, part), paint.clone()))
+            .collect()
+    };
+    let mut changed = 0;
+    for at in 0..opened.objects().len() {
+        let object = opened.objects()[at].id();
+        let others = filaments(&model);
+        let was = printed(&model, at);
+        assert!(model.remap_filaments(Some(&U1), object, &round).unwrap());
+        for (index, ((now, painted), (before, paint))) in
+            printed(&model, at).iter().zip(&was).enumerate()
+        {
+            let part = &opened.objects()[at].shape().parts()[index];
+            if part.kind == edge_3mf::PartKind::Normal {
+                assert_eq!(*now, before % count + 1);
+                let moved = paint.iter().map(|f| match usize::from(*f) {
+                    0 => 0,
+                    f => (f % count + 1) as u8,
+                });
+                assert_eq!(*painted, moved.collect::<Vec<u8>>());
+                changed += paint.iter().filter(|f| **f > 0).count();
+            }
+        }
+        for (other, (now, was)) in filaments(&model).iter().zip(&others).enumerate() {
+            assert!(other == at || now == was);
+        }
+        // Back again: as it was printed.
+        let mut again = model.clone();
+        assert!(again.remap_filaments(Some(&U1), object, &back).unwrap());
+        assert_eq!(printed(&again, at), was);
+    }
+    assert!(changed > 0, "the project is painted");
+    // Nothing named, nothing done.
+    let object = opened.objects()[0].id();
+    assert!(!model.remap_filaments(None, object, &[]).unwrap());
+    assert!(!model.remap_filaments(None, object, &[(2, 2)]).unwrap());
+    assert!(model.remap_filaments(None, object, &[(1, 0)]).is_err());
+}
+
 #[test]
 fn a_filament_added_is_the_last_again_and_is_saved() {
     let dir = tempfile::tempdir().unwrap();

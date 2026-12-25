@@ -698,7 +698,7 @@ fn parts_moved_turned_scaled_and_mirrored_are_saved_where_they_stand() {
 
 #[test]
 fn a_parts_kind_changed_is_saved_as_its_subtype() {
-    use edge_engine::PartKind;
+    use edge_engine::{PartKind, PreciseSeam};
     for (kind, subtype) in [
         (PartKind::Modifier, "modifier_part"),
         (PartKind::Negative, "negative_part"),
@@ -731,17 +731,36 @@ fn a_parts_kind_changed_is_saved_as_its_subtype() {
     );
     assert!(second.contains(r#"<metadata key="precise_seam_type" value="precise_seam_center"/>"#));
     assert!(second.contains(r#"key="precise_seam_config:support_group""#));
+    // Another type chosen, and one more for what was read so.
     let mut model = again;
-    let (object, parts) = parts_of(&model);
+    for seam in [PreciseSeam::Left, PreciseSeam::Blocked] {
+        let (object, parts) = parts_of(&model);
+        let mut held = model.objects()[0].shape().parts().iter();
+        let at = held.position(|part| part.precise_seam().is_some()).unwrap();
+        (model.set_seam_type(Some(&U1), object, &[parts[at]], seam)).unwrap();
+        let same = model.set_seam_type(Some(&U1), object, &[parts[at]], seam);
+        assert!(same.is_err());
+        let (again, settings) = saved_as_edited(&model, "part_seam_type.3mf", &ONE);
+        let own = part_entries(&settings).into_iter();
+        let own = own.filter(|part| part.contains("precise_seam_type"));
+        let own: Vec<_> = own.collect();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].matches("precise_seam_type").count(), 1);
+        assert!(own[0].contains(seam.name()), "{}", own[0]);
+        assert!(own[0].contains(r#"key="precise_seam_config:support_group""#));
+        let mut read = again.objects()[0].shape().parts().iter();
+        assert!(read.any(|part| part.precise_seam() == Some(seam)));
+        model = again;
+    }
+    // It comes last since it was made one that pins nothing.
+    let (object, mut parts) = parts_of(&model);
+    parts.swap(1, 2);
     model
         .set_part_kind(Some(&U1), object, &[parts[1]], PartKind::Normal)
         .unwrap();
     let (_, settings) = saved_as_edited(&model, "part_seam_undone.3mf", &ONE);
-    let second = part_entries(&settings)[1];
-    assert!(
-        second.starts_with(r#"id="2" subtype="normal_part">"#),
-        "{second}"
-    );
+    let second = part_entries(&settings)[2];
+    assert!(second.contains(r#" subtype="normal_part">"#), "{second}");
     assert!(!second.contains("precise_seam"));
     assert!(second.contains(r#"<metadata key="support_group" value="B"/>"#));
 }
