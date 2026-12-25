@@ -377,17 +377,9 @@ impl Project {
     /// is not gone by (bbs_3mf.cpp `_extract_image_fill_asset_from_archive`,
     /// which leaves out empty files and those over 64 MB as well).
     pub fn pictures(&self) -> std::collections::BTreeMap<String, Arc<Vec<u8>>> {
-        const FOLDER: &str = "metadata/image_fill/";
-        const LARGEST: usize = 64 << 20;
-        let files = self.kept.iter().flat_map(|kept| &kept.files);
-        files
-            .filter(|file| {
-                let name = file.name.trim_start_matches('/').to_ascii_lowercase();
-                (name.strip_prefix(FOLDER)).is_some_and(|name| name != "manifest.json")
-                    && (1..=LARGEST).contains(&file.bytes.len())
-            })
-            .map(|file| (sha256(&file.bytes), Arc::clone(&file.bytes)))
-            .collect()
+        (self.kept.as_deref())
+            .map(Kept::pictures)
+            .unwrap_or_default()
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {

@@ -8,7 +8,9 @@ use std::io::Write as _;
 use std::path::Path;
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, Model, Overrides, Unwatched};
+use edge_engine::{
+    Chosen, ImageFill, Model, Overrides, PaintKind, Picture, Projecting, Saving, Unwatched,
+};
 
 const WHITE: [u8; 3] = [255; 3];
 const RED: [u8; 3] = [224, 32, 32];
@@ -123,6 +125,10 @@ impl Case<'_> {
 
     /// The lines of the object, and what is said of the mixed filaments.
     fn sliced_with(&self, rows: &str) -> (Vec<Line>, Vec<String>) {
+        sliced(&self.model(rows), self.set)
+    }
+
+    fn model(&self, rows: &str) -> Model {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("picture.3mf");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
@@ -199,33 +205,35 @@ impl Case<'_> {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
-
-        let profiles = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../reference/EdgeSlicer/resources/profiles");
-        let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
-        let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
-        let chosen = Chosen {
-            machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
-            process: Some(preset(
-                Kind::Process,
-                "0.20 Standard @Snapmaker U1 (0.4 nozzle)",
-            )),
-            filaments: vec![preset(Kind::Filament, "Snapmaker PLA SnapSpeed @U1"); 4],
-        };
-        let overrides = Overrides {
-            settings: Settings::from_json(self.set).unwrap(),
-            profiles: Some(profiles),
-            ..Overrides::default()
-        };
-        let model = Model::open(&path).unwrap();
-        let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
-        let mut said = job.remarks.clone();
-        let sliced = edge_engine::slice(job, &Unwatched).unwrap();
-        let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
-        said.extend(sliced.remarks.iter().chain(sliced.notes()).cloned());
-        said.retain(|remark| remark.contains("mixed") || remark.contains("picture 'of"));
-        (lines(&String::from_utf8(gcode.text).unwrap()), said)
+        Model::open(&path).unwrap()
     }
+}
+
+fn sliced(model: &Model, set: &str) -> (Vec<Line>, Vec<String>) {
+    let profiles =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
+    let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let chosen = Chosen {
+        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
+        process: Some(preset(
+            Kind::Process,
+            "0.20 Standard @Snapmaker U1 (0.4 nozzle)",
+        )),
+        filaments: vec![preset(Kind::Filament, "Snapmaker PLA SnapSpeed @U1"); 4],
+    };
+    let overrides = Overrides {
+        settings: Settings::from_json(set).unwrap(),
+        profiles: Some(profiles),
+        ..Overrides::default()
+    };
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
+    let mut said = job.remarks.clone();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    said.extend(sliced.remarks.iter().chain(sliced.notes()).cloned());
+    said.retain(|remark| remark.contains("mixed") || remark.contains("picture 'of"));
+    (lines(&String::from_utf8(gcode.text).unwrap()), said)
 }
 
 fn lines(gcode: &str) -> Vec<Line> {
@@ -528,4 +536,173 @@ fn what_is_wrong_with_a_picture_is_said() {
         assert!(!lines.is_empty());
         assert!(said.concat().contains(told), "{rows}: {said:?}");
     }
+}
+
+// ---- putting one on ("Apply image fill") ----
+
+/// A project with its block alone, and the block's object and part.
+fn plain() -> (Model, u64, u64) {
+    let model = Case {
+        part: &[],
+        ..Case::default()
+    }
+    .model("");
+    let object = &model.objects()[0];
+    let (object, part) = (object.id(), object.shape().part_ids()[0]);
+    (model, object, part)
+}
+
+fn own(model: &Model, key: &str) -> Option<String> {
+    let part = &model.objects()[0].shape().parts()[0];
+    let settings = part.settings();
+    (settings.into_iter()).find_map(|(own, value)| (own == key).then_some(value))
+}
+
+#[test]
+fn a_picture_put_on_a_part_is_painted_printed_and_saved() {
+    let (mut model, object, part) = plain();
+    let now = model.image_fill(object, part).unwrap();
+    assert_eq!(now.fill.filaments, [1, 2, 3, 4]);
+    assert!(!now.fill.tops && !now.fill.walls && now.painted.is_empty());
+    let picture = Picture::read(&quarters()).unwrap();
+    let fill = ImageFill {
+        picture: Some(picture.name().to_owned()),
+        tops: true,
+        ..now.fill
+    };
+    let done = (model.set_image_fill(None, object, part, &fill, Some(&picture))).unwrap();
+    // Two triangles with a longest edge of 17 mm, cut in four five times.
+    assert_eq!((done.facets, done.filaments), (2048, 4));
+    let paint = model.objects()[0].shape().parts()[0].paint_codes(PaintKind::Color);
+    let on: Vec<u32> = paint.iter().map(|(at, _)| *at).collect();
+    assert_eq!(on, [2, 3]);
+    // The mixed filament that carries it, and what is printed in it.
+    let mixed = model.mixed();
+    let row = mixed.row(5).unwrap();
+    assert_eq!((row.a, row.b, &row.ids[..]), (1, 2, &[1, 2, 3, 4][..]));
+    for key in ["wall_filament", "solid_infill_filament"] {
+        assert_eq!(own(&model, key).as_deref(), Some(ROW), "{key}");
+    }
+    let line = own(&model, "image_fill_params").unwrap();
+    let name = picture.name();
+    assert_eq!(
+        line,
+        format!("v=1;img={name};proj=0;axis=2;pf=0;sub=5;det=1;rs=1;bx=-6,-6,-1,6,6,1;f=1,2,3,4")
+    );
+    let (lines, said) = sliced(&model, "{}");
+    assert_eq!(said, Vec::<String>::new());
+    let share = right(&lines, "Top surface", quarter);
+    assert!(share > 0.98, "{share}");
+    assert_eq!(filaments(&lines, "Bottom surface"), BTreeSet::from([1]));
+
+    // In a file of its own it is all there, and it is laid the same.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.3mf");
+    model.save(&path, &Saving::Own, None).unwrap();
+    let again = Model::open(&path).unwrap();
+    let held = again.objects()[0].shape();
+    let (object, part) = (again.objects()[0].id(), held.part_ids()[0]);
+    let now = again.image_fill(object, part).unwrap();
+    assert_eq!(now.fill, fill);
+    assert_eq!(now.painted, [1, 2, 3, 4]);
+    assert_eq!(held.parts()[0].paint_codes(PaintKind::Color), paint);
+    assert_eq!(again.picture(name).unwrap().unwrap().file(), picture.file());
+    let (other, _) = sliced(&again, "{}");
+    assert_eq!(format!("{lines:?}"), format!("{other:?}"));
+}
+
+#[test]
+fn putting_it_on_again_keeps_the_mixed_filament_and_drops_the_old_picture() {
+    let (mut model, object, part) = plain();
+    let (first, second) = (
+        Picture::read(&quarters()).unwrap(),
+        Picture::read(&halves()).unwrap(),
+    );
+    let mut fill = model.image_fill(object, part).unwrap().fill;
+    fill.picture = Some(first.name().to_owned());
+    (fill.tops, fill.walls) = (true, true);
+    model
+        .set_image_fill(None, object, part, &fill, Some(&first))
+        .unwrap();
+    fill.picture = Some(second.name().to_owned());
+    (fill.tops, fill.filaments) = (false, vec![2, 3]);
+    model
+        .set_image_fill(None, object, part, &fill, Some(&second))
+        .unwrap();
+    let mixed = model.mixed();
+    assert_eq!(mixed.rows().len(), 1);
+    assert_eq!((mixed.rows()[0].a, mixed.rows()[0].b), (2, 3));
+    assert_eq!(own(&model, "solid_infill_filament"), None);
+    assert_eq!(own(&model, "wall_filament").as_deref(), Some(ROW));
+    let names: Vec<String> = model.pictures().into_keys().collect();
+    assert_eq!(names, [second.name()]);
+    // With neither the paint stays, and the row for whatever else has it.
+    fill.walls = false;
+    fill.picture = None;
+    fill.gradient = Some(false);
+    model
+        .set_image_fill(None, object, part, &fill, None)
+        .unwrap();
+    assert_eq!(own(&model, "wall_filament"), None);
+    assert_eq!(model.mixed().rows().len(), 1);
+    // The row has the picture still.
+    assert_eq!(model.pictures().len(), 1);
+    assert_eq!(model.image_fill(object, part).unwrap().painted, [2, 3]);
+}
+
+#[test]
+fn a_part_brought_in_from_another_project_has_its_picture() {
+    let (mut other, object, part) = plain();
+    let picture = Picture::read(&quarters()).unwrap();
+    let mut fill = other.image_fill(object, part).unwrap().fill;
+    fill.picture = Some(picture.name().to_owned());
+    other
+        .set_image_fill(None, object, part, &fill, Some(&picture))
+        .unwrap();
+    let mut model = Model::new();
+    model.import(None, &other, None).unwrap();
+    assert!(model.picture(picture.name()).unwrap().is_ok());
+}
+
+#[test]
+fn what_cannot_be_put_on_is_said() {
+    let (mut model, object, part) = plain();
+    let picture = Picture::read(&quarters()).unwrap();
+    let fill = ImageFill {
+        picture: Some(picture.name().to_owned()),
+        ..model.image_fill(object, part).unwrap().fill
+    };
+    let before = own(&model, "image_fill_params");
+    let mut says = |change: &dyn Fn(&mut ImageFill), picture: Option<&Picture>| {
+        let mut fill = fill.clone();
+        change(&mut fill);
+        let failed = model.set_image_fill(None, object, part, &fill, picture);
+        failed.unwrap_err().to_string()
+    };
+    for (said, wanted) in [
+        (
+            says(&|fill| fill.filaments.clear(), Some(&picture)),
+            "No filaments were allowed for the image fill.",
+        ),
+        (
+            says(&|fill| fill.picture = None, None),
+            "No image and no gradient was chosen.",
+        ),
+        (says(&|_| (), None), "The image could not be decoded."),
+        (
+            says(
+                &|fill| fill.projecting = Projecting::Texture,
+                Some(&picture),
+            ),
+            "This part has no texture coordinates to project through.",
+        ),
+        (
+            says(&|fill| fill.only = 2, Some(&picture)),
+            "Nothing is painted with the selected filament.",
+        ),
+    ] {
+        assert_eq!(said, wanted);
+    }
+    assert_eq!(own(&model, "image_fill_params"), before);
+    assert!(model.mixed().rows().is_empty());
 }

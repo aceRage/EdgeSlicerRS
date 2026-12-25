@@ -1211,6 +1211,13 @@ pub struct Kept {
     pub(crate) left: Vec<(String, Left)>,
 }
 
+/// The name of an entry among a project's pictures, in small letters; none
+/// for one that is elsewhere.
+fn in_pictures(name: &str) -> Option<String> {
+    let name = name.trim_start_matches('/').to_ascii_lowercase();
+    (name.strip_prefix("metadata/image_fill/")).map(str::to_owned)
+}
+
 /// Why an entry of a file is not written back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
@@ -1235,6 +1242,55 @@ impl Kept {
     /// The settings the file was saved with, as they were written.
     pub fn settings_text(&self) -> Option<&str> {
         self.settings.as_deref()
+    }
+
+    /// The pictures laid on parts and by mixed filaments, each by the SHA-256
+    /// of what it holds ([`crate::Project::pictures`]).
+    pub fn pictures(&self) -> std::collections::BTreeMap<String, Arc<Vec<u8>>> {
+        const LARGEST: usize = 64 << 20;
+        (self.files.iter())
+            .filter(|file| {
+                (in_pictures(&file.name)).is_some_and(|name| name != "manifest.json")
+                    && (1..=LARGEST).contains(&file.bytes.len())
+            })
+            .map(|file| (crate::sha256(&file.bytes), Arc::clone(&file.bytes)))
+            .collect()
+    }
+
+    /// With these pictures in place of those it has, and the list of them
+    /// that goes with them (bbs_3mf.cpp `_add_image_fill_to_archive`).
+    pub fn with_pictures(
+        &self,
+        pictures: &std::collections::BTreeMap<String, Arc<Vec<u8>>>,
+    ) -> Self {
+        let mut kept = self.clone();
+        kept.files.retain(|file| in_pictures(&file.name).is_none());
+        if pictures.is_empty() {
+            return kept;
+        }
+        let mut named = Vec::new();
+        for (sha, bytes) in pictures {
+            let path = format!("Metadata/image_fill/{sha}.png");
+            named.push(format!(
+                "    {{ \"sha256\": \"{sha}\", \"path\": \"{path}\", \"bytes\": {} }}",
+                bytes.len()
+            ));
+            kept.files.push(KeptFile {
+                name: path,
+                bytes: Arc::clone(bytes),
+                carry: Carry::AsIs,
+            });
+        }
+        let list = format!(
+            "{{\n  \"version\": 1,\n  \"assets\": [\n{}\n  ]\n}}\n",
+            named.join(",\n")
+        );
+        kept.files.push(KeptFile {
+            name: "Metadata/image_fill/manifest.json".to_owned(),
+            bytes: Arc::new(list.into_bytes()),
+            carry: Carry::AsIs,
+        });
+        kept
     }
 
     /// Whether the file carries presets of its own.

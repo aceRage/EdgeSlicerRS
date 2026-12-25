@@ -84,6 +84,16 @@ pub(crate) struct Params {
     pub(crate) area: Option<[f64; 6]>,
     /// From the mesh to where that box was taken, row by row.
     pub(crate) frame: Option<[[f64; 4]; 3]>,
+    /// What the window that laid it was set to: how often each triangle was
+    /// cut in four for a piece of `detail` mm, the filament of what it did not
+    /// reach and the one it was laid over (0 for none), the filaments it may
+    /// use, and whether it keeps its proportions.
+    pub(crate) cuts: u32,
+    pub(crate) detail: f32,
+    pub(crate) background: usize,
+    pub(crate) only: usize,
+    pub(crate) allowed: Vec<usize>,
+    pub(crate) keep_aspect: bool,
 }
 
 impl Default for Params {
@@ -108,6 +118,12 @@ impl Default for Params {
             stripe_depth: 0.4,
             area: None,
             frame: None,
+            cuts: 0,
+            detail: 0.0,
+            background: 0,
+            only: 0,
+            allowed: Vec::new(),
+            keep_aspect: false,
         }
     }
 }
@@ -208,6 +224,17 @@ impl Params {
                         }));
                     }
                 }
+                "sub" => own.cuts = whole(value).clamp(0, 6) as u32,
+                "det" => own.detail = number(value) as f32,
+                "bg" => own.background = whole(value).max(0) as usize,
+                "sel" => own.only = whole(value).max(0) as usize,
+                "pk" => own.keep_aspect = on,
+                "f" => {
+                    own.allowed = (value.split(',').take(256))
+                        .map(|one| whole(one).max(0) as usize)
+                        .filter(|filament| *filament > 0)
+                        .collect();
+                }
                 "g" => has_gradient = on,
                 "g3" => gradient.three = on,
                 "gd" => gradient.direction = whole(value) as i32,
@@ -219,6 +246,134 @@ impl Params {
         }
         own.gradient = has_gradient.then_some(gradient);
         versioned.then_some(own)
+    }
+
+    /// The line of it, as the reference writes one (`to_string`): what is as
+    /// it is without being said is left out, but for the faces, which a line
+    /// from before they were chosen does not say.
+    pub(crate) fn text(&self) -> String {
+        let short = |value: f32| edge_gcode::calib::general(f64::from(value), 6);
+        let list = |all: &[f64], digits: usize| {
+            let all: Vec<String> = (all.iter())
+                .map(|value| edge_gcode::calib::general(*value, digits))
+                .collect();
+            all.join(",")
+        };
+        let mut line = "v=1".to_owned();
+        let mut say = |key: &str, value: String| {
+            line.push_str(&format!(";{key}={value}"));
+        };
+        if !self.asset.is_empty() {
+            say("img", self.asset.clone());
+        }
+        let projection = match self.projection {
+            Projection::Planar => 0,
+            Projection::Cylindrical => 1,
+            Projection::MeshUv => 2,
+            Projection::Box => 3,
+        };
+        say("proj", projection.to_string());
+        say("axis", self.axis.to_string());
+        let faces = match self.faces {
+            Faces::Facing => 0,
+            Faces::Through => 1,
+            Faces::All => 2,
+        };
+        say("pf", faces.to_string());
+        for (key, on) in [
+            ("an", self.from_below),
+            ("fu", self.flip_u),
+            ("fv", self.flip_v),
+            ("bm", self.box_mirror),
+        ] {
+            if on {
+                say(key, "1".to_owned());
+            }
+        }
+        say("sub", self.cuts.to_string());
+        if self.detail > 0.0 {
+            say("det", short(self.detail));
+        }
+        if self.background != 0 {
+            say("bg", self.background.to_string());
+        }
+        if self.only != 0 {
+            say("sel", self.only.to_string());
+        }
+        if self.tops || self.walls {
+            let surfaces = u8::from(self.tops) + 2 * u8::from(self.walls);
+            say("rs", surfaces.to_string());
+        }
+        if self.stripes {
+            say("wm", "1".to_owned());
+            let percent = (self.stripe_depth * 100.0).round();
+            if percent != 40.0 {
+                say("wd", percent.to_string());
+            }
+        }
+        for (key, value, usual) in [
+            ("pu", self.offset[0], 0.0),
+            ("pv", self.offset[1], 0.0),
+            ("su", self.scale[0], 1.0),
+            ("sv", self.scale[1], 1.0),
+            ("pr", self.turned, 0.0),
+        ] {
+            if value != usual {
+                say(key, short(value));
+            }
+        }
+        if self.tile {
+            say("pt", "1".to_owned());
+        }
+        if self.keep_aspect {
+            say("pk", "1".to_owned());
+        }
+        if let Some(area) = &self.area {
+            say("bx", list(area, 12));
+        }
+        if let Some(frame) = &self.frame {
+            say("fr", list(frame.as_flattened(), 12));
+        }
+        if !self.allowed.is_empty() {
+            let all: Vec<String> = self.allowed.iter().map(usize::to_string).collect();
+            say("f", all.join(","));
+        }
+        if let Some(gradient) = &self.gradient {
+            let stop = |at: usize| list(&gradient.stops[at].map(f64::from), 6);
+            say("g", "1".to_owned());
+            say("ga", stop(0));
+            say("gb", stop(1));
+            if gradient.three {
+                say("gc", stop(2));
+                say("g3", "1".to_owned());
+            }
+            say("gd", gradient.direction.to_string());
+        }
+        line
+    }
+
+    /// Where on the picture a place of the area is, both from 0 to 1 across
+    /// and up: moved, turned, scaled and tiled as asked. None beside the
+    /// picture (`image_fill_place_uv`).
+    pub(crate) fn put(&self, (u, v): (f32, f32)) -> Option<(f32, f32)> {
+        let still = self.offset == [0.0; 2] && self.scale == [1.0; 2];
+        if still && self.turned == 0.0 && !self.tile {
+            return Some((u, v));
+        }
+        let mut x = f64::from(u) - 0.5 - f64::from(self.offset[0]);
+        let mut y = f64::from(v) - 0.5 - f64::from(self.offset[1]);
+        if self.turned != 0.0 {
+            let (sin, cos) = (-f64::from(self.turned)).to_radians().sin_cos();
+            (x, y) = (cos * x - sin * y, sin * x + cos * y);
+        }
+        x = x / f64::from(self.scale[0]).max(1e-3) + 0.5;
+        y = y / f64::from(self.scale[1]).max(1e-3) + 0.5;
+        if self.tile {
+            (x, y) = (x - x.floor(), y - y.floor());
+        } else if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return None;
+        }
+        Some((x.clamp(0.0, 1.0) as f32, y.clamp(0.0, 1.0) as f32))
     }
 
     /// From a mixed filament's row, which has the line in hex
@@ -282,5 +437,18 @@ mod tests {
         assert_eq!((own.offset[0], own.scale[0], own.turned), (0.0, 0.01, 0.0));
         assert_eq!((own.axis, own.area), (2, None));
         assert_eq!((whole("12px"), whole("-3"), number("2.5mm")), (12, -3, 2.5));
+    }
+
+    #[test]
+    fn a_line_is_written_as_the_reference_writes_it() {
+        for line in [
+            "v=1;img=3d27;proj=1;axis=0;pf=1;an=1;fu=1;sub=4;det=0.35;bg=2;sel=3;f=1,3,5",
+            "v=1;img=ab;proj=3;axis=2;pf=0;bm=1;sub=0;rs=3;wm=1;wd=25;pu=0.1;pv=-0.25;su=0.5;\
+             sv=1.33333;pr=-90;pt=1;pk=1;bx=-6,-6,-1.5,6,6,1.5;fr=1,0,0,0.123456789,0,1,0,-2,0,0,1,1e-07",
+            "v=1;proj=0;axis=2;pf=2;sub=6;f=1,2,3;g=1;ga=0.878431,0.12549,0.12549;gb=1,1,1;\
+             gc=0,0,0;g3=1;gd=1",
+        ] {
+            assert_eq!(Params::read(line).unwrap().text(), line);
+        }
     }
 }

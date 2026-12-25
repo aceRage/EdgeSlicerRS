@@ -185,6 +185,40 @@ pub fn split_corners(corners: [[f32; 3]; 3], sides: u8, special: u8) -> Vec<[[f3
     }
 }
 
+/// A triangle cut in four, `depth` times over, in the order a code has the
+/// pieces when it is written back to front (ImageFill.cpp
+/// `image_fill_subdivide`).
+pub fn cut_evenly(corners: [[f32; 3]; 3], depth: u32, out: &mut Vec<[[f32; 3]; 3]>) {
+    if depth == 0 {
+        out.push(corners);
+        return;
+    }
+    for child in split_corners(corners, 3, 0) {
+        cut_evenly(child, depth - 1, out);
+    }
+}
+
+/// The code of the pieces of [`cut_evenly`], those alike put back together
+/// (ImageFill.cpp `encode_collapsed`); none for a triangle left bare.
+pub fn evenly(states: &[u8]) -> Option<String> {
+    fn push(states: &[u8], out: &mut Vec<Node>) {
+        if states.iter().all(|state| *state == states[0]) {
+            out.push(Node::Leaf(states[0]));
+            return;
+        }
+        out.push(Node::Split {
+            sides: 3,
+            special: 0,
+        });
+        for child in states.chunks(states.len() / 4).rev() {
+            push(child, out);
+        }
+    }
+    let mut nodes = Vec::new();
+    push(states, &mut nodes);
+    (nodes != [Node::Leaf(0)]).then(|| write(&nodes))
+}
+
 /// Each piece a code cuts `corners` into and its state, in the order the
 /// code stores them (children last first). None for a code the reference
 /// drops.

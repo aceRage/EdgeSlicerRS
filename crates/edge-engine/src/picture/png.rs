@@ -4,7 +4,7 @@
 //! takes the same two kinds, and which the reference's window turns every
 //! picture into).
 
-use std::io::Read;
+use std::io::{Read, Write};
 
 use super::params::Rgb;
 
@@ -57,6 +57,43 @@ impl Pixels {
         let rgb = unpack(&packed, width, height, depth)?;
         Ok(Self { width, height, rgb })
     }
+
+    /// The file of it, with nothing in it but its colours.
+    pub(crate) fn to_png(&self) -> Vec<u8> {
+        let mut packer =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        let row = self.width * 3;
+        for (at, own) in self.rgb.chunks(row).enumerate() {
+            // Each row as it differs from the one above it.
+            let above = at.checked_sub(1).map(|at| &self.rgb[at * row..][..row]);
+            let own = (own.iter().enumerate())
+                .map(|(at, part)| part.wrapping_sub(above.map_or(0, |above| above[at])));
+            let line: Vec<u8> = std::iter::once(2).chain(own).collect();
+            packer.write_all(&line).expect("a list takes all of it");
+        }
+        let packed = packer.finish().expect("a list takes all of it");
+        let mut head = Vec::new();
+        for size in [self.width, self.height] {
+            head.extend((size as u32).to_be_bytes());
+        }
+        head.extend([8, 2, 0, 0, 0]);
+        let mut out = SIGNATURE.to_vec();
+        for (kind, data) in [(b"IHDR", &head[..]), (b"IDAT", &packed), (b"IEND", &[])] {
+            put(&mut out, kind, data);
+        }
+        out
+    }
+}
+
+/// A part of a file, with its length before it and its sum after.
+fn put(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    let mut crc = flate2::Crc::new();
+    crc.update(kind);
+    crc.update(data);
+    out.extend((data.len() as u32).to_be_bytes());
+    out.extend(kind);
+    out.extend(data);
+    out.extend(crc.sum().to_be_bytes());
 }
 
 /// The next of a file's chunks, by its kind.
@@ -196,15 +233,7 @@ pub(crate) mod tests {
         empty: usize,
     ) -> Vec<u8> {
         let mut out = SIGNATURE.to_vec();
-        let mut add = |kind: &[u8; 4], data: &[u8]| {
-            let mut crc = flate2::Crc::new();
-            crc.update(kind);
-            crc.update(data);
-            out.extend((data.len() as u32).to_be_bytes());
-            out.extend(kind);
-            out.extend(data);
-            out.extend(crc.sum().to_be_bytes());
-        };
+        let mut add = |kind: &[u8; 4], data: &[u8]| put(&mut out, kind, data);
         let mut head = [width.to_be_bytes(), height.to_be_bytes()].concat();
         head.extend([bits, kind, 0, 0, laced]);
         add(b"IHDR", &head);
@@ -289,5 +318,14 @@ pub(crate) mod tests {
         assert!(said(&file(1, 1, 8, 3, 0, &[0; 2])).contains("RGB or RGBA"));
         assert!(said(&file(1, 1, 8, 2, 0, &[9, 0, 0, 0])).contains("damaged"));
         assert!(said(b"GIF89a").contains("not a PNG"));
+    }
+
+    #[test]
+    fn a_file_written_is_read_as_it_was() {
+        let pixels: Vec<[u8; 3]> = (0..70u32)
+            .map(|at| [at * 37, at * 91 + 5, at * at].map(|part| part as u8))
+            .collect();
+        let read = Pixels::read(&picture(7, &pixels)).unwrap();
+        assert_eq!(Pixels::read(&read.to_png()).unwrap(), read);
     }
 }

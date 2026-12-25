@@ -9,9 +9,10 @@
 //! doesn't show is laid in the part's own filament. The row on the outer wall,
 //! or else on the walls, has it on the walls.
 
-mod lay;
-mod params;
-mod png;
+pub(crate) mod lay;
+pub(crate) mod paint;
+pub(crate) mod params;
+pub(crate) mod png;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

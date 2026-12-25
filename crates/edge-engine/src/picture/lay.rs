@@ -77,12 +77,12 @@ fn length(of: [f32; 3]) -> f32 {
 }
 
 /// The two axes across `axis`, in order.
-fn across(axis: usize) -> (usize, usize) {
+pub(crate) fn across(axis: usize) -> (usize, usize) {
     (usize::from(axis == 0), if axis == 2 { 1 } else { 2 })
 }
 
 impl Gradient {
-    fn at(&self, u: f32, v: f32) -> Rgb {
+    pub(crate) fn at(&self, u: f32, v: f32) -> Rgb {
         let along = match self.direction {
             0 => u,
             1 => v,
@@ -268,34 +268,11 @@ impl Laid {
             }
             Projection::MeshUv => return None,
         };
-        let (u, v) = self.moved(u, v)?;
+        let (u, v) = own.put((u, v))?;
         Some((
             if own.flip_u { 1.0 - u } else { u },
             if own.flip_v { 1.0 - v } else { v },
         ))
-    }
-
-    /// Moved, turned, scaled and tiled as asked; none beside the picture
-    /// (`image_fill_place_uv`).
-    fn moved(&self, u: f32, v: f32) -> Option<(f32, f32)> {
-        let own = &self.params;
-        if own.offset == [0.0; 2] && own.scale == [1.0; 2] && own.turned == 0.0 && !own.tile {
-            return Some((u, v));
-        }
-        let mut x = f64::from(u) - 0.5 - f64::from(own.offset[0]);
-        let mut y = f64::from(v) - 0.5 - f64::from(own.offset[1]);
-        if own.turned != 0.0 {
-            let (sin, cos) = (-f64::from(own.turned)).to_radians().sin_cos();
-            (x, y) = (cos * x - sin * y, sin * x + cos * y);
-        }
-        x = x / f64::from(own.scale[0]) + 0.5;
-        y = y / f64::from(own.scale[1]) + 0.5;
-        if own.tile {
-            (x, y) = (x - x.floor(), y - y.floor());
-        } else if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
-            return None;
-        }
-        Some((x.clamp(0.0, 1.0) as f32, y.clamp(0.0, 1.0) as f32))
     }
 }
 
