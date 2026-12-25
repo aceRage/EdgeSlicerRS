@@ -544,6 +544,7 @@ impl Session {
         let printer = self
             .printer_of(&choices, file.as_deref())?
             .map(|(_, settings)| settings);
+        let file = self.on_its_bed(id, &choices, printer.as_deref()).or(file);
         Ok(Stage {
             id,
             file,

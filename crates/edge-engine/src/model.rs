@@ -78,6 +78,8 @@ mod brought_in;
 pub mod emboss;
 #[path = "measure.rs"]
 pub mod measure;
+#[path = "other_bed.rs"]
+mod other_bed;
 #[path = "sunk.rs"]
 mod sunk;
 

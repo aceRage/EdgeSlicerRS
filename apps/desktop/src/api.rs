@@ -214,6 +214,9 @@ struct Project {
     replaced: Option<nozzles::Replaced>,
     /// The process settings the last change of printer took along.
     taken: printers::taken::Taken,
+    /// The bed its model is laid out for: the printer's, from when it is
+    /// first asked for ([`Session::on_its_bed`]).
+    bed: Option<[f64; 4]>,
 }
 
 /// A project's model as it stands at one moment: as it was opened, or as
@@ -666,6 +669,7 @@ impl Project {
             dropped: Vec::new(),
             replaced: None,
             taken: printers::taken::Taken::default(),
+            bed: None,
         }
     }
 
@@ -761,6 +765,8 @@ impl Project {
         }
         self.dropped.clear();
         self.replaced = None;
+        // Where a project's objects stand is on the bed of its own printer.
+        self.bed = file.settings.as_deref().and_then(bed_of);
         self.baseline = self.choices.clone();
         self.opened = Some(file.clone());
         self.file = Some(file);
@@ -2047,18 +2053,47 @@ impl Session {
         Ok(preset.or(project).unwrap_or_else(|| "by layer".into()))
     }
 
-    /// After another printer is chosen for a project: each plate's own bed
+    /// A project's model on the bed of the printer `choices` give it
+    /// ([`edit::follow_bed`]). It is asked for with the printer read, by
+    /// whoever shows, edits or slices it.
+    fn on_its_bed(
+        &self,
+        id: u32,
+        choices: &Choices,
+        printer: Option<&Settings>,
+    ) -> Option<Arc<File>> {
+        let mut state = lock(&self.state);
+        let at = state.index_of(id)?;
+        let project = &mut state.projects[at];
+        // Not for a printer that is not its any more.
+        if let Some(bed) = printer.and_then(bed_of)
+            && project.choices.settle_as(choices)
+        {
+            edit::follow_bed(project, bed);
+        }
+        project.file.clone()
+    }
+
+    /// After another printer is chosen for a project: its objects keep
+    /// their place about the middle of their plates, and each plate's own bed
     /// type the printer does not take is taken away, and the answer says
     /// so in the reference's words (Plater.cpp `normalize_bed_types`).
     fn with_notice(&self, args: &Value, mut answer: Value) -> Result<Value, String> {
-        let (id, choices, file) = {
+        let (id, choices, file, revision) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
-            (project.id, project.choices.clone(), project.file.clone())
+            let revision = project.history.revision();
+            (
+                project.id,
+                project.choices.clone(),
+                project.file.clone(),
+                revision,
+            )
         };
         let Some((_, printer)) = self.printer_of(&choices, file.as_deref())? else {
             return Ok(answer);
         };
+        self.on_its_bed(id, &choices, Some(&printer));
         let vendor = choices.vendor.as_deref().filter(|_| choices.from_presets);
         let plates = plates_for(&printer, vendor);
         let mut state = lock(&self.state);
@@ -2066,7 +2101,8 @@ impl Session {
             return Ok(answer);
         };
         let project = &mut state.projects[at];
-        if !edit::reset_bed_types(project, |bed| plates.takes(bed)) {
+        let reset = edit::reset_bed_types(project, |bed| plates.takes(bed));
+        if project.history.revision() == revision {
             return Ok(answer);
         }
         let text = if plates.enabled {
@@ -2080,10 +2116,12 @@ impl Session {
             if answer.contains_key("choices") {
                 answer.extend(detail.clone());
             }
-            answer.insert(
-                "notice".into(),
-                json!({ "title": i18n::tr("Plate bed types reset"), "text": i18n::tr(text) }),
-            );
+            if reset {
+                answer.insert(
+                    "notice".into(),
+                    json!({ "title": i18n::tr("Plate bed types reset"), "text": i18n::tr(text) }),
+                );
+            }
         }
         Ok(answer)
     }

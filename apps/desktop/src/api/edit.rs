@@ -201,6 +201,46 @@ impl History {
     }
 }
 
+/// Stands a project's model, and what its history holds of it, on the bed
+/// of the printer it now has, each copy about the middle of its plate where
+/// it stood on the one it was laid out for. It is no step of the history, as
+/// choosing the printer is none: taking a step back brings back the layout,
+/// on the bed there is.
+pub(super) fn follow_bed(project: &mut Project, bed: [f64; 4]) {
+    let Some(was) = project.bed.replace(bed).filter(|was| *was != bed) else {
+        return;
+    };
+    let (from, to) = (Bed::of(was), Bed::of(bed));
+    let mut moved: Vec<(Arc<File>, Arc<File>)> = Vec::new();
+    let mut follow = |held: &mut Option<Arc<File>>| {
+        let Some(file) = held else { return false };
+        if let Some((_, now)) = moved.iter().find(|(was, _)| Arc::ptr_eq(was, file)) {
+            *file = now.clone();
+            return true;
+        }
+        let mut model = file.model.clone();
+        if !model.move_to_bed(&from, &to) {
+            return false;
+        }
+        let now = Arc::new(File {
+            path: file.path.clone(),
+            ..File::of(model)
+        });
+        moved.push((std::mem::replace(file, now.clone()), now));
+        true
+    };
+    let changed = follow(&mut project.file);
+    follow(&mut project.opened);
+    for step in (project.history.undo.iter_mut()).chain(&mut project.history.redo) {
+        follow(&mut step.file);
+    }
+    if changed {
+        project.history.revision += 1;
+        project.footprints.clear();
+        project.forget();
+    }
+}
+
 /// Lets go of what a change to a project's model has made stale: the
 /// slices and failures of the plates that would now slice otherwise, a
 /// slice that is running, the views from above, and a plate shown that is

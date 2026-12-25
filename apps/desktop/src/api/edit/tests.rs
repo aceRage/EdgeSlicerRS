@@ -665,11 +665,11 @@ fn what_stands_wholly_off_the_plate_is_left_out_and_said() {
             }),
         );
     };
-    let plate = to(258.0)["scene"]["placings"][1]["plate"].clone();
+    let plate = to(265.0)["scene"]["placings"][1]["plate"].clone();
     assert!(plate.is_u64(), "{plate}");
     assert_eq!(warned(), json!({}));
 
-    // A bed of 256 mm.
+    // A bed of 256 mm, with its middle 7.5 mm further left.
     printer("BBL", "Bambu Lab X1 Carbon 0.4 nozzle");
     let placings = ask(&session, "scene", json!({}))["placings"].clone();
     assert_eq!(placings[0]["plate"], plate);
@@ -705,6 +705,60 @@ fn what_stands_wholly_off_the_plate_is_left_out_and_said() {
         refused(&session, "slice", json!({ "plate": plate }))
             .starts_with("An object is laid over the boundary of plate")
     );
+}
+
+/// Another printer has another bed: the objects stand about its middle as
+/// they did, also after undo, and the printer they had brings back where
+/// they were.
+#[test]
+fn a_layout_keeps_its_place_about_the_middle_of_another_printers_bed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("one.stl"),
+        &[([0.0; 3], [10.0, 10.0, 2.0])],
+    );
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let middle = || {
+        let scene = ask(&session, "scene", json!({}));
+        let reach = &scene["placings"][0]["box"];
+        let bed = numbers(&scene["bed"]["box"]);
+        [0, 1].map(|k| {
+            let at = |end: usize| reach[end][k].as_f64().unwrap();
+            let round = |value: f64| (value * 100.0).round() as i64;
+            round((at(0) + at(1)) / 2.0 - (bed[k] + bed[k + 2]) / 2.0)
+        })
+    };
+    let by = |x: f64| {
+        let at = ask(&session, "scene", json!({}))["placings"][0].clone();
+        let copy = moved(&at, [x, 20.0, 0.0]);
+        edit(&session, json!({ "op": "transform", "copies": [copy] }))
+    };
+    let choose = |vendor: &str, machine: &str| {
+        let args = json!({
+            "project": project, "source": "presets", "vendor": vendor, "machine": machine,
+        });
+        ask(&session, "project_set", args)
+    };
+    by(30.0);
+    by(5.0);
+    assert_eq!(middle(), [3500, 4000]);
+    let was = ask(&session, "scene", json!({}))["placings"][0]["matrix"].clone();
+    let before = ask(&session, "project", json!({}))["edit"]["revision"].clone();
+
+    let answer = choose("BBL", "Bambu Lab X1 Carbon 0.4 nozzle");
+    assert_ne!(answer["edit"]["revision"], before);
+    assert_eq!(middle(), [3500, 4000]);
+    let now = ask(&session, "scene", json!({}))["placings"][0]["matrix"].clone();
+    assert_ne!(was, now, "the bed's middle is somewhere else");
+    // What is taken back is a layout on this bed.
+    ask(&session, "undo", json!({}));
+    assert_eq!(middle(), [3000, 2000]);
+    ask(&session, "redo", json!({}));
+    assert_eq!(middle(), [3500, 4000]);
+    choose("Snapmaker", MACHINE);
+    let back = ask(&session, "scene", json!({}))["placings"][0]["matrix"].clone();
+    assert_eq!(numbers(&was), numbers(&back));
 }
 
 /// An object that prints nothing on the bed is refused, with what to do;
