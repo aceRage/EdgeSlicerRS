@@ -2557,6 +2557,9 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
             // `slicing_warning_switched_off`).
             edge_engine::Warning::Vibrates(_) if vibrates => problems.push(said),
             edge_engine::Warning::Vibrates(_) => {}
+            // What the reference shows once a plate is sliced
+            // (`SlicingPreciseSeamWarning`).
+            edge_engine::Warning::PreciseSeam(_) => problems.push(said),
             // The reference's window finds the others out and does not show
             // them; its remote slicing tells them. It is so of most PLA on a
             // warm bed.

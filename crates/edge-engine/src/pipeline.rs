@@ -98,6 +98,25 @@ impl Seams {
                     .collect()
             })
             .collect();
+        // And those that say where its seams go.
+        let helpers: Vec<Vec<edge_gcode::SeamHelper<'_>>> = (0..self.frames.len())
+            .map(|object| {
+                (self.parts.get(object).into_iter())
+                    .flat_map(|object| &object.helpers)
+                    .map(|(asked, mesh)| edge_gcode::SeamHelper {
+                        kind: match asked {
+                            edge_3mf::PreciseSeam::Center => edge_gcode::PreciseSeam::Center,
+                            edge_3mf::PreciseSeam::Left => edge_gcode::PreciseSeam::Left,
+                            edge_3mf::PreciseSeam::Right => edge_gcode::PreciseSeam::Right,
+                            edge_3mf::PreciseSeam::Enforced => edge_gcode::PreciseSeam::Enforced,
+                            edge_3mf::PreciseSeam::Blocked => edge_gcode::PreciseSeam::Blocked,
+                            edge_3mf::PreciseSeam::Neutral => edge_gcode::PreciseSeam::Neutral,
+                        },
+                        mesh,
+                    })
+                    .collect()
+            })
+            .collect();
         let objects: Vec<edge_gcode::SeamObject<'_>> = (self.frames.iter().enumerate())
             .map(|(object, &(min, max, centre))| edge_gcode::SeamObject {
                 min,
@@ -113,6 +132,7 @@ impl Seams {
                 alone: self.parts.get(object).is_some_and(|object| object.alone),
                 enforcers: (self.parts.get(object)).map_or(&[], |object| &object.enforcers),
                 blockers: (self.parts.get(object)).map_or(&[], |object| &object.blockers),
+                helpers: &helpers[object],
                 seam: self.own.get(object).and_then(|own| own.0),
                 part_joints: self.own.get(object).and_then(|own| own.1),
             })
@@ -8885,6 +8905,10 @@ impl Sliced {
         Ok(Gcode {
             warnings: (softened.into_iter())
                 .chain(vibrates.then_some(crate::warnings::Warning::Vibrates(summary.vibrates)))
+                .chain(
+                    (summary.seam_troubles.any())
+                        .then_some(crate::warnings::Warning::PreciseSeam(summary.seam_troubles)),
+                )
                 .collect(),
             text,
             summary,
@@ -9519,8 +9543,7 @@ impl Sliced {
             return Ok(Vec::new());
         };
         let mut layers = self.laid_out("", false, |laid| {
-            Ok(self
-                .seams
+            self.seams
                 .scene(laid.printed, laid.part_joints, None, |scene| {
                     let mut objects = scene.objects.to_vec();
                     objects[object].seam = Some(setup);
@@ -9533,8 +9556,14 @@ impl Sliced {
                         objects: &objects,
                         ..*scene
                     };
-                    edge_gcode::planned_seams(laid.plan, &scene, laid.contours, laid.prints, object)
-                }))
+                    Ok(edge_gcode::planned_seams(
+                        laid.plan,
+                        &scene,
+                        laid.contours,
+                        laid.prints,
+                        object,
+                    )?)
+                })
         })?;
         let lift = self.seams.lifts.get(object).copied().unwrap_or(0.0);
         let middle = [

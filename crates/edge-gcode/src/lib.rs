@@ -42,6 +42,7 @@ mod layer_time;
 mod overhang;
 mod pause;
 mod pre_heating;
+mod precise_seam;
 mod priming;
 mod scarf;
 mod seam;
@@ -97,6 +98,7 @@ pub use flow_table::FlowTable;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
 pub use pre_heating::PreHeating;
+pub use precise_seam::{PreciseSeam, SeamHelper, Troubles as SeamTroubles};
 pub use priming::{PrimedFilament, PrimedRam, Priming};
 pub use scarf::{Scarf, ScarfSeam};
 pub use seam::Seam;
@@ -151,6 +153,13 @@ impl From<io::Error> for GcodeError {
     fn from(error: io::Error) -> Self {
         error.downcast::<Self>().unwrap_or_else(Self::Io)
     }
+}
+
+/// What the parts that place seams could not be worked out for.
+fn helper_error(error: edge_clip::ClipError) -> GcodeError {
+    GcodeError::Unsupported(format!(
+        "a Precise Seam part could not be followed ({error})"
+    ))
 }
 
 /// What the timelapse photo's spot picker could not work out.
@@ -412,6 +421,9 @@ pub struct Summary {
     pub tool_changes: usize,
     /// Sparse infill laid so fast that the printer may vibrate.
     pub vibrates: Vibrates,
+    /// What stood in the way of the parts that place seams
+    /// (`precise_seam.rs`).
+    pub seam_troubles: SeamTroubles,
 }
 
 pub use cooling::AuxiliaryFan;
@@ -731,12 +743,12 @@ pub fn planned_seams(
     contours: &Contours<'_>,
     settings: &[PrintSettings],
     object: usize,
-) -> Vec<Vec<PlannedSeam>> {
+) -> Result<Vec<Vec<PlannedSeam>>, GcodeError> {
     let Some(first) = layers
         .first()
         .and_then(|layer| settings.get(layer.filament))
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let profiles = if contours.layers.len() == layers.len() {
         contours.layers
@@ -746,9 +758,8 @@ pub fn planned_seams(
     let walls = simplify::Thinned::walls(layers, settings, profiles);
     let layers = &walls.layers(layers, 0)[..];
     let (groups, _) = physical(layers, &first.plate.by_object);
-    seam_plan::Plan::timed(layers, &groups, settings, scene)
-        .0
-        .outer_seams(object)
+    let (plan, _) = seam_plan::Plan::timed(layers, &groups, settings, scene)?;
+    Ok(plan.outer_seams(object))
 }
 
 /// [`write_timed`] once over; nothing is written where the layers are only
@@ -1129,7 +1140,7 @@ fn pass(
         curled,
         seams: {
             let started = Instant::now();
-            let (plan, measured) = seam_plan::Plan::timed(layers, &groups, settings, scene);
+            let (plan, measured) = seam_plan::Plan::timed(layers, &groups, settings, scene)?;
             (timings.visibility, timings.joints) = measured;
             timings.seams = started.elapsed();
             plan
@@ -1154,6 +1165,7 @@ fn pass(
         photos,
     };
     let several = layers.iter().any(|layer| layer.filament > 0);
+    writer.state.summary.seam_troubles = writer.seams.troubles;
     writer.preamble(several)?;
     // "PA Line" draws its lines in place of the objects' layers (GCode.cpp
     // `_do_export`, `Calib_PA_Line`): the spaghetti detector is not opened

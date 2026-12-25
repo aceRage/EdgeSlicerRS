@@ -64,7 +64,8 @@ use edge_geom::{ExPolygon, Point2};
 use edge_visibility::{JointBody, Joints, Painted, Triangles, Visibility, part_joints};
 use rayon::prelude::*;
 
-use crate::{Layer, PrintSettings, Seam, address, overhang::Below, seam, seam_align};
+use crate::precise_seam::{Cuts, PreciseSeam, SeamHelper, Settled, Troubles, settle, within};
+use crate::{GcodeError, Layer, PrintSettings, Seam, address, overhang::Below, seam, seam_align};
 
 /// What seams are placed by that the layers' own walls do not say.
 #[derive(Clone, Copy, Debug, Default)]
@@ -116,6 +117,8 @@ pub struct SeamObject<'a> {
     /// (seam enforcers and blockers).
     pub enforcers: &'a [[[f32; 3]; 3]],
     pub blockers: &'a [[[f32; 3]; 3]],
+    /// Its parts that say where seams near them go, in its own order.
+    pub helpers: &'a [SeamHelper<'a>],
     /// Where its seams go and whether they are moved to where its parts
     /// meet, where it sets that for itself (the reference reads
     /// `seam_position` and `seam_prefer_part_joints` from each object's
@@ -219,6 +222,9 @@ pub(crate) struct Perimeter {
     /// Where the seam was settled once seams were lined up, which need
     /// not be a point of the wall.
     pub(crate) finalized: Option<[f32; 3]>,
+    /// The candidate a part pins the seam to, whatever the setup
+    /// (`precise_seam_index`).
+    pub(crate) pinned: Option<usize>,
 }
 
 /// Where an outer wall has its seam (SeamPlacer.hpp `PlannedSeam`).
@@ -244,6 +250,8 @@ pub(crate) struct LayerSeams {
     pub(crate) bottom: f64,
     pub(crate) top: f64,
     grid: Grid,
+    /// What stood in the way of the object's parts that place seams.
+    troubles: Troubles,
 }
 
 impl LayerSeams {
@@ -316,6 +324,8 @@ pub(crate) struct Plan {
     /// Which object each outer wall is of and which of its layer's
     /// perimeters it is, by the layer and the wall's address.
     walls: HashMap<(usize, usize), (u32, u32)>,
+    /// What stood in the way of the parts that place seams.
+    pub(crate) troubles: Troubles,
 }
 
 /// Where a wall starts.
@@ -715,7 +725,7 @@ impl Plan {
         settings: &[PrintSettings],
         scene: &SeamScene<'_>,
     ) -> Self {
-        Self::timed(layers, groups, settings, scene).0
+        Self::timed(layers, groups, settings, scene).unwrap().0
     }
 
     /// [`Plan::new`], with how long measuring how visible the objects
@@ -725,7 +735,7 @@ impl Plan {
         groups: &[Range<usize>],
         settings: &[PrintSettings],
         scene: &SeamScene<'_>,
-    ) -> (Self, (Duration, Duration)) {
+    ) -> Result<(Self, (Duration, Duration)), GcodeError> {
         let setup = layers
             .first()
             .and_then(|layer| settings.get(layer.filament))
@@ -777,6 +787,9 @@ impl Plan {
             .par_iter()
             .enumerate()
             .map(|(index, group)| {
+                // What the objects' parts that place seams are where each
+                // object's layer was sliced.
+                let cuts = cuts_of(&layers[group.clone()], objects, scene)?;
                 gather(
                     &layers[group.clone()],
                     index == 0,
@@ -787,10 +800,11 @@ impl Plan {
                         seen,
                         joints,
                         painted: &painted,
+                        cuts: &cuts,
                     },
                 )
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let mut plan = Self {
             frames: frames.clone(),
             objects: objects
@@ -801,6 +815,7 @@ impl Plan {
                 })
                 .collect(),
             walls: HashMap::new(),
+            troubles: Troubles::default(),
         };
         for (index, layer) in gathered.into_iter().enumerate() {
             for (object, (seams, addresses)) in layer.into_iter().enumerate() {
@@ -808,6 +823,7 @@ impl Plan {
                     plan.walls
                         .insert((index, address), (object as u32, perimeter as u32));
                 }
+                plan.troubles = plan.troubles.or(seams.troubles);
                 plan.objects[object].layers.push(seams);
             }
         }
@@ -838,7 +854,17 @@ impl Plan {
                 seam_align::align(&mut object.layers, &comparator);
             }
         }
-        (plan, (seen_time, joints_time))
+        // A seam a part pins stays where it is, whatever the setup and
+        // wherever lining up would have it (`restore_precise_seam_positions`).
+        for layer in plan.objects.iter_mut().flat_map(|own| &mut own.layers) {
+            for perimeter in &mut layer.perimeters {
+                if let Some(pinned) = perimeter.pinned {
+                    perimeter.seam = pinned;
+                    perimeter.finalized = Some(layer.points[pinned].position);
+                }
+            }
+        }
+        Ok((plan, (seen_time, joints_time)))
     }
 
     /// Where the outer walls of an object have their seams, a layer at a
@@ -1528,6 +1554,38 @@ struct Known<'a> {
     /// The triangles painted to have seams, then those painted to keep
     /// them off.
     painted: &'a [[Option<Painted>; 2]],
+    /// What of each object's parts that place seams is at this layer's
+    /// height; none for an object without any.
+    cuts: &'a [Option<Cuts>],
+}
+
+/// [`Known::cuts`] of one physical layer.
+fn cuts_of(
+    parts: &[Layer<'_>],
+    objects: &[Frame],
+    scene: &SeamScene<'_>,
+) -> Result<Vec<Option<Cuts>>, GcodeError> {
+    let mut cuts: Vec<Option<Cuts>> = objects.iter().map(|_| None).collect();
+    if scene.objects.iter().all(|object| object.helpers.is_empty()) {
+        return Ok(cuts);
+    }
+    for part in parts {
+        for wall in part.loops.iter().filter(|wall| wall.depth == 0) {
+            let Some(first) = wall.polygon.points.first() else {
+                continue;
+            };
+            let at = object_of(objects, *first);
+            let Some(own) = scene.objects.get(at) else {
+                continue;
+            };
+            if cuts[at].is_none() && !own.helpers.is_empty() {
+                let z = part.z - wall.flow.height / 2.0;
+                let floor = scene.floor - own.lift;
+                cuts[at] = Some(Cuts::at(own.helpers, objects[at].centre, floor, z)?);
+            }
+        }
+    }
+    Ok(cuts)
 }
 
 /// The candidates of one physical layer, object by object, each with
@@ -1539,18 +1597,19 @@ fn gather(
     objects: &[Frame],
     outline: Option<&[ExPolygon]>,
     known: &Known<'_>,
-) -> Vec<(LayerSeams, Vec<usize>)> {
+) -> Result<Vec<(LayerSeams, Vec<usize>)>, GcodeError> {
     let Known {
         seen,
         joints,
         painted,
+        cuts,
     } = *known;
     let mut found: Vec<(LayerSeams, Vec<usize>)> = objects
         .iter()
         .map(|_| (LayerSeams::default(), Vec::new()))
         .collect();
     let Some(layer) = parts.first() else {
-        return found;
+        return Ok(found);
     };
     let outer = |wall: &&ExtrusionLoop| wall.depth == 0 && wall.polygon.points.len() >= 3;
     // Which object each outer wall is of, and in how many materials
@@ -1608,9 +1667,18 @@ fn gather(
                     }
                 })
                 .collect();
-            let ring: Vec<(i64, i64)> = (order.iter())
+            let mut ring: Vec<(i64, i64)> = (order.iter())
                 .map(|&corner| (points[corner].x - centre.x, points[corner].y - centre.y))
                 .collect();
+            // Parts that place seams give the wall points of its own.
+            let mut settled = Settled::default();
+            if let Some(cuts) = &cuts[object] {
+                let mut wall = ring.iter().map(|&(x, y)| Point2 { x, y }).collect();
+                settled = settle(&mut wall, cuts)?;
+                seams.troubles = seams.troubles.or(cuts.troubles()).or(settled.troubles);
+                ring = wall.iter().map(|at| (at.x, at.y)).collect();
+            }
+            let count = ring.len();
             let lengths: Vec<f32> = (0..count)
                 .map(|at| {
                     let (a, b) = (ring[at], ring[(at + 1) % count]);
@@ -1634,12 +1702,11 @@ fn gather(
             // edge far from its ends, a place every fifth of a mm
             // (`process_perimeter_polygon`, which oversamples such an
             // edge as it does one near painted seams).
-            let corners: Vec<[f32; 3]> = (order.iter())
-                .map(|&corner| {
-                    let [x, y] = centred(points[corner], centre);
-                    [x, y, z]
-                })
-                .collect();
+            let place = |(x, y): (i64, i64)| {
+                let [x, y] = [x, y].map(|at| (at as f64 * 1e-6) as f32);
+                [x, y, z]
+            };
+            let corners: Vec<[f32; 3]> = ring.iter().map(|&at| place(at)).collect();
             let mut places: Vec<([f32; 3], usize, f32)> = Vec::with_capacity(count);
             for (at, &position) in corners.iter().enumerate() {
                 // A hole was turned about to be measured.
@@ -1747,7 +1814,35 @@ fn gather(
                     central_enforcer: false,
                 });
             }
-            mark_central_enforcer(&mut seams.points[start..]);
+            // What the parts say of a stretch goes over what is painted, and
+            // a place pinned over everything
+            // (`apply_weak_modifiers_to_perimeter`).
+            let laid = &mut seams.points[start..];
+            for hint in &settled.hints {
+                let said = match hint.kind {
+                    PreciseSeam::Enforced => Paint::Enforced,
+                    PreciseSeam::Blocked => Paint::Blocked,
+                    _ => Paint::Neutral,
+                };
+                let is = |at: usize, end: Point2| laid[at].position == place((end.x, end.y));
+                for at in within(laid.len(), hint, is) {
+                    laid[at].paint = said;
+                }
+            }
+            mark_central_enforcer(laid);
+            let pinned = settled.pinned.and_then(|pinned| {
+                let pinned = place((pinned.x, pinned.y));
+                let at = laid.iter().position(|point| point.position == pinned)?;
+                for (index, point) in laid.iter_mut().enumerate() {
+                    point.paint = if index == at {
+                        Paint::Enforced
+                    } else {
+                        Paint::Blocked
+                    };
+                    point.central_enforcer = index == at;
+                }
+                Some(start + at)
+            });
             if joints.is_some() {
                 mark_part_joint_centres(&mut seams.points[start..]);
             }
@@ -1757,6 +1852,7 @@ fn gather(
                 seam: start,
                 flow_width,
                 finalized: None,
+                pinned,
             });
             addresses.push(address(wall));
         }
@@ -1764,7 +1860,7 @@ fn gather(
     for (seams, _) in &mut found {
         seams.grid = Grid::new(&seams.points);
     }
-    found
+    Ok(found)
 }
 
 #[cfg(test)]

@@ -455,6 +455,7 @@ dependencies = [
  "edge-geom",
  "edge-infill",
  "edge-medial",
+ "edge-mesh",
  "edge-perimeter",
  "edge-slice",
  "edge-template",

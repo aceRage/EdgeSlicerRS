@@ -3791,9 +3791,29 @@ and paint made with the desktop app's painting tools goes into the model
 aligned position would have can be painted on an object
 (`Sliced::planned_seams`, `seam_paint`), the app's "Auto-paint seam".
 
-Not done in G-code: seams put by Precise Seam parts (read as helpers,
-not printed, with a note). A template that needs a variable not
-provided stops the export with the variable's name.
+Parts that place seams are followed (Precise Seam, 2026-12-24;
+`crates/edge-gcode/src/precise_seam.rs`, from GCode/PreciseSeam.cpp).
+Such a part is not printed: where it cuts an outer wall it pins the seam
+to the middle, the beginning or the end of the stretch in it ("Center",
+"Left", "Right"), at any `seam_position`, or says of the stretch that
+seams are wanted in it, kept out or neither, over what is painted. On 15
+plates of blocks, posts and tubes on the U1 with every kind, at every
+position but `nearest`, on a raft, turned and stretched, one object after
+another, with scarf seams and with both kinds of walls, all 3990 outer
+walls start within 0.02 mm of the reference's. Before, on the two of those
+plates looked at, none did on the eleven objects whose seam a part moves.
+At `nearest` 238 of 240 walls of the blocks do and 233 of 300 of the posts
+and tubes; without such parts that position differs more (129 of 270).
+As there, one
+stretch of a wall counts where a part goes right through the body, and a
+part that is hollow at some height or holds a whole wall is passed over
+there; the file says so in the reference's words. Which stretch that is
+where several have as many corners is the longest here, and there the
+one its clipping library lists first. The desktop app shows such parts of
+a project and slices with them, but makes only "Center" ones.
+
+Not done in G-code: a template that needs a variable not provided stops
+the export with the variable's name.
 
 - Preview pictures: the ones a printer's screen shows, in the G-code
   itself, are those its preset asks for (`thumbnails`,
