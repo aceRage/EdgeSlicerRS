@@ -172,6 +172,93 @@ pub(crate) fn closest_on_triangle(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> [f64
 /// side; the tree is the same either way.
 const SIDE_BY_SIDE: usize = 1 << 13;
 
+/// The bins the places a node may be parted at are weighed by.
+const BINS: usize = 16;
+
+/// How deep a node may be parted where that is cheapest; from there on it
+/// is halved, so a tree of all the triangles a `u32` can count is no deeper
+/// than the 64 places its walks keep.
+const PARTED: usize = 32;
+
+/// Puts first the triangles that go in the first of a node's two halves,
+/// and says how many: parted across the axis and at the place where the
+/// boxes round the two, each by how many it holds, have the least surface,
+/// as that is how often a ray has to look in them. `low` and `high` are the
+/// least and greatest of the triangles' middles.
+fn parted(
+    order: &mut [u32],
+    boxes: &[([f64; 3], [f64; 3])],
+    low: [f64; 3],
+    high: [f64; 3],
+    depth: usize,
+) -> usize {
+    let key = |triangle: u32, axis: usize| {
+        let (least, most) = boxes[triangle as usize];
+        least[axis] + most[axis]
+    };
+    let bin = |triangle: u32, axis: usize| {
+        let share = (key(triangle, axis) - low[axis]) / (high[axis] - low[axis]);
+        ((share * BINS as f64) as usize).min(BINS - 1)
+    };
+    type Held = (usize, [f64; 3], [f64; 3]);
+    let nothing: Held = (0, [f64::MAX; 3], [f64::MIN; 3]);
+    let with = |a: Held, b: Held| -> Held {
+        (
+            a.0 + b.0,
+            std::array::from_fn(|axis| a.1[axis].min(b.1[axis])),
+            std::array::from_fn(|axis| a.2[axis].max(b.2[axis])),
+        )
+    };
+    let cost = |(count, min, max): Held| {
+        let [x, y, z] = std::array::from_fn(|axis| max[axis] - min[axis]);
+        count as f64 * (x * y + y * z + z * x)
+    };
+    let mut best: Option<(f64, usize, usize)> = None;
+    for axis in (0..3).filter(|&axis| depth < PARTED && high[axis] > low[axis]) {
+        let mut bins = [nothing; BINS];
+        for &triangle in order.iter() {
+            let (least, most) = boxes[triangle as usize];
+            let to = &mut bins[bin(triangle, axis)];
+            *to = with(*to, (1, least, most));
+        }
+        let mut after = [nothing; BINS + 1];
+        for at in (0..BINS).rev() {
+            after[at] = with(after[at + 1], bins[at]);
+        }
+        let mut before = nothing;
+        for at in 1..BINS {
+            before = with(before, bins[at - 1]);
+            if before.0 == 0 || after[at].0 == 0 {
+                continue;
+            }
+            let cost = cost(before) + cost(after[at]);
+            if best.is_none_or(|(least, _, _)| cost < least) {
+                best = Some((cost, axis, at));
+            }
+        }
+    }
+    if let Some((_, axis, at)) = best {
+        let (first, second): (Vec<u32>, Vec<u32>) =
+            (order.iter()).partition(|&&triangle| bin(triangle, axis) < at);
+        order[..first.len()].copy_from_slice(&first);
+        order[first.len()..].copy_from_slice(&second);
+        return first.len();
+    }
+    // Halved across the axis the triangles' middles spread furthest along.
+    let axis = (0..3)
+        .max_by(|&a, &b| {
+            (high[a] - low[a])
+                .total_cmp(&(high[b] - low[b]))
+                .then(b.cmp(&a))
+        })
+        .unwrap_or(0);
+    let half = order.len() / 2;
+    order.select_nth_unstable_by(half, |&a, &b| {
+        key(a, axis).total_cmp(&key(b, axis)).then(a.cmp(&b))
+    });
+    half
+}
+
 /// Makes the node of `order` (the triangles from `from` on in the tree's
 /// order) and all beneath it at the end of `nodes`, the first child
 /// straight after its parent and then the second's; gives its place.
@@ -181,6 +268,7 @@ fn grow(
     from: usize,
     boxes: &[([f64; 3], [f64; 3])],
     side_by_side: usize,
+    depth: usize,
 ) -> usize {
     let (mut min, mut max) = ([f64::MAX; 3], [f64::MIN; 3]);
     let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
@@ -204,21 +292,7 @@ fn grow(
     if order.len() <= LEAF {
         return here;
     }
-    // Halved across the axis the triangles' middles spread furthest
-    // along.
-    let axis = (0..3)
-        .max_by(|&a, &b| {
-            (high[a] - low[a])
-                .total_cmp(&(high[b] - low[b]))
-                .then(b.cmp(&a))
-        })
-        .unwrap_or(0);
-    let half = order.len() / 2;
-    let key = |triangle: &u32| {
-        let (least, most) = boxes[*triangle as usize];
-        least[axis] + most[axis]
-    };
-    order.select_nth_unstable_by(half, |a, b| key(a).total_cmp(&key(b)).then(a.cmp(b)));
+    let half = parted(order, boxes, low, high, depth);
     let large = order.len() > side_by_side;
     let (first, second) = order.split_at_mut(half);
     let second = if large {
@@ -227,12 +301,19 @@ fn grow(
         let (mut made_first, mut made_second) = rayon::join(
             || {
                 let mut made = Vec::new();
-                grow(&mut made, first, from, boxes, side_by_side);
+                grow(&mut made, first, from, boxes, side_by_side, depth + 1);
                 made
             },
             || {
                 let mut made = Vec::new();
-                grow(&mut made, second, from + half, boxes, side_by_side);
+                grow(
+                    &mut made,
+                    second,
+                    from + half,
+                    boxes,
+                    side_by_side,
+                    depth + 1,
+                );
                 made
             },
         );
@@ -248,8 +329,8 @@ fn grow(
         nodes.append(&mut made_second);
         second
     } else {
-        grow(nodes, first, from, boxes, side_by_side);
-        grow(nodes, second, from + half, boxes, side_by_side)
+        grow(nodes, first, from, boxes, side_by_side, depth + 1);
+        grow(nodes, second, from + half, boxes, side_by_side, depth + 1)
     };
     nodes[here].at = second as u32;
     nodes[here].count = 0;
@@ -400,7 +481,7 @@ impl Bvh {
             })
             .collect();
         let mut order = std::mem::take(&mut bvh.order);
-        grow(&mut bvh.nodes, &mut order, 0, &boxes, side_by_side);
+        grow(&mut bvh.nodes, &mut order, 0, &boxes, side_by_side, 0);
         bvh.corners = order
             .iter()
             .map(|&triangle| [0, 1, 2].map(|which| corner(mesh, triangle, which)))
@@ -410,35 +491,29 @@ impl Bvh {
         bvh
     }
 
-    /// Whether a ray reaches a box before `far`
-    /// (`ray_box_intersect_invdir`).
-    fn reaches(node: &Node, origin: [f64; 3], inverse: [f64; 3], far: f64) -> bool {
+    /// Where a ray comes into a box, if it does before `far` and does not
+    /// have it all behind it (`ray_box_intersect_invdir`).
+    fn entered(node: &Node, origin: [f64; 3], inverse: [f64; 3], far: f64) -> Option<f64> {
         let (mut nearest, mut furthest) = (f64::NEG_INFINITY, f64::INFINITY);
         for axis in 0..3 {
-            let (mut enter, mut leave) = (
-                (node.min[axis] - origin[axis]) * inverse[axis],
-                (node.max[axis] - origin[axis]) * inverse[axis],
-            );
-            if inverse[axis] < 0.0 {
-                std::mem::swap(&mut enter, &mut leave);
-            }
+            let (low, high) = if inverse[axis] < 0.0 {
+                (node.max[axis], node.min[axis])
+            } else {
+                (node.min[axis], node.max[axis])
+            };
             // A ray along a face of the box gives 0 times infinity,
-            // which is no number: such a face rules nothing out.
-            if enter > nearest {
-                nearest = enter;
-            }
-            if leave < furthest {
-                furthest = leave;
-            }
-            if nearest > furthest {
-                return false;
-            }
+            // which is no number: such a face rules nothing out, as `max`
+            // and `min` give the other one then.
+            nearest = nearest.max((low - origin[axis]) * inverse[axis]);
+            furthest = furthest.min((high - origin[axis]) * inverse[axis]);
         }
-        nearest < far && furthest > 0.0
+        (nearest <= furthest && nearest < far && furthest > 0.0).then_some(nearest)
     }
 
     /// Every triangle a ray meets ahead of its origin, as they are come
-    /// to in the tree.
+    /// upon: `found` is given each and says how far to look from then on.
+    /// Of two boxes the one the ray comes into first is looked in first,
+    /// so that what it meets there rules out most of the other.
     fn each_hit(
         &self,
         origin: [f64; 3],
@@ -446,26 +521,41 @@ impl Bvh {
         reach: f64,
         mut found: impl FnMut(Hit) -> f64,
     ) {
-        if self.nodes.is_empty() {
-            return;
-        }
         let inverse = direction.map(|d| 1.0 / d);
         let mut far = reach;
-        // The tree halves its triangles at every node, so it is no
-        // deeper than the bits of a count of them.
-        let mut stack = [0usize; 64];
-        let mut held = 1;
-        while held > 0 {
-            held -= 1;
-            let at = stack[held];
-            let node = &self.nodes[at];
-            if !Self::reaches(node, origin, inverse, far) {
+        let entered = |at: usize, far: f64| {
+            let node = self.nodes.get(at)?;
+            Self::entered(node, origin, inverse, far).map(|nearest| (at, nearest))
+        };
+        // No deeper than the tree, see `PARTED`.
+        let mut stack = [(0usize, 0.0f64); 64];
+        let mut held = 0;
+        let mut next = entered(0, far);
+        loop {
+            let Some((at, _)) = next else {
+                // What is left was put by when less was known.
+                if held == 0 {
+                    return;
+                }
+                held -= 1;
+                next = Some(stack[held]).filter(|(_, nearest)| *nearest < far);
                 continue;
-            }
+            };
+            let node = &self.nodes[at];
             if node.count == 0 {
-                stack[held] = node.at as usize;
-                stack[held + 1] = at + 1;
-                held += 2;
+                next = match (entered(at + 1, far), entered(node.at as usize, far)) {
+                    (Some(first), Some(second)) => {
+                        let (near, other) = if second.1 < first.1 {
+                            (second, first)
+                        } else {
+                            (first, second)
+                        };
+                        stack[held] = other;
+                        held += 1;
+                        Some(near)
+                    }
+                    (first, second) => first.or(second),
+                };
                 continue;
             }
             let from = node.at as usize;
@@ -480,6 +570,7 @@ impl Bvh {
                     });
                 }
             }
+            next = None;
         }
     }
 
@@ -788,5 +879,38 @@ mod tests {
             met += usize::from(hit.is_some());
         }
         assert!(met > 2000, "{met}");
+    }
+
+    /// Triangles each half as far along as the one before are parted from
+    /// the rest one by one, and still the tree is no deeper than its walks
+    /// have room for.
+    #[test]
+    fn a_lopsided_mesh_makes_no_deeper_a_tree_than_is_walked() {
+        let mut mesh = Triangles::default();
+        for at in 0..120i32 {
+            let x = 2.0f32.powi(60 - at);
+            let first = mesh.vertices.len() as u32;
+            (mesh.vertices).extend([[x, 0.0, 0.0], [x * 1.1, 0.0, 0.0], [x, x * 0.1, 0.0]]);
+            mesh.indices.push([first, first + 1, first + 2]);
+        }
+        let bvh = Bvh::new(&mesh);
+        fn depth(nodes: &[Node], at: usize) -> usize {
+            if nodes[at].count > 0 {
+                return 1;
+            }
+            1 + depth(nodes, at + 1).max(depth(nodes, nodes[at].at as usize))
+        }
+        let deep = depth(&bvh.nodes, 0);
+        assert!((PARTED..=PARTED + 8).contains(&deep), "{deep}");
+        for (triangle, corners) in mesh.indices.iter().enumerate() {
+            let [x, y, _] = mesh.vertices[corners[0] as usize].map(f64::from);
+            let (x, y) = (x * 1.01, y + x * 0.01);
+            let hit = bvh.first_hit(&mesh, [x, y, 1.0], [0.0, 0.0, -1.0]);
+            let small = x < 0.01;
+            assert!(
+                small || hit.unwrap().triangle == triangle as u32,
+                "{triangle}"
+            );
+        }
     }
 }
