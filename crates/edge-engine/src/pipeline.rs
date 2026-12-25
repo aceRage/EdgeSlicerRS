@@ -3823,7 +3823,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
         let started = Instant::now();
         // Support enforcers and blockers, and supports painted on.
-        let annotations = if support.enabled
+        let mut annotations = if support.enabled
             && own.iter().any(|object| {
                 !object.support_paint.is_empty()
                     || (object.volumes.iter()).any(|volume| {
@@ -3838,6 +3838,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             crate::regions::Annotated::default()
         };
+        annotations
+            .by_object
+            .resize_with(places.len().max(1), Default::default);
+        for (at, annotations) in annotations.by_object.iter_mut().enumerate() {
+            annotations.printed_in =
+                filaments_of_one(settings, &own, (places, at), bodies, painted);
+        }
         if support.enabled
             && support.style.is_tree()
             && own.iter().any(crate::regions::paints_a_wall)
@@ -10796,6 +10803,24 @@ fn object_filaments<'a>(
     all
 }
 
+/// The same of the object at one of `places` alone, or of all there is where
+/// there are not several.
+fn filaments_of_one(
+    settings: &Settings,
+    own: &[crate::OwnObject],
+    (places, at): (&[usize], usize),
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    let its = |object: Option<usize>| places.len() < 2 || object == places.get(at).copied();
+    object_filaments(
+        settings,
+        own,
+        bodies.iter().filter(|body| its(body.object)),
+        painted.iter().filter(|painted| its(painted.object)),
+    )
+}
+
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
     crate::mixed::loaded_of(
@@ -11509,12 +11534,17 @@ mod tests {
             ));
             let lone = crate::load::lone(std::path::Path::new("part.3mf"), solid).unwrap();
             let mut body = lone.bodies.into_iter().next().unwrap();
-            (body.object, body.filament) = (Some(object), filament);
+            (body.object, body.filament, body.given) = (Some(object), filament, true);
             body
         };
         let bodies = [part(0, 1, 0.0), part(1, 2, 0.0), part(1, 3, 5.0)];
         assert_eq!(on_the_bed(&bodies, 0, 0.2, &plate), ["PLA"]);
         assert_eq!(on_the_bed(&bodies, 1, 0.2, &plate), ["PETG"]);
+        // And its supports are told what it itself is printed in.
+        let of = |at| filaments_of_one(&plate, &[], (&[0, 1], at), &bodies, &[]);
+        assert_eq!([of(0), of(1)], [vec![1], vec![2, 3]]);
+        let all = filaments_of_one(&plate, &[], (&[0], 0), &bodies, &[]);
+        assert_eq!(all, [1, 2, 3]);
     }
 
     /// A block from 1.6 to 7 mm up, centred on itself in single precision as

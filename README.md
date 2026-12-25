@@ -2253,6 +2253,10 @@ Known gap: typed settings (values are text until a stage needs them).
     the reference does, and lays the lines within it on past its edge.
     With `top_z_overrides_xy_distance` the gap beside a column is no more
     than the one over it (0.2 mm at least).
+    Where the body and the dense layers have a filament each, a foot or a
+    top that no dense layers are asked for is laid by itself, in the body's
+    filament, and else as part of the body; but on a plate of several
+    nozzle sizes always as part of it.
     `support_expansion` grows it in steps that stop at the part's walls,
     the dense layers staying under the part, and with
     `support_on_build_plate_only` an enforcer over the part holds nothing
@@ -2306,7 +2310,10 @@ Known gap: typed settings (values are text until a stage needs them).
     layers over and under them, walls and, in the wide columns
     `tree_hybrid` puts under big overhangs, a fill. The gap over them is
     as many whole layers as `support_top_z_distance` takes: two at 0.12 mm
-    layers and three at 0.08 for the 0.2 mm of the presets. They follow
+    layers and three at 0.08 for the 0.2 mm of the presets. The one under
+    them, over what of the part they stand on, is the nearest number of
+    whole layers (`support_bottom_z_distance`), as for every kind of
+    support: one at 0.16 mm layers, where it was two (2026-12-25). They follow
     `tree_support_branch_angle`, `_diameter` and `_distance`,
     `tree_support_auto_brim`, `tree_support_brim_width` and
     `support_base_pattern` (below), and stand on a raft of their own kind.
@@ -2320,7 +2327,9 @@ Known gap: typed settings (values are text until a stage needs them).
     the wide columns of `tree_hybrid`, and hollow walls for other trees;
     "rectilinear" and "honeycomb" do for every kind; "rectilinear-grid"
     turns the lines a quarter from layer to layer in normal supports and
-    organic trees; "hollow" is for trees and "lightning" (branches under
+    organic trees, every layer of the support counted, the one on the bed
+    and the dense ones too (since 2026-12-25; it ran the other way before);
+    "hollow" is for trees and "lightning" (branches under
     the dense layers and wherever a body ends) for the older tree styles.
     Where a kind does not have the pattern it gets straight lines and a
     note, as in the reference. Filament of the bodies in mm, this engine /

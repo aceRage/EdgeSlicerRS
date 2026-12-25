@@ -516,9 +516,15 @@ fn toolpaths(
         levels,
     } = *plan;
     let count = layers.base.len();
-    let under = crate::bodies_under(count, |layer| {
-        !layers.base[layer].is_empty()
-            || levels.is_some_and(|levels| !levels[layer].slab.areas.is_empty())
+    let under = crate::layers_under(count, |layer| {
+        layer < job.raft_layers()
+            || !layers.base[layer].is_empty()
+            || levels.is_some_and(|levels| levels[layer].is_laid())
+            || (layers.dense.iter()).any(|own| {
+                [&own.interfaces, &own.bottom_interfaces, &own.contacts]
+                    .into_iter()
+                    .any(|of| !of[layer].is_empty())
+            })
     });
     // Hollow branches, or an outline filled as the pattern asks (one wall
     // then, whatever `tree_support_wall_count` is, in the reference too).

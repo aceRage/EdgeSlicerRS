@@ -101,6 +101,9 @@ pub struct SupportSettings {
     /// `support_interface_filament`).
     pub filament: usize,
     pub interface_filament: usize,
+    /// Whether the two are not one. Found where supports are made, from what
+    /// the part is printed in ([`crate::Annotations::printed_in`]).
+    pub two_filaments: bool,
     /// The dense layers under the topmost woven into the body
     /// (`support_interface_interlock`).
     pub interlock: Option<crate::Interlock>,
@@ -200,6 +203,7 @@ impl Default for SupportSettings {
             interface_loops: false,
             filament: 0,
             interface_filament: 0,
+            two_filaments: false,
             interlock: None,
             interface_bottom_layers: 0,
             bottom_interface_spacing: 0.5,
@@ -470,6 +474,7 @@ impl SupportSettings {
             interface_loops: flag("support_interface_loop_pattern", defaults.interface_loops)?,
             filament: count("support_filament", defaults.filament)?,
             interface_filament: count("support_interface_filament", defaults.interface_filament)?,
+            two_filaments: false,
             interlock,
             interface_bottom_layers: bottom_layers,
             bottom_interface_spacing: number(
@@ -600,6 +605,20 @@ impl SupportSettings {
                         && !self.critical_regions_only
                 }
             })
+    }
+
+    /// With what the object itself is printed in, filaments from 1, which is
+    /// what a support's filament of 0 comes to where it is only one
+    /// (SupportParameters.hpp, `can_merge_support_regions`).
+    ///
+    /// Not as the reference, which counts the object's from 0 there and the
+    /// support's from 1, so that it takes the filament before for the same.
+    pub(crate) fn printed_in(&mut self, object: &[usize]) {
+        let own = |filament: usize| match (filament, object) {
+            (0, [only]) => *only,
+            _ => filament,
+        };
+        self.two_filaments = own(self.filament) != own(self.interface_filament);
     }
 
     /// Has `lines`, dense ones, laid in the filament of these settings.

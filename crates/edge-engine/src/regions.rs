@@ -2592,6 +2592,7 @@ pub(crate) fn support_annotations(
         blocking_volumes: vec![Vec::new(); planes.len()],
         groups: Vec::new(),
         size: None,
+        printed_in: Vec::new(),
     };
     let mut found = Annotated {
         by_object: vec![none.clone(); places.len().max(1)],

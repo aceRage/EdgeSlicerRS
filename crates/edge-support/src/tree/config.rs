@@ -81,7 +81,10 @@ impl TreeConfig {
         let zero_top = top_gap == 0.0 && s.interface_top_layers > 0;
         let mut xy_distance = whole(s.xy_distance);
         if s.top_z_overrides_xy {
-            xy_distance = xy_distance.min(whole(top_gap).max(whole(0.2)));
+            // The gap over it as it is left, in whole layers (Slicing.cpp,
+            // `gap_support_object`).
+            let left = whole(job.gap_above as f64 * job.layer_height);
+            xy_distance = xy_distance.min(left.max(whole(0.2)));
         }
         let xy_overhang = xy_distance.min(whole(0.5 * f64::from(external_perimeter_width as f32)));
         let mut xy_min_distance = xy_distance.min(xy_overhang);
@@ -219,6 +222,31 @@ mod tests {
     use super::*;
     use crate::SupportSettings;
     use edge_geom::unscaled;
+
+    /// `support_xy_distance`: no more than the gap over it, in whole layers.
+    #[test]
+    fn the_gap_beside_a_branch_goes_by_the_one_left_over_it() {
+        let settings = SupportSettings {
+            xy_distance: 0.5,
+            top_z_distance: 0.2,
+            top_z_overrides_xy: true,
+            ..SupportSettings::default()
+        };
+        let job = Job {
+            slices: &[],
+            first_layer_height: 0.2,
+            layer_height: 0.28,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            bed: None,
+            annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
+            nozzles: None,
+        };
+        let config = TreeConfig::new(&job).unwrap();
+        assert_eq!(config.xy_distance, scaled(0.28));
+    }
 
     #[test]
     fn a_branch_grows_as_the_reference_has_it() {

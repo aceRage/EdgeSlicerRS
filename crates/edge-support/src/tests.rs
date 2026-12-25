@@ -819,6 +819,74 @@ fn a_grid_is_lines_that_turn_from_layer_to_layer() {
     assert_eq!(along(Pattern::Grid, 20), along(Pattern::Grid, 22));
 }
 
+/// SupportCommon.cpp `generate_support_toolpaths`, `support_layer_id`: the
+/// layers a grid turns by are all that a support has, the one on the bed and
+/// dense ones too.
+#[test]
+fn a_grid_begins_to_turn_on_the_bed() {
+    let along = |pattern, settings, layer: usize| {
+        let found = supports(&tall_mushroom(), &filled(pattern, settings));
+        let (mut x, mut y) = (0, 0);
+        for pair in found[layer].iter().flat_map(|path| path.points.windows(2)) {
+            x += (pair[1].x - pair[0].x).abs();
+            y += (pair[1].y - pair[0].y).abs();
+        }
+        x > y
+    };
+    for settings in [on(), tree()] {
+        let lines = along(Pattern::Lines, settings.clone(), 20);
+        assert_eq!(along(Pattern::Grid, settings.clone(), 20), lines);
+        assert_ne!(along(Pattern::Grid, settings, 21), lines);
+    }
+}
+
+/// SupportCommon.cpp `can_merge_support_regions`: a foot that is not dense
+/// is part of the body it is under, but laid by itself where the body and
+/// what is dense have a filament each.
+#[test]
+fn a_foot_in_the_bodys_filament_is_laid_by_itself_beside_another() {
+    let (layers, _) = cap_over_a_slope();
+    let lines = |interface_filament, printed_in: &[usize]| {
+        let settings = SupportSettings {
+            interface_filament,
+            ..on()
+        };
+        let annotations = Annotations {
+            printed_in: printed_in.to_vec(),
+            ..Annotations::default()
+        };
+        (annotated(&layers, &settings, &annotations).iter())
+            .map(|layer| laid(layer, Role::Support))
+            .sum::<f64>()
+    };
+    let one = lines(0, &[1]);
+    assert_eq!(lines(1, &[1]), one);
+    assert_eq!(lines(2, &[2]), one);
+    // Lines that end at the seam between the two turn there on both sides.
+    assert!(lines(2, &[1]) > one + 1.0);
+    // A part in two filaments has its supports in neither for sure.
+    assert!(lines(2, &[1, 2]) > one + 1.0);
+}
+
+/// Slicing.cpp `gap_object_support`: the gap over what a support stands on
+/// is as many whole layers as come nearest, for every kind of support.
+#[test]
+fn the_gap_under_a_support_is_the_nearest_number_of_layers() {
+    for style in [Style::Normal, Style::OlderTree(OlderTree::Hybrid)] {
+        for (bottom_z_distance, lowest) in [(0.09, 5), (0.2, 6), (0.25, 6), (0.32, 7)] {
+            let settings = SupportSettings {
+                style,
+                bottom_z_distance,
+                ..on()
+            };
+            // The plate's top is layer 4.
+            let found = supports(&shelf(), &settings);
+            let first = found.iter().position(|layer| !layer.is_empty());
+            assert_eq!(first, Some(lowest), "{style:?} {bottom_z_distance}");
+        }
+    }
+}
+
 /// SupportParameters.hpp `gap_xy`: the gap beside a support is no more than
 /// the one above it, and never under 0.2 mm, where that one goes first.
 #[test]

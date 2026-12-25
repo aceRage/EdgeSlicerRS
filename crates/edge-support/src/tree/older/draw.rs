@@ -424,7 +424,9 @@ impl Layer<'_> {
     fn over_part(&self, base: Polys, stands: &[Polys]) -> Result<(Polys, Polys), SupportError> {
         let (mut base, mut floors) = (base, Polys::new());
         let heights = &self.rules.heights;
-        let gap = self.job.settings.bottom_z_distance;
+        // Whole layers of it, none where it is less than half of one
+        // (Slicing.cpp, `gap_object_support`).
+        let gap = self.job.gap_below as f64 * self.rules.layer_height;
         let layers = self.job.settings.interface_bottom_layers;
         let dense = layers as f64 * self.rules.layer_height;
         // From the lowest that reaches this layer.

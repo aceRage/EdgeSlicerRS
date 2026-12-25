@@ -478,6 +478,8 @@ pub struct Annotations {
     /// How far the part's model reaches along the bed, which may be further
     /// than any of its layers does (`PrintObject::size`), where known.
     pub size: Option<Point2>,
+    /// The filaments the part itself is printed in, from 1, where known.
+    pub printed_in: Vec<usize>,
 }
 
 impl Annotations {
@@ -570,6 +572,7 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     bridges: Vec::new(),
     groups: Vec::new(),
     size: None,
+    printed_in: Vec::new(),
 };
 
 /// [`generate`], with support enforcers and blockers and parts that have
@@ -649,11 +652,13 @@ pub fn generate_with(
     let annotations = if annotations.is_empty() {
         Annotations {
             size: annotations.size,
+            printed_in: annotations.printed_in.clone(),
             ..Annotations::default()
         }
     } else {
         Annotations {
             size: annotations.size,
+            printed_in: annotations.printed_in.clone(),
             enforcers: shift(&annotations.enforcers),
             blockers: shift(&annotations.blockers),
             blocking_volumes: shift(&annotations.blocking_volumes),
@@ -883,7 +888,8 @@ fn about_origin(
     nozzles: Option<&Nozzles>,
 ) -> Result<Supports, SupportError> {
     let groups = &annotations.groups;
-    let whole = groups::shared(settings, groups);
+    let mut whole = groups::shared(settings, groups);
+    whole.printed_in(&annotations.printed_in);
     let settings = &whole;
     // A support's top sits a whole number of layers under what it holds
     // up, leaving `top_z_distance` of air: an overhang on layer L is met by
@@ -1099,6 +1105,9 @@ struct Made {
     interfaces: Vec<Vec<ExPolygon>>,
     footings: Vec<Vec<ExPolygon>>,
     base: Vec<ExPolygon>,
+    /// Contacts that no dense layers are asked for at, where they are not
+    /// laid as part of the body.
+    alone: Vec<ExPolygon>,
 }
 
 /// The layers with what a larger nozzle lays in one folded together, those
@@ -1488,7 +1497,14 @@ fn normal(
                 }
                 footings.push(foot);
             }
-            if !plain.is_empty() {
+            // Where body and dense layers have a filament each they are laid
+            // by themselves (SupportCommon.cpp `generate_support_toolpaths`,
+            // `can_merge_support_regions`), but on a plate of several nozzle
+            // sizes, whose slabs know nothing of them.
+            let mut alone = Vec::new();
+            if settings.two_filaments && index > 0 && job.nozzles.is_none() {
+                alone = edge_clip::difference(&plain, &interfaces.concat())?;
+            } else if !plain.is_empty() {
                 rest = joined(&[rest, plain].concat())?;
             }
             Ok(Made {
@@ -1498,6 +1514,7 @@ fn normal(
                 footings,
                 // The body on the bed is spread out as it is laid.
                 base: if index == 0 { Vec::new() } else { rest },
+                alone,
             })
         })
         .collect::<Result<_, _>>()?;
@@ -1510,11 +1527,10 @@ fn normal(
         true => made.iter().map(|made| made.area.clone()).collect(),
         false => Vec::new(),
     };
-    let under = bodies_under(count, |index| match &levels {
-        Some(levels) => {
-            !levels[index].body.areas.is_empty() || !levels[index].slab.areas.is_empty()
-        }
-        None => !made[index].base.is_empty(),
+    let under = layers_under(count, |index| match &levels {
+        _ if index < job.raft_layers() => true,
+        Some(levels) => levels[index].is_laid(),
+        None => !made[index].area.is_empty(),
     });
     // How far up what a slab took from a layer can be.
     let loops_reach = (levels.iter().flatten().map(|level| level.dense.down)).max();
@@ -1526,6 +1542,7 @@ fn normal(
                 mut interfaces,
                 mut footings,
                 mut base,
+                alone,
                 ..
             } = made;
             if area.is_empty() {
@@ -1696,6 +1713,17 @@ fn normal(
                 }
                 line.ask(&mut paths[from..]);
             }
+            if !alone.is_empty() {
+                // The body's way, in what dense layers are filled with.
+                let line = job.line(Kind::Body, index, 0, None, None)?;
+                let (flow, angle) = (&line.flow, settings.body_angle(under[index]));
+                let from = paths.len();
+                dense::lay_along(&alone, settings, job.open(flow)?, angle, flow, &mut paths)?;
+                for path in &mut paths[from..] {
+                    path.role = Role::Support;
+                }
+                line.ask(&mut paths[from..]);
+            }
             for (((mut interface, own), dense), tops) in
                 (interfaces.into_iter().zip(&claims.settings).zip(&dense)).zip(&tops)
             {
@@ -1748,8 +1776,10 @@ fn normal(
     Ok((lines, reaching))
 }
 
-/// How many layers with a body, as `has` tells, are under each of `count`.
-fn bodies_under(count: usize, has: impl Fn(usize) -> bool) -> Vec<usize> {
+/// How many layers with anything of a support, as `has` tells, are under
+/// each of `count`, a raft's too: by it a grid's lines turn (SupportCommon.cpp
+/// `generate_support_toolpaths`, `support_layer_id`).
+fn layers_under(count: usize, has: impl Fn(usize) -> bool) -> Vec<usize> {
     let mut under = 0;
     (0..count)
         .map(|index| {

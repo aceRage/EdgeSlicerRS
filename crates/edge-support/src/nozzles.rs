@@ -343,6 +343,21 @@ pub(crate) struct Level {
     pub woven: bool,
 }
 
+impl Level {
+    /// Whether anything of the support is on the layer.
+    pub(crate) fn is_laid(&self) -> bool {
+        [
+            &self.feet,
+            &self.contact,
+            &self.dense,
+            &self.body,
+            &self.slab,
+        ]
+        .into_iter()
+        .any(|piece| !piece.areas.is_empty())
+    }
+}
+
 /// How the stripes of a woven layer are laid.
 pub(crate) struct Stripes {
     /// From one line of the widest nozzle to the next, for both kinds and on
