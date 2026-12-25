@@ -200,6 +200,8 @@ pub struct TowerSettings {
     pub width: f64,
     /// How much plastic a nozzle lays down after a tool change, in mm³.
     pub prime_volume: f64,
+    /// Below 0 it is by the tower's height, up to 8 mm at 100 mm, as Qidi's
+    /// and Flashforge's processes have it.
     pub brim_width: f64,
     pub nozzle_diameter: f64,
     /// The nozzle each filament prints from, counting from 0, where they
@@ -460,7 +462,7 @@ impl TowerSettings {
         let placed = |key: &str, default: f64| -> Result<f64, ConfigError> {
             Ok(settings
                 .floats(key)?
-                .and_then(|values| values.get(plate).or(values.last()).copied().flatten())
+                .and_then(|values| values.get(plate).or(values.first()).copied().flatten())
                 .unwrap_or(default))
         };
         // A speed the process may give as a list, one for each extruder.
@@ -524,7 +526,7 @@ impl TowerSettings {
                         let of = |values: &[Option<f64>]| {
                             values
                                 .get(filament)
-                                .or(values.last())
+                                .or(values.first())
                                 .copied()
                                 .flatten()
                                 .unwrap_or(10.0)
@@ -650,7 +652,7 @@ impl TowerSettings {
             y: placed("wipe_tower_y", defaults.y)?,
             width: number("prime_tower_width", defaults.width)?,
             prime_volume: number("prime_volume", defaults.prime_volume)?,
-            brim_width: number("prime_tower_brim_width", defaults.brim_width)?.max(0.0),
+            brim_width: number("prime_tower_brim_width", defaults.brim_width)?,
             nozzle_diameter: settings
                 .floats("nozzle_diameter")?
                 .and_then(|nozzles| nozzles.first().copied().flatten())
@@ -850,7 +852,7 @@ impl TowerSettings {
     /// (`filament_minimal_purge_on_wipe_tower`).
     pub fn least_purge(&self, new: usize) -> f32 {
         (self.minimal_purge.get(new))
-            .or(self.minimal_purge.last())
+            .or(self.minimal_purge.first())
             .copied()
             .unwrap_or(15.0) as f32
     }
@@ -1041,7 +1043,7 @@ impl TowerSettings {
     /// filament's `filament_ramming_parameters` (WipeTower2.cpp
     /// `set_extruder`), otherwise `ramming_line_width_ratio`.
     fn ram_ratio(&self, old: Option<usize>) -> f64 {
-        old.and_then(|old| self.ram_widths.get(old).or(self.ram_widths.last()))
+        old.and_then(|old| self.ram_widths.get(old).or(self.ram_widths.first()))
             .copied()
             .unwrap_or(self.ram_width)
     }
@@ -2748,6 +2750,12 @@ pub fn plan_changes(
             *deep = banded.layer(layer).0;
         }
     }
+    // WipeTower2.cpp `plan_tower`, WipeTower.cpp `get_auto_brim_by_height`.
+    let brim_width = if settings.brim_width < 0.0 {
+        own_heights[..=last].iter().sum::<f64>().min(100.0) * 0.08
+    } else {
+        settings.brim_width
+    };
     let shape = Shape {
         span,
         blocks: match (timed_depth, &banded) {
@@ -3322,7 +3330,7 @@ pub fn plan_changes(
                     x += toward * 0.5 * length;
                     wipe.go(at(x, y), Some(IRON_SLOW_SPEED));
                     let area = (settings.iron_areas.get(change.filament))
-                        .or(settings.iron_areas.last())
+                        .or(settings.iron_areas.first())
                         .copied()
                         .unwrap_or(4.0);
                     if staggered > 0.0 {
@@ -3579,7 +3587,7 @@ pub fn plan_changes(
         // all of them on the first layer and one fewer each layer above
         // it, from no wider than the chamfer allows.
         let spacing = flow.spacing;
-        let mut loops = ((settings.brim_width + spacing / 2.0) / spacing) as usize;
+        let mut loops = ((brim_width + spacing / 2.0) / spacing) as usize;
         if !finish_slow {
             // The brim does not go on up a tower that has got shallower.
             let as_deep = (blocks - deep[0]).abs() < 1e-9;
@@ -3772,7 +3780,7 @@ pub fn plan_changes(
     // again for it, from the corner of the whole tower's depth.
     if let Some(filament) = changes[last].last().map(|change| change.filament) {
         let rammed = (settings.ramming.get(filament))
-            .or(settings.ramming.last())
+            .or(settings.ramming.first())
             .copied()
             .flatten();
         let needed = settings.single_nozzle || (settings.printer_ramming && rammed.is_some());
@@ -4454,6 +4462,23 @@ mod tests {
         ] {
             assert!((ground - line).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn an_automatic_brim_goes_by_the_tower_s_height() {
+        let width = |brim_width: f64, layers: usize| {
+            let settings = TowerSettings { brim_width, ..on() };
+            let mut changes = vec![0; layers];
+            changes[layers - 1] = 1;
+            let tower = plan(&counts(&changes), &vec![0.2; layers], &settings).unwrap();
+            let [left, _, right, _] = extent(&tower.layers[0].finish);
+            right - left
+        };
+        // 20 mm, 100 mm and 120 mm tall: 1.6 mm of brim, and at most 8.
+        assert_eq!(width(-1.0, 100), width(1.6, 100));
+        assert_eq!(width(-1.0, 500), width(8.0, 500));
+        assert_eq!(width(-1.0, 600), width(8.0, 600));
+        assert!(width(-1.0, 100) > width(0.0, 100) + 2.0);
     }
 
     #[test]
@@ -5382,7 +5407,9 @@ mod tests {
             TowerSettings::from_settings(&Settings::from_json(json).unwrap(), 0).unwrap();
         assert_eq!(settings.ram_widths, [1.2, 1.5]);
         assert_eq!(settings.ram_ratio(Some(0)), 1.2);
-        assert_eq!(settings.ram_ratio(Some(5)), 1.5);
+        assert_eq!(settings.ram_ratio(Some(1)), 1.5);
+        // One the list has no entry for reads the first, as there.
+        assert_eq!(settings.ram_ratio(Some(5)), 1.2);
         assert_eq!(settings.ram_ratio(None), 2.0);
         // Rows planned 2 x 0.8 mm wider than with the ratio of 2: on
         // 45 mm³ and a 35 mm tower that is a row fewer.
