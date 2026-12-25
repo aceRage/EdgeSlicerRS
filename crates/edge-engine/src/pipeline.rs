@@ -1288,6 +1288,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // is sized for it, here, so that slicing, brim, skirt, the prime tower
     // and the G-code all read one height (PrintApply.cpp).
     let mut raised_first_layer = false;
+    let stated_first_layer_height = first_layer_height;
     let mut thin_first_layer = false;
     // What is said of a tower that every nozzle lays at the layer height,
     // unless it turns out to be laid in slabs.
@@ -6229,7 +6230,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             objects.iter().collect()
         };
-        let ground = ground_with(purge_factor);
+        // It does so before a first layer is raised for its nozzle
+        // (PrintApply.cpp), so by the height the project states.
+        let ground = edge_tower::Ground {
+            first_layer_height: stated_first_layer_height,
+            ..ground_with(purge_factor)
+        };
         let obstacles = || -> Result<Vec<Polygon>, edge_clip::ClipError> {
             let mut obstacles = Vec::with_capacity(meshes.len());
             for (index, mesh) in meshes.iter().enumerate() {

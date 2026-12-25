@@ -2834,7 +2834,8 @@ Known gap: typed settings (values are text until a stage needs them).
     the first layer and `prime_tower_acceleration` above it, or
     `default_acceleration` where that is 0. A tower whose saved place no
     longer fits it is moved onto the bed as the reference's command line
-    moves it (`estimate_wipe_tower_polygon`), and said in a note.
+    moves it (`estimate_wipe_tower_polygon`; by the first layer the
+    project states, not one raised for its nozzle), and said in a note.
 - Printer profiles: the machine's start, end and layer-change G-code and the
   filament's start and end G-code are expanded from their templates, with
   every filament-level retraction override applied
