@@ -1099,20 +1099,25 @@ impl Model {
     /// object has "Auto-Drop" off stays at the height it is given.
     fn stand_in_scene(&mut self, bed: Option<&Bed>, copy: u64, scene: Transform) {
         let Some(at) = self.find(copy) else { return };
-        let shape = self.objects[at.0].shape.clone();
         let stood = self.objects[at.0].copies[at.1]
             .reach
             .is_none_or(|[low, _]| low[2] >= SINKING);
         let mut scene = scene;
-        let mut reach = shape.reach(&scene);
-        if let Some([low, _]) = reach
+        if let Some([low, _]) = self.objects[at.0].shape.reach(&scene)
             && self.objects[at.0].auto_drop()
             && (stood || low[2] > SINKING)
             && low[2] != 0.0
         {
             scene = scene.then(&Transform::translation([0.0, 0.0, -low[2]]));
-            reach = shape.reach(&scene);
         }
+        self.stand_just_there(bed, copy, scene);
+    }
+
+    /// Stands a copy where a transform puts it in the scene, over the bed
+    /// or into it too, on the plate it reaches.
+    fn stand_just_there(&mut self, bed: Option<&Bed>, copy: u64, scene: Transform) {
+        let Some(at) = self.find(copy) else { return };
+        let reach = self.objects[at.0].shape.reach(&scene);
         let was = self.plate_of(copy);
         let count = self.plates.len();
         let on = |plate: usize| match (bed, &reach) {

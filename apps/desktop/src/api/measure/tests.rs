@@ -83,7 +83,7 @@ fn a_part_is_picked_measured_and_let_go_of_with_its_object() {
     // Two tops at one height are parallel, nothing between them.
     let is = between(&top, &across);
     assert!(is["between"]["plain"]["length"].as_f64().unwrap().abs() < 1e-3);
-    assert_eq!(is["between"]["points"], false);
+    assert_eq!(is["between"]["points"], Value::Null);
 
     // Deleted, the pick is gone; undone, it is there again.
     ask(
@@ -131,7 +131,7 @@ fn the_second_is_put_on_the_first_in_one_step() {
     };
     // Top on top: the other on its head over the first.
     let made = edit(json!({ "op": "centres" })).unwrap();
-    assert_eq!(made["done"], "RotateThenMoveInMeasure");
+    assert_eq!(made["done"], "Center coincidence");
     let height = |copy: u64| box_of(&session, copy)[1][2];
     // The faces picked are a little under the highest point: what is over
     // the other's reaches into the first.

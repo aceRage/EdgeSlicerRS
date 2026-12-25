@@ -194,6 +194,9 @@ fn another_object_comes_to_the_first() {
     let [low, high] = reach(&round, copies[1]);
     near(low, [35.0, 34.0, 10.0]);
     near(high, [65.0, 46.0, 16.0]);
+    // Into the bed as well, just as it was asked for.
+    let sunk = joined(Join::Apart(-12.0));
+    assert!((reach(&sunk, copies[1])[0][2] + 2.0).abs() < 1e-3);
     // One part with itself is nothing to put together.
     let mut same = model.clone();
     assert!(

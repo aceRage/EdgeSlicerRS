@@ -340,6 +340,12 @@ impl Model {
             self.set_part_transforms(bed, object, &[(second.part, stands.then(&back))])?;
             Ok(false)
         } else {
+            // A turn alone leaves on the bed what stood on it, as every
+            // turn does (GLCanvas3D.cpp `do_rotate`).
+            if matches!(how, Join::Parallel | Join::Flip) {
+                self.set_transforms(bed, &[(second.copy, stands)])?;
+                return Ok(false);
+            }
             self.stand_lifted(bed, second.copy, stands)
         }
     }

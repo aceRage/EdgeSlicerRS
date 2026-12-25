@@ -226,6 +226,9 @@ impl Session {
         let between = first.as_ref().zip(second.as_ref()).map(|(a, b)| {
             let is = measure(&a.1, &b.1);
             let faces = a.1.facing().zip(b.1.facing());
+            // Between vertices and the middles of circles.
+            let points = (a.1.point().zip(b.1.point()))
+                .map(|(from, to)| -> [f64; 3] { std::array::from_fn(|k| to[k] - from[k]) });
             let along = faces
                 .filter(|(a, b)| edge_engine::measure::parallel(a.0, b.0))
                 .map(|(a, b)| edge_engine::measure::in_front(a, b.1));
@@ -245,7 +248,7 @@ impl Session {
                 "one_part": (a.0.copy, a.0.part) == (b.0.copy, b.0.part),
                 "one_copy": a.0.copy == b.0.copy,
                 "faces": faces.is_some(),
-                "points": a.1.point().is_some() && b.1.point().is_some(),
+                "points": points,
                 "parallel": along.is_some(),
                 "apart": along,
             })
@@ -270,6 +273,8 @@ impl Session {
             None => return Err("the project is empty: it has no objects".into()),
         };
         let first = anchor_of(args, "first")?;
+        // The step is named by the button's words, not by the snapshot's
+        // own ("RotateThenMoveInMeasure"), which the reference shows.
         let angle = || number(args, "degrees").map(f64::to_radians);
         let (name, how) = match needed(args, "op")? {
             "scale" => {
@@ -278,19 +283,16 @@ impl Session {
                     .map_err(fail)?;
                 ("Scale", None)
             }
-            "parallel" => ("RotateInMeasure", Some(Join::Parallel)),
-            "centres" => ("RotateThenMoveInMeasure", Some(Join::Centres)),
+            "parallel" => ("Parallel", Some(Join::Parallel)),
+            "centres" => ("Center coincidence", Some(Join::Centres)),
             "fit" => ("Auto-fit", Some(Join::Fit)),
-            "flip" => ("ReverseRotateInMeasure", Some(Join::Flip)),
-            "points" => ("MoveInMeasure", Some(Join::Points)),
-            "spin" => ("Adjust rotation", Some(Join::Spin(angle()?))),
+            "flip" => ("Flip by Face 2", Some(Join::Flip)),
+            "points" => ("Coincide points", Some(Join::Points)),
+            "spin" => ("Rotate (Part)", Some(Join::Spin(angle()?))),
             "orbit" => ("Orbit", Some(Join::Orbit(angle()?))),
-            "along" => ("Adjust offset", Some(Join::Along(number(args, "mm")?))),
-            "apart" => (
-                "SetParallelDistanceInMeasure",
-                Some(Join::Apart(number(args, "mm")?)),
-            ),
-            "axes" => ("MoveInMeasure", Some(Join::Axes(three(args, "to")?))),
+            "along" => ("Offset", Some(Join::Along(number(args, "mm")?))),
+            "apart" => ("Parallel distance", Some(Join::Apart(number(args, "mm")?))),
+            "axes" => ("Distance", Some(Join::Axes(three(args, "to")?))),
             other => return Err(format!("there is no way {other} to put parts together")),
         };
         let mut note = None;

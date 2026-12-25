@@ -56,8 +56,8 @@ impl Model {
         Ok(())
     }
 
-    /// Stands a copy where a tool put it on purpose, over the bed too: its
-    /// object's "Auto-Drop" goes off when it hangs there (Plater.cpp
+    /// Stands a copy just where a tool put it on purpose: into the bed, or
+    /// over it, and then its object's "Auto-Drop" goes off (Plater.cpp
     /// `turn_off_auto_drop_after_lift`). Answers whether it did.
     pub(super) fn stand_lifted(
         &mut self,
@@ -65,6 +65,9 @@ impl Model {
         copy: u64,
         scene: Transform,
     ) -> Result<bool, Failure> {
+        if scene.rows.iter().flatten().any(|value| !value.is_finite()) {
+            return Err(refused("that would put the object out of reach"));
+        }
         let (at, _) = self.copy_at(copy)?;
         let object = &mut self.objects[at];
         let lifted = object.auto_drop()
@@ -72,7 +75,7 @@ impl Model {
         if lifted {
             object.keep_height(true);
         }
-        self.set_transforms(bed, &[(copy, scene)])?;
+        self.stand_just_there(bed, copy, scene);
         Ok(lifted)
     }
 

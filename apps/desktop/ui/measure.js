@@ -127,7 +127,11 @@
         const centre = pick && this.centreOf(pick);
         if (!centre) continue;
         const [cx, cy] = this.edit.toView(frame, centre);
-        if (Math.hypot(cx - x, cy - y) > NEAR) continue;
+        // Drawn small, the thing itself is nearer than its middle from
+        // half way out.
+        const { is } = pick;
+        const out = is.kind === 'circle' ? is.radius : M.length(M.sub(M.scale(M.add(...is.edge), 0.5), centre));
+        if (Math.hypot(cx - x, cy - y) > Math.min(NEAR, out / this.pixel(centre) / 2)) continue;
         return { anchor: { ...pick.anchor, take: 'centre' }, is: { kind: 'point', at: centre, of: pick.is } };
       }
       return null;
@@ -460,16 +464,16 @@
       const { el } = this.host;
       const { between } = this.open;
       if (this.mode === 'point') {
-        if (!between.points || !between.axes) return [];
+        if (!between.points) return [];
         const fields = el('div', { className: 'measure-xyz' });
         // From the first to the second.
-        between.axes.forEach((value, axis) => {
+        between.points.forEach((value, axis) => {
           const input = el('input', { type: 'number', step: '0.1', value: fixed(Prefs.fromMm(value)) });
           input.setAttribute('aria-label', `${t('Distance')} ${'XYZ'[axis]}`);
           input.addEventListener('change', () => {
             const typed = Prefs.toMm(Number(input.value));
             if (input.value === '' || !Number.isFinite(typed)) { input.value = fixed(Prefs.fromMm(value)); return; }
-            this.join('axes', { to: between.axes.map((one, at) => (at === axis ? typed : one)) });
+            this.join('axes', { to: between.points.map((one, at) => (at === axis ? typed : one)) });
           });
           fields.append(el('b', { className: `gl-${'xyz'[axis]}`, textContent: 'XYZ'[axis] }), input);
         });

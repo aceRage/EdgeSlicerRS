@@ -132,6 +132,8 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 
 /* ---- "Measure" and "Assemble" (measure.js) ---- */
 
+/* At the side: what is measured is in the middle. */
+#measure-panel { left: auto; margin-inline: 0; }
 .measure-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-s); }
 .measure-row > .edit-label { flex: 0 0 108px; }
 .measure-row > select { flex: 1; min-width: 0; }
