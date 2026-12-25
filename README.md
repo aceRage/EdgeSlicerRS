@@ -48,6 +48,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
+| `tools/make_odd_plates.py` | Writes plates of odd shapes at random (open, thin, sunk, tiny, touching, mirrored, with modifiers, height ranges and settings of their own) into copies of a project, to compare with the reference on: `OUT_DIR SETTINGS_FROM.3mf FIRST_SEED COUNT`; from seed 1000 on without the kinds the reference is known to get wrong |
 | `tools/make_app.sh` | Builds the desktop app and wraps it in a macOS `.app` that opens with a double click (macOS only) |
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
@@ -346,6 +347,14 @@ Working:
   not printed there either; here the object and the heights are named. The
   corners the reference moves together on reading an STL, up to the mesh's
   shortest edge apart, are left where they are.
+  A binary STL whose count of triangles is 0, -1 or wrong is read by its
+  size, as there; a few bytes after its last triangle are passed over
+  (there the file is refused), a triangle with a corner that is no number
+  is left out, and STL and OBJ lines may end with a carriage return alone.
+  Vertices no triangle uses do not count in a part's size, which there has
+  such a part off the bed or in the air. What a 3MF holds and is not
+  printed is named on opening it: the beams of a lattice, an extension the
+  file says a reader has to know, objects without triangles or flat.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled

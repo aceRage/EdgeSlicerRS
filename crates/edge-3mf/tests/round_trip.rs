@@ -676,3 +676,22 @@ fn parts_that_share_a_mesh_keep_what_is_their_own() {
     };
     assert_eq!(parts(&again), parts(&project));
 }
+
+/// A vertex no triangle uses is no part of an object: counted in its size,
+/// it would have the object off the bed or up in the air.
+#[test]
+fn a_vertex_of_no_triangle_is_not_read() {
+    let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+ <resources><object id="2" type="model"><mesh>
+  <vertices><vertex x="-500" y="0" z="-90"/><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/></vertices>
+  <triangles><triangle v1="1" v2="3" v3="2"/><triangle v1="1" v2="2" v3="4"/><triangle v1="2" v2="3" v3="4"/><triangle v1="1" v2="4" v3="3"/></triangles>
+ </mesh></object></resources>
+ <build><item objectid="2"/></build>
+</model>"#;
+    let read = Project::read(Cursor::new(package(&[("3D/3dmodel.model", model)]))).unwrap();
+    let mesh = &read.objects[0].parts[0].mesh;
+    assert_eq!(mesh.vertices.len(), 4);
+    assert_eq!(mesh.bounds(), Some(([0.0; 3], [1.0; 3])));
+    assert_eq!(mesh.triangles[0], [0, 2, 1]);
+}

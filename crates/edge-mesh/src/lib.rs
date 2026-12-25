@@ -86,6 +86,30 @@ impl Mesh {
             }));
     }
 
+    /// Leaves out the vertices no triangle uses, which would count in
+    /// [`bounds`](Self::bounds) though nothing is printed there. The others
+    /// keep their order.
+    pub fn drop_unused_vertices(&mut self) {
+        let mut used = vec![false; self.vertices.len()];
+        for &corner in self.triangles.as_flattened() {
+            used[corner as usize] = true;
+        }
+        if used.iter().all(|used| *used) {
+            return;
+        }
+        let mut places = vec![0u32; used.len()];
+        let mut kept = 0;
+        for (place, used) in places.iter_mut().zip(&used) {
+            *place = kept;
+            kept += u32::from(*used);
+        }
+        let mut used = used.into_iter();
+        self.vertices.retain(|_| used.next() == Some(true));
+        for corner in self.triangles.as_flattened_mut() {
+            *corner = places[*corner as usize];
+        }
+    }
+
     /// Enclosed volume in mm³; positive when triangles face outward.
     pub fn signed_volume(&self) -> f64 {
         (0..self.triangles.len())

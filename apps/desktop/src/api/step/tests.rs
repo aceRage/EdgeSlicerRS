@@ -164,6 +164,36 @@ fn a_file_that_is_not_closed_is_opened_with_a_word_about_it() {
 }
 
 #[test]
+fn a_project_with_an_object_that_is_not_printed_is_opened_with_a_word_about_it() {
+    use std::io::Write as _;
+
+    let folder = tempfile::tempdir().unwrap();
+    let model = r#"<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" name="drawing" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="9" y="0" z="0"/><vertex x="0" y="9" z="0"/><vertex x="0" y="0" z="9"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="1" v2="2" v3="3"/><triangle v1="2" v2="0" v3="3"/></triangles></mesh></object></resources><build><item objectid="1"/><item objectid="1" transform="1 0 0 0 1 0 0 0 1 30 0 0"/>FLAT</build></model>"#;
+    let flat = r#"<item objectid="2"/>"#;
+    let sheet = r#"<object id="2" name="sheet" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="9" y="0" z="0"/><vertex x="0" y="9" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources>"#;
+    let with = model.replace("FLAT", flat).replace("</resources>", sheet);
+    let session = Arc::new(Session::new(None));
+    for (name, model) in [("solid", model.replace("FLAT", "")), ("flat", with)] {
+        // One path is opened once only.
+        let path = folder.path().join(format!("{name}.3mf"));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("3D/3dmodel.model", options).unwrap();
+        zip.write_all(model.as_bytes()).unwrap();
+        zip.finish().unwrap();
+        let answer = ask(&session, "project_open", json!({ "path": path }));
+        if name == "solid" {
+            assert!(answer["notice"].is_null(), "{answer}");
+            continue;
+        }
+        let notice = &answer["notice"];
+        assert_eq!(notice["title"], "Not everything in this file is printed");
+        let text = notice["text"].as_str().unwrap();
+        assert!(text.starts_with("sheet: it is flat"), "{text}");
+    }
+}
+
+#[test]
 fn names_that_are_not_utf_8_are_told_until_that_is_turned_off() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("names.step");

@@ -1258,6 +1258,8 @@ pub struct Kept {
     /// Entries that are not written back, and why: the slice that was
     /// saved with the project, and names that would reach outside it.
     pub(crate) left: Vec<(String, Left)>,
+    /// What of the file's shapes is not read, in words for a person.
+    pub(crate) unread: Vec<String>,
 }
 
 /// The name of an entry among a project's pictures, in small letters; none
@@ -1291,6 +1293,12 @@ impl Kept {
     /// The settings the file was saved with, as they were written.
     pub fn settings_text(&self) -> Option<&str> {
         self.settings.as_deref()
+    }
+
+    /// What of the file's shapes is not read, in words for a person: a
+    /// lattice's beams, an extension it requires.
+    pub fn unread(&self) -> &[String] {
+        &self.unread
     }
 
     /// The pictures laid on parts and by mixed filaments, each by the SHA-256

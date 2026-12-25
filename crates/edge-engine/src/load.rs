@@ -518,14 +518,64 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         edge_config::filaments::fill_colours(settings);
     }
     let plate = plate_of(path, &project, plate)?;
+    let notes = not_printed(&project);
     Ok(Opened {
         path: path.to_owned(),
         held: Held::Project {
             project: Box::new(project),
             plate,
         },
-        notes: Vec::new(),
+        notes,
     })
+}
+
+/// What a project holds and nothing is printed of, in words for a person:
+/// what of the file is not read ([`edge_3mf::Kept::unread`]), and objects
+/// without triangles or without a thickness, such as a flat drawing or one
+/// scaled to nothing. The reference leaves them out without a word, or, one
+/// scaled to nothing, prints it at its full size (3mf.cpp
+/// `_apply_transform`, "invalid scale value").
+fn not_printed(project: &Project) -> Vec<String> {
+    let mut notes = (project.kept.as_deref()).map_or(Vec::new(), |kept| kept.unread().to_vec());
+    for object in &project.objects {
+        let name = object.name.as_deref().unwrap_or("An object");
+        if notes
+            .iter()
+            .any(|note| note.starts_with(&format!("{name}: ")))
+        {
+            continue;
+        }
+        let Some(copy) = object.instances.iter().find(|copy| copy.printable) else {
+            continue;
+        };
+        let solids = || {
+            (object.parts.iter())
+                .filter(|part| part.kind == PartKind::Normal && !part.mesh.triangles.is_empty())
+        };
+        if solids().next().is_none() {
+            notes.push(format!(
+                "{name}: it has no triangles, so nothing is printed of it."
+            ));
+            continue;
+        }
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for part in solids() {
+            let to_plate = part.transform.then(&copy.transform);
+            for corner in &part.mesh.vertices {
+                let at = to_plate.apply(corner.map(f64::from));
+                for axis in 0..3 {
+                    low[axis] = low[axis].min(at[axis]);
+                    high[axis] = high[axis].max(at[axis]);
+                }
+            }
+        }
+        if (0..3).any(|axis| high[axis] - low[axis] < 1e-4) {
+            notes.push(format!(
+                "{name}: it is flat, without any thickness, so nothing is printed of it."
+            ));
+        }
+    }
+    notes
 }
 
 /// Stands every object of a file that is no project of the reference's on
