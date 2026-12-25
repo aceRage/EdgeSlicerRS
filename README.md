@@ -327,7 +327,7 @@ Working:
   some of its walls turned would be filled; the reference does that to an
   STL as it reads it, and so does this, and slicing does it for any other
   file. Of 104 small files (52 meshes, most of them bad in one way, each as
-  STL and 3MF) filament is within 0.1 % of the reference on 82; on the
+  STL and 3MF) filament is within 0.1 % of the reference on 81; on the
   others the reference loses the part, fills it or moves its corners, but
   for two shells overlapping with one inside out (+0.5 %, sparse infill)
   and a triangle standing by itself, which it takes out of an STL (-1.0 %,
