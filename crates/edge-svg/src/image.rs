@@ -22,7 +22,7 @@
 //! - groups nest to [`MAX_DEPTH`]; NanoSVG loses count from 128 on.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::SvgError;
 use crate::number::{
@@ -86,15 +86,15 @@ pub struct Curves {
 /// One element drawn (`NSVGshape`).
 #[derive(Clone, Debug)]
 pub struct Shape {
-    pub id: Rc<str>,
+    pub id: Arc<str>,
     pub visible: bool,
     pub opacity: f32,
     pub fill: Paint,
     /// The gradient named for the fill, if one was.
-    pub fill_gradient: Rc<str>,
+    pub fill_gradient: Arc<str>,
     pub even_odd: bool,
     pub stroke: Paint,
-    pub stroke_gradient: Rc<str>,
+    pub stroke_gradient: Arc<str>,
     /// In mm, as the dashes.
     pub stroke_width: f32,
     pub dash_offset: f32,
@@ -124,16 +124,16 @@ enum Painted {
 /// What a group hands on to what is in it (`NSVGattrib`).
 #[derive(Clone)]
 struct State {
-    id: Rc<str>,
+    id: Arc<str>,
     matrix: Matrix,
     opacity: f32,
     fill: Painted,
-    fill_gradient: Rc<str>,
+    fill_gradient: Arc<str>,
     stroke: Painted,
-    stroke_gradient: Rc<str>,
+    stroke_gradient: Arc<str>,
     stroke_width: f32,
     dash_offset: f32,
-    dashes: Rc<[f32]>,
+    dashes: Arc<[f32]>,
     join: LineJoin,
     cap: LineCap,
     miter_limit: f32,
@@ -230,7 +230,7 @@ pub fn parse(data: &[u8]) -> Result<Image, SvgError> {
 
 impl Parser {
     fn new() -> Self {
-        let none: Rc<str> = Rc::from("");
+        let none: Arc<str> = Arc::from("");
         Self {
             states: vec![State {
                 id: none.clone(),
@@ -242,7 +242,7 @@ impl Parser {
                 stroke_gradient: none,
                 stroke_width: 1.0,
                 dash_offset: 0.0,
-                dashes: Rc::from([]),
+                dashes: Arc::from([]),
                 join: LineJoin::Miter,
                 cap: LineCap::Butt,
                 miter_limit: 4.0,
@@ -385,7 +385,7 @@ impl Parser {
                 let url = url.trim_start_matches(['"', '\'', ' ']);
                 let url = url.strip_prefix('#').unwrap_or(url);
                 let end = url.find([')', '"', '\'']).unwrap_or(url.len());
-                (Painted::Gradient, Some(Rc::from(&url[..end])))
+                (Painted::Gradient, Some(Arc::from(&url[..end])))
             } else {
                 (Painted::Color, None)
             }
@@ -439,7 +439,7 @@ impl Parser {
                 if dashes.iter().sum::<f32>() <= 1e-6 {
                     dashes.clear();
                 }
-                self.state().dashes = Rc::from(dashes);
+                self.state().dashes = Arc::from(dashes);
             }
             "stroke-dashoffset" => self.state().dash_offset = self.long(value),
             "stroke-linecap" => {
@@ -466,7 +466,7 @@ impl Parser {
                 let state = self.state();
                 state.matrix = then(&own, &state.matrix);
             }
-            "id" => self.state().id = Rc::from(value),
+            "id" => self.state().id = Arc::from(value),
             // Read by NanoSVG and of no use to a shape.
             "fill-opacity" | "stroke-opacity" | "stop-color" | "stop-opacity" | "offset" => {}
             _ => return false,
@@ -599,16 +599,16 @@ impl Parser {
         let paths = std::mem::take(&mut self.paths);
         let state = self.state();
         let scale = average_scale(&state.matrix);
-        let paint = |painted: &Painted, name: &Rc<str>| match painted {
+        let paint = |painted: &Painted, name: &Arc<str>| match painted {
             Painted::No => Paint::None,
             // A gradient of no name is none; a named one's kind is settled
             // in `finish`.
             Painted::Gradient if name.is_empty() => Paint::None,
             Painted::Color | Painted::Gradient => Paint::Color,
         };
-        let gradient = |painted: &Painted, name: &Rc<str>| match painted {
+        let gradient = |painted: &Painted, name: &Arc<str>| match painted {
             Painted::Gradient => name.clone(),
-            _ => Rc::from(""),
+            _ => Arc::from(""),
         };
         let shape = Shape {
             id: state.id.clone(),

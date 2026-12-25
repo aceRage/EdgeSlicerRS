@@ -16,7 +16,10 @@ pub use edge_svg::{SvgError, Unsupported, Warning};
 
 use super::super::{Bed, Model, refused};
 use super::surface::raise_on_surface;
-use super::{Embossed, NewEmboss, PartKind, Surface, UNION_DELTA, UNION_MAX_HEAL, raise};
+use super::{
+    Embossed, NewEmboss, PartKind, Surface, UNION_DELTA, UNION_MAX_HEAL, normalized, raise,
+    transform_of, turn,
+};
 use crate::Failure;
 
 /// The depth a new drawing is raised (GLGizmoSVG.cpp `select_shape`).
@@ -157,6 +160,29 @@ impl Model {
         }))
     }
 
+    /// `frame` turned by `angle` (radians) about its own Z as it stands in
+    /// the scene, its size there kept whatever it is scaled by
+    /// (`do_local_z_rotate`).
+    pub fn emboss_turned(
+        &self,
+        bed: Option<&Bed>,
+        copy: u64,
+        frame: &Transform,
+        angle: f64,
+    ) -> Result<Transform, Failure> {
+        let (scene, _) = self
+            .in_scene(bed, copy)
+            .ok_or_else(|| refused(format!("there is no copy {copy}")))?;
+        let back = scene
+            .inverse()
+            .ok_or_else(|| refused("the object is squashed flat"))?;
+        let mut world = frame.then(&scene);
+        let place = std::mem::replace(&mut world.rows[3], [0.0; 3]);
+        let mut turned = world.then(&transform_of(turn(angle, normalized(world.rows[2]))));
+        turned.rows[3] = place;
+        Ok(turned.then(&back))
+    }
+
     /// Makes an embossed part a mesh like any other ("Bake"): its triangles
     /// stay with what is on them, and what it was made of is let go.
     pub fn bake_emboss(
@@ -180,13 +206,14 @@ impl Model {
         Ok(())
     }
 
-    /// Lets go of where on this computer a drawing's file is ("Forget the
-    /// file path").
-    pub fn forget_svg_path(
+    /// Says where on this computer a drawing's file is, or lets go of it
+    /// ("Forget the file path").
+    pub fn set_svg_path(
         &mut self,
         bed: Option<&Bed>,
         object: u64,
         part: u64,
+        path: Option<String>,
     ) -> Result<(), Failure> {
         let at = self.object_at(object)?;
         let index = self.part_at(at, part)?;
@@ -196,9 +223,37 @@ impl Model {
         };
         self.settle(bed);
         let mut svg = (**svg).clone();
-        svg.shape.svg_path = None;
+        if path.is_some() {
+            // Its entry is named after the new file.
+            svg.shape.svg_path_in_3mf = None;
+        }
+        svg.shape.svg_path = path;
         let mut list = shape.parts.clone();
         list[index].svg = Some(Arc::new(svg));
+        self.reshape(bed, at, list, shape.ids.clone());
+        Ok(())
+    }
+
+    /// Stands an embossed part's own frame ([`Model::emboss_frame`]) at
+    /// `frame`, its mesh as it is with what is painted on it.
+    pub fn move_emboss(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        part: u64,
+        frame: &Transform,
+    ) -> Result<(), Failure> {
+        let was = self.emboss_frame(object, part)?;
+        let at = self.object_at(object)?;
+        let index = self.part_at(at, part)?;
+        let shape = self.objects[at].shape.clone();
+        let back = was
+            .inverse()
+            .ok_or_else(|| refused("the part is squashed flat"))?;
+        self.settle(bed);
+        let mut list = shape.parts.clone();
+        let held = &mut list[index];
+        held.transform = held.transform.then(&back).then(frame);
         self.reshape(bed, at, list, shape.ids.clone());
         Ok(())
     }

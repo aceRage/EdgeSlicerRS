@@ -50,7 +50,7 @@ use edge_engine::{
 use edge_text::{FaceInfo, Font};
 use serde_json::{Value, json};
 
-use super::{File, Session, edit::push_step, i18n::tr, lock, needed, text, whole};
+use super::{File, Session, edit::push_step, i18n::tr, lock, needed, scene::Stage, text, whole};
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 4] = ["text_fonts", "text_font_preview", "text_part", "text_edit"];
@@ -469,7 +469,7 @@ fn style_of(config: &TextConfiguration, depth: f64, use_surface: bool) -> Value 
     })
 }
 
-fn kind_of(name: Option<&str>) -> Result<PartKind, String> {
+pub(super) fn kind_of(name: Option<&str>) -> Result<PartKind, String> {
     Ok(match name {
         None | Some("part") => PartKind::Normal,
         Some("negative") => PartKind::Negative,
@@ -478,7 +478,7 @@ fn kind_of(name: Option<&str>) -> Result<PartKind, String> {
     })
 }
 
-fn kind_name(kind: PartKind) -> &'static str {
+pub(super) fn kind_name(kind: PartKind) -> &'static str {
     match kind {
         PartKind::Negative => "negative",
         PartKind::Modifier => "modifier",
@@ -488,7 +488,7 @@ fn kind_name(kind: PartKind) -> &'static str {
 
 /// Shapes in mm as SVG path data, Y up made Y down, and the box round
 /// them: how a font's sample is drawn in the list.
-fn path_data(shapes: &[edge_geom::ExPolygon], scale: f64) -> (String, [f64; 4]) {
+pub(super) fn path_data(shapes: &[edge_geom::ExPolygon], scale: f64) -> (String, [f64; 4]) {
     use std::fmt::Write as _;
     let mut d = String::new();
     let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
@@ -577,7 +577,7 @@ impl Session {
     /// `frame` is cut from: the one kept when it is of the same parts and
     /// frame, else made and kept. None when the object has no other
     /// printed part that bounds a volume.
-    fn text_surface(
+    pub(super) fn text_surface(
         &self,
         model: &edge_engine::Model,
         object: u64,
@@ -702,7 +702,9 @@ impl Session {
             .position(|id| *id == part)
             .ok_or("there is no such part")?;
         let kind = model.objects()[at].shape().parts()[index].kind;
-        let frame = model.emboss_frame(object, part).map_err(|e| e.to_string())?;
+        let frame = model
+            .emboss_frame(object, part)
+            .map_err(|e| e.to_string())?;
         let angle = emboss::calc_up(&frame, emboss::UP_LIMIT).unwrap_or(0.0);
         let copy = model.objects()[at].copies().first().map(|copy| copy.id());
         let distance = copy.and_then(|copy| {
@@ -903,7 +905,7 @@ impl Session {
                         .map_err(fail)?
                 } else {
                     let mut text = emboss::emboss(fonts, &config, depth, kind).map_err(fail)?;
-                    text.volume.shape.bend = None;
+                    text.volume.shape_mut().bend = None;
                     text
                 };
                 let kind = args.get("kind").map(|_| kind);
@@ -914,6 +916,22 @@ impl Session {
             }
             other => return Err(format!("there is no text edit {other}")),
         };
+        let merge = args.get("merge").and_then(Value::as_bool) == Some(true);
+        self.embossed(&stage, model, name, merge, part, made)
+    }
+
+    /// Puts `model`, changed by the step `name`, in the project's place, a
+    /// step of the history of its own or one with the last, and answers as
+    /// every edit does, with the part and the copy it made.
+    pub(super) fn embossed(
+        &self,
+        stage: &Stage,
+        model: edge_engine::Model,
+        name: &'static str,
+        merge: bool,
+        part: Option<u64>,
+        made: Option<u64>,
+    ) -> Result<Value, String> {
         let next = Arc::new(File::of(model));
         {
             let mut state = lock(&self.state);
@@ -930,7 +948,7 @@ impl Session {
                 return Err("the project changed meanwhile; nothing was done".into());
             }
             let mut before = project.file.replace(next);
-            if args.get("merge").and_then(Value::as_bool) == Some(true) {
+            if merge {
                 project.history.amend(name, &mut before);
             }
             push_step(project, name, before, None);
@@ -943,13 +961,13 @@ impl Session {
 }
 
 /// Whether "Keep up" is on for "Set text to face camera".
-fn text_keep_up(args: &Value) -> bool {
+pub(super) fn text_keep_up(args: &Value) -> bool {
     args.get("keep_up").and_then(Value::as_bool) != Some(false)
 }
 
 /// The frame moved `by` mm along its own Z, as the panel's "From surface"
 /// moves it.
-fn move_along_z(frame: &Transform, by: f64) -> Transform {
+pub(super) fn move_along_z(frame: &Transform, by: f64) -> Transform {
     let z = frame.rows[2];
     let length = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2]).sqrt();
     let mut out = *frame;
@@ -961,7 +979,7 @@ fn move_along_z(frame: &Transform, by: f64) -> Transform {
     out
 }
 
-fn three(args: &Value, key: &str) -> Result<[f64; 3], String> {
+pub(super) fn three(args: &Value, key: &str) -> Result<[f64; 3], String> {
     let list: Vec<f64> = args
         .get(key)
         .and_then(Value::as_array)

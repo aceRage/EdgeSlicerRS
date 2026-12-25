@@ -187,7 +187,7 @@ fn a_drawing_goes_on_a_face_and_into_a_project_and_back() {
     // Made again in its place, with its path let go, then baked: its
     // drawing leaves the project with it.
     again
-        .forget_svg_path(Some(&BED), object_again, ids[2])
+        .set_svg_path(Some(&BED), object_again, ids[2], None)
         .unwrap();
     again.bake_emboss(Some(&BED), object_again, ids[1]).unwrap();
     again.bake_emboss(Some(&BED), object_again, ids[3]).unwrap();
@@ -248,6 +248,18 @@ fn a_drawing_is_made_again_scaled_mirrored_and_off_a_surface() {
         )
         .unwrap();
     assert!(model.svg_of(object, id).unwrap().is_some());
+    // Moved as it is.
+    let mesh = model.objects()[0].shape().parts()[1].mesh.clone();
+    let moved = frame.then(&Transform::translation([1.0, 2.0, 0.0]));
+    model.move_emboss(Some(&BED), object, id, &moved).unwrap();
+    let now = model.emboss_frame(object, id).unwrap();
+    for (a, b) in now.rows.iter().flatten().zip(moved.rows.iter().flatten()) {
+        assert!((a - b).abs() < 1e-9);
+    }
+    assert!(Arc::ptr_eq(
+        &mesh,
+        &model.objects()[0].shape().parts()[1].mesh
+    ));
     // Text is not put where a drawing is, nor the only part made to cut.
     let cube = model.objects()[0].shape().part_ids()[0];
     let made = part(CORNER, 1.0, PartKind::Normal, "corner.svg");
