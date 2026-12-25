@@ -105,6 +105,9 @@ pub struct Loaded {
     /// blocker or enforcer. Their printed parts are among `bodies`, one
     /// body a part, each tagged with its place here.
     pub own: Vec<OwnObject>,
+    /// The project's pictures, by the SHA-256 of their files
+    /// (`crate::picture`).
+    pub pictures: std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>,
 }
 
 /// Who one copy on the plate is, as the reference names and numbers it
@@ -149,6 +152,15 @@ pub struct OwnObject {
     pub support_paint: Vec<(edge_mesh::Triangle, edge_3mf::SeamPaint)>,
 }
 
+/// The corners of a part's mesh by itself, and what takes it to the plate: the
+/// rows of a turn, a scale and a move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedMesh {
+    pub low: [f64; 3],
+    pub high: [f64; 3],
+    pub to_plate: [[f64; 4]; 3],
+}
+
 /// One part of an [`OwnObject`].
 #[derive(Clone, Debug)]
 pub struct OwnVolume {
@@ -167,11 +179,37 @@ pub struct OwnVolume {
     /// The same as the reference cuts it, in its object's frame
     /// ([`edge_mesh::slicing`]); none for a printed part.
     pub cut: Option<edge_mesh::SlicingMesh>,
+    /// Where a printed part's own mesh stands on the plate, for a picture that
+    /// is laid on it (`crate::picture`).
+    pub placed: Option<PlacedMesh>,
 }
 
 /// Whether an object sets anything for itself that slicing has to keep
 /// apart: settings of its own or of a part, a modifier, a height range, a
 /// support blocker or enforcer.
+/// Where a part's mesh stands.
+fn placed_mesh(mesh: &Mesh, to_plate: &edge_mesh::Transform) -> Option<PlacedMesh> {
+    let (low, high) = mesh.bounds()?;
+    let [origin, x, y, z] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        .map(|corner| to_plate.apply(corner));
+    Some(PlacedMesh {
+        low: low.map(f64::from),
+        high: high.map(f64::from),
+        to_plate: std::array::from_fn(|row| {
+            let along = |to: [f64; 3]| to[row] - origin[row];
+            [along(x), along(y), along(z), origin[row]]
+        }),
+    })
+}
+
+/// Whether any mixed filament of the project is laid by a picture: then every
+/// object is sliced part by part, since each part has the picture its own way.
+fn has_picture_row(project: &Project) -> bool {
+    let rows = (project.settings.as_ref())
+        .and_then(|settings| settings.text("mixed_filament_definitions"));
+    rows.is_some_and(|rows| rows.contains(",m3") && rows.contains(",ir"))
+}
+
 fn sets_own(object: &edge_3mf::Object) -> bool {
     !object.settings().is_empty()
         || (object.parts.iter()).any(|part| match part.kind {
@@ -231,6 +269,7 @@ fn unread_on_objects(project: &Project, plate: Option<usize>) -> Vec<String> {
 /// The objects on a plate that set something for themselves, and a body
 /// for each of their printed parts.
 fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<Body>) {
+    let pictured = has_picture_row(project);
     let (mut own, mut bodies) = (Vec::new(), Vec::new());
     let mut place = 0;
     for (object, instance) in project.printed(plate) {
@@ -240,7 +279,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
             continue;
         }
         place += 1;
-        if !sets_own(object) {
+        if !pictured && !sets_own(object) {
             continue;
         }
         let mut negative = Mesh::default();
@@ -297,7 +336,11 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                 ),
                 PartKind::Negative | PartKind::PreciseSeam => continue,
             };
+            let placed = matches!(part.kind, PartKind::Normal | PartKind::Modifier)
+                .then(|| placed_mesh(&part.mesh, &part.transform.then(&instance.transform)))
+                .flatten();
             volumes.push(OwnVolume {
+                placed,
                 kind: part.kind,
                 name: part.name.clone().unwrap_or_default(),
                 filament,
@@ -723,6 +766,7 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
         on_bed: false,
         custom_gcode: None,
         own: Vec::new(),
+        pictures: Default::default(),
     })
 }
 
@@ -743,7 +787,8 @@ pub(crate) fn placed(
         .unwrap_or_default();
     // The objects that set something for themselves are sliced part by
     // part; the rest as they always were.
-    let mut bodies = project.bodies_where(plate, |object| !sets_own(object));
+    let pictured = has_picture_row(project);
+    let mut bodies = project.bodies_where(plate, |object| !pictured && !sets_own(object));
     let (mut own, own_bodies) = own_objects(project, plate);
     bodies.extend(own_bodies);
     let mut painted = project.painted(plate);
@@ -824,6 +869,7 @@ pub(crate) fn placed(
             .get(&plate.map_or(1, |index| project.plates[index].id))
             .cloned(),
         own,
+        pictures: project.pictures(),
     })
 }
 
@@ -1000,6 +1046,10 @@ impl Standing<'_> {
             );
         }
         for object in self.own {
+            for at in (object.volumes.iter_mut()).filter_map(|volume| volume.placed.as_mut()) {
+                at.to_plate[0][3] += x;
+                at.to_plate[1][3] += y;
+            }
             let volumes = object.volumes.iter_mut().map(|volume| &mut volume.mesh);
             shift_meshes(volumes.chain([&mut object.solid]), x, y);
             shift_triangles(object.support_paint.iter_mut().map(|(at, _)| at), x, y);

@@ -130,7 +130,7 @@ pub use grouping::Grouped;
 pub use heatless_bed::{Unheated, unheated};
 pub use job::{BedType, Chosen, Job, Overrides, Sourced, prepare, prepare_noted};
 pub use layering::{ObjectLayers, ProfileEdit};
-pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlateInfo, open};
+pub use load::{InstanceLabel, Loaded, Opened, OwnObject, OwnVolume, PlacedMesh, PlateInfo, open};
 pub use model::SettingChange;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};

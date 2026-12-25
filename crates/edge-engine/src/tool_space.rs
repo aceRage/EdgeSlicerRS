@@ -90,7 +90,12 @@ fn used(loaded: &Loaded, settings: &Settings) -> Result<Vec<usize>, Failure> {
     for body in &loaded.bodies {
         let features = crate::pipeline::body_features(settings, own, body);
         used.extend(features.printed(filled(object_at(body.object))));
-        named.extend(features.used());
+        let own = crate::mixed::used_in(settings, &features);
+        // What a picture leaves bare is in the part's own filament.
+        if own.len() > features.used().len() {
+            used.insert(features.given());
+        }
+        named.extend(own);
         objects.insert(body.object);
     }
     for object in own {
@@ -612,6 +617,7 @@ mod tests {
             filament: Some(1),
             settings: pairs(own),
             volumes: vec![crate::OwnVolume {
+                placed: None,
                 kind: edge_3mf::PartKind::Normal,
                 name: String::new(),
                 filament: None,

@@ -17,7 +17,7 @@ pub const MAX_FLUSH: i32 = 20000;
 
 /// A colour as the reference's `wxColour` reads it: `#RRGGBB`, or
 /// `#RRGGBBAA`; anything else is white.
-fn rgba(colour: &str) -> [u8; 4] {
+pub(crate) fn rgba(colour: &str) -> [u8; 4] {
     let hex = colour.trim().trim_start_matches('#');
     let byte = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
     match hex.len() {

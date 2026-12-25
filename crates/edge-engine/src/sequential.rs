@@ -603,6 +603,7 @@ mod tests {
             identify: object as u32 + 1,
         };
         let loaded = Loaded {
+            pictures: Default::default(),
             bodies: vec![body(&tall), body(&short)],
             painted: Vec::new(),
             fuzzy_painted: Vec::new(),

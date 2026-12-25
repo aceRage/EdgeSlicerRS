@@ -1238,6 +1238,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut fuzzy_painted = loaded.fuzzy_painted;
     let first_layer_sequence = loaded.first_layer_sequence;
     let custom_gcode = loaded.custom_gcode;
+    let picture_files = loaded.pictures;
     let mut own = loaded.own;
     // "Override paint" means something over colour painted alone: on an
     // object without any it would only part the walls at a modifier's
@@ -1895,6 +1896,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         regions.set_apart();
     }
     regions.set_split(thinner.rows().clone());
+    let (pictures, picture_notes) =
+        crate::picture::Pictures::read(&settings, &mixed, &mixed_used, &picture_files);
+    regions.set_pictures(pictures.numbers());
+    remarks.extend(picture_notes);
     if two_nozzles {
         if support_asked {
             regions.set_apart();
@@ -2075,7 +2080,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         volume,
                         own_set,
                     );
-                    regions.key_in(plate_settings, filament, &overrides, body.object)
+                    let on = body.part.map(|part| crate::regions::OnPart {
+                        part,
+                        base: body_features(plate_settings, &own, body).given(),
+                    });
+                    regions.key_for(plate_settings, filament, &overrides, body.object, on)
                 }
                 None if body.given => regions.key_in(
                     plate_settings,
@@ -2744,17 +2753,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let mut own: Vec<usize> = layers
                 .iter()
                 .flat_map(|layer| {
-                    layer
-                        .by_filament
-                        .iter()
-                        .flat_map(|(key, _)| regions.laid(*key).used())
+                    layer.by_filament.iter().flat_map(|(key, _)| {
+                        crate::mixed::used_in(plate_settings, &regions.laid(*key))
+                    })
                 })
                 .collect();
             if own.is_empty() {
                 own = body_keys
                     .iter()
                     .take(1)
-                    .flat_map(|key| regions.laid(*key).used())
+                    .flat_map(|key| crate::mixed::used_in(plate_settings, &regions.laid(*key)))
                     .collect();
             }
             crate::mixed::loaded_of(settings, own)
@@ -3575,7 +3583,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let printed: Vec<crate::support_nozzles::Printed<'_>> = (0..used.len())
                 .map(|slot| crate::support_nozzles::Printed {
                     home: regions_ref.home(keys[slot]),
-                    filaments: regions_ref.features(keys[slot]).used(),
+                    filaments: crate::mixed::used_in(
+                        plate_settings,
+                        &regions_ref.features(keys[slot]),
+                    ),
                     areas: (0..layers.len()).map(|layer| share(slot, layer)).collect(),
                 })
                 .collect();
@@ -4907,6 +4918,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let sublayers = crate::sublayers::Sublayers::new(
             &thinner, &mixed, regions, &keys, &shares, &whole, &cut,
         )?;
+        let keys_now = keys.clone();
         let rises = crate::features::part_out(
             &mut crate::features::Slots {
                 keys: &mut keys,
@@ -4923,6 +4935,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &turns,
             &sublayers,
             &thick,
+            &crate::features::Pictured {
+                regions: (keys_now.iter())
+                    .filter_map(|key| {
+                        let (object, volume) = regions.pictured(*key)?.part;
+                        let part = own.get(object)?.volumes.get(volume)?;
+                        Some((*key, pictures.on(&regions.laid(*key), part)?))
+                    })
+                    .collect(),
+                tops: (0..layers.len())
+                    .map(|index| f64::from(min[2]) + heights.top_of(index))
+                    .collect(),
+            },
         );
         // Every other wall half a layer up, by each region's own setting.
         crate::brick::raise(
@@ -9998,7 +10022,10 @@ fn object_filaments<'a>(
 
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
-    crate::mixed::loaded_of(plate, body_features(plate, own, body).used())
+    crate::mixed::loaded_of(
+        plate,
+        crate::mixed::used_in(plate, &body_features(plate, own, body)),
+    )
 }
 
 /// The filaments, from 1, that lay walls on a plate: not those of a part
@@ -10110,7 +10137,7 @@ fn mixed_in_use(
     });
     let facets = painted.iter().flat_map(|object| &object.facets);
     let mut used: Vec<usize> = (bodies.iter())
-        .flat_map(|body| body_features(plate, own, body).used())
+        .flat_map(|body| crate::mixed::used_in(plate, &body_features(plate, own, body)))
         .chain(inner)
         .chain(facets.map(|facet| usize::from(facet.filament)))
         .filter(|filament| mixed.row(*filament).is_some())
@@ -10755,6 +10782,7 @@ mod tests {
             filament: None,
             settings: pairs(&[("support_filament", "3")]),
             volumes: vec![crate::OwnVolume {
+                placed: None,
                 kind: edge_3mf::PartKind::Normal,
                 name: String::new(),
                 filament: None,

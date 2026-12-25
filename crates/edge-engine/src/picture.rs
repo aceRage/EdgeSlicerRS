@@ -3,7 +3,244 @@
 //! short stretches, each in whichever of its filaments the picture asks for
 //! there (ImageFill.cpp, ImageRowWalls.cpp, Fill.cpp
 //! `split_top_infill_by_image_row`).
+//!
+//! The row on the solid infill has the picture on every surface, whatever
+//! filament is named for the top and the bottom, and what of the solid infill
+//! doesn't show is laid in the part's own filament. The row on the outer wall,
+//! or else on the walls, has it on the walls.
 
 mod lay;
 mod params;
 mod png;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use edge_config::Settings;
+use edge_config::mixed::{Mixed, Turns};
+use edge_extrusion::{ExtrusionPath, Role};
+
+use self::lay::Laid;
+use self::params::{Params, Rgb};
+use self::png::Pixels;
+use crate::OwnVolume;
+use crate::features::Features;
+
+/// Where a part keeps how its picture lies on it.
+const OF_PART: &str = "image_fill_params";
+
+/// A mixed filament laid by a picture.
+#[derive(Clone, Debug)]
+struct Row {
+    params: Params,
+    pixels: Option<Arc<Pixels>>,
+    /// The filaments it may be laid in, each with its colour.
+    filaments: Vec<(usize, Rgb)>,
+}
+
+/// The plate's mixed filaments that are laid by a picture, by their numbers.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Pictures {
+    rows: BTreeMap<usize, Row>,
+    /// The colour of each loaded filament.
+    colours: Arc<Vec<Rgb>>,
+}
+
+/// What is laid by a picture in one region.
+#[derive(Clone, Debug)]
+pub(crate) struct OnRegion {
+    /// On its solid infill.
+    solid: Option<Side>,
+    /// The filament of what the picture leaves bare, which may be a mixed one.
+    pub(crate) base: usize,
+    colours: Arc<Vec<Rgb>>,
+}
+
+/// A picture laid on a part, with the filaments it is laid in.
+#[derive(Clone, Debug)]
+struct Side {
+    laid: Laid,
+    filaments: Vec<(usize, Rgb)>,
+}
+
+/// The colour of each filament, from the first.
+fn colours(settings: &Settings) -> Vec<Rgb> {
+    let own = settings.texts("filament_colour").unwrap_or(&[]);
+    (own.iter())
+        .map(|colour| {
+            let [r, g, b, _] = crate::flush::rgba(colour);
+            [r, g, b].map(|part| f32::from(part) / 255.0)
+        })
+        .collect()
+}
+
+impl Pictures {
+    /// Reads those of the rows in `used`, from the pictures the project has,
+    /// and says what can't be laid as asked.
+    pub(crate) fn read(
+        settings: &Settings,
+        mixed: &Mixed,
+        used: &[usize],
+        files: &BTreeMap<String, Arc<Vec<u8>>>,
+    ) -> (Self, Vec<String>) {
+        let colours = colours(settings);
+        let (mut rows, mut notes) = (BTreeMap::new(), Vec::new());
+        // One read for each file, however many rows have it.
+        let mut read: BTreeMap<&str, Result<Arc<Pixels>, String>> = BTreeMap::new();
+        for number in used {
+            let Some(row) = (mixed.row(*number)).filter(|row| row.turns == Turns::Picture) else {
+                continue;
+            };
+            let name = crate::mixed::called(mixed, *number);
+            let mut say = |what: &str| notes.push(format!("{name}: {what}"));
+            if row.picture.is_empty() {
+                say(
+                    "it is to be laid by a picture (m3) and has none (ir): its filaments are laid in turns",
+                );
+                continue;
+            }
+            let Some(params) = Params::of_row(&row.picture) else {
+                say("how its picture lies (ir) can't be read: its filaments are laid in turns");
+                continue;
+            };
+            let filaments: Vec<(usize, Rgb)> = (mixed.made_of(*number).into_iter())
+                .filter_map(|filament| Some((filament, *colours.get(filament - 1)?)))
+                .collect();
+            if filaments.len() < 2 {
+                say(
+                    "its picture needs two filaments with a colour: its filaments are laid in turns",
+                );
+                continue;
+            }
+            const BARE: &str = "what it was to colour is printed in the part's own filament";
+            let mut pixels = None;
+            if !params.asset.is_empty() {
+                let found = files.get_key_value(&params.asset).map(|(name, file)| {
+                    (read.entry(name.as_str()))
+                        .or_insert_with(|| Pixels::read(file).map(Arc::new))
+                        .clone()
+                });
+                match found {
+                    Some(Ok(own)) => pixels = Some(own),
+                    Some(Err(why)) => say(&format!("its picture can't be read, {why}: {BARE}")),
+                    None => say(&format!("its picture is not in the project: {BARE}")),
+                }
+            } else if params.gradient.is_none() {
+                say(&format!("it names no picture: {BARE}"));
+            }
+            rows.insert(
+                *number,
+                Row {
+                    params,
+                    pixels,
+                    filaments,
+                },
+            );
+        }
+        let colours = Arc::new(colours);
+        (Self { rows, colours }, notes)
+    }
+
+    pub(crate) fn numbers(&self) -> BTreeSet<usize> {
+        self.rows.keys().copied().collect()
+    }
+
+    /// What is laid by a picture on a part in the filaments of `features`.
+    pub(crate) fn on(&self, features: &Features, part: &OwnVolume) -> Option<OnRegion> {
+        let placed = part.placed?;
+        let own = (part.settings.iter())
+            .find(|(key, _)| key == OF_PART)
+            .and_then(|(_, line)| Params::read(line));
+        let side = |number: usize| {
+            let row = self.rows.get(&number)?;
+            let laid = Laid::new(
+                row.params.clone(),
+                row.pixels.clone(),
+                own.as_ref(),
+                (placed.low, placed.high),
+                &placed.to_plate,
+            )?;
+            Some(Side {
+                laid,
+                filaments: row.filaments.clone(),
+            })
+        };
+        let solid = side(features.solid);
+        solid.is_some().then(|| OnRegion {
+            solid,
+            base: features.given(),
+            colours: Arc::clone(&self.colours),
+        })
+    }
+}
+
+/// Whether a line is of the solid infill, which the row on it governs whole
+/// (ExtrusionEntity.hpp `is_solid_infill`).
+fn is_solid(role: Role) -> bool {
+    matches!(
+        role,
+        Role::BridgeInfill
+            | Role::InternalBridge
+            | Role::SolidInfill
+            | Role::TopSolidInfill
+            | Role::BottomSurface
+            | Role::BottomOverSupport
+            | Role::Ironing
+    )
+}
+
+impl OnRegion {
+    /// The filament of what the picture leaves bare, with its colour.
+    fn bare(&self, base: usize) -> (usize, Rgb) {
+        let colour = base.checked_sub(1).and_then(|at| self.colours.get(at));
+        (base, colour.copied().unwrap_or([0.0; 3]))
+    }
+
+    /// A line of fill in as many pieces as the picture asks for, each with its
+    /// filament; none where the line has nothing to do with it. `role` is that
+    /// of the surface the line helps to fill, `z` where the surface is on the
+    /// plate as the parts stand on it, in mm, and `base` the loaded filament
+    /// of what the picture leaves bare on the layer.
+    pub(crate) fn fill(
+        &self,
+        path: &ExtrusionPath,
+        role: Role,
+        z: f64,
+        base: usize,
+    ) -> Option<Vec<(usize, ExtrusionPath)>> {
+        let side = self.solid.as_ref().filter(|_| is_solid(role))?;
+        let way = match role {
+            Role::TopSolidInfill | Role::Ironing => [0.0, 0.0, 1.0],
+            Role::BottomSurface | Role::BottomOverSupport => [0.0, 0.0, -1.0],
+            _ => return Some(vec![(base, path.clone())]),
+        };
+        let spacing = path.flow.width as f32;
+        let samples = lay::samples(&path.points, spacing, |[x, y], _| {
+            let at = [x, y, z];
+            (side.laid.lands(at, way))
+                .then(|| side.laid.colour(at, way))
+                .flatten()
+        });
+        // As the walls: what the picture leaves bare is a run of its own. The
+        // reference lets it go with what is before it along a straight line of
+        // a top surface, and leaves it to the part's filament only where the
+        // whole line has none.
+        let runs = lay::runs(&samples, &side.filaments, spacing, Some(self.bare(base)));
+        if runs.is_empty() {
+            return Some(vec![(base, path.clone())]);
+        }
+        let pieces = lay::cut(&path.points, &lay::ends(&runs));
+        Some(
+            (runs.iter().zip(pieces))
+                .filter(|(_, points)| !points.is_empty())
+                .map(|(run, points)| {
+                    let piece = ExtrusionPath {
+                        points,
+                        ..path.clone()
+                    };
+                    (run.filament, piece)
+                })
+                .collect(),
+        )
+    }
+}

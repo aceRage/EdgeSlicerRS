@@ -223,10 +223,29 @@ impl Features {
     /// the paint colours all that shows, the outer wall and the surfaces
     /// whatever was set for them (PrintApply.cpp `paint_surface_filaments`),
     /// and the sparse infill too unless a filament was chosen for that
-    /// (`own_sparse`, [`Self::own_sparse`]).
-    pub(crate) fn painted(&self, filament: usize, own_sparse: bool) -> Self {
+    /// (`own_sparse`, [`Self::own_sparse`]). What is laid by a picture (`keeps`)
+    /// stays with it: the window that lays a picture on a part paints the part
+    /// in it as well, and the paint is what the picture leaves bare.
+    pub(crate) fn painted(
+        &self,
+        filament: usize,
+        own_sparse: bool,
+        keeps: impl Fn(usize) -> bool,
+    ) -> Self {
+        let kept = |own: usize, other: usize| if keeps(own) { own } else { other };
+        // The surfaces follow the outer wall, but not into its picture.
+        let surfaces = if keeps(self.outer_wall()) {
+            filament
+        } else {
+            0
+        };
         Self {
+            wall: kept(self.wall, filament),
+            outer: kept(self.outer, 0),
             sparse: if own_sparse { self.sparse } else { filament },
+            solid: kept(self.solid, filament),
+            top: surfaces,
+            bottom: surfaces,
             ironing: self.ironing,
             ..Self::all_in(filament)
         }
@@ -257,6 +276,12 @@ impl Features {
             return chosen;
         }
         !given(object.0) && !given(part.0) && plate.text(KEY).map_or(0, number) > 1
+    }
+
+    /// The same, of a part given `filament` where that is not its walls'.
+    pub(crate) fn given_as(mut self, filament: usize) -> Self {
+        self.given = filament;
+        self
     }
 
     pub(crate) fn outer_wall(&self) -> usize {
@@ -495,6 +520,14 @@ pub(crate) struct Slots<'a> {
     pub(crate) fills_by: &'a mut Vec<Vec<Vec<ExtrusionPath>>>,
 }
 
+/// What is laid by a picture in each region, by its key, and how high the top
+/// of each layer is on the plate as the parts stand on it, in mm.
+#[derive(Default)]
+pub(crate) struct Pictured {
+    pub(crate) regions: BTreeMap<usize, crate::picture::OnRegion>,
+    pub(crate) tops: Vec<f64>,
+}
+
 /// Takes what a region prints in filaments that are not its walls' out of
 /// it, into a slot of its own for each. `ironed` is the filament of each
 /// ironing line, the last on a layer, by slot and by layer.
@@ -506,6 +539,7 @@ pub(crate) fn part_out(
     turns: &crate::mixed::Turns<'_>,
     sublayers: &crate::sublayers::Sublayers<'_>,
     heights: &[f64],
+    pictures: &Pictured,
 ) -> crate::sublayers::Rises {
     let mut rises = crate::sublayers::Rises::new();
     for slot in 0..slots.keys.len() {
@@ -522,6 +556,7 @@ pub(crate) fn part_out(
             continue;
         }
         let home = regions.home(key);
+        let picture = pictures.regions.get(&key);
         // The filament the region's own slot is left with.
         let stays = regions.first_of(features.wall);
         // Fill goes with the innermost wall where each wall has its own turns.
@@ -540,7 +575,24 @@ pub(crate) fn part_out(
                 .map_or(&[], Vec::as_slice);
             let into = filaments_of(&features, walls, fills, ironing);
             let of_walls = walls.over_air.len() + walls.gap_fill.len();
+            let roles = picture.map(|_| roles_of(of_walls, fills, ironing.len()));
             for (at, path) in std::mem::take(fills).into_iter().enumerate() {
+                let pieces = picture.zip(roles.as_ref()).and_then(|(picture, roles)| {
+                    let base = turns.at(picture.base, home, index);
+                    picture.fill(&path, roles[at]?, pictures.tops[index], base)
+                });
+                if let Some(pieces) = pieces {
+                    for (filament, piece) in pieces {
+                        if filament == stays {
+                            fills.push(piece);
+                        } else {
+                            layer_of(&mut taken, filament, layers.len(), index)
+                                .1
+                                .push(piece);
+                        }
+                    }
+                    continue;
+                }
                 let filled =
                     passes(into[at]).filter(|_| at < of_walls || sublayers.fills(into[at]));
                 let filament = match filled {
@@ -678,6 +730,24 @@ fn add_island<'a>(
     if walls.loops.len() > from {
         walls.islands.push(from..walls.loops.len());
     }
+}
+
+/// The role of the surface each of a layer's lines helps to fill: that of what
+/// fills a gap in it is the surface's own. None for the lines of the walls,
+/// `of_walls` in number.
+fn roles_of(of_walls: usize, fills: &[ExtrusionPath], ironing: usize) -> Vec<Option<Role>> {
+    let rest = fills.len() - ironing;
+    let own = &fills[of_walls.min(rest)..rest];
+    (fills.iter().enumerate())
+        .map(|(at, path)| match path.role {
+            _ if at < of_walls => None,
+            Role::GapFill => (own.iter())
+                .find(|other| other.part == path.part && other.role != Role::GapFill)
+                .map(|other| other.role)
+                .or(Some(Role::SolidInfill)),
+            role => Some(role),
+        })
+        .collect()
 }
 
 /// The filament of each of a layer's lines. The lines that fill the gaps
@@ -863,9 +933,10 @@ mod tests {
     fn paint_colours_what_shows_and_leaves_infill_with_a_filament_of_its_own() {
         let named = [("wall_filament", "2"), ("top_surface_filament", "3")];
         let features = part(&plate("{}"), (Some(1), &named), (None, &[]));
-        assert_eq!(features.painted(4, false), Features::all_in(4));
+        assert_eq!(features.painted(4, false, |_| false), Features::all_in(4));
         let named = [("sparse_infill_filament", "2")];
-        let painted = part(&plate("{}"), (Some(1), &named), (None, &[])).painted(4, true);
+        let painted =
+            part(&plate("{}"), (Some(1), &named), (None, &[])).painted(4, true, |_| false);
         assert_eq!((painted.sparse, painted.used()), (2, vec![2, 4]));
     }
 
@@ -909,7 +980,7 @@ mod tests {
             Features::of_plate(&process),
         ] {
             assert_eq!(features.outer_wall(), 2);
-            assert_eq!(features.painted(4, false), Features::all_in(4));
+            assert_eq!(features.painted(4, false, |_| false), Features::all_in(4));
         }
     }
 
