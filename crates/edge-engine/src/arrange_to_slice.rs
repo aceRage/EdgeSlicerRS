@@ -203,6 +203,7 @@ fn take_plate(opened: Opened, plate: Option<u32>) -> Result<Opened, Failure> {
                     plate: index,
                 },
                 notes: opened.notes,
+                raised: opened.raised,
             })
         }
         Held::Model(_) if plate.is_some() => Err("--plate only applies to 3MF files".into()),

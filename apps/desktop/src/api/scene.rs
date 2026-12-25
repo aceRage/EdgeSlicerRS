@@ -23,7 +23,7 @@ use std::{
 };
 
 use edge_config::Settings;
-use edge_engine::{Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, Toolpath};
+use edge_engine::{Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Toolpath};
 use serde_json::{Value, json};
 
 use super::{
@@ -722,6 +722,14 @@ impl Session {
                             // drawn into more.
                             "faces": part.mesh.triangles.len(),
                             "split": object.shape().part_splits(at),
+                            // The unit it was converted from, when it was
+                            // ("Restore to inches").
+                            "unit": (part.kept.as_deref())
+                                .and_then(|kept| kept.source_unit())
+                                .map(|unit| match unit {
+                                    SourceUnit::Inches => "inches",
+                                    SourceUnit::Metres => "meters",
+                                }),
                             // Whether it is a text the Text tool edits.
                             "text": part.text.is_some(),
                             // Whether the SVG tool does.

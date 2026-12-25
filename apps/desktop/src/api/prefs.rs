@@ -226,6 +226,12 @@ pub static GENERAL: [(&str, &[Pref]); 5] = [
                 false,
             ),
             flag(
+                super::bringing::AUTO_DROP,
+                "Auto-Drop imported models",
+                "Imported models start with Auto-Drop on, so they rest on the build plate. When off, they start with Auto-Drop off and keep the Z position stored in the file. Each object's Auto-Drop can be changed later from its right-click menu.",
+                true,
+            ),
+            flag(
                 "backup_switch",
                 "Auto-Backup",
                 "Backup your project periodically for restoring from the occasional crash.",

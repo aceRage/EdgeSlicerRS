@@ -77,7 +77,7 @@ pub fn step_opened(
         custom_gcode: Default::default(),
         kept: None,
     };
-    crate::load::stand_on_bed(&mut project);
+    let raised = crate::load::stand_on_bed(&mut project);
     Ok(Opened {
         path: path.to_owned(),
         held: Held::Project {
@@ -85,5 +85,6 @@ pub fn step_opened(
             plate: None,
         },
         notes,
+        raised,
     })
 }

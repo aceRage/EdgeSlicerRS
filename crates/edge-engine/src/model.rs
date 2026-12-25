@@ -72,6 +72,8 @@ mod mesh_boolean;
 
 #[path = "assembled.rs"]
 mod assembled;
+#[path = "brought_in.rs"]
+mod brought_in;
 #[path = "emboss.rs"]
 pub mod emboss;
 #[path = "measure.rs"]
@@ -436,6 +438,16 @@ impl Look {
     /// A number that is this look's alone.
     pub fn stamp(&self) -> u64 {
         self.stamp
+    }
+}
+
+impl ModelCopy {
+    fn raise(&mut self, up: f64) {
+        self.world.rows[3][2] += up;
+        self.local.rows[3][2] += up;
+        for end in self.reach.iter_mut().flatten() {
+            end[2] += up;
+        }
     }
 }
 
@@ -1379,6 +1391,39 @@ impl Model {
         }
         self.objects[at].filament = Some(filament);
         self.objects[at].shape = Shape::keeping(parts, shape.ids.clone());
+        Ok(())
+    }
+
+    /// Sets the filament several objects print in, counting from 1, or with
+    /// none leaves them the first ("keyboard 1-9: set filament for
+    /// object/part", GUI_ObjectList.cpp `set_extruder_for_selected_items`):
+    /// their printed parts take it, and a modifier keeps its own.
+    pub fn set_filaments(
+        &mut self,
+        bed: Option<&Bed>,
+        objects: &[u64],
+        filament: Option<usize>,
+    ) -> Result<(), Failure> {
+        let found = (objects.iter())
+            .map(|object| self.object_at(*object))
+            .collect::<Result<Vec<_>, _>>()?;
+        if filament == Some(0) {
+            return Err(refused("filaments are counted from 1"));
+        }
+        self.settle(bed);
+        for at in found {
+            self.objects[at].filament = filament;
+            let default = self.objects[at].default_filament();
+            let shape = self.objects[at].shape.clone();
+            let mut parts = shape.parts.clone();
+            for part in &mut parts {
+                if part.kind == PartKind::Normal {
+                    part.own_filament = None;
+                }
+                part.filament = part.own_filament.unwrap_or(default);
+            }
+            self.objects[at].shape = Shape::keeping(parts, shape.ids.clone());
+        }
         Ok(())
     }
 
@@ -2491,14 +2536,23 @@ impl Model {
                 .copies
                 .iter()
                 .map(|copy| {
-                    self.seat(
+                    let mut held = self.seat(
                         (bed, plate),
                         &object.shape,
                         copy.local,
                         None,
                         copy.printable,
                         &mut seated,
-                    )
+                    );
+                    // With "Auto-Drop" off it keeps the height it has, but
+                    // starts no lower than the bed (Plater.cpp
+                    // `load_model_objects`).
+                    if !object.auto_drop()
+                        && let Some([low, _]) = object.shape.reach(&copy.local)
+                    {
+                        held.raise(low[2].max(0.0));
+                    }
+                    held
                 })
                 .collect();
             added.extend(copies.iter().map(|copy| copy.id));

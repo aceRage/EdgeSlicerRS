@@ -114,22 +114,7 @@ impl Model {
                 }
             }
             let object = &self.objects[*at];
-            for (nr, part) in object.shape.parts.iter().enumerate() {
-                let mut part = part.clone();
-                // One without a name is its object's, as the reference
-                // names it when it is read.
-                part.name = part.name.or_else(|| {
-                    Some(match nr {
-                        0 => object.name.clone(),
-                        _ => format!("{}_{}", object.name, nr + 1),
-                    })
-                });
-                part.transform = part.transform.then(&scene);
-                // What it prints in without a filament of its own is its
-                // object's, and the new one has none.
-                part.own_filament = part.own_filament.or(object.filament);
-                list.push(part);
-            }
+            list.extend(object.parts_standing(&scene));
         }
         // Its own coordinates about the middle of its foot.
         let middle = [0, 1].map(|k| match low[k].is_finite() {

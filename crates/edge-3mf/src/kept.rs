@@ -239,6 +239,33 @@ impl PartialEq for MeshOf {
     }
 }
 
+/// A unit a mesh was written in and made millimetres from
+/// (`ModelVolume::Source`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceUnit {
+    Inches,
+    Metres,
+}
+
+impl SourceUnit {
+    pub const ALL: [SourceUnit; 2] = [SourceUnit::Inches, SourceUnit::Metres];
+
+    /// How many millimetres one of it is.
+    pub fn mm(self) -> f64 {
+        match self {
+            SourceUnit::Inches => 25.4,
+            SourceUnit::Metres => 1000.0,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            SourceUnit::Inches => "source_in_inches",
+            SourceUnit::Metres => "source_in_meters",
+        }
+    }
+}
+
 /// What a part was read as.
 #[derive(Clone, Debug)]
 pub(crate) struct PartRead {
@@ -527,6 +554,27 @@ impl PartKept {
             airbrush: None,
             textures: self.textures.clone(),
         }
+    }
+
+    /// The unit its mesh was written in, when it was made millimetres here
+    /// or in the reference (`source_in_inches`, `source_in_meters`).
+    pub fn source_unit(&self) -> Option<SourceUnit> {
+        (SourceUnit::ALL.into_iter())
+            .find(|unit| Entry::value_of(&self.entries, unit.key()) == Some("1"))
+    }
+
+    /// The part as converted from a unit, or from none any more.
+    pub fn written_in(mut self, unit: Option<SourceUnit>) -> PartKept {
+        (self.entries).retain(|entry| {
+            !SourceUnit::ALL
+                .iter()
+                .any(|unit| entry.key() == Some(unit.key()))
+        });
+        self.entries.extend(unit.map(|unit| Entry::Meta {
+            key: unit.key().to_owned(),
+            value: "1".to_owned(),
+        }));
+        self
     }
 
     /// A part made as a cut's connector.

@@ -1131,6 +1131,8 @@ Please input a valid value (0.01 < angle deflection < 1.0)	GUI/StepMeshDialog.cp
 Split compound and compsolid into multiple objects	GUI/StepMeshDialog.cpp:243
 Number of triangular facets	GUI/StepMeshDialog.cpp:250
 Calculating, please wait...	GUI/StepMeshDialog.cpp:349
+Auto-Drop imported models	GUI/Preferences.cpp:2793
+Imported models start with Auto-Drop on, so they rest on the build plate. When off, they start with Auto-Drop off and keep the Z position stored in the file. Each object's Auto-Drop can be changed later from its right-click menu.	GUI/Preferences.cpp:2794
 
 # "Measure" and "Assemble" (src/api/measure.rs, ui/measure.js) and
 # "Auto-Drop".

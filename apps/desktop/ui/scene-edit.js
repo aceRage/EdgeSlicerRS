@@ -414,28 +414,39 @@
 
     async add() {
       if (!this.editing()) return;
-      const path = await this.host.pick('import', this.host.remembered.get('model') || '');
-      if (!path) return;
+      const paths = await pickModels(this.host.remembered.get('model') || '');
       // A drawing is an object of its own that stays one (Plater.cpp
       // `import_svg_files`).
-      if (/\.svg$/i.test(path)) { await GL.svger.bring('part', null, null, { path }); return; }
-      await this.addFile(path);
+      const drawings = paths.filter((path) => /\.svg$/i.test(path));
+      const how = GL.svger && GL.svger.asking(drawings.length);
+      for (const path of drawings) await GL.svger.bring('part', null, null, { path }, how);
+      await this.addFiles(paths.filter((path) => !drawings.includes(path)));
     },
 
-    // A model's file put on the plate; a STEP file asks first what it is
-    // cut by (step.js).
-    async addFile(path) {
-      const how = await window.StepFiles.options(path);
-      if (!how) return;
-      if (await this.commit({ op: 'add', path, ...how }, { select: true })) this.host.remembered.set('model', path);
+    // Models' files put on the plate, in one step; a STEP file asks first
+    // what it is cut by (step.js), then the session what else there is to
+    // ask (app.js `bringing`). What of them cannot be read is said when the
+    // others are in.
+    async addFiles(paths) {
+      const project = this.host.project();
+      const files = [];
+      for (const path of paths) {
+        const how = await window.StepFiles.options(path);
+        if (how) files.push({ path, ...how });
+      }
+      if (!files.length || !project) return;
+      const begun = await this.host.call('bring_begin', { project: project.id, files });
+      const brought = await bringing(begun);
+      if (brought !== null && await this.commit({ op: 'add', brought }, { select: true })) this.host.remembered.set('model', files[0].path);
+      if (begun.failed.length) this.host.say(begun.failed.join('; '), true);
     },
 
     // Files dropped on the window, by their paths (Plater.cpp
     // `load_files`): in the order of their names, the first project file
-    // before all, then the other project files' models, then the rest. One
-    // that fails or is called off does not keep back the others, and what
-    // went wrong is said when all are done: the status holds one message,
-    // and the next file's would take its place.
+    // before all, then the other project files' models, then the rest
+    // together. One that fails or is called off does not keep back the
+    // others, and what went wrong is said when all are done: the status
+    // holds one message, and the next file's would take its place.
     async takeFiles(paths) {
       const { say } = this.host;
       if (this.taking || !this.editing() || document.querySelector('dialog[open]')) return;
@@ -454,7 +465,7 @@
           if (status.className === 'error') failed.push(status.textContent);
         };
         if (project) await each(() => this.takeProject(project, name(project)));
-        for (const path of [...others, ...files.filter((path) => !is3mf(path))]) await each(() => this.addFile(path));
+        for (const some of [others, files.filter((path) => !is3mf(path))]) if (some.length) await each(() => this.addFiles(some));
         if (failed.length) say(failed.join('; '), true);
       } finally {
         this.taking = false;
@@ -477,7 +488,7 @@
         if (action === null) return;
         remembered.set('project-action', action === 1 ? 'geometry' : 'open');
       }
-      if (action === 1) await this.addFile(path);
+      if (action === 1) await this.addFiles([path]);
       else await openProject(path);
     },
 
@@ -822,6 +833,7 @@
         // GUI_Factories.cpp `create_extra_object_menu`.
         [t('Support groups...'), () => window.SupportGroups.show(object.id), { disabled: !object, title: t('Name and edit this object\'s support groups') }],
         [window.ObjectSettings.WORDS.editProcess, () => window.ObjectSettings.editProcess(), { title: window.ObjectSettings.WORDS.editProcess }],
+        ...this.units([...new Set(copies.map((copy) => data.objects[copy.object]))].map((held) => ({ id: held.id, parts: held.part_list }))),
         // GUI_Factories.cpp `append_menu_item_per_object_settings`.
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object: object.id }), { disabled: !object, title: t('Edit print parameters for a single object') }],
         ...(GL.meshTools && object ? GL.meshTools.objectItems(object.id) : []),
@@ -964,6 +976,7 @@
           disabled: items.length !== 1,
           items: types.map(([label, kind]) => [label, () => this.commit({ op: 'part_type', object, parts: ids, kind }), { checked: kinds.size === 1 && kinds.has(kind) }]),
         }],
+        ...this.units([{ id: object, parts: items.map((item) => item.part) }], ids),
         [t('Edit in Parameter Table'), () => window.ObjectTable.show({ object, part: ids[0] }), { disabled: items.length !== 1, title: t('Edit print parameters for a single object') }],
       ];
       // "Change Filament", for parts and modifiers, when there is more
@@ -981,6 +994,21 @@
       }
       menu.push(...window.SupportGroups.menuItem(object, items, sets));
       this.host.menu(x, y, menu);
+    },
+
+    // "Convert from inches" and its fellows (GUI_Factories.cpp
+    // `append_menu_items_convert_unit`): from a unit while none of the parts
+    // was, back to it while all of them were.
+    units(objects, parts) {
+      const all = objects.flatMap((object) => object.parts);
+      const item = (label, unit, back) => (all.every((part) => (part.unit === unit) === back)
+        ? [[label, () => this.commit({ op: 'convert_units', objects: objects.map((object) => object.id), parts, unit, back }), { title: label }]] : []);
+      return [
+        ...item(t('Convert from inches'), 'inches', false),
+        ...item(t('Restore to inches'), 'inches', true),
+        ...item(t('Convert from meters'), 'meters', false),
+        ...item(t('Restore to meters'), 'meters', true),
+      ];
     },
 
     // How many filaments the project has to choose from.
@@ -1015,6 +1043,8 @@
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
         return;
       }
+      // "keyboard 1-9: set filament for object/part".
+      if (/^[0-9]$/.test(key) && this.stage.selection().size) { take(() => this.digit(Number(key))); return; }
       if (key === 'a') { take(() => this.arrange(!event.shiftKey)); return; }
       if (key === 'q') { take(() => this.orient(event.shiftKey)); return; }
       for (const [tool, { key: letter }] of Object.entries(TOOLS)) {
@@ -1026,7 +1056,53 @@
       if (arrows[key] && this.chosen()) {
         const by = event.shiftKey ? 1 : 10;
         take(() => this.nudge(arrows[key][0] * by, arrows[key][1] * by));
+        return;
       }
+      // Page Up and Page Down turn it by 45 degrees (GLCanvas3D.cpp `on_key`).
+      const turns = { PageUp: 45, PageDown: -45 };
+      if (turns[key] && this.chosen()) take(() => this.turn(turns[key]));
+    },
+
+    // The filament of what is selected by its number (GLCanvas3D.cpp
+    // `on_char`): 2 to 9 at once; 1 waits half a second for a second digit,
+    // 0 to 6 for 10 to 16. 0 alone is the default.
+    digit(number) {
+      const after = this.one;
+      window.clearTimeout(after);
+      this.one = 0;
+      if (after) {
+        this.setFilament(number <= 6 ? 10 + number : number);
+      } else if (number === 1) {
+        this.one = window.setTimeout(() => { this.one = 0; this.setFilament(1); }, 500);
+      } else {
+        this.setFilament(number);
+      }
+    },
+
+    // For the objects selected, or for the parts and modifiers among the
+    // parts selected; not for one that there is not.
+    setFilament(filament) {
+      const data = this.data();
+      if (!data || !this.editing() || filament > this.filamentCount()) return;
+      if (this.partMode()) {
+        const items = this.partItems().filter((item) => ['part', 'modifier'].includes(item.part.kind));
+        if (items.length) this.commit({ op: 'part_filament', object: items[0].objectId, parts: items.map((item) => item.id), filament });
+        return;
+      }
+      const selection = this.stage.selection();
+      const objects = [...new Set(data.placings.filter((placing) => selection.has(placing.id)).map((placing) => data.objects[placing.object].id))];
+      if (objects.length) this.commit({ op: 'filaments', objects, filament });
+    },
+
+    // Turns what is selected about the upright through its middle.
+    turn(degrees) {
+      const chosen = this.chosen();
+      if (!chosen || this.busy) return;
+      const middle = chosen.pivot;
+      const [x, y, z] = M.rows.about([0, 0, 1], (degrees * Math.PI) / 180);
+      const spun = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, 0, 0, 0, 1];
+      const about = M.chain(M.translation(...middle), spun, M.translation(...middle.map((at) => -at)));
+      this.place('Tool Rotate', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(about, copy.matrix) })));
     },
 
     // Moves what is selected across the bed by this much. A key pressed

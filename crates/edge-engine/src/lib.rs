@@ -116,7 +116,7 @@ use std::{error::Error, fmt};
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
-pub use edge_3mf::{Band, Gap, GapUse, HeightPattern};
+pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
     LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, RecipeDrawn, RecipeGroove,

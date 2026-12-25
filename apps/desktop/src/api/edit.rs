@@ -20,7 +20,7 @@ use std::{
 };
 
 use edge_engine::{
-    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, Transform,
+    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, SourceUnit, Transform,
 };
 use serde_json::{Value, json};
 
@@ -875,9 +875,10 @@ fn drawn_json(drawn: &edge_engine::RecipeDrawn) -> Value {
 
 /// What an edit by the gizmos or the number fields may be called in the
 /// history: the reference's own names for them.
-const TRANSFORMS: [&str; 9] = [
+const TRANSFORMS: [&str; 10] = [
     "Move Object",
     "Tool Move",
+    "Tool Rotate",
     "Gizmo-Move",
     "Gizmo-Rotate",
     "Gizmo-Scale",
@@ -1215,7 +1216,7 @@ impl Session {
         bed: Option<&Bed>,
         shown: Option<u32>,
         args: &Value,
-        added: Option<&Model>,
+        added: &[Model],
         leave: &[u32],
         global: Option<&edge_config::Settings>,
         arrange: Option<&edge_engine::ArrangeOptions>,
@@ -1306,6 +1307,31 @@ impl Session {
                 outcome.made = vec![made];
                 outcome.name = "Assemble".into();
             }
+            // "Convert from inches", "Restore to inches" and the same for
+            // meters, of objects or of parts of one (Plater.cpp
+            // `convert_unit`).
+            "convert_units" => {
+                let unit = match needed(args, "unit")? {
+                    "inches" => SourceUnit::Inches,
+                    "meters" => SourceUnit::Metres,
+                    other => return Err(format!("unit cannot be {other}")),
+                };
+                let back = args.get("back").and_then(Value::as_bool) == Some(true);
+                let parts = match args.get("parts") {
+                    Some(_) => Some(ids(args, "parts")?),
+                    None => None,
+                };
+                model
+                    .convert_units(bed, &ids(args, "objects")?, parts.as_deref(), unit, back)
+                    .map_err(failed)?;
+                outcome.name = match (unit, back) {
+                    (SourceUnit::Inches, false) => "Convert from imperial units",
+                    (SourceUnit::Inches, true) => "Revert conversion from imperial units",
+                    (SourceUnit::Metres, false) => "Convert from meters",
+                    (SourceUnit::Metres, true) => "Revert conversion from meters",
+                }
+                .into();
+            }
             "printable" => {
                 let value = args
                     .get("value")
@@ -1328,12 +1354,28 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Change Filament".into();
             }
-            "add" => {
-                let added = added.ok_or("path was not given")?;
-                outcome.made = model
-                    .import(bed, added, plate(args).or(shown))
+            // By the keys 1 to 9 for the objects selected; 0 is "Default".
+            "filaments" => {
+                let filament = whole(args, "filament")? as usize;
+                model
+                    .set_filaments(
+                        bed,
+                        &ids(args, "objects")?,
+                        (filament > 0).then_some(filament),
+                    )
                     .map_err(failed)?;
-                outcome.name = "Import Object".into();
+                outcome.name = "Change Filaments".into();
+            }
+            "add" => {
+                for file in added {
+                    let made = model.import(bed, file, plate(args).or(shown));
+                    outcome.made.extend(made.map_err(failed)?);
+                }
+                outcome.name = match added {
+                    [_] => "Import Object",
+                    _ => "Import Objects",
+                }
+                .into();
                 // What the plate had no room for stands beside the plates.
                 let aside = outcome
                     .made
@@ -1602,7 +1644,7 @@ impl Session {
                 let kind = needed(args, "kind")?;
                 let kind = kind_of(kind)
                     .ok_or_else(|| format!("there is no kind of part named {kind}"))?;
-                let part = match (added, text(args, "shape")) {
+                let part = match (added.first(), text(args, "shape")) {
                     (Some(file), _) => {
                         outcome.name = if kind == PartKind::Normal {
                             "Load Part"
@@ -1869,11 +1911,18 @@ impl Session {
             notice = super::step::notice(Path::new(path), opened.notes());
             Ok(opened)
         };
-        let added = match (needed(args, "op")?, text(args, "path")) {
-            ("add", Some(path)) => Some(Model::from(taken(path)?.as_added())),
-            ("part_add", Some(path)) => Some(Model::from(taken(path)?)),
-            ("add", None) => return Err("path was not given".into()),
-            _ => None,
+        let brought = args.get("brought").and_then(Value::as_u64);
+        let added = match (needed(args, "op")?, text(args, "path"), brought) {
+            // Files read and asked about before (bringing.rs).
+            ("add", _, Some(id)) => {
+                let mut brought = self.brought(id)?;
+                notice = brought.notice.take();
+                brought.models().to_vec()
+            }
+            ("add", Some(path), None) => vec![Model::from(taken(path)?.as_added())],
+            ("part_add", Some(path), _) => vec![Model::from(taken(path)?)],
+            ("add", None, None) => return Err("path was not given".into()),
+            _ => Vec::new(),
         };
         let mut model = match &stage.file {
             Some(file) => file.model.clone(),
@@ -1983,7 +2032,7 @@ impl Session {
                 bed.as_ref(),
                 stage.plate,
                 args,
-                added.as_ref(),
+                &added,
                 &leave,
                 global.as_ref(),
                 arrange.as_ref(),

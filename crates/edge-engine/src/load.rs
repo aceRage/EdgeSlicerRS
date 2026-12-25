@@ -8,11 +8,16 @@ use edge_mesh::Mesh;
 use crate::{Bed, Chosen, Failure, Overrides};
 
 /// A model file read, before anything is placed on a bed.
+#[derive(Clone)]
 pub struct Opened {
     pub(crate) path: PathBuf,
     pub(crate) held: Held,
     /// What of the file does not fit together, in words for a person.
     pub(crate) notes: Vec<String>,
+    /// How far each object of a file that is no project was raised to stand
+    /// on the bed ([`stand_on_bed`]), for whoever asks how they lie in the
+    /// file ([`crate::Model::as_read`]); empty where none was.
+    pub(crate) raised: Vec<f64>,
 }
 
 impl Opened {
@@ -22,10 +27,18 @@ impl Opened {
             path: PathBuf::from(name),
             held: Held::Model(mesh),
             notes: Vec::new(),
+            raised: Vec::new(),
         }
+    }
+
+    /// Whether it is a project of the reference's or of its kin, which is
+    /// opened with its settings as it was saved, and not a model alone.
+    pub fn is_project(&self) -> bool {
+        matches!(&self.held, Held::Project { project, .. } if project.is_reference_project())
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Held {
     Model(Mesh),
     Project {
@@ -502,6 +515,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
             path: path.to_owned(),
             held: Held::Model(solid),
             notes: Vec::new(),
+            raised: Vec::new(),
         });
     }
 
@@ -509,9 +523,10 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     crate::bambu_mixes::take_in(&mut project)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     crate::sole_part::read(&mut project);
-    if !project.is_reference_project() {
-        stand_on_bed(&mut project);
-    }
+    let raised = match project.is_reference_project() {
+        true => Vec::new(),
+        false => stand_on_bed(&mut project),
+    };
     // One saved here before each filament was given its colour.
     if let Some(settings) = &mut project.settings
         && settings.get("filament_colour").is_some()
@@ -527,6 +542,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
             plate,
         },
         notes,
+        raised,
     })
 }
 
@@ -582,17 +598,20 @@ fn not_printed(project: &Project) -> Vec<String> {
 /// Stands every object of a file that is no project of the reference's on
 /// the bed by itself, as the reference does with a plain model
 /// (Snapmaker_Orca.cpp l.2621, Model.cpp `ensure_on_bed`): all its copies
-/// go up or down by what the first one needs.
-pub(crate) fn stand_on_bed(project: &mut Project) {
-    for object in &mut project.objects {
-        let stays = (object.kept.as_ref()).is_some_and(|kept| kept.keeps_height);
-        if let Some([low, _]) = object.reach_up()
-            && low != 0.0
-            && !stays
-        {
-            raise(object, -low);
-        }
-    }
+/// go up or down by what the first one needs. Answers how far each went.
+pub(crate) fn stand_on_bed(project: &mut Project) -> Vec<f64> {
+    (project.objects.iter_mut())
+        .map(|object| {
+            let stays = (object.kept.as_ref()).is_some_and(|kept| kept.keeps_height);
+            match object.reach_up() {
+                Some([low, _]) if low != 0.0 && !stays => {
+                    raise(object, -low);
+                    -low
+                }
+                _ => 0.0,
+            }
+        })
+        .collect()
 }
 
 impl Opened {
@@ -643,7 +662,7 @@ pub(crate) const SINKING: f64 = -0.001;
 pub(crate) const LEAST_OVER: f64 = 0.05;
 
 /// Moves all of an object's copies up by `up` mm.
-fn raise(object: &mut edge_3mf::Object, up: f64) {
+pub(crate) fn raise(object: &mut edge_3mf::Object, up: f64) {
     for copy in &mut object.instances {
         copy.transform.rows[3][2] += up;
     }

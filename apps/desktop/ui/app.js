@@ -136,11 +136,33 @@ function pick(what, suggested = '') {
   return askText(asking[what], suggested);
 }
 
+// Models to add: several at once in the window, one in a browser.
+async function pickModels(suggested = '') {
+  if (tauri) return tauri.core.invoke('pick_models');
+  const path = await pick('import', suggested);
+  return path ? [path] : [];
+}
+
+// Files that are being brought in: what the session has to ask about them
+// first (bringing.rs), one question after another. Their number to go on
+// with, or null when there is nothing left of them.
+async function bringing(at) {
+  let now = at;
+  while (now.ask) {
+    const { title, text, yes, no } = now.ask;
+    if (!no) await inform(title, text, yes);
+    now = await call('bring_answer', { id: now.id, yes: no ? await confirmBox(title, text, yes, no) : true });
+  }
+  if (!now.nothing) return now.id;
+  await call('bring_drop', { id: now.id });
+  return null;
+}
+
 // Something to know, with one answer.
-async function inform(title, text) {
+async function inform(title, text, ok = t('OK')) {
   $('confirm-cancel').hidden = true;
   try {
-    await confirmBox(title, text, t('OK'), '');
+    await confirmBox(title, text, ok, '');
   } finally {
     $('confirm-cancel').hidden = false;
   }
@@ -1536,10 +1558,17 @@ async function openProject(path = null) {
   if (!file) return;
   const how = await window.StepFiles.options(file);
   if (!how) return;
-  let listing = await call('project_open', { path: file, ...how });
+  const opening = { path: file, ...how, questions: true };
+  let listing = await call('project_open', opening);
   if (listing.full) {
     if (!(await makeRoom(listing))) return;
-    listing = await call('project_open', { path: file, ...how });
+    listing = await call('project_open', opening);
+    if (listing.full) return;
+  }
+  if (listing.bring) {
+    const brought = await bringing(listing.bring);
+    if (brought === null) return;
+    listing = await call('project_open', { path: file, brought });
     if (listing.full) return;
   }
   remembered.set('model', file);

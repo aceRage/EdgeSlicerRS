@@ -58,6 +58,18 @@ fn call_bytes(
         .map(tauri::ipc::Response::new)
 }
 
+/// Asks the person for models to add to the project shown, one or several
+/// (GUI_App.cpp `import_model`). None when they change their mind.
+#[tauri::command(async)]
+fn pick_models(app: tauri::AppHandle) -> Vec<String> {
+    let picked = (app.dialog().file())
+        .add_filter("Models", &["3mf", "stl", "obj", "step", "stp", "svg"])
+        .blocking_pick_files();
+    (picked.unwrap_or_default().into_iter())
+        .filter_map(|file| Some(file.into_path().ok()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
 /// Asks the person for a model to open, a folder of profiles, or where to
 /// save G-code or a project. None when they change their mind.
 #[tauri::command(async)]
@@ -256,6 +268,7 @@ fn main() {
             call,
             call_bytes,
             pick,
+            pick_models,
             hand_off,
             close_window
         ])

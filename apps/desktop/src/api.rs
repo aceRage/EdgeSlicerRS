@@ -16,6 +16,7 @@
 
 mod arrange;
 mod bambu_lan;
+mod bringing;
 mod calib;
 mod costs;
 mod device;
@@ -92,6 +93,8 @@ pub struct Session {
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
     step: Mutex<step::Held>,
+    /// The files being brought in, while they are asked about.
+    bringing: Mutex<bringing::Held>,
     /// The fonts the Text tool offers, found once a run, and those read.
     fonts: Mutex<emboss::Fonts>,
     /// The SVG tool's last drawing.
@@ -1247,6 +1250,7 @@ impl Session {
             image_fill: image_fill::Chosen::default(),
             mesh_jobs: Mutex::default(),
             step: Mutex::default(),
+            bringing: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
                 queue: crate::hosts::queue::Queue::default(),
@@ -1565,6 +1569,7 @@ impl Session {
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if step::JSON.contains(&name) => self.step_json(name, args),
+            name if bringing::JSON.contains(&name) => self.bring_json(name, args),
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
             name if measure::JSON.contains(&name) => self.measure_json(name, args),
@@ -1734,9 +1739,20 @@ impl Session {
         if let Some(answer) = place(&mut lock(&self.state)) {
             return Ok(answer);
         }
-        let opened = self.open_model(path, args)?;
-        let notice = step::notice(path, opened.notes());
-        let model = Model::in_window(opened);
+        // Read and asked about before (bringing.rs), or read now; with
+        // `questions`, what there is to ask is answered first.
+        let mut brought = match args.get("brought").and_then(Value::as_u64) {
+            Some(id) => self.brought(id)?,
+            None if args.get("questions").and_then(Value::as_bool) == Some(true) => {
+                match self.bring_to_open(path, args)? {
+                    Ok(brought) => brought,
+                    Err(ask) => return Ok(json!({ "bring": ask })),
+                }
+            }
+            None => bringing::Brought::as_it_is(path, self.open_model(path, args)?),
+        };
+        let notice = brought.notice.take();
+        let (model, changed) = brought.opened()?;
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
@@ -1751,6 +1767,9 @@ impl Session {
         };
         state.projects[at].load(file);
         let id = state.projects[at].id;
+        if changed {
+            state.projects[at].opened = None;
+        }
         if !repaired {
             return Ok(match notice {
                 Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
