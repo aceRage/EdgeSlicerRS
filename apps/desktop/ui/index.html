@@ -805,6 +805,60 @@
   </form>
 </dialog>
 
+<!-- "Apply image fill" (ImageFillDialog.cpp), from a part's menu (image-fill.js). -->
+<dialog id="fill-image-dialog" class="fill-image-dialog" aria-labelledby="fill-image-title">
+  <form id="fill-image-form">
+    <h2 id="fill-image-title">Apply image fill</h2>
+    <div class="fill-image-body">
+      <div class="fill-image-set">
+        <label class="fill-image-row"><span>Source</span><select id="fill-image-source">
+          <option value="file">Image file</option>
+          <option value="2">Gradient, two colours</option>
+          <option value="3">Gradient, three colours</option>
+        </select></label>
+        <div class="fill-image-file" id="fill-image-file-row"><button type="button" id="fill-image-choose">Choose image...</button><span class="quiet" id="fill-image-name"></span><input type="file" id="fill-image-file" accept="image/png,image/jpeg,image/bmp" hidden></div>
+        <label class="fill-image-row"><span>Projection</span><select id="fill-image-projection">
+          <option value="flat">Flat, along an axis</option>
+          <option value="wrapped">Wrapped around an axis</option>
+          <option value="box">On all six sides (box)</option>
+        </select></label>
+        <label class="fill-image-row"><span>Axis</span><select id="fill-image-axis"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select></label>
+        <label class="fill-image-row"><span>Faces</span><select id="fill-image-faces"><option value="facing">Only the faces it points at</option><option value="through">Project through (both sides)</option></select></label>
+        <label class="tick"><input type="checkbox" id="fill-image-negative"><span>From the negative side of the axis</span></label>
+        <label class="tick"><input type="checkbox" id="fill-image-outside"><span>Mirror so it reads from outside (box)</span></label>
+        <label class="tick"><input type="checkbox" id="fill-image-mirror-u"><span>Mirror horizontally</span></label>
+        <label class="tick"><input type="checkbox" id="fill-image-mirror-v"><span>Mirror vertically</span></label>
+        <div class="fill-image-row"><span>Offset (%)</span><div class="fill-image-two" role="group" aria-label="Offset (%)"><input type="number" id="fill-image-offset-u" min="-100" max="100" step="any" aria-label="X"><input type="number" id="fill-image-offset-v" min="-100" max="100" step="any" aria-label="Y"></div></div>
+        <label class="fill-image-row" title="How much of the part the picture covers: 100 % fills the part's box along the image."><span>Scale (%)</span><input type="number" id="fill-image-scale" min="1" max="1000" step="any"></label>
+        <label class="fill-image-row"><span>Rotation</span><input type="number" id="fill-image-turned" min="-180" max="180" step="any"></label>
+        <label class="tick"><input type="checkbox" id="fill-image-aspect"><span>Keep proportions</span></label>
+        <label class="tick"><input type="checkbox" id="fill-image-repeat"><span>Repeat</span></label>
+      </div>
+      <div class="fill-image-set">
+        <canvas id="fill-image-preview" class="fill-image-preview" width="160" height="160" aria-hidden="true"></canvas>
+        <p class="quiet" id="fill-image-said" aria-live="polite"></p>
+        <h3>Filaments the image may use</h3>
+        <div id="fill-image-filaments" class="fill-image-filaments"></div>
+        <label class="fill-image-row"><span>Apply to</span><select id="fill-image-only"></select></label>
+        <label class="fill-image-row" title="How small a facet the image is allowed to decide, in millimetres. Smaller means more detail and more triangles. 0 keeps the model's own triangles."><span>Detail (mm)</span><input type="number" id="fill-image-detail" min="0" max="50" step="any"></label>
+        <h3>Nozzle-resolution colour</h3>
+        <label class="tick"><input type="checkbox" id="fill-image-tops"><span>Top surfaces</span></label>
+        <label class="tick"><input type="checkbox" id="fill-image-walls"><span>Side walls</span></label>
+        <label class="fill-image-row" id="fill-image-method-row"><span>Side wall method</span><select id="fill-image-method">
+          <option value="runs">Colour runs along each layer</option>
+          <option value="stripes">Layer stripes (experimental)</option>
+        </select></label>
+        <label class="fill-image-row" id="fill-image-swing-row"><span>Stripe width swing (%)</span><input type="number" id="fill-image-swing" min="5" max="80" step="1"></label>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <div class="grow"><p class="error" id="fill-image-error"></p></div>
+      <button type="submit" id="fill-image-ok" class="primary">Apply</button>
+      <button type="button" id="fill-image-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- "Flushing volumes" (WipeTowerDialog.cpp `WipingDialog`), from the head of the filaments (filaments.js). -->
 <dialog id="flush-dialog" class="flush-dialog" aria-labelledby="flush-title">
   <h2 id="flush-title">Flushing volumes for filament change</h2>
