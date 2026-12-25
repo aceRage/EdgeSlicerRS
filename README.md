@@ -1323,7 +1323,10 @@ Known gap: typed settings (values are text until a stage needs them).
   order given and never turns one round. Top and bottom surfaces and solid fill inside the part are fitted to their area: the lines are
   spread, by up to a fifth, so that a whole number of them fills the
   width, and each is made as wide as its share. They overlap their walls
-  by `top_bottom_infill_wall_overlap` on the first layer and the last.
+  by `top_bottom_infill_wall_overlap` on the first layer and the last, and
+  over a top surface with a single wall on any layer: the reference leaves
+  that out on the first, so that a flange one layer high is not held by its
+  wall (PerimeterGenerator.cpp `process_classic`, `top_infill_peri_overlap`).
   Sparse fill is laid as the reference lays it. Its pattern passes
   through the middle of what is printed, so it sits the same way in a
   part wherever the part is on the bed. A grid's lines are cut half a
@@ -4137,7 +4140,10 @@ A top surface below the last layer
 keeps only its outer wall, as the reference's `only_one_wall_top` does
 (PerimeterGenerator.cpp `split_top_surfaces`); what stands on that surface
 and is too narrow for two walls a side, such as lettering, has none laid
-round it. The last layer of an object is its own, not the plate's: one
+round it. A wall too narrow for any top fill is laid as if nothing were
+exposed: the reference takes the exposed part off all the same, which
+leaves a hole of 1.5 mm in the line down a wall 1.1 mm thick beside a step.
+The last layer of an object is its own, not the plate's: one
 wall, fill over it by `top_bottom_infill_wall_overlap`, and the sparse
 fill left for `infill_combination` laid together, whatever stands higher
 beside it. With a `sparse_infill_density` of 100% it is the solid fill
@@ -4366,6 +4372,12 @@ first of the two purposely different below:
   walls of changing width it now keeps its own, less what `bridge_flow`
   takes off, and a vase's is as wide as an inner wall would be, though it
   has none (0.013 to 0.024 mm on `mushroom`).
+- On a plate of objects of unlike layer heights a wall over air was taken for
+  a slab of several layers wherever the plate's step was smaller than the
+  wall is high, and laid as wide as an outer wall. It is as wide as an inner
+  one, or a round thread with `thick_bridges`, like any other (two shelves on
+  the Centauri Carbon, layers of 0.28 and 0.2 mm: 3.378 mm of filament at
+  z 3.28 in both, 3.118 before).
 
 The prime tower on the first layer with `first_layer_travel_acceleration`
 set went at that in the reference and at the first layer's own here; since

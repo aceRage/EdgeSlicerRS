@@ -329,6 +329,11 @@ pub struct Layer<'a> {
     /// the first layer, or to leave overhangs alone. For slabs of several
     /// layers, what is under the lowest of them.
     pub below: &'a [ExPolygon],
+    /// Whether walls of it are slabs of several layers, laid as one. A wall
+    /// higher than `height` says nothing by itself: where objects are of
+    /// different layer heights, that is only how far the layer is above the
+    /// plate's one before.
+    pub slabs: bool,
     /// Which of what hangs over air on the layer comes to lie on support
     /// material: walls there are laid as walls and not as bridges, where
     /// `over_support_surfaces` is on. None for none of it.
@@ -372,6 +377,7 @@ impl Layer<'static> {
             paths: &[],
             shelter: &[],
             below: &[],
+            slabs: false,
             landing: None,
             region: None,
             pass: None,
@@ -1321,7 +1327,7 @@ fn pass(
         },
         below: None,
         lain_on: (0, 0),
-        part_height: f64::INFINITY,
+        part_height: None,
         ground: None,
         curled,
         seams: {
@@ -1331,7 +1337,7 @@ fn pass(
             timings.seams = started.elapsed();
             plan
         },
-        inner_wall: None,
+        inner_walls: Vec::new(),
         measured: Vec::new(),
         ramp: None,
         measured_used: 0,
@@ -2565,8 +2571,9 @@ struct Writer<'a> {
     below: Option<overhang::Below>,
     /// Where the outline `below` was made of is kept, and its length.
     lain_on: (usize, usize),
-    /// How high the layer of the part being written is.
-    part_height: f64,
+    /// Where the part being written has slabs of several layers laid as one,
+    /// how high its layer is: higher walls are slabs.
+    part_height: Option<f64>,
     /// Where there is support material under the layer being written.
     ground: Option<overhang::Ground>,
     /// Where each layer's edges are expected to curl up; empty where no
@@ -2574,8 +2581,9 @@ struct Writer<'a> {
     curled: Vec<curled::Pieces>,
     /// What each outer wall's seam is chosen by (`seam_plan.rs`).
     seams: seam_plan::Plan,
-    /// The line the layer's inner walls are printed with, when it has any.
-    inner_wall: Option<Flow>,
+    /// The lines the layer's inner walls are printed with, when it has any:
+    /// one of each height, the first of it.
+    inner_walls: Vec<Flow>,
     /// Walls measured against it so far this layer, each with what tells
     /// it apart, and how many of them the pass being written has used: a
     /// layer laid out a second time, slower, measures nothing again.
@@ -5801,11 +5809,15 @@ impl Writer<'_> {
                     self.speed_override(false);
                 }
             }
-            self.inner_wall = layer
-                .loops
-                .iter()
-                .find(|wall| wall.role == Role::Perimeter)
-                .map(|wall| wall.flow);
+            self.part_height = layer.slabs.then_some(layer.height);
+            self.inner_walls.clear();
+            for wall in layer.loops {
+                if wall.role == Role::Perimeter
+                    && !(self.inner_walls.iter()).any(|had| had.height == wall.flow.height)
+                {
+                    self.inner_walls.push(wall.flow);
+                }
+            }
             self.state.tower_first = layer.tower_first;
             self.tower_lines(layer.tower, low, layer.wipe.is_some())?;
             self.state.tower_first = false;
@@ -8152,9 +8164,10 @@ impl Writer<'_> {
             let bridge = s
                 .over_air_flow(
                     flow,
-                    self.inner_wall,
+                    (self.inner_walls.iter().copied())
+                        .find(|inner| (inner.height - flow.height).abs() < 1e-6),
                     self.spiral_layer,
-                    flow.height > self.part_height + 1e-4,
+                    (self.part_height).is_some_and(|height| flow.height > height + 1e-4),
                 )
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let mut over_air = self.motion(Role::OverhangPerimeter, &bridge, false);

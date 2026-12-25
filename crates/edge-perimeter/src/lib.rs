@@ -1930,6 +1930,75 @@ mod tests {
         assert!(inner(&[block(10.0, 5.0, 11.5, 21.0)]) > 0);
     }
 
+    /// A single wall over tops, 25 % of overlap with the walls there.
+    fn over_tops(params: Params) -> Params {
+        Params {
+            one_wall_top: Some(OneWall {
+                min_width: scaled(0.3),
+                infill_width: scaled(0.45),
+                bridge_margin: 0,
+                wall_loops: 3,
+                overlap_percent: 25.0,
+                cut_inner: false,
+            }),
+            ..params
+        }
+    }
+
+    /// A flange one layer high, under a smaller block. The reference leaves
+    /// `top_infill_peri_overlap` at nothing on the first layer
+    /// (PerimeterGenerator.cpp `process_classic`), so that the fill of such a
+    /// flange lies beside the outer wall and holds on to nothing: 82.27 mm of
+    /// filament where 84.25 mm fill it (a 30 mm square 0.25 mm high under one
+    /// of 15 mm). Not taken over.
+    #[test]
+    fn a_flange_on_the_bed_is_filled_into_its_wall_like_any_top() {
+        let layer = [block(0.0, 0.0, 30.0, 30.0)];
+        let upper = [block(7.5, 7.5, 22.5, 22.5)];
+        let with = over_tops(params(3));
+        let filled = |lower: Option<&[ExPolygon]>| {
+            let around = Around {
+                fuzzy: &[],
+                upper: &upper,
+                lower,
+            };
+            let walls = classic_between(&layer, &with, Some(around)).unwrap();
+            let least = |areas: &[ExPolygon]| {
+                (areas.iter().flat_map(|area| &area.contour.points))
+                    .map(|point| point.x)
+                    .min()
+                    .unwrap()
+            };
+            (least(&walls.infill), least(&walls.infill_no_overlap))
+        };
+        let on_the_bed = filled(None);
+        assert_eq!(on_the_bed, filled(Some(&layer)));
+        // A quarter of a line and a half reach into the wall.
+        let into = unscaled(on_the_bed.1 - on_the_bed.0);
+        assert!((into - 0.1).abs() < 0.02, "{into} mm");
+    }
+
+    /// A wall too narrow for a second loop, half of it a layer higher than the
+    /// rest: nothing is left for top fill, so the walls and the line between
+    /// them are what they are anywhere. The reference takes the exposed half
+    /// off all the same (`split_top_surfaces` hands back the remainder), and
+    /// the line has a hole of 1.5 mm at the step.
+    #[test]
+    fn a_line_down_a_thin_wall_goes_on_past_a_step() {
+        let layer = [block(0.0, 0.0, 30.0, 1.1)];
+        let upper = [block(0.0, 0.0, 15.0, 1.1)];
+        let around = Around {
+            fuzzy: &[],
+            upper: &upper,
+            lower: Some(&layer),
+        };
+        let stepped = classic_between(&layer, &over_tops(filling(3)), Some(around)).unwrap();
+        let plain = classic(&layer, &filling(3)).unwrap();
+        assert_eq!(stepped.gap_fill, plain.gap_fill);
+        let length: f64 = stepped.gap_fill.iter().map(ExtrusionPath::length_mm).sum();
+        assert!(length > 28.5, "{length} mm");
+    }
+
     #[test]
     fn a_top_surface_below_the_last_layer_keeps_only_its_outer_wall() {
         // A 40 x 20 mm layer whose left half has more of the part on it

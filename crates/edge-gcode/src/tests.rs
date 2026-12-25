@@ -95,6 +95,7 @@ pub(crate) fn one_layer<'a>(
         paths,
         shelter: &[],
         below: &[],
+        slabs: false,
         landing: None,
     }]
 }
@@ -870,6 +871,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            slabs: false,
             landing: None,
         },
         Layer {
@@ -897,6 +899,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            slabs: false,
             landing: None,
         },
     ];
@@ -984,6 +987,7 @@ fn temperatures_change_after_the_first_layer() {
         paths: &[],
         shelter: &[],
         below: &[],
+        slabs: false,
         landing: None,
     };
     let settings = PrintSettings {
@@ -1106,6 +1110,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         paths: &fill,
         shelter: &area,
         below: &[],
+        slabs: false,
         landing: None,
     }];
 
@@ -1147,6 +1152,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let layer = [Layer {
         shelter: &holed,
         below: &[],
+        slabs: false,
         landing: None,
         ..layer[0]
     }];
@@ -1626,6 +1632,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             paths: &fill,
             shelter: &[],
             below: &[],
+            slabs: false,
             landing: None,
         })
         .collect();
@@ -1730,6 +1737,7 @@ fn a_travel_off_a_wall_over_support_is_retracted_as_off_an_outer_wall() {
             .map(|index| Layer {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &elsewhere },
+                slabs: false,
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1, 1..2], &[])[0]
             })
@@ -4029,6 +4037,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         paths: &[],
         shelter: &[],
         below,
+        slabs: false,
         landing: None,
     };
     let layers = [
@@ -4592,6 +4601,7 @@ fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
             .map(|index| Layer {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &beneath },
+                slabs: false,
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1], &[])[0]
             })
@@ -5079,6 +5089,7 @@ fn each_copy_of_a_pass_has_its_own_supports_beneath() {
     let of_pass = |copy: usize| Layer {
         z: [0.4, 0.45][copy],
         below: &elsewhere,
+        slabs: false,
         landing: Some(&landings[copy]),
         pass: Some(pass),
         ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
@@ -5243,6 +5254,82 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
         !widths.is_empty() && widths.iter().all(|width| (width - set).abs() < 1e-3),
         "{widths:?} against {set}"
     );
+}
+
+/// A plate of two objects, one in layers of 0.28 mm and one of 0.2 mm, has a
+/// layer 0.08 mm above the one before that lays walls 0.2 mm high. Those are
+/// walls like any other: over air they take the inner walls' width, set or
+/// laid. The reference prints 0.45 mm lines there at a bridge flow of 1, and
+/// the outer wall's 0.42 mm were laid while such walls counted as slabs.
+#[test]
+fn a_wall_higher_than_the_plates_step_is_no_slab() {
+    let classic = PrintSettings {
+        over_air: crate::OverAirWidth {
+            own: false,
+            inner_wall: FloatOrPercent::Value(0.45),
+            ..Default::default()
+        },
+        bridge_flow: 1.0,
+        thick_bridges: true,
+        ..overhanging()
+    };
+    let narrow = Flow::new(0.42, 0.2, 0.4).unwrap();
+    let plate = [wall(0.0, 0.0, 10.0, 0)];
+    let above = [ExtrusionLoop {
+        flow: narrow,
+        ..wall(0.21, 0.21, 19.58, 0)
+    }];
+    let beneath = [ExPolygon {
+        contour: wall(0.0, 0.0, 10.0, 0).polygon,
+        holes: Vec::new(),
+    }];
+    let widths = |thick: bool, slabs: bool| {
+        let layers = [
+            Layer {
+                z: 0.32,
+                height: 0.32,
+                ..one_layer(&plate, &[0..1], &[])[0]
+            },
+            Layer {
+                z: 0.4,
+                height: 0.08,
+                below: &beneath,
+                slabs,
+                ..one_layer(&above, &[0..1], &[])[0]
+            },
+        ];
+        let settings = PrintSettings {
+            thick_bridges: thick,
+            ..classic.clone()
+        };
+        let (text, _) = print(&layers, &settings);
+        let second = text.split(";Z:0.400").nth(1).unwrap().to_owned();
+        let mut kind = "";
+        let mut widths = Vec::new();
+        for line in second.lines() {
+            if let Some(name) = line.strip_prefix(";TYPE:") {
+                kind = name;
+            }
+            if let Some(width) = line.strip_prefix(";WIDTH:")
+                && kind == "Overhang wall"
+            {
+                widths.push(width.parse::<f64>().unwrap());
+            }
+        }
+        assert!(!widths.is_empty(), "{second}");
+        widths
+    };
+    let all = |widths: Vec<f64>, width: f64| {
+        assert!(
+            widths.iter().all(|laid| (laid - width).abs() < 1e-3),
+            "{widths:?} against {width}"
+        );
+    };
+    all(widths(false, false), 0.45);
+    // A round thread of the nozzle's size.
+    all(widths(true, false), 0.4);
+    // A slab stays as high as it is, and as wide as an inner wall.
+    all(widths(true, true), 0.45);
 }
 
 /// The reference's overhang walls on `mushroom` (0.42 mm outer and 0.45 mm
@@ -5596,6 +5683,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         paths: &[],
         shelter: &[],
         below,
+        slabs: false,
         landing: None,
     };
     let layers = [
@@ -5690,6 +5778,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         paths: &[],
         shelter: &[],
         below,
+        slabs: false,
         landing: None,
     };
     let layers = [
@@ -5749,6 +5838,7 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
     let second = Layer {
         z: 0.4,
         below: &block,
+        slabs: false,
         landing: None,
         ..one_layer(&loops, &[0..3], &fill)[0]
     };

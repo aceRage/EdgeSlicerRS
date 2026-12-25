@@ -469,6 +469,7 @@ mod tests {
             paths,
             shelter: &[],
             below: &[],
+            slabs: false,
             landing: None,
         }];
         let mut out = Vec::new();

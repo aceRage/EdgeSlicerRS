@@ -9892,6 +9892,8 @@ impl Sliced {
                         (None, _) if index > 0 => outlines[index - 1],
                         (None, _) => &[],
                     },
+                    slabs: (self.ground.get(*filament))
+                        .is_some_and(|ground| ground[index].is_some()),
                     landing: self.landings.get(index),
                     region: region_of[*filament],
                     pass: match split[index] {

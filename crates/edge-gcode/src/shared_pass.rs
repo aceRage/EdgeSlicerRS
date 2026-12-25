@@ -116,7 +116,6 @@ impl Writer<'_> {
     /// supports are.
     pub(crate) fn lies_on(&mut self, layer: &Layer<'_>) {
         self.lain_on = address(layer.below);
-        self.part_height = layer.height;
         self.below = self.beneath(layer.below);
         self.ground = (layer.landing)
             .filter(|_| self.below.is_some())
