@@ -614,7 +614,6 @@ mod tests {
             middles: Vec::new(),
             turns: Vec::new(),
             labels: vec![label(0, "Tall"), label(1, "Short")],
-            negatives: vec![Mesh::default(), Mesh::default()],
             brim_ears: Vec::new(),
             parts: Vec::new(),
             plate: 0,

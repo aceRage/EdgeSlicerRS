@@ -210,7 +210,7 @@ impl Flow {
     /// not the nearest float to `spacing`. A line's is one fused step, as
     /// the reference's build for ARM takes it; one for x86 rounds twice and
     /// has a unit more or less at one width and height in several hundred.
-    fn float_spacing(&self) -> f32 {
+    pub fn float_spacing(&self) -> f32 {
         let (width, height) = (self.width as f32, self.height as f32);
         if self.spacing == self.width - self.height * (1.0 - 0.25 * PI) {
             (-height).mul_add((1.0 - 0.25 * PI) as f32, width)

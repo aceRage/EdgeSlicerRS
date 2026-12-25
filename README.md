@@ -1392,7 +1392,8 @@ Known gap: typed settings (values are text until a stage needs them).
   region begins at the one from which the turns between its rows come
   out shorter, as the reference's order by length does; plain joined
   lines begin at the first row's far end. The writer lays such lines in the
-  order given and never turns one round. Top and bottom surfaces and solid fill inside the part are fitted to their area: the lines are
+  order given and never turns one round, not even where there is only one
+  (`no_sort`). Top and bottom surfaces and solid fill inside the part are fitted to their area: the lines are
   spread, by up to a fifth, so that a whole number of them fills the
   width, and each is made as wide as its share. They overlap their walls
   by `top_bottom_infill_wall_overlap` on the first layer and the last, and
@@ -1401,7 +1402,11 @@ Known gap: typed settings (values are text until a stage needs them).
   wall (PerimeterGenerator.cpp `process_classic`, `top_infill_peri_overlap`).
   Sparse fill is laid as the reference lays it. Its pattern passes
   through the middle of what is printed, so it sits the same way in a
-  part wherever the part is on the bed. A grid's lines are cut half a
+  part wherever the part is on the bed; and it is worked out about that
+  middle, to the reference's own nanometres, so that where two joins would
+  be as long the same one is made (`crosshatch`, the U1's and the X1
+  Carbon's own, is joined alike on 240 of 249 layers of eight parts, 110
+  before 2026-12-25). A grid's lines are cut half a
   spacing inside the area, none within a spacing of the area's own edge,
   joined along the wall where two ends are closer than
   `infill_anchor_max`, and an end joined to nothing runs `infill_anchor`
@@ -1691,10 +1696,18 @@ Known gap: typed settings (values are text until a stage needs them).
     as much again; `random` picks a
     place along the stretches that set off from points about as good as
     the best, by a figure made from the wall's first point, the same on
-    every run. Of points as good as each other the first is taken,
-    counting from where the reference's walls start, which is the
-    point after a wall's lowest (its clipping library lists a polygon
-    so; this engine's starts one elsewhere). An inner wall starts
+    every run. Of points as good as each other the first is taken, and
+    of a layer's the one that the reference's tree of them comes to
+    first, so what the reference has them in decides: a classic wall's
+    points are counted from the one after its lowest (its clipping
+    library lists a polygon so), a wall of changing width's from where
+    the generator begins it, and a layer's walls are in the order they
+    are laid in there (`traverse_loops`), holes before what they are in.
+    A wall partly over air is in pieces, what rests on the layer beneath
+    and what does not, and one of changing width is in a piece for each
+    width; each has its two ends, and the wall starts with the first
+    that rests (`seam_pieces.rs`). A hole's corners count as the
+    outside's do, turned the way every loop is laid. An inner wall starts
     beside the seam of the outer wall nearest it: at the point nearest
     the seam, or where the outer wall folds inward there, in its own
     corner; with `staggered_inner_seams` on round from that by its
@@ -1722,12 +1735,15 @@ Known gap: typed settings (values are text until a stage needs them).
     measured against everything on the layer beneath, not its own
     object's layer alone; a loop opened at a seam that is not one of
     its points is opened at the nearest point of the loop, where the
-    reference takes the nearest of its stretches that rest; and a mesh
-    is measured for visibility as it is, where the reference first
-    thins one of more than 16000 triangles to that many by collapsing
-    its short edges, for speed, so that on such a part the points
-    scattered are not the reference's own and the measure differs by
-    what the thinning loses.
+    reference takes the nearest of its stretches that rest; and where
+    walls are laid clockwise a corner is still the corner it is, where
+    the reference takes every outward one for a nook and every nook for
+    an outward one (on every other layer, with overhangs reversed).
+    The mesh is held in the object's coordinates to the same single
+    precision and one of more than 16000 triangles is thinned to that
+    many as there (`edge-visibility`, `coarse.rs`, from
+    ShortEdgeCollapse.cpp), so the points scattered are the reference's
+    own.
   - Seams where parts meet (`seam_prefer_part_joints`, on unless turned
     off), at the aligned positions (`aligned`, `aligned_back`,
     `aligned_front`, `left`, `right`; not `back`, `nearest` or
@@ -1757,12 +1773,9 @@ Known gap: typed settings (values are text until a stage needs them).
     the same at any thread count; the search for them runs beside the
     visibility measure. A port of SeamPlacer.cpp `gather_part_joints`,
     `mark_part_joint_centers` and their place in the comparators and in
-    `align_seam_points`. Not as the reference: of two triangles of the
-    other part equally near a point (its nearest place is on their
-    shared edge), the one of the lower number is taken, where the
-    reference takes whichever its tree reaches first, so near the edges
-    of a part the points differ (on plate 2 of `mcbrim_test.3mf`
-    159500 points an object here, 148500 there); and it also leaves
+    `align_seam_points`; of two triangles of the other part equally near
+    a point the one the reference's tree reaches first is taken
+    (`nearest.rs`). Not as the reference: it also leaves
     other objects out when it prints object by object, which is not
     done here, and asks that two objects it takes for the same
     have the same settings, which are not read here.
@@ -5601,6 +5614,39 @@ joints (the 0.13 s search for its 24 parts' joints runs beside the
 0.6 s visibility measure, and 0.05 s more goes on the walls' extra
 places), the `holes` slab 0.12 s and 0.14 s (32 parts, 0.04 s of
 joints, more than the visibility measure there).
+
+Measured again, 2026-12-25, at the pin 6ebfe26d14: 36 parts and plates (boxes,
+cylinders, a cone, tubes, plates with holes, the Benchy, the bunny, two
+objects side by side, parts that touch, copies, painted seams) on the
+presets of the U1, the X1 Carbon and the Centauri Carbon, each at some of
+the positions, and 13 variants of them (`arachne`, a raft, overhangs
+reversed, walls laid clockwise, inner before outer): 204 projects with
+49119 outer loops. The share that starts within 0.05 mm of where the
+reference's does:
+
+| | Before | Now |
+|---|---|---|
+| `aligned` (110 projects) | 67.4% | 96.9% |
+| `aligned_back` (18) | 66.3% | 99.5% |
+| `back` (20) | 72.3% | 98.6% |
+| `nearest` (20) | 61.4% | 71.5% |
+| `random` (18) | 84.9% | 96.0% |
+| scarf seams on all walls (18) | 77.7% | 99.3% |
+| U1 / X1 Carbon / Centauri Carbon | 75.2 / 65.3 / 68.9% | 95.9 / 91.1 / 97.5% |
+| all | 69.9% (all right on 84) | 94.8% (on 148) |
+
+What was mended, the most ordinary first: the mesh a part's visibility is
+measured on was not the reference's to the last digit (its parts are held
+about their middle in single precision, and a big one is thinned), so that
+places as good as each other fell out otherwise; walls were worked out in
+the bed's coordinates and not the object's; the order of the places; walls
+partly over air and of changing width, which have places at the ends of
+their pieces; and joints looked for with another tree. What is left:
+`nearest` goes from where the nozzle is, and here it takes islands and
+holes in a nearer order on purpose (Status, above); walls laid clockwise
+(44 to 66%; 99% with the reference's turned corners put in); and the order
+of `arachne` walls within an island, which is the reference's own
+(`getRegionOrder`) and not done, on two parts of five (72 and 79%).
 
 Seams painted on or off, 2026-11-11: no project the reference carries
 or tests with has seams painted, so `tools/make_fixture.py` paints two

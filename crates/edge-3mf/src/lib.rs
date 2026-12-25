@@ -20,7 +20,7 @@ mod package;
 mod paint;
 mod placement;
 mod resin;
-pub use placement::{Placement, lone_cut, placement};
+pub use placement::{Placement, Surface, lone_cut, placement};
 mod recipe;
 mod sliced;
 mod svg;
@@ -965,22 +965,6 @@ impl Project {
             .collect()
     }
 
-    /// The volumes cut out of each of those instances (its negative
-    /// parts), in the same order and coordinates: an empty mesh for an
-    /// instance with none. For what goes by an object's whole surface,
-    /// such as how visible each place on it is.
-    pub fn instance_negatives(&self, plate: Option<usize>) -> Vec<Mesh> {
-        self.printable(plate)
-            .filter_map(|(object, instance)| {
-                let mut solid = Mesh::default();
-                append_parts(&mut solid, object, instance, PartKind::Normal, None);
-                let mut negative = Mesh::default();
-                append_parts(&mut negative, object, instance, PartKind::Negative, None);
-                (!solid.triangles.is_empty()).then_some(negative)
-            })
-            .collect()
-    }
-
     /// The printed parts of each of those instances, each part a mesh of
     /// its own, in the same order and coordinates: for where parts meet,
     /// which seams are moved to. With each, whether its seams may also be
@@ -1035,6 +1019,7 @@ impl Project {
                     }
                 }
                 InstanceParts {
+                    surface: Surface::of(object, instance),
                     parts,
                     alone: copies == 1 && !twin,
                     enforcers,
@@ -1113,6 +1098,8 @@ pub struct Painted {
 /// One instance's printed parts, each by itself.
 #[derive(Clone, Debug)]
 pub struct InstanceParts {
+    /// The whole of its surface, for how visible each place on it is.
+    pub surface: Surface,
     /// Each normal part but embossed text and pictures, in world
     /// coordinates.
     pub parts: Vec<Mesh>,

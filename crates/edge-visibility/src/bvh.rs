@@ -339,16 +339,17 @@ fn grow(
 
 /// What the reference's tree goes by of each triangle: the box round it and its
 /// middle, in single precision as the reference has them.
-struct Boxed {
-    min: [f32; 3],
-    max: [f32; 3],
+#[derive(Clone, Copy)]
+pub(crate) struct Boxed {
+    pub(crate) min: [f32; 3],
+    pub(crate) max: [f32; 3],
     middle: [f32; 3],
 }
 
 /// Puts the `k`th of `order` along an axis where sorting would, with none
 /// further along before it and none less far after it (`partition_input`:
 /// quick select with the middle one of three for a pivot).
-fn partition(order: &mut [u32], k: usize, along: impl Fn(u32) -> f32) {
+pub fn partition(order: &mut [u32], k: usize, along: impl Fn(u32) -> f32) {
     let (mut left, mut right) = (0, order.len() - 1);
     while left < right {
         let centre = usize::midpoint(left, right);
@@ -393,7 +394,7 @@ fn partition(order: &mut [u32], k: usize, along: impl Fn(u32) -> f32) {
 
 /// Puts triangles in the order of the reference's tree
 /// (`build_recursive`).
-fn arrange(order: &mut [u32], boxes: &[Boxed], side_by_side: usize) {
+pub(crate) fn arrange(order: &mut [u32], boxes: &[Boxed], side_by_side: usize) {
     if order.len() < 2 {
         return;
     }
@@ -429,9 +430,9 @@ fn arrange(order: &mut [u32], boxes: &[Boxed], side_by_side: usize) {
     }
 }
 
-/// Which each triangle of a mesh is in the reference's tree.
-fn ranks(mesh: &Triangles, side_by_side: usize) -> Vec<u32> {
-    let boxes: Vec<Boxed> = (mesh.indices.iter())
+/// What the reference's tree goes by of each triangle of a mesh.
+pub(crate) fn boxes_of(mesh: &Triangles) -> Vec<Boxed> {
+    (mesh.indices.iter())
         .map(|triangle| {
             let [a, b, c] = triangle.map(|vertex| mesh.vertices[vertex as usize]);
             let each = |of: &dyn Fn(usize) -> f32| [of(0), of(1), of(2)];
@@ -441,7 +442,12 @@ fn ranks(mesh: &Triangles, side_by_side: usize) -> Vec<u32> {
                 middle: each(&|axis| (1.0f32 / 3.0) * (a[axis] + b[axis] + c[axis])),
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Which each triangle of a mesh is in the reference's tree.
+fn ranks(mesh: &Triangles, side_by_side: usize) -> Vec<u32> {
+    let boxes = boxes_of(mesh);
     let mut order: Vec<u32> = (0..boxes.len() as u32).collect();
     arrange(&mut order, &boxes, side_by_side);
     let mut rank = vec![0; order.len()];

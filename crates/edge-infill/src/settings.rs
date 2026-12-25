@@ -1812,7 +1812,9 @@ impl InfillSettings {
         params: &mut FillParams,
         layer_height: f64,
     ) -> Result<(), FlowError> {
-        let spacing = self.line(Feature::SparseInfill, layer_height)?.spacing;
+        // In single precision there (`SurfaceFillParams::spacing`).
+        let line = self.line(Feature::SparseInfill, layer_height)?;
+        let spacing = f64::from(line.float_spacing());
         params.sparse_spacing = spacing;
         params.sparse_link_max = self.infill_anchor_max.resolve(spacing).max(0.0);
         params.sparse_anchor = self

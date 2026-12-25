@@ -10,6 +10,7 @@ use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 use super::*;
+use crate::OverAirWidth;
 
 fn ring(corners: &[(f64, f64)]) -> Polygon {
     Polygon {
@@ -105,6 +106,11 @@ pub(crate) fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygo
 fn settings(seam: Seam) -> [PrintSettings; 2] {
     let one = PrintSettings {
         seam,
+        // Classic walls.
+        over_air: OverAirWidth {
+            own: false,
+            ..OverAirWidth::default()
+        },
         ..PrintSettings::default()
     };
     [one.clone(), one]
@@ -133,7 +139,7 @@ fn near(found: (f64, f64), wanted: (f64, f64)) -> bool {
     (found.0 - wanted.0).hypot(found.1 - wanted.1) < 2e-6
 }
 
-fn candidate(x: f32, y: f32) -> Candidate {
+pub(crate) fn candidate(x: f32, y: f32) -> Candidate {
     Candidate {
         position: [x, y, 0.1],
         perimeter: 0,
@@ -208,10 +214,12 @@ fn a_point_hangs_out_by_how_far_its_line_is_past_a_45_degree_slope() {
     let layers = [layer(0.2, &loops, &[]), layer(0.4, &loops, &plate)];
     let plan = plan(&layers, Seam::Aligned);
     let found = seams(&plan, 1);
-    assert_eq!((found.perimeters.len(), found.points.len()), (1, 4));
+    // The wall is nowhere further off the plate than half the nozzle's
+    // width, so it is laid in one piece, and ends where it began.
+    assert_eq!((found.perimeters.len(), found.points.len()), (1, 5));
     assert_eq!(found.perimeters[0].flow_width, 0.42);
     // Counter-clockwise from the point after the lowest, of two as low
-    // the later, at the height the layer was sliced at.
+    // the later, and back to it, at the height the layer was sliced at.
     let places: Vec<[f32; 3]> = found.points.iter().map(|point| point.position).collect();
     assert_eq!(
         places,
@@ -219,7 +227,8 @@ fn a_point_hangs_out_by_how_far_its_line_is_past_a_45_degree_slope() {
             [20.0, 20.0, 0.3],
             [0.0, 20.0, 0.3],
             [0.0, 0.0, 0.3],
-            [20.0, 0.0, 0.3]
+            [20.0, 0.0, 0.3],
+            [20.0, 20.0, 0.3]
         ]
     );
     // The left corners are 0.1 mm outside the plate: 0.1 + 0.65 of the
@@ -250,7 +259,7 @@ fn a_point_hangs_out_by_how_far_its_line_is_past_a_45_degree_slope() {
 }
 
 #[test]
-fn a_holes_candidates_run_the_other_way_round_and_its_corners_fold_inward() {
+fn a_holes_candidates_run_the_other_way_round_and_its_corners_count_as_outward() {
     let hole = [wall(
         ring(&[(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)]),
         0,
@@ -264,11 +273,20 @@ fn a_holes_candidates_run_the_other_way_round_and_its_corners_fold_inward() {
         .collect();
     // The hole's points run clockwise, the last of its lowest the
     // first given: its candidates start at the point after that one
-    // and run the other way.
-    assert_eq!(places, [(0.0, 10.0), (0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+    // and run the other way, back to where they started.
+    assert_eq!(
+        places,
+        [
+            (0.0, 10.0),
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0)
+        ]
+    );
     let quarter = std::f32::consts::FRAC_PI_2;
     assert!(
-        (found.points.iter()).all(|point| (point.angle + quarter).abs() < 1e-6),
+        (found.points.iter()).all(|point| (point.angle - quarter).abs() < 1e-6),
         "{:?}",
         found.points
     );
@@ -756,27 +774,6 @@ fn a_wall_with_no_outer_wall_on_its_layer_has_no_place() {
 }
 
 #[test]
-fn the_points_near_a_place_are_found_in_their_own_order() {
-    let points: Vec<Candidate> = (0..100)
-        .map(|at| candidate((at % 10) as f32 * 3.0, (at / 10) as f32 * 3.0))
-        .collect();
-    let grid = Grid::new(&points);
-    assert_eq!(
-        grid.nearby(&points, [9.0, 9.0, 0.1], 3.5),
-        [23, 32, 33, 34, 43]
-    );
-    // Nearer than the reach, not as near.
-    assert_eq!(grid.nearby(&points, [9.0, 9.0, 0.1], 3.0), [33]);
-    assert!(grid.nearby(&points, [100.0, 9.0, 0.1], 3.0).is_empty());
-    assert_eq!(grid.closest(&points, [9.4, 8.9, 0.1]), Some(33));
-    // However far off, and the first of two as near.
-    assert_eq!(grid.closest(&points, [-50.0, -40.0, 0.1]), Some(0));
-    assert_eq!(grid.closest(&points, [200.0, 13.5, 0.1]), Some(49));
-    assert_eq!(grid.closest(&points, [1.5, 0.0, 0.1]), Some(0));
-    assert_eq!(Grid::new(&[]).closest(&[], [0.0; 3]), None);
-}
-
-#[test]
 fn the_distance_to_the_outline_beneath_is_told_however_far() {
     let plate = [ExPolygon {
         contour: ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
@@ -1056,9 +1053,16 @@ fn a_seam_goes_where_the_parts_surface_is_least_seen() {
         }]
     }
     let mesh = SeamMesh {
-        vertices: &vertices,
-        triangles: &triangles,
-        negative_from: triangles.len(),
+        parts: SeamPart {
+            vertices: &vertices,
+            triangles: &triangles,
+        },
+        cut: SeamPart {
+            vertices: &[],
+            triangles: &[],
+        },
+        // The seams are reckoned from the middle of its bounds.
+        place: Transform::translation([-12.0, -5.0, 0.0]),
     };
     let loops = [
         wall(square(0.21, 0.21, 9.58), 0, false),
@@ -1106,7 +1110,7 @@ fn a_seam_goes_where_the_parts_surface_is_least_seen() {
         &settings(Seam::Aligned),
         &scene,
     );
-    let points = &seams(&plan, 0).points[4..8];
+    let points = &seams(&plan, 0).points[5..10];
     let seen = |x: f32| -> f32 {
         (points.iter())
             .filter(|point| (point.position[0] - x).abs() < 0.01)
@@ -1495,4 +1499,64 @@ fn the_planned_seams_are_on_the_walls_and_say_which_run_round_a_hole() {
         }
     }
     assert!(plan(&layers, Seam::Aligned).outer_seams(1).is_empty());
+}
+
+#[test]
+fn a_wall_over_air_is_a_piece_of_its_own_and_starts_at_the_first_that_rests() {
+    // A 20 mm square wall over a plate that ends at x = 12: beyond 12.2,
+    // half the nozzle's width on, it is over air.
+    let loops = [wall(square(0.0, 0.0, 20.0), 0, false)];
+    let plate = [ExPolygon {
+        contour: ring(&[(-5.0, -5.0), (12.0, -5.0), (12.0, 25.0), (-5.0, 25.0)]),
+        holes: Vec::new(),
+    }];
+    let layers = [layer(0.2, &loops, &[]), layer(0.4, &loops, &plate)];
+    let places = |plan: &Plan| -> Vec<(f32, f32)> {
+        (seams(plan, 1).points.iter())
+            .map(|point| (point.position[0], point.position[1]))
+            .collect()
+    };
+    let mut cut = places(&plan(&layers, Seam::Aligned));
+    // What rests, from where it is cut round to where it is cut again,
+    // then what hangs out, with both ends of each.
+    assert!(near(
+        (f64::from(cut[0].0), f64::from(cut[0].1)),
+        (12.2, 20.0)
+    ));
+    for place in &mut cut {
+        *place = place_to_a_hundredth(*place);
+    }
+    assert_eq!(
+        cut,
+        [
+            (12.2, 20.0),
+            (0.0, 20.0),
+            (0.0, 0.0),
+            (12.2, 0.0),
+            (12.2, 0.0),
+            (20.0, 0.0),
+            (20.0, 20.0),
+            (12.2, 20.0)
+        ]
+    );
+    // Walls over air not looked for, it is one piece.
+    let mut settings = settings(Seam::Aligned);
+    settings
+        .iter_mut()
+        .for_each(|settings| settings.detect_overhang_wall = false);
+    let whole = Plan::new(&layers, &[0..1, 1..2], &settings, &SeamScene::default());
+    assert_eq!(
+        places(&whole),
+        [
+            (20.0, 20.0),
+            (0.0, 20.0),
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 20.0)
+        ]
+    );
+}
+
+fn place_to_a_hundredth((x, y): (f32, f32)) -> (f32, f32) {
+    ((x * 100.0).round() / 100.0, (y * 100.0).round() / 100.0)
 }
