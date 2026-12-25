@@ -507,6 +507,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     let mut project = Project::open(path).map_err(|e| named(&e))?;
     crate::bambu_mixes::take_in(&mut project)
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::sole_part::read(&mut project);
     if !project.is_reference_project() {
         stand_on_bed(&mut project);
     }

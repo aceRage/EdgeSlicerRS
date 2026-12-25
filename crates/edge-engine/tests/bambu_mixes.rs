@@ -11,12 +11,12 @@ const MODEL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>
 <object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="9" y="0" z="0"/><vertex x="0" y="9" z="0"/><vertex x="0" y="0" z="9"/></vertices>
 <triangles><triangle v1="0" v2="2" v3="1" paint_color="1C"/><triangle v1="0" v2="1" v3="3" paint_color="0C"/><triangle v1="1" v2="2" v3="3"/><triangle v1="2" v2="0" v3="3"/></triangles></mesh></object>
-<object id="2" type="model"><components><component objectid="1"/></components></object>
+<object id="2" type="model"><components><component objectid="1"/><component objectid="1" transform="1 0 0 0 1 0 0 0 1 20 0 0"/></components></object>
 </resources><build><item objectid="2"/></build></model>"#;
 
 /// A project of four filaments, the second and the third mixed ones, with one
-/// object in the fourth, whose part is in the third and is painted in the
-/// fourth and the third.
+/// object in the fourth, of two parts painted in the fourth and the third,
+/// the first of them in the third (a lone part would go by its object).
 fn project(dir: &tempfile::TempDir, mixes: &str) -> PathBuf {
     with_slots(dir, &["0", "1", "1", "0"], mixes)
 }
