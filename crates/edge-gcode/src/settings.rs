@@ -3469,6 +3469,7 @@ fn variables(
         "initial_extruder",
         "initial_tool",
         "initial_no_support_extruder",
+        "initial_no_support_tool",
         "current_extruder",
     ] {
         variables.set(name, Value::Int(0));

@@ -83,12 +83,7 @@ pub(crate) fn start(
     if map.hotends {
         return;
     }
-    let support = |filament: usize| {
-        variables
-            .list("filament_is_support")
-            .and_then(|list| list.get(filament))
-            .is_some_and(|value| matches!(value.to_string().trim(), "1" | "true"))
-    };
+    let support = |filament: usize| crate::for_support(variables, filament);
     let mut first = vec![-1i64; nozzles];
     let mut first_model = vec![-1i64; nozzles];
     for layer in layers {

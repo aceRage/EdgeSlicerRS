@@ -616,6 +616,41 @@ pub struct WriteTimings {
     pub estimate: Duration,
 }
 
+/// Whether the filament is made for support (`filament_is_support`; the
+/// list's first entry for one it has none for).
+fn for_support(variables: &Variables, filament: usize) -> bool {
+    variables
+        .list("filament_is_support")
+        .and_then(|list| list.get(filament).or(list.first()))
+        .is_some_and(|value| matches!(value.to_string().trim(), "1" | "true"))
+}
+
+/// The filament the start G-code loads, purges and calibrates with
+/// (`initial_no_support_extruder`): the one the print starts with, or where
+/// that is made for support the first that is not (GCode.cpp `_do_export`,
+/// `initial_non_support_extruder_id`), of the first copy where they are
+/// printed one after another. Not as the reference in one thing: its search
+/// leaves the inner of two loops only, so it ends with the last layer's
+/// filament, which may not be needed for hours.
+fn first_for_the_model(
+    variables: &Variables,
+    layers: &[Layer<'_>],
+    runs: &[ObjectRun],
+    first: usize,
+) -> usize {
+    if !for_support(variables, first) {
+        return first;
+    }
+    let layers = match runs.first() {
+        Some(run) => &layers[run.entries.clone()],
+        None => layers,
+    };
+    (layers.iter())
+        .map(|layer| layer.filament)
+        .find(|filament| !for_support(variables, *filament))
+        .unwrap_or(first)
+}
+
 /// What start G-code is told of the printer's tools besides the first that
 /// prints (GCode.cpp `_do_export`): the one that probes the bed, with its
 /// filament's temperature, and the print mode with the tool it is about: the
@@ -893,13 +928,12 @@ fn pass(
     // With the first printing filament's offset in it (GCode.cpp
     // `_do_export`, the `z_offset` placeholder set after it is folded in).
     variables.set("z_offset", Value::Float(settings[first].z_offset));
-    for name in [
-        "initial_extruder",
-        "initial_tool",
-        "initial_no_support_extruder",
-        "current_extruder",
-    ] {
+    for name in ["initial_extruder", "initial_tool", "current_extruder"] {
         variables.set(name, Value::Int(first as i64));
+    }
+    let model = first_for_the_model(&variables, layers, runs, first);
+    for name in ["initial_no_support_extruder", "initial_no_support_tool"] {
+        variables.set(name, Value::Int(model as i64));
     }
     start_names(
         &mut variables,
