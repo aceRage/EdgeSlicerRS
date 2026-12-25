@@ -285,6 +285,10 @@ fn a_part_put_on_another_stays_up_and_the_two_become_one_object() {
 
     // One object of both, where they stood.
     model.set_filament(Some(&BED), lid, 2).unwrap();
+    let was: Vec<String> = (model.objects().iter())
+        .map(|object| object.name().to_owned())
+        .collect();
+    let was: Vec<_> = was.iter().map(|name| Some(name.as_str())).collect();
     let made = model.assemble(Some(&BED), &copies).unwrap();
     assert_eq!(model.objects().len(), 1);
     let object = &model.objects()[0];
@@ -294,6 +298,11 @@ fn a_part_put_on_another_stays_up_and_the_two_become_one_object() {
         .map(|part| part.own_filament)
         .collect();
     assert_eq!(filaments, [None, Some(2)]);
+    // Each is called what its object was.
+    let names: Vec<_> = (object.shape().parts().iter())
+        .map(|part| part.name.as_deref())
+        .collect();
+    assert_eq!(names, was);
     let [low, high] = reach(&model, made);
     near(low, [30.0, 30.0, 0.0]);
     near([high[2], 0.0, 0.0], [16.0, 0.0, 0.0]);
