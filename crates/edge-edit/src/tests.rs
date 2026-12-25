@@ -342,3 +342,38 @@ fn what_cannot_be_cut_is_said() {
     // Flattened to nothing.
     assert!(Seen::new(Arc::new(mesh.clone()), &Transform::scaling(0.0)).is_none());
 }
+
+#[test]
+fn edges_that_meet_are_cut_one_after_another() {
+    let mut mesh = cube([20.0; 3]);
+    let how = Bevel {
+        width: 2.0,
+        segments: 1,
+    };
+    // The three at one corner, then the three that end at the last cut.
+    for (at, faces) in [
+        ([10.0, 0.0, 20.0], 7),
+        ([0.0, 10.0, 20.0], 8),
+        ([0.0, 0.0, 10.0], 9),
+        ([10.0, 20.0, 20.0], 10),
+        ([20.0, 10.0, 20.0], 11),
+        ([10.0, 0.0, 0.0], 12),
+    ] {
+        let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
+        let chain = seen.chain(edge_at(&seen, at), 30.0, 35.0).unwrap();
+        let made = bevel(&seen, &chain, &how).unwrap();
+        assert_eq!(made.width, 2.0);
+        assert!(made.mesh.signed_volume() < mesh.signed_volume());
+        mesh = made.mesh;
+        whole(&mesh);
+        // Each cut is one flat face more.
+        let seen = Seen::new(Arc::new(mesh.clone()), &plain()).unwrap();
+        let mut found: Vec<Vec<u32>> = (0..mesh.triangles.len())
+            .filter_map(|t| seen.region(t, Grow::Flat { within: 0.5 }))
+            .map(|face| face.triangles)
+            .collect();
+        found.sort();
+        found.dedup();
+        assert_eq!(found.len(), faces, "{at:?}");
+    }
+}

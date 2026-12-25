@@ -37,6 +37,7 @@ mod presets;
 mod save;
 mod scene;
 mod setup;
+mod shaping;
 mod svg;
 mod texture;
 mod ticks;
@@ -91,6 +92,8 @@ pub struct Session {
     svg: svg::Last,
     /// The features of the meshes "Measure" and "Assemble" looked at last.
     surfaces: measure::Known,
+    /// The same for "Edit".
+    looks: shaping::Known,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -1208,6 +1211,7 @@ impl Session {
             fonts: Mutex::default(),
             svg: svg::Last::default(),
             surfaces: measure::Known::default(),
+            looks: shaping::Known::default(),
             mesh_jobs: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
@@ -1522,6 +1526,7 @@ impl Session {
             name if emboss::JSON.contains(&name) => self.emboss_json(name, args),
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
             name if measure::JSON.contains(&name) => self.measure_json(name, args),
+            name if shaping::JSON.contains(&name) => self.shape_json(name, args),
             name if texture::JSON.contains(&name) => self.texture_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)

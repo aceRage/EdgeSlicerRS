@@ -1132,6 +1132,40 @@ Budget	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7434
 Nothing is painted yet.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7657
 Turn the painted height maps into real geometry. The mesh is remeshed to an even density and refined where the texture bends first, so the detail has vertices to land on - all in one step.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7661
 Model: %1% triangles - the bake refines to the resolution above, up to its budget	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:7670
+Width clamped to %1% mm: the faces next to the selection are too small for the value you asked for.	GUI/Gizmos/GLGizmoEdit.cpp:92
+Face tolerance	GUI/Gizmos/GLGizmoEdit.cpp:66
+Curvature per step	GUI/Gizmos/GLGizmoEdit.cpp:67
+Click a face on the part to select it, then drag the arrow or type a distance.	GUI/Gizmos/GLGizmoEdit.cpp:80
+ (closed loop)	GUI/Gizmos/GLGizmoEdit.cpp:118
+Selected: %1% edges%2%	GUI/Gizmos/GLGizmoEdit.cpp:117
+Selected: %1% triangles, %2% mm2	GUI/Gizmos/GLGizmoEdit.cpp:116
+Total curvature	GUI/Gizmos/GLGizmoEdit.cpp:68
+Edge angle	GUI/Gizmos/GLGizmoEdit.cpp:64
+An edge counts as an edge when the two faces meeting at it turn by more than this.	GUI/Gizmos/GLGizmoEdit.cpp:65
+Click a face: the whole flat face is selected.	GUI/Gizmos/GLGizmoEdit.cpp:61
+Click a face: a gently curved face is selected whole instead of one triangle at a time.	GUI/Gizmos/GLGizmoEdit.cpp:62
+Curved face	GUI/Gizmos/GLGizmoEdit.cpp:59
+Push / pull	GUI/Gizmos/GLGizmoEdit.cpp:69
+Drag the arrow to push the face along its normal.	GUI/Gizmos/GLGizmoEdit.cpp:115
+Clear selection	GUI/Gizmos/GLGizmoEdit.cpp:74
+Edge chain	GUI/Gizmos/GLGizmoEdit.cpp:60
+Hover an edge: the whole edge chain lights up. Select it to chamfer or bevel it.	GUI/Gizmos/GLGizmoEdit.cpp:63
+Pushing a face keeps painted supports, seams, colours and fuzzy skin: it moves points and adds no triangles.	GUI/Gizmos/GLGizmoEdit.cpp:114
+Bevel	GUI/Gizmos/GLGizmoEdit.cpp:83
+Chamfer	GUI/Gizmos/GLGizmoEdit.cpp:87
+Profile	GUI/Gizmos/GLGizmoEdit.cpp:86
+Round	GUI/Gizmos/GLGizmoEdit.cpp:88
+Segments	GUI/Gizmos/GLGizmoEdit.cpp:85
+A chamfer is a single flat band, so the segment count does not apply to it.	GUI/Gizmos/GLGizmoEdit.cpp:91
+Apply bevel	GUI/Gizmos/GLGizmoEdit.cpp:89
+Nothing is selected.	GUI/Gizmos/GLGizmoEdit.cpp:122
+That selection is the whole part. Use the Move gizmo to move a whole part.	GUI/Gizmos/GLGizmoEdit.cpp:121
+That distance is larger than the part, so it was not applied.	GUI/Gizmos/GLGizmoEdit.cpp:120
+That push would make the part intersect itself, so it was not applied. Try a smaller distance.	GUI/Gizmos/GLGizmoEdit.cpp:119
+That selection contains an edge shared by more than two faces, which cannot be bevelled. Repair the part first.	GUI/Gizmos/GLGizmoEdit.cpp:95
+Those edges are too flat to bevel.	GUI/Gizmos/GLGizmoEdit.cpp:97
+The width does not fit anywhere on this selection. Try a smaller value.	GUI/Gizmos/GLGizmoEdit.cpp:96
+The bevel did not produce a valid solid, so nothing was changed. Try a smaller width or fewer segments.	GUI/Gizmos/GLGizmoEdit.cpp:99
 
 [own]
 # This app's own words on the static page, with no counterpart in the

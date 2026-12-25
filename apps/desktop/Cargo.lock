@@ -1222,6 +1222,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-edit"
+version = "0.0.0"
+dependencies = [
+ "edge-measure",
+ "edge-mesh",
+]
+
+[[package]]
 name = "edge-engine"
 version = "0.0.0"
 dependencies = [
@@ -1231,6 +1239,7 @@ dependencies = [
  "edge-clip",
  "edge-config",
  "edge-contour",
+ "edge-edit",
  "edge-extrusion",
  "edge-fuzzy",
  "edge-gcode",

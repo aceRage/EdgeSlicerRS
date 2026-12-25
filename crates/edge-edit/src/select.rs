@@ -111,6 +111,12 @@ impl Seen {
         })
     }
 
+    /// A triangle's corners where they stand.
+    pub fn corners(&self, triangle: u32) -> Option<[Vec3; 3]> {
+        let ids = self.mesh.triangles.get(triangle as usize)?;
+        Some(ids.map(|id| self.at[id as usize]))
+    }
+
     pub(crate) fn ends(&self, edge: u32) -> [Vec3; 2] {
         let ends = self.edges[edge as usize].ends;
         ends.map(|end| self.at[end as usize])
