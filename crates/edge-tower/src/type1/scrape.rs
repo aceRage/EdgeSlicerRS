@@ -318,8 +318,6 @@ mod tests {
             floor: 1.0,
             above_base: 0.8,
             slabs: false,
-            hanging: &[],
-            outline: &[],
             planned: false,
         }
     }
