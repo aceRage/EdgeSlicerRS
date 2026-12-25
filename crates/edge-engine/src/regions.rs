@@ -3858,6 +3858,44 @@ pub(crate) mod tests {
         assert!(top(&[("top_layer_direction", "0")]) != top(&[]));
     }
 
+    /// Sparse fill laid for two layers at once is one across a modifier that
+    /// sets nothing of it: on the X1C, 16.162 mm of filament a layer on a
+    /// block of 30 by 25 mm in the reference, with or without the modifier.
+    /// In two pieces, each joined along its own edge, it was 18.328.
+    #[test]
+    fn sparse_fill_laid_for_several_layers_goes_on_across_a_modifier() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 6.0]))
+        };
+        let sparse = |settings: &[(&str, &str)]| -> f64 {
+            let half = (!settings.is_empty())
+                .then(|| modifier([18.0, 3.0, -1.0], [22.0, 11.0, 11.0], settings));
+            let sliced = two_of(
+                &block,
+                &[],
+                &[],
+                half.into_iter().collect(),
+                Vec::new(),
+                r#"{"infill_combination": "1", "sparse_infill_density": "30%"}"#,
+            );
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let mut on = false;
+            (text.lines())
+                .filter_map(|line| {
+                    if let Some(of) = line.strip_prefix(";TYPE:") {
+                        on = of == "Sparse infill";
+                    }
+                    let fed = (line.split(' ')).find_map(|word| word.strip_prefix('E'))?;
+                    (on && line.starts_with("G1 X")).then(|| fed.parse::<f64>().ok())?
+                })
+                .sum()
+        };
+        let plain = sparse(&[]);
+        assert!(plain > 1.0, "{plain}");
+        let over = sparse(&[("solid_infill_direction", "10")]);
+        assert!((over - plain).abs() < 0.01 * plain, "{over} for {plain}");
+    }
+
     #[test]
     fn an_object_or_a_part_is_contoured_for_itself() {
         // Blocks whose tops rise 4 degrees.

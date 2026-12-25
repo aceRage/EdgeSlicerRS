@@ -4627,12 +4627,48 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let own_height = heights.height_of(index);
                 let params =
                     params_of(filament, index, own_height, false).map_err(|e| e.to_string())?;
+                // What this region lays of the surfaces of those it is laid
+                // alike with, each kind united, and what is inside all of
+                // their walls; none where another lays them.
+                type Shared = (Vec<edge_infill::Surface>, Vec<ExPolygon>);
+                let shared = |alike: &[usize],
+                              theirs: &[Cow<'_, [edge_infill::Surface]>]|
+                 -> Result<Option<Shared>, String> {
+                    let at = alike.iter().position(|slot| *slot == filament);
+                    let mine = crate::regions::fills_that_meet(
+                        &theirs.iter().map(|own| &**own).collect::<Vec<_>>(),
+                        // The region its walls are laid with, where that lays
+                        // fill alike.
+                        &(alike.iter().enumerate())
+                            .map(|(at, slot)| {
+                                let walls = alike.iter().position(|own| *own == groups[*slot]);
+                                walls.unwrap_or(at)
+                            })
+                            .collect::<Vec<_>>(),
+                        at.unwrap_or(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if mine.iter().all(Vec::is_empty) {
+                        return Ok(None);
+                    }
+                    crate::regions::merge_surfaces(
+                        mine.iter().map(Vec::as_slice),
+                        (alike.iter().zip(&mine))
+                            .filter(|(_, surfaces)| !surfaces.is_empty())
+                            .map(|(slot, _)| walls_by[*slot][index].infill_no_overlap.as_slice()),
+                    )
+                    .map(Some)
+                    .map_err(|e| e.to_string())
+                };
                 // The sparse fill this layer lays for the layers under it
                 // too: laid as the layer's own is, turned by the group's
                 // count of layers (FillBase.cpp `_infill_direction`,
                 // `layer_id / thickness_layers`), each line as high as the
                 // layers together.
-                let combined = || -> Result<Vec<ExtrusionPath>, String> {
+                // Regions laid alike lay it as one too, those that lay it for
+                // as many layers.
+                let combined = |alike: &dyn Fn(edge_infill::SurfaceKind) -> Vec<usize>|
+                 -> Result<Vec<ExtrusionPath>, String> {
                     if slabs.takes_part(filament) {
                         // As high as the slab's layers together, bridges
                         // too, and turned by the count of slabs (FillBase.cpp
@@ -4690,32 +4726,53 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let Some(combined) = &combined_by[filament][index] else {
                         return Ok(Vec::new());
                     };
-                    let of_kind = |kind| -> Vec<edge_infill::Surface> {
-                        (combined.areas.iter())
-                            .map(|area| edge_infill::Surface {
-                                kind,
-                                area: area.clone(),
-                                angle: None,
+                    let of_kind = |kind| -> Result<Shared, String> {
+                        let of = |slot: usize| -> Vec<edge_infill::Surface> {
+                            (combined_by[slot][index].iter())
+                                .flat_map(|own| &own.areas)
+                                .map(|area| edge_infill::Surface {
+                                    kind,
+                                    area: area.clone(),
+                                    angle: None,
+                                })
+                                .collect()
+                        };
+                        let solid = stages[filament].infill.combines_solid.is_some();
+                        let mut alike = alike(kind);
+                        alike.retain(|slot| {
+                            (combined_by[*slot][index].as_ref()).is_some_and(|own| {
+                                own.layers == combined.layers
+                                    && own.thickness == combined.thickness
+                                    && stages[*slot].infill.combines_solid.is_some() == solid
                             })
-                            .collect()
+                        });
+                        if alike.len() < 2 {
+                            let walls = &walls_by[filament][index];
+                            return Ok((of(filament), walls.infill_no_overlap.clone()));
+                        }
+                        let theirs: Vec<Cow<'_, [edge_infill::Surface]>> =
+                            alike.iter().map(|slot| Cow::Owned(of(*slot))).collect();
+                        Ok(shared(&alike, &theirs)?.unwrap_or_default())
                     };
                     if stages[filament].infill.combines_solid.is_some() {
                         // Solid lines lie as far apart as their height
                         // has it.
                         let params = params_of(filament, index, combined.thickness, false)
                             .map_err(|e| e.to_string())?;
+                        let (surfaces, no_overlap) =
+                            of_kind(edge_infill::SurfaceKind::InternalSolid)?;
                         return edge_infill::fill_layer(
-                            &of_kind(edge_infill::SurfaceKind::InternalSolid),
+                            &surfaces,
                             &[],
                             &[],
                             number(index) / combined.layers,
                             &params,
                             &frame_on(index),
-                            &walls_by[filament][index].infill_no_overlap,
+                            &no_overlap,
                         )
                         .map_err(|e| e.to_string());
                     }
-                    let surfaces = of_kind(edge_infill::SurfaceKind::Sparse);
+                    let (surfaces, _) = of_kind(edge_infill::SurfaceKind::Sparse)?;
                     let mut paths = edge_infill::fill_within(
                         &surfaces,
                         number(index) / combined.layers,
@@ -4765,6 +4822,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         }
                     }
                     let landed = kinds.contains(&edge_infill::SurfaceKind::OverSupport);
+                    // And what is laid for several layers.
+                    for (slot, own) in combined_by.iter().enumerate() {
+                        let kind = match stages[slot].infill.combines_solid {
+                            Some(_) => edge_infill::SurfaceKind::InternalSolid,
+                            None => edge_infill::SurfaceKind::Sparse,
+                        };
+                        if own[index].is_some() && !kinds.contains(&kind) {
+                            kinds.push(kind);
+                        }
+                    }
                     let mut alike_in: Vec<Vec<usize>> = vec![vec![filament]; kinds.len()];
                     for other in 0..bridged_by.len() {
                         if other == filament
@@ -4849,32 +4916,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         // for the fill's own gap fill.
                         return fill(&own(filament), &walls_by[filament][index].infill_no_overlap);
                     }
-                    let at = alike.iter().position(|slot| *slot == filament);
                     let theirs: Vec<Cow<'_, [edge_infill::Surface]>> =
                         alike.iter().map(|slot| own(*slot)).collect();
-                    let mine = crate::regions::fills_that_meet(
-                        &theirs.iter().map(|own| &**own).collect::<Vec<_>>(),
-                        // The region its walls are laid with, where that lays
-                        // fill alike.
-                        &(alike.iter().enumerate())
-                            .map(|(at, slot)| {
-                                let walls = alike.iter().position(|own| *own == groups[*slot]);
-                                walls.unwrap_or(at)
-                            })
-                            .collect::<Vec<_>>(),
-                        at.unwrap_or(0),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    if mine.iter().all(Vec::is_empty) {
+                    let Some((merged, no_overlap)) = shared(alike, &theirs)? else {
                         return Ok(Vec::new());
-                    }
-                    let (merged, no_overlap) = crate::regions::merge_surfaces(
-                        mine.iter().map(Vec::as_slice),
-                        (alike.iter().zip(&mine))
-                            .filter(|(_, surfaces)| !surfaces.is_empty())
-                            .map(|(slot, _)| walls_by[*slot][index].infill_no_overlap.as_slice()),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    };
                     fill(&merged, &no_overlap)
                 };
                 let mut paths = if together.len() < 2 {
@@ -4893,7 +4939,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     paths
                 };
-                edge_infill::append_parts(&mut paths, combined()?);
+                let alike = |kind: edge_infill::SurfaceKind| {
+                    (together.iter())
+                        .find(|(_, kinds)| kinds.contains(&kind))
+                        .map_or_else(|| vec![filament], |(alike, _)| alike.clone())
+                };
+                edge_infill::append_parts(&mut paths, combined(&alike)?);
                 Ok(paths)
             })
             .collect::<Result<_, String>>()?;
