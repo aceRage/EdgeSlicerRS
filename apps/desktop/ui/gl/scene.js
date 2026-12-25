@@ -29,6 +29,20 @@
     // The plate's number and name (wxColour(0xf2, 0x75, 0x4e)).
     text: '#f2754e',
   };
+  // PartPlate.cpp `render_exclude_area`: the ground a printer keeps clear,
+  // on the plate shown and on the others; and `render_extruder_only_areas`,
+  // EXTRUDER_ONLY_FILL_LIGHT and its fellows: the strips one nozzle alone
+  // reaches, with a stripe 1 mm wide every 4 mm. The plate shown is dark in
+  // both themes and takes the dark one's: the reference goes by the theme,
+  // and the strips are hardly seen there in the light one.
+  const EXCLUDED = { selected: [0.9, 0.86, 0.82, 0.7], other: [0.6, 0.6, 0.6, 0.3] };
+  const STRIP = {
+    fill: { light: [0.4, 0.44, 0.5, 0.22], dark: [0.7, 0.74, 0.8, 0.14] },
+    hatch: { light: [0.18, 0.2, 0.24, 0.3], dark: [0.88, 0.9, 0.94, 0.26] },
+    every: 4,
+    wide: 1,
+    text: '#c0c0c0',
+  };
   // PartPlate.cpp: PARTPLATE_ICON_SIZE, PARTPLATE_EDIT_PLATE_NAME_ICON_SIZE,
   // PARTPLATE_ICON_GAP_LEFT, PARTPLATE_TEXT_OFFSET_X2, PARTPLATE_TEXT_OFFSET_Y,
   // all for a bed 200 mm deep.
@@ -115,7 +129,7 @@
   }
 
   // Text as a picture, in the plates' own colour, on nothing.
-  function textPicture(text, weight, height) {
+  function textPicture(text, weight, height, colour = PLATE.text) {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
     const font = `${weight} ${height}px system-ui, -apple-system, "Segoe UI", sans-serif`;
@@ -123,10 +137,40 @@
     canvas.width = Math.max(2, Math.ceil(context.measureText(text).width) + 4);
     canvas.height = Math.ceil(height * 1.25);
     context.font = font;
-    context.fillStyle = PLATE.text;
+    context.fillStyle = colour;
     context.textBaseline = 'middle';
     context.fillText(text, 2, canvas.height / 2);
     return canvas;
+  }
+
+  // A convex outline as a fan of triangles.
+  function fanned(outline) {
+    const fan = [];
+    for (let at = 1; at + 1 < outline.length; at += 1) fan.push(...outline[0], 0, ...outline[at], 0, ...outline[at + 1], 0);
+    return fan;
+  }
+
+  // What of a convex outline lies on one side of the line x + y = k.
+  function sided(outline, k, over) {
+    const from = ([x, y]) => (over ? x + y - k : k - x - y);
+    return outline.flatMap((p, at) => {
+      const q = outline[(at + 1) % outline.length];
+      const [a, b] = [from(p), from(q)];
+      const kept = a >= 0 ? [p] : [];
+      if ((a > 0 && b < 0) || (a < 0 && b > 0)) kept.push([p[0] + ((q[0] - p[0]) * a) / (a - b), p[1] + ((q[1] - p[1]) * a) / (a - b)]);
+      return kept;
+    });
+  }
+
+  // The stripes over a convex outline, as triangles (ExtruderAreas.cpp
+  // `hatch_region`).
+  function hatched(outline) {
+    const sums = outline.map(([x, y]) => x + y);
+    const out = [];
+    for (let k = Math.floor(Math.min(...sums) / STRIP.every) * STRIP.every; k < Math.max(...sums); k += STRIP.every) {
+      out.push(...fanned(sided(sided(outline, k, true), k + STRIP.wide, false)));
+    }
+    return out;
   }
 
   class Scene {
@@ -208,9 +252,10 @@
       parts.shape = shape;
       // The bed's shape as a fan of triangles: beds are rectangles and
       // circles. A bed with a dent in its outline would need more.
-      const fan = [];
-      for (let at = 1; at + 1 < shape.length; at += 1) fan.push(...shape[0], 0, ...shape[at], 0, ...shape[at + 1], 0);
-      parts.fill = r.triangles(fan);
+      parts.fill = r.triangles(fanned(shape));
+      const placed = (pieces) => pieces.map((piece) => piece.map(([x, y]) => [x + ox, y + oy]));
+      if (bed.excluded && bed.excluded.length) parts.excluded = r.triangles(placed(bed.excluded).flatMap(fanned));
+      parts.strips = (bed.one_nozzle || []).map((strip) => this.strip(strip.nozzle, placed(strip.pieces)));
 
       // The grid: a line every 10 mm from the plate's origin, fewer on a
       // large bed, every fifth one bold; and the bed's outline
@@ -252,6 +297,29 @@
       }
       parts.picture = r.patch([[box[0], box[1], 0], [box[2], box[1], 0], [box[2], box[3], 0], [box[0], box[3], 0]]);
       return parts;
+    }
+
+    // A strip only one nozzle reaches, named along it where it is wide
+    // enough to be read (PartPlate.cpp `update_extruder_only_triangles`; the
+    // name is a picture there, resources/images/left_extruder_only_area.svg).
+    strip(nozzle, pieces) {
+      const r = this.renderer;
+      const strip = { fill: r.triangles(pieces.flatMap(fanned)), hatch: r.triangles(pieces.flatMap(hatched)) };
+      const reach = (axis) => pieces.flat().map((point) => point[axis]);
+      const [left, right] = [Math.min(...reach(0)), Math.max(...reach(0))];
+      const [front, back] = [Math.min(...reach(1)), Math.max(...reach(1))];
+      const thick = 12 * Math.min((right - left) / 25, (back - front) / 320);
+      const text = { 1: t('Left nozzle only area'), 2: t('Right nozzle only area') }[nozzle];
+      if (text && thick > 5) {
+        const picture = textPicture(text, '600', 64, STRIP.text);
+        const long = (thick * picture.width) / picture.height;
+        const [x, y] = [(left + right) / 2, (front + back) / 2];
+        const [near, far] = [y - long / 2, y + long / 2];
+        strip.namePicture = r.picture(picture);
+        // From the front to the back, its letters' feet to the right.
+        strip.name = r.patch([[x + thick / 2, near, 0], [x + thick / 2, far, 0], [x - thick / 2, far, 0], [x - thick / 2, near, 0]]);
+      }
+      return strip;
     }
 
     // The plate with this number; the only bed there is when there are no plates.
@@ -387,6 +455,15 @@
         const selected = plate === shown;
         r.blend(true);
         if (!selected && !below) r.drawFlat(plate.fill, M.multiply(matrix, M.translation(0, 0, PLATE.ground)), PLATE.fill[mode]);
+        if (!below) {
+          const over = M.multiply(matrix, M.translation(0, 0, PLATE.ground + 0.01));
+          if (plate.excluded) r.drawFlat(plate.excluded, over, selected ? EXCLUDED.selected : EXCLUDED.other);
+          const on = selected ? 'dark' : mode;
+          for (const strip of plate.strips) {
+            r.drawFlat(strip.fill, over, STRIP.fill[on]);
+            r.drawFlat(strip.hatch, over, STRIP.hatch[on]);
+          }
+        }
         const colour = below ? PLATE.lineBelow : (selected ? PLATE.lineSelected : PLATE.line)[mode];
         const grid = M.multiply(matrix, M.translation(0, 0, PLATE.gridGround));
         r.drawLines(plate.thin, grid, colour, 1);
@@ -395,6 +472,11 @@
           // The vendor's picture of the bed, as it is, over the whole plate
           // (PartPlate.cpp `render_logo_texture`).
           r.drawPicture(plate.picture, this.bedPicture, M.multiply(matrix, M.translation(0, 0, PLATE.ground + 0.02)), { plain: true });
+        }
+        if (selected && !below) {
+          for (const strip of plate.strips) {
+            if (strip.name) r.drawPicture(strip.name, strip.namePicture, M.multiply(matrix, M.translation(0, 0, PLATE.ground + 0.03)), { plain: true });
+          }
         }
         if (all) {
           const ground = M.multiply(matrix, M.translation(0, 0, PLATE.ground));

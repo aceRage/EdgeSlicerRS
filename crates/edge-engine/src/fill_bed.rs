@@ -9,7 +9,8 @@ use edge_geom::{Coord, scaled};
 
 use super::super::{Bed, Model, ModelCopy, ModelObject, fresh};
 use super::{
-    ArrangeOptions, Config, TowerFor, kept_clear, moved, skirt_distance, tower_ground, tower_piece,
+    ArrangeOptions, Config, TowerFor, common_reach, kept_clear, moved, skirt_distance,
+    tower_ground, tower_piece, within_reach,
 };
 use crate::Failure;
 
@@ -295,7 +296,8 @@ impl Model {
                 fixed.push(tower_piece(outline, 0));
             }
         }
-        fixed.extend(kept_clear(&config, options, 1, &mut params)?);
+        let common = common_reach(&config, options, bed)?;
+        fixed.extend(kept_clear(&config, options, &common, 1, &mut params)?);
 
         // The distance that will really be kept.
         let whole = [bed.min[0], bed.min[1], bed.max[0], bed.max[1]];
@@ -316,12 +318,13 @@ impl Model {
         }
 
         let inside = |params: &Params| {
-            ea::fill_bed(
+            let ground = ea::fill_bed(
                 ea::shrunk_bed(whole, params),
                 fill.edge,
                 fill.front,
                 [params.bed_shrink_x, params.bed_shrink_y],
-            )
+            );
+            within_reach(ground, &common, params)
         };
         let ground = inside(&tried);
         let across = |low: usize, high: usize| (ground[high] - ground[low]).max(0) as f64 / 1e6;

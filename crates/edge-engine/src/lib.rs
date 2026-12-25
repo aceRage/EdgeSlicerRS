@@ -14,6 +14,7 @@
 mod arrange_to_slice;
 mod bambu_mixes;
 mod bambu_tower;
+mod bed_marks;
 mod bed_slabs;
 mod brick;
 mod brim_ground;
@@ -83,6 +84,7 @@ mod project_fill;
 pub mod pushfit;
 mod rack;
 mod reach;
+pub use reach::has_reach_zones;
 mod refusal;
 mod regions;
 mod reserved;
@@ -115,6 +117,7 @@ mod warnings;
 use std::{error::Error, fmt};
 
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
+pub use bed_marks::{BedMarks, bed_marks};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};

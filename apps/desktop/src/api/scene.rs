@@ -804,6 +804,9 @@ impl Session {
             path.as_ref()
                 .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
         };
+        let marks = printer
+            .and_then(|printer| edge_engine::bed_marks(printer).ok())
+            .unwrap_or_default();
         json!({
             "project": stage.id,
             // The project's own: an object's mesh is kept by the page under
@@ -813,6 +816,12 @@ impl Session {
             "bed": {
                 "box": bed,
                 "shape": printer.map(bed_shape).unwrap_or_default(),
+                // What is kept clear, and what one nozzle alone reaches, in
+                // convex pieces.
+                "excluded": marks.excluded,
+                "one_nozzle": (marks.one_nozzle.iter())
+                    .map(|(nozzle, pieces)| json!({ "nozzle": nozzle, "pieces": pieces }))
+                    .collect::<Vec<Value>>(),
                 "height": printer.and_then(|printer| printer.float("printable_height").ok().flatten()),
                 "model": named(&files.model),
                 "texture": named(&files.texture),

@@ -603,10 +603,10 @@
       const row = el('div', { className: 'arrange-row' },
         el('span', { className: 'edit-label', textContent: spacing }),
         el('span', { className: 'arrange-slide' }, range, el('span', { className: 'unit' }, number, ' mm')));
-      const check = (label, key, { disabled = false } = {}) => {
+      const check = (label, key, { disabled = false, title = '' } = {}) => {
         const box = el('input', { type: 'checkbox', checked: Boolean(o[key]), disabled });
         box.addEventListener('change', () => this.arrangeCall('arrange_options_set', { [key]: box.checked }));
-        return el('label', { className: 'edit-check' }, box, ` ${label}`);
+        return el('label', { className: 'edit-check', title }, box, ` ${label}`);
       };
       const checks = [
         check(t('Auto rotate for arrangement'), 'rotate'),
@@ -614,6 +614,12 @@
       ];
       // Only for a printer that scans its first layer.
       if (o.calibration) checks.push(check(t('Avoid extrusion calibration region'), 'avoid_calibration'));
+      // Only for a printer with strips of the bed one nozzle alone reaches.
+      if (o.reach_zones) {
+        checks.push(check(t('Avoid nozzle reach zones'), 'avoid_reach', {
+          title: t('Keep arranged objects out of the hatched strips that only one nozzle can reach, so every object can be printed with either nozzle.'),
+        }));
+      }
       // Not while turning is on.
       checks.push(check(t('Align to Y axis'), 'align_to_y', { disabled: o.rotate }));
       const arrange = el('button', { type: 'button', className: 'primary', textContent: t('Arrange') });

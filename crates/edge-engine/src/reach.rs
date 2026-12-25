@@ -79,6 +79,96 @@ pub(crate) struct Laid<'a> {
     pub paths: &'a [ExtrusionPath],
 }
 
+/// How much of the bed all of a printer's nozzles reach, for arranging
+/// clear of the rest ("Avoid nozzle reach zones").
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Common {
+    /// All of it.
+    Whole,
+    /// A rectangle, in mm: arranging takes that for the bed
+    /// (Arrange.cpp `clip_bed_to_nozzle_reach`).
+    Within([f64; 4]),
+    /// Another shape: these are the bed's other parts, which nothing is to
+    /// stand on (`nozzle_reach_blockers`; there only for a shape no bed can
+    /// be made of, the arranger here taking rectangles alone).
+    Round(Vec<edge_geom::Polygon>),
+}
+
+/// What each nozzle (from 0) alone reaches of the printer's bed, nozzles
+/// that reach nothing alone left out (ExtruderAreas.cpp, `only`).
+pub(crate) fn alone(
+    settings: &Settings,
+) -> Result<Vec<(usize, Vec<edge_geom::ExPolygon>)>, Failure> {
+    let (Some(reach), Some(bed)) = (Reach::of(settings)?, crate::Bed::in_settings(settings)) else {
+        return Ok(Vec::new());
+    };
+    let bed = whole([bed.min[0], bed.min[1], bed.max[0], bed.max[1]]);
+    let areas = reach.regions()?;
+    let mut alone = Vec::new();
+    for (nozzle, area) in areas.iter().enumerate() {
+        let others: Vec<_> = (areas.iter().enumerate())
+            .filter(|(other, _)| *other != nozzle)
+            .flat_map(|(_, area)| area.iter().cloned())
+            .collect();
+        let own = edge_clip::difference(&edge_clip::intersection(area, &bed)?, &others)?;
+        if !own.is_empty() {
+            alone.push((nozzle, own));
+        }
+    }
+    Ok(alone)
+}
+
+/// What all nozzles reach of `bed` (from its corner to the other, in mm).
+pub(crate) fn common(settings: &Settings, bed: [f64; 4]) -> Result<Common, Failure> {
+    let Some(reach) = Reach::of(settings)?.filter(|_| has_reach_zones(settings)) else {
+        return Ok(Common::Whole);
+    };
+    let bed = whole(bed);
+    let shared = edge_clip::intersection(&reach.shared()?, &bed)?;
+    let rest = edge_clip::difference(&bed, &shared)?;
+    if rest.is_empty() {
+        return Ok(Common::Whole);
+    }
+    if let [one] = shared.as_slice()
+        && one.holes.is_empty()
+    {
+        let across = |of: fn(&Point2) -> i64| {
+            let of = one.contour.points.iter().map(of);
+            (of.clone().min().unwrap_or(0), of.max().unwrap_or(0))
+        };
+        let ((left, right), (front, back)) = (across(|p| p.x), across(|p| p.y));
+        let corner = |p: &Point2| (p.x == left || p.x == right) && (p.y == front || p.y == back);
+        if one.contour.points.iter().all(corner) {
+            return Ok(Common::Within([left, front, right, back].map(unscaled)));
+        }
+    }
+    Ok(Common::Round(
+        rest.into_iter().map(|part| part.contour).collect(),
+    ))
+}
+
+/// Whether some of the printer's bed is out of one of its nozzles' reach,
+/// so that "Avoid nozzle reach zones" is offered (GLCanvas3D.cpp
+/// `_render_arrange_menu`).
+pub fn has_reach_zones(settings: &Settings) -> bool {
+    alone(settings).is_ok_and(|alone| !alone.is_empty())
+}
+
+/// A bed as a region.
+fn whole(bed: [f64; 4]) -> [edge_geom::ExPolygon; 1] {
+    [edge_geom::ExPolygon {
+        contour: edge_geom::Polygon {
+            points: vec![
+                Point2::from_mm(bed[0], bed[1]),
+                Point2::from_mm(bed[2], bed[1]),
+                Point2::from_mm(bed[2], bed[3]),
+                Point2::from_mm(bed[0], bed[3]),
+            ],
+        },
+        holes: Vec::new(),
+    }]
+}
+
 impl Reach {
     /// None where every nozzle reaches all the others do: a printer of one
     /// nozzle, or one that names no areas (the U1).
@@ -138,18 +228,24 @@ impl Reach {
         Ok(Self::of(settings)?.filter(|reach| !one && reach.areas.len() > 2))
     }
 
+    /// What each nozzle reaches.
+    fn regions(&self) -> Result<Vec<Vec<edge_geom::ExPolygon>>, Failure> {
+        let region = |area: &Vec<[f64; 2]>| {
+            let points = area.iter().map(|[x, y]| Point2::from_mm(*x, *y));
+            Ok(edge_clip::union_ex(&[edge_geom::ExPolygon {
+                contour: edge_geom::Polygon {
+                    points: points.collect(),
+                },
+                holes: Vec::new(),
+            }])?)
+        };
+        self.areas.iter().map(region).collect()
+    }
+
     /// What every nozzle reaches (ExtruderAreas.cpp, `shared`).
     pub(crate) fn shared(&self) -> Result<Vec<edge_geom::ExPolygon>, Failure> {
         let mut shared: Option<Vec<edge_geom::ExPolygon>> = None;
-        for area in &self.areas {
-            let area = edge_clip::union_ex(&[edge_geom::ExPolygon {
-                contour: edge_geom::Polygon {
-                    points: (area.iter())
-                        .map(|[x, y]| Point2::from_mm(*x, *y))
-                        .collect(),
-                },
-                holes: Vec::new(),
-            }])?;
+        for area in self.regions()? {
             shared = Some(match shared {
                 Some(shared) => edge_clip::intersection(&shared, &area)?,
                 None => area,
@@ -665,6 +761,52 @@ mod tests {
         let mut own = barred.lines.clone();
         barred.with_brims(&mut own);
         assert_eq!(own, sets(&[0, 1], &[]));
+    }
+
+    #[test]
+    fn what_all_nozzles_reach_is_a_bed_of_its_own() {
+        let bed = |areas: &[&str], width: u32| {
+            let mut own = Settings::default();
+            let mut many = |key: &str, values: Vec<String>| {
+                own.insert(key, edge_config::Value::Many(values));
+            };
+            many("nozzle_diameter", vec!["0.4".into(); areas.len()]);
+            many(
+                "printable_area",
+                [
+                    "0x0",
+                    &format!("{width}x0"),
+                    &format!("{width}x320"),
+                    "0x320",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            );
+            many(
+                "extruder_printable_area",
+                areas.iter().map(|area| (*area).to_owned()).collect(),
+            );
+            let common = common(&own, [0.0, 0.0, f64::from(width), 320.0]).unwrap();
+            assert_eq!(has_reach_zones(&own), common != Common::Whole);
+            common
+        };
+        let (left, right) = ("0x0,325x0,325x320,0x320", "25x0,350x0,350x320,25x320");
+        // The H2D, and one whose nozzles reach the same.
+        assert_eq!(
+            bed(&[left, right], 350),
+            Common::Within([25.0, 0.0, 325.0, 320.0])
+        );
+        assert_eq!(bed(&[left, left], 325), Common::Whole);
+        // The H2C's right one leaves a corner alone.
+        let Common::Round(rest) = bed(&[left, "25x0,350x0,350x320,0x320"], 345) else {
+            panic!("a slanted side is no rectangle");
+        };
+        let areas: Vec<f64> = rest
+            .iter()
+            .map(|part| part.signed_area_mm2().abs())
+            .collect();
+        assert_eq!(rest.len(), 2, "{rest:?}");
+        assert!((areas.iter().sum::<f64>() - (25.0 * 320.0 / 2.0 + 20.0 * 320.0)).abs() < 0.1);
     }
 
     #[test]
