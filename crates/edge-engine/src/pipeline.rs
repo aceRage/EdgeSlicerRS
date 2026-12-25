@@ -5247,6 +5247,20 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     on_bed: index == 0,
                                     landed: &landed,
                                     surfaces: &surfaces[index],
+                                    thick: (combined_by[filament][index].as_ref()).map(|own| {
+                                        let solid = stages[filament].infill.combines_solid;
+                                        let kind = match solid {
+                                            Some(_) => edge_infill::SurfaceKind::InternalSolid,
+                                            None => edge_infill::SurfaceKind::Sparse,
+                                        };
+                                        (kind, own.areas.as_slice())
+                                    }),
+                                    laid_above: (combined_by[filament].iter().enumerate())
+                                        .skip(index + 1)
+                                        .any(|(top, own)| {
+                                            (own.as_ref())
+                                                .is_some_and(|own| index + own.layers > top)
+                                        }),
                                     // As modelled: the reference keeps a layer
                                     // shrunk against elephant foot its outline
                                     // from before (PrintObjectSlice.cpp,

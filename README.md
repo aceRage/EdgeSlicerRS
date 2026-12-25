@@ -1579,10 +1579,11 @@ Known gap: typed settings (values are text until a stage needs them).
   it, at whatever height; `topmost` the last layer of each object;
   `solid` every layer that is solid right through, walls and all, and
   on any other layer what faces up, what lies on the bed and whatever
-  of its fill is solid (never a bridge). The ironed area is kept
-  `ironing_inset` from the edge of the layer, half a nozzle when that
-  is left at zero, and from nothing else: a top surface is ironed right
-  up to what stands on it, and over its own walls. Lines are
+  of its fill is solid (never a bridge). A layer whose sparse fill is
+  laid with another (`infill_combination`) is no more solid for it. The
+  ironed area is kept `ironing_inset` from the edge of the layer, half a
+  nozzle when that is left at zero, and from nothing else: a top surface
+  is ironed right up to what stands on it, and over its own walls. Lines are
   `ironing_spacing` apart (never under 0.05 mm) and carry
   `ironing_flow` percent of a layer's plastic shared out over that
   spacing: with the U1's presets a line 0.0075 mm tall and 0.402 mm

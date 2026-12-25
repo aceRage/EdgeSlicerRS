@@ -86,6 +86,8 @@ impl Square {
                 on_bed: self.on_bed,
                 landed: &[],
                 surfaces: &self.surfaces,
+                thick: None,
+                laid_above: false,
                 outline: &whole,
                 ends_here: &|_| self.last,
             },
@@ -554,6 +556,8 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
                     on_bed: false,
                     landed: &[],
                     surfaces: &[],
+                    thick: None,
+                    laid_above: false,
                     outline: &whole,
                     ends_here: &|_| true,
                 },
@@ -582,6 +586,8 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
             on_bed: false,
             landed: &[],
             surfaces: &[],
+            thick: None,
+            laid_above: false,
             outline: &whole,
             ends_here: &|_| true,
         },
@@ -612,6 +618,8 @@ fn each_surface_is_ironed_by_itself_where_asked() {
                 on_bed: true,
                 landed: &[],
                 surfaces: &[],
+                thick: None,
+                laid_above: false,
                 outline: &whole,
                 ends_here: &|_| false,
             },
@@ -628,6 +636,55 @@ fn each_surface_is_ironed_by_itself_where_asked() {
     assert!((area(&[IronedSurface::Top]) - 4.8 * 19.6).abs() < 0.01);
     assert!((area(&[IronedSurface::Bottom]) - 4.8 * 19.6).abs() < 0.01);
     assert!((area(&[IronedSurface::Solid]) - 10.0 * 19.6).abs() < 0.01);
+}
+
+/// Fill laid once for several layers (`infill_combination`) leaves a layer
+/// as hollow as fill of its own does (PrintObject.cpp `combine_infill`: the
+/// layers below the one that carries it keep `stInternalVoid`, and that one
+/// its sparse fill, thick), so that "all solid" irons such a layer's own
+/// solid faces and not all of it.
+#[test]
+fn a_layer_whose_fill_is_laid_with_another_is_hollow() {
+    let whole = [block(0.0, 0.0, 20.0, 20.0)];
+    let inside = [block(5.0, 5.0, 15.0, 15.0)];
+    let area = |density: &str, thick: Option<(SurfaceKind, &[ExPolygon])>, laid_above: bool| {
+        let own = read(&format!(
+            r#"{{"ironing_type": "solid", "sparse_infill_density": "{density}"}}"#
+        ))
+        .unwrap()
+        .for_filament(1, 0.2);
+        let areas = ironing_areas(
+            &IronedLayer {
+                well_floors: &[],
+                slices: &whole,
+                faces: &(Vec::new(), Vec::new()),
+                on_bed: false,
+                landed: &[],
+                surfaces: &[],
+                thick,
+                laid_above,
+                outline: &whole,
+                ends_here: &|_| false,
+            },
+            &own,
+            &ALL,
+        );
+        areas.unwrap().iter().map(ExPolygon::area_mm2).sum::<f64>()
+    };
+    let sparse = Some((SurfaceKind::Sparse, &inside[..]));
+    let solid = Some((SurfaceKind::InternalSolid, &inside[..]));
+    let all = 19.6 * 19.6;
+    // Nothing hollow: all of it. Its fill laid above, or carried here for
+    // the layer below: nothing, there being no solid face.
+    assert!((area("15%", None, false) - all).abs() < 0.01);
+    assert_eq!(area("15%", None, true), 0.0);
+    assert_eq!(area("15%", sparse, false), 0.0);
+    // Solid throughout, the layer that carries the fill is ironed whole,
+    // and the one below it not at all; in a layer hollow for another reason
+    // the thick fill is ironed as solid fill is.
+    assert!((area("100%", solid, false) - all).abs() < 0.01);
+    assert_eq!(area("100%", None, true), 0.0);
+    assert!((area("100%", solid, true) - 100.0).abs() < 0.01);
 }
 
 /// The direction of a path's longest stretch, in degrees from 0 to 180.
