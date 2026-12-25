@@ -104,11 +104,19 @@ fn touching(regions: Vec<ExPolygon>, kept: &[ExPolygon]) -> Result<Vec<ExPolygon
     Ok(out)
 }
 
+/// How much wider [`joined`] makes areas (`ClipperSafetyOffset`).
+const SAFETY: i64 = 10;
+
 /// `areas` in one, a hair wider so that those that only touch are too
 /// (ClipperUtils.hpp `union_safety_offset`).
 fn joined(areas: &[ExPolygon]) -> Result<Vec<ExPolygon>, SupportError> {
-    const SAFETY: i64 = 10;
     Ok(edge_clip::offset(areas, SAFETY, Join::MITER)?)
+}
+
+/// The areas as one, the hair closed that is left between those one was cut
+/// off with [`joined`] from.
+fn sealed(areas: &[ExPolygon]) -> Result<Vec<ExPolygon>, SupportError> {
+    Ok(edge_clip::offset(&joined(areas)?, -SAFETY, Join::MITER)?)
 }
 
 /// What of `slice` is a top to the reference, `over` it and `under` it
@@ -1411,7 +1419,11 @@ fn normal(
             let mut area = [rest.clone(), interfaces.concat()].concat();
             area.extend(feet.iter().flat_map(|feet| feet[index].iter().cloned()));
             let area = edge_clip::union_ex(&area)?;
-            rest = edge_clip::difference(&rest, &[interfaces.concat(), plain.clone()].concat())?;
+            // A hair more than they are, so that a dense layer beside them
+            // that only touches them is none (`generate_base_layers`).
+            let mut laid = [interfaces.concat(), plain.clone()].concat();
+            laid.extend(feet.iter().flat_map(|feet| feet[index].iter().cloned()));
+            rest = edge_clip::difference(&rest, &joined(&laid)?)?;
             for (interface, (dense, own)) in
                 (interfaces.iter_mut()).zip(dense.iter().zip(&claims.settings))
             {
@@ -1429,7 +1441,7 @@ fn normal(
                     has = dense::Has::Dense;
                     rest = edge_clip::difference(&rest, &near)?;
                     interface.extend(near);
-                    *interface = edge_clip::union_ex(interface)?;
+                    *interface = sealed(interface)?;
                 }
             }
             // The first layers of a support standing on the part are dense
@@ -1451,7 +1463,7 @@ fn normal(
                     }
                     rest = edge_clip::difference(&rest, &near)?;
                     foot.extend(near);
-                    foot = edge_clip::union_ex(&foot)?;
+                    foot = sealed(&foot)?;
                 }
                 footings.push(foot);
             }

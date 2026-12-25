@@ -245,3 +245,234 @@ fn a_contacts_loop_leaves_the_dense_layers_beside_it() {
         "{plain} and {looped}"
     );
 }
+
+/// Lines of a role on a layer that cross `x`.
+fn crossing(layer: &[ExtrusionPath], role: Role, x: f64) -> usize {
+    (layer.iter().filter(|path| path.role == role))
+        .flat_map(|path| path.points.windows(2))
+        .filter(|ends| {
+            let [a, b] = [unscaled(ends[0].x) - x, unscaled(ends[1].x) - x];
+            a.min(b) < 0.0 && a.max(b) > 0.0
+        })
+        .count()
+}
+
+/// What lies dense at one height, the top of one column and the foot of
+/// another, is one to the reference (`generate_support_toolpaths`,
+/// `could_merge`): lines go through from one into the other.
+#[test]
+fn a_foot_beside_a_top_is_laid_in_one_with_it() {
+    // Beside a wall a step to the left of x = 10 with a shelf far over it,
+    // and to the right of it a shelf just over the step's top: at one height
+    // lie the foot of what holds up the first and the top of what holds up
+    // the second.
+    let wall = rect(-20.0, 0.0, 30.0, 5.0);
+    let left = rect(-20.0, 5.0, 10.0, 25.0);
+    let right = rect(10.0, 5.0, 30.0, 25.0);
+    let layers: Vec<Vec<ExPolygon>> = (0..30)
+        .map(|layer| {
+            let mut parts = vec![wall.clone()];
+            if !(10..22).contains(&layer) {
+                parts.push(left.clone());
+            }
+            if (13..16).contains(&layer) {
+                parts.push(right.clone());
+            }
+            edge_clip::union_ex(&parts).unwrap()
+        })
+        .collect();
+    let settings = SupportSettings {
+        interface_bottom_layers: 2,
+        // So that the dense lines run along x.
+        angle: 90.0,
+        ..on()
+    };
+    let found = supports(&layers, &settings);
+    let dense = &found[11];
+    let ends: Vec<f64> = (dense.iter())
+        .filter(|path| path.role == Role::SupportInterface)
+        .flat_map(|path| &path.points)
+        .map(|p| unscaled(p.x))
+        .collect();
+    assert!(ends.iter().any(|x| *x < 0.0) && ends.iter().any(|x| *x > 20.0));
+    let fewest = (100..400)
+        .map(|x| crossing(dense, Role::SupportInterface, f64::from(x) * 0.05))
+        .min();
+    assert!(fewest > Some(5), "{fewest:?}");
+}
+
+/// The reference counts what of a layer is both top and bottom as bottom
+/// (`detect_surfaces_type`), but for cracks: no foot stands on the lowest
+/// layer of a wide flange where the next one is a little smaller, nor on
+/// the part's first layer.
+#[test]
+fn a_foot_stands_on_no_bottom() {
+    let block = |half: f64| vec![rect(-half, -half, half, half)];
+    let of = |under: f64, slice: f64, over: f64| {
+        area_of(&top_of(&block(slice), &block(under), &block(over), 0.42).unwrap())
+    };
+    // A ledge 0.2 mm wide over a wide overhang; over nothing; over an
+    // overhang no wider than itself; and one too wide for a crack.
+    assert_eq!(of(3.0, 10.0, 9.8), 0.0);
+    let ledge = 4.0 * (10.0 * 10.0 - 9.8 * 9.8);
+    assert!((of(10.0, 10.0, 9.8) - ledge).abs() < 1e-3);
+    assert!((of(9.8, 10.0, 9.8) - ledge).abs() < 1e-3);
+    assert_eq!(of(3.0, 10.0, 3.0), 0.0);
+
+    // A flange on a stem under a cap, widest at its bottom: dense lines over
+    // each of its layers' ledges but for the first one's.
+    let mut layers = vec![block(3.0); 8];
+    layers.extend([10.0, 9.6, 9.2, 8.8, 8.4].map(block));
+    layers.extend(vec![block(3.0); 12]);
+    layers.extend(vec![block(16.0); 3]);
+    let settings = SupportSettings {
+        interface_bottom_layers: 1,
+        ..on()
+    };
+    let found = supports(&layers, &settings);
+    let dense = |layer: usize| {
+        let lines = &found[layer];
+        lines.iter().any(|path| path.role == Role::SupportInterface)
+    };
+    assert!(!dense(10), "a foot on the flange's bottom");
+    assert!(dense(11), "none on the ledge over it");
+    // And a plate one layer high.
+    let mut layers = vec![block(20.0)];
+    layers.extend(vec![block(3.0); 12]);
+    layers.extend(vec![block(16.0); 3]);
+    let found = supports(&layers, &settings);
+    assert!((0..6).all(|layer| {
+        let lines = &found[layer];
+        lines.iter().all(|path| path.role == Role::Support)
+    }));
+}
+
+/// A small overhang counts with all that its group has gathered on any
+/// layer, not with what is just under it alone, and so do the tails its
+/// group goes past (`OverhangCluster`).
+#[test]
+fn a_group_of_overhangs_holds_together_over_its_layers() {
+    let bit = |x: f64| rect(x, 0.0, x + 0.3, 0.5);
+    let dropped = |layers: &[Vec<ExPolygon>], tails: &[Vec<ExPolygon>]| {
+        let mut left = layers.to_vec();
+        let none: Vec<&[ExPolygon]> = vec![&[]; layers.len()];
+        drop_small(&mut left, &none, tails, 0.4, |_| 0).unwrap();
+        left.iter().map(Vec::len).collect::<Vec<_>>()
+    };
+    let none = vec![Vec::new(); 4];
+    // Two bits side by side, the right one going off to the right: small
+    // each, and so the whole, which is never two lines deep.
+    let row = [
+        vec![bit(0.0), bit(1.0)],
+        vec![bit(1.8)],
+        vec![bit(2.6)],
+        vec![bit(0.0)],
+    ];
+    assert_eq!(dropped(&row, &none), [0, 0, 0, 0]);
+    // Beside a tail on its third layer, over the place of its first, all of
+    // it stays, what comes back there on the fourth too.
+    let mut tails = none.clone();
+    tails[2] = vec![rect(-0.5, 0.0, 0.0, 0.5)];
+    assert_eq!(dropped(&row, &tails), [2, 1, 1, 1]);
+}
+
+/// With no dense layers over the part, a foot is body, and a line's width
+/// wider than what stands on it all the same.
+#[test]
+fn a_foot_without_dense_layers_is_body_and_as_wide() {
+    let mut layers = vec![vec![rect(-25.0, -15.0, 25.0, 15.0)]; 5];
+    layers.extend(vec![vec![rect(-15.0, -5.0, -5.0, 5.0)]; 25]);
+    layers.extend(vec![vec![rect(-15.0, -5.0, 15.0, 5.0)]; 5]);
+    let settings = SupportSettings {
+        interface_bottom_layers: 0,
+        snug: true,
+        ..on()
+    };
+    let found = supports(&layers, &settings);
+    let [low, high] = [6, 7].map(|layer| right(&found[layer], Role::Support));
+    let line = settings.flow(0.2, false).unwrap().width;
+    assert!(low > high + 0.5 * line, "{low} over {high}");
+    assert!(found[6].iter().all(|path| path.role == Role::Support));
+}
+
+/// A snug support goes on down under what of the part it is closed up
+/// over (`extract_support`), and its corners are smoothed.
+#[test]
+fn a_snug_column_is_closed_up_over_the_part_too() {
+    let outline = Outline::new(&snug(), &snug().flow(0.2, false).unwrap());
+    let part = vec![rect(0.0, 0.0, 1.0, 20.0)];
+    let beside = [rect(-0.04, 0.0, 0.0, 20.0), rect(1.0, 0.0, 1.04, 20.0)];
+    let Squared { laid, kept } = outline.even(&beside, &part, true).unwrap();
+    assert!((area_of(&laid) - 1.6).abs() < 0.05, "{laid:?}");
+    assert!((area_of(&kept) - 21.6).abs() < 0.05, "{kept:?}");
+    // The corner between two arms is cut.
+    let arms = [rect(0.0, 0.0, 10.0, 5.0), rect(0.0, 5.0, 5.0, 10.0)];
+    let arms = edge_clip::union_ex(&arms).unwrap();
+    let Squared { laid, .. } = outline.even(&arms, &[], true).unwrap();
+    assert!(area_of(&laid) > 75.5, "{}", area_of(&laid));
+}
+
+/// A snug support's only dense layer is its contact, as it is.
+#[test]
+fn a_snug_supports_only_dense_layer_is_not_widened() {
+    let mut layers = vec![Vec::new(); 20];
+    layers.extend(vec![vec![rect(0.0, 0.0, 10.0, 10.0)]; 5]);
+    layers.extend(vec![vec![rect(0.0, 0.0, 20.0, 10.0)]; 3]);
+    let reach = |interface_top_layers: usize| {
+        let settings = SupportSettings {
+            interface_top_layers,
+            ..snug()
+        };
+        right(&supports(&layers, &settings)[18], Role::SupportInterface)
+    };
+    assert!(reach(2) > 10.2, "{}", reach(2));
+    assert!(reach(1) < 10.0, "{}", reach(1));
+}
+
+/// Dense layers turn by how many are under them, and what only touches the
+/// contact on its layer is none of them (`generate_base_layers`).
+#[test]
+fn what_only_touches_a_contact_is_no_dense_layer() {
+    // A leaning column whose contact covers the same squares of the grid on
+    // some layers as on the next: such a layer has a contact alone, which
+    // does not count, and the next one runs the same way as it. Were a
+    // sliver beside every contact a dense layer, each would run across the
+    // one before.
+    let settings = SupportSettings {
+        interface_pattern: InterfacePattern::Interlaced,
+        interface_top_layers: 2,
+        angle: 0.0,
+        ..on()
+    };
+    let rises: Vec<bool> = (supports(&slope(1.0), &settings).iter())
+        .filter_map(|layer| {
+            let [dx, dy] = (layer.iter())
+                .filter(|path| path.role == Role::SupportInterface)
+                .flat_map(|path| path.points.windows(2))
+                .map(|ends| [ends[1].x - ends[0].x, ends[1].y - ends[0].y])
+                .max_by_key(|[dx, dy]| dx.abs().min(dy.abs()))?;
+            Some((dx > 0) == (dy > 0))
+        })
+        .collect();
+    assert!(rises.len() > 15);
+    assert!(rises.windows(2).any(|pair| pair[0] == pair[1]));
+    assert!(rises.windows(2).filter(|pair| pair[0] != pair[1]).count() > 12);
+}
+
+/// On the bed no body is laid in the hair between a contact and the dense
+/// layer it was cut out of.
+#[test]
+fn nothing_is_laid_between_two_dense_areas_on_the_bed() {
+    let block = |half: f64| vec![rect(-half, -half, half, half)];
+    let mut layers = vec![block(4.0); 2];
+    layers.push(block(8.0));
+    layers.extend(vec![block(9.0); 5]);
+    let settings = SupportSettings {
+        interface_top_layers: 3,
+        first_layer_expansion: 3.0,
+        ..snug()
+    };
+    let bed = &supports(&layers, &settings)[0];
+    assert!(right(bed, Role::SupportInterface) > 8.5);
+    assert!(bed.iter().all(|path| path.role == Role::SupportInterface));
+}
