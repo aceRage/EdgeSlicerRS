@@ -98,6 +98,9 @@ fn print(
         paths: &[],
         shelter: &[],
         below: &[],
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     }];
     let mut out = Vec::new();
@@ -452,18 +455,18 @@ fn the_nozzle_is_wiped_over_the_inner_wall_behind_an_outer_one() {
     let (with, summary) = print(&loops, &islands, &asked);
     // The inner wall goes down first. The outer wall then ends 0.04 mm
     // short of (0, 0), and the wipe goes half the wall's width in from
-    // it and on beside the wall's first edge, pulling nothing back; the
-    // whole retraction follows where the wipe ends.
+    // it and on beside the wall's first edge, pulling back all the way as
+    // any wipe does.
     let end = from(&with, "G1 X0.000 Y0.040 E", 7);
     assert_eq!(
         end[1..],
         [
             ";WIPE_START",
             "G1 F1800",
-            "G1 X0.210 Y0.210",
-            "G1 X1.940 Y0.210",
+            "G1 X0.210 Y0.210 E-0.10807",
+            "G1 X1.940 Y0.210 E-0.69193",
             ";WIPE_END",
-            "G1 E-0.80000"
+            "G1 Z0.600 F7200"
         ],
         "{with}"
     );
@@ -479,7 +482,7 @@ fn the_nozzle_is_wiped_over_the_inner_wall_behind_an_outer_one() {
     };
     assert_eq!(
         from(&print(&loops, &islands, &nearer).0, ";WIPE_START", 3)[2],
-        "G1 X0.100 Y0.100"
+        "G1 X0.100 Y0.100 E-0.04665"
     );
     // And never further in than the wall is wide.
     let further = PrintSettings {
@@ -488,12 +491,12 @@ fn the_nozzle_is_wiped_over_the_inner_wall_behind_an_outer_one() {
     };
     assert_eq!(
         from(&print(&loops, &islands, &further).0, ";WIPE_START", 3)[2],
-        "G1 X0.420 Y0.420"
+        "G1 X0.420 Y0.420 E-0.22656"
     );
 
-    // With the outer wall first there is no inner wall down to wipe
-    // over, and the nozzle is wiped along the wall as ever; so it is
-    // with no wipe asked for at all, or one of no length.
+    // With the outer wall first the nozzle goes on to the inner one from it
+    // and is wiped nowhere else; nor is it with no wipe asked for at all, or
+    // with one of no length.
     let outer_first = |settings: &PrintSettings| PrintSettings {
         wall_order: WallOrder::OuterInner,
         ..settings.clone()
@@ -519,6 +522,22 @@ fn the_nozzle_is_wiped_over_the_inner_wall_behind_an_outer_one() {
         ..plain.clone()
     };
     assert_eq!(print(&loops, &islands, &none).0, without);
+}
+
+/// GCode.cpp `extrude_perimeters`: with the outer wall first the inner walls
+/// still to come say where inward is, and nothing is down yet to rest on.
+#[test]
+fn an_outer_wall_laid_first_knows_the_inner_walls_to_come() {
+    let loops = [wall(0.0, 0.0, 20.0, 0), wall(5.0, 5.0, 10.0, 1)];
+    let lines = |order| {
+        let mut printed = Printed::of(order, &loops);
+        let start = (printed.inner.len(), printed.lines.len());
+        printed.add(&loops[1]);
+        (start, (printed.inner.len(), printed.lines.len()))
+    };
+    assert_eq!(lines(WallOrder::InnerOuter), ((0, 0), (4, 4)));
+    assert_eq!(lines(WallOrder::OuterInner), ((4, 0), (4, 4)));
+    assert_eq!(lines(WallOrder::InnerOuterInner), ((4, 0), (4, 4)));
 }
 
 #[test]

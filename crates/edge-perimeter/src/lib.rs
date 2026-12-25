@@ -25,7 +25,7 @@ use edge_clip::{ClipError, Join};
 use edge_extrusion::{
     ExtrusionLoop, ExtrusionPath, Flow, FlowError, INSET_OVERLAP_TOLERANCE, Role,
 };
-use edge_geom::{Coord, ExPolygon, scaled, unscaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled, unscaled};
 
 pub use counterbore::{Counterbore, CounterboreMode, Counterbores, split_counterbores};
 pub use cut::WallSequence;
@@ -244,8 +244,9 @@ struct Split {
 /// The layer above as [`split_top_surfaces`] sees it, the same for every
 /// island of the layer: worked out by the first that needs it.
 struct Above {
-    /// Grown by the narrowest strip worth a top surface.
-    covered: Vec<ExPolygon>,
+    /// All of it grown by the narrowest strip worth a top surface, for the
+    /// islands that lie under the whole of it.
+    covered: Option<Vec<ExPolygon>>,
     /// The bounds of each piece, and whether it is too narrow for two
     /// walls a side, once that was asked.
     pieces: Vec<([Coord; 4], Option<bool>)>,
@@ -263,20 +264,88 @@ fn bounds(areas: &[ExPolygon]) -> [Coord; 4] {
     bounds
 }
 
+/// What of a layer's outlines matters to a shape within `bounds`: points that
+/// lie beyond the same side of it as those before and after them are left
+/// out, and so is a ring of nothing else (ClipperUtils.cpp
+/// `clip_clipper_polygons_with_subject_bbox`).
+///
+/// The reference takes an island's neighbours by it before it grows them, so
+/// one that stands wholly beside the island's bounds covers nothing of it,
+/// however near it is.
+fn beside(areas: &[ExPolygon], bounds: [Coord; 4]) -> Vec<ExPolygon> {
+    let side = |point: &Point2| {
+        u8::from(point.x < bounds[0])
+            | u8::from(point.x > bounds[2]) << 1
+            | u8::from(point.y > bounds[3]) << 2
+            | u8::from(point.y < bounds[1]) << 3
+    };
+    let ring = |ring: &Polygon| -> Option<Polygon> {
+        let points = &ring.points;
+        let mut last = side(points.last()?);
+        let mut kept = Vec::with_capacity(points.len());
+        for (at, point) in points.iter().enumerate() {
+            let this = side(point);
+            let next = match points.get(at + 1) {
+                Some(next) => side(next),
+                // The first that was kept follows the last one.
+                None => side(kept.first()?),
+            };
+            if this == 0 || last & this & next == 0 {
+                kept.push(*point);
+                last = this;
+            }
+        }
+        (kept.len() > 2).then_some(Polygon { points: kept })
+    };
+    (areas.iter())
+        .filter_map(|area| {
+            Some(ExPolygon {
+                contour: ring(&area.contour)?,
+                holes: area.holes.iter().filter_map(ring).collect(),
+            })
+        })
+        .collect()
+}
+
+/// The bounds of an island, libslic3r.h's `SCALED_EPSILON` wider all round.
+fn bounds_round(inside: &[ExPolygon]) -> [Coord; 4] {
+    const EPSILON: Coord = 100;
+    let [x0, y0, x1, y1] = bounds(inside);
+    [x0 - EPSILON, y0 - EPSILON, x1 + EPSILON, y1 + EPSILON]
+}
+
 impl Above {
-    fn new(upper: &[ExPolygon], min_width: Coord) -> Result<Self, Error> {
-        Ok(Self {
-            covered: edge_clip::offset(upper, min_width, Join::MITER)?,
+    fn new(upper: &[ExPolygon]) -> Self {
+        Self {
+            covered: None,
             pieces: upper
                 .iter()
                 .map(|piece| (bounds(std::slice::from_ref(piece)), None))
                 .collect(),
-        })
+        }
     }
 
-    /// What `covered` is without the pieces that stand wholly on the
-    /// island `inside` is of and are gone once taken in by `two_walls`;
-    /// none where there is no such piece.
+    /// What the layer above covers of the island `inside` is of: `upper`
+    /// grown by the narrowest strip worth a top surface.
+    fn covering(
+        &mut self,
+        upper: &[ExPolygon],
+        inside: &[ExPolygon],
+        min_width: Coord,
+    ) -> Result<Vec<ExPolygon>, Error> {
+        let round = bounds_round(inside);
+        let near = beside(upper, round);
+        if near != upper {
+            return Ok(edge_clip::offset(&near, min_width, Join::MITER)?);
+        }
+        if self.covered.is_none() {
+            self.covered = Some(edge_clip::offset(upper, min_width, Join::MITER)?);
+        }
+        Ok(self.covered.clone().unwrap_or_default())
+    }
+
+    /// The same without the pieces that stand wholly on the island and are
+    /// gone once taken in by `two_walls`; none where there is no such piece.
     fn without_narrow(
         &mut self,
         upper: &[ExPolygon],
@@ -284,15 +353,11 @@ impl Above {
         min_width: Coord,
         two_walls: Coord,
     ) -> Result<Option<Vec<ExPolygon>>, Error> {
-        // libslic3r.h `SCALED_EPSILON`.
-        const EPSILON: Coord = 100;
-        let [x0, y0, x1, y1] = bounds(inside);
+        let round = bounds_round(inside);
+        let [x0, y0, x1, y1] = round;
         let mut wide = Vec::with_capacity(upper.len());
         for (area, (piece, narrow)) in upper.iter().zip(&mut self.pieces) {
-            let within = piece[0] >= x0 - EPSILON
-                && piece[1] >= y0 - EPSILON
-                && piece[2] <= x1 + EPSILON
-                && piece[3] <= y1 + EPSILON;
+            let within = piece[0] >= x0 && piece[1] >= y0 && piece[2] <= x1 && piece[3] <= y1;
             let left_out = within
                 && match *narrow {
                     Some(narrow) => narrow,
@@ -308,7 +373,8 @@ impl Above {
         if wide.len() == upper.len() {
             return Ok(None);
         }
-        Ok(Some(edge_clip::offset(&wide, min_width, Join::MITER)?))
+        let near = beside(&wide, round);
+        Ok(Some(edge_clip::offset(&near, min_width, Join::MITER)?))
     }
 }
 
@@ -328,10 +394,7 @@ fn split_top_surfaces(
     let (width, spacing) = (params.inner.scaled_width(), params.inner.scaled_spacing());
     // Too thin an exposed strip is not worth a top surface.
     let min_width = top.min_width.max(ext_spacing / 2 + 10);
-    let above = match above {
-        Some(above) => above,
-        None => above.insert(Above::new(around.upper, min_width)?),
-    };
+    let above = above.get_or_insert_with(|| Above::new(around.upper));
     // What hangs over air, and a margin round it, keeps its walls.
     let supported = match around.lower {
         Some(lower) => {
@@ -341,7 +404,10 @@ fn split_top_surfaces(
         }
         None => inside.to_vec(),
     };
-    let mut exposed = edge_clip::difference(&supported, &above.covered)?;
+    let mut exposed = edge_clip::difference(
+        &supported,
+        &above.covering(around.upper, inside, min_width)?,
+    )?;
     // "No walls are rerouted round features too narrow for two walls a
     // side, such as lettering": where some of the island is exposed, what
     // stands on it and is that narrow is no reason to keep walls. Only
@@ -367,7 +433,8 @@ fn split_bottom_surfaces(
     bottom: &OneWall,
 ) -> Result<Option<Split>, Error> {
     let min_width = (bottom.min_width).max(params.outer.scaled_spacing() / 2 + 10);
-    let carried = edge_clip::offset(lower, min_width, Join::MITER)?;
+    let near = beside(lower, bounds_round(inside));
+    let carried = edge_clip::offset(&near, min_width, Join::MITER)?;
     split_exposed(
         inside,
         edge_clip::difference(inside, &carried)?,
@@ -1928,6 +1995,136 @@ mod tests {
         );
         // One that runs out over the plate's edge is not lettering.
         assert!(inner(&[block(10.0, 5.0, 11.5, 21.0)]) > 0);
+    }
+
+    /// `split_top_surfaces` takes the layer above by the island's bounds before
+    /// it grows it, so a neighbour that goes on beside a slope's end covers
+    /// nothing of the slope.
+    #[test]
+    fn a_neighbour_that_goes_on_covers_no_top_beside_it() {
+        let layer = [block(0.0, 0.0, 20.0, 10.0)];
+        let own = block(0.0, 0.0, 18.5, 10.0);
+        let loops = |upper: &[ExPolygon]| {
+            let around = Around {
+                fuzzy: &[],
+                upper,
+                lower: Some(&layer),
+            };
+            let with = OneWall {
+                min_width: scaled(0.9),
+                ..over_tops(params(2)).one_wall_top.unwrap()
+            };
+            let with = Params {
+                one_wall_top: Some(with),
+                ..params(2)
+            };
+            let walls = classic_between(&layer, &with, Some(around)).unwrap();
+            (walls.loops.iter())
+                .map(|wall| wall.polygon.points.clone())
+                .collect::<Vec<_>>()
+        };
+        let alone = loops(std::slice::from_ref(&own));
+        let near = block(20.3, 0.0, 30.0, 5.0);
+        assert_eq!(loops(&[own.clone(), near]), alone);
+        // One that reaches over the island does cover what is under it.
+        assert_ne!(loops(&[own, block(19.7, 0.0, 30.0, 5.0)]), alone);
+    }
+
+    #[test]
+    fn an_outline_is_cut_down_to_what_lies_round_a_box() {
+        let round = [0, 0, 1000, 1000];
+        let square = |x0: Coord, y0: Coord, x1: Coord, y1: Coord| ExPolygon {
+            contour: Polygon {
+                points: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    .map(|(x, y)| Point2 { x, y })
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        // Beside the box, all of it is gone; round it, within it and through
+        // it, all of it stays.
+        assert!(beside(&[square(1001, 0, 2000, 1000)], round).is_empty());
+        for kept in [
+            square(-50, -50, 1050, 1050),
+            square(100, 100, 200, 200),
+            square(-50, 100, 1050, 200),
+        ] {
+            assert_eq!(beside(std::slice::from_ref(&kept), round), [kept]);
+        }
+        // Points past one side go when those next to them are past it too.
+        let mut long = square(500, 100, 2000, 200);
+        long.contour.points.insert(2, Point2 { x: 3000, y: 150 });
+        let cut = beside(&[long], round);
+        assert_eq!(cut, [square(500, 100, 2000, 200)]);
+    }
+
+    /// A single wall over tops, 25 % of overlap with the walls there.
+    fn over_tops(params: Params) -> Params {
+        Params {
+            one_wall_top: Some(OneWall {
+                min_width: scaled(0.3),
+                infill_width: scaled(0.45),
+                bridge_margin: 0,
+                wall_loops: 3,
+                overlap_percent: 25.0,
+                cut_inner: false,
+            }),
+            ..params
+        }
+    }
+
+    /// A flange one layer high, under a smaller block. The reference leaves
+    /// `top_infill_peri_overlap` at nothing on the first layer
+    /// (PerimeterGenerator.cpp `process_classic`), so that the fill of such a
+    /// flange lies beside the outer wall and holds on to nothing: 82.27 mm of
+    /// filament where 84.25 mm fill it (a 30 mm square 0.25 mm high under one
+    /// of 15 mm). Not taken over.
+    #[test]
+    fn a_flange_on_the_bed_is_filled_into_its_wall_like_any_top() {
+        let layer = [block(0.0, 0.0, 30.0, 30.0)];
+        let upper = [block(7.5, 7.5, 22.5, 22.5)];
+        let with = over_tops(params(3));
+        let filled = |lower: Option<&[ExPolygon]>| {
+            let around = Around {
+                fuzzy: &[],
+                upper: &upper,
+                lower,
+            };
+            let walls = classic_between(&layer, &with, Some(around)).unwrap();
+            let least = |areas: &[ExPolygon]| {
+                (areas.iter().flat_map(|area| &area.contour.points))
+                    .map(|point| point.x)
+                    .min()
+                    .unwrap()
+            };
+            (least(&walls.infill), least(&walls.infill_no_overlap))
+        };
+        let on_the_bed = filled(None);
+        assert_eq!(on_the_bed, filled(Some(&layer)));
+        // A quarter of a line and a half reach into the wall.
+        let into = unscaled(on_the_bed.1 - on_the_bed.0);
+        assert!((into - 0.1).abs() < 0.02, "{into} mm");
+    }
+
+    /// A wall too narrow for a second loop, half of it a layer higher than the
+    /// rest: nothing is left for top fill, so the walls and the line between
+    /// them are what they are anywhere. The reference takes the exposed half
+    /// off all the same (`split_top_surfaces` hands back the remainder), and
+    /// the line has a hole of 1.5 mm at the step.
+    #[test]
+    fn a_line_down_a_thin_wall_goes_on_past_a_step() {
+        let layer = [block(0.0, 0.0, 30.0, 1.1)];
+        let upper = [block(0.0, 0.0, 15.0, 1.1)];
+        let around = Around {
+            fuzzy: &[],
+            upper: &upper,
+            lower: Some(&layer),
+        };
+        let stepped = classic_between(&layer, &over_tops(filling(3)), Some(around)).unwrap();
+        let plain = classic(&layer, &filling(3)).unwrap();
+        assert_eq!(stepped.gap_fill, plain.gap_fill);
+        let length: f64 = stepped.gap_fill.iter().map(ExtrusionPath::length_mm).sum();
+        assert!(length > 28.5, "{length} mm");
     }
 
     #[test]

@@ -1959,6 +1959,55 @@ pub(crate) fn written_alike(a: &Settings, b: &Settings) -> bool {
     all_alike(&WRITTEN_BY_REGION, a, b) && all_alike(contouring, a, b)
 }
 
+/// The same of their fill of `kind` alone, whose lines are written by what is
+/// set for them: neither the walls' speeds nor another fill's keep two
+/// regions' apart (Fill.cpp `group_fills`, where a surface has the speed of
+/// its own role).
+pub(crate) fn fill_written_alike(
+    a: &Settings,
+    b: &Settings,
+    kind: edge_infill::SurfaceKind,
+) -> bool {
+    use edge_infill::SurfaceKind::{Bottom, Bridge, InternalBridge, OverSupport, Sparse, Top};
+    if written_alike(a, b) {
+        return true;
+    }
+    let matters = |key: &&str| match *key {
+        // Lines on supports go by the outer wall's speed where they have none
+        // of their own (`over_support_speed`).
+        "outer_wall_speed" => kind == OverSupport,
+        "outer_wall_jerk"
+        | "inner_wall_jerk"
+        | "inner_wall_speed"
+        | "small_perimeter_speed"
+        | "small_perimeter_threshold"
+        | "enable_overhang_speed"
+        | "overhang_1_4_speed"
+        | "overhang_2_4_speed"
+        | "overhang_3_4_speed"
+        | "overhang_4_4_speed"
+        | "outer_wall_acceleration"
+        | "inner_wall_acceleration"
+        | "ironing_speed"
+        | "filament_ironing_speed" => false,
+        "sparse_infill_speed" | "sparse_infill_acceleration" => kind == Sparse,
+        "top_surface_speed"
+        | "top_surface_acceleration"
+        | "top_surface_jerk"
+        | "top_solid_infill_flow_ratio" => kind == Top,
+        "bottom_solid_infill_flow_ratio" => matches!(kind, Bottom | OverSupport),
+        "bridge_speed" | "bridge_acceleration" => matches!(kind, Bridge | InternalBridge),
+        "bridge_flow" => kind == Bridge,
+        "internal_bridge_speed" | "internal_bridge_flow" => kind == InternalBridge,
+        "internal_solid_infill_speed" | "internal_solid_infill_acceleration" => kind != Sparse,
+        _ => true,
+    };
+    let keys: Vec<&str> = (WRITTEN_BY_REGION.into_iter()).filter(matters).collect();
+    all_alike(&keys, a, b)
+        && (!plate_text(a, "zaa_enabled").is_some_and(|on| same_value(&on, "1"))
+            || all_alike(&CONTOURED_BY_REGION, a, b))
+}
+
 /// Whether what of two regions lies on supports is written alike: asked
 /// where some does, as other fill is laid together all the same (Fill.cpp
 /// `group_fills`, `SurfaceFillParams::over_support_flow`).
@@ -2196,8 +2245,17 @@ pub(crate) fn merge_surfaces<'a>(
             // Pieces that meet along a region's edge are made one, the
             // seam between them closed (Fill.cpp `group_fills`:
             // `union_safety_offset_ex`).
-            edge_clip::union_ex(&edge_clip::offset(&areas, 10, edge_clip::Join::MITER)?)
-                .and_then(|grown| edge_clip::offset(&grown, -10, edge_clip::Join::MITER))?
+            let grown =
+                edge_clip::union_ex(&edge_clip::offset(&areas, 10, edge_clip::Join::MITER)?)?;
+            // Solid fill is told apart into wide and narrow by its width to
+            // the unit, of the pieces as they are grown there. Of several
+            // pieces `told_apart` grows them itself; of one it cannot know
+            // that it was several.
+            if kind == edge_infill::SurfaceKind::InternalSolid && grown.len() == 1 {
+                grown
+            } else {
+                edge_clip::offset(&grown, -10, edge_clip::Join::MITER)?
+            }
         } else {
             areas
         };
@@ -2263,13 +2321,25 @@ pub(crate) fn lay_over_parts(
             continue;
         }
         // The keys the object's parts are under, and what each step
-        // makes of every key it may meet.
-        let mut met: BTreeSet<usize> = (bodies.iter().zip(body_keys))
-            .filter(|(body, _)| body.part.is_some_and(|(of, _)| of == at))
-            .map(|(_, key)| *key)
-            .collect();
+        // makes of every key it may meet, in the order the regions come to
+        // be: of several that share their walls and are filled alike the
+        // first says how they are laid.
+        fn meet(met: &mut Vec<usize>, keys: impl IntoIterator<Item = usize>) {
+            for key in keys {
+                if !met.contains(&key) {
+                    met.push(key);
+                }
+            }
+        }
+        let mut met = Vec::new();
+        meet(
+            &mut met,
+            (bodies.iter().zip(body_keys))
+                .filter(|(body, _)| body.part.is_some_and(|(of, _)| of == at))
+                .map(|(_, key)| *key),
+        );
         let mut steps: Vec<Step> = Vec::new();
-        let mut range_children = BTreeSet::new();
+        let mut range_children = Vec::new();
         for range in &object.ranges {
             let label = format!(
                 "height range {}-{} mm of \"{}\"",
@@ -2302,7 +2372,7 @@ pub(crate) fn lay_over_parts(
                 });
                 let child = regions.key_for(plate, features.wall, &overrides, home, on);
                 becomes.insert(*key, child);
-                range_children.insert(child);
+                range_children.push(child);
             }
             steps.push(Step {
                 span: (range.min_z, range.max_z),
@@ -2310,7 +2380,7 @@ pub(crate) fn lay_over_parts(
                 becomes,
             });
         }
-        met.extend(range_children);
+        meet(&mut met, range_children);
         for &(modifier_at, modifier) in &modifiers {
             note_set(
                 set,
@@ -2320,7 +2390,10 @@ pub(crate) fn lay_over_parts(
                 &format!("modifier \"{}\" of \"{}\"", modifier.name, object.name),
             );
             let mut becomes = BTreeMap::new();
-            for key in &met {
+            let mut children = Vec::new();
+            // The region made last is laid over first, as in the reference
+            // (PrintApply.cpp `generate_print_object_regions`).
+            for key in met.iter().rev() {
                 let mut overrides = regions.overrides(*key);
                 lay_over(&mut overrides, &told_from, &modifier.settings, |key| {
                     scope(key) == Scope::Region
@@ -2343,12 +2416,11 @@ pub(crate) fn lay_over_parts(
                     part,
                     base: features.given(),
                 });
-                becomes.insert(
-                    *key,
-                    regions.key_for(plate, features.wall, &overrides, home, on),
-                );
+                let child = regions.key_for(plate, features.wall, &overrides, home, on);
+                becomes.insert(*key, child);
+                children.push(child);
             }
-            met.extend(becomes.values().copied());
+            meet(&mut met, children);
             let cut = match &modifier.cut {
                 Some(cut) => edge_slice::slice_cut(cut, planes),
                 None => edge_slice::slice(&modifier.mesh, planes),
@@ -3741,6 +3813,292 @@ pub(crate) mod tests {
                 (word('E')? > 0.0 && word('Z').is_some()).then(|| word('X'))?
             })
             .collect()
+    }
+
+    /// A modifier with sparse fill of its own, on the U1 and the Centauri
+    /// Carbon: the reference lays a top surface of 40 by 30 mm over it in 126
+    /// lines from wall to wall, as it lays one without. In two pieces that
+    /// met at the modifier's edge it was 206 and 236.
+    #[test]
+    fn a_modifier_of_the_sparse_fill_leaves_the_solid_fill_whole() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 4.0]))
+        };
+        // Lines laid as `kind`, over all layers.
+        let lines = |settings: &[(&str, &str)], kinds: &[&str]| {
+            let half = (!settings.is_empty())
+                .then(|| modifier([18.0, 3.0, -1.0], [22.0, 7.0, 11.0], settings));
+            let sliced = two_of(
+                &block,
+                &[],
+                &[],
+                half.into_iter().collect(),
+                Vec::new(),
+                "{}",
+            );
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let mut kind = "";
+            (text.lines())
+                .filter(|line| {
+                    if let Some(of) = line.strip_prefix(";TYPE:") {
+                        kind = kinds.iter().find(|kind| **kind == of).map_or("", |own| own);
+                    }
+                    !kind.is_empty() && line.starts_with("G1 X") && line.contains(" E")
+                })
+                .count()
+        };
+        let solid = ["Top surface", "Bottom surface"];
+        let plain = lines(&[], &solid);
+        assert!(plain > 50, "{plain}");
+        for own in [
+            ("sparse_infill_density", "60%"),
+            ("sparse_infill_pattern", "gyroid"),
+            ("sparse_infill_speed", "33"),
+            ("top_surface_speed", "33"),
+        ] {
+            let kinds: &[&str] = match own.0 {
+                "top_surface_speed" => &solid[1..],
+                _ => &solid,
+            };
+            assert_eq!(lines(&[own], kinds), lines(&[], kinds), "{own:?}");
+        }
+        assert!(
+            lines(&[("sparse_infill_density", "60%")], &["Sparse infill"])
+                > lines(&[], &["Sparse infill"])
+        );
+        // What the surface goes by itself keeps it apart.
+        let top = |settings: &[(&str, &str)]| lines(settings, &solid[..1]);
+        assert!(top(&[("top_surface_speed", "33")]) > top(&[]));
+        assert!(top(&[("top_layer_direction", "0")]) != top(&[]));
+    }
+
+    /// Sparse fill laid for two layers at once is one across a modifier that
+    /// sets nothing of it: on the X1C, 16.162 mm of filament a layer on a
+    /// block of 30 by 25 mm in the reference, with or without the modifier.
+    /// In two pieces, each joined along its own edge, it was 18.328.
+    #[test]
+    fn sparse_fill_laid_for_several_layers_goes_on_across_a_modifier() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 6.0]))
+        };
+        let sparse = |settings: &[(&str, &str)]| -> f64 {
+            let half = (!settings.is_empty())
+                .then(|| modifier([18.0, 3.0, -1.0], [22.0, 11.0, 11.0], settings));
+            let sliced = two_of(
+                &block,
+                &[],
+                &[],
+                half.into_iter().collect(),
+                Vec::new(),
+                r#"{"infill_combination": "1", "sparse_infill_density": "30%"}"#,
+            );
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let mut on = false;
+            (text.lines())
+                .filter_map(|line| {
+                    if let Some(of) = line.strip_prefix(";TYPE:") {
+                        on = of == "Sparse infill";
+                    }
+                    let fed = (line.split(' ')).find_map(|word| word.strip_prefix('E'))?;
+                    (on && line.starts_with("G1 X")).then(|| fed.parse::<f64>().ok())?
+                })
+                .sum()
+        };
+        let plain = sparse(&[]);
+        assert!(plain > 1.0, "{plain}");
+        let over = sparse(&[("solid_infill_direction", "10")]);
+        assert!((over - plain).abs() < 0.01 * plain, "{over} for {plain}");
+    }
+
+    /// PrintObject.cpp `discover_vertical_shells`: the one set of walls that
+    /// is laid round all regions is as deep as the deepest of the object's
+    /// regions has them, on the layer or not. A modifier at the foot of a part
+    /// with a narrow ledge then leaves what is above it as it was. On the
+    /// Centauri Carbon such a part has 51.5 mm of bridge over sparse fill
+    /// above the modifier in both programs, 52.4 without one, and it had
+    /// 50.4 here.
+    #[test]
+    fn a_modifier_at_the_foot_leaves_the_shell_above_it() {
+        // Beside a small cube, a plate with another over it but for a ledge
+        // of 0.8 mm on one side.
+        let part = |x: f32| {
+            if x < 5.0 {
+                let cube = primitives::cuboid([0.0; 3], [5.0; 3]);
+                return Mesh::from_triangle_soup(cube);
+            }
+            let mut both = primitives::cuboid([20.0, 0.0, 0.0], [48.0, 19.0, 5.8]);
+            both.extend(primitives::cuboid([20.0, 0.8, 0.0], [42.0, 19.0, 7.8]));
+            Mesh::from_triangle_soup(both)
+        };
+        let process = r#"{"only_one_wall_top": "1", "infill_wall_overlap": "15%",
+            "outer_wall_line_width": "0.42", "inner_wall_line_width": "0.45",
+            "sparse_infill_line_width": "0.45", "sparse_infill_pattern": "grid",
+            "top_shell_layers": "5", "top_shell_thickness": "1",
+            "ensure_vertical_shell_thickness": "ensure_all", "line_width": "0.42",
+            "internal_solid_infill_line_width": "0.42", "top_surface_line_width": "0.42",
+            "sparse_infill_density": "15%", "bottom_shell_layers": "3", "wall_loops": "2",
+            "wall_generator": "classic", "nozzle_diameter": ["0.4"], "layer_height": "0.2",
+            "initial_layer_print_height": "0.2"}"#;
+        let bridged = |foot: Option<OwnVolume>| -> f64 {
+            let extra = foot.into_iter().collect();
+            let sliced = two_of(&part, &[], &[], extra, Vec::new(), process);
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let mut on = false;
+            (text.lines())
+                .filter_map(|line| {
+                    if let Some(of) = line.strip_prefix(";TYPE:") {
+                        on = of == "Internal Bridge";
+                    }
+                    let fed = (line.split(' ')).find_map(|word| word.strip_prefix('E'))?;
+                    (on && line.starts_with("G1 X")).then(|| fed.parse::<f64>().ok())?
+                })
+                .sum()
+        };
+        let plain = bridged(None);
+        assert!(plain > 1.0, "{plain}");
+        let foot = modifier([28.0, 8.0, -1.0], [36.0, 21.0, 1.0], &[("wall_loops", "4")]);
+        let with = bridged(Some(foot));
+        assert!((with - plain).abs() < 0.025 * plain, "{with} for {plain}");
+    }
+
+    /// Layer.cpp `generate_sparse_infill_polylines_for_anchoring`: the lines a
+    /// bridge over sparse fill is run out to are laid as they are printed, as
+    /// one over regions whose sparse fill is alike. On a U1 part of 34 by 24 mm
+    /// with a wedge that sets `bridge_flow` in it, 78.78 mm of filament of such
+    /// bridges in both programs; with each region's lines by themselves it was
+    /// 78.40 here.
+    #[test]
+    fn bridges_over_fill_are_run_out_to_lines_laid_across_a_modifier() {
+        let block = |x: f32| {
+            let high = if x < 5.0 {
+                [5.0, 5.0, 1.0]
+            } else {
+                [50.0, 24.0, 4.0]
+            };
+            let low = [if x < 5.0 { 0.0 } else { 16.0 }, 0.0, 0.0];
+            Mesh::from_triangle_soup(primitives::cuboid(low, high))
+        };
+        // Its right side leans in from 0.9 mm up.
+        let mut wedge = modifier([0.0; 3], [1.0; 3], &[("bridge_flow", "1.1")]);
+        let steps = (0..14).map(|step| {
+            let (low, right) = (0.2 * step as f32, (38.8 - 0.8 * step as f32).min(38.0));
+            let from = if step == 0 { -1.0 } else { low };
+            primitives::cuboid([29.8, 19.0, from], [right, 38.0, low + 0.2])
+        });
+        wedge.mesh = Mesh::from_triangle_soup(steps.flatten().collect::<Vec<_>>());
+        let process = r#"{"internal_bridge_angle": "30", "sparse_infill_pattern": "grid",
+            "only_one_wall_top": "1", "infill_wall_overlap": "15%",
+            "outer_wall_line_width": "0.42", "inner_wall_line_width": "0.45",
+            "sparse_infill_line_width": "0.45", "line_width": "0.42",
+            "internal_solid_infill_line_width": "0.42", "top_surface_line_width": "0.42",
+            "sparse_infill_density": "15%", "bottom_shell_layers": "3",
+            "top_shell_layers": "5", "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let sliced = two_of(&block, &[], &[], vec![wedge], Vec::new(), process);
+        let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+        let mut on = false;
+        let bridged: f64 = (text.lines())
+            .filter_map(|line| {
+                if let Some(of) = line.strip_prefix(";TYPE:") {
+                    on = of == "Internal Bridge";
+                }
+                let fed = (line.split(' ')).find_map(|word| word.strip_prefix('E'))?;
+                (on && line.starts_with("G1 X")).then(|| fed.parse::<f64>().ok())?
+            })
+            .sum();
+        // 93.70 with the lines of each region by themselves.
+        assert!((bridged - 93.90).abs() < 0.05, "{bridged}");
+    }
+
+    /// Layer.cpp `make_perimeters`: the walls laid round a part and its
+    /// modifier are those of the region with the densest sparse fill, and so
+    /// are the speeds and seams they are written with. A U1 block with such a
+    /// modifier has its outer walls at 100 mm/s in the reference, where they
+    /// were at 162 here.
+    #[test]
+    fn shared_walls_are_written_as_the_densest_regions() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 3.0]))
+        };
+        let process = r#"{"outer_wall_speed": "200", "small_perimeter_speed": "50",
+            "small_perimeter_threshold": "0", "sparse_infill_density": "15%",
+            "slow_down_for_layer_cooling": ["0"], "filament_max_volumetric_speed": ["0"]}"#;
+        // How many layers' outer walls were laid at the speed of small ones.
+        let slowed = |density: &str| -> usize {
+            let half = modifier(
+                [18.0, -1.0, 1.0],
+                [27.0, 11.0, 2.0],
+                &[
+                    ("small_perimeter_threshold", "10"),
+                    ("sparse_infill_density", density),
+                ],
+            );
+            let sliced = two_of(&block, &[], &[], vec![half], Vec::new(), process);
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let (mut on, mut layers) = (false, std::collections::BTreeSet::new());
+            let mut layer = 0;
+            for line in text.lines() {
+                if line.starts_with(";LAYER_CHANGE") {
+                    layer += 1;
+                }
+                if let Some(of) = line.strip_prefix(";TYPE:") {
+                    on = of == "Outer wall";
+                }
+                if on && line.starts_with("G1") && line.split(' ').any(|word| word == "F3000") {
+                    layers.insert(layer);
+                }
+            }
+            layers.len()
+        };
+        // The modifier's five layers, where its fill is the denser.
+        assert_eq!(slowed("60%"), 5);
+        assert_eq!(slowed("5%"), 0);
+    }
+
+    /// Where a modifier lies half over another, its two regions share their
+    /// walls, and those are laid by the settings of the one over the other
+    /// modifier, which is made first: on every second layer one more here.
+    /// On a U1 block of 30 by 24 mm so made, 7.607 mm of filament a layer in
+    /// the reference; by the other's it was 6.340.
+    #[test]
+    fn walls_two_modifiers_share_go_by_the_region_made_first() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 3.0]))
+        };
+        let sliced = two_of(
+            &block,
+            &[],
+            &[],
+            vec![
+                modifier(
+                    [16.0, 2.0, -1.0],
+                    [23.0, 8.0, 11.0],
+                    &[("alternate_extra_wall", "1")],
+                ),
+                modifier(
+                    [12.0, 2.0, -1.0],
+                    [19.0, 8.0, 11.0],
+                    &[("inner_wall_line_width", "0.55")],
+                ),
+            ],
+            Vec::new(),
+            "{}",
+        );
+        let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+        let mut wide: Vec<usize> = Vec::new();
+        for layer in text.split(";LAYER_CHANGE").skip(1) {
+            let mut on = false;
+            wide.push(
+                (layer.lines())
+                    .filter(|line| {
+                        if let Some(of) = line.strip_prefix(";WIDTH:") {
+                            on = of.starts_with("0.55");
+                        }
+                        on && line.starts_with("G1 X") && line.contains(" E")
+                    })
+                    .count(),
+            );
+        }
+        assert!(wide[3] > wide[2] && wide[5] > wide[4], "{wide:?}");
     }
 
     #[test]

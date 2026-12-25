@@ -35,7 +35,7 @@ pub(crate) fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
     }
 }
 
-fn line(a: (f64, f64), b: (f64, f64), role: Role) -> ExtrusionPath {
+pub(crate) fn line(a: (f64, f64), b: (f64, f64), role: Role) -> ExtrusionPath {
     ExtrusionPath {
         points: vec![Point2::from_mm(a.0, a.1), Point2::from_mm(b.0, b.1)],
         role,
@@ -48,7 +48,7 @@ fn line(a: (f64, f64), b: (f64, f64), role: Role) -> ExtrusionPath {
 /// The reference's defaults, less what would get in the way of reading a
 /// small test: walls start at the nearest corner and close fully, lifts go
 /// straight up, and layers that take no time at all are not slowed down.
-fn basic() -> PrintSettings {
+pub(crate) fn basic() -> PrintSettings {
     PrintSettings {
         seam: Seam::Nearest,
         seam_gap: 0.0,
@@ -58,7 +58,7 @@ fn basic() -> PrintSettings {
     }
 }
 
-fn print(layers: &[Layer<'_>], settings: &PrintSettings) -> (String, Summary) {
+pub(crate) fn print(layers: &[Layer<'_>], settings: &PrintSettings) -> (String, Summary) {
     let mut out = Vec::new();
     let summary = write(&mut out, layers, settings).unwrap();
     (String::from_utf8(out).unwrap(), summary)
@@ -95,6 +95,9 @@ pub(crate) fn one_layer<'a>(
         paths,
         shelter: &[],
         below: &[],
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     }]
 }
@@ -870,6 +873,9 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            slabs: false,
+            hanging: &[],
+            outline: &[],
             landing: None,
         },
         Layer {
@@ -897,6 +903,9 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            slabs: false,
+            hanging: &[],
+            outline: &[],
             landing: None,
         },
     ];
@@ -984,6 +993,9 @@ fn temperatures_change_after_the_first_layer() {
         paths: &[],
         shelter: &[],
         below: &[],
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     };
     let settings = PrintSettings {
@@ -1106,6 +1118,9 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         paths: &fill,
         shelter: &area,
         below: &[],
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     }];
 
@@ -1147,6 +1162,9 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let layer = [Layer {
         shelter: &holed,
         below: &[],
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
         ..layer[0]
     }];
@@ -1626,6 +1644,9 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             paths: &fill,
             shelter: &[],
             below: &[],
+            slabs: false,
+            hanging: &[],
+            outline: &[],
             landing: None,
         })
         .collect();
@@ -1730,6 +1751,9 @@ fn a_travel_off_a_wall_over_support_is_retracted_as_off_an_outer_wall() {
             .map(|index| Layer {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &elsewhere },
+                slabs: false,
+                hanging: &[],
+                outline: &[],
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1, 1..2], &[])[0]
             })
@@ -2184,6 +2208,43 @@ fn a_feature_s_acceleration_is_set_before_its_kind_is_said() {
     }
 }
 
+/// GCode.cpp `_extrude`: the solid fill's acceleration is that of lines laid
+/// as solid fill, so that a bottom surface on a raft, and a bridge where
+/// bridges have none, go with the whole print's; and where the print has
+/// none, no line is given one. On the U1 1056 mm of bottom surface on a raft
+/// go at 10000 mm/s2 in the reference and went at 3000 here.
+#[test]
+fn a_bottom_surface_has_not_the_acceleration_of_solid_fill() {
+    let settings = PrintSettings {
+        acceleration_form: AccelerationForm::PrintTravel,
+        default_acceleration: 10000.0,
+        internal_solid_infill_acceleration: FloatOrPercent::Percent(30.0),
+        outer_wall_acceleration: 5000.0,
+        ..basic()
+    };
+    let given = |role: Role, settings: &PrintSettings| -> Vec<String> {
+        let fill = [line((0.0, 0.0), (10.0, 0.0), role)];
+        let (text, _) = print(&one_layer(&[], &[], &fill), settings);
+        (text.lines())
+            .filter_map(|line| line.strip_prefix("M204 P"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let bridges_none = PrintSettings {
+        bridge_acceleration: FloatOrPercent::Value(0.0),
+        ..settings.clone()
+    };
+    assert_eq!(given(Role::SolidInfill, &settings), ["3000"]);
+    assert_eq!(given(Role::BottomSurface, &settings), ["10000"]);
+    assert_eq!(given(Role::BridgeInfill, &bridges_none), ["10000"]);
+    let none = PrintSettings {
+        default_acceleration: 0.0,
+        internal_solid_infill_acceleration: FloatOrPercent::Value(3000.0),
+        ..settings
+    };
+    assert!(given(Role::SolidInfill, &none).is_empty());
+}
+
 #[test]
 fn marlin_2_is_told_printing_and_travel_accelerations_apart() {
     let limits = |settings: &PrintSettings| -> Vec<String> {
@@ -2620,6 +2681,56 @@ fn a_spiral_lift_turns_once_and_needs_to_know_the_bed() {
         .nth(1)
         .unwrap();
     assert!(ramp.ends_with("Z0.800 F7200"), "{ramp}");
+}
+
+/// GCode.cpp `needs_retraction`, `is_through_overhang`: the ramp of a lift
+/// of 0.4 mm at 3 degrees is 7.63 mm long, and an overhang within that on
+/// the layer or on one no more than 0.4 mm under it is gone over from a
+/// lift on the spot. On the X1C a block that widens by 45 degrees has 55 of
+/// its 55 lifts so in the reference; 28 of them were here.
+#[test]
+fn a_lift_left_to_the_slicer_turns_on_the_spot_before_an_overhang() {
+    let far = [wall(0.0, 0.0, 10.0, 0), wall(50.0, 0.0, 10.0, 0)];
+    let settings = PrintSettings {
+        lift: Lift::Auto,
+        bed: Some([-20.0, -20.0, 100.0, 100.0]),
+        ..basic()
+    };
+    let strip = |x: f64| {
+        vec![ExPolygon {
+            contour: Polygon {
+                points: [(x, -5.0), (x + 1.0, -5.0), (x + 1.0, 5.0), (x, 5.0)]
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        }]
+    };
+    let islands = [0..1, 1..2];
+    // How the last of five layers is lifted, with the strip on one of them.
+    let turns = |over: &[ExPolygon], on: usize| {
+        let layers: Vec<Layer<'_>> = (0..5)
+            .map(|index| Layer {
+                loops: &far,
+                islands: &islands,
+                hanging: if index == on { over } else { &[] },
+                ..Layer::empty(0.2 * (index + 1) as f64, 0.2)
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        let last = text.split(";LAYER_CHANGE").last().unwrap();
+        let up = last.lines().skip_while(|line| !line.starts_with("G1 E-"));
+        let up = up.skip(1).find(|line| line.contains(" Z")).unwrap();
+        // The first step of a turn, or the whole of a ramp.
+        word(up, 'Z').unwrap() < 1.35
+    };
+    // The last layer's travel starts at x 10.
+    let near = strip(16.0);
+    assert!(turns(&near, 4));
+    assert!(turns(&near, 3));
+    assert!(!turns(&near, 1));
+    assert!(!turns(&strip(18.0), 4));
+    assert!(!turns(&[], 4));
 }
 
 /// GCodeWriter.cpp `_spiral_travel_to_z`, `xyz_travel_speed`: the limit of
@@ -4029,6 +4140,9 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         paths: &[],
         shelter: &[],
         below,
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     };
     let layers = [
@@ -4592,6 +4706,9 @@ fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
             .map(|index| Layer {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &beneath },
+                slabs: false,
+                hanging: &[],
+                outline: &[],
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1], &[])[0]
             })
@@ -5079,6 +5196,9 @@ fn each_copy_of_a_pass_has_its_own_supports_beneath() {
     let of_pass = |copy: usize| Layer {
         z: [0.4, 0.45][copy],
         below: &elsewhere,
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: Some(&landings[copy]),
         pass: Some(pass),
         ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
@@ -5243,6 +5363,82 @@ fn a_wall_over_air_is_as_wide_as_an_inner_wall() {
         !widths.is_empty() && widths.iter().all(|width| (width - set).abs() < 1e-3),
         "{widths:?} against {set}"
     );
+}
+
+/// A plate of two objects, one in layers of 0.28 mm and one of 0.2 mm, has a
+/// layer 0.08 mm above the one before that lays walls 0.2 mm high. Those are
+/// walls like any other: over air they take the inner walls' width, set or
+/// laid. The reference prints 0.45 mm lines there at a bridge flow of 1, and
+/// the outer wall's 0.42 mm were laid while such walls counted as slabs.
+#[test]
+fn a_wall_higher_than_the_plates_step_is_no_slab() {
+    let classic = PrintSettings {
+        over_air: crate::OverAirWidth {
+            own: false,
+            inner_wall: FloatOrPercent::Value(0.45),
+            ..Default::default()
+        },
+        bridge_flow: 1.0,
+        thick_bridges: true,
+        ..overhanging()
+    };
+    let narrow = Flow::new(0.42, 0.2, 0.4).unwrap();
+    let plate = [wall(0.0, 0.0, 10.0, 0)];
+    let above = [ExtrusionLoop {
+        flow: narrow,
+        ..wall(0.21, 0.21, 19.58, 0)
+    }];
+    let beneath = [ExPolygon {
+        contour: wall(0.0, 0.0, 10.0, 0).polygon,
+        holes: Vec::new(),
+    }];
+    let widths = |thick: bool, slabs: bool| {
+        let layers = [
+            Layer {
+                z: 0.32,
+                height: 0.32,
+                ..one_layer(&plate, &[0..1], &[])[0]
+            },
+            Layer {
+                z: 0.4,
+                height: 0.08,
+                below: &beneath,
+                slabs,
+                ..one_layer(&above, &[0..1], &[])[0]
+            },
+        ];
+        let settings = PrintSettings {
+            thick_bridges: thick,
+            ..classic.clone()
+        };
+        let (text, _) = print(&layers, &settings);
+        let second = text.split(";Z:0.400").nth(1).unwrap().to_owned();
+        let mut kind = "";
+        let mut widths = Vec::new();
+        for line in second.lines() {
+            if let Some(name) = line.strip_prefix(";TYPE:") {
+                kind = name;
+            }
+            if let Some(width) = line.strip_prefix(";WIDTH:")
+                && kind == "Overhang wall"
+            {
+                widths.push(width.parse::<f64>().unwrap());
+            }
+        }
+        assert!(!widths.is_empty(), "{second}");
+        widths
+    };
+    let all = |widths: Vec<f64>, width: f64| {
+        assert!(
+            widths.iter().all(|laid| (laid - width).abs() < 1e-3),
+            "{widths:?} against {width}"
+        );
+    };
+    all(widths(false, false), 0.45);
+    // A round thread of the nozzle's size.
+    all(widths(true, false), 0.4);
+    // A slab stays as high as it is, and as wide as an inner wall.
+    all(widths(true, true), 0.45);
 }
 
 /// The reference's overhang walls on `mushroom` (0.42 mm outer and 0.45 mm
@@ -5596,6 +5792,9 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         paths: &[],
         shelter: &[],
         below,
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     };
     let layers = [
@@ -5690,6 +5889,9 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         paths: &[],
         shelter: &[],
         below,
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
     };
     let layers = [
@@ -5749,6 +5951,9 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
     let second = Layer {
         z: 0.4,
         below: &block,
+        slabs: false,
+        hanging: &[],
+        outline: &[],
         landing: None,
         ..one_layer(&loops, &[0..3], &fill)[0]
     };

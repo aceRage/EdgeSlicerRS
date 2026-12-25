@@ -543,7 +543,8 @@ mod tests {
     }
 
     /// A wall reaching out by 0.3 mm curls as much whichever
-    /// heights the plate's other objects are printed at.
+    /// heights the plate's other objects are printed at, and whichever way
+    /// round it is laid.
     #[test]
     fn a_wall_curls_by_its_own_layers_height() {
         let square = |out: f64| ExtrusionLoop {
@@ -564,7 +565,7 @@ mod tests {
             brick: Default::default(),
         };
         let loops = [[square(0.0)], [square(0.3)]];
-        let curled = |height: f64, own_heights: bool| -> Vec<f64> {
+        let told = |loops: &[[ExtrusionLoop; 1]; 2], height: f64, own_heights: bool| -> Vec<f64> {
             let layers: Vec<Layer<'_>> = (loops.iter().zip(1..))
                 .map(|(loops, at)| Layer {
                     height,
@@ -575,8 +576,18 @@ mod tests {
                 .flat_map(|pieces| pieces.pieces.iter().map(|piece| piece.height))
                 .collect()
         };
+        let curled = |height, own_heights| told(&loops, height, own_heights);
         let alone = curled(0.2, false);
         assert!(!alone.is_empty());
+        // Whichever way round it is laid: the reference finds no bends in a
+        // wall laid clockwise.
+        let round = (loops.clone()).map(|walls| {
+            walls.map(|wall| ExtrusionLoop {
+                clockwise: true,
+                ..wall
+            })
+        });
+        assert_eq!(told(&round, 0.2, false), alone);
         // With an object of 0.12 mm layers beside it, the plate's layers
         // under this one's tops are 0.04 or 0.08 mm.
         assert_eq!(curled(0.04, true), alone);
