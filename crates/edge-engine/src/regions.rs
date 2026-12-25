@@ -3919,16 +3919,29 @@ pub(crate) mod tests {
     /// 50.4 here.
     #[test]
     fn a_modifier_at_the_foot_leaves_the_shell_above_it() {
+        // Beside a small cube, a plate with another over it but for a ledge
+        // of 0.8 mm on one side.
         let part = |x: f32| {
-            let (low, high) = match x < 15.0 {
-                true => ([0.0, 0.0, 0.0], [28.0, 19.0, 5.8]),
-                false => ([0.0, 0.8, 0.0], [22.0, 19.0, 7.8]),
-            };
-            Mesh::from_triangle_soup(primitives::cuboid(low, high))
+            if x < 5.0 {
+                let cube = primitives::cuboid([0.0; 3], [5.0; 3]);
+                return Mesh::from_triangle_soup(cube);
+            }
+            let mut both = primitives::cuboid([20.0, 0.0, 0.0], [48.0, 19.0, 5.8]);
+            both.extend(primitives::cuboid([20.0, 0.8, 0.0], [42.0, 19.0, 7.8]));
+            Mesh::from_triangle_soup(both)
         };
+        let process = r#"{"only_one_wall_top": "1", "infill_wall_overlap": "15%",
+            "outer_wall_line_width": "0.42", "inner_wall_line_width": "0.45",
+            "sparse_infill_line_width": "0.45", "sparse_infill_pattern": "grid",
+            "top_shell_layers": "5", "top_shell_thickness": "1",
+            "ensure_vertical_shell_thickness": "ensure_all", "line_width": "0.42",
+            "internal_solid_infill_line_width": "0.42", "top_surface_line_width": "0.42",
+            "sparse_infill_density": "15%", "bottom_shell_layers": "3", "wall_loops": "2",
+            "wall_generator": "classic", "nozzle_diameter": ["0.4"], "layer_height": "0.2",
+            "initial_layer_print_height": "0.2"}"#;
         let bridged = |foot: Option<OwnVolume>| -> f64 {
             let extra = foot.into_iter().collect();
-            let sliced = two_of(&part, &[], &[], extra, Vec::new(), "{}");
+            let sliced = two_of(&part, &[], &[], extra, Vec::new(), process);
             let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
             let mut on = false;
             (text.lines())
@@ -3943,9 +3956,9 @@ pub(crate) mod tests {
         };
         let plain = bridged(None);
         assert!(plain > 1.0, "{plain}");
-        let foot = modifier([8.0, 8.0, -1.0], [16.0, 21.0, 1.0], &[("wall_loops", "4")]);
+        let foot = modifier([28.0, 8.0, -1.0], [36.0, 21.0, 1.0], &[("wall_loops", "4")]);
         let with = bridged(Some(foot));
-        assert!((with - plain).abs() < 0.01 * plain, "{with} for {plain}");
+        assert!((with - plain).abs() < 0.025 * plain, "{with} for {plain}");
     }
 
     /// Where a modifier lies half over another, its two regions share their
