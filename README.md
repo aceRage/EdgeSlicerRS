@@ -921,8 +921,9 @@ Working:
   go first on the bed, where they stick better, unless
   `first_layer_infill_first` asks for the fill there too.
   Regions whose walls are alike (`is_perimeter_compatible`'s keys) have
-  one set laid round all of them, by the settings of the densest, each
-  keeping its own part of the area inside and its own fuzzy skin;
+  one set laid round all of them, by the settings of the densest (its
+  speeds and seams too), each keeping its own part of the area inside and
+  its own fuzzy skin;
   regions in one filament whose fill is laid alike and at the same
   speeds on a layer are filled as one where they meet, and each object's
   fill after its own walls. That goes by the kind of surface, as the

@@ -3961,6 +3961,51 @@ pub(crate) mod tests {
         assert!((with - plain).abs() < 0.025 * plain, "{with} for {plain}");
     }
 
+    /// Layer.cpp `make_perimeters`: the walls laid round a part and its
+    /// modifier are those of the region with the densest sparse fill, and so
+    /// are the speeds and seams they are written with. A U1 block with such a
+    /// modifier has its outer walls at 100 mm/s in the reference, where they
+    /// were at 162 here.
+    #[test]
+    fn shared_walls_are_written_as_the_densest_regions() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 3.0]))
+        };
+        let process = r#"{"outer_wall_speed": "200", "small_perimeter_speed": "50",
+            "small_perimeter_threshold": "0", "sparse_infill_density": "15%",
+            "slow_down_for_layer_cooling": ["0"], "filament_max_volumetric_speed": ["0"]}"#;
+        // How many layers' outer walls were laid at the speed of small ones.
+        let slowed = |density: &str| -> usize {
+            let half = modifier(
+                [18.0, -1.0, 1.0],
+                [27.0, 11.0, 2.0],
+                &[
+                    ("small_perimeter_threshold", "10"),
+                    ("sparse_infill_density", density),
+                ],
+            );
+            let sliced = two_of(&block, &[], &[], vec![half], Vec::new(), process);
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let (mut on, mut layers) = (false, std::collections::BTreeSet::new());
+            let mut layer = 0;
+            for line in text.lines() {
+                if line.starts_with(";LAYER_CHANGE") {
+                    layer += 1;
+                }
+                if let Some(of) = line.strip_prefix(";TYPE:") {
+                    on = of == "Outer wall";
+                }
+                if on && line.starts_with("G1") && line.split(' ').any(|word| word == "F3000") {
+                    layers.insert(layer);
+                }
+            }
+            layers.len()
+        };
+        // The modifier's five layers, where its fill is the denser.
+        assert_eq!(slowed("60%"), 5);
+        assert_eq!(slowed("5%"), 0);
+    }
+
     /// Where a modifier lies half over another, its two regions share their
     /// walls, and those are laid by the settings of the one over the other
     /// modifier, which is made first: on every second layer one more here.

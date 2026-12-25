@@ -3157,6 +3157,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .filter(|other| groups[*other] == groups[slot] && slabs.at(*other, index).is_none())
                 .collect()
         };
+        // Layer.cpp `make_perimeters`: "Use the region with highest infill
+        // rate".
+        let densest_of = |several: &[usize]| {
+            several.iter().copied().fold(several[0], |best, member| {
+                if stages[member].infill.sparse_infill_density_percent
+                    > stages[best].infill.sparse_infill_density_percent
+                {
+                    member
+                } else {
+                    best
+                }
+            })
+        };
         // Where on a layer which fuzzy skin is, for walls laid round some of
         // the regions: each region's own, and what is painted on in place of
         // it (PrintApply.cpp, `fuzzy_skin_painted_regions`). None where they
@@ -3372,18 +3385,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             .flat_map(|member| share(*member, index).iter().cloned())
                             .collect();
                         united = edge_clip::union_ex(&all).map_err(|e| e.to_string())?;
-                        // Layer.cpp `make_perimeters`: "Use the region with
-                        // highest infill rate".
-                        let densest = several.iter().copied().fold(several[0], |best, member| {
-                            if stages[member].infill.sparse_infill_density_percent
-                                > stages[best].infill.sparse_infill_density_percent
-                            {
-                                member
-                            } else {
-                                best
-                            }
-                        });
-                        (densest, united.as_slice())
+                        (densest_of(several), united.as_slice())
                     }
                 };
                 // What of the other regions the walls are laid round too, and
@@ -3660,6 +3662,40 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     own.infill = infill;
                     own.infill_no_overlap = no_overlap;
                 }
+            }
+        }
+        // The walls themselves are the region's by whose settings they were
+        // laid, so that its speeds and seams are theirs too
+        // (`layerm_config->perimeters`).
+        for first in
+            (0..used.len()).filter(|slot| groups.iter().filter(|own| *own == slot).count() > 1)
+        {
+            let mut moves = Vec::new();
+            for index in 0..count {
+                let group: Vec<usize> = (0..used.len())
+                    .filter(|slot| groups[*slot] == first && slabs.at(*slot, index).is_none())
+                    .collect();
+                let present: Vec<usize> = (group.iter().copied())
+                    .filter(|member| !share(*member, index).is_empty())
+                    .collect();
+                if !present.is_empty() {
+                    moves.push((index, group[0], densest_of(&present)));
+                }
+            }
+            for (index, first, lays) in moves.into_iter().filter(|(_, a, b)| a != b) {
+                let from = &mut walls_by[first][index];
+                let kept = Perimeters {
+                    infill: std::mem::take(&mut from.infill),
+                    infill_no_overlap: std::mem::take(&mut from.infill_no_overlap),
+                    ..Perimeters::default()
+                };
+                let laid = std::mem::replace(from, kept);
+                let to = &mut walls_by[lays][index];
+                *to = Perimeters {
+                    infill: std::mem::take(&mut to.infill),
+                    infill_no_overlap: std::mem::take(&mut to.infill_no_overlap),
+                    ..laid
+                };
             }
         }
         let perimeter_time = started.elapsed();

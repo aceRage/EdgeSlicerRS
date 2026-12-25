@@ -275,6 +275,7 @@ impl<'a> Writer<'a> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::single_range_in_vec_init)]
     use edge_geom::Polygon;
 
     use crate::tests::{basic, line, print, wall};
@@ -339,10 +340,9 @@ mod tests {
                     x = words.next().unwrap()[1..].parse().unwrap();
                 }
                 let far = x > 40.0;
-                if line.starts_with("G1 X") && line.contains(" E") {
-                    if laid.last() != Some(&(kind, far)) {
-                        laid.push((kind, far));
-                    }
+                let lays = line.starts_with("G1 X") && line.contains(" E");
+                if lays && laid.last() != Some(&(kind, far)) {
+                    laid.push((kind, far));
                 }
             }
             laid
