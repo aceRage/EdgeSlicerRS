@@ -765,6 +765,31 @@ pub(crate) fn plane_path(
     vec![line]
 }
 
+/// `line` with what is beyond `bounds` left out: a point goes where the one
+/// before, itself and the one after are all off the same side
+/// (FillPlanePath.cpp `InfillPolylineClipper`). A curve is made for the whole
+/// object and laid in one area of it, where most of it is of no use.
+/// The bounds are taken a tenth of a micrometre wider (`SCALED_EPSILON`).
+pub(crate) fn within(line: Vec<Point2>, (low, high): Bounds) -> Vec<Point2> {
+    const WIDER: Coord = 100;
+    let off = |p: Point2| {
+        u8::from(p.x < low.x - WIDER)
+            | u8::from(p.x > high.x + WIDER) << 1
+            | u8::from(p.y < low.y - WIDER) << 2
+            | u8::from(p.y > high.y + WIDER) << 3
+    };
+    let mut kept: Vec<Point2> = Vec::new();
+    for p in line {
+        if let [.., before, last] = kept[..]
+            && off(before) & off(last) & off(p) != 0
+        {
+            kept.pop();
+        }
+        kept.push(p);
+    }
+    kept
+}
+
 /// Where the Hilbert curve is after `number` steps.
 fn hilbert(number: u64) -> (i64, i64) {
     const NEXT: [usize; 16] = [4, 0, 0, 12, 0, 4, 4, 8, 12, 8, 8, 4, 8, 12, 12, 0];
@@ -1281,6 +1306,33 @@ mod tests {
                     "{off} for {resolution}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn what_of_a_curve_is_beyond_an_area_is_left_out() {
+        let area = (Point2::from_mm(24.0, 25.0), Point2::from_mm(30.0, 31.0));
+        for curve in [Curve::Archimedean, Curve::Octagram, Curve::Hilbert] {
+            let whole = plane_path(curve, bounds(40.0), (0.45, 0.2), 0.01, None).remove(0);
+            let kept = within(whole.clone(), area);
+            assert!(kept.len() * 2 < whole.len(), "{curve:?} {}", kept.len());
+            // The points are the curve's, in order, with every step that
+            // touches the area.
+            let mut left = whole.iter();
+            assert!(kept.iter().all(|p| left.any(|own| own == p)));
+            let square = edge_geom::ExPolygon {
+                contour: edge_geom::Polygon {
+                    points: vec![
+                        area.0,
+                        Point2::from_mm(30.0, 25.0),
+                        area.1,
+                        Point2::from_mm(24.0, 31.0),
+                    ],
+                },
+                holes: Vec::new(),
+            };
+            let cut = |line| edge_clip::clip_lines(&[line], std::slice::from_ref(&square)).unwrap();
+            assert_eq!(cut(kept), cut(whole), "{curve:?}");
         }
     }
 

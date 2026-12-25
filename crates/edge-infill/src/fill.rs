@@ -1716,13 +1716,16 @@ pub fn fill_within(
                                 Pattern::Archimedean => Curve::Archimedean,
                                 _ => Curve::Octagram,
                             };
-                            curves::plane_path(
+                            let line = curves::plane_path(
                                 curve,
                                 over,
                                 (flow.spacing, params.density),
                                 params.resolution,
                                 smoothing,
-                            )
+                            );
+                            (line.into_iter())
+                                .map(|line| curves::within(line, past))
+                                .collect()
                         }
                         _ => curves::crosshatch(
                             past,
@@ -2675,6 +2678,9 @@ fn spiral_chords(
             resolution,
             None,
         );
+        let pattern: Vec<_> = (pattern.into_iter())
+            .map(|line| curves::within(line, (low, high)))
+            .collect();
         if pattern.first().is_none_or(|line| line.len() < 2) {
             continue;
         }
