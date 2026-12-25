@@ -449,7 +449,12 @@ mod tests {
         };
         let one = [on(&[0, 1]), on(&[0, 1]), on(&[])];
         let other = [on(&[0, 1]), on(&[1])];
-        let none = Fixed::from_settings(&Settings::from_json("{}").unwrap(), 2).unwrap();
+        let none = Fixed::from_settings(
+            &Settings::from_json("{}").unwrap(),
+            2,
+            crate::Names::default(),
+        )
+        .unwrap();
         let begins_with = |copies: &[&[Turns]], fixed: &Fixed| -> Vec<Option<usize>> {
             (turns_of(copies, fixed, &|_, _| None).iter())
                 .map(|turns| turns.first()?.1.first().copied())

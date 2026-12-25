@@ -102,7 +102,7 @@ impl PreHeating {
         let at = |values: &[Option<f64>], index: usize, default: f64| {
             values
                 .get(index)
-                .or(values.last())
+                .or(values.first())
                 .copied()
                 .flatten()
                 .unwrap_or(default)
@@ -110,7 +110,6 @@ impl PreHeating {
         let temperature = floats("nozzle_temperature")?;
         let cooling = floats("filament_pre_cooling_temperature")?;
         let delta = floats("filament_preheat_temperature_delta")?;
-        let types = settings.texts("extruder_type").unwrap_or_default();
         // The entry of a per-variant printer list for extruder `e`
         // (PreCoolingInjector.cpp `extruder_variant_value`,
         // PrintConfig.cpp `printer_extruder_variant_slot`).
@@ -190,7 +189,10 @@ impl PreHeating {
                 .map(|e| counts.get(e).copied().flatten().map_or(1, |c| c as i64))
                 .collect(),
             bowden: (0..nozzles.len())
-                .map(|e| types.get(e).is_some_and(|t| t == "Bowden"))
+                .map(|e| {
+                    let texts = |key: &str| settings.texts(key).unwrap_or_default();
+                    edge_config::variants::is_bowden(texts, e)
+                })
                 .collect(),
             first_nozzle: nozzles.first().copied().flatten().unwrap_or(0.4),
             switcher: settings.flag("has_filament_switcher")? == Some(true),
@@ -1085,6 +1087,16 @@ mod tests {
         assert_eq!(read.cooling_rate, [2.0, 2.0]);
         assert_eq!(read.physical, [1, 0]);
         assert!(PreHeating::from_settings(&on, false).unwrap().is_none());
+        assert_eq!(read.bowden, [false, false]);
+        // A project the reference saved names the drive in this list alone.
+        let mut bowden = on.clone();
+        let lists = ["Direct Drive Standard", "Bowden Standard,Bowden High Flow"];
+        bowden.insert(
+            "extruder_variant_list",
+            edge_config::Value::Many(lists.map(str::to_owned).to_vec()),
+        );
+        let read = PreHeating::from_settings(&bowden, true).unwrap().unwrap();
+        assert_eq!(read.bowden, [false, true]);
         let one = Settings::from_json(r#"{"enable_pre_heating": "1", "nozzle_diameter": ["0.4"]}"#)
             .unwrap();
         assert!(PreHeating::from_settings(&one, true).unwrap().is_none());

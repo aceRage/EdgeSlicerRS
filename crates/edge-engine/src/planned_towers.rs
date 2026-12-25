@@ -58,10 +58,12 @@ pub fn planned_towers(job: Job) -> Result<Vec<PlannedTower>, Failure> {
     {
         return Ok(Vec::new());
     }
+    let mut beside = settings.clone();
+    crate::layering::settle_support_heights(&mut beside, used.len(), copies_at.len())?;
     let lifts: Vec<f64> = (0..loaded.objects.len())
         .map(|at| {
             let own = loaded.own.iter().find(|own| own.object == at);
-            crate::layering::lift_of(settings, &on_plate, own, layer_height, first_layer_height)
+            crate::layering::lift_of(&beside, &on_plate, own, layer_height, first_layer_height)
         })
         .collect::<Result<_, _>>()?;
     let copies = as_copies(

@@ -187,7 +187,7 @@ impl Blocks {
         // band, which has to hold it.
         let last_tool = changes.last()?.last()?.filament;
         let last_ram = (settings.ramming.get(last_tool))
-            .or(settings.ramming.last())
+            .or(settings.ramming.first())
             .copied()
             .flatten()
             .filter(|_| settings.printer_ramming);

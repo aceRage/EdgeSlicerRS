@@ -365,7 +365,7 @@ pub use edge_gcode::calib::line_mm3_per_mm;
 fn filament_number(settings: &Settings, key: &str, filament: usize) -> Result<f64, Failure> {
     Ok(settings
         .floats(key)?
-        .and_then(|values| values.get(filament).or(values.last()).copied().flatten())
+        .and_then(|values| values.get(filament).or(values.first()).copied().flatten())
         .unwrap_or(0.0))
 }
 

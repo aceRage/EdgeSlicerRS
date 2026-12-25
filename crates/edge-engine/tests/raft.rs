@@ -267,6 +267,11 @@ fn the_prime_tower_is_on_the_layers_of_a_raft() {
     assert_eq!(tower("0.2")[..6], [0.25, 0.55, 0.85, 1.05, 1.25, 1.45]);
     // The gap, of two layers of 0.06, and a layer of 0.06 are not.
     assert_eq!(tower("0.06")[..6], [0.25, 0.55, 0.85, 1.03, 1.15, 1.27]);
+    // So it is with support layers asked to keep heights of their own,
+    // which they do not beside a tower (PrintConfig.cpp `normalize_fdm_2`).
+    let own = set("0.2").replace(r#"height": "0""#, r#"height": "1""#);
+    let own = tower_heights(&slice_in(&model, 2, &own));
+    assert_eq!(own[..6], [0.25, 0.55, 0.85, 1.05, 1.25, 1.45]);
     // And Bambu's, which is laid by its own rules on the same layers.
     let x1c = [
         "BBL",

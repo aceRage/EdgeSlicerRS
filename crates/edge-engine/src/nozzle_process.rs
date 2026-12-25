@@ -1743,7 +1743,7 @@ pub(crate) fn scale_widths(settings: &mut Settings, diameter: f64, preset: &[f64
 /// Whether a vendor's index names `preset` at all: read as text, so the
 /// vendors that do not are not opened (opening one reads the filament
 /// library's index too).
-fn lists(profiles: &Path, vendor: &str, preset: &str) -> bool {
+pub(crate) fn lists(profiles: &Path, vendor: &str, preset: &str) -> bool {
     std::fs::read_to_string(profiles.join(format!("{vendor}.json")))
         .is_ok_and(|index| index.contains(&format!("\"{preset}\"")))
 }

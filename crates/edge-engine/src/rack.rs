@@ -1249,6 +1249,7 @@ mod tests {
                 None,
                 true,
                 &[],
+                &Default::default(),
             )
         };
         let map = grouped(&settings).unwrap().input.manual_map;

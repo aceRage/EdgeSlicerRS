@@ -2907,6 +2907,58 @@ fn a_start_gcode_is_told_of_the_prints_tool_changes() {
     assert!(print(&[layer], &settings).0.contains("\n; true\n"));
 }
 
+/// Where the print starts with a filament made for support, the start
+/// G-code loads and purges with the first that is not
+/// (`initial_no_support_extruder`), and the first layer's is changed to
+/// after it, from that one.
+#[test]
+fn a_print_starting_with_support_is_primed_with_the_models_filament() {
+    let settings = |support: &[&str]| {
+        let [first, other] = two_tools(Some(
+            "; Change {previous_extruder} -> {next_extruder}\nT{next_extruder}",
+        ));
+        [first, other.clone(), other].map(|mut tool| {
+            tool.machine_start_gcode = Some(
+                "; start {initial_extruder} {initial_no_support_tool}\n\
+                 T{initial_no_support_extruder}"
+                    .into(),
+            );
+            let flags = support.iter().map(|flag| Value::text(*flag)).collect();
+            tool.variables.set_list("filament_is_support", flags);
+            tool
+        })
+    };
+    let said = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.starts_with("; start") || line.starts_with("; Change"))
+            .take(2)
+            .map(str::to_owned)
+            .collect()
+    };
+    // Filament 1 is on the model from the second layer, filament 0 from the
+    // third: the first of them, not the last.
+    let layers: &[&[usize]] = &[&[2], &[2, 1], &[1, 0]];
+    let started = |support: &[&str]| said(&in_filaments(layers, &settings(support)).0);
+    assert_eq!(
+        started(&["0", "0", "1"]),
+        ["; start 2 1", "; Change 1 -> 2"]
+    );
+    // Starting with a filament of the model, or with none on the plate, as
+    // it is; a list too short goes by its first.
+    assert_eq!(
+        started(&["0", "1", "0"]),
+        ["; start 2 2", "; Change 2 -> 2"]
+    );
+    assert_eq!(
+        started(&["1", "1", "1"]),
+        ["; start 2 2", "; Change 2 -> 2"]
+    );
+    assert_eq!(started(&["1", "0"]), ["; start 2 1", "; Change 1 -> 2"]);
+    // One copy after another: the first copy's alone.
+    let copies = copies_in_filaments(&[2, 1], 2, &settings(&["0", "0", "1"]));
+    assert_eq!(said(&copies)[0], "; start 2 2");
+}
+
 #[test]
 fn a_tool_change_goes_through_the_printers_own_gcode() {
     let (text, summary) = in_filaments(&[&[0, 1], &[1, 0]], &two_tools(Some(CHANGE)));
@@ -3067,6 +3119,62 @@ fn a_template_move_to_where_the_head_already_is_is_kept() {
             "layer {layer}"
         );
     }
+}
+
+#[test]
+fn a_layer_laid_again_slower_tells_its_gcodes_the_same() {
+    // A slowed layer is laid twice; the second time its change G-code was
+    // told that the filament the layer ends with is the one in hand, so one
+    // that asks (Qidi's, which cut and unload `[current_extruder]`) did
+    // nothing. A count a G-code keeps for itself goes on by one a change.
+    const ASKS: &str = "{if current_extruder != next_extruder}\n\
+        ; unload [current_extruder] load [next_extruder] at {layer_num}\nT[next_extruder]\n{endif}\n\
+        {if toolchange_count == 1}{global changes = 0}{else}{changes = changes + 1}{endif}; count {changes}";
+    let said = |time: f64| -> (Vec<String>, usize) {
+        let settings = two_tools(Some(ASKS)).map(|tool| PrintSettings {
+            slow_down_for_layer_cooling: true,
+            slow_down_layer_time: time,
+            slow_down_min_speed: 1.0,
+            ..tool
+        });
+        let (text, summary) = in_filaments(&[&[0, 1], &[1, 0], &[0, 1]], &settings);
+        let lines = text
+            .lines()
+            .filter(|line| line.starts_with("; unload") || line.starts_with("; count"));
+        (lines.map(str::to_owned).collect(), summary.slowed_layers)
+    };
+    let (once, none) = said(0.0);
+    let (twice, all) = said(60.0);
+    assert_eq!((none, all), (0, 3));
+    assert_eq!(
+        once.iter()
+            .filter(|line| line.starts_with("; unload"))
+            .count(),
+        3
+    );
+    assert_eq!(twice, once);
+}
+
+#[test]
+fn a_change_after_a_timelapse_is_told_where_the_head_was() {
+    // The picture's template moves the head, and a change right after it was
+    // told to go back to X0 Y0 (GCode.cpp `set_extruder`,
+    // `x_after_toolchange`).
+    const BACK: &str = "T[next_extruder]\n; back to X[x_after_toolchange] Y[y_after_toolchange]";
+    let said = |picture: Option<&str>| -> Vec<String> {
+        let settings = two_tools(Some(BACK)).map(|tool| PrintSettings {
+            time_lapse: picture
+                .map(|template| (template.to_owned(), Timelapse::LayerStart { bambu: true })),
+            ..tool
+        });
+        let (text, _) = in_filaments(&[&[0, 1], &[0, 1], &[0, 1]], &settings);
+        let lines = text.lines().filter(|line| line.starts_with("; back to"));
+        lines.map(str::to_owned).collect()
+    };
+    let plain = said(None);
+    // The second layer's change comes after what the second tool laid.
+    assert_eq!(plain[2], "; back to X30 Y0", "{plain:?}");
+    assert_eq!(said(Some("G1 X-48.2 F30000\nM971 S11")), plain);
 }
 
 #[test]

@@ -43,7 +43,7 @@ impl ModePrint {
             let own = |values: &Option<Vec<Option<f64>>>| {
                 let values = values.as_deref().unwrap_or_default();
                 (values.get(tool).or(values.get(mode.filament)))
-                    .or(values.last())
+                    .or(values.first())
                     .copied()
                     .flatten()
                     .unwrap_or(0.0)

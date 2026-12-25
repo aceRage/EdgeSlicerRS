@@ -520,6 +520,13 @@ pub(crate) fn notes(
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));
         }
+        // `preserve_extruder_order` (ToolOrdering.cpp `collect_extruders`,
+        // l.1346-1370).
+        if mixed.is_grouped(*number) {
+            notes.push(format!(
+                "{name}: its pattern gives each wall turns of its own (mixed_filament_definitions): a layer's filaments are laid in the order that flushes least, where the reference lays the outermost wall's first"
+            ));
+        }
         if bias && (row.inset_a != 0.0 || row.inset_b != 0.0) {
             notes.push(format!(
                 "{name}: mixed_filament_component_bias_enabled moves the surface in where each filament is laid; that is not done yet, and it stays where it is"
