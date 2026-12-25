@@ -1113,8 +1113,9 @@ Working:
   gradient on an object or a part ("Apply image fill...",
   `crates/edge-engine/src/image_fill.rs`, ImageFillDialog.cpp): it paints the
   part in the nearest filaments and makes the mixed filament, saved as the
-  reference saves them. Not done yet, and said in a note: walls whose width
-  makes the picture (`wm`).
+  reference saves them. Walls may show the picture by their width instead
+  ("Layer stripes", `wm`): each layer's stay in the filament whose turn it is,
+  and the outer one is wider where the picture has more of it.
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and

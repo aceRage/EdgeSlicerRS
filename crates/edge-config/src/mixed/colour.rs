@@ -72,18 +72,28 @@ impl Mixed {
 
 /// Colours mixed by their weights, one after another (`blend_color_multi`).
 fn blend(parts: Vec<(usize, usize)>, colours: &[String]) -> Option<String> {
-    let mut parts = (parts.into_iter())
+    let parts: Vec<([u8; 3], usize)> = (parts.into_iter())
         .filter(|(_, weight)| *weight > 0)
         .filter_map(|(filament, weight)| {
             Some((read(colours.get(filament.checked_sub(1)?)?), weight))
-        });
-    let (mut mixed, mut all) = parts.next()?;
+        })
+        .collect();
+    let [r, g, b] = (!parts.is_empty()).then(|| blended(&parts))?;
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
+}
+
+/// What pigments look like mixed, each with its weight, one after another.
+/// Black for none.
+pub fn blended(parts: &[([u8; 3], usize)]) -> [u8; 3] {
+    let mut parts = parts.iter().filter(|(_, weight)| *weight > 0);
+    let Some((mut mixed, mut all)) = parts.next().copied() else {
+        return [0; 3];
+    };
     for (colour, weight) in parts {
         all += weight;
-        mixed = pigment::mix(mixed, colour, weight as f32 / all as f32);
+        mixed = pigment::mix(mixed, *colour, *weight as f32 / all as f32);
     }
-    let [r, g, b] = mixed;
-    Some(format!("#{r:02X}{g:02X}{b:02X}"))
+    mixed
 }
 
 /// Black for what is no colour, as the reference reads it.

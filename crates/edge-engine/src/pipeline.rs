@@ -4973,7 +4973,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         // Walls are cut from their seams on: those are planned here, on the
         // walls still whole, and every wall keeps the one it has.
-        if pictured.regions.values().any(|on| on.has_walls()) {
+        if (pictured.regions.values()).any(|on| on.has_walls() || on.has_stripes()) {
             let filaments = used.iter().copied().max().unwrap_or(1);
             let prints: Vec<PrintSettings> = (0..filaments)
                 .map(|filament| {

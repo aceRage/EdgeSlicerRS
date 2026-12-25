@@ -96,17 +96,10 @@ impl Alike {
     }
 
     pub(crate) fn to(&self, colour: Rgb) -> Option<usize> {
-        let wanted = lab(colour);
-        let strong = ((wanted[1].hypot(wanted[2]) - 0.015) / 0.13).clamp(0.0, 1.0);
-        let hue = (1.25 + (8.0 - 1.25) * strong).min(4.0);
-        let off = |own: [f32; 3]| {
-            let [l, a, b] = less(own, wanted);
-            let darker = (-l - 0.04).max(0.0);
-            l * l + hue * a * a + hue * b * b + 4.0 * strong * darker * darker
-        };
+        let wanted = Wanted::new(colour);
         let mut best: Option<(usize, f32)> = None;
         for (filament, own) in &self.0 {
-            let off = off(*own);
+            let off = wanted.off(*own);
             if best.is_none_or(|(_, least)| off < least) {
                 best = Some((*filament, off));
             }
@@ -115,8 +108,34 @@ impl Alike {
     }
 }
 
+/// A colour others are held against.
+pub(super) struct Wanted {
+    looks: [f32; 3],
+    strong: f32,
+    hue: f32,
+}
+
+impl Wanted {
+    pub(super) fn new(colour: Rgb) -> Self {
+        let looks = lab(colour);
+        let strong = ((looks[1].hypot(looks[2]) - 0.015) / 0.13).clamp(0.0, 1.0);
+        Self {
+            looks,
+            strong,
+            hue: (1.25 + (8.0 - 1.25) * strong).min(4.0),
+        }
+    }
+
+    /// How far another is off it, that one in Oklab.
+    pub(super) fn off(&self, own: [f32; 3]) -> f32 {
+        let [l, a, b] = less(own, self.looks);
+        let darker = (-l - 0.04).max(0.0);
+        l * l + self.hue * a * a + self.hue * b * b + 4.0 * self.strong * darker * darker
+    }
+}
+
 /// A colour in Oklab.
-fn lab(rgb: Rgb) -> [f32; 3] {
+pub(super) fn lab(rgb: Rgb) -> [f32; 3] {
     let [r, g, b] = rgb.map(|part| {
         let part = part.clamp(0.0, 1.0);
         if part <= 0.04045 {

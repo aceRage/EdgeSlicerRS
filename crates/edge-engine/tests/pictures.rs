@@ -98,6 +98,8 @@ struct Line {
     kind: String,
     filament: usize,
     ends: [[f64; 2]; 2],
+    /// How much is fed, in mm.
+    fed: f64,
 }
 
 impl Line {
@@ -253,8 +255,9 @@ fn lines(gcode: &str) -> Vec<Line> {
                 (line.split(' ')).find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
             };
             let to = [word('X').unwrap_or(at[0]), word('Y').unwrap_or(at[1])];
-            if to != at && word('E').is_some_and(|fed| fed > 0.0) {
+            if let Some(fed) = word('E').filter(|fed| to != at && *fed > 0.0) {
                 all.push(Line {
+                    fed,
                     layer,
                     kind: kind.clone(),
                     filament,
@@ -450,6 +453,61 @@ fn paint_beside_the_picture_is_what_it_leaves_bare() {
     };
     let share = right(&lines, "Outer wall", wanted);
     assert!(share > 0.97, "{share}");
+}
+
+/// Each layer's walls stay in the filament whose turn it is, and the outer one
+/// is wide where the picture has it and narrow where it has not.
+#[test]
+fn a_wall_in_stripes_shows_the_picture_by_its_width() {
+    let line = format!("{FROM_BEHIND};wm=1");
+    let case = Case {
+        picture: &halves(),
+        line: &line,
+        part: WALLS,
+        ..Case::default()
+    };
+    let (lines, said) = case.sliced();
+    assert_eq!(said, Vec::<String>::new());
+    let high = lines.iter().map(|line| line.layer).max().unwrap();
+    let mut met = BTreeSet::new();
+    for layer in 1..=high {
+        let of = |kind: &str| -> Vec<&Line> {
+            (lines.iter())
+                .filter(|line| line.layer == layer && line.kind == kind)
+                .collect()
+        };
+        let (outer, inner) = (of("Outer wall"), of("Inner wall"));
+        let filament = outer[0].filament;
+        met.insert(filament);
+        assert!(
+            outer
+                .iter()
+                .chain(&inner)
+                .all(|line| line.filament == filament)
+        );
+        // One line round the part, from its seam.
+        assert!(outer.windows(2).all(|two| two[0].ends[1] == two[1].ends[0]));
+        let much = |on: &dyn Fn([f64; 2]) -> bool| -> f64 {
+            let own = || {
+                outer
+                    .iter()
+                    .filter(|line| line.long() > 0.5 && on(line.middle()))
+            };
+            own().map(|line| line.fed).sum::<f64>() / own().map(|line| line.long()).sum::<f64>()
+        };
+        let left = much(&|[x, y]| y > 111.0 && x < 105.0);
+        let right = much(&|[x, y]| y > 111.0 && x > 107.0);
+        let front = much(&|[_, y]| y < 101.0);
+        // The left is red, the right blue; the front has no picture.
+        let wider = |own: f64| own > 1.3 * front;
+        let narrower = |own: f64| own < 0.7 * front;
+        match filament {
+            2 => assert!(wider(left) && narrower(right), "{left} {right} {front}"),
+            3 => assert!(narrower(left) && wider(right), "{left} {right} {front}"),
+            _ => assert!(narrower(left) && narrower(right), "{left} {right} {front}"),
+        }
+    }
+    assert_eq!(met, BTreeSet::from([1, 2, 3, 4]));
 }
 
 /// The window that lays a picture on a part paints the part in it too, a bit

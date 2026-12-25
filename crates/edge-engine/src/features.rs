@@ -716,7 +716,23 @@ pub(crate) fn part_out(
                 // named for: one line alone lets show through what is under it.
                 let theirs = by_picture.filter(|(by, _)| by.row == own || by.takes(line.depth));
                 let Some((picture, base)) = theirs else {
-                    laid_in.push(Some(of(line)));
+                    let filament = of(line);
+                    // Whole in its filament, and as wide as the picture has it.
+                    let striped = (picture.filter(|by| by.has_stripes() && line.depth == 0))
+                        .zip(line.starts)
+                        .filter(|_| split(line).is_none())
+                        .and_then(|(by, start)| {
+                            let lines = edge_gcode::opened(line, start.at);
+                            by.striped(&lines, on_layer, filament, seen)
+                        });
+                    laid_in.push(striped.is_none().then_some(filament));
+                    match striped {
+                        Some(lines) if filament == stays => fills.extend(lines),
+                        Some(lines) => layer_of(&mut taken, filament, layers.len(), index)
+                            .1
+                            .extend(lines),
+                        None => {}
+                    }
                     continue;
                 };
                 let start = line.starts.filter(|_| picture.takes(line.depth));
