@@ -954,6 +954,37 @@ impl ObjectKept {
         }
     }
 
+    /// What one object made of several has of them (GUI_ObjectList.cpp
+    /// `merge`): the settings of each that those before it do not set, and
+    /// their height ranges the same way. What goes by a triangle, a layer
+    /// or a place in the file is left behind.
+    pub fn assembled(sources: &[&ObjectKept]) -> ObjectKept {
+        let mut made = ObjectKept::default();
+        let mut ranges: Vec<LayerRange> = Vec::new();
+        for source in sources {
+            for entry in &source.entries {
+                if let Entry::Meta { key, .. } = entry
+                    && is_setting(key)
+                    && !made.entries.iter().any(|held| held.key() == Some(key))
+                {
+                    made.entries.push(entry.clone());
+                }
+            }
+            for range in source.ranges_with_unread() {
+                let same =
+                    |held: &LayerRange| (held.min_z, held.max_z) == (range.min_z, range.max_z);
+                if !ranges.iter().any(same) {
+                    ranges.push(range);
+                }
+            }
+        }
+        if !ranges.is_empty() {
+            ranges.sort_by(|a, b| (a.min_z.total_cmp(&b.min_z)).then(a.max_z.total_cmp(&b.max_z)));
+            made = made.with_height_ranges(&ranges);
+        }
+        made
+    }
+
     /// The object with a part's settings given to it, each set over what
     /// the object had: what the reference does when one part is left of an
     /// object (GUI_ObjectList.cpp `del_subobject_from_object`,

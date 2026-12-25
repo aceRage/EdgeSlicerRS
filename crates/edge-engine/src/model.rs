@@ -68,8 +68,12 @@ mod cut;
 #[path = "mesh_boolean.rs"]
 mod mesh_boolean;
 
+#[path = "assembled.rs"]
+mod assembled;
 #[path = "emboss.rs"]
 pub mod emboss;
+#[path = "measure.rs"]
+pub mod measure;
 
 #[path = "orient_job.rs"]
 mod orient_job;
@@ -222,6 +226,19 @@ impl Shape {
     fn new(parts: Vec<Part>) -> Arc<Self> {
         let ids = parts.iter().map(|_| fresh()).collect();
         Self::keeping(parts, ids)
+    }
+
+    /// A tree of boxes round each printed part's triangles, for what a
+    /// line of sight meets; none for the parts that are not printed.
+    fn trees(&self) -> &[Option<edge_mesh::raycast::Tree>] {
+        self.trees.get_or_init(|| {
+            (self.parts.iter())
+                .map(|part| {
+                    (part.kind == PartKind::Normal)
+                        .then(|| edge_mesh::raycast::Tree::new(&part.mesh))
+                })
+                .collect()
+        })
     }
 
     /// A shape of these parts, each keeping the number it had.
@@ -1078,7 +1095,8 @@ impl Model {
     /// turned or sized (GLCanvas3D.cpp `do_rotate`, `do_scale`): a copy
     /// that stood on the bed before stands on it after, and one left in
     /// the air is brought down. Only a copy that reached under the bed
-    /// before and still does is left sunk, as it was read.
+    /// before and still does is left sunk, as it was read, and one whose
+    /// object has "Auto-Drop" off stays at the height it is given.
     fn stand_in_scene(&mut self, bed: Option<&Bed>, copy: u64, scene: Transform) {
         let Some(at) = self.find(copy) else { return };
         let shape = self.objects[at.0].shape.clone();
@@ -1088,6 +1106,7 @@ impl Model {
         let mut scene = scene;
         let mut reach = shape.reach(&scene);
         if let Some([low, _]) = reach
+            && self.objects[at.0].auto_drop()
             && (stood || low[2] > SINKING)
             && low[2] != 0.0
         {
