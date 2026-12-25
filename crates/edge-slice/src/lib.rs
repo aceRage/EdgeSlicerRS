@@ -5,6 +5,7 @@ use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 use edge_mesh::{Mesh, SlicingMesh};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod circle_compensation;
 mod elephant_foot;
@@ -148,6 +149,28 @@ fn slice_with(
     frame: Option<[i64; 2]>,
     exact: Option<&[[f64; 3]]>,
 ) -> Vec<Layer> {
+    let (layers, whole) = cut_at(mesh, planes, frame, exact);
+    if whole {
+        return layers;
+    }
+    // Where some triangles face the wrong way the pieces run both ways, and
+    // joined they no longer say what is a hole. The reference turns such
+    // triangles only in an STL file, on reading it; here the mesh is left
+    // as it is, since paint is kept by its triangles' corners.
+    let mut agreed = mesh.clone();
+    match edge_mesh::orient::agree(&mut agreed) {
+        0 => layers,
+        _ => cut_at(&agreed, planes, frame, exact).0,
+    }
+}
+
+/// The mesh's layers, and whether every outline closed by itself.
+fn cut_at(
+    mesh: &Mesh,
+    planes: &[f64],
+    frame: Option<[i64; 2]>,
+    exact: Option<&[[f64; 3]]>,
+) -> (Vec<Layer>, bool) {
     assert!(planes.is_sorted(), "planes must be sorted ascending");
     // The heights compared with the mesh's corners.
     let cut_at: Vec<f64> = match frame {
@@ -198,21 +221,26 @@ fn slice_with(
         }
     }
 
-    planes
+    let whole = AtomicBool::new(true);
+    let layers = planes
         .par_iter()
         .enumerate()
         .map(|(plane, &z)| {
-            let mut layer = slice_layer(
+            let (mut layer, closed) = slice_layer(
                 mesh,
                 z,
                 &buckets[offsets[plane]..offsets[plane + 1]],
                 &flat,
                 frame,
             );
+            if !closed {
+                whole.store(false, Ordering::Relaxed);
+            }
             layer.z = planes_given[plane];
             layer
         })
-        .collect()
+        .collect();
+    (layers, whole.into_inner())
 }
 
 /// What of a part's outlines at one height is material (`slicing_mode`;
@@ -741,14 +769,15 @@ struct Segment {
 const NONE: u32 = u32::MAX;
 
 /// Every triangle in `triangles` must cross the plane at `z`. A point cut
-/// on an edge in `flat` is left out of its contour.
+/// on an edge in `flat` is left out of its contour. Also whether every
+/// contour closed by itself.
 fn slice_layer(
     mesh: &Mesh,
     z: f64,
     triangles: &[u32],
     flat: &FxHashSet<u64>,
     frame: Option<[i64; 2]>,
-) -> Layer {
+) -> (Layer, bool) {
     let kept = |edge: u64| !flat.contains(&edge);
     // Each triangle contributes one segment between two mesh edges, and
     // segments chain by edge identity, so contours close exactly with no
@@ -836,15 +865,17 @@ fn slice_layer(
         }
     }
 
-    let open_chains = match pieces.is_empty() {
+    let whole = pieces.is_empty();
+    let open_chains = match whole {
         true => 0,
         false => open::join(pieces, flat, &mut polygons),
     };
-    Layer {
+    let layer = Layer {
         z,
         polygons,
         open_chains,
-    }
+    };
+    (layer, whole)
 }
 
 /// Where a triangle that crosses the plane is cut, each point with its
@@ -1307,6 +1338,25 @@ mod tests {
             for layer in &layers {
                 assert_eq!(layer.open_chains, 0, "{turned}");
                 assert_eq!(areas(layer), [100.0], "{turned}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hole_with_turned_triangles_stays_a_hole() {
+        // Every one, two or three of the inner box's walls turned, in a
+        // mesh given as it is.
+        for turned in 0..12 {
+            let mut soup = cube(0.0, 10.0);
+            soup.extend(inverted(cuboid([2.0; 3], [8.0; 3])));
+            for at in [turned, (turned + 5) % 12, (turned + 7) % 12] {
+                soup[12 + at].swap(1, 2);
+            }
+            for layer in slice(&Mesh::from_triangle_soup(soup), &[3.0, 5.0, 7.0]) {
+                assert_eq!(layer.open_chains, 0, "{turned}");
+                let mut both = areas(&layer);
+                both.sort_by(f64::total_cmp);
+                assert_eq!(both, [-36.0, 100.0], "{turned} at {}", layer.z);
             }
         }
     }

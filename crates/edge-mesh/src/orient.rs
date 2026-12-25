@@ -3,7 +3,8 @@
 //! The reference does this to every STL file it reads (admesh's
 //! `stl_fix_normal_directions` and `stl_calculate_volume`, by
 //! TriangleMesh.cpp `trianglemesh_repair_on_import`), and to no other kind
-//! of file. Without it a cut through the mesh falls into pieces that run
+//! of file; slicing does it to its own copy of any mesh whose outlines do
+//! not close, whatever file it came from. Without it a cut through the mesh falls into pieces that run
 //! both ways, and one put together from such pieces is taken for an outer
 //! outline: a hole with some of its triangles turned would be filled.
 //!
@@ -31,10 +32,7 @@ use crate::Mesh;
 /// mesh if it is inside out. Returns how many were turned. A closed mesh
 /// whose triangles agree and face out is only looked at.
 pub fn orient(mesh: &mut Mesh) -> usize {
-    let mut turned = 0;
-    if !agrees(mesh) {
-        turned = turn_to_agree(mesh);
-    }
+    let mut turned = agree(mesh);
     if inside_out(mesh) {
         for triangle in &mut mesh.triangles {
             triangle.swap(1, 2);
@@ -42,6 +40,15 @@ pub fn orient(mesh: &mut Mesh) -> usize {
         turned = mesh.triangles.len() - turned;
     }
     turned
+}
+
+/// Turns triangles so that neighbours face the same way, the fewer of each
+/// shell. Returns how many were turned.
+pub fn agree(mesh: &mut Mesh) -> usize {
+    match agrees(mesh) {
+        true => 0,
+        false => turn_to_agree(mesh),
+    }
 }
 
 /// Whether every edge is run along as often one way as the other: what
