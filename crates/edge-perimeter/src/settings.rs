@@ -495,7 +495,7 @@ impl WallSettings {
         }
         // `counterbore_hole_bridging`, and what the reference reads with
         // it where it bridges such a hole (PerimeterGenerator.cpp
-        // `process_no_bridge` and `printable_slices`).
+        // `process_no_bridge`).
         let counterbore = match settings.text("counterbore_hole_bridging") {
             None | Some("none") => None,
             Some(value) => {
@@ -512,24 +512,6 @@ impl WallSettings {
                 };
                 let angle = number("bridge_angle", 0.0)?;
                 let relative = flag("relative_bridge_angle", false)?;
-                let nozzles = settings.floats("nozzle_diameter")?;
-                let smallest = (nozzles.into_iter().flatten().flatten())
-                    .reduce(f64::min)
-                    .unwrap_or(defaults.smallest_nozzle);
-                let unprintable = match &arachne {
-                    Some(arachne) => {
-                        let usual = arachne.min_feature_size_percent;
-                        // The thinnest part there is a line in.
-                        let least = match &fine_detail {
-                            Some(fine) if fine.feature_percent > 0.0 => {
-                                usual.min(fine.feature_percent)
-                            }
-                            _ => usual,
-                        };
-                        least * 0.01 * smallest
-                    }
-                    None => smallest / 3.0,
-                };
                 Some(crate::Counterbore {
                     mode,
                     fixed_angle: (angle > 0.0 && !relative).then(|| angle.to_radians()),
@@ -539,7 +521,6 @@ impl WallSettings {
                     } else {
                         0.0
                     },
-                    unprintable,
                 })
             }
         };
@@ -770,12 +751,30 @@ impl WallSettings {
     }
 
     /// The printer's smallest nozzle, where these settings name only the one
-    /// they print from; what counterbores keep goes by it too.
+    /// they print from.
     pub fn set_smallest_nozzle(&mut self, smallest: f64) {
-        if let Some(bore) = &mut self.counterbore {
-            bore.unprintable *= smallest / self.smallest_nozzle;
-        }
         self.smallest_nozzle = smallest;
+    }
+
+    /// Parts of a layer narrower than this, in mm, are taken not to have
+    /// been printed (PerimeterGenerator.cpp `printable_slices`): a third of
+    /// the smallest nozzle with classic walls, with Arachne's the least
+    /// feature size, or what fine detail lowers it to. In a vase (`spiral`)
+    /// a layer of classic walls may lie under one of Arachne's, and the
+    /// lesser of both holds.
+    pub fn unprintable(&self, spiral: bool) -> f64 {
+        let third = self.smallest_nozzle / 3.0;
+        let Some(arachne) = &self.arachne else {
+            return third;
+        };
+        let usual = arachne.min_feature_size_percent;
+        // The thinnest part there is a line in.
+        let least = match &self.fine_detail {
+            Some(fine) if fine.feature_percent > 0.0 => usual.min(fine.feature_percent),
+            _ => usual,
+        };
+        let least = least * 0.01 * self.smallest_nozzle;
+        if spiral { least.min(third) } else { least }
     }
 
     /// What the generator needs for a layer of this height.
@@ -1392,6 +1391,38 @@ mod tests {
     }
 
     #[test]
+    fn what_is_too_thin_to_be_printed_goes_by_the_wall_generator() {
+        let read =
+            |json: &str| WallSettings::from_settings(&Settings::from_json(json).unwrap()).unwrap();
+        let same = |found: f64, wanted: f64| {
+            assert!((found - wanted).abs() < 1e-12, "{found} for {wanted}");
+        };
+        // Classic walls: a third of the smallest nozzle.
+        let classic = read(r#"{"wall_generator": "classic", "nozzle_diameter": ["0.6", "0.4"]}"#);
+        same(classic.unprintable(false), 0.4 / 3.0);
+        same(classic.unprintable(true), 0.4 / 3.0);
+        // Arachne: its least feature size, of the smallest nozzle; in a vase
+        // no more than classic walls'.
+        let arachne = read(
+            r#"{"wall_generator": "arachne", "nozzle_diameter": ["0.4"],
+                "min_feature_size": "50%"}"#,
+        );
+        same(arachne.unprintable(false), 0.2);
+        same(arachne.unprintable(true), 0.4 / 3.0);
+        let mut two = read(
+            r#"{"wall_generator": "arachne", "nozzle_diameter": ["0.4", "0.2"],
+                "min_feature_size": "25%", "fine_detail": "fine_text"}"#,
+        );
+        same(two.unprintable(false), 0.03);
+        two.set_smallest_nozzle(0.4);
+        same(two.unprintable(false), 0.06);
+        // As fine detail's own lines and parts are.
+        let params = two.params(0.2, false).unwrap().arachne.unwrap();
+        assert!((params.thin_bead_width - 0.18).abs() < 1e-6);
+        assert!((params.thin_feature_size - 0.06).abs() < 1e-6);
+    }
+
+    #[test]
     fn counterbore_bridging_is_read_with_what_goes_with_it() {
         let read = |json: &str| WallSettings::from_settings(&Settings::from_json(json).unwrap());
         assert_eq!(read("{}").unwrap().counterbore, None);
@@ -1401,7 +1432,6 @@ mod tests {
                 .counterbore,
             None
         );
-        // Classic walls: a third of the smallest nozzle is unprintable.
         let partial = read(
             r#"{"counterbore_hole_bridging": "partiallybridge", "wall_generator": "classic",
                 "nozzle_diameter": ["0.6", "0.4"]}"#,
@@ -1412,9 +1442,7 @@ mod tests {
         assert_eq!(partial.mode, crate::CounterboreMode::Partial);
         assert_eq!(partial.fixed_angle, None);
         assert_eq!(partial.added_angle, 0.0);
-        assert!((partial.unprintable - 0.4 / 3.0).abs() < 1e-12);
-        // Arachne: its least feature size, of the smallest nozzle; and one
-        // direction for every bridge.
+        // One direction for every bridge.
         let fixed = read(
             r#"{"counterbore_hole_bridging": "sacrificiallayer", "wall_generator": "arachne",
                 "nozzle_diameter": ["0.4"], "min_feature_size": "25%", "bridge_angle": "90"}"#,
@@ -1424,21 +1452,6 @@ mod tests {
         .unwrap();
         assert_eq!(fixed.mode, crate::CounterboreMode::Sacrificial);
         assert!((fixed.fixed_angle.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        assert!((fixed.unprintable - 0.1).abs() < 1e-12);
-        let mut two = read(
-            r#"{"counterbore_hole_bridging": "partiallybridge", "wall_generator": "arachne",
-                "nozzle_diameter": ["0.4", "0.2"], "min_feature_size": "25%",
-                "fine_detail": "fine_text"}"#,
-        )
-        .unwrap();
-        let kept = |walls: &WallSettings| walls.counterbore.as_ref().unwrap().unprintable;
-        assert!((kept(&two) - 0.03).abs() < 1e-12);
-        two.set_smallest_nozzle(0.4);
-        assert!((kept(&two) - 0.06).abs() < 1e-12);
-        // As fine detail's own lines and parts are.
-        let params = two.params(0.2, false).unwrap().arachne.unwrap();
-        assert!((params.thin_bead_width - 0.18).abs() < 1e-6);
-        assert!((params.thin_feature_size - 0.06).abs() < 1e-6);
         // Or a turn added to the direction found.
         let added = read(
             r#"{"counterbore_hole_bridging": "partiallybridge", "bridge_angle": "90",

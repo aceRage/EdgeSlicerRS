@@ -2095,6 +2095,11 @@ mod tests {
     fn a_one_layer_sheet_is_a_bottom() {
         let found = kinds(&[block(0.0, 0.0, 10.0, 10.0)], &shells(4, 3));
         assert_eq!(found, [vec![(Bottom, 100.0)]]);
+        // Without bottom shells it is the top it also is. The reference has
+        // lost that by then, and can lay sparse fill in plain view
+        // (PrintObject.cpp `detect_surfaces_type`).
+        let found = kinds(&[block(0.0, 0.0, 10.0, 10.0)], &shells(4, 0));
+        assert_eq!(found, [vec![(Top, 100.0)]]);
     }
 
     /// `kinds` for layers of the heights given.

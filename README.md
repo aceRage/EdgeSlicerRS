@@ -1335,7 +1335,8 @@ Known gap: typed settings (values are text until a stage needs them).
   shell and sparse areas (`top_shell_layers`, `bottom_shell_layers`,
   `sparse_infill_density`, `minimum_sparse_infill_area`; a sparse patch
   too small to keep becomes one with the solid fill it touches, so a
-  bridge over it is judged whole) and filled with
+  bridge over it is judged whole; a part one layer high keeps its top with
+  `bottom_shell_layers` at 0, which the reference loses) and filled with
   lines, or for sparse areas one of nineteen patterns (below). Solid lines run to the edge of their
   area and, where one is joined to the next, turn half a line spacing
   inside it, as the reference's do. A row that a hole parts in two is

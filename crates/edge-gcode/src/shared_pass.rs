@@ -106,7 +106,7 @@ impl Writer<'_> {
     pub(crate) fn part_beneath(&mut self, layer: &Layer<'_>) {
         if self.state.pass.is_none()
             && !self.state.first_layer
-            && self.lain_on != address(layer.below)
+            && self.lain_on != (address(layer.below), layer.held_by.map(address))
         {
             self.lies_on(layer);
         }
@@ -115,16 +115,38 @@ impl Writer<'_> {
     /// Takes in the outline beneath a layer above the first, and where
     /// supports are.
     pub(crate) fn lies_on(&mut self, layer: &Layer<'_>) {
-        self.lain_on = address(layer.below);
+        (self.lain_on, self.held_by) = ((address(layer.below), None), None);
         self.below = self.beneath(layer.below);
+        self.rests_on(layer);
         self.ground = (layer.landing)
             .filter(|_| self.below.is_some())
             .and_then(Ground::new);
     }
 
+    /// Takes in what of the outline beneath holds a region's walls up, which
+    /// regions of the same layer may have different.
+    pub(crate) fn rests_on(&mut self, layer: &Layer<'_>) {
+        let from = layer.held_by.map(address);
+        if from == self.lain_on.1 && from.is_some() == self.held_by.is_some() {
+            return;
+        }
+        self.lain_on.1 = from;
+        self.held_by = (layer.held_by)
+            .filter(|_| self.below.is_some())
+            .map(|held| {
+                let reach = self.reach_beneath();
+                Below::new(held, reach).unwrap_or_else(|| Below::nothing(reach))
+            });
+    }
+
     /// What a layer's walls are measured against to find where they
     /// overhang.
     pub(crate) fn beneath(&self, below: &[edge_geom::ExPolygon]) -> Option<Below> {
+        Below::new(below, self.reach_beneath())
+    }
+
+    /// How far from the outline beneath distances are told apart, in mm.
+    fn reach_beneath(&self) -> f64 {
         // What is asked of it most often is within a wall's width
         // of the outline beneath, and the corners of that outline
         // grown by half a nozzle reach three times as far as that:
@@ -134,7 +156,7 @@ impl Writer<'_> {
         let widest = (self.all.iter().chain(self.regions))
             .map(|filament| filament.nozzle_diameter)
             .fold(self.settings.nozzle_diameter, f64::max);
-        Below::new(below, (1.5 * widest).max(0.6))
+        (1.5 * widest).max(0.6)
     }
 
     /// What is printed next is another copy, its layer's top at `z`

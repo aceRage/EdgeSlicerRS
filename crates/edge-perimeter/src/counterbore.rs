@@ -59,11 +59,6 @@ pub struct Counterbore {
     /// What is added to the direction found for a bridge, in radians
     /// (`bridge_angle` with `relative_bridge_angle`).
     pub added_angle: f64,
-    /// Parts of the layer below narrower than this, in mm, are taken not
-    /// to have been printed, and hold nothing up: a third of the
-    /// nozzle's bore with classic walls, Arachne's least feature size
-    /// with those (PerimeterGenerator.cpp `printable_slices`).
-    pub unprintable: f64,
 }
 
 /// A layer's regions divided by [`split_counterbores`].
@@ -141,8 +136,9 @@ fn convex(ring: &Polygon) -> bool {
 /// Divides one filament's regions on a layer into what is walled and
 /// what is bridged without walls, where a hole in them narrows from the
 /// layer below. `lower` is the whole of the layer below, every filament
-/// together. Regions with nothing of the kind come back as they are and
-/// in their order.
+/// together, less what of it could not be printed
+/// ([`crate::printable_slices`]). Regions with nothing of the kind come
+/// back as they are and in their order.
 pub fn split_counterbores(
     regions: &[ExPolygon],
     lower: &[ExPolygon],
@@ -163,19 +159,12 @@ pub fn split_counterbores(
     if lower.is_empty() || regions.is_empty() {
         return Ok(split);
     }
-    // "less what the lower layer could not print"
-    let unprintable = scaled(bore.unprintable / 2.0);
-    let lower = if unprintable > 0 {
-        edge_clip::opening(lower, unprintable, join)?
-    } else {
-        lower.to_vec()
-    };
     let surfaces = &mut split.walled;
     let mut at = 0;
     while at < surfaces.len() {
         let surface = surfaces[at].clone();
         let mut last = vec![surface.clone()];
-        let unsupported = cut(&last, &lower)?;
+        let unsupported = cut(&last, lower)?;
         // "remove small overhangs"
         let mut filtered = if unsupported.is_empty() {
             Vec::new()
@@ -278,7 +267,7 @@ pub fn split_counterbores(
                             &grown(std::slice::from_ref(cover), SAFETY_OFFSET)?,
                         )?;
                         if !around.is_empty()
-                            && edge_clip::intersection(&around, &grown(&lower, SAFETY_OFFSET)?)?
+                            && edge_clip::intersection(&around, &grown(lower, SAFETY_OFFSET)?)?
                                 .is_empty()
                         {
                             cover.holes.remove(hole);
@@ -453,7 +442,6 @@ mod tests {
             fixed_angle: None,
             align_to_model: false,
             added_angle: 0.0,
-            unprintable: 0.4 / 3.0,
         }
     }
 

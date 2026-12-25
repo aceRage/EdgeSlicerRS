@@ -95,6 +95,7 @@ pub(crate) fn one_layer<'a>(
         paths,
         shelter: &[],
         below: &[],
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],
@@ -873,6 +874,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            held_by: None,
             slabs: false,
             hanging: &[],
             outline: &[],
@@ -903,6 +905,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             paths: &fill,
             shelter: &[],
             below: &[],
+            held_by: None,
             slabs: false,
             hanging: &[],
             outline: &[],
@@ -993,6 +996,7 @@ fn temperatures_change_after_the_first_layer() {
         paths: &[],
         shelter: &[],
         below: &[],
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],
@@ -1118,6 +1122,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         paths: &fill,
         shelter: &area,
         below: &[],
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],
@@ -1162,6 +1167,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
     let layer = [Layer {
         shelter: &holed,
         below: &[],
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],
@@ -1644,6 +1650,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             paths: &fill,
             shelter: &[],
             below: &[],
+            held_by: None,
             slabs: false,
             hanging: &[],
             outline: &[],
@@ -1751,6 +1758,7 @@ fn a_travel_off_a_wall_over_support_is_retracted_as_off_an_outer_wall() {
             .map(|index| Layer {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &elsewhere },
+                held_by: None,
                 slabs: false,
                 hanging: &[],
                 outline: &[],
@@ -4108,14 +4116,27 @@ fn a_rammed_filament_is_laid_by_the_tool_being_put_away() {
 /// the plate along two sides near the corner at the origin and over air
 /// along the rest.
 fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String {
+    let beneath = square(0.0, 0.0, 10.0);
+    wall_over(settings, if measured { &beneath } else { &[] }, None)
+}
+
+fn square(x: f64, y: f64, side: f64) -> [ExPolygon; 1] {
+    [ExPolygon {
+        contour: wall(x, y, side, 0).polygon,
+        holes: Vec::new(),
+    }]
+}
+
+/// The same wall over `beneath`, of which `held_by` holds it up.
+fn wall_over(
+    settings: &PrintSettings,
+    beneath: &[ExPolygon],
+    held_by: Option<&[ExPolygon]>,
+) -> String {
     let plate = [wall(0.0, 0.0, 10.0, 0)];
     // The wall's middle is 0.225 mm inside the part's edge.
     let above = [wall(0.225, 0.225, 19.55, 0)];
-    let beneath = [ExPolygon {
-        contour: wall(0.0, 0.0, 10.0, 0).polygon,
-        holes: Vec::new(),
-    }];
-    let layer = |z: f64, loops, below| Layer {
+    let layer = |z: f64, loops, below, held_by| Layer {
         pass: None,
         region: None,
         z,
@@ -4140,18 +4161,15 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         paths: &[],
         shelter: &[],
         below,
+        held_by,
         slabs: false,
         hanging: &[],
         outline: &[],
         landing: None,
     };
     let layers = [
-        layer(0.2, &plate[..], &[][..]),
-        layer(
-            0.4,
-            &above[..],
-            if measured { &beneath[..] } else { &[][..] },
-        ),
+        layer(0.2, &plate[..], &[][..], None),
+        layer(0.4, &above[..], beneath, held_by),
     ];
     let (text, _) = print(&layers, settings);
     // The second layer, without the end of the print, which stops the fan.
@@ -4241,6 +4259,48 @@ fn a_wall_thinner_than_the_narrowest_line_goes_at_a_speed_of_its_own() {
     };
     let (text, _) = print(&one_layer(&[], &[], &fill), &settings);
     assert_eq!(speeds_in(&text, "Gap infill"), [100.0]);
+}
+
+/// What was too thin to be printed of the layer beneath does not hold the
+/// wall up, but its speed still goes by how far it is over the whole of it.
+#[test]
+fn a_wall_over_what_was_not_printed_hangs_over_air() {
+    let (whole, part) = (square(0.0, 0.0, 20.0), square(0.0, 0.0, 10.0));
+    let settings = PrintSettings {
+        enable_overhang_speed: true,
+        ..overhanging()
+    };
+    let text = |held_by| wall_over(&settings, &whole, held_by);
+    // It goes on as the outer wall the layer beneath ended with.
+    assert!(features(&text(None)).is_empty());
+    let held = text(Some(&part[..]));
+    assert_eq!(features(&held), ["Overhang wall", "Outer wall"]);
+    // Nothing of it holds the wall up.
+    assert_eq!(features(&text(Some(&[]))), ["Overhang wall"]);
+    // As far as over a layer beneath that ends there.
+    let over_part = wall_over(&settings, &part, None);
+    assert!(over_air_mm(&held) > 50.0, "{}", over_air_mm(&held));
+    assert!((over_air_mm(&held) - over_air_mm(&over_part)).abs() < 0.01);
+}
+
+/// How long the overhang walls of a print are, in mm.
+fn over_air_mm(text: &str) -> f64 {
+    let (mut on, mut at, mut length) = (false, (0.0, 0.0), 0.0);
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix(";TYPE:") {
+            on = name == "Overhang wall";
+        } else if line.starts_with("G1 ") {
+            let to = (
+                word(line, 'X').unwrap_or(at.0),
+                word(line, 'Y').unwrap_or(at.1),
+            );
+            if on && word(line, 'E').is_some_and(|fed| fed > 0.0) {
+                length += (to.0 - at.0).hypot(to.1 - at.1);
+            }
+            at = to;
+        }
+    }
+    length
 }
 
 #[test]
@@ -4706,6 +4766,7 @@ fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
             .map(|index| Layer {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &beneath },
+                held_by: None,
                 slabs: false,
                 hanging: &[],
                 outline: &[],
@@ -5196,6 +5257,7 @@ fn each_copy_of_a_pass_has_its_own_supports_beneath() {
     let of_pass = |copy: usize| Layer {
         z: [0.4, 0.45][copy],
         below: &elsewhere,
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],
@@ -5792,6 +5854,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         paths: &[],
         shelter: &[],
         below,
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],
@@ -5889,6 +5952,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         paths: &[],
         shelter: &[],
         below,
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],
@@ -5951,6 +6015,7 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
     let second = Layer {
         z: 0.4,
         below: &block,
+        held_by: None,
         slabs: false,
         hanging: &[],
         outline: &[],

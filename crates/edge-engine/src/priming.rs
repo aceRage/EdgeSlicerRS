@@ -190,6 +190,7 @@ mod tests {
             paths: &line,
             shelter: &[],
             below: &[],
+            held_by: None,
             slabs: false,
             hanging: &[],
             outline: &[],

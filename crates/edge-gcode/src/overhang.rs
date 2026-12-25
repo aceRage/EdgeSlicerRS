@@ -59,6 +59,21 @@ pub(crate) struct Below {
 }
 
 impl Below {
+    /// Nothing at all beneath, told apart as far as `reach` mm.
+    pub(crate) fn nothing(reach: f64) -> Self {
+        Self {
+            edges: Vec::new(),
+            next: Vec::new(),
+            reach,
+            min: (0.0, 0.0),
+            columns: 1,
+            rows: 1,
+            cells: vec![Vec::new()],
+            bands: vec![Vec::new()],
+            far: vec![Cell::new(2)],
+        }
+    }
+
     /// None when there is nothing beneath. `reach` is as far, in mm, as
     /// any distance asked for needs to be told apart.
     pub(crate) fn new(regions: &[ExPolygon], reach: f64) -> Option<Self> {
