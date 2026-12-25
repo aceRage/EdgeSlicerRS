@@ -1,16 +1,11 @@
 //! Shortens a chain of lines by cutting it and laying the pieces in another
 //! order, turned or not: a port of ShortestPath.cpp
 //! `improve_ordering_by_two_exchanges_with_segment_flipping`, which cuts it
-//! in two places as long as that helps and then in three.
+//! in two places as long as that helps.
 
 use edge_geom::Point2;
 
 type At = (f64, f64);
-
-/// Up to how many lines the chain is cut in three places too. Not as the
-/// reference, which does it for any number: every three hops are tried, so
-/// 240 lines take three seconds, on every layer, for some travel less.
-const MOST_IN_THREE: usize = 80;
 
 /// A line where it lies in the chain.
 #[derive(Clone, Copy)]
@@ -52,23 +47,9 @@ struct Piece {
 /// round where it lies (2), or both. A piece laid backwards as a whole is 1.
 type Way = usize;
 
-/// The orders of three and of four pieces that are not one another
-/// backwards, as the reference counts them.
-const OF_THREE: [&[usize]; 3] = [&[0, 1, 2], &[0, 2, 1], &[1, 0, 2]];
-const OF_FOUR: [&[usize]; 12] = [
-    &[0, 1, 2, 3],
-    &[0, 1, 3, 2],
-    &[0, 2, 1, 3],
-    &[0, 2, 3, 1],
-    &[0, 3, 1, 2],
-    &[0, 3, 2, 1],
-    &[1, 0, 2, 3],
-    &[1, 0, 3, 2],
-    &[1, 2, 0, 3],
-    &[1, 3, 0, 2],
-    &[2, 0, 1, 3],
-    &[2, 1, 0, 3],
-];
+/// The orders of the three pieces that are not one another backwards, as the
+/// reference counts them.
+const ORDERS: [[usize; 3]; 3] = [[0, 1, 2], [0, 2, 1], [1, 0, 2]];
 
 /// The best of the ways to lay the pieces found so far. Of two as short the
 /// one the reference comes to first: by the ways, then by the order.
@@ -153,23 +134,25 @@ fn search(
     }
 }
 
-/// The best way to lay the chain cut before each of `cuts`, if it is
-/// shorter than `most`.
-fn best_of(lines: &[Line], hops: &[Hops], cuts: &[usize], most: f64) -> Best {
-    let mut pieces = Vec::with_capacity(cuts.len() + 1);
-    let mut begin = 0;
-    for end in cuts.iter().copied().chain([lines.len()]) {
+/// The best way to lay the chain cut before both of `cuts`, the lower one
+/// first, if it is shorter than `most`.
+fn best_of(lines: &[Line], hops: &[Hops], cuts: [usize; 2], most: f64) -> Best {
+    let piece = |begin: usize, end: usize| {
         let (first, last) = (hops[begin], hops[end - 1]);
-        pieces.push(Piece {
+        Piece {
             begin,
             end,
             hops: Hops {
                 plain: last.plain - first.plain,
                 turned: last.turned - first.turned,
             },
-        });
-        begin = end;
-    }
+        }
+    };
+    let pieces = [
+        piece(0, cuts[0]),
+        piece(cuts[0], cuts[1]),
+        piece(cuts[1], lines.len()),
+    ];
     let least = (pieces.iter())
         .map(|piece| piece.hops.plain.min(piece.hops.turned))
         .sum();
@@ -177,23 +160,17 @@ fn best_of(lines: &[Line], hops: &[Hops], cuts: &[usize], most: f64) -> Best {
         cost: most,
         place: None,
     };
-    let orders: &[&[usize]] = if cuts.len() == 2 { &OF_THREE } else { &OF_FOUR };
-    for (number, order) in orders.iter().enumerate() {
+    for (number, order) in ORDERS.iter().enumerate() {
         search(lines, &pieces, number, order, 0, None, least, 0, &mut best);
     }
     best
 }
 
-/// The chain cut before each of `cuts` and laid that way.
-fn laid(lines: &[Line], cuts: &[usize], (ways, number): (usize, usize)) -> Vec<Line> {
-    let edges: Vec<usize> = [0]
-        .into_iter()
-        .chain(cuts.iter().copied())
-        .chain([lines.len()])
-        .collect();
-    let orders: &[&[usize]] = if cuts.len() == 2 { &OF_THREE } else { &OF_FOUR };
+/// The chain cut before both of `cuts` and laid that way.
+fn laid(lines: &[Line], cuts: [usize; 2], (ways, number): (usize, usize)) -> Vec<Line> {
+    let edges = [0, cuts[0], cuts[1], lines.len()];
     let mut out = Vec::with_capacity(lines.len());
-    for (at, &piece) in orders[number].iter().enumerate() {
+    for (at, &piece) in ORDERS[number].iter().enumerate() {
         let way = ways >> (2 * at) & 3;
         let (backwards, each) = (way & 1 == 1, way & 2 == 2);
         let own = lines[edges[piece]..edges[piece + 1]].iter().copied();
@@ -207,9 +184,9 @@ fn laid(lines: &[Line], cuts: &[usize], (ways, number): (usize, usize)) -> Vec<L
     out
 }
 
-/// Cuts the chain at its longest hop that helps and at `more` others, and
-/// lays it the shortest way, until nothing helps or `rounds` are up.
-fn improve_by(lines: &mut Vec<Line>, more: usize, rounds: usize) {
+/// Cuts the chain at its longest hop that helps and at one other, and lays it
+/// the shortest way, until nothing helps or `rounds` are up.
+fn improve_by(lines: &mut Vec<Line>, rounds: usize) {
     let count = lines.len();
     for _ in 0..rounds {
         let mut hops = vec![Hops::default(); count];
@@ -234,22 +211,12 @@ fn improve_by(lines: &mut Vec<Line>, more: usize, rounds: usize) {
                 cost: whole,
                 place: None,
             };
-            let mut cut_at = Vec::new();
-            let mut look = |cuts: &mut [usize]| {
-                cuts.sort_unstable();
+            let mut cut_at = [0; 2];
+            for second in (1..count).filter(|&at| !tried[at]) {
+                let cuts = [first.min(second), first.max(second)];
                 let found = best_of(lines, &hops, cuts, best.cost);
                 if found.place.is_some() && found.cost < best.cost {
-                    best = found;
-                    cut_at = cuts.to_vec();
-                }
-            };
-            for second in (1..count).filter(|&at| !tried[at]) {
-                if more == 1 {
-                    look(&mut [first, second]);
-                    continue;
-                }
-                for third in (second + 1..count).filter(|&at| !tried[at]) {
-                    look(&mut [first, second, third]);
+                    (best, cut_at) = (found, cuts);
                 }
             }
             if let Some(place) = best.place {
@@ -260,7 +227,7 @@ fn improve_by(lines: &mut Vec<Line>, more: usize, rounds: usize) {
         let Some((cuts, place)) = change else {
             return;
         };
-        *lines = laid(lines, &cuts, place);
+        *lines = laid(lines, cuts, place);
     }
 }
 
@@ -283,10 +250,7 @@ pub(crate) fn improve(ends: &[[Point2; 2]], order: Vec<(usize, bool)>) -> Vec<(u
         })
         .collect();
     let count = lines.len();
-    improve_by(&mut lines, 1, count.min(100));
-    if (3..=MOST_IN_THREE).contains(&count) {
-        improve_by(&mut lines, 2, count);
-    }
+    improve_by(&mut lines, count.min(100));
     (lines.into_iter())
         .map(|line| (line.index, line.turned))
         .collect()

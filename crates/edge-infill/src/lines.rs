@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use edge_geom::{Coord, ExPolygon, Point2, Polygon};
+use edge_geom::{Coord, ExPolygon, Grid, Point2, Polygon};
 
 /// Where a fill row meets the area's outline.
 struct Crossing {
@@ -478,25 +478,25 @@ pub fn paths_joined(
         .collect();
     // Where on the outline a point lies: (ring, edge, distance round the
     // ring), when it is near enough to be on it at all.
-    let place = |point: Point2| -> Option<(usize, usize, f64)> {
+    let grid = Grid::even(&rings, ON_OUTLINE as Coord);
+    let begins = begins(&rings);
+    let mut beside = Vec::new();
+    let mut place = |point: Point2| -> Option<(usize, usize, f64)> {
         let (px, py) = (point.x as f64, point.y as f64);
         let mut best: Option<(f64, usize, usize, f64)> = None;
-        for (ring, polygon) in rings.iter().enumerate() {
-            let points = &polygon.points;
-            let mut travelled = 0.0;
-            for (edge, &a) in points.iter().enumerate() {
-                let b = points[(edge + 1) % points.len()];
-                let (ax, ay) = (a.x as f64, a.y as f64);
-                let (dx, dy) = (b.x as f64 - ax, b.y as f64 - ay);
-                let length = dx.hypot(dy);
-                if length > 0.0 {
-                    let along = (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, length);
-                    let off = (px - ax - dx * along / length).hypot(py - ay - dy * along / length);
-                    if off <= ON_OUTLINE && best.is_none_or(|best| off < best.0) {
-                        best = Some((off, ring, edge, travelled + along));
-                    }
+        grid.beside(point, point, ON_OUTLINE as Coord + 1, &mut beside);
+        for &(ring, edge) in &beside {
+            let points = &rings[ring].points;
+            let (a, b) = (points[edge], points[(edge + 1) % points.len()]);
+            let (ax, ay) = (a.x as f64, a.y as f64);
+            let (dx, dy) = (b.x as f64 - ax, b.y as f64 - ay);
+            let length = dx.hypot(dy);
+            if length > 0.0 {
+                let along = (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, length);
+                let off = (px - ax - dx * along / length).hypot(py - ay - dy * along / length);
+                if off <= ON_OUTLINE && best.is_none_or(|best| off < best.0) {
+                    best = Some((off, ring, edge, begins[ring][edge] + along));
                 }
-                travelled += length;
             }
         }
         best.map(|(_, ring, edge, at)| (ring, edge, at))
@@ -538,6 +538,25 @@ pub fn paths_joined(
         &by_row,
         joining,
     )
+}
+
+/// How far round its ring each edge begins.
+fn begins(rings: &[&Polygon]) -> Vec<Vec<f64>> {
+    rings
+        .iter()
+        .map(|ring| {
+            let points = &ring.points;
+            let mut travelled = 0.0;
+            (points.iter().enumerate())
+                .map(|(edge, a)| {
+                    let b = points[(edge + 1) % points.len()];
+                    let begin = travelled;
+                    travelled += (b.x as f64 - a.x as f64).hypot(b.y as f64 - a.y as f64);
+                    begin
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Rows across `rings`, joined along them. With `edge` given, a row is a
@@ -676,10 +695,16 @@ fn join(
     } else {
         Vec::new()
     };
-    for (ring, &ring_length) in ring_lengths.iter().enumerate() {
-        let mut ends: Vec<usize> = (0..crossings.len())
-            .filter(|&c| crossings[c].ring == ring && crossings[c].segment.is_some())
-            .collect();
+    // The ends on each ring, in turn.
+    let mut round: Vec<Vec<usize>> = vec![Vec::new(); rings.len()];
+    for (end, crossing) in crossings.iter().enumerate() {
+        if crossing.segment.is_some()
+            && let Some(ends) = round.get_mut(crossing.ring)
+        {
+            ends.push(end);
+        }
+    }
+    for (ends, &ring_length) in round.iter_mut().zip(ring_lengths) {
         ends.sort_by(|&a, &b| crossings[a].at.total_cmp(&crossings[b].at));
         for (index, &from) in ends.iter().enumerate() {
             let to = ends[(index + 1) % ends.len()];
@@ -708,67 +733,67 @@ fn join(
                 candidates.push((to_next, from, to));
             }
         }
-        // Where a line runs beside this ring without ending on it, the
-        // ring is left alone (FillBase.cpp
-        // `mark_boundary_segments_touching_infill`).
-        if joining.beside > 0 && !ends.is_empty() {
-            let radius = joining.beside as f64;
-            let as_pair = |p: Point2| (p.x as f64, p.y as f64);
-            let corners = &rings[ring].points;
-            let mut travelled = 0.0;
-            for (edge, &from) in corners.iter().enumerate() {
-                let (a, b) = (as_pair(from), as_pair(corners[(edge + 1) % corners.len()]));
+    }
+    // Where a line runs beside a ring without ending there, the ring is
+    // left alone (FillBase.cpp `mark_boundary_segments_touching_infill`).
+    if !shortened.is_empty() {
+        let radius = joining.beside as f64;
+        let as_pair = |p: Point2| (p.x as f64, p.y as f64);
+        let as_point = |(x, y): (f64, f64)| Point2 {
+            x: x.round() as Coord,
+            y: y.round() as Coord,
+        };
+        let grid = Grid::even(rings, joining.beside);
+        let begins = begins(rings);
+        let mut beside = Vec::new();
+        for (c, d) in shortened
+            .iter()
+            .flat_map(|line| line.windows(2))
+            .map(|pair| (pair[0], pair[1]))
+        {
+            grid.beside(as_point(c), as_point(d), joining.beside + 2, &mut beside);
+            for &(ring, edge) in &beside {
+                let (ends, ring_length) = (&round[ring], ring_lengths[ring]);
+                let corners = &rings[ring].points;
+                let (a, b) = (
+                    as_pair(corners[edge]),
+                    as_pair(corners[(edge + 1) % corners.len()]),
+                );
                 let length = (b.0 - a.0).hypot(b.1 - a.1);
-                let start = travelled;
-                travelled += length;
-                if length <= 0.0 {
+                if ends.is_empty() || length <= 0.0 {
                     continue;
                 }
-                for (c, d) in shortened
-                    .iter()
-                    .flat_map(|line| line.windows(2))
-                    .map(|pair| (pair[0], pair[1]))
-                {
-                    let clear = |low: f64, high: f64, one: f64, two: f64| {
-                        low.min(high) > one.max(two) + radius
-                            || low.max(high) < one.min(two) - radius
-                    };
-                    if clear(a.0, b.0, c.0, d.0) || clear(a.1, b.1, c.1, d.1) {
-                        continue;
+                let clear = |low: f64, high: f64, one: f64, two: f64| {
+                    low.min(high) > one.max(two) + radius || low.max(high) < one.min(two) - radius
+                };
+                if clear(a.0, b.0, c.0, d.0) || clear(a.1, b.1, c.1, d.1) {
+                    continue;
+                }
+                let Some((low, high)) = near(a, b, c, d, radius) else {
+                    continue;
+                };
+                let start = begins[ring][edge];
+                let (low, high) = (start + low * length, start + high * length);
+                // The ends within the stretch, and those either side of it.
+                let first = ends.partition_point(|&end| crossings[end].at <= low);
+                let after = ends.partition_point(|&end| crossings[end].at < high);
+                for &end in ends.get(first..after).unwrap_or_default() {
+                    if let Some(own) = free[end].as_mut() {
+                        (own.taken, own.free_prev, own.free_next) = (true, 0.0, 0.0);
+                        (own.cut_prev, own.cut_next) = (true, true);
                     }
-                    let Some((low, high)) = near(a, b, c, d, radius) else {
-                        continue;
-                    };
-                    let (low, high) = (start + low * length, start + high * length);
-                    // The ends either side of the stretch, and any within it.
-                    let before = ends
-                        .iter()
-                        .rposition(|&end| crossings[end].at <= low)
-                        .unwrap_or(ends.len() - 1);
-                    let after = ends
-                        .iter()
-                        .position(|&end| crossings[end].at >= high)
-                        .unwrap_or(0);
-                    for &end in &ends {
-                        let at = crossings[end].at;
-                        if at > low
-                            && at < high
-                            && let Some(own) = free[end].as_mut()
-                        {
-                            (own.taken, own.free_prev, own.free_next) = (true, 0.0, 0.0);
-                            (own.cut_prev, own.cut_next) = (true, true);
-                        }
-                    }
-                    let left = (low - crossings[ends[before]].at).rem_euclid(ring_length);
-                    if let Some(own) = free[ends[before]].as_mut() {
-                        own.free_next = own.free_next.min(left);
-                        own.cut_next = true;
-                    }
-                    let left = (crossings[ends[after]].at - high).rem_euclid(ring_length);
-                    if let Some(own) = free[ends[after]].as_mut() {
-                        own.free_prev = own.free_prev.min(left);
-                        own.cut_prev = true;
-                    }
+                }
+                let before = ends[first.checked_sub(1).unwrap_or(ends.len() - 1)];
+                let left = (low - crossings[before].at).rem_euclid(ring_length);
+                if let Some(own) = free[before].as_mut() {
+                    own.free_next = own.free_next.min(left);
+                    own.cut_next = true;
+                }
+                let after = ends[after % ends.len()];
+                let left = (crossings[after].at - high).rem_euclid(ring_length);
+                if let Some(own) = free[after].as_mut() {
+                    own.free_prev = own.free_prev.min(left);
+                    own.cut_prev = true;
                 }
             }
         }

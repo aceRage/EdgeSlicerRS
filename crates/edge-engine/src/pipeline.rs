@@ -1288,6 +1288,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // is sized for it, here, so that slicing, brim, skirt, the prime tower
     // and the G-code all read one height (PrintApply.cpp).
     let mut raised_first_layer = false;
+    let stated_first_layer_height = first_layer_height;
     let mut thin_first_layer = false;
     // What is said of a tower that every nozzle lays at the layer height,
     // unless it turns out to be laid in slabs.
@@ -1329,13 +1330,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let supported = each_with_own(objects.len(), &own, &instance_labels);
     let model: std::collections::BTreeSet<usize> = (bodies.iter())
         .flat_map(|body| body_filaments(&settings, &own, body))
-        .chain(
+        .chain(crate::mixed::loaded_of(
+            &settings,
             (painted.iter())
                 .flat_map(|object| &object.facets)
-                .flat_map(|facet| {
-                    crate::mixed::loaded_of(&settings, [usize::from(facet.filament)])
-                }),
-        )
+                .map(|facet| usize::from(facet.filament))
+                .collect::<std::collections::BTreeSet<_>>(),
+        ))
         .collect();
     let interface = crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
     let mut own_temperatures = interface.own;
@@ -2001,11 +2002,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // How thick each layer is. With `precise_z_height` the last five are
         // tuned, and cut where they then lie, so that the print ends at the
         // top of the part; `crate::layer_heights` has the rest.
-        let tops: Vec<f64> = objects
-            .iter()
-            .filter_map(Mesh::bounds)
-            .map(|(_, high)| high[2].into())
-            .collect();
         let (heights, mut quality_notes) = match own_layers {
             None => crate::layer_heights::settle(
                 settings,
@@ -2015,14 +2011,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     first_layer_height,
                     layer_height,
                     filaments: &filaments,
-                    tops: &tops,
                 },
             )?,
             // Tuned for `precise_z_height` already, object by object
             // (`crate::layering`).
             Some(spans) => (
                 crate::layer_heights::LayerHeights::spans(first_layer_height, layer_height, spans),
-                Vec::new(),
+                crate::layer_heights::note_of_own(
+                    settings,
+                    spans,
+                    top - f64::from(min[2]),
+                    layer_height,
+                    &filaments,
+                )?
+                .into_iter()
+                .collect(),
             ),
         };
         // With Z contouring every layer but the first is sliced `zaa_min_z`
@@ -4123,11 +4126,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 if !extra.is_empty() {
                     for (index, layer) in surfaces.iter_mut().enumerate() {
                         if edge_infill::extra_solid_layer(extra, index) {
-                            for surface in layer.iter_mut() {
-                                if surface.kind == edge_infill::SurfaceKind::Sparse {
-                                    surface.kind = edge_infill::SurfaceKind::InternalSolid;
-                                }
-                            }
+                            edge_infill::make_solid(layer).map_err(|e| e.to_string())?;
                         }
                     }
                 }
@@ -6244,7 +6243,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         } else {
             objects.iter().collect()
         };
-        let ground = ground_with(purge_factor);
+        // It does so before a first layer is raised for its nozzle
+        // (PrintApply.cpp), so by the height the project states.
+        let ground = edge_tower::Ground {
+            first_layer_height: stated_first_layer_height,
+            ..ground_with(purge_factor)
+        };
         let obstacles = || -> Result<Vec<Polygon>, edge_clip::ClipError> {
             let mut obstacles = Vec::with_capacity(meshes.len());
             for (index, mesh) in meshes.iter().enumerate() {
@@ -11160,8 +11164,10 @@ pub(crate) fn printing(
         });
     }
     all.retain(|one| !one.filaments.is_empty());
+    // One for each painted facet among them.
+    let mixed = edge_config::mixed::Mixed::read(plate).unwrap_or_default();
     for one in &mut all {
-        one.filaments = crate::mixed::loaded_of(plate, std::mem::take(&mut one.filaments));
+        one.filaments = crate::mixed::made_of(&mixed, std::mem::take(&mut one.filaments));
     }
     all
 }

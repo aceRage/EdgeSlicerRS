@@ -62,6 +62,7 @@ impl Writer<'_> {
         first: usize,
     ) -> io::Result<()> {
         self.routes.clear();
+        self.shelters.clear();
         self.routes_from = first;
         if !self.settings.reduce_crossing_wall || self.slices.is_empty() {
             return Ok(());
@@ -93,6 +94,17 @@ impl Writer<'_> {
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
+        // And the areas a way of theirs is asked to stay within.
+        let key = |areas: &[ExPolygon]| (areas.as_ptr() as usize, areas.len());
+        let mut areas: Vec<&[ExPolygon]> = (groups.iter())
+            .flat_map(|group| &layers[group.clone()])
+            .map(|part| part.shelter)
+            .collect();
+        areas.sort_unstable_by_key(|areas| key(areas));
+        areas.dedup_by_key(|areas| key(areas));
+        self.shelters = (areas.into_par_iter())
+            .map(|areas| (key(areas), edge_avoid::Shelter::new(areas)))
+            .collect();
         Ok(())
     }
 
@@ -137,8 +149,8 @@ impl Writer<'_> {
     /// Whether a way round, from `from`, stays within `shelter` all
     /// along: every stretch of it as [`inside::stays_inside`] has one
     /// straight move. A way has many stretches where a straight move is
-    /// one, so the areas are sorted into cells the first time a layer
-    /// asks and kept for as long as it is being written.
+    /// one, so the areas are sorted into cells, ahead of writing the
+    /// layers ([`Self::preroute`]) or the first time one asks.
     pub(crate) fn way_sheltered(
         &mut self,
         shelter: &[ExPolygon],

@@ -249,11 +249,13 @@ pub fn plan_standing(
 }
 
 /// An object as the tower's size is estimated from it
-/// (`MixedLayeringObject`): its layers' tops as it will print them, what
-/// they would be at the finest object's layer height, and its filaments.
+/// (`MixedLayeringObject`): its layers' tops as it will print them, as the
+/// reference plans them, what they would be at the finest object's layer
+/// height, and its filaments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlateObject {
     pub tops: Vec<f64>,
+    pub planned: Vec<f64>,
     pub at_finest: Vec<f64>,
     pub filaments: Vec<usize>,
 }
@@ -267,7 +269,7 @@ pub fn purge_factor(ladder: &Ladder, objects: &[PlateObject], shared: bool) -> f
     if ladder.finest <= EPSILON {
         return 1.0;
     }
-    let mixed = worst_load(ladder, objects, shared, |object| &object.tops);
+    let mixed = worst_load(ladder, objects, shared, |object| &object.planned);
     let plain = Ladder {
         objects: Vec::new(),
         ..ladder.clone()
@@ -489,6 +491,7 @@ mod tests {
         };
         let object = |height: f64| PlateObject {
             tops: tops(height),
+            planned: tops(height),
             at_finest: tops(0.12),
             filaments: vec![0, 1],
         };
@@ -509,6 +512,7 @@ mod tests {
     fn a_shared_pass_counts_as_one_layer() {
         let object = |tops: &[f64]| PlateObject {
             tops: tops.to_vec(),
+            planned: tops.to_vec(),
             at_finest: vec![0.2, 0.32],
             filaments: vec![0, 1],
         };

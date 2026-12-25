@@ -132,12 +132,14 @@ pub(crate) fn wave(
     boundary: &ExPolygon,
     waves: &Waves,
 ) -> Result<Vec<ExPolygon>, ClipError> {
+    let tiny = waves.tiny.round() as Coord;
+    // Of many pieces most lie elsewhere; a square corner is moved out by no
+    // more than twice the distance.
+    if !source.may_reach(boundary, 2 * tiny) {
+        return Ok(Vec::new());
+    }
     let inside = std::slice::from_ref(boundary);
-    let front = edge_clip::offset(
-        std::slice::from_ref(source),
-        waves.tiny.round() as Coord,
-        Join::Square,
-    )?;
+    let front = edge_clip::offset(std::slice::from_ref(source), tiny, Join::Square)?;
     let rings: Vec<Vec<Point2>> = front
         .iter()
         .flat_map(ExPolygon::rings)

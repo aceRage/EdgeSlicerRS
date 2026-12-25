@@ -525,6 +525,24 @@ fn agree(a: &[Span], b: &[Span]) -> bool {
         .all(|(x, y)| (x.0 - y.0).abs() <= 0.5 * EPSILON && (x.1 - y.1).abs() <= 0.5 * EPSILON)
 }
 
+/// The layers an object has at the plate's layer height, tuned to its height
+/// where `precise_z`.
+fn plate_layers(plate: &PlateLayers<'_>, object: &Object, precise_z: bool) -> Vec<Span> {
+    let params = SlicingParams {
+        layer_height: plate.layer_height,
+        ..object.params
+    };
+    let profile = layering::profile_from_ranges(&params, &[]);
+    layering::object_layers(&params, &profile, precise_z)
+}
+
+/// Whether an object's layers, tuned to its height, are the lowest of the
+/// highest object's, so that it may be cut with it.
+fn tuned_alike(mine: &[Span], highest: &[Span], object: &Object) -> bool {
+    let reached = highest.partition_point(|(low, high)| 0.5 * (low + high) < object.params.height);
+    reached == mine.len() && agree(mine, highest)
+}
+
 /// Whether the fill of an object, or of a part or range of it, is turned by a
 /// template that goes by the object's height
 /// ([`edge_infill::TurnTemplate`]).
@@ -572,6 +590,12 @@ pub(crate) fn settle(
         ..Layering::default()
     };
     let plate_precise = plate.settings.flag("precise_z_height")? == Some(true);
+    // With `precise_z_height` the last five layers are tuned to each
+    // object's own height, so those as high as the highest alone go with
+    // the plate's.
+    let highest = (objects.iter().filter(|_| plate_precise))
+        .max_by(|a, b| a.params.height.total_cmp(&b.params.height))
+        .map(|object| plate_layers(plate, object, true));
     // Each object's height where it turns its fill, if they differ.
     let turned: Vec<Option<f64>> = (0..count)
         .map(|place| {
@@ -590,21 +614,19 @@ pub(crate) fn settle(
         crate::regions::contouring(plate.settings, plate.nozzles, theirs, walls, &mut overrides);
         let widths = plate.support_widths;
         crate::regions::support_width(plate.settings, widths, theirs, &mut overrides);
-        if theirs.is_none() && turned.is_none() && overrides.is_empty() {
+        if object.precise_z != plate_precise {
+            let own = if object.precise_z { "1" } else { "0" };
+            overrides.insert("precise_z_height".into(), own.into());
+        }
+        if theirs.is_none() && turned.is_none() && overrides.is_empty() && highest.is_none() {
             continue;
         }
         let mine = layering::object_layers(&object.params, &object.profile, false);
-        let plain_params = SlicingParams {
-            layer_height: plate.layer_height,
-            ..object.params
-        };
-        let plain = layering::object_layers(
-            &plain_params,
-            &layering::profile_from_ranges(&plain_params, &[]),
-            false,
-        );
+        let plain = plate_layers(plate, object, false);
         let same = mine.len() == plain.len() && agree(&mine, &plain);
-        let plain = same && object.precise_z == plate_precise;
+        let tuned_alike = (highest.as_ref())
+            .is_none_or(|highest| tuned_alike(&plate_layers(plate, object, true), highest, object));
+        let plain = same && object.precise_z == plate_precise && tuned_alike;
         if plain && overrides.is_empty() && turned.is_none() {
             continue;
         }
@@ -891,6 +913,16 @@ fn mixed(
                     .into_iter()
                     .map(|(_, top)| top)
                     .collect(),
+                // Without a profile or ranges the reference's estimate knows
+                // nothing of the last five.
+                planned: layering::object_layers(
+                    &object.params,
+                    &object.profile,
+                    object.precise_z && object.custom,
+                )
+                .into_iter()
+                .map(|(_, top)| top)
+                .collect(),
                 // `mixed_layering_object_zs`: another layer while its
                 // middle stays under the top.
                 at_finest: std::iter::once(first)
@@ -1618,6 +1650,42 @@ mod tests {
         assert!((layers[0].1 - 0.2).abs() < 1e-9);
         assert!((layers[1].1 - 0.32).abs() < 1e-9);
         assert_eq!(layers.len(), 1 + ((5.0 - 0.2) / 0.12_f64).round() as usize);
+    }
+
+    #[test]
+    fn with_a_precise_height_each_objects_last_layers_are_tuned_to_its_own() {
+        let settings = |precise: &str| {
+            Settings::from_json(&format!(
+                r#"{{"precise_z_height": "{precise}", "min_layer_height": ["0.08"],
+                    "max_layer_height": ["0.32"], "nozzle_diameter": ["0.4"]}}"#
+            ))
+            .unwrap()
+        };
+        // 4.05 mm and 4.0 mm are both 20 layers, and those of 4.0 mm end
+        // where they should as they are.
+        let heights = [10.05, 4.05, 4.05, 10.05, 4.0];
+        let on = settings("1");
+        let layering = settle(&plate(&on, &heights), &[]).unwrap();
+        assert_eq!(layering.group_of, vec![0, 1, 1, 0, 0]);
+        let layers = layering.groups[0].layers.as_ref().unwrap();
+        assert_eq!(layers.len(), 20);
+        assert!((layers[14].1 - 3.0).abs() < 1e-9);
+        for (step, layer) in layers[15..].iter().enumerate() {
+            assert!((layer.1 - 3.0 - 0.21 * (step + 1) as f64).abs() < 1e-9);
+        }
+        // Without a tower the tower's rule has nothing to say, and the
+        // objects are of one layer height.
+        assert_eq!((layering.mixed, layering.tower_refused), (None, None));
+
+        // Off, all of them are cut at the plate's heights.
+        let off = settings("0");
+        assert!(settle(&plate(&off, &heights), &[]).unwrap().plain());
+        // An object's own setting goes with its group.
+        let one = own(1, &[("precise_z_height", "1")], Vec::new());
+        let layering = settle(&plate(&off, &heights), &[one]).unwrap();
+        assert_eq!(layering.group_of, vec![0, 1, 0, 0, 0]);
+        let set = layering.groups[0].settings.flag("precise_z_height");
+        assert_eq!(set.unwrap(), Some(true));
     }
 
     #[test]

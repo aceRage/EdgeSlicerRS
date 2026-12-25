@@ -4,16 +4,14 @@
 //! A port of the reference's `chain_segments_greedy_constrained_reversals_`
 //! and `chain_segments_closest_point` (ShortestPath.cpp), which is what
 //! `chain_and_reorder_extrusion_entities` orders fill and supports with.
-//! The reference finds near points with a k-d tree; here every point is
-//! looked at, and of two equally near the earlier is taken.
+//! Of two points equally near the earlier is taken, where the reference
+//! takes the one its k-d tree comes to first.
 
 use std::collections::BTreeSet;
 
 use edge_geom::Point2;
 
-fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
-    (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)
-}
+use crate::nearest::{Nearest, apart};
 
 /// Chains that have been joined, each known by the lowest of their numbers.
 struct Chains {
@@ -104,19 +102,17 @@ fn chained(
     }
     // Ends in pairs: a line's first point, then its last.
     let at: Vec<(f64, f64)> = ends.iter().flatten().copied().map(as_pair).collect();
-    let closest = |from: (f64, f64), allowed: &dyn Fn(usize) -> bool| -> Option<usize> {
-        (0..at.len())
-            .filter(|&end| allowed(end))
-            .min_by(|&a, &b| apart(at[a], from).total_cmp(&apart(at[b], from)))
-    };
+    // The ends not joined yet, but for the one the chain begins with.
+    let mut free = Nearest::new(&at);
     let may_begin = |end: usize| end.is_multiple_of(2) || reversible(end / 2);
 
     let mut chain_of = vec![0usize; at.len()];
     let mut joined: Vec<Option<usize>> = vec![None; at.len()];
     let mut hop = vec![f64::MAX; at.len()];
     let mut chains = Chains::new();
-    let mut first = start.and_then(|start| closest(start, &may_begin));
+    let mut first = start.and_then(|start| free.to(start, may_begin));
     if let Some(first) = first {
+        free.take(first);
         hop[first] = 0.0;
         chain_of[first] = chains.next();
     }
@@ -124,7 +120,7 @@ fn chained(
     // Ends still free, nearest hop first.
     let mut queue: BTreeSet<(u64, usize)> = BTreeSet::new();
     for end in (0..at.len()).filter(|&end| Some(end) != first) {
-        let near = closest(at[end], &|other| Some(other) != first && (other ^ end) > 1);
+        let near = free.to(at[end], |other| (other ^ end) > 1);
         if let Some(near) = near {
             joined[end] = Some(near);
             hop[end] = apart(at[near], at[end]);
@@ -163,17 +159,15 @@ fn chained(
             };
             chain_of[one] = chain;
             chain_of[other] = chain;
+            free.take(one);
+            free.take(other);
             left -= 1;
         } else {
             // Its nearest is taken: the next nearest that would not
             // close a loop.
             let own = chains.of(chain_of[one ^ 1]);
-            let mut others: Vec<usize> = (0..at.len()).map(|end| chain_of[end ^ 1]).collect();
-            for chain in &mut others {
-                *chain = chains.of(*chain);
-            }
-            let near = closest(at[one], &|end| {
-                (end ^ one) > 1 && chain_of[end] == 0 && (others[end] != own || own == 0)
+            let near = free.to(at[one], |end| {
+                (end ^ one) > 1 && (own == 0 || chains.of(chain_of[end ^ 1]) != own)
             });
             queue.remove(&(key, one));
             match near {
@@ -191,11 +185,11 @@ fn chained(
     }
     if sound {
         // Two ends are left, or one beside the start: the chain's ends.
-        let mut free = queue.iter().map(|&(_, end)| end);
+        let mut over = queue.iter().map(|&(_, end)| end);
         if first.is_none() {
-            first = free.next();
+            first = over.next();
         }
-        last = free.next();
+        last = over.next();
         for end in [first, last].into_iter().flatten() {
             joined[end] = None;
         }
@@ -233,20 +227,23 @@ fn chained(
     let begin = initial.unwrap_or(0);
     let mut used = vec![false; at.len()];
     let mut order = vec![(begin / 2, begin % 2 == 1)];
+    let mut free = Nearest::new(&at);
     used[begin] = true;
+    free.take(begin);
     let mut here = begin ^ 1;
     for _ in 1..count {
         used[here] = true;
-        let next = closest(at[here], &|end| {
-            (end ^ here) > 1 && !used[end] && may_begin(end)
-        })
-        // Only when every line left would have to be turned and may
-        // not: taken as it lies.
-        .or_else(|| {
-            (0..at.len()).find(|&end| !used[end] && !used[end ^ 1] && end.is_multiple_of(2))
-        });
+        free.take(here);
+        let next = free
+            .to(at[here], may_begin)
+            // Only when every line left would have to be turned and may
+            // not: taken as it lies.
+            .or_else(|| {
+                (0..at.len()).find(|&end| !used[end] && !used[end ^ 1] && end.is_multiple_of(2))
+            });
         let Some(next) = next else { break };
         used[next] = true;
+        free.take(next);
         order.push((next / 2, next % 2 == 1));
         here = next ^ 1;
     }

@@ -8,12 +8,9 @@
 //! `get_closest_lines_in_radius`, `get_shortest_direction`,
 //! `simplify_travel` and the helpers that step a point off a ring.
 
-use edge_geom::{Coord, Point2, Polygon, scaled};
+use edge_geom::{Coord, Grid, Point2, Polygon, scaled};
 
-use crate::{
-    grid::Grid,
-    shape::{EPSILON, lengths_along},
-};
+use crate::shape::{EPSILON, lengths_along};
 
 type V = (f64, f64);
 
