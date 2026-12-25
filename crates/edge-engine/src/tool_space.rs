@@ -126,6 +126,7 @@ fn used(loaded: &Loaded, settings: &Settings) -> Result<Vec<usize>, Failure> {
             .or_else(|| settings.text("raft_layers").map(str::to_owned))
             .is_some_and(|layers| number(&layers) > 0)
     };
+    let several = objects.len() > 1;
     for place in objects {
         let object = object_at(place);
         used.extend(crate::pipeline::support_filaments(settings, object));
@@ -153,6 +154,7 @@ fn used(loaded: &Loaded, settings: &Settings) -> Result<Vec<usize>, Failure> {
         loaded.custom_gcode.as_ref(),
         settings,
         &named,
+        several && by_object,
         crate::Names::default(),
     )
     .0;

@@ -51,11 +51,15 @@ fn round_mm(z: f64) -> String {
 /// reference: only with more than one filament, a plate printed in one
 /// of them, and items made for such a plate (`MultiAsSingle`); a filament
 /// past the last is filament 1. `object_filaments` is what the plate
-/// prints in without them. What is not done is said.
+/// prints in without them. Nor printing object by object (GCode.cpp
+/// `_do_export`), where `by_object` says there are several: the reference
+/// leaves them out of a plate of one object set so as well, which has no
+/// other to reach. What is not done is said.
 pub(crate) fn switches(
     info: Option<&CustomGcode>,
     settings: &Settings,
     object_filaments: &[usize],
+    by_object: bool,
     names: Names,
 ) -> (Vec<(f64, usize)>, Vec<String>) {
     let Some(info) = info else {
@@ -71,7 +75,11 @@ pub(crate) fn switches(
     }
     let count = filament_count(settings);
     let mut notes = Vec::new();
-    if count > 1 && object_filaments.len() == 1 && info.mode() == CustomMode::MultiAsSingle {
+    if count > 1
+        && object_filaments.len() == 1
+        && info.mode() == CustomMode::MultiAsSingle
+        && !by_object
+    {
         let mut out: Vec<(f64, usize)> = changes
             .iter()
             .map(|item| {
@@ -89,6 +97,8 @@ pub(crate) fn switches(
         "the project has one filament"
     } else if object_filaments.len() > 1 {
         "the plate prints in more than one filament"
+    } else if by_object {
+        "the plate prints object by object"
     } else {
         "it was set for a plate printed in several filaments together"
     };
@@ -373,7 +383,7 @@ mod tests {
                 item(1.0, CustomKind::ToolChange, 9, ""),
             ],
         };
-        let (switched, notes) = switches(Some(&info), &settings(2), &[1], Names::default());
+        let (switched, notes) = switches(Some(&info), &settings(2), &[1], false, Names::default());
         assert!(notes.is_empty());
         assert_eq!(switched, vec![(0.6, 2), (1.0, 1)]);
         let tops = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2];
@@ -389,14 +399,21 @@ mod tests {
 
         // One on another tool is called by its own number.
         let names = Names::new(Some(&[1, 0]));
-        let (_, notes) = switches(Some(&info), &settings(2), &[1, 2], names);
+        let (_, notes) = switches(Some(&info), &settings(2), &[1, 2], false, names);
         assert!(notes[0].contains("(filament 1)"), "{notes:?}");
 
-        // Not with a plate in two filaments, nor with one filament.
-        let (switched, notes) = switches(Some(&info), &settings(2), &[1, 2], Names::default());
+        // Nor object by object.
+        let (switched, notes) = switches(Some(&info), &settings(2), &[1], true, Names::default());
         assert!(switched.is_empty());
         assert_eq!(notes.len(), 2);
-        let (switched, notes) = switches(Some(&info), &settings(1), &[1], Names::default());
+        assert!(notes[0].contains("the plate prints object by object"));
+
+        // Not with a plate in two filaments, nor with one filament.
+        let (switched, notes) =
+            switches(Some(&info), &settings(2), &[1, 2], false, Names::default());
+        assert!(switched.is_empty());
+        assert_eq!(notes.len(), 2);
+        let (switched, notes) = switches(Some(&info), &settings(1), &[1], false, Names::default());
         assert!(switched.is_empty());
         assert!(
             notes[0].ends_with("the project has one filament, and the reference leaves it out too")

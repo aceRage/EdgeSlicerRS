@@ -532,7 +532,7 @@ fn the_layers_shown_are_the_layers_sliced() {
 /// is left out for each.
 #[test]
 fn a_filament_change_at_a_layer_is_for_a_plate_in_one_filament() {
-    let changes = |second: usize| {
+    let changes = |second: usize, sequence: &str, said: &str| {
         let mut model = two("0.12", 152.0, second);
         let info = CustomGcode {
             mode: Some(CustomMode::MultiAsSingle),
@@ -548,12 +548,17 @@ fn a_filament_change_at_a_layer_is_for_a_plate_in_one_filament() {
         model.set_custom_gcode(None, info).unwrap();
         let mut on = u1();
         on.filaments.push(on.filaments[0].clone());
-        let (text, notes) = sliced_on(&on, &model, r#"{"enable_prime_tower": "0"}"#);
+        let more = format!(r#"{{"enable_prime_tower": "0", "print_sequence": "{sequence}"}}"#);
+        let (text, notes) = sliced_on(&on, &model, &more);
         let changed = text.lines().any(|line| line == "T2");
-        let said =
-            (notes.iter()).any(|note| note.contains("the plate prints in more than one filament"));
-        (changed, said)
+        (changed, notes.iter().any(|note| note.contains(said)))
     };
-    assert_eq!(changes(2), (false, true));
-    assert_eq!(changes(1), (true, false));
+    let layers = "by layer";
+    let several = "the plate prints in more than one filament";
+    assert_eq!(changes(2, layers, several), (false, true));
+    assert_eq!(changes(1, layers, "is not done"), (true, false));
+    // Nor printing object by object, where none of what is set at layers is
+    // written.
+    let in_turn = "the plate prints object by object";
+    assert_eq!(changes(1, "by object", in_turn), (false, true));
 }

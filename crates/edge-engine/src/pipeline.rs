@@ -2760,8 +2760,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             0 | 1 => &object_filaments,
             _ => &plate_filaments,
         };
-        let (switches, code_notes) =
-            crate::layer_codes::switches(custom_gcode.as_ref(), settings, in_all, names);
+        let (switches, code_notes) = crate::layer_codes::switches(
+            custom_gcode.as_ref(),
+            settings,
+            in_all,
+            sequence.is_some(),
+            names,
+        );
         // By layer, what each region is where they are changed.
         let mut turned: Vec<std::collections::BTreeMap<usize, usize>> = Vec::new();
         if let ([own], false) = (object_filaments.as_slice(), switches.is_empty()) {
