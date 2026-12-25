@@ -258,15 +258,19 @@ const Calib = (() => {
   // A dialog of three numbers with units and a guide (calib_dlg.cpp
   // `MaxVolumetricSpeed_Test_Dlg`, `VFA_Test_Dlg`): its fields, then the
   // test made from what they hold (`ToDouble`; the session checks them).
-  function threeNumbers({ title, labels, unit, values, guide, test, extra = [] }) {
+  // `lead`: rows above them; `under`: what is said under them; `after`:
+  // under the guide.
+  function threeNumbers({ title, labels, unit, values, guide, extra = [], lead = [], under = [], help = [], after = [] }) {
     const fields = labels.map((label) => field(label, unit));
     fields.forEach((f, index) => { f.input.value = values[index]; });
     const link = el('a', { href: guide[1], textContent: t(guide[0]) });
     link.addEventListener('click', (event) => { event.preventDefault(); attempt(() => openGuide(link.href)); });
     const dialog = el('dialog', { className: 'calib-dialog' }, el('form', { method: 'dialog' },
       el('h2', { textContent: t(title) }),
-      group('Settings', ...fields.map((f) => f.row), ...extra.map((e) => e.row)),
+      group('Settings', ...[...lead, ...fields, ...extra].map((f) => f.row), ...under),
+      ...help,
       el('div', { className: 'calib-links' }, link),
+      ...after,
       el('div', { className: 'row end' },
         el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') }),
         el('button', { type: 'submit', value: 'cancel', formNoValidate: true, textContent: t('Cancel') }))));
@@ -277,18 +281,44 @@ const Calib = (() => {
   const readNumber = (f) => (f.input.value.trim() === '' ? null : Number(f.input.value));
 
   // "Max volumetric speed test" (calib_dlg.cpp `MaxVolumetricSpeed_Test_Dlg`).
-  function maxFlowrate() {
+  async function maxFlowrate() {
+    // The nozzle's own layer height to start with; the layer height is read
+    // with a comma too, the other numbers as they were.
+    const height = field(`${t('Layer height')}: `, 'mm');
+    height.input.value = (await call('max_flow_plan', {})).layer_height;
+    const reach = el('p', { className: 'calib-note', hidden: true });
+    reach.setAttribute('role', 'status');
+    const save = el('button', { type: 'button', textContent: `${t('Save result')}…` });
+    save.addEventListener('click', () => attempt(() => MaxFlow.open()));
     const { dialog, fields } = threeNumbers({
       title: 'Max volumetric speed test',
+      lead: [height],
+      under: [reach],
+      help: [el('p', { className: 'calib-note quiet', textContent: t('The flow rises with the height of the wall. Print it at two or three layer heights, for example 0.08, 0.2 and 0.28 mm. Where the filament cannot keep up, the wall turns rough and thin, with gaps or a dull surface. Measure the height where that starts, from the bed.') })],
+      after: [el('div', { className: 'row calib-printed' }, el('span', { textContent: t('Already printed?') }), save)],
       labels: ['Start volumetric speed: ', 'End volumetric speed: ', `${t('Step')}: `],
       unit: 'mm\u00b3/s',
       values: ['5', '20', shown(0.5)],
       guide: ['Wiki Guide: Volumetric Speed Calibration', 'https://github.com/SoftFever/OrcaSlicer/wiki/volumetric-speed-calib'],
     });
-    return run(dialog, async () => {
+    const numbers = () => {
       const [start, end, step] = fields.map(readNumber);
+      return { start, end, step, layer_height: MaxFlow.typed(height.input) };
+    };
+    // What the printer reaches with the values as they are typed.
+    let asked = 0;
+    const show = () => attempt(async () => {
+      const turn = ++asked;
+      const plan = await call('max_flow_plan', numbers());
+      if (turn !== asked) return;
+      reach.textContent = plan.reach;
+      reach.hidden = !plan.reach;
+    });
+    for (const f of [height, ...fields]) f.input.addEventListener('input', show);
+    show();
+    return run(dialog, async () => {
       try {
-        await make({ test: 'max_flowrate', start, end, step });
+        await make({ test: 'max_flowrate', ...numbers() });
       } catch (error) {
         return error.message;
       }

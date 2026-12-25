@@ -851,24 +851,7 @@ impl Session {
             Some(None) if name == current => None,
             _ => Some(current.clone()),
         };
-        let parent = inherits
-            .as_deref()
-            .map(|parent| self.resolve_named(&shelf, kind, parent))
-            .transpose()?;
-        let mut own_values = user::differences(&full, parent.as_ref(), kind);
-        // Laid over a parent, what is not among the kind's options is the
-        // parent's to say; laid over nothing, every value goes, the flow
-        // variants' lists among them.
-        if inherits.is_some() {
-            let keep: Vec<String> = own_values
-                .iter()
-                .map(|(key, _)| key.to_owned())
-                .filter(|key| !kept::is_of(book, key))
-                .collect();
-            for key in keep {
-                own_values.remove(&key);
-            }
-        }
+        let mut own_values = self.own_over(&shelf, book, &full, inherits.as_deref())?;
         let new = users.get(kind, name).is_none() && inside_named(name).is_none();
         let version = current_user
             .as_ref()
@@ -923,34 +906,11 @@ impl Session {
             inside.push(saved);
         } else {
             let users_dir = users_dir.unwrap_or_default();
-            if book == Book::Filament
-                && new
-                && current_user.is_none()
-                && !detach
-                && full
-                    .texts("compatible_printers")
-                    .is_none_or(|printers| printers.iter().all(String::is_empty))
-            {
-                own_values.insert(
-                    "compatible_printers",
-                    edge_config::Value::Many(vec![self.system_printer(&machine)]),
-                );
+            if book == Book::Filament && new && current_user.is_none() && !detach {
+                self.for_its_printer(&mut own_values, &full, &machine);
             }
-            // The id of the preset it is made from, for the reference's cloud.
-            let base_id = match inherits.as_deref() {
-                Some(parent) => match users.get(kind, parent) {
-                    Some(mine) => Some(mine.info.setting_id.clone()),
-                    None => parent_setting_id(&shelf, kind, parent),
-                },
-                None => None,
-            }
-            .filter(|id| !id.is_empty());
-            let to_save = ToSave {
-                own: own_values,
-                inherits,
-                version,
-                base_id,
-            };
+            let mut to_save = self.to_save(&shelf, kind, own_values, inherits);
+            to_save.version = version;
             let mut state = lock(&self.state);
             if state.users.dir.as_ref() != Some(&users_dir) {
                 return Err("the data folder changed meanwhile".into());
@@ -1023,6 +983,73 @@ impl Session {
             object.insert("preset".into(), json!(name));
         }
         Ok(answer)
+    }
+
+    /// What a preset laid over another (`inherits`), or over nothing, writes
+    /// of all it holds. Laid over a parent, what is not among the kind's
+    /// options is the parent's to say; laid over nothing, every value goes,
+    /// the flow variants' lists among them.
+    pub(super) fn own_over(
+        &self,
+        shelf: &Shelf,
+        book: Book,
+        full: &Settings,
+        inherits: Option<&str>,
+    ) -> Result<Settings, String> {
+        let kind = kept::kind(book);
+        let parent = inherits
+            .map(|parent| self.resolve_named(shelf, kind, parent))
+            .transpose()?;
+        let mut own = user::differences(full, parent.as_ref(), kind);
+        if inherits.is_some() {
+            let others: Vec<String> = own
+                .iter()
+                .map(|(key, _)| key.to_owned())
+                .filter(|key| !kept::is_of(book, key))
+                .collect();
+            for key in others {
+                own.remove(&key);
+            }
+        }
+        Ok(own)
+    }
+
+    /// A filament made from a system preset that names no printer is made
+    /// for the one it is saved on (`save_current_preset`).
+    pub(super) fn for_its_printer(&self, own: &mut Settings, full: &Settings, machine: &str) {
+        let none = (full.texts("compatible_printers"))
+            .is_none_or(|printers| printers.iter().all(String::is_empty));
+        if none {
+            own.insert(
+                "compatible_printers",
+                edge_config::Value::Many(vec![self.system_printer(machine)]),
+            );
+        }
+    }
+
+    /// What is written of one of the person's presets, with the id of the
+    /// preset it is made from, for the reference's cloud, and the vendor's
+    /// version.
+    pub(super) fn to_save(
+        &self,
+        shelf: &Shelf,
+        kind: Kind,
+        own: Settings,
+        inherits: Option<String>,
+    ) -> ToSave {
+        let base_id = inherits
+            .as_deref()
+            .and_then(|parent| match self.users().get(kind, parent) {
+                Some(mine) => Some(mine.info.setting_id.clone()),
+                None => parent_setting_id(shelf, kind, parent),
+            })
+            .filter(|id| !id.is_empty());
+        ToSave {
+            own,
+            inherits,
+            version: shelf.preset_version(),
+            base_id,
+        }
     }
 
     /// `preset_rename`: one of the person's presets under another name,

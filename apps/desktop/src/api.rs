@@ -25,6 +25,7 @@ mod filaments;
 mod flushing;
 mod gcode_pictures;
 mod layout;
+mod max_flow;
 mod menu;
 mod mesh;
 mod mixed;
@@ -138,6 +139,8 @@ struct State {
     /// Whether the favourites were followed through the vendors' renames
     /// this run (FavoriteFilamentsUI.cpp `fav_migrate_once`), by kind.
     favorites_migrated: [bool; 2],
+    /// What the last max flowrate result saved changed, for its "Undo".
+    max_flow_undo: Option<max_flow::Undo>,
 }
 
 /// One open project.
@@ -1195,6 +1198,7 @@ impl Session {
                 arrange_align: None,
                 backups_left,
                 favorites_migrated: [false; 2],
+                max_flow_undo: None,
             }),
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
@@ -1368,6 +1372,11 @@ impl Session {
             "project_new" => Ok(self.project_new()),
             "calibrate" => self.calibrate(args),
             "calib_vfa_check" => self.calib_vfa_check(args),
+            "max_flow_plan" => self.max_flow_plan(args),
+            "max_flow_tests" => self.max_flow_tests(args),
+            "max_flow_result" => self.max_flow_result(args),
+            "max_flow_save" => self.max_flow_save(args),
+            "max_flow_undo" => self.max_flow_undo(args),
             "calib_printer" => self.calib_printer(),
             "calib_stringing" => self.calib_stringing(args),
             "project_open" => {
