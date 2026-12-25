@@ -63,6 +63,7 @@ mod octrees;
 mod order;
 pub mod orient;
 mod paint;
+mod picture;
 mod pipeline;
 mod plate_warnings;
 mod presets;
