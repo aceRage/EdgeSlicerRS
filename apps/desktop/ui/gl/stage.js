@@ -200,6 +200,7 @@
         if (mine.camera) this.camera.load(mine.camera);
       }
       this.wantScene();
+      if (GL.towers && model.tab === 'prepare') GL.towers.want(this, this.sceneKey);
       const preview = model.tab === 'preview';
       const printed = this.print;
       if (preview && model.summary) this.wantPrint();
@@ -301,6 +302,7 @@
       if (!this.model || !this.model.project || this.model.project.id !== project.id) return;
       this.model.project = project;
       this.sceneKey = this.keyOf(project, this.model.settled);
+      if (GL.towers) GL.towers.want(this, this.sceneKey);
       const turn = ++this.sceneTurn;
       this.takeScene(data, turn).catch((error) => { if (turn === this.sceneTurn) this.host.say(error.message, true); });
     },
@@ -966,6 +968,8 @@
           if (press.button === 0 || !mine.selection.has(id) || parts.size) this.select([id]);
           if (press.button === 2 && GL.edit) GL.edit.menu(event.clientX, event.clientY);
         }
+      } else if (press.button === 2 && GL.towers && GL.towers.menu(press.x, press.y, event)) {
+        // The menu of an object's own prime tower.
       } else if (hit && hit.plate && press.button === 0) {
         // A click on a plate selects the plate and lets go of the objects.
         this.select([]);
@@ -1083,6 +1087,7 @@
         this.scene.drawObjects(frame, 0);
         this.scene.drawBed(frame, { current: plate, all: true, below });
         this.scene.drawObjects(frame, 1);
+        if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
         if (GL.edit) GL.edit.draw(frame);
       } else {

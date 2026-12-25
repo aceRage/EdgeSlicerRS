@@ -1297,6 +1297,9 @@ impl Session {
                     ));
                 }
             }
+            "tower_move" => {
+                outcome.name = super::towers::moved(model, bed, args)?.into();
+            }
             "brim_ears" => {
                 model
                     .set_brim_ears(bed, whole(args, "copy")?, &ears::ears_of(args)?)

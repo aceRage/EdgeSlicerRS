@@ -1439,15 +1439,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             match crate::object_towers::hindered(&settings)? {
                 Some(why) => no_own_towers = Some(why),
                 None => {
-                    let view = crate::nozzle_process::tower_view(&settings, &used)?;
-                    let place = match groups_onto_nozzles(&settings) {
-                        true => &settings,
-                        false => view.as_ref().unwrap_or(&settings),
-                    };
-                    let mut tower = TowerSettings::from_settings(place, plate)?;
-                    tower.several();
-                    // What it does without is said once they are laid.
-                    crate::object_towers::settle(&mut tower, &mut Vec::new());
+                    let tower = crate::object_towers::settings_for(&settings, plate, &used)?;
                     let wishes: Vec<crate::object_towers::Wish> = (copies_at.iter())
                         .map(|at| tower_wish(&settings, &own, &bodies, &painted, *at, layer_height))
                         .collect();
@@ -10005,7 +9997,7 @@ fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Ve
 /// that is set to have none (PrintObject.cpp `object_wall_filament_ids`,
 /// which asks every region: a modifier's, a height range's and a painted
 /// one's too).
-fn wall_filaments(
+pub(crate) fn wall_filaments(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
@@ -10121,7 +10113,10 @@ fn mixed_in_use(
 }
 
 /// What a modifier or a height range prints in filaments of its own.
-fn named_filaments(filament: Option<usize>, settings: &[(String, String)]) -> Vec<usize> {
+pub(crate) fn named_filaments(
+    filament: Option<usize>,
+    settings: &[(String, String)],
+) -> Vec<usize> {
     const FEATURES: [&str; 7] = [
         "wall_filament",
         "outer_wall_filament",
@@ -10174,7 +10169,7 @@ fn all_filaments<'a>(
 
 /// The copies at `places` among `objects`, as printing them one after another
 /// looks at them; `across` is how much wider they were made for what shrinks.
-fn as_copies<'a>(
+pub(crate) fn as_copies<'a>(
     places: &[usize],
     labels: &'a [crate::load::InstanceLabel],
     objects: &'a [Mesh],
@@ -10213,7 +10208,7 @@ fn own_grounds<'a>(
 
 /// What the prime tower of the object at `place` depends on, as its model
 /// and settings have it (Print.cpp `plan_object_towers`, `object_filaments`).
-fn tower_wish(
+pub(crate) fn tower_wish(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],
@@ -10300,7 +10295,7 @@ pub(crate) fn body_features(plate: &Settings, own: &[crate::OwnObject], body: &B
 /// filaments of their own, colour painted on, supports and rafts in a
 /// filament chosen for them, which start on the bed, and the prime tower
 /// where a filament is set for it. A sunk object is measured from the bed.
-fn printing(
+pub(crate) fn printing(
     plate: &Settings,
     own: &[crate::OwnObject],
     bodies: &[Body],

@@ -55,6 +55,7 @@ const EDIT: [(&str, &str); 28] = [
     ("text.js", include_str!("../ui/text.js")),
     ("svg.js", include_str!("../ui/svg.js")),
     ("ears.js", include_str!("../ui/ears.js")),
+    ("own-towers.js", include_str!("../ui/own-towers.js")),
     ("shapes.js", include_str!("../ui/shapes.js")),
     ("laying-out.js", include_str!("../ui/laying-out.js")),
     ("flow-curves.js", include_str!("../ui/flow-curves.js")),

@@ -483,6 +483,7 @@ mod print_host;
 mod printers;
 mod settings;
 mod store;
+mod towers;
 
 /// The build plates the engine knows the bed temperature of, each with the
 /// name the reference shows it by (PrintConfig.cpp `curr_bed_type`).
@@ -1497,6 +1498,7 @@ impl Session {
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
+            name if towers::JSON.contains(&name) => self.object_towers(args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)

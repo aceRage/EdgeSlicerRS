@@ -3027,7 +3027,10 @@ object: to the right, left, behind or in front, as far from the others as
 there is room, or where it was dragged to (`prime_tower_offset_x`, `_y`);
 `object_prime_tower` turns it off for one object. Object and tower count as
 one for the clearance between objects and for their order; brims and skirts
-go round both. Where one has no room the reference's words say so. On the
+go round both. Arranging, by the button or the command line, places an
+object and its tower as one piece (ModelArrange.cpp
+`reserve_object_prime_tower`), as the reference does to 0.03 mm; "Fill bed
+with copies" keeps no room for towers, there or here. Where one has no room the reference's words say so. On the
 U1, Centauri Carbon, X1C and H2D (100 plates: two to six objects, brims,
 rafts, supports, heights to 60 mm, dragged and opted out) the towers stand
 where the reference's do to 0.01 mm and take its plastic to 0.1 %, where the
@@ -3038,6 +3041,11 @@ placed clear of that; with `wipe_tower_no_sparse_layers` every layer is
 laid, as the head would go down beside the finished object; the check for
 crossing paths takes the towers in; and two copies of one object are each
 printed once (the reference prints both in each one's turn).
+In the app Prepare draws each tower where it is planned
+(`planned_towers.rs`, the call `object_towers`), red where one was dragged
+to and has no room; it moves along with its object. Dropped elsewhere, its
+offset is kept on the object (`tower_move`), and its menu's "Reset
+Position" gives it back to the plan, which the reference has only undo for.
 
 **The way to the prime tower, and the retractions round it** (2026-11-13,
 `edge-parity`). The reference's own tower (WipeTower2) lays its frame,

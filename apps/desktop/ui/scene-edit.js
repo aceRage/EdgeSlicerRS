@@ -1118,7 +1118,7 @@
       if (event.ctrlKey || event.metaKey || event.shiftKey) return null;
       const frame = this.stage.matrices();
       const hit = this.stage.scene.pick(this.stage.camera, frame, x, y, { plates: false });
-      if (!hit || hit.placing === undefined) return null;
+      if (!hit || hit.placing === undefined) return GL.towers ? GL.towers.grab(x, y) : null;
       const placing = this.data().placings[hit.placing];
       // With Alt the part under the pointer is taken, and moved within
       // its object (GLCanvas3D.cpp `on_mouse`, the volume mode).
@@ -1193,6 +1193,7 @@
       if (grab.cancelled) return;
       if (grab.kind === 'cut') { GL.cutter.drag(grab, x, y, event); return; }
       if (grab.kind === 'ears') { GL.ears.drag(grab, x, y); return; }
+      if (grab.kind === 'tower') { GL.towers.drag(grab, x, y); return; }
       if (!grab.begun && !this.begin(grab)) { grab.cancelled = true; return; }
       const set = (matrixOf) => {
         for (const start of grab.starts) {
@@ -1285,6 +1286,7 @@
       this.held = null;
       if (grab.kind === 'cut') { GL.cutter.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
+      if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
       if (!done) {
         this.revert(grab);
