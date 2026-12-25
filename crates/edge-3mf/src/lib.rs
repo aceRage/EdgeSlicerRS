@@ -22,6 +22,7 @@ mod placement;
 pub use placement::{Placement, lone_cut, placement};
 mod recipe;
 mod sliced;
+mod svg;
 mod text;
 mod tower_flush;
 pub use tower_flush::{FLUSH_VOLUMES, zero_flush_volumes};
@@ -60,6 +61,7 @@ pub use sliced::{
     ObjectBox, Pictures, PlateBoxes, SliceFilament, SliceInfo, SliceNozzle, SlicedFile,
     SlicedPlate, gcode_md5,
 };
+pub use svg::SvgVolume;
 pub use text::{
     DescriptorType, EmbossBend, EmbossShape, HorizontalAlign, TextConfiguration, TextVolume,
     VerticalAlign, g17,
@@ -148,6 +150,9 @@ pub struct Part {
     /// What text the part is and how it was made, when it is text
     /// (`ModelVolume::text_configuration` with its `emboss_shape`).
     pub text: Option<Arc<TextVolume>>,
+    /// The drawing the part is made of, when it is one that is not text
+    /// (`ModelVolume::is_svg`).
+    pub svg: Option<Arc<SvgVolume>>,
     /// What the file holds of it beyond this (its settings, what its
     /// triangles carry, what it was read as), kept to be written back:
     /// see [`Part::settings`].
@@ -584,6 +589,7 @@ impl Project {
             kept::settle_object(object, settings.as_ref());
         }
         airbrush::attach(&mut objects, &mut kept_files);
+        svg::attach(&mut objects, &mut kept_files);
         let mut kept_plates = std::mem::take(&mut kept_settings.plates).into_iter();
 
         let plates = model_settings
@@ -1301,6 +1307,7 @@ fn parts(
             transform: part.transform,
             mesh: part.mesh.clone(),
             text: part.text.clone(),
+            svg: None,
         };
         let own = part.kept.get_or_insert_with(Default::default);
         Arc::make_mut(own).read = Some(read);
@@ -1332,6 +1339,7 @@ fn read_parts(
                 transform: Transform::IDENTITY,
                 decoration: false,
                 text: None,
+                svg: None,
                 kept: Some(Arc::new(PartKept {
                     extras: extras.clone(),
                     ..PartKept::default()
@@ -1366,6 +1374,7 @@ fn read_parts(
             let text = TextVolume::from_entries(&part_kept.entries).map(Arc::new);
             parts.push(Part {
                 text,
+                svg: None,
                 kept: Some(Arc::new(part_kept)),
                 name: part_settings.and_then(|s| s.name.clone()).or(name),
                 kind: part_settings.map_or(PartKind::Normal, |s| s.kind()),

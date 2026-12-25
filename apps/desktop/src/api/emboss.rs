@@ -585,7 +585,7 @@ impl Session {
         frame: &Transform,
     ) -> Result<Option<Arc<emboss::Surface>>, String> {
         let key = model
-            .text_surface_key(object, part, frame)
+            .emboss_surface_key(object, part, frame)
             .map_err(|e| e.to_string())?;
         if let Some((held, surface)) = &lock(&self.fonts).surface
             && *held == key
@@ -702,12 +702,12 @@ impl Session {
             .position(|id| *id == part)
             .ok_or("there is no such part")?;
         let kind = model.objects()[at].shape().parts()[index].kind;
-        let frame = model.text_frame(object, part).map_err(|e| e.to_string())?;
+        let frame = model.emboss_frame(object, part).map_err(|e| e.to_string())?;
         let angle = emboss::calc_up(&frame, emboss::UP_LIMIT).unwrap_or(0.0);
         let copy = model.objects()[at].copies().first().map(|copy| copy.id());
         let distance = copy.and_then(|copy| {
             model
-                .text_distance(stage.bed().as_ref(), object, part, copy)
+                .emboss_distance(stage.bed().as_ref(), object, part, copy)
                 .ok()
                 .flatten()
         });
@@ -789,7 +789,7 @@ impl Session {
                         // (`CreateVolumesJob::process`).
                         if use_surface && let Some(hit) = hit {
                             let frame = model
-                                .text_frame_on(bed.as_ref(), copy, hit, angle, None)
+                                .emboss_frame_on(bed.as_ref(), copy, hit, angle, None)
                                 .map_err(fail)?;
                             if let Some(surface) =
                                 self.text_surface(&model, object, None, &frame)?
@@ -800,7 +800,7 @@ impl Session {
                             }
                         }
                         let part = model
-                            .add_text(bed.as_ref(), object, copy, hit, angle, None, kind, text)
+                            .add_emboss(bed.as_ref(), object, copy, hit, angle, None, kind, text)
                             .map_err(fail)?;
                         ("Add Emboss text Volume", Some(part), None)
                     }
@@ -817,7 +817,7 @@ impl Session {
                             .and_then(Value::as_array)
                             .and_then(|at| Some((at.first()?.as_f64()?, at.get(1)?.as_f64()?)));
                         let copy = model
-                            .add_text_object(bed.as_ref(), plate, near, angle, text)
+                            .add_emboss_object(bed.as_ref(), plate, near, angle, text)
                             .map_err(fail)?;
                         let part = model
                             .objects()
@@ -843,7 +843,7 @@ impl Session {
                 // (`start_update_volume`, `is_the_only_one_part`).
                 let use_surface =
                     use_surface && !model.is_only_printed_part(object, part).map_err(fail)?;
-                let mut frame = model.text_frame(object, part).map_err(fail)?;
+                let mut frame = model.emboss_frame(object, part).map_err(fail)?;
                 // "Rotation" and "From surface": the part turned about and
                 // moved along its own Z (`do_local_z_rotate`,
                 // `do_local_z_move`).
@@ -860,7 +860,7 @@ impl Session {
                     && let Some(copy) = args.get("copy").and_then(Value::as_u64)
                 {
                     let now = model
-                        .text_distance(bed.as_ref(), object, part, copy)
+                        .emboss_distance(bed.as_ref(), object, part, copy)
                         .map_err(fail)?
                         .unwrap_or(0.0);
                     if (wanted - now).abs() > 1e-9 {
@@ -875,7 +875,7 @@ impl Session {
                         .transpose()?;
                     let forward = three(camera, "forward")?;
                     frame = model
-                        .text_facing(
+                        .emboss_facing(
                             bed.as_ref(),
                             object,
                             copy,
@@ -891,7 +891,7 @@ impl Session {
                     // surface first (`calc_surface_offset`).
                     if !was.shape.use_surface
                         && let Some(offset) = model
-                            .text_surface_offset(object, part, &frame)
+                            .emboss_surface_offset(object, part, &frame)
                             .map_err(fail)?
                     {
                         frame = emboss::moved_in_frame(&frame, offset);
@@ -908,7 +908,7 @@ impl Session {
                 };
                 let kind = args.get("kind").map(|_| kind);
                 model
-                    .set_text(bed.as_ref(), object, part, text, Some(frame), kind)
+                    .set_emboss(bed.as_ref(), object, part, text, Some(frame), kind)
                     .map_err(fail)?;
                 ("Emboss attribute change", Some(part), None)
             }

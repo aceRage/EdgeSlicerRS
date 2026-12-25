@@ -252,6 +252,8 @@ pub(crate) struct PartRead {
     /// The text it was read as, which its entries describe while the part
     /// still has it.
     pub text: Option<Arc<crate::TextVolume>>,
+    /// The drawing it was read as, likewise.
+    pub svg: Option<Arc<crate::SvgVolume>>,
 }
 
 impl PartialEq for PartRead {

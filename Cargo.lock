@@ -413,6 +413,7 @@ dependencies = [
  "edge-perimeter",
  "edge-slice",
  "edge-support",
+ "edge-svg",
  "edge-text",
  "edge-time",
  "edge-tower",
