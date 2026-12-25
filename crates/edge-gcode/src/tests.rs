@@ -3069,6 +3069,40 @@ fn a_template_move_to_where_the_head_already_is_is_kept() {
 }
 
 #[test]
+fn a_layer_laid_again_slower_tells_its_gcodes_the_same() {
+    // A slowed layer is laid twice; the second time its change G-code was
+    // told that the filament the layer ends with is the one in hand, so one
+    // that asks (Qidi's, which cut and unload `[current_extruder]`) did
+    // nothing. A count a G-code keeps for itself goes on by one a change.
+    const ASKS: &str = "{if current_extruder != next_extruder}\n\
+        ; unload [current_extruder] load [next_extruder] at {layer_num}\nT[next_extruder]\n{endif}\n\
+        {if toolchange_count == 1}{global changes = 0}{else}{changes = changes + 1}{endif}; count {changes}";
+    let said = |time: f64| -> (Vec<String>, usize) {
+        let settings = two_tools(Some(ASKS)).map(|tool| PrintSettings {
+            slow_down_for_layer_cooling: true,
+            slow_down_layer_time: time,
+            slow_down_min_speed: 1.0,
+            ..tool
+        });
+        let (text, summary) = in_filaments(&[&[0, 1], &[1, 0], &[0, 1]], &settings);
+        let lines = text
+            .lines()
+            .filter(|line| line.starts_with("; unload") || line.starts_with("; count"));
+        (lines.map(str::to_owned).collect(), summary.slowed_layers)
+    };
+    let (once, none) = said(0.0);
+    let (twice, all) = said(60.0);
+    assert_eq!((none, all), (0, 3));
+    assert_eq!(
+        once.iter()
+            .filter(|line| line.starts_with("; unload"))
+            .count(),
+        3
+    );
+    assert_eq!(twice, once);
+}
+
+#[test]
 fn each_filament_s_lines_are_slowed_by_its_own_settings() {
     // CoolingBuffer.cpp `PerExtruderAdjustments`: the second filament asks
     // for a minute, out of reach, and goes down to its own slowest speed;

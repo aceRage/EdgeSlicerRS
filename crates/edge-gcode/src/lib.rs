@@ -5023,7 +5023,11 @@ impl Writer<'_> {
         // for it to cool, lay it out again, slower.
         let head = self.out.len();
         let changes_before = self.state.tool_changes;
-        let before = self.state.clone();
+        // With what the G-codes are given to read, where one may change it:
+        // the layer laid out again tells them the same as the first time.
+        let told = parts.iter().any(|part| part.filament != self.state.tool)
+            || !s.role_gcode.iter().all(Option::is_none);
+        let before = (self.state.clone(), told.then(|| self.variables.clone()));
         self.slowdowns.clear();
         self.held_walls.clear();
         self.measured.clear();
@@ -5038,9 +5042,9 @@ impl Writer<'_> {
                 None => index + 1 == self.layer_count,
             };
         let start = clock::Start {
-            tool: before.tool,
-            at: self.starts_at(&before),
-            feedrate: before.feedrate.abs(),
+            tool: before.0.tool,
+            at: self.starts_at(&before.0),
+            feedrate: before.0.feedrate.abs(),
         };
         let all = self.all;
         let tools = fans::Tools {
@@ -5215,8 +5219,11 @@ impl Writer<'_> {
     }
 
     /// Back to where the layer started, to lay it out once more.
-    fn take_back(&mut self, before: State) {
-        self.state = before;
+    fn take_back(&mut self, (state, variables): (State, Option<Variables>)) {
+        self.state = state;
+        if let Some(variables) = variables {
+            self.variables = variables;
+        }
         self.settings = &self.all[self.state.tool];
         self.filament_area = PI * (self.settings.filament_diameter / 2.0).powi(2);
         self.measured_used = 0;
