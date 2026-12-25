@@ -85,7 +85,7 @@ use edge_template::{TemplateError, Value, Variables, stream_double};
 use rayon::prelude::*;
 
 pub use adaptive::{AdaptiveAdvance, AdvanceModel};
-pub use bambu_tower::{TowerRamming, TowerVisit};
+pub use bambu_tower::{Cools, TowerRamming, TowerVisit};
 pub use calib::{
     AdvanceFirmware, Calibration, CalibrationKind, Corner, JerkForm, ShaperFirmware, StringingGrid,
 };
@@ -997,6 +997,12 @@ fn pass(
     // until then.
     for name in LATE {
         variables.set(*name, Value::Text(late_mark(name)));
+    }
+    // The H3C's and P3C's templates ask whether there is a prime tower: not
+    // on a plate that needs none, whatever is set (PrintConfig.cpp
+    // `normalize_fdm_2`).
+    if settings[first].tower_footprint.is_none() {
+        variables.set("enable_prime_tower", Value::Bool(false));
     }
     // Which way the file counts the filament, for the change G-code.
     variables.set("relative_e_axis", Value::Bool(!settings[first].absolute_e));
@@ -3410,7 +3416,10 @@ impl Writer<'_> {
             });
             // There, the filament the start G-code loaded is taken up as
             // it is, without the change G-code (GCode.cpp `set_extruder`,
-            // Bambu Studio's `init_extruder`).
+            // Bambu Studio's `init_extruder`). The reference does so on two
+            // extruders only: on the H3C it changes to the hotend in use
+            // once more after the prime line, by the oversight its own
+            // comment there describes for the others.
             if two && from == Some(self.state.tool as i64) {
                 let tool = self.state.tool;
                 if let Some(map) = &s.plate.nozzles {
@@ -3949,7 +3958,17 @@ impl Writer<'_> {
                 self.state.changed_at = height_after(&text, self.head_height());
                 writeln!(self.out, "; custom gcode start")?;
                 self.state.flushed.read(&text, self.all);
+                // Where rack hotends count as extruders the pre-heating of
+                // the file keeps its lines out of it (GCode.cpp
+                // `FilamentChangeGCodeStartMarker`).
+                let marked = nozzles.is_some_and(|map| map.hotends) && !text.is_empty();
+                if marked {
+                    writeln!(self.out, "; FilamentChangeGCodeStart")?;
+                }
                 self.template_text(&text)?;
+                if marked {
+                    writeln!(self.out, "; FilamentChangeGCodeEnd")?;
+                }
                 writeln!(self.out, "; custom gcode end")?;
                 // The tool is selected by the template, or else after it
                 // (GCode.cpp `custom_gcode_changes_tool`). Not as the
@@ -9158,8 +9177,9 @@ impl Writer<'_> {
         // starts, so it has no X or Y, and `P1` says it is a whole turn
         // to firmware that would otherwise take it for none. Its speed
         // is held to what the Z axis can climb at over the turn, the
-        // radius being the one the three places of I and J give.
-        if s.arc_fitting {
+        // radius being the one the three places of I and J give. A Bambu Lab
+        // printer has it so without arc fitting too, as Bambu Studio does.
+        if s.arc_fitting || s.bambu {
             let (i, j) = (thousandths(-dy * radius), thousandths(dx * radius));
             let around = TAU * i.hypot(j);
             let rise = thousandths(top) - thousandths(height);

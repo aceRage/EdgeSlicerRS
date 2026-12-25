@@ -422,6 +422,7 @@ pub(crate) fn plan(
                         start: bed(ramming.start_pos),
                         end: bed(ramming.end_pos),
                         wipe_path: ramming.wipe_path.iter().map(|p| bed(*p)).collect(),
+                        cools: ramming.cools,
                     }
                 }),
             });

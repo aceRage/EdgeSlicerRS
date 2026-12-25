@@ -68,6 +68,17 @@ pub struct TowerVisit {
     pub wipe_avoid_x: f64,
 }
 
+/// How a hotend put away with nothing to ram cools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cools {
+    /// With no move, its heater left to the printer or the pre-heating of
+    /// the file (`heater_off_only`).
+    HeaterOff,
+    /// On the way over the rows the next filament purges
+    /// (`zero_flush_idle_cooling`).
+    Travelling,
+}
+
 /// The ramming of the filament put away before a change onto another
 /// nozzle (WipeTower.cpp `ramming`, `NozzleChangeResult`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -79,6 +90,8 @@ pub struct TowerRamming {
     pub end: Point2,
     /// Where the nozzle wipes after it, on the bed.
     pub wipe_path: Vec<Point2>,
+    /// It rams nothing and only cools the hotend put away.
+    pub cools: Option<Cools>,
 }
 
 /// A word's number in a G-code line.
@@ -212,12 +225,12 @@ impl Writer<'_> {
         layer: usize,
         low: Option<f64>,
     ) -> Result<(), GcodeError> {
+        if let Some(cools) = ramming.cools {
+            return self.hotend_cools(cools, ramming, origin, low);
+        }
         if self.state.primed {
             self.retract(false)?;
-            // `GCode::retract`'s own lift: straight up.
-            if self.state.pending_lift.is_some() {
-                self.state.pending_lift = Some(crate::Lift::Normal);
-            }
+            self.lift_straight();
         }
         self.tower_route(ramming.start, self.state.position)?;
         self.travel(ramming.start, false, None)?;
@@ -245,6 +258,44 @@ impl Writer<'_> {
         self.state.position = Some(ramming.end);
         self.state.wipe_path = ramming.wipe_path.clone();
         self.retract_for_change(self.change_retraction())?;
+        Ok(())
+    }
+
+    /// `GCode::retract`'s own lift: straight up.
+    fn lift_straight(&mut self) {
+        if self.state.pending_lift.is_some() {
+            self.state.pending_lift = Some(crate::Lift::Normal);
+        }
+    }
+
+    /// The hotend put away cools with the part fan at full, its filament
+    /// pulled back at the model as far as the change asks and not laid
+    /// again: where it stands, or on the way over the tower
+    /// (`heater_off_only`, `zero_flush_idle_cooling`).
+    fn hotend_cools(
+        &mut self,
+        cools: Cools,
+        ramming: &TowerRamming,
+        origin: [f64; 2],
+        low: Option<f64>,
+    ) -> Result<(), GcodeError> {
+        self.retract_for_change(self.change_retraction())?;
+        self.lift_straight();
+        writeln!(self.out, "M106 S255")?;
+        if cools == Cools::Travelling {
+            self.tower_route(ramming.start, self.state.position)?;
+            self.travel(ramming.start, false, None)?;
+            if let Some(tower) = low {
+                self.lower_to_tower(tower)?;
+            }
+        }
+        for line in ramming.gcode.lines() {
+            self.tower_text(line, origin)?;
+        }
+        if cools == Cools::Travelling {
+            self.state.position = Some(ramming.end);
+            self.state.wipe_path.clear();
+        }
         Ok(())
     }
 

@@ -66,6 +66,19 @@ pub struct NozzleChange {
     pub old_extruder: usize,
 }
 
+impl NozzleChange {
+    /// The line round what the filament put away lays or does before the
+    /// change of nozzle, which the pre-heating of the file reads.
+    pub(crate) fn marker(&self, start: bool, old: usize, new: usize) -> String {
+        format!(
+            "; NOZZLE_CHANGE_{} OF{old} NF{new} ON{} NN{}\n",
+            if start { "START" } else { "END" },
+            self.old_nozzle,
+            self.new_nozzle
+        )
+    }
+}
+
 /// One tool change asked of the tower.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChangeIn {
@@ -1357,12 +1370,11 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     // that only wipes the nozzle, for the photos of a print in one filament,
     // needs none of it.
     let changes = layers.iter().any(|layer| !layer.changes.is_empty());
-    // A printer whose rack hotends count as extruders (H3C, P3C) has its
-    // racks' machinery (idle cooling, heater-off changes, the H3C's
-    // ladder and merged slabs) not ported; nor more than two nozzles.
-    if changes && (settings.hotend_as_extruder || settings.nozzles > 2) {
-        let what = if settings.hotend_as_extruder {
-            "a printer whose rack hotends count as extruders (H3C, P3C)".to_owned()
+    // Rack hotends count as extruders on a printer of one extruder (H3C, P3C).
+    let racks = settings.hotend_as_extruder && settings.nozzles > 1;
+    if changes && (racks || settings.nozzles > 2) {
+        let what = if racks {
+            "a printer of several extruders whose rack hotends count as extruders".to_owned()
         } else {
             format!("a printer of {} nozzles", settings.nozzles)
         };
@@ -2741,7 +2753,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_is_not_planned_yet_is_refused() {
-        // Rack hotends counted as extruders (H3C).
+        // Rack hotends counted as extruders, on a printer of two of them.
         let rack =
             settings(r#"{"nozzle_diameter": ["0.4", "0.4"], "handle_hotend_as_extruder": "1"}"#);
         let refused = super::plan(&rack, &layers(2, &[0, 1]), 0).unwrap_err();

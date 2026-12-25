@@ -14,6 +14,11 @@
 //! it last held ([`Held`]). On Bambu's tower the ramming before a change
 //! onto another nozzle (`M632` / `M633` inside one extruder's rack) is laid
 //! by `bambu_tower`.
+//!
+//! On a printer of one extruder whose rack hotends count as extruders (the
+//! H3C and P3C, [`NozzleMap::hotends`]) every change is one between two
+//! hotends: each keeps its filament, so only a hotend that holds another one
+//! is flushed ([`Held::cross_flush`]).
 
 use edge_template::{Value, Variables};
 
@@ -68,7 +73,16 @@ pub(crate) fn start(
         .map(|filament| int(map.extruder(filament) as i64 + 1))
         .collect();
     variables.set_list("filament_map", extruders);
-    let nozzles = 2;
+    let nozzles = if map.hotends { 1 } else { 2 };
+    by_nozzle_id(variables, map);
+    for name in ["initial_nozzle_id", "initial_no_support_nozzle_id"] {
+        variables.set(name, int(nozzle_of(map, first_filament) as i64));
+    }
+    hotend_rates(variables, nozzles);
+    // One extruder with a rack: what it prints first is known already.
+    if map.hotends {
+        return;
+    }
     let support = |filament: usize| {
         variables
             .list("filament_is_support")
@@ -110,11 +124,6 @@ pub(crate) fn start(
     };
     variables.set_list("first_filaments", to_physical(&first));
     variables.set_list("first_non_support_filaments", to_physical(&first_model));
-    by_nozzle_id(variables, map);
-    for name in ["initial_nozzle_id", "initial_no_support_nozzle_id"] {
-        variables.set(name, int(nozzle_of(map, first_filament) as i64));
-    }
-    hotend_rates(variables, nozzles);
 }
 
 /// How fast each extruder's hotend cools and heats, which the change G-code
@@ -389,6 +398,7 @@ mod tests {
         // kinds, filaments on nozzles 0, 3 and 1.
         let nozzle = |diameter: &str, kind: &str| (diameter.to_string(), kind.to_string());
         let map = NozzleMap {
+            hotends: false,
             extruders: vec![1, 2, 2],
             nozzles: vec![0, 3, 1],
             volumes: vec![0, 0, 3],

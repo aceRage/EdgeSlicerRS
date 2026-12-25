@@ -3146,8 +3146,19 @@ rack hotends, racks set by hand (the project's
 `extruder_rack_nozzle_override` over the printer's
 `extruder_rack_nozzle_diameter` over the machine's own) and filaments
 pinned to a rack size or slot (`crates/edge-engine/src/rack.rs`); a
-rack of mixed nozzle kinds and the H3C and P3C (rack hotends as extruders)
-are refused. On the H2D: the idle nozzle is cooled after
+rack of mixed nozzle kinds is refused. The H3C and P3C have one extruder,
+each hotend of whose rack keeps its filament and counts as an extruder
+(`Settings::hotends_as_extruders`): only a hotend that has to take another
+filament is flushed, one put away rams nothing and may cool on its way over
+the tower (`filament_idle_travel_cooling_enabled`), the end of a purge is
+slowed (`crates/edge-tower/src/type1/tail.rs`) and a change takes
+the time of the swap. On 34 plates of theirs (every nozzle size, 2 to 14
+filaments, with and without tower and side scrape) the changes, their order,
+the filament by kind of line and tool (0.1 mm; a tree support 0.6 %) and the
+commands of every change are the reference's, but that it changes to the
+first filament again after the prime line. Pre-heating and pre-cooling the
+hotends in the rack is not followed yet, and said; 2.85 mm filament and
+several filaments printed object by object are refused there. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time); copies printed one after
@@ -3501,9 +3512,7 @@ scrapes are the same moves to 0.001 mm and the tower takes the same
 filament. Not as the reference, on purpose: a tower whose brim is narrower
 than the scrape's reach (2.2 mm as preset) is kept that far inside the bed,
 or, on two nozzles, inside what both reach, where the reference sends the
-nozzle past the edge; and no skirt or brim is laid in that ring. The H3C
-and the P3C themselves are still refused with several filaments, for their
-rack hotends count as extruders.
+nozzle past the edge; and no skirt or brim is laid in that ring.
 
 In a smooth timelapse the photo is taken before the nozzle wipes on the
 prime tower, which stands on every layer for it, in one filament as well

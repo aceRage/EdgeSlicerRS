@@ -13,6 +13,7 @@
 use std::f32::consts::PI;
 
 use edge_clip::Join;
+use edge_gcode::Cools;
 use edge_geom::{ExPolygon, Polygon};
 
 use super::gaps::{GapPoint, cut_wall_gaps};
@@ -81,6 +82,9 @@ pub struct NozzleVisit {
     pub wipe_path: Vec<V2>,
     /// The two nozzles are on different extruders.
     pub extruder_change: bool,
+    /// It rams nothing and only cools the nozzle, on a printer whose rack
+    /// hotends count as extruders.
+    pub cools: Option<Cools>,
 }
 
 /// `is_valid_gcode`: a line that is neither empty nor a comment.
@@ -275,6 +279,10 @@ impl Layer<'_> {
             return (self.settings.first_layer_speed * 60.0).min(max);
         }
         let e = self.max_e_speed.get(tool).copied().unwrap_or(f32::MAX);
+        if self.settings.hotend_as_extruder {
+            return (60.0 * e / flow * self.settings.feedrate_factor)
+                .min(self.settings.machine_max_speed);
+        }
         (60.0 * e / flow).min(max)
     }
 
@@ -1175,6 +1183,120 @@ impl Layer<'_> {
         )
     }
 
+    /// The nozzle a temperature line names for `filament`: its extruder, or
+    /// where rack hotends count as extruders the filament.
+    fn heated(&self, filament: usize) -> String {
+        match self.settings.hotend_as_extruder {
+            true => format!("I{filament}"),
+            false => format!("T{}", self.settings.physical_extruder(filament)),
+        }
+    }
+
+    /// `heater_off_nozzle_change` and `idle_travel_cooling` (Bambu Studio
+    /// 2.9.1's): the hotend put away rams nothing. Its heater is turned off
+    /// by the printer or the pre-heating of the file (the marks alone say so
+    /// here), or it cools while the head goes over the rows the next
+    /// filament is about to purge, as slowly as the cooling takes.
+    ///
+    /// Not as the reference: the cooling rate is the extruder's. It looks
+    /// the list of the extruders up by the hotend's number, and takes 2 °C
+    /// a second for every hotend but the first.
+    fn cooling(&mut self, old: usize, new: usize, planned: &Change) -> NozzleVisit {
+        let (Some(nozzle), Some(own)) = (planned.nozzle_change, self.settings.filaments.get(old))
+        else {
+            return NozzleVisit::default();
+        };
+        let extruder_change = nozzle.extruder_change;
+        if !own.idle_travel_cooling {
+            return NozzleVisit {
+                gcode: nozzle.marker(true, old, new) + &nozzle.marker(false, old, new),
+                extruder_change,
+                cools: Some(Cools::HeaterOff),
+                ..NozzleVisit::default()
+            };
+        }
+        let dy = self.row_spacing(new, false);
+        let left = self.tool_pw(new);
+        let right = self.width() - left;
+        let row = right - left;
+        let wipe_depth = planned.required_depth - planned.nozzle_change_depth;
+        if row <= EPSILON {
+            return NozzleVisit::default();
+        }
+        let deep = if dy > EPSILON {
+            (wipe_depth / dy).floor() as i32
+        } else {
+            0
+        };
+        let long = ((planned.wipe_length / row).ceil() as i32).max(1);
+        let rows = long.min(deep.max(1));
+        let target = if extruder_change {
+            own.precool_target.0
+        } else {
+            own.precool_target.1
+        };
+        let mut speed = self.settings.travel_speed * 60.0;
+        if target > 0 && own.temperature > target {
+            let rate = (self
+                .settings
+                .cooling_rates
+                .get(nozzle.old_extruder)
+                .copied())
+            .filter(|rate| *rate >= EPSILON)
+            .unwrap_or(2.0);
+            let seconds = (own.temperature - target) as f32 / rate;
+            speed = speed.min(rows as f32 * row / seconds * 60.0);
+        }
+        let mut writer = self.writer(self.height, self.flow, old);
+        writer.append(&nozzle.marker(true, old, new));
+        // The corner goes round with the layers.
+        let (at_left, at_bottom) = match self.index % 4 {
+            0 => (true, true),
+            1 => (false, false),
+            2 => (false, true),
+            _ => (true, false),
+        };
+        let bottom = (self.block_of(new)).map_or(self.pw(), |block| self.blocks[block].cur_depth);
+        let start = (
+            if at_left { left } else { right },
+            if at_bottom {
+                bottom
+            } else {
+                bottom + (rows - 1) as f32 * dy
+            },
+        );
+        writer.set_initial_position(start, self.width(), self.depth());
+        writer.append(&format!(
+            "M400\nM104 {} S{target} N0 C ;Wipe tower idle travel {}\nM632 S{new} D\n",
+            self.heated(old),
+            if target > 0 {
+                "pre cooling"
+            } else {
+                "heater off"
+            }
+        ));
+        let mut to_right = at_left;
+        for row in 0..rows {
+            let y = writer.y();
+            writer.travel((if to_right { right } else { left }, y), speed);
+            if row < rows - 1 {
+                let (x, y) = (writer.x(), writer.y());
+                writer.travel((x, y + if at_bottom { dy } else { -dy }), 0.0);
+            }
+            to_right = !to_right;
+        }
+        writer.append("M633\n");
+        writer.append(&nozzle.marker(false, old, new));
+        NozzleVisit {
+            start_pos: writer.start_rotated(),
+            end_pos: writer.pos_rotated(),
+            extruder_change,
+            cools: Some(Cools::Travelling),
+            gcode: writer.gcode,
+            ..NozzleVisit::default()
+        }
+    }
+
     /// `ramming` (Bambu Studio 2.9.1's): before a change onto another
     /// nozzle the outgoing filament rams its `filament_change_length` on
     /// the tower, in its own category's block, ahead of what purges there
@@ -1229,14 +1351,7 @@ impl Layer<'_> {
             nc_depth,
         );
         writer.set_initial_position((cleaning.left, cleaning.bottom), self.width(), self.depth());
-        let marker = |start: bool| {
-            format!(
-                "; NOZZLE_CHANGE_{} OF{old} NF{new} ON{} NN{}\n",
-                if start { "START" } else { "END" },
-                nozzle.old_nozzle,
-                nozzle.new_nozzle
-            )
-        };
+        let marker = |start: bool| nozzle.marker(start, old, new);
         // A hotend change on one extruder tells the firmware, and cools.
         let m632 = format!("M632 S{new} M N\n");
         writer.append(&marker(true));
@@ -1287,7 +1402,10 @@ impl Layer<'_> {
                 )
             };
             let mut per_cooling = speed;
-            if extruder_change {
+            // PVA on a rack hotend is cut long, which does not wait for the
+            // temperature (`command_only_active`).
+            let at_once = self.settings.hotend_as_extruder && own.material == "PVA";
+            if extruder_change && !at_once {
                 if first_layer && precool_first > EPSILON {
                     per_cooling = ramming_length / precool_first * 60.0;
                 } else if precool > EPSILON {
@@ -1395,6 +1513,7 @@ impl Layer<'_> {
             end_pos: writer.pos_rotated(),
             wipe_path: writer.wipe_path.clone(),
             extruder_change,
+            cools: None,
             gcode: writer.gcode,
         }
     }
@@ -1476,8 +1595,21 @@ impl Layer<'_> {
         let rams = planned.nozzle_change.is_some()
             && old_tool < self.settings.filaments.len()
             && self.valid_last_layer(old_tool);
-        let nozzle_change =
-            rams.then(|| self.ramming(old_tool, new_tool, &planned, solid_nozzle_change));
+        // Where rack hotends count as extruders, a filament that rams nothing
+        // only cools, above the first layer.
+        let own = self.settings.filaments.get(old_tool);
+        let rammed = (planned.nozzle_change.zip(own)).map_or(0.0, |(nozzle, own)| {
+            if nozzle.extruder_change {
+                own.change_length.0
+            } else {
+                own.change_length.1
+            }
+        });
+        let cools = self.settings.hotend_as_extruder && rammed <= EPSILON && !self.is_first_layer();
+        let nozzle_change = rams.then(|| match cools {
+            true => self.cooling(old_tool, new_tool, &planned),
+            false => self.ramming(old_tool, new_tool, &planned, solid_nozzle_change),
+        });
         let block = self.block_of(new_tool).ok_or_else(|| {
             PlanError::Unsupported(format!("no block planned for filament {}", new_tool + 1))
         })?;
@@ -1670,8 +1802,8 @@ impl Layer<'_> {
             }
             if i == 0 && reheat && own.cooling_before_tower > EPSILON {
                 writer.append(&format!(
-                    "M104 T{} S{} N0 W ;Wipe tower reheat before wipe\n",
-                    self.settings.physical_extruder(tool),
+                    "M104 {} S{} N0 W ;Wipe tower reheat before wipe\n",
+                    self.heated(tool),
                     own.temperature
                 ));
             }
@@ -1932,7 +2064,7 @@ impl Layer<'_> {
         // `filament_tower_interface_pre_extrusion_length` and 2 mm more
         // before its first row runs in through the wall gap.
         let own = self.settings.filaments[filament.min(self.settings.filaments.len() - 1)].clone();
-        let physical = self.settings.physical_extruder(filament);
+        let heated = self.heated(filament);
         let is_contact = self.settings.interface_features && kind == LayerType::Contact;
         let interface_temp = is_contact && own.interface_temperature != own.temperature;
         let mut initial = initial;
@@ -1940,7 +2072,7 @@ impl Layer<'_> {
             initial = self.contact_run_in_start(initial, filament);
             if interface_temp {
                 writer.append(&format!(
-                    "M109 T{physical} S{} N0 ;Wipe tower interface layer enter\n",
+                    "M109 {heated} S{} N0 ;Wipe tower interface layer enter\n",
                     own.interface_temperature
                 ));
             }
@@ -1949,7 +2081,7 @@ impl Layer<'_> {
         let heating = own.temperature > own.interface_temperature;
         let back = |writer: &mut Writer, comment: &str| {
             writer.append(&format!(
-                "{}M104 T{physical} S{} N0 {} ;{comment}\n",
+                "{}M104 {heated} S{} N0 {} ;{comment}\n",
                 if heating { "" } else { "M400\n" },
                 own.temperature,
                 if heating { "W" } else { "C" }
@@ -2416,6 +2548,23 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         }
         if let Some(wall) = timelapse_wall.filter(|wall| !wall.gcode.is_empty()) {
             visits.insert(0, wall);
+        }
+        // Loops for the time they take keep the outer wall's flow to the end.
+        let paced = settings.time_loops.is_some();
+        if let Some(tail) = settings.tail.filter(|_| !paced && !state.is_first_layer()) {
+            for visit in &mut visits {
+                let area = settings
+                    .filaments
+                    .get(visit.new_tool)
+                    .map_or(0.0, |f| f.area);
+                visit.gcode = super::tail::slowed(
+                    &visit.gcode,
+                    tail,
+                    area,
+                    visit.start_pos,
+                    visit.tool_change_start_pos,
+                );
+            }
         }
         result.push(visits);
     }

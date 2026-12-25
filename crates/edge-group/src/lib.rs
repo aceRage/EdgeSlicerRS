@@ -24,8 +24,9 @@
 //! - "Auto For Match", which matches the printer's loaded spools; without a
 //!   printer (the command line) the reference finds none and groups for
 //!   flush, which is what is done here for that mode too;
-//! - rack hotends taken as extruders (H3C, `handle_hotend_as_extruder`),
-//!   and racks of mixed nozzles (the caller refuses both);
+//! - rack hotends taken as extruders on a printer of several
+//!   (`handle_hotend_as_extruder`; on one, the H3C, the grouping is the
+//!   same), and racks of mixed nozzles (the caller refuses both);
 //! - the pool of near-best groupings kept for matching the printer's spools
 //!   (`update_memoryed_groups`, `select_best_group_for_ams`): with no spools
 //!   to match the reference takes the best grouping, as here.

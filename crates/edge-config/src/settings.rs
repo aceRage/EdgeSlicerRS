@@ -297,6 +297,18 @@ impl Settings {
         }))
     }
 
+    /// Whether each hotend of the printer's rack keeps a filament of its own
+    /// and counts as an extruder (PrintConfig.cpp `hotend_as_extruder`: the
+    /// H3C and P3C): `handle_hotend_as_extruder`, or one extruder with a
+    /// rack.
+    pub fn hotends_as_extruders(&self) -> Result<bool, ConfigError> {
+        let one = (self.texts("nozzle_diameter")).is_some_and(|nozzles| nozzles.len() == 1);
+        let rack = (self.floats("extruder_max_nozzle_count")?)
+            .and_then(|counts| counts.first().copied().flatten())
+            .is_some_and(|count| count > 1.0);
+        Ok(self.flag("handle_hotend_as_extruder")? == Some(true) || (one && rack))
+    }
+
     /// Whether changes flush fast: `prime_volume_mode` "Fast" on a printer
     /// that can, elsewhere it is "Default" (PrintConfig.cpp
     /// `effective_prime_volume_mode`).

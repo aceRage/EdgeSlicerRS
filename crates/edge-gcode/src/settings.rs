@@ -2389,7 +2389,7 @@ impl PrintSettings {
                 .collect(),
             tower_interface: TowerInterface {
                 features: settings.flag("enable_tower_interface_features")? == Some(true)
-                    && (settings.flag("handle_hotend_as_extruder")? == Some(true)
+                    && (settings.hotends_as_extruders()?
                         || settings.texts("nozzle_diameter").map_or(0, <[String]>::len) > 1),
                 purge_volume: number("filament_tower_interface_purge_volume", 20.0)?,
                 print_temperature: {
@@ -3157,6 +3157,9 @@ pub struct NozzleMap {
     /// the templates read them ("0.6", "TPU High Flow"), by its number;
     /// empty where each extruder has one nozzle.
     pub rack: Vec<(String, String)>,
+    /// Every hotend of the rack keeps a filament of its own and counts as an
+    /// extruder (`handle_hotend_as_extruder`, the H3C and P3C).
+    pub hotends: bool,
 }
 
 impl NozzleMap {

@@ -23,9 +23,9 @@
 //! with no time to cool any further, is heated at once, where the reference
 //! writes no heating at all.
 //!
-//! Not done, as nothing here reaches it: the rack hotends of the H3C
-//! (`handle_hotend_as_extruder`, refused before; its second pass with
-//! `hotend_cooling_rate_on_rack`), and EdgeSlicer's
+//! Not done: the rack hotends of the H3C (`handle_hotend_as_extruder`; its
+//! second pass with `hotend_cooling_rate_on_rack`), which the pipeline says,
+//! and, as nothing here reaches it, EdgeSlicer's
 //! support interface temperature, which the reference pre-heats an idle
 //! nozzle to (`Print::support_interface_temperatures`; not a setting this
 //! engine follows).
@@ -1024,6 +1024,7 @@ mod tests {
         // The H2C: filament 0 on the left nozzle, 1 and 2 on nozzles 3 and
         // 5 of the right extruder's rack.
         let map = NozzleMap {
+            hotends: false,
             extruders: vec![1, 2, 2],
             nozzles: vec![0, 3, 5],
             volumes: vec![0, 0, 0],
@@ -1053,6 +1054,7 @@ mod tests {
     #[test]
     fn an_idle_nozzle_is_cooled_and_heated_back_in_time() {
         let map = NozzleMap {
+            hotends: false,
             extruders: vec![2, 1],
             nozzles: vec![1, 0],
             volumes: vec![0, 0],
@@ -1099,6 +1101,7 @@ mod tests {
     #[test]
     fn a_nozzle_with_no_time_to_cool_is_heated_at_once() {
         let map = NozzleMap {
+            hotends: false,
             extruders: vec![2, 1],
             nozzles: vec![1, 0],
             volumes: vec![0, 0],
@@ -1150,6 +1153,7 @@ mod tests {
     #[test]
     fn a_heating_in_a_copy_s_block_is_repeated_after_it() {
         let map = NozzleMap {
+            hotends: false,
             extruders: vec![2, 1],
             nozzles: vec![1, 0],
             volumes: vec![0, 0],

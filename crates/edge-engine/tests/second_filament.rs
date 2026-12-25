@@ -16,7 +16,7 @@ use edge_mesh::{Mesh, primitives::cuboid};
 /// and why that is no fault.
 const LEFT_OUT: &[(&str, &[&str])] = &[
     (
-        "read by the reference only where rack hotends count as extruders (`handle_hotend_as_extruder`), which is said as not followed",
+        "read by the reference only to pre-heat rack hotends that count as extruders (H3C), which is said as not followed",
         &["min_temperature_when_ec"],
     ),
     (

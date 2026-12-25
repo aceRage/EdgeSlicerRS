@@ -5629,6 +5629,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
     let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
+    crate::rack::hotends_followed(&settings, &tools)?;
     // Of two such nozzles, the filaments that lay something where one does
     // not reach, kept off it (`crate::reach`), and the supports there left
     // to those: on a map that is given, to the filaments of the other.
@@ -5966,7 +5967,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut nozzles: Option<edge_gcode::NozzleMap> = None;
         let mut grouped_for_watch: Option<crate::grouping::Grouped> = None;
         if let Some(lists) = grouping_lists
-            && settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2
+            && (settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2
+                || settings.hotends_as_extruders()?)
         {
             let filaments = |tools_of: &[usize]| -> Vec<u32> {
                 tools_of
@@ -6437,6 +6439,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(edge_gcode::tower_cool::notes(
         &settings, &printed, tower_on,
     )?);
+    if tools.len() > 1
+        && settings.hotends_as_extruders()?
+        && settings.flag("enable_pre_heating")? == Some(true)
+    {
+        order_notes.push(
+            "enable_pre_heating \"1\": not followed on a printer whose rack hotends count as \
+             extruders (H3C, P3C); each hotend is heated at its change, which takes longer"
+                .to_owned(),
+        );
+    }
     if tools.len() > 1
         && let Some(kind) = settings.text("toolchange_ordering")
         && kind != "default"

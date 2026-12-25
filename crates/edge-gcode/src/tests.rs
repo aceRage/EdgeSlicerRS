@@ -7678,6 +7678,7 @@ fn two_nozzles() -> [PrintSettings; 3] {
     variables.set_list("retraction_distances_when_cut", texts(&["18", "0", "18"]));
     let plate = Plate {
         nozzles: Some(NozzleMap {
+            hotends: false,
             extruders: vec![1, 2, 1],
             nozzles: vec![0, 1, 0],
             volumes: vec![0, 0, 0],
@@ -7820,6 +7821,7 @@ fn a_rack_nozzle_change_flushes_what_the_nozzle_holds() {
     let mut settings = two_nozzles();
     for s in &mut settings {
         s.plate.nozzles = Some(NozzleMap {
+            hotends: false,
             extruders: vec![2, 2, 2],
             nozzles: vec![1, 2, 1],
             volumes: vec![0, 0, 0],
@@ -7906,6 +7908,7 @@ fn two_nozzles_on_bambus_tower_ram_before_a_change_onto_the_other() {
                  [deretraction_from_wipe_tower_generator]\n[filament_start_gcode]\nG4 S0\n\
                  ; CP TOOLCHANGE WIPE\nG1 X9.000 Y2.000 E0.3000 F2000\n; CP TOOLCHANGE END\n";
     let ramming = TowerRamming {
+        cools: None,
         gcode: "; LINE_WIDTH: 1.000000\n; NOZZLE_CHANGE_START OF0 NF1 ON0 NN1\n\
                 G1 X40.000 Y1.000 E4.6555 F3000\n; NOZZLE_CHANGE_END OF0 NF1 ON0 NN1\n"
             .into(),

@@ -78,6 +78,10 @@ pub struct Limits {
     pub tool_change_time: f64,
     pub load_time: f64,
     pub unload_time: f64,
+    /// Seconds from one hotend of a rack to the next, where each keeps its
+    /// filament and counts as an extruder (`machine_switch_extruder_time`
+    /// on the H3C and P3C); None on every other printer.
+    pub hotend_change_time: Option<f64>,
     /// Seconds the printer takes to get ready, which whoever states the
     /// whole print's time adds; [`estimate`] does not.
     pub prepare_time: f64,
@@ -108,6 +112,7 @@ impl Default for Limits {
             tool_change_time: 0.0,
             load_time: 0.0,
             unload_time: 0.0,
+            hotend_change_time: None,
             prepare_time: 0.0,
             minimum_cruise_ratio: 0.5,
             elegoo: None,
@@ -164,6 +169,10 @@ impl Limits {
             tool_change_time: changing("machine_tool_change_time")?,
             load_time: changing("machine_load_filament_time")?,
             unload_time: changing("machine_unload_filament_time")?,
+            hotend_change_time: match settings.hotends_as_extruders()? {
+                true => Some(first("machine_switch_extruder_time")?),
+                false => None,
+            },
             prepare_time: first("machine_prepare_time")?,
             minimum_cruise_ratio: 0.5,
             elegoo: match settings

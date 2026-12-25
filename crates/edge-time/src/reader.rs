@@ -377,6 +377,11 @@ pub(crate) fn read<P: Planner>(
     let mut speed_factor = 1.0f64;
     // The filament in the nozzle; none before the first is picked.
     let mut tool: Option<usize> = None;
+    // Where a rack's hotends count as extruders: the hotend the next `T`
+    // goes to, as the file names it, the one in use, and what each holds.
+    let mut next_hotend: Option<usize> = None;
+    let mut in_use: Option<usize> = None;
+    let mut hotends: std::collections::BTreeMap<usize, usize> = Default::default();
     // Whether a Bambu Lab printer's bed levelling has been counted.
     let mut levelled = false;
     let mut lines = 0;
@@ -420,6 +425,10 @@ pub(crate) fn read<P: Planner>(
                 flushing = true;
             } else if comment.starts_with(" VFLUSH_END") {
                 flushing = false;
+            } else if comment.starts_with(" NOZZLE_CHANGE_START") {
+                // `; NOZZLE_CHANGE_START OF<f> NF<f> ON<n> NN<n>`.
+                next_hotend = (comment.split(" NN").nth(1))
+                    .and_then(|number| number.split_whitespace().next()?.parse().ok());
             } else if let Some(push) = comment.strip_prefix("VG1 ") {
                 let words: Vec<&str> = push.split_whitespace().collect();
                 let (length, feed) = (word(&words, 'E'), word(&words, 'F'));
@@ -700,7 +709,31 @@ pub(crate) fn read<P: Planner>(
                     .strip_prefix('T')
                     .and_then(|number| number.parse::<usize>().ok())
                     .filter(|picked| klipper || *picked <= 254);
-                if let Some(picked) = picked {
+                if let (Some(picked), Some(change)) = (picked, limits.hotend_change_time) {
+                    // Every hotend of the rack keeps its filament: another
+                    // one costs the swap, and loading only where it does not
+                    // hold the filament yet (`process_T`,
+                    // `hotend_as_extruder`). The reference does not book the
+                    // start's filament to its hotend where that is the
+                    // first, and loads it again at the change back to it.
+                    let hotend = next_hotend.take().unwrap_or(picked);
+                    if tool.replace(picked) != Some(picked) {
+                        let first = hotends.is_empty();
+                        let mut seconds = match in_use.replace(hotend) {
+                            Some(before) if before != hotend => change,
+                            _ => 0.0,
+                        };
+                        match hotends.insert(hotend, picked) {
+                            Some(before) if before == picked => {}
+                            Some(_) => seconds += limits.unload_time + limits.load_time,
+                            None => seconds += limits.load_time,
+                        }
+                        if !first {
+                            seconds += limits.tool_change_time;
+                        }
+                        planner.rest(line, seconds);
+                    }
+                } else if let Some(picked) = picked {
                     // The first pick loads a filament and is no change:
                     // nothing is in the nozzle to be unloaded (`process_T`,
                     // `first_selection`). Whichever filament it is: the

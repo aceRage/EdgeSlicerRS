@@ -144,19 +144,6 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    // Rack hotends taken one by one as extruders (Bambu Lab H3C): the
-    // pre-cooling, tool change and time estimate of GCode.cpp,
-    // PreCoolingInjector.cpp and GCodeProcessor.cpp. The reference also
-    // takes a printer of one extruder and more than one rack nozzle so
-    // (PrintConfig.cpp `hotend_as_extruder`); that is said by its rack
-    // settings. How far an idle hotend may cool there is
-    // `min_temperature_when_ec` (PreCoolingInjector.cpp l.948; 80 on the
-    // P3C's filaments); on an H2D the reference does not read it.
-    gate(
-        "handle_hotend_as_extruder",
-        Is("0"),
-        &["min_temperature_when_ec"],
-    ),
     // Support.
     // Stabilizers.cpp: read here only to keep vase mode and arranging
     // right; no stabilizer is built.
@@ -772,6 +759,10 @@ mod tests {
             "hotend_cooling_rate",
             "hotend_cooling_rate_on_rack",
             "hotend_heating_rate",
+            // How far an idle hotend of the H3C's rack may cool
+            // (PreCoolingInjector.cpp l.948; 80 on the P3C's filaments),
+            // said with enable_pre_heating there; an H2D does not read it.
+            "min_temperature_when_ec",
             "long_retractions_when_ec",
             "machine_switch_extruder_time",
             "master_extruder_id",
@@ -864,13 +855,7 @@ mod tests {
             "upward_compatible_machine",
         ];
         /// The prime / wipe tower: on hold, listed only.
-        pub const TOWER: &[&str] = &[
-            "filament_idle_travel_cooling_enabled",
-            "local_z_wipe_tower_purge_lines",
-            "prime_tower_feedrate_factor",
-            "prime_tower_tail_slowdown_volume",
-            "prime_tower_tail_speed_factor",
-        ];
+        pub const TOWER: &[&str] = &["local_z_wipe_tower_purge_lines"];
         /// Read by nothing in the reference either.
         pub const DEAD: &[&str] = &[
             "brim_ears",
@@ -894,17 +879,13 @@ mod tests {
     }
 
     /// Read by a stage and said where only partly followed: kept in the
-    /// table though a stage names them. `handle_hotend_as_extruder` is read
-    /// only to say Bambu's tower interface switch where the reference acts
-    /// on it (edge-tower `type1::interface_features_supported`); the rack
-    /// itself is not followed. The rack's nozzles and the filaments' rack
+    /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 15] = [
+    const PARTLY: [&str; 14] = [
         // Read to refuse a resin rim beside them (`crate::resin_rim`).
         "curved_tops_enabled",
         "stabilizer_supports",
-        "handle_hotend_as_extruder",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
         // said on a printer they are not.
         "extruder_rack_nozzle_diameter",
