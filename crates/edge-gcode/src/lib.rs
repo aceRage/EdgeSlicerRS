@@ -6840,7 +6840,7 @@ impl Writer<'_> {
         }
         let whole = (!wall.widths.is_empty()).then(|| path.clone());
         if !self.spiral_layer {
-            seam::clip_end(&mut path, s.seam_gap);
+            seam::clip_end(&mut path, gap_of(s, wall));
         }
         let Some(whole) = whole else {
             self.state.advance.whole = true;
@@ -7819,7 +7819,7 @@ impl Writer<'_> {
             None => fit_closed(self.settings, &wall.polygon.points, turned, wall.role)?,
         };
         fitted.start_at(seam);
-        fitted.clip_end(arc::tolerance(self.settings.seam_gap));
+        fitted.clip_end(arc::tolerance(gap_of(self.settings, wall)));
         (fitted.points.len() >= 2).then_some(fitted)
     }
 
@@ -11026,6 +11026,16 @@ fn wall_turned(s: &PrintSettings, wall: &ExtrusionLoop) -> bool {
         WallDirection::Clockwise => true,
     };
     wall.is_hole != clockwise
+}
+
+/// How far short of its start a wall stops: not at all along a resin well,
+/// "so the seam is no leak", which also closes both ends of a scarf (GCode.cpp
+/// `extrude_loop`, `well_wall`).
+fn gap_of(s: &PrintSettings, wall: &ExtrusionLoop) -> f64 {
+    match wall.no_seam_gap {
+        true => 0.0,
+        false => s.seam_gap,
+    }
 }
 
 /// Where something is kept, to know it by while its layer is written.

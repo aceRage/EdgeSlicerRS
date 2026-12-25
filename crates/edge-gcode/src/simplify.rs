@@ -321,6 +321,7 @@ mod tests {
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,
+            no_seam_gap: false,
             brick: Default::default(),
         }
     }

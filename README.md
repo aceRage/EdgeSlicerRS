@@ -518,19 +518,21 @@ Working:
   and project it opens); a note says so of a project that asks for it.
   `machine_prepare_time` counts in the time the
   print is said to take, not in the file's own figure, as there.
-- Resin rim (`resin_well_mode` at `lower_highest`, `resin_rim_layers`,
-  `resin_rim_wall_loops`; `edge_engine`'s
-  `resin_rim`): an object's last layers are walls alone, as many as asked
-  for, closed without a seam gap and with nothing between them, and the
-  layer under them is its top surface, with the shell under that, ironed
-  as a topmost layer is. Set on the plate or on an object. A rim that would
-  not hold (a hole or a step in it, a floor that hangs over, walls that
-  leave no opening, a top that is not solid) stops the slice with the
-  reference's message, which names the object. This is what the reference
-  had before its resin wells (ResinWells.cpp), which cut each flat top for
-  itself, leave out what cannot hold resin and may be set on a part: the
-  other modes, and what is set on a part, are not followed yet, and a note
-  says so. A project from before the mode keeps its rim, as there.
+- Resin wells (`resin_well_mode`, `resin_rim_layers`,
+  `resin_rim_wall_loops`; `edge_engine`'s `resin_wells`): flat tops are cut
+  down by a number of layers, all but a wall round each, for resin to be
+  poured in. The highest tops, those of the backdrop or all of them are
+  lowered, a recess the model has is sealed as it is, or a border is put up
+  round what stands on a backdrop; on the plate, an object, a part, a
+  modifier or a height range. The walls along a well are as many as asked
+  for and closed without a seam gap, the floor under it is solid and full
+  whatever the shells are, and is ironed as a topmost layer is. A top that is too narrow, slopes, is too thin
+  for a floor or drains through a hole is left out, and a warning counts
+  them; a plate that asks for wells and gets none is refused with the
+  reference's words. An object with wells is not contoured
+  (`zaa_enabled`) nor laid in offset layers, and says so; a vase has none.
+  On nozzles of two sizes the larger one's walls go by its own process,
+  where the wells are off unless an object or part sets them, as there.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -4584,23 +4586,23 @@ being split differently, not these walls. Not a port of the whole of
 - The check of a diagram that needs exact arithmetic
   (`is_voronoi_diagram_planar_angle`) is not here.
 
-### Resin rim
+### Resin wells
 
-`resin_rim_layers`, the reference at cff428bd5b (before it had resin wells)
-against this engine, a 20 mm cube with the 0.4 mm presets (`tools/make_fixture.py`):
+`resin_well_mode`, the reference at 6ebfe26d14 against this engine: small
+parts of boxes, 3 layers deep at 0.2 mm, compared by layer, tool and kind of
+line (length, filament, and how far the lines reach). A line is off when its
+length is off by more than 3 mm and either its filament by more than 3 % or
+its reach by more than 0.15 mm. The cube of 30 mm with its highest top
+lowered takes 1006.4 mm of filament in both.
 
-| Printer, walls, rim | Off by more than 0.3 mm, features by layer | Path, m |
-|---|---|---|
-| U1 and Centauri Carbon, classic and Arachne, 3 layers | none | 36.62 / 36.62 (U1, classic) |
-| Centauri Carbon, classic, 5 layers of 4 walls, `alternate_extra_wall` on, tops ironed | none | 44.55 / 44.55 |
-| U1, classic, 3 layers, `interface_shells` and one wall on tops, topmost ironed | none | 39.18 / 39.18 |
-| U1, two cubes, one with 6 layers of 3 walls, topmost ironed | none | 78.70 / 78.70 |
-| Centauri Carbon, 4 layers, supports, a scarf seam, denser fill below tops | none | 36.91 / 36.91 |
-| X1 Carbon, Arachne, 3 layers of 1 wall, solid fill ironed | 19, as many as without a rim | 60.73 / 60.72 |
-
-Twenty-two settings and shapes a rim may or may not stand on were refused
-or sliced alike, each with the same words. Not with layers merged for a
-second nozzle size, which is an error here.
+| Printer and parts | Slices | With lines off | Filament, off by at most |
+|---|---|---|---|
+| U1, every mode on a cube, steps, a top with a hole, a plaque with a letter in one and two filaments, a tray, an inlay, a bar, thin plates | 29, and 13 refused by both | none | 0.02 % |
+| U1, one setting more each: ironing, one wall on tops, fuzzy skin, a raft, both wall generators, Z contouring, offset layers, elephant foot, no top shell or density, locked zag, seam gap, scarf seam, compensations, supports, a prime tower and others | 52 | 4, all in internal bridges or fuzzy walls | 0.11 % |
+| U1, wells on one of two objects, a part, a modifier, a height range; two objects nested; by object; a vase | 12 | 1, an internal bridge | 0.02 % |
+| Centauri Carbon, X1 Carbon and H2D, five modes on four parts | 21 | none | 0.03 % |
+| U1 and H2D with a 0.8 and a 0.4 mm nozzle, layers of 0.2 mm, and of 0.1 and 0.12 mm in slabs | 46 | 7, in internal bridges and what lies beside them | 0.27 % |
+| U1, faces painted in a second filament or a mixed one, parts in a mixed one | 24, and 3 refused by both | none | 0.01 % |
 
 ### Fine detail
 

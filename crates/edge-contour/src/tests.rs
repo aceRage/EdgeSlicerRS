@@ -169,6 +169,7 @@ fn a_wall_loop_is_lowered_never_raised_and_comes_back_closed() {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        no_seam_gap: false,
         brick: Default::default(),
     }];
     let made = contour_layer(&mut loops, &mut [], &layer(1.6), &zaa(), &surface);

@@ -48,6 +48,8 @@ struct Standing {
     min: Point2,
     max: Point2,
     layers: usize,
+    /// Its walls stay in their layer.
+    flat: bool,
 }
 
 impl Standing {
@@ -61,7 +63,7 @@ impl Standing {
 }
 
 /// The objects `bodies` are parts of, cut at `planes`.
-fn standing(bodies: &[Body], planes: &[f64]) -> Vec<Standing> {
+fn standing(bodies: &[Body], planes: &[f64], flat: &dyn Fn(&Body) -> bool) -> Vec<Standing> {
     let mut found: Vec<(Option<usize>, Standing, f64)> = Vec::new();
     for body in bodies {
         let Some((min, max)) = body.solid.bounds() else {
@@ -90,6 +92,7 @@ fn standing(bodies: &[Body], planes: &[f64]) -> Vec<Standing> {
                     min,
                     max,
                     layers: 0,
+                    flat: flat(body),
                 },
                 top,
             )),
@@ -104,11 +107,13 @@ fn standing(bodies: &[Body], planes: &[f64]) -> Vec<Standing> {
 }
 
 /// Raises every other wall of the regions that ask for it. `settings` has
-/// each region's own, as `walls_by` has their walls, by layer.
+/// each region's own, as `walls_by` has their walls, by layer. Those of an
+/// object that `flat` says so of one of its bodies are left as they are.
 pub(crate) fn raise(
     settings: &[&Settings],
     bodies: &[Body],
     planes: &[f64],
+    flat: &dyn Fn(&Body) -> bool,
     walls_by: &mut [Vec<Perimeters>],
 ) -> Result<(), ConfigError> {
     let mut objects = Vec::new();
@@ -117,7 +122,7 @@ pub(crate) fn raise(
             continue;
         }
         if objects.is_empty() {
-            objects = standing(bodies, planes);
+            objects = standing(bodies, planes, flat);
         }
         for (index, walls) in layers.iter_mut().enumerate() {
             for wall in walls.loops.iter_mut().filter(|wall| wall.depth % 2 == 1) {
@@ -128,6 +133,9 @@ pub(crate) fn raise(
                 let own = (objects.iter())
                     .filter(|object| object.holds(*at))
                     .min_by_key(|object| object.area());
+                if own.is_some_and(|own| own.flat) {
+                    continue;
+                }
                 let count = own.map_or(planes.len(), |own| own.layers);
                 wall.brick = course(index, count);
             }
@@ -200,6 +208,7 @@ mod tests {
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,
+            no_seam_gap: false,
             brick: Brick::FLAT,
         };
         let loops = || vec![wall(0.0, 0), wall(0.0, 1), wall(20.0, 1), wall(20.0, 2)];
@@ -214,7 +223,8 @@ mod tests {
         let read = |text| Settings::from_json(text).unwrap();
         let (on, off) = (read(r#"{"offset_layers": "1"}"#), read("{}"));
         let mut walls = [layers(), layers()];
-        raise(&[&on, &off], &bodies, &planes, &mut walls).unwrap();
+        let none = |_: &Body| false;
+        raise(&[&on, &off], &bodies, &planes, &none, &mut walls).unwrap();
         for (index, layer) in walls[0].iter().enumerate() {
             let bricks: Vec<Brick> = layer.loops.iter().map(|wall| wall.brick).collect();
             let own = |count| match index < count {

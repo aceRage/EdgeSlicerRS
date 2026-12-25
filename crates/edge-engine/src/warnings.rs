@@ -10,6 +10,8 @@ use edge_geom::{Coord, ExPolygon, Point2, scaled, unscaled};
 use edge_perimeter::{Spot, Thin};
 use rayon::prelude::*;
 
+pub use crate::resin_wells::ResinWells;
+
 /// Less length than this in an object is not worth a word, in mm
 /// (`thin_feature_min_total_length`).
 const WORTH_SAYING: f64 = 5.0;
@@ -23,6 +25,12 @@ const INSET: f64 = 0.005;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Warning {
     Thin(ThinNotice),
+    /// What became of the resin wells the object called `name` asks for
+    /// (PrintObject.cpp `warn_resin_wells`).
+    ResinWells {
+        name: String,
+        wells: ResinWells,
+    },
     /// Support laid inside the object called `name` on so many layers, the
     /// lowest at `from` mm (`support_overlap::Report`).
     SupportInside {
@@ -161,6 +169,13 @@ impl Warning {
     pub fn said_in(&self, tr: &dyn Fn(&str) -> String) -> String {
         match self {
             Self::Thin(notice) => notice.said_in(tr),
+            Self::ResinWells { name, wells } => {
+                let said = wells.notice(tr).unwrap_or_default();
+                match name.is_empty() {
+                    true => said,
+                    false => format!("{name}: {said}"),
+                }
+            }
             Self::SupportInside { name, layers, from } => fill(
                 &tr(
                     "Object %1%: support overlaps the model on %2% layer(s) from a height of %3% mm. \
@@ -569,6 +584,11 @@ pub(crate) fn once_each(mut found: Vec<(usize, Warning)>) -> Vec<Warning> {
     });
     let mut said = std::collections::BTreeSet::new();
     (found.into_iter())
+        // Wells that all worked out are nothing to look at.
+        .filter(|(_, warning)| match warning {
+            Warning::ResinWells { wells, .. } => wells.notice(&|text| text.to_owned()).is_some(),
+            _ => true,
+        })
         .filter(|(object, warning)| said.insert((*object, warning.to_string())))
         .map(|(_, warning)| warning)
         .collect()

@@ -73,9 +73,14 @@ struct Square {
 
 impl Square {
     fn areas(&self, ironing: &Ironing) -> Vec<ExPolygon> {
+        self.areas_over(ironing, &[])
+    }
+
+    fn areas_over(&self, ironing: &Ironing, well_floors: &[ExPolygon]) -> Vec<ExPolygon> {
         let whole = [block(0.0, 0.0, 20.0, 20.0)];
         ironing_areas(
             &IronedLayer {
+                well_floors,
                 slices: &whole,
                 faces: &self.faces,
                 on_bed: self.on_bed,
@@ -438,6 +443,14 @@ fn topmost_irons_only_an_objects_last_layer() {
     // A top surface lower down is left alone.
     assert!(top(false).areas(&ironing("topmost")).is_empty());
     assert!((area(&top(true).areas(&ironing("topmost"))) - 19.6 * 19.6).abs() < 1e-6);
+    // But for the floor of a resin well, whose rim alone is the last.
+    let floor = [block(0.0, 0.0, 10.0, 20.0)];
+    let found = top(false).areas_over(&ironing("topmost"), &floor);
+    assert!(
+        (area(&found) - 9.8 * 19.6).abs() < 0.4 * 19.6,
+        "{}",
+        area(&found)
+    );
     // `top` takes both.
     assert!((area(&top(false).areas(&ironing("top"))) - 19.6 * 19.6).abs() < 1e-6);
 }
@@ -535,6 +548,7 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
             let faces = (share.to_vec(), Vec::new());
             ironing_areas(
                 &IronedLayer {
+                    well_floors: &[],
                     slices: share,
                     faces: &faces,
                     on_bed: false,
@@ -562,6 +576,7 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
     // An empty share irons nothing.
     let nothing = ironing_areas(
         &IronedLayer {
+            well_floors: &[],
             slices: &[],
             faces: &(Vec::new(), Vec::new()),
             on_bed: false,
@@ -591,6 +606,7 @@ fn each_surface_is_ironed_by_itself_where_asked() {
     let area = |surfaces: &[IronedSurface]| -> f64 {
         ironing_areas(
             &IronedLayer {
+                well_floors: &[],
                 slices: &whole,
                 faces: &faces,
                 on_bed: true,

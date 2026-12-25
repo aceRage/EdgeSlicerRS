@@ -487,6 +487,9 @@ pub struct IronedLayer<'a> {
     /// layer. The reference irons object by object, and `topmost` is the
     /// last layer of each; here a layer holds every object on the plate.
     pub ends_here: &'a dyn Fn(Point2) -> bool,
+    /// The floors of resin wells on it, which `topmost` irons on any layer
+    /// (`Layer::resin_well_floors`).
+    pub well_floors: &'a [ExPolygon],
 }
 
 /// The areas of a layer to iron, those of `surfaces` (Fill.cpp `make_ironing`, from "Create
@@ -528,16 +531,17 @@ pub fn ironing_areas(
         }
         IroningType::Top => areas.extend(top.iter().cloned()),
         // On an object's last layer everything it has faces up.
-        IroningType::Topmost => areas.extend(
-            top.iter()
-                .filter(|face| {
-                    face.contour
-                        .points
-                        .first()
-                        .is_some_and(|&point| (layer.ends_here)(point))
-                })
-                .cloned(),
-        ),
+        // Below that, the floors of resin wells alone.
+        IroningType::Topmost => {
+            let (last, below): (Vec<&ExPolygon>, Vec<&ExPolygon>) = top.iter().partition(|face| {
+                (face.contour.points.first()).is_some_and(|&point| (layer.ends_here)(point))
+            });
+            areas.extend(last.into_iter().cloned());
+            if !layer.well_floors.is_empty() {
+                let below: Vec<ExPolygon> = below.into_iter().cloned().collect();
+                areas.extend(edge_clip::intersection(&below, layer.well_floors)?);
+            }
+        }
         IroningType::Solid => {
             // "Check whether there is any non-solid hole in the regions."
             // An inside left empty (no density at all) is one too.

@@ -42,6 +42,7 @@ fn skirt(x0: f64, y0: f64, x1: f64, y1: f64, role: Role) -> ExtrusionLoop {
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,
+        no_seam_gap: false,
         polygon: rect(x0, y0, x1, y1),
         role,
         is_hole: false,

@@ -369,7 +369,6 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             let on = silent.off.first_on(value)?;
             Some(note(silent.key, on, silent.off))
         })
-        .chain(crate::resin_rim::note(settings))
         .chain(leveling_note(settings))
         .chain(scripts_note(settings))
         .chain(even_notes(settings, printing))
@@ -876,7 +875,7 @@ mod tests {
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
     const PARTLY: [&str; 14] = [
-        // Read to refuse a resin rim beside them (`crate::resin_rim`).
+        // Read to say that resin wells turn them off (`crate::resin_wells`).
         "curved_tops_enabled",
         "stabilizer_supports",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
