@@ -28,6 +28,7 @@ fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
     let points = [(x, y), (x + side, y), (x + side, y + side), (x, y + side)]
         .map(|(x, y)| Point2::from_mm(x, y));
     ExtrusionLoop {
+        starts: None,
         widths: Vec::new(),
         clockwise: false,
         circle_compensation: false,

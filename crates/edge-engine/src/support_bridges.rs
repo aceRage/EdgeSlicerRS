@@ -264,7 +264,7 @@ fn reaching(line: &[Point2], further: f64) -> Option<(Point2, Point2)> {
 }
 
 /// Whether a point lies on the region.
-fn holds(region: &ExPolygon, point: Point2) -> bool {
+pub(crate) fn holds(region: &ExPolygon, point: Point2) -> bool {
     let mut inside = false;
     for ring in region.rings() {
         let points = &ring.points;
@@ -308,6 +308,7 @@ mod tests {
     fn wall(points: &[(f64, f64)]) -> Perimeters {
         Perimeters {
             loops: vec![ExtrusionLoop {
+                starts: None,
                 polygon: ring(points),
                 role: Role::ExternalPerimeter,
                 is_hole: false,

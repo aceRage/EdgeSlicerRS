@@ -173,13 +173,13 @@ fn read_object(
             let mut used: Vec<usize> = (own.volumes.iter())
                 .filter(|volume| volume.kind == crate::PartKind::Normal)
                 .flat_map(|volume| {
-                    crate::features::Features::of_part(
+                    let features = crate::features::Features::of_part(
                         plate.settings,
                         (own.filament, &own.settings),
                         (volume.filament, &volume.settings),
                     )
-                    .within(crate::mixed::numbers(plate.settings))
-                    .used()
+                    .within(crate::mixed::numbers(plate.settings));
+                    crate::mixed::used_in(plate.settings, &features)
                 })
                 .collect();
             used.sort_unstable();

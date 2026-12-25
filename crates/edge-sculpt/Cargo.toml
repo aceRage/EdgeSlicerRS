@@ -1,0 +1,13 @@
+[package]
+name = "edge-sculpt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+edge-measure.workspace = true
+edge-mesh.workspace = true
+
+[lints]
+workspace = true

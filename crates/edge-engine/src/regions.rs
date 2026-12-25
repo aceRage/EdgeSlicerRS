@@ -858,6 +858,20 @@ pub(crate) struct Region {
     /// Which of a layer's thinner ones in its filament it is, where it is what
     /// [`Regions::taken_out`] of a layer is laid thinner.
     thinner: Option<usize>,
+    /// The part it is of, where a picture is laid on it: each part has it its
+    /// own way (`crate::picture`).
+    pictured: Option<OnPart>,
+}
+
+/// A part a picture may be laid on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OnPart {
+    /// The object and the part of it, by their places among those with
+    /// settings of their own.
+    pub(crate) part: (usize, usize),
+    /// The filament it is given, or painted in, for what the picture leaves
+    /// bare: its walls' own is the picture's.
+    pub(crate) base: usize,
 }
 
 /// Every region of a plate with settings of its own, by key from
@@ -881,6 +895,10 @@ pub(crate) struct Regions {
     /// Those of them whose layers are laid as thinner ones, which each object
     /// has by its own layers (`crate::sublayers`).
     split: BTreeSet<usize>,
+    /// Those of them that are laid by a picture, and whether one is painted
+    /// with, which then lies on each part its own way wherever that is.
+    pictures: BTreeSet<usize>,
+    pictures_painted: bool,
 }
 
 /// The plate's settings with `pairs` laid over them, each kept a list
@@ -971,7 +989,21 @@ impl Regions {
         overrides: &BTreeMap<String, String>,
         object: Option<usize>,
     ) -> usize {
-        self.key_of(plate, filament, overrides, object, false)
+        self.key_of(plate, filament, overrides, object, false, None)
+    }
+
+    /// As [`Self::key_in`], for a part of an object (their places among those
+    /// with settings of their own), which has a region to itself where a
+    /// picture is laid on it.
+    pub(crate) fn key_for(
+        &mut self,
+        plate: &Settings,
+        filament: usize,
+        overrides: &BTreeMap<String, String>,
+        object: Option<usize>,
+        part: Option<OnPart>,
+    ) -> usize {
+        self.key_of(plate, filament, overrides, object, false, part)
     }
 
     fn key_of(
@@ -981,12 +1013,18 @@ impl Regions {
         overrides: &BTreeMap<String, String>,
         object: Option<usize>,
         painted: bool,
+        part: Option<OnPart>,
     ) -> usize {
+        let features = Features::of(filament, overrides);
+        let pictured = part.filter(|_| {
+            let own = [features.outer_wall(), features.solid];
+            self.pictures_painted || own.iter().any(|own| self.pictures.contains(own))
+        });
         let home = object.filter(|_| self.apart);
         let mixed = self.mixed.row(filament).map(|_| filament);
         // Lines in a mixed filament are worked out for the nozzle of the
         // first of those it is made of.
-        let features = Features::of(filament, overrides).each(|own| self.first_of(own));
+        let features = features.each(|own| self.first_of(own));
         let filament = self.first_of(filament);
         let nozzle = match self.nozzle.is_empty() {
             true => Default::default(),
@@ -998,6 +1036,7 @@ impl Regions {
             && home.is_none()
             && mixed.is_none()
             && !painted
+            && pictured.is_none()
         {
             return filament;
         }
@@ -1007,6 +1046,7 @@ impl Regions {
                 && region.mixed == mixed
                 && region.home == home
                 && region.painted == painted
+                && region.pictured == pictured
                 && region.overrides == *overrides
         }) {
             return BASE + at;
@@ -1024,6 +1064,7 @@ impl Regions {
             mixed,
             painted,
             thinner: None,
+            pictured,
         });
         BASE + self.own.len() - 1
     }
@@ -1066,7 +1107,11 @@ impl Regions {
     pub(crate) fn features(&self, key: usize) -> Features {
         match self.own(key) {
             Some(region) => {
-                Features::of(region.mixed.unwrap_or(region.filament), &region.overrides)
+                let own = Features::of(region.mixed.unwrap_or(region.filament), &region.overrides);
+                match region.pictured {
+                    Some(on) => own.given_as(on.base),
+                    None => own,
+                }
             }
             None => Features::all_in(key),
         }
@@ -1076,7 +1121,8 @@ impl Regions {
     pub(crate) fn laid(&self, key: usize) -> Features {
         let features = self.features(key);
         match self.own(key) {
-            Some(region) => features.laid_by(&region.settings),
+            Some(region) => (features.laid_by(&region.settings))
+                .beside_a_picture(|own| self.pictures.contains(&own)),
             None => features,
         }
     }
@@ -1134,6 +1180,18 @@ impl Regions {
     /// any region is made.
     pub(crate) fn set_split(&mut self, numbers: BTreeSet<usize>) {
         self.split = numbers;
+    }
+
+    /// Which mixed filaments are laid by a picture, `painted` being those that
+    /// are painted with, before any region is made.
+    pub(crate) fn set_pictures(&mut self, numbers: BTreeSet<usize>, painted: &[usize]) {
+        self.pictures_painted = painted.iter().any(|number| numbers.contains(number));
+        self.pictures = numbers;
+    }
+
+    /// The part a picture is laid on in region `key`.
+    pub(crate) fn pictured(&self, key: usize) -> Option<OnPart> {
+        self.own(key).and_then(|region| region.pictured)
     }
 
     /// The loaded filament the lines of `filament` are worked out for: itself,
@@ -1194,14 +1252,34 @@ impl Regions {
     /// Whether two regions' lines may be laid as one as far as mixed filaments
     /// go: not those of two objects where one is in a gradient or in thinner
     /// layers, whose turns go by its own object's (`crate::mixed::Turns::over`,
-    /// `crate::sublayers`), nor what is painted in one and what is not.
+    /// `crate::sublayers`), nor what is painted in one and what is not, nor
+    /// those of two parts where one has a picture, which lies on each its own
+    /// way.
     pub(crate) fn turn_alike(&self, a: usize, b: usize) -> bool {
+        self.pictured(a) == self.pictured(b) && self.walls_turn_alike(a, b)
+    }
+
+    /// The same of their walls, which one picture lies on whatever the part is
+    /// painted in under it.
+    fn walls_turn_alike(&self, a: usize, b: usize) -> bool {
+        let part = |key: usize| self.pictured(key).map(|on| on.part);
         let gradient = |key: usize| {
             (self.features(key).used().iter())
                 .any(|filament| self.mixed.is_gradient(*filament) || self.split.contains(filament))
         };
         self.is_painted(a) == self.is_painted(b)
+            && part(a) == part(b)
             && (self.home(a) == self.home(b) || !(gradient(a) || gradient(b)))
+    }
+
+    /// Whether one picture lies on the solid fill of both regions, which may
+    /// be painted in different filaments under it.
+    pub(crate) fn one_picture_on_solid(&self, a: usize, b: usize) -> bool {
+        let solid = self.laid(a).solid;
+        self.pictures.contains(&solid)
+            && solid == self.laid(b).solid
+            && self.pictured(a).is_some()
+            && self.walls_turn_alike(a, b)
     }
 
     /// Whether filaments print with settings of their nozzle's own.
@@ -1233,7 +1311,11 @@ impl Regions {
         let mut overrides = self.overrides(key);
         Features::all_in(filament).store(&mut overrides);
         let home = self.home(key);
-        let made = self.key_in(plate, filament, &overrides, home);
+        let part = self.pictured(key).map(|on| OnPart {
+            base: filament,
+            ..on
+        });
+        let made = self.key_for(plate, filament, &overrides, home, part);
         if let Some(homes) = self.homes.get(&key).cloned() {
             self.homes.entry(made).or_default().extend(homes);
         }
@@ -1258,12 +1340,14 @@ impl Regions {
             return key;
         }
         let mut overrides = self.overrides(key);
-        let features = self.features(key).painted(colour, own_sparse);
+        let features =
+            (self.features(key)).painted(colour, own_sparse, |own| self.pictures.contains(&own));
         features.store(&mut overrides);
         let home = self.home(key);
         // What is laid in thinner layers is not one with a part in the same.
         let splits = self.split.contains(&colour);
-        let made = self.key_of(plate, colour, &overrides, home, splits);
+        let part = self.pictured(key).map(|on| OnPart { base: colour, ..on });
+        let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
         if let Some(homes) = self.homes.get(&key).cloned() {
             self.homes.entry(made).or_default().extend(homes);
         }
@@ -1999,7 +2083,7 @@ pub(crate) fn wall_groups(
         let (own, other) = (regions.features(keys[a]), regions.features(keys[b]));
         used[a] == used[b]
             && loops(a) == loops(b)
-            && regions.turn_alike(keys[a], keys[b])
+            && regions.walls_turn_alike(keys[a], keys[b])
             && own.outer_wall() == other.outer_wall()
             && (regions.share_an_object(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
@@ -2171,9 +2255,10 @@ pub(crate) fn lay_over_parts(
     let count = crate::mixed::numbers(plate);
     let told_from = regions.told_from(plate).into_owned();
     for (at, object) in own.iter().enumerate() {
-        let modifiers: Vec<&crate::OwnVolume> = (object.volumes.iter())
-            .filter(|volume| volume.kind == PartKind::Modifier)
+        let modifiers: Vec<(usize, &crate::OwnVolume)> = (object.volumes.iter().enumerate())
+            .filter(|(_, volume)| volume.kind == PartKind::Modifier)
             .collect();
+        let first = (bodies.iter().filter_map(|body| body.part)).find(|(of, _)| *of == at);
         if modifiers.is_empty() && object.ranges.is_empty() {
             continue;
         }
@@ -2208,7 +2293,14 @@ pub(crate) fn lay_over_parts(
                 let features = features.within(count);
                 features.store(&mut overrides);
                 let home = regions.home(*key);
-                let child = regions.key_in(plate, features.wall, &overrides, home);
+                // A range that brings the picture itself has it on the first of
+                // the object's parts.
+                let part = regions.pictured(*key).map(|on| on.part).or(first);
+                let on = part.map(|part| OnPart {
+                    part,
+                    base: features.given(),
+                });
+                let child = regions.key_for(plate, features.wall, &overrides, home, on);
                 becomes.insert(*key, child);
                 range_children.insert(child);
             }
@@ -2219,7 +2311,7 @@ pub(crate) fn lay_over_parts(
             });
         }
         met.extend(range_children);
-        for modifier in &modifiers {
+        for &(modifier_at, modifier) in &modifiers {
             note_set(
                 set,
                 plate,
@@ -2238,7 +2330,23 @@ pub(crate) fn lay_over_parts(
                 let features = features.within(count);
                 features.store(&mut overrides);
                 let home = regions.home(*key);
-                becomes.insert(*key, regions.key_in(plate, features.wall, &overrides, home));
+                // A modifier that brings the picture itself has it on its own
+                // mesh; one that only changes something else leaves it as it
+                // lies on the part, where the reference goes over to the
+                // modifier's box all the same (`wall_owning_volume`).
+                let brings = crate::features::KEYS[1..]
+                    .iter()
+                    .any(|name| (modifier.settings.iter()).any(|(key, _)| key == name));
+                let part = regions.pictured(*key).map(|on| on.part);
+                let part = part.filter(|_| !brings).or(Some((at, modifier_at)));
+                let on = part.map(|part| OnPart {
+                    part,
+                    base: features.given(),
+                });
+                becomes.insert(
+                    *key,
+                    regions.key_for(plate, features.wall, &overrides, home, on),
+                );
             }
             met.extend(becomes.values().copied());
             let cut = match &modifier.cut {
@@ -2671,6 +2779,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let mut volumes = vec![OwnVolume {
+            placed: None,
             kind: PartKind::Normal,
             name: "cube".into(),
             filament: Some(1),
@@ -2680,6 +2789,7 @@ pub(crate) mod tests {
         }];
         volumes.extend(extra);
         let loaded = Loaded {
+            pictures: Default::default(),
             bodies: vec![
                 edge_3mf::Body {
                     solid: cube(0.0),
@@ -2754,6 +2864,7 @@ pub(crate) mod tests {
             negative_cut: None,
         };
         let loaded = Loaded {
+            pictures: Default::default(),
             bodies: vec![body(0.0, 0), body(15.0, 1)],
             painted: Vec::new(),
             fuzzy_painted: Vec::new(),
@@ -4408,6 +4519,7 @@ pub(crate) mod tests {
     /// A box from `low` to `high` as a modifier setting `settings`.
     fn modifier(low: [f32; 3], high: [f32; 3], settings: &[(&str, &str)]) -> OwnVolume {
         OwnVolume {
+            placed: None,
             kind: PartKind::Modifier,
             name: "box".into(),
             filament: None,

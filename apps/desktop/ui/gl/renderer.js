@@ -170,6 +170,26 @@
       return { vao, buffer, count, bytes: data.byteLength, box };
     }
 
+    // Another mesh with the same triangles, to be changed.
+    copyOf(mesh) {
+      const gl = this.gl;
+      const made = this.mesh(new ArrayBuffer(mesh.bytes), mesh.count, mesh.box);
+      gl.bindBuffer(gl.COPY_READ_BUFFER, mesh.buffer);
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, made.buffer);
+      gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, mesh.bytes);
+      gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
+      return made;
+    }
+
+    // Puts bytes over those of a mesh; nothing past its end.
+    overwrite(mesh, at, data) {
+      const gl = this.gl;
+      if (at + data.byteLength > mesh.bytes) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, at, data);
+    }
+
     // A mesh from triangles given as points [x, y, z] with a normal each:
     // [[point, normal], ...], three to a triangle.
     meshFromPoints(points) {

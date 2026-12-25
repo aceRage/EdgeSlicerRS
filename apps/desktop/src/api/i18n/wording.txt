@@ -1116,6 +1116,47 @@ SVG file is too large to be loaded (limit %1% MB) (%2%).	GUI/Gizmos/GLGizmoSVG.c
 SVG file is too complex to be loaded, it has too many shapes or points (%1%). Simplify it in a vector editor and try again.	GUI/Gizmos/GLGizmoSVG.cpp:564
 Wrap the shape onto the curved surface under it. As a part it stands Depth out of the surface.	GUI/Gizmos/GLGizmoSVG.cpp:2490
 Wrap the shape onto the curved surface under it. As a modifier or cut it reaches Depth into the object, following the surface (a modifier on another filament colours the surface it covers).	GUI/Gizmos/GLGizmoSVG.cpp:2491
+# "Apply image fill" (src/api/image_fill.rs, ui/image-fill.js).
+This image could not be read.	GUI/ImageFillDialog.cpp:367
+(none)	GUI/ImageFillDialog.cpp:92
+The whole part	GUI/ImageFillDialog.cpp:167
+Only where filament %1% is painted	GUI/ImageFillDialog.cpp:169
+Image fill applied: %1% facets, %2% filaments.	GUI/Plater.cpp:33798
+Tick at least one filament.	GUI/ImageFillDialog.cpp:628
+Choose an image, or pick a gradient.	GUI/ImageFillDialog.cpp:630
+%1% filaments in use\n%2% facets at most (subdivision level %3%)	GUI/ImageFillDialog.cpp:633
+Apply image fill	GUI/ImageFillDialog.cpp:61
+Image file	GUI/ImageFillDialog.cpp:83
+Gradient, two colours	GUI/ImageFillDialog.cpp:84
+Gradient, three colours	GUI/ImageFillDialog.cpp:85
+Choose image...	GUI/ImageFillDialog.cpp:91
+Projection	GUI/ImageFillDialog.cpp:111
+Flat, along an axis	GUI/ImageFillDialog.cpp:99
+Wrapped around an axis	GUI/ImageFillDialog.cpp:100
+On all six sides (box)	GUI/ImageFillDialog.cpp:103
+Axis	GUI/ImageFillDialog.cpp:119
+Faces	GUI/ImageFillDialog.cpp:136
+Only the faces it points at	GUI/ImageFillDialog.cpp:126
+Project through (both sides)	GUI/ImageFillDialog.cpp:127
+From the negative side of the axis	GUI/ImageFillDialog.cpp:138
+Mirror so it reads from outside (box)	GUI/ImageFillDialog.cpp:145
+Offset (%)	GUI/ImageFillDialog.cpp:222
+How much of the part the picture covers: 100 % fills the part's box along the image.	GUI/ImageFillDialog.cpp:219
+Scale (%)	GUI/ImageFillDialog.cpp:225
+Keep proportions	GUI/ImageFillDialog.cpp:231
+Repeat	GUI/ImageFillDialog.cpp:235
+Filaments the image may use	GUI/ImageFillDialog.cpp:181
+Apply to	GUI/ImageFillDialog.cpp:178
+Detail (mm)	GUI/ImageFillDialog.cpp:201
+How small a facet the image is allowed to decide, in millimetres. Smaller means more detail and more triangles. 0 keeps the model's own triangles.	GUI/ImageFillDialog.cpp:199
+Nozzle-resolution colour	GUI/ImageFillDialog.cpp:248
+Side walls	GUI/ImageFillDialog.cpp:251
+Side wall method	GUI/ImageFillDialog.cpp:281
+Colour runs along each layer	GUI/ImageFillDialog.cpp:268
+Layer stripes (experimental)	GUI/ImageFillDialog.cpp:269
+Stripe width swing (%)	GUI/ImageFillDialog.cpp:287
+Apply image fill...	GUI/GUI_Factories.cpp:3366
+Put an image or a gradient on this part, printed with the filaments you allow	GUI/GUI_Factories.cpp:3366
 
 # "Texture displacement" (src/api/texture.rs, ui/texture.js).
 Could not load the selected texture.	GUI/Gizmos/GLGizmoTextureDisplacement.cpp:3638
@@ -1211,6 +1252,48 @@ That selection contains an edge shared by more than two faces, which cannot be b
 Those edges are too flat to bevel.	GUI/Gizmos/GLGizmoEdit.cpp:97
 The width does not fit anywhere on this selection. Try a smaller value.	GUI/Gizmos/GLGizmoEdit.cpp:96
 The bevel did not produce a valid solid, so nothing was changed. Try a smaller width or fewer segments.	GUI/Gizmos/GLGizmoEdit.cpp:99
+%1% triangles	GUI/Gizmos/GLGizmoSculpt.cpp:1379
+Brush size: move the mouse, click to keep it, Esc to cancel	GUI/Gizmos/GLGizmoSculpt.cpp:80
+Clay Strips	GUI/Gizmos/GLGizmoSculpt.cpp:67
+Clay height	GUI/Gizmos/GLGizmoSculpt.cpp:95
+Clear mask	GUI/Gizmos/GLGizmoSculpt.cpp:96
+Crease	GUI/Gizmos/GLGizmoSculpt.cpp:63
+Ctrl held: the brush is inverted	GUI/Gizmos/GLGizmoSculpt.cpp:82
+Deflate	GUI/Gizmos/GLGizmoSculpt.cpp:60
+F, then move the mouse: brush size	GUI/Gizmos/GLGizmoSculpt.cpp:78
+F, then move the mouse: strength	GUI/Gizmos/GLGizmoSculpt.cpp:79
+Flatten	GUI/Gizmos/GLGizmoSculpt.cpp:62
+Grab	GUI/Gizmos/GLGizmoSculpt.cpp:58
+Inflate	GUI/Gizmos/GLGizmoSculpt.cpp:59
+Keys 1-9, 0 and - pick a brush while this gizmo is open.	GUI/Gizmos/GLGizmoSculpt.cpp:98
+Mask	GUI/Gizmos/GLGizmoSculpt.cpp:68
+Mask strength	GUI/Gizmos/GLGizmoSculpt.cpp:94
+Mesh is fine enough for this brush.	GUI/Gizmos/GLGizmoSculpt.cpp:86
+Nudge	GUI/Gizmos/GLGizmoSculpt.cpp:65
+Paint over the part to protect it from every brush. Ctrl paints the protection off again. The mask lasts for this gizmo session only.	GUI/Gizmos/GLGizmoSculpt.cpp:97
+Pinch	GUI/Gizmos/GLGizmoSculpt.cpp:64
+Preserve volume (Taubin)	GUI/Gizmos/GLGizmoSculpt.cpp:73
+Protect bed contact	GUI/Gizmos/GLGizmoSculpt.cpp:89
+Protect sharp edges	GUI/Gizmos/GLGizmoSculpt.cpp:92
+Protects the flat area touching the bed: those vertices never move, and Subdivide keeps them at the same height. A filleted or rounded bottom edge is not flat, so it is not protected.	GUI/Gizmos/GLGizmoSculpt.cpp:91
+Sculpt	GUI/Gizmos/GLGizmoSculpt.cpp:75
+Sculpting keeps painted supports, seams, colours and fuzzy skin.	GUI/Gizmos/GLGizmoSculpt.cpp:88
+Select a single part to sculpt it.	GUI/Gizmos/GLGizmoSculpt.cpp:87
+Smooth falloff	GUI/Gizmos/GLGizmoSculpt.cpp:72
+Snake Hook	GUI/Gizmos/GLGizmoSculpt.cpp:66
+Strength: move the mouse, click to keep it, Esc to cancel	GUI/Gizmos/GLGizmoSculpt.cpp:81
+Subdivide to %1% triangles	GUI/Gizmos/GLGizmoSculpt.cpp:1412
+Subdividing would exceed %1% triangles.	GUI/Gizmos/GLGizmoSculpt.cpp:1404
+The mesh here is too coarse for this brush size.	GUI/Gizmos/GLGizmoSculpt.cpp:84
+This part has no flat area resting on the bed, so there is nothing to protect.	GUI/Gizmos/GLGizmoSculpt.cpp:90
+Sculpt Gizmo	GUI/KBShortcutsDialog.cpp:295
+Sculpt: apply the brush	GUI/KBShortcutsDialog.cpp:287
+Sculpt: adjust brush size	GUI/KBShortcutsDialog.cpp:288
+Sculpt: adjust brush size - then move the mouse, click or Enter to keep it, Esc to cancel	GUI/KBShortcutsDialog.cpp:289
+Sculpt: adjust strength - then move the mouse, click or Enter to keep it, Esc to cancel	GUI/KBShortcutsDialog.cpp:290
+Sculpt: hold to invert the brush (Inflate/Deflate, Flatten/Fill, Crease/Ridge)	GUI/KBShortcutsDialog.cpp:291
+Sculpt: hold to invert the brush	GUI/KBShortcutsDialog.cpp:292
+Sculpt: cancel the stroke or the brush-size adjustment	GUI/KBShortcutsDialog.cpp:293
 
 [own]
 # This app's own words on the static page, with no counterpart in the

@@ -462,6 +462,7 @@ mod tests {
 
     fn brim_loop(points: Vec<Point2>) -> ExtrusionLoop {
         ExtrusionLoop {
+            starts: None,
             polygon: Polygon { points },
             role: Role::Brim,
             is_hole: false,

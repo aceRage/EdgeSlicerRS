@@ -91,6 +91,7 @@ mod tests {
             triangle.map(|[x, y, z]| [x, y, if z == 2.0 && x == 12.0 { z + rise } else { z }])
         });
         let loaded = Loaded {
+            pictures: Default::default(),
             bodies: vec![edge_3mf::Body {
                 solid: Mesh::from_triangle_soup(soup),
                 negative: None,

@@ -1428,9 +1428,9 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 row(K(plain("L")), "Gizmo SLA support points", true),
                 row(K(plain("P")), "Gizmo FDM paint-on seam", true),
                 row(K(plain("T")), "Gizmo text emboss/engrave", true),
-                row(K(plain("U")), "Gizmo measure", false),
-                row(K(plain("Y")), "Gizmo assemble", false),
-                row(K(plain("E")), "Gizmo brim ears", false),
+                row(K(plain("U")), "Gizmo measure", true),
+                row(K(plain("Y")), "Gizmo assemble", true),
+                row(K(plain("E")), "Gizmo brim ears", true),
                 row(K(plain("I")), "Zoom in", true),
                 row(K(plain("O")), "Zoom out", true),
                 row(Words("Tab"), "Switch between Prepare/Preview", true),
@@ -1450,6 +1450,35 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 row(
                     Alt("Mouse wheel"),
                     "Support/Color Painting: adjust section position",
+                    true,
+                ),
+            ],
+        ),
+        // While "Sculpt" is open (sculpting.js).
+        (
+            "Sculpt Gizmo",
+            vec![
+                row(Words("Left mouse button"), "Sculpt: apply the brush", true),
+                row(Command("Mouse wheel"), "Sculpt: adjust brush size", true),
+                row(
+                    K(plain("F")),
+                    "Sculpt: adjust brush size - then move the mouse, click or Enter to keep it, Esc to cancel",
+                    true,
+                ),
+                row(
+                    Shift("F"),
+                    "Sculpt: adjust strength - then move the mouse, click or Enter to keep it, Esc to cancel",
+                    true,
+                ),
+                row(
+                    Command(""),
+                    "Sculpt: hold to invert the brush (Inflate/Deflate, Flatten/Fill, Crease/Ridge)",
+                    true,
+                ),
+                row(Shift(""), "Sculpt: hold to invert the brush", true),
+                row(
+                    Words("Esc"),
+                    "Sculpt: cancel the stroke or the brush-size adjustment",
                     true,
                 ),
             ],

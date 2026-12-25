@@ -1345,6 +1345,7 @@ pub fn arachne(
                         widths.clear();
                     }
                     let made = ExtrusionLoop {
+                        starts: None,
                         polygon,
                         role,
                         is_hole,
@@ -1823,6 +1824,7 @@ fn push_loops(loops: &mut Vec<ExtrusionLoop>, shells: &[ExPolygon], depth: usize
         .map(|hole| (hole, true));
     for (polygon, is_hole) in contours.chain(holes) {
         loops.push(ExtrusionLoop {
+            starts: None,
             widths: Vec::new(),
             clockwise: false,
             circle_compensation: false,

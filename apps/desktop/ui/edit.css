@@ -130,10 +130,11 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 #ears-panel .paint-foot button { white-space: nowrap; }
 .ears-box { padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
 
-/* ---- "Measure" and "Assemble" (measure.js), "Edit" (shaping.js) ---- */
+/* ---- "Measure" and "Assemble" (measure.js), "Edit" (shaping.js),
+   "Sculpt" (sculpting.js) ---- */
 
 /* At the side: what is measured is in the middle. */
-#measure-panel, #shape-panel { left: auto; margin-inline: 0; }
+#measure-panel, #shape-panel, #sculpt-panel { left: auto; margin-inline: 0; }
 .measure-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-s); }
 .measure-row > .edit-label { flex: 0 0 108px; }
 .measure-row > select { flex: 1; min-width: 0; }
@@ -151,6 +152,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 #measure-panel .paint-foot { flex-wrap: wrap; justify-content: flex-start; }
 #measure-panel .paint-foot button { white-space: nowrap; }
 .measure-label { transform: translate(-50%, -150%); padding: 1px 6px; font: var(--size-small) var(--font-mono); white-space: nowrap; pointer-events: none; }
+.edit-check.dim { opacity: .5; }
 .measure-copied { position: fixed; left: -999px; }
 
 /* ---- a generic shape's dimensions (shapes.js) ---- */
@@ -477,3 +479,21 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .obj-row.pattern { grid-template-columns: minmax(0, 1fr); }
 .obj-row.pattern .obj-name { font-size: var(--size-label); }
 .obj-row.pattern .warned .obj-label { color: var(--warn); }
+
+/* ---- "Apply image fill" (image-fill.js) ---- */
+
+.fill-image-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+.fill-image-dialog [hidden] { display: none; }
+.fill-image-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-3) 24px; align-items: start; }
+.fill-image-set { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.fill-image-set h3 { margin: var(--space-2) 0 0; }
+.fill-image-row, dialog label.fill-image-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: var(--space-2); }
+.fill-image-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.fill-image-row > span:first-child { color: var(--text-2); font-size: var(--size-label); }
+.fill-image-file { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.fill-image-file button { flex: none; }
+#fill-image-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fill-image-preview { width: 160px; height: 160px; border-radius: var(--radius-m); background: var(--surface-well); outline: 1px solid var(--line-swatch); outline-offset: -1px; image-rendering: pixelated; }
+.fill-image-preview.empty { opacity: 0.35; }
+.fill-image-filaments .swatch { width: 14px; height: 14px; }
+.fill-image-filaments { display: flex; flex-direction: column; gap: var(--space-1); max-height: 160px; overflow-y: auto; }

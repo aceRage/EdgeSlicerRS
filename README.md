@@ -34,6 +34,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-svg` | An SVG drawing as flat shapes, as the reference's reader and embosser make them (nanosvg.h, NSVGUtils.cpp): shapes with their transforms and styles, fills by the drawing's rule, strokes with joins, ends and dashes, and what of it is not made as drawn. A reader of its own, bounded in size, shapes and points; nothing in a file is run or fetched |
 | `crates/edge-measure` | What can be picked on a mesh and measured, and how one part is put to another, as the reference's Measure and Assemble tools do it (Measure.cpp, UltraFitGeometry.hpp): corners, edges, circles, flat faces and curved patches; distances and angles between them; and the turns and moves that lay a face on a face, with the roll that fits their outlines |
 | `crates/edge-edit` | A part's mesh edited by its faces and edges, as the reference's Edit tool does (MeshEdit.cpp): the flat or gently curved face a triangle is of, the chain an edge is of, a face pushed or pulled, and a chain cut or rounded. The reference sews strips and corner patches into the surface; here one body is laid along the chain and taken off by the exact boolean, or put to the part in an inside corner, which the reference leaves alone |
+| `crates/edge-sculpt` | A part's mesh shaped by a brush, as the reference's Sculpt tool does (MeshSculpt.cpp): eleven brushes, what no brush moves (the area on the bed, sharp edges, a painted mask), and each triangle cut in four |
 | `crates/edge-texture` | Relief from images, as the reference's Texture displacement bakes it (TextureDisplacement.cpp, TextureBake/): the painted surface cut finely enough, each corner moved out by how bright the layers' images are there, and the triangles it can do without taken away again. Images laid from three sides, round a cylinder or round a sphere, tiled, turned, blended; a reader and writer of its own for the height images (PNG), bounded in size |
 | `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts, with the reference's functions (`one_of`, `digits`, `random`, `interpolate_table` …), lists and regular expressions |
 | `crates/edge-time` | How long a G-code file takes, with acceleration: the file is read as a printer reads it and planned as the reference's estimator plans, or as Klipper does |
@@ -1102,10 +1103,39 @@ Working:
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
   nozzles of two sizes. Not done yet, and said in a note: thinner layers of
   either kind object by object, on printers with several nozzles for a filament
-  or with contoured surfaces, pictures, component bias, surface indentation,
-  and supports in turns. The desktop app lists them under the loaded filaments,
+  or with contoured surfaces, component bias, surface indentation, and
+  supports in turns. The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
+
+- Pictures printed with the filaments at hand
+  (`crates/edge-engine/src/picture.rs`, ImageFill.cpp, ImageRowWalls.cpp): a
+  mixed filament that is laid by a picture of the project cuts the lines of a
+  part's top surfaces (and their ironing), its walls, or both, where the
+  picture changes, and gives each piece the filament nearest in colour, what
+  that is off by carried on along the line. The picture lies flat, round the
+  part or on its six sides, from the box and the turn the part was given it
+  with (`image_fill_params`), and each copy has it its own way. A wall is cut
+  from where its seam would be, the first wall inside backs the outer one, and
+  what the picture leaves bare is in the part's own filament. The pieces count
+  as lines of their filaments from there on: the order of tools, the prime
+  tower, flushing, amounts and time follow. A picture is a PNG file of 8 bits
+  a channel, at most 64 MB and 50 million pixels; what is wrong with one is
+  said in a note and the part printed without. Not as the reference: a line
+  keeps to the picture however often it changes (there each run is measured
+  without the gap before it, so that a long line drifts off); a hole's wall
+  faces the axis of a picture wrapped round the part, and is bare; over a raft
+  the picture stays where it is on the part; each part has the picture its own
+  way, not as the first in the same mix; a top that is not in the picture is
+  in the part's filament, not in whichever has the turn; and scaled parts are
+  measured as they are printed. A part that is painted in bits under its
+  picture is walled and filled as one. The desktop app puts a picture or a
+  gradient on an object or a part ("Apply image fill...",
+  `crates/edge-engine/src/image_fill.rs`, ImageFillDialog.cpp): it paints the
+  part in the nearest filaments and makes the mixed filament, saved as the
+  reference saves them. Walls may show the picture by their width instead
+  ("Layer stripes", `wm`): each layer's stay in the filament whose turn it is,
+  and the outer one is wider where the picture has more of it.
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and

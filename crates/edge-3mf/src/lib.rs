@@ -374,6 +374,16 @@ impl Object {
 }
 
 impl Project {
+    /// The pictures laid on parts and by mixed filaments, each by the SHA-256
+    /// of what it holds: a project names them so, and what a file calls itself
+    /// is not gone by (bbs_3mf.cpp `_extract_image_fill_asset_from_archive`,
+    /// which leaves out empty files and those over 64 MB as well).
+    pub fn pictures(&self) -> std::collections::BTreeMap<String, Arc<Vec<u8>>> {
+        (self.kept.as_deref())
+            .map(Kept::pictures)
+            .unwrap_or_default()
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::read(BufReader::new(File::open(path)?))
     }

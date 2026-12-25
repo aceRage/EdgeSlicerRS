@@ -354,8 +354,9 @@ fn recent_projects_put_the_latest_first_once_and_keep_eighteen() {
 fn the_shortcuts_window_lists_the_references_keys() {
     let lists = i18n::with(i18n::english(), || shortcuts(false));
     let sections = lists["sections"].as_array().unwrap();
-    assert_eq!(sections.len(), 5);
+    assert_eq!(sections.len(), 6);
     assert_eq!(sections[0]["title"], "Global shortcuts");
+    assert_eq!(sections[3]["title"], "Sculpt Gizmo");
     for section in sections {
         for row in section["rows"].as_array().unwrap() {
             assert!(!row["key"].as_str().unwrap().is_empty(), "{row}");

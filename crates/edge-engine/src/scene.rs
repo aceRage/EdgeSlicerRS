@@ -84,7 +84,7 @@ pub fn plate_position(index: usize, count: usize, width: f64, depth: f64) -> (f6
     (column as f64 * width * 1.2, -(row as f64) * depth * 1.2)
 }
 
-fn mark_of(kind: PartKind, filament: usize) -> Mark {
+pub(crate) fn mark_of(kind: PartKind, filament: usize) -> Mark {
     match kind {
         // A filament past the last a triangle can carry is shown as the last.
         PartKind::Normal => Mark::Filament(filament.clamp(1, 255) as u8),

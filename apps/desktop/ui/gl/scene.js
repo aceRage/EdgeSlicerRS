@@ -36,7 +36,7 @@
   // 3DScene.cpp: UNPRINTABLE_COLOR, MODEL_NEGTIVE_COL, MODEL_MIDIFIER_COL,
   // SUPPORT_BLOCKER_COL, SUPPORT_ENFORCER_COL; the marks are api/scene.rs's.
   const UNPRINTABLE = [0, 0, 0, 0.5];
-  const MARKS = { 251: [0.3, 0.3, 0.3, 0.4], 252: [1, 1, 0, 0.6], 253: [1, 0.3, 0.3, 0.4], 254: [0.3, 0.3, 1, 0.4] };
+  const MARKS = { 251: [0.3, 0.3, 0.3, 0.4], 252: [1, 1, 0, 0.6], 253: [1, 0.3, 0.3, 0.4], 254: [0.3, 0.3, 1, 0.4], 255: [0.25, 0.42, 0.62, 1] };
   // The selection's outline and the corners of its box (GLCanvas3D.cpp
   // SELECTION_OUTLINE_COLOR, Selection.cpp).
   const SELECTED = [1, 1, 1];
@@ -127,6 +127,8 @@
       this.data = null;
       // An object's mesh, by the scene's key and the object's index.
       this.meshes = new Map();
+      // { object (its index), key, mesh }, or null.
+      this.shaped = null;
       this.plates = [];
       this.palette = renderer.palette(1);
       this.bedModel = null;
@@ -250,7 +252,14 @@
     // number (`scene`'s `objects[].mesh`), which stays the same whatever is
     // done to the object's copies: an edit sends no mesh again.
     meshKey(object) { return `${this.data.key}:${this.data.objects[object].mesh}`; }
-    meshOf(object) { return this.data ? this.meshes.get(this.meshKey(object)) : null; }
+    // The one a brush is changing (sculpting.js) is shown until the mesh it
+    // became is here.
+    meshOf(object) {
+      if (!this.data) return null;
+      const own = this.meshes.get(this.meshKey(object));
+      const { shaped } = this;
+      return shaped && shaped.object === object && (!own || shaped.key === this.meshKey(object)) ? shaped.mesh : own;
+    }
     addMesh(key, mesh) { this.meshes.set(key, mesh); }
 
     // Lets go of the meshes of this scene that none of its objects has
