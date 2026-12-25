@@ -1108,8 +1108,13 @@ Working:
   the picture stays where it is on the part; each part has the picture its own
   way, not as the first in the same mix; a top that is not in the picture is
   in the part's filament, not in whichever has the turn; and scaled parts are
-  measured as they are printed. Not done yet, and said in a note: walls whose
-  width makes the picture (`wm`).
+  measured as they are printed. A part that is painted in bits under its
+  picture is walled and filled as one. The desktop app puts a picture or a
+  gradient on an object or a part ("Apply image fill...",
+  `crates/edge-engine/src/image_fill.rs`, ImageFillDialog.cpp): it paints the
+  part in the nearest filaments and makes the mixed filament, saved as the
+  reference saves them. Not done yet, and said in a note: walls whose width
+  makes the picture (`wm`).
 
 - An object's own layers (`crates/edge-engine/src/layering.rs`,
   `crates/edge-slice/src/layering.rs`, ported from Slicing.cpp and
