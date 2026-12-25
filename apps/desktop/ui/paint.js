@@ -216,10 +216,7 @@
         open.max = opened.max_state;
         // Opened anew after a bake, which has said what it made.
         if (kind !== 'texture') this.host.say(`${KINDS[kind].name}: ${Math.round(opened.ms)} ms`, false);
-        const bytes = await this.host.bytes('paint_mesh', { project: project.id });
-        if (this.open !== open) return false;
-        const count = new DataView(bytes).getUint32(0, true);
-        open.base = this.stage.renderer.mesh(bytes.slice(8), count * 3);
+        if (!await this.body(open)) return false;
         open.palette = this.stage.renderer.palette(1);
         this.colours();
         open.ready = true;
@@ -233,6 +230,17 @@
       }
       if (kind === 'fuzzy_skin') await this.fuzzyState(open);
       this.panel();
+      this.stage.frame();
+      return true;
+    },
+
+    // Reads the object as it is unpainted, each part in what it prints in.
+    // False when another tool was opened meanwhile.
+    async body(open) {
+      const bytes = await this.host.bytes('paint_mesh', { project: open.project });
+      if (this.open !== open) return false;
+      this.stage.renderer.drop(open.base);
+      open.base = this.stage.renderer.mesh(bytes.slice(8), new DataView(bytes).getUint32(0, true) * 3);
       this.stage.frame();
       return true;
     },
@@ -408,6 +416,8 @@
         this.queue(() => this.send({ op: 'refresh' }).then(async () => {
           // An object's own fuzzy skin may have been set or taken back.
           if (open.kind === 'fuzzy_skin') await this.fuzzyState(open);
+          // What the parts print in may be another.
+          if (open.kind === 'color' && !await this.body(open)) return;
           this.panel();
         }));
       }
@@ -512,6 +522,7 @@
       this.hit = answer.hit;
       if (answer.band !== undefined) this.setBand(answer.band);
       open.states = answer.states || [];
+      open.filaments = answer.filaments || [];
       if (answer.edited) {
         // The stroke is a step of the history: the project and its scene
         // as they now are, as any edit answers. The paint here is what the
@@ -1051,16 +1062,10 @@
       // The colour gizmo's filaments, by colour and number.
       if (open.kind === 'color') {
         const count = this.host.filamentCount();
-        const project = this.host.project();
         const swatches = el('div', { className: 'paint-filaments', role: 'radiogroup' });
         swatches.setAttribute('aria-label', t('Filaments'));
         for (let filament = 1; filament <= count; filament += 1) {
-          const colour = GL.Scene.filamentColour(project.colours, filament).map((c) => Math.round(c * 255));
-          const button = el('button', { type: 'button', className: 'paint-filament', textContent: String(filament) });
-          button.style.setProperty('--swatch', `rgb(${colour.join(',')})`);
-          // Black or white figures, whichever reads on the colour.
-          const light = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2] > 140;
-          button.classList.toggle('on-light', light);
+          const button = this.swatch(filament, String(filament));
           button.setAttribute('aria-pressed', String(s.filament === filament));
           button.title = filament <= 9 ? `${t('Shortcut Key ')}${filament}` : fmt(t('Filament %d'), filament);
           button.addEventListener('click', () => { s.filament = filament; this.panel(); });
@@ -1154,6 +1159,7 @@
         perform.addEventListener('click', () => this.queue(() => this.send({ op: 'gap_fill', area: s.gap, name: open.kind === 'color' ? 'Gap fill' : 'Reset selection' })));
         foot.append(perform);
       }
+      if (open.kind === 'color') rows.push(...this.remapRows(open));
       const erase = el('button', { type: 'button', textContent: t('Erase all painting') });
       erase.disabled = !open.states.length;
       if (open.kind === 'texture') rows.push(...GL.texturer.foot(open));
@@ -1174,6 +1180,68 @@
         const again = [...node.querySelectorAll('[aria-label]')].find((one) => one.getAttribute('aria-label') === focused);
         if (again) again.focus();
       }
+    },
+
+    // A filament's square, with a number on it.
+    swatch(filament, text) {
+      const { el } = this.host;
+      const colour = GL.Scene.filamentColour(this.host.project().colours, filament).map((c) => Math.round(c * 255));
+      const button = el('button', { type: 'button', className: 'paint-filament', textContent: text });
+      button.style.setProperty('--swatch', `rgb(${colour.join(',')})`);
+      // Black or white figures, whichever reads on the colour.
+      button.classList.toggle('on-light', 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2] > 140);
+      return button;
+    },
+
+    // "Remap filaments" (GLGizmoMmuSegmentation.cpp
+    // `render_filament_remap_ui`): the filaments the object is painted with
+    // and prints in, each a square of its colour with the number of the one
+    // it is to become, whose colour is in its corner; pressed, the list of
+    // the project's to choose from.
+    remapRows(open) {
+      const { el } = this.host;
+      const toggle = el('button', { type: 'button', className: 'quiet', textContent: t('Remap filaments') });
+      toggle.setAttribute('aria-expanded', String(Boolean(open.remap)));
+      toggle.addEventListener('click', () => { open.remap = open.remap ? null : new Map(); this.panel(); });
+      if (!open.remap) return [toggle];
+      const count = this.host.filamentCount();
+      const project = this.host.project();
+      const names = (project.choices && project.choices.filaments) || [];
+      const name = (filament) => `${filament}  ${names[filament - 1] || fmt(t('Filament %d'), filament)}`;
+      const css = (filament) => `rgb(${GL.Scene.filamentColour(project.colours, filament).map((c) => Math.round(c * 255)).join(',')})`;
+      const used = [...new Set([...open.filaments, ...open.states])].filter((filament) => filament > 0 && filament <= count).sort((a, b) => a - b);
+      const squares = el('div', { className: 'paint-filaments' });
+      for (const from of used) {
+        const to = open.remap.get(from) || from;
+        const button = this.swatch(from, String(to));
+        button.title = to === from ? name(from) : `${name(from)} → ${name(to)}`;
+        button.setAttribute('aria-label', button.title);
+        button.setAttribute('aria-haspopup', 'menu');
+        if (to !== from) {
+          button.classList.add('to-other');
+          button.style.setProperty('--other', css(to));
+        }
+        button.addEventListener('click', () => {
+          const box = button.getBoundingClientRect();
+          this.host.menu(box.left, box.bottom + 4, Array.from({ length: count }, (_, at) => [name(at + 1), () => {
+            if (at + 1 === from) open.remap.delete(from);
+            else open.remap.set(from, at + 1);
+            this.panel();
+          }, { checked: to === at + 1, swatch: css(at + 1) }]));
+        });
+        squares.append(button);
+      }
+      const go = el('button', { type: 'button', textContent: t('Remap'), disabled: !open.remap.size });
+      go.addEventListener('click', () => this.queue(async () => {
+        await this.send({ op: 'remap', map: [...open.remap] });
+        await this.body(open);
+        if (this.open !== open) return;
+        open.remap = new Map();
+        this.panel();
+      }));
+      const cancel = el('button', { type: 'button', className: 'quiet', textContent: t('Cancel'), disabled: !open.remap.size });
+      cancel.addEventListener('click', () => { open.remap = new Map(); this.panel(); });
+      return [toggle, el('div', { className: 'paint-remap' }, squares, el('div', { className: 'paint-foot' }, go, cancel))];
     },
 
     // "Spread"'s fields (GLGizmoMmuSegmentation.cpp, the SpreadPaintIcon

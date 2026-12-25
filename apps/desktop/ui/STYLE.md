@@ -710,7 +710,9 @@ components:
   filament's colour with its number in the fixed-width face, black or
   white (`--ink-on-light`, `--ink-on-dark`) by the colour's lightness; the
   one painted with ringed in the accent. Its tooltip is the reference's
-  ("Shortcut Key 1", "Filament 10").
+  ("Shortcut Key 1", "Filament 10"). Under "Remap filaments"
+  (`.paint-remap`) the number is that of the filament it is to become, and
+  that one's colour is in its corner (`.to-other`).
 - **What the buttons do** (`.paint-help`): two columns at `--size-small`,
   the keys in `--text-3`, under a hairline.
 - **The engine's note** (`.paint-note`): a quiet line in `--text-3` with

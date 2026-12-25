@@ -840,6 +840,16 @@ impl PartKept {
     /// settings, and what its triangles are painted with, a colour that
     /// is gone left unpainted (Plater.cpp `on_filaments_delete`).
     pub fn with_filaments(&self, map: &dyn Fn(usize) -> usize) -> PartKept {
+        PartKept {
+            entries: renumbered(&self.entries, map),
+            ..self.repainted(map)
+        }
+    }
+
+    /// The part with what it is painted and sprayed with renumbered by
+    /// `map`, as [`PartKept::with_filaments`] does, and its settings as
+    /// they are.
+    pub fn repainted(&self, map: &dyn Fn(usize) -> usize) -> PartKept {
         let paint = |filament: u8| -> u8 {
             match filament {
                 0 => 0,
@@ -871,7 +881,6 @@ impl PartKept {
             (mesh.clone(), Arc::new(field))
         });
         PartKept {
-            entries: renumbered(&self.entries, map),
             extras,
             airbrush,
             ..self.clone()

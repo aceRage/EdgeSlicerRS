@@ -680,6 +680,11 @@ impl Session {
     ///   false when nothing is, and nothing was changed.
     /// - `erase_all`, `name`: "Erase all painting" (the step "Reset
     ///   selection", as every gizmo names it).
+    /// - `remap`, `map` (`[[from, to], ...]`, filaments from 1): "Remap":
+    ///   what the object is painted and sprayed with and what its parts
+    ///   print in goes from each first to its second, all at once, as one
+    ///   step ("Remap filament assignments"). Every answer of the colour
+    ///   tool has `filaments`, what each part prints in unpainted.
     /// - `gap`, `area` (null to stop): marks what "Gap fill" would fill;
     ///   `gap_fill`, `area`, `name`: "Perform" (the colour gizmo's step is
     ///   "Gap fill", the support gizmo's "Reset selection").
@@ -751,6 +756,7 @@ impl Session {
         let mut committed: Option<String> = None;
         let mut sprayed: Option<Vec<Sprayed>> = None;
         let mut laid: Option<look::Laid> = None;
+        let mut remap: Option<Vec<(usize, usize)>> = None;
 
         // The world's place of a hit, its normal, and the part.
         let hit_value = |painter: &Painter, met: &Met| -> Value {
@@ -1090,6 +1096,20 @@ impl Session {
                         .to_owned(),
                 );
             }
+            "remap" => {
+                if painter.kind != PaintKind::Color {
+                    return Err("only colours are painted in filaments".into());
+                }
+                let map: Vec<(usize, usize)> =
+                    serde_json::from_value(args.get("map").cloned().unwrap_or_default())
+                        .map_err(|e| format!("map: {e}"))?;
+                let last = usize::from(painter.max_state);
+                if let Some(beyond) = map.iter().flat_map(|(a, b)| [a, b]).find(|f| **f > last) {
+                    return Err(format!("there is no filament {beyond}"));
+                }
+                remap = Some(map);
+                committed = Some("Remap filament assignments".to_owned());
+            }
             "gap" => {
                 painter.gap = args
                     .get("area")
@@ -1154,9 +1174,10 @@ impl Session {
                     .set_textures(bed.as_ref(), painter.object, laid.part, laid.textures)
                     .map_err(|e| e.to_string())?;
             }
-            let changed = match &sprayed {
-                Some(parts) => model.set_airbrush(bed.as_ref(), painter.object, parts),
-                None => {
+            let changed = match (&remap, &sprayed) {
+                (Some(map), _) => model.remap_filaments(bed.as_ref(), painter.object, map),
+                (_, Some(parts)) => model.set_airbrush(bed.as_ref(), painter.object, parts),
+                _ => {
                     let codes: Vec<(u64, Vec<(u32, String)>)> = (painter.parts.iter())
                         .map(|part| (part.id, part.selector.serialize()))
                         .collect();
@@ -1188,6 +1209,14 @@ impl Session {
                     .find(|object| object.id() == painter.object)
                     .ok_or("the object painted is gone")?;
                 painter.shape = object.shape().clone();
+                // The tool's own copies hold the filaments that were.
+                if remap.is_some() {
+                    painter.parts =
+                        self.painted_parts(&next.model, object, painter.kind, painter.max_state);
+                    painter.fill_part = None;
+                    painter.spray = spray::Spray::default();
+                    all = true;
+                }
                 // The tool's own paint, as the bake left it.
                 for baked in sprayed.iter().flatten() {
                     let part = painter.parts.iter_mut().find(|part| part.id == baked.part);
@@ -1241,6 +1270,10 @@ impl Session {
                 .flat_map(|part| part.selector.states())
                 .collect::<BTreeSet<u8>>()
         );
+        if painter.kind == PaintKind::Color {
+            let printed = painter.parts.iter().map(|part| part.filament);
+            answer["filaments"] = json!(printed.collect::<Vec<usize>>());
+        }
         answer["marked"] = json!(painter.parts.iter().any(|part| part.selector.has_fill()));
         let mut body = Vec::new();
         let mut blocks_sprayed = 0;
