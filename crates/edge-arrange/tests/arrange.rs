@@ -210,6 +210,39 @@ fn fixed_objects_are_kept_clear_of() {
 }
 
 #[test]
+fn two_like_parts_by_object_stand_where_the_reference_has_them() {
+    // Two 20 mm cubes printed one by one with 60 mm between them, on the
+    // Snapmaker U1's bed: beside one another. In front of and behind one
+    // another is as good, but the reference comes to that place last.
+    let mut items: Vec<Piece> = (0..2)
+        .map(|k| Piece {
+            height: 20.0,
+            ..piece(rect(-10.0, -10.0, 20.0, 20.0), &format!("cube {k}"))
+        })
+        .collect();
+    let mut params = Params {
+        is_seq_print: true,
+        clearance_radius: 60.0,
+        clearance_height_to_rod: 27.5,
+        clearance_height_to_lid: 140.0,
+        ..Params::default()
+    };
+    update_arrange_params(&mut params, 0.0, &items);
+    let bed = shrunk_bed([0.5, 1.0, 270.5, 271.0], &params);
+    update_selected_items_inflation(&mut items, bed, &mut params);
+    arrange(&mut items, &mut [], bed, &params);
+    let mut at: Vec<[f64; 2]> = (items.iter())
+        .map(|item| [item.translation.x, item.translation.y].map(|v| v as f64 / 1e6))
+        .collect();
+    at.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    // As in the reference's file: 95.5 and 175.5 across, 136 deep.
+    for (at, x) in at.iter().zip([95.5, 175.5]) {
+        assert!((at[0] - x).abs() < 0.002, "{at:?}");
+        assert!((at[1] - 136.0).abs() < 0.002, "{at:?}");
+    }
+}
+
+#[test]
 fn the_same_arrangement_every_time() {
     let make = || -> Vec<Piece> {
         (0..15)

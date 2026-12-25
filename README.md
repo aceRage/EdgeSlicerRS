@@ -1992,11 +1992,11 @@ Known gap: typed settings (values are text until a stage needs them).
   keeps any, so a plate of parts on rafts can be refused for crossing paths
   right after. The parts of 25 plates on the U1 (by layer, by object, with
   towers, supports, brims, skirts, a second plate) stand to 0.01 mm where the
-  reference puts them, but on four: with the tower turned off it keeps
+  reference puts them, but on two: with the tower turned off it keeps
   the tower's ground all the same, and round a tower with ribs too little
-  (30 mm for 31.3 mm), which is not followed; and on two its search ends at a
-  place for the second part that it scores worse itself (0.209 against 0.200
-  here, where less is better). Why it misses the better one is not known. A
+  (30 mm for 31.3 mm), which is not followed. So do those of six of seven
+  plates on the H2D; on the seventh, seven parts round a tower, one stands
+  0.9 mm further along and the rest 0.1 mm, not explained. A
   tower is sized by the finest layers on the plate, without what objects of
   different layer heights add to it.
 - Layers an object has nothing on (`crates/edge-engine/src/empty_layers.rs`,

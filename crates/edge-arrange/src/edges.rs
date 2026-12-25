@@ -6,7 +6,10 @@
 //! back to the first (its rings are open, and `createCache` stops at the
 //! last corner), so the side from the last corner to the first is never
 //! searched and the last corner is no starting point. A free region's
-//! every side is a place an item may stand; here every side is walked.
+//! every side is a place an item may stand, so that side is walked here
+//! too, but apart from the rest: the search along the others is then the
+//! reference's to the bit, and the side it leaves out decides only where
+//! it holds a better place, not one as good (`Walk::Closing`).
 
 use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 
@@ -19,14 +22,14 @@ struct Ring {
 }
 
 impl Ring {
-    fn of(ring: &Polygon) -> Self {
-        let pts = &ring.points;
-        let n = pts.len();
+    /// The sides from each of `pts` to the next.
+    fn along(pts: &[Point2]) -> Self {
+        let n = pts.len().saturating_sub(1);
         let mut sides = Vec::with_capacity(n);
         let mut distances = Vec::with_capacity(n);
         let mut full = 0.0;
         for i in 0..n {
-            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let (a, b) = (pts[i], pts[i + 1]);
             let (dx, dy) = (b.x - a.x, b.y - a.y);
             // `_Segment::angleToXaxis`: 0 to 2 pi.
             let mut angle = (dy as f64).atan2(dx as f64);
@@ -83,15 +86,30 @@ impl Ring {
     }
 }
 
+/// Which part of a ring a search goes along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walk {
+    /// From the first corner to the last, as the reference goes.
+    Open,
+    /// From the last corner back to the first, which it leaves out.
+    Closing,
+}
+
 /// A free region's rings: its contour, then its holes.
 pub struct EdgeCache {
-    rings: Vec<Ring>,
+    /// Each ring without its closing side, and that side alone.
+    rings: Vec<(Ring, Ring)>,
 }
 
 impl EdgeCache {
     pub fn of(region: &ExPolygon) -> Self {
+        let walks = |ring: &Polygon| {
+            let pts = &ring.points;
+            let closing: Vec<Point2> = pts.last().into_iter().chain(pts.first()).copied().collect();
+            (Ring::along(pts), Ring::along(&closing))
+        };
         Self {
-            rings: region.rings().map(Ring::of).collect(),
+            rings: region.rings().map(walks).collect(),
         }
     }
 
@@ -99,12 +117,24 @@ impl EdgeCache {
         self.rings.len()
     }
 
-    pub fn point(&self, ring: usize, at: f64) -> Point2 {
-        self.rings[ring].point(at)
+    fn ring(&self, ring: usize, walk: Walk) -> &Ring {
+        let (open, closing) = &self.rings[ring];
+        match walk {
+            Walk::Open => open,
+            Walk::Closing => closing,
+        }
     }
 
-    pub fn corners(&self, ring: usize) -> Vec<f64> {
-        self.rings[ring].corners()
+    pub fn point(&self, ring: usize, walk: Walk, at: f64) -> Point2 {
+        self.ring(ring, walk).point(at)
+    }
+
+    /// Where the searches along it start: the closing side from both ends.
+    pub fn corners(&self, ring: usize, walk: Walk) -> Vec<f64> {
+        match walk {
+            Walk::Open => self.ring(ring, walk).corners(),
+            Walk::Closing => vec![0.0, 1.0],
+        }
     }
 }
 
@@ -114,23 +144,26 @@ mod tests {
 
     #[test]
     fn a_square_is_walked_round_every_side() {
+        let points = [(0, 0), (12, 0), (12, 12), (0, 12)];
         let square = ExPolygon {
             contour: Polygon {
-                points: vec![
-                    Point2 { x: 0, y: 0 },
-                    Point2 { x: 10, y: 0 },
-                    Point2 { x: 10, y: 10 },
-                    Point2 { x: 0, y: 10 },
-                ],
+                points: points.iter().map(|&(x, y)| Point2 { x, y }).collect(),
             },
             holes: Vec::new(),
         };
         let cache = EdgeCache::of(&square);
-        assert_eq!(cache.point(0, 0.0), Point2 { x: 0, y: 0 });
-        assert_eq!(cache.point(0, 0.125), Point2 { x: 5, y: 0 });
-        assert_eq!(cache.point(0, 0.5), Point2 { x: 10, y: 10 });
-        // The closing side, which the reference leaves out.
-        assert_eq!(cache.point(0, 0.875), Point2 { x: 0, y: 5 });
-        assert_eq!(cache.corners(0), vec![0.0, 0.25, 0.5, 0.75]);
+        let open = |at| cache.point(0, Walk::Open, at);
+        assert_eq!(open(0.0), Point2 { x: 0, y: 0 });
+        assert_eq!(open(0.25), Point2 { x: 9, y: 0 });
+        assert_eq!(open(1.0), Point2 { x: 0, y: 12 });
+        // The side the reference leaves out, by itself, and with the last
+        // corner a start.
+        let closing = |at| cache.point(0, Walk::Closing, at);
+        assert_eq!(closing(0.0), Point2 { x: 0, y: 12 });
+        assert_eq!(closing(0.5), Point2 { x: 0, y: 6 });
+        assert_eq!(closing(1.0), Point2 { x: 0, y: 0 });
+        let thirds = cache.corners(0, Walk::Open);
+        assert_eq!(thirds, vec![0.0, 12.0 / 36.0, 24.0 / 36.0]);
+        assert_eq!(cache.corners(0, Walk::Closing), vec![0.0, 1.0]);
     }
 }
