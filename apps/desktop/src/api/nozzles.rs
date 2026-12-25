@@ -12,11 +12,12 @@
 //!   Where filaments are shared out over the nozzles while slicing and
 //!   the nozzles differ, that is known only then, and left to the engine.
 //!
-//! - A process is the nozzle's (`nozzle_process_presets`, a preset's name)
-//!   where nozzles of more than one size are fitted: one made for its size
-//!   at the plate's layer height, else the slice picks it
-//!   ([`edge_engine::NozzleProcesses`]). A nozzle of the size the plate's
-//!   process is made for prints with that, and is offered no other.
+//! - A process is the nozzle's (`nozzle_process_presets`, a preset's name):
+//!   any made for its size, a vendor's or one of the person's own, whatever
+//!   its layer height (PresetBundle.cpp `nozzle_process_candidates`). With
+//!   none chosen it prints with the plate's, or where that is made for
+//!   another size with the one the slice picks
+//!   ([`edge_engine::NozzleProcesses`]).
 //!
 //! All are kept with the printer, as its flushing multiplier is.
 //! - Single settings of one nozzle's process are the project's alone
@@ -44,7 +45,7 @@ use std::path::PathBuf;
 
 use edge_config::{Settings, Value as Setting};
 use edge_engine::{
-    NozzleChoice, NozzleEdits, NozzleOffer, NozzleProcesses, nozzle_id, set_nozzles,
+    NozzleChoice, NozzleEdits, NozzleOffer, NozzleProcesses, OwnProcess, nozzle_id, set_nozzles,
 };
 use serde_json::{Value, json};
 
@@ -109,9 +110,19 @@ pub(super) struct Dropped {
     process: String,
 }
 
-/// The processes last looked up, with the profiles and the settings they
-/// were looked up for: reading a vendor's takes hundreds of files.
-pub(super) type Offers = Option<(PathBuf, NozzleProcesses, Vec<NozzleOffer>)>;
+/// The processes last looked up, with what they were looked up for: reading
+/// a vendor's takes hundreds of files.
+pub(super) type Offers = Option<(Asked, Vec<NozzleOffer>)>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Asked {
+    profiles: PathBuf,
+    nozzles: NozzleProcesses,
+    /// The person's own processes.
+    own: Vec<OwnProcess>,
+    /// The vendor's that go with the printer.
+    offered: Vec<String>,
+}
 
 /// A process put in the place of the plate's, which was made for another
 /// nozzle size.
@@ -161,7 +172,7 @@ pub(super) struct Looked {
     /// Of the settings, [`DECIDES`].
     settings: Vec<Option<Setting>>,
     nozzle: f64,
-    own: Vec<(String, Settings)>,
+    own: Vec<OwnProcess>,
     hidden: std::collections::BTreeSet<String>,
 }
 
@@ -553,12 +564,17 @@ impl Session {
     /// not the printer preset's, else null.
     /// Null for a printer with one nozzle.
     ///
-    /// Where nozzles of more than one size are fitted, each tile has a
-    /// `process`: the `name` it prints with (null: the printer has none
-    /// for its size, which a slice refuses), whether that is the `plate`'s,
-    /// the one `picked` for its size, whether it was `chosen`, and the
-    /// `choices` there are. `by_hand_only` says that a slice is refused
-    /// until each filament is put on a nozzle by hand (with a rack).
+    /// Each tile has a `process`: the `name` it prints with (null: the
+    /// printer has none for its size, which a slice refuses), whether that
+    /// is the `plate`'s, the one `picked` for its size, whether it was
+    /// `chosen`, and what can be: the vendor's (`choices`), the person's
+    /// (`user`), those kept `inside` the project, and the `favorites` among
+    /// them. `layers` is the layer height of one chosen where that is not the
+    /// plate's; the nozzle `lays` such layers if there is a finer one,
+    /// else the plate's all the same. `mixed` says that the nozzles are of
+    /// more than one size, or not of the preset's, and `by_hand_only` that
+    /// no process but the plate's is printed until each filament is put on
+    /// a nozzle by hand (with a rack), or with `mixed` nothing at all.
     pub(super) fn nozzles_json(&self, choices: &Choices, basis: &Basis) -> Value {
         let Some(set) = Set::of(choices, basis) else {
             return Value::Null;
@@ -591,12 +607,38 @@ impl Session {
                 .and_then(|project| project.text("print_settings_id"))
                 .map(str::to_owned),
         };
+        let process_kind = edge_config::Kind::Process;
+        let hidden = self.hidden_processes();
+        let finest = (0..count)
+            .map(|at| set.size(at))
+            .fold(f64::INFINITY, f64::min);
+        let plate_layers = settings::overrides(choices, basis)
+            .settings
+            .float("layer_height")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                let (under, _) = basis.flows();
+                under.float("layer_height").ok().flatten()
+            });
         let process = |nozzle: usize| -> Value {
             let Some(offer) = (found.as_ref()).and_then(|(_, offers)| offers.get(nozzle)) else {
                 return Value::Null;
             };
             let named = &set.processes[nozzle];
-            let chosen = offer.choices.contains(named);
+            let chosen = offer.choices.contains(named) || offer.own.contains(named);
+            let (inside, user): (Vec<&String>, Vec<&String>) =
+                (offer.own.iter()).partition(|name| !self.is_users(process_kind, name));
+            // One hidden in the Process manager is listed while chosen.
+            let system: Vec<String> = (offer.choices.iter())
+                .filter(|name| *name == named || !hidden.contains(*name))
+                .cloned()
+                .collect();
+            let mine: Vec<String> = user.iter().map(|name| (*name).clone()).collect();
+            let layers = chosen
+                .then(|| self.layers_of(choices, basis, named))
+                .flatten()
+                .filter(|own| plate_layers.is_some_and(|plate| (own - plate).abs() > 1e-4));
             json!({
                 "name": match (chosen, offer.plates) {
                     (true, _) => Some(named),
@@ -606,11 +648,12 @@ impl Session {
                 "plate": offer.plates && !chosen,
                 "picked": offer.picked,
                 "chosen": chosen,
-                "choices": match offer.plates {
-                    // One a file brought stays until it is let go of.
-                    true => vec![named].into_iter().filter(|_| chosen).collect::<Vec<_>>(),
-                    false => offer.choices.iter().collect(),
-                },
+                "favorites": self.favorite_presets(process_kind, &system, &mine),
+                "inside": inside,
+                "user": user,
+                "choices": system,
+                "layers": layers,
+                "lays": layers.is_some() && set.size(nozzle) > finest + 1e-3,
             })
         };
         let tiles: Vec<Value> = (0..count)
@@ -646,8 +689,19 @@ impl Session {
             "sides": set.sides,
             "by_hand": by_hand,
             "plate": set.plate(),
+            "mixed": found.as_ref().is_some_and(|(asked, _)| asked.mixed),
             "by_hand_only": found.as_ref().is_some_and(|(asked, _)| asked.by_hand_only),
         })
+    }
+
+    /// The layer height of a process that can be chosen for a nozzle.
+    fn layers_of(&self, choices: &Choices, basis: &Basis, name: &str) -> Option<f64> {
+        let project = basis.project.as_deref();
+        let (vendor, _) = self.vendors_printer(choices, project)?;
+        let shelf = self.shelf(&vendor).ok()?;
+        let kind = edge_config::Kind::Process;
+        let process = (self.resolve_in(&shelf, kind, name, &choices.inside)).ok()?;
+        process.float("layer_height").ok().flatten()
     }
 
     /// The preset of a printer's model for nozzles of `size`.
@@ -695,25 +749,10 @@ impl Session {
         };
         let settled =
             edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref()).ok()?;
-        let vendor = choices.vendor.as_deref().filter(|_| choices.from_presets);
-        let own: Vec<(String, Settings)> = vendor.map_or_else(Vec::new, |vendor| {
-            let kind = edge_config::Kind::Process;
-            let users = self.users();
-            let names = (users.of(kind).filter(|preset| preset.visible))
-                .map(|preset| preset.name.clone())
-                .chain(
-                    (choices.inside.iter().filter(|preset| preset.kind == kind))
-                        .map(|preset| preset.name.clone()),
-                );
-            let names: std::collections::BTreeSet<String> = names.collect();
-            (names.iter())
-                .filter_map(|name| {
-                    self.choose_presets(vendor, None, Some(name), &[], &choices.inside)
-                        .ok()?
-                        .process
-                })
-                .collect()
-        });
+        let own = match choices.from_presets {
+            true => self.persons_processes(choices, None),
+            false => Vec::new(),
+        };
         let looked = Looked {
             settings: (DECIDES.iter())
                 .map(|key| settled.get(key).cloned())
@@ -826,18 +865,115 @@ impl Session {
         Some(next)
     }
 
-    /// What each nozzle can print with, where nozzles of more than one
-    /// size are fitted (or all of another than the printer preset's).
+    /// The vendor and the preset of a project's printer; for one on the
+    /// settings of its file, of the printer added that it names.
+    fn vendors_printer(
+        &self,
+        choices: &Choices,
+        project: Option<&Settings>,
+    ) -> Option<(String, String)> {
+        if choices.from_presets {
+            return choices.vendor.clone().zip(choices.machine.clone());
+        }
+        let text = |key: &str| project.and_then(|project| project.text(key));
+        let model = text("printer_model")?;
+        let found = (self.installed().into_iter()).find(|added| added.model == model)?;
+        let named = text("printer_settings_id").unwrap_or_default();
+        let system = self.system_printer(named);
+        let machine = match found.machines.iter().any(|preset| preset.name == system) {
+            true => named.to_owned(),
+            false => found.machines.first()?.name.clone(),
+        };
+        Some((found.vendor, machine))
+    }
+
+    /// The person's processes that can be chosen, and those kept inside the
+    /// project, whole.
+    fn persons_processes(&self, choices: &Choices, project: Option<&Settings>) -> Vec<OwnProcess> {
+        let kind = edge_config::Kind::Process;
+        let Some((vendor, machine)) = self.vendors_printer(choices, project) else {
+            return Vec::new();
+        };
+        let Ok(shelf) = self.shelf(&vendor) else {
+            return Vec::new();
+        };
+        let users = self.users();
+        let inside = &choices.inside;
+        let names: std::collections::BTreeSet<&str> = (users
+            .of(kind)
+            .filter(|preset| preset.visible))
+        .map(|preset| preset.name.as_str())
+        .chain(
+            (inside.iter().filter(|preset| preset.kind == kind)).map(|preset| preset.name.as_str()),
+        )
+        .filter(|name| !shelf.knows(kind, name))
+        .collect();
+        let made_for = |settings: &Settings| -> Vec<String> {
+            (texts(Some(settings), "compatible_printers").into_iter())
+                .filter(|printer| !printer.is_empty())
+                .map(|printer| self.system_printer(&printer))
+                .collect()
+        };
+        (names.into_iter())
+            .filter_map(|name| {
+                let settings = self.resolve_in(&shelf, kind, name, inside).ok()?;
+                let mut printers = made_for(&settings);
+                if printers.is_empty()
+                    && let Some(parent) = settings.text("inherits")
+                    && let Ok(parent) = self.resolve_in(&shelf, kind, parent, inside)
+                {
+                    printers = made_for(&parent);
+                }
+                Some(OwnProcess {
+                    name: name.to_owned(),
+                    fits: self.fits_in(&shelf, kind, name, &machine, inside),
+                    settings,
+                    printers,
+                })
+            })
+            .collect()
+    }
+
+    /// The person's processes named for the nozzles of a project, whole, as
+    /// the slice is given them ([`edge_engine::Overrides::own_processes`]).
+    pub(super) fn nozzles_own_processes(
+        &self,
+        choices: &Choices,
+        project: Option<&Settings>,
+    ) -> Vec<(String, Settings)> {
+        let kind = edge_config::Kind::Process;
+        let mut names = match &choices.nozzles.processes {
+            Some(names) => names.clone(),
+            None => texts(project, PROCESSES),
+        };
+        names.retain(|name| !name.is_empty());
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let Some((vendor, _)) = self.vendors_printer(choices, project) else {
+            return Vec::new();
+        };
+        let Ok(shelf) = self.shelf(&vendor) else {
+            return Vec::new();
+        };
+        (names.into_iter())
+            .filter(|name| !shelf.knows(kind, name))
+            .filter_map(|name| {
+                let settings = self.resolve_in(&shelf, kind, &name, &choices.inside).ok()?;
+                Some((name, settings))
+            })
+            .collect()
+    }
+
+    /// What each nozzle can print with; none on a printer with one.
     fn nozzle_offers(
         &self,
         choices: &Choices,
         basis: &Basis,
     ) -> Result<Option<(NozzleProcesses, Vec<NozzleOffer>)>, String> {
-        let Some(set) = Set::of(choices, basis) else {
-            return Ok(None);
-        };
-        let alike = (set.preset.iter()).all(|size| same(*size, set.preset[0]));
-        if alike && set.own.iter().all(|size| *size <= 0.0) {
+        if Set::of(choices, basis).is_none() {
             return Ok(None);
         }
         let Some(profiles) = self.profiles() else {
@@ -846,24 +982,44 @@ impl Session {
         let overrides = settings::overrides(choices, basis);
         let settled = edge_engine::settled(&basis.chosen, &overrides, basis.project.as_deref())
             .map_err(|error| error.to_string())?;
-        let Some(asked) = NozzleProcesses::of(&settled).map_err(|error| error.to_string())? else {
+        let Some(nozzles) = NozzleProcesses::of(&settled).map_err(|error| error.to_string())?
+        else {
             return Ok(None);
         };
-        if let Some((dir, last, offers)) = &*lock(&self.offers)
-            && *dir == profiles
+        let project = basis.project.as_deref();
+        let offered = match self.vendors_printer(choices, project) {
+            Some((vendor, machine)) => (self
+                .shelf(&vendor)?
+                .processes_for(&self.system_printer(&machine)))
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            None => Vec::new(),
+        };
+        let asked = Asked {
+            profiles,
+            nozzles,
+            own: self.persons_processes(choices, project),
+            offered,
+        };
+        if let Some((last, offers)) = &*lock(&self.offers)
             && *last == asked
         {
-            return Ok(Some((asked, offers.clone())));
+            return Ok(Some((asked.nozzles, offers.clone())));
         }
-        let offers = asked.offers(&profiles).map_err(|error| error.to_string())?;
-        *lock(&self.offers) = Some((profiles, asked.clone(), offers.clone()));
-        Ok(Some((asked, offers)))
+        let offers = (asked.nozzles)
+            .offers(&asked.profiles, &asked.own, &|name| {
+                asked.offered.iter().any(|offered| offered == name)
+            })
+            .map_err(|error| error.to_string())?;
+        let nozzles = asked.nozzles.clone();
+        *lock(&self.offers) = Some((asked, offers.clone()));
+        Ok(Some((nozzles, offers)))
     }
 
     /// The choices without the processes of nozzles they no longer fit
-    /// (another size, layer height or printer since), and those; `None`
-    /// when all fit. What a file says of nozzles that all are of the
-    /// plate's size stays as it is: a slice says it is not followed.
+    /// (another size or printer since, or a preset that is gone), and
+    /// those; `None` when all fit.
     pub(super) fn fitting(
         &self,
         choices: &Choices,
@@ -873,17 +1029,12 @@ impl Session {
         if set.processes.iter().all(String::is_empty) {
             return None;
         }
-        let offers = match self.nozzle_offers(choices, basis) {
-            Err(_) => return None,
-            Ok(None) if choices.nozzles.processes.is_none() && choices.nozzles.sizes.is_none() => {
-                return None;
-            }
-            Ok(found) => found.map(|(_, offers)| offers).unwrap_or_default(),
-        };
+        let (_, offers) = self.nozzle_offers(choices, basis).ok().flatten()?;
         let mut kept = set.processes.clone();
         let mut dropped = Vec::new();
         for (nozzle, name) in kept.iter_mut().enumerate() {
-            let fits = (offers.get(nozzle)).is_some_and(|offer| offer.choices.contains(name));
+            let fits = (offers.get(nozzle))
+                .is_some_and(|offer| offer.choices.contains(name) || offer.own.contains(name));
             if !name.is_empty() && !fits {
                 dropped.push(Dropped {
                     nozzle: set.names(nozzle).1,
@@ -996,9 +1147,12 @@ impl Session {
             let process = process.as_str().ok_or("process is not a name")?;
             let offered = match self.nozzle_offers(&choices, &basis)? {
                 Some((_, mut offers)) => offers.swap_remove(nozzle),
-                None => return Err("every nozzle prints with the plate's process".into()),
+                None => return Err("the printer has one nozzle".into()),
             };
-            if !process.is_empty() && (offered.plates || !offered.choices.contains(&process.into()))
+            let named = process.to_owned();
+            if !named.is_empty()
+                && !offered.choices.contains(&named)
+                && !offered.own.contains(&named)
             {
                 return Err(format!(
                     "\"{process}\" is not one of the processes for nozzle {}",

@@ -132,6 +132,7 @@
 
     toggle() {
       this.open = !this.open && this.allowed();
+      this.opening = this.open;
       this.refresh();
     },
 
@@ -161,6 +162,8 @@
         if (asked !== this.asked) return;
         this.object = object;
         this.layers = answer;
+        if (this.opening && answer.notice) inform(t('Warning'), answer.notice);
+        this.opening = false;
         this.draw();
       } catch (error) {
         this.host.say(error.message, true);

@@ -53,6 +53,9 @@ pub struct Overrides {
     /// on a printer with nozzles of two sizes each nozzle prints with a
     /// process of its own size, picked from them (`crate::nozzle_process`).
     pub profiles: Option<std::path::PathBuf>,
+    /// The person's own processes that are named for a nozzle
+    /// (`nozzle_process_presets`), whole, by their names.
+    pub own_processes: Vec<(String, Settings)>,
     /// The settings as the project and the presets hold them, not as they
     /// are sliced with: the project's nozzle sizes stay beside the
     /// printer's, and no nozzle gets a process of its own
@@ -460,7 +463,8 @@ fn prepare_at(
         // filaments as its own.
         crate::features::keep_legacy(project, chosen.process.is_some(), &mut loaded.own);
     }
-    let is_project = project_settings.is_some();
+    // A bare model may hold its filaments' colours, and is no project yet.
+    let is_project = project_settings.is_some() && !loaded.lone;
     let placed = loaded.placed;
     let [layer_height, first_layer_height, closing_radius] = slice_settings(
         overrides,
@@ -762,6 +766,7 @@ fn prepare_at(
         remarks.extend(crate::nozzle_process::fill(
             &mut settings,
             overrides.profiles.as_deref(),
+            &overrides.own_processes,
         )?);
     }
     // What a printer's profile leaves unsaid is as the reference has it

@@ -45,8 +45,13 @@ impl Page {
     ) -> Result<Self, String> {
         let mut complete = edge_config::reference_defaults().clone();
         complete.overlay(plate);
-        let process = NozzleProcess::of(&complete, basis.profiles.as_deref(), nozzle)
-            .map_err(|failed| failed.to_string())?;
+        let process = NozzleProcess::of(
+            &complete,
+            basis.profiles.as_deref(),
+            &basis.own_processes,
+            nozzle,
+        )
+        .map_err(|failed| failed.to_string())?;
         let edits = choices.nozzles.edits_in(basis);
         let settled = match edits.get(&nozzle_id(nozzle)) {
             Some(own) => process.with(own),
@@ -120,8 +125,8 @@ impl Page {
         json!({
             "nozzle": nozzle + 1,
             "name": self.process.name,
-            // Nothing of its own is printed while the slice shares the
-            // filaments out (edge-engine `nozzle_process`).
+            // Nothing of its own is printed while a slice shares the
+            // filaments out over a rack (edge-engine `nozzle_process`).
             "shared_out": shared_out,
             "shared": pages(Book::Process)
                 .options
@@ -269,6 +274,7 @@ impl Session {
                             filaments,
                             preset_style,
                             declined: &declined,
+                            adaptive: needs::adaptive(file.as_deref()),
                         };
                         match needs::settle(edit, &answers) {
                             Ok(outcome) => {

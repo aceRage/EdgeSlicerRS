@@ -565,6 +565,17 @@ fn the_flow_tables_edited_here_reach_the_print() {
     assert!(!time(&before) && time(&limited));
     assert_ne!(moves(&before), moves(&limited));
 
+    // One that cannot be read is said to be left out, until it is edited.
+    assert_eq!(after["unread"], Value::Null);
+    set("filament", "filament_adaptive_flow_table", &json!("0.2:9"));
+    let odd = table(json!({}));
+    assert_eq!(
+        odd["unread"],
+        "This table cannot be read and is not used: \"0.2:9\""
+    );
+    assert_eq!((&odd["own"], &odd["rows"]), (&json!(false), &first["rows"]));
+    set("filament", "filament_adaptive_flow_table", &slow["value"]);
+
     // The curve: set, and taken away whole, which lays every line in full.
     set(
         "process",
