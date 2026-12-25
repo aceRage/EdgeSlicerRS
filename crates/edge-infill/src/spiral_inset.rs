@@ -49,7 +49,7 @@ fn evenly(
     let loops: Vec<Loop> = (outside_in(&rings, origin).into_iter())
         .map(|at| Loop::even(&rings[at], spacing as f64))
         .collect();
-    Ok(chained(&loops, apart as f64, piece, true, outward)?)
+    Ok(chained(&loops, apart as f64, piece, true, outward, None)?)
 }
 
 /// Winds through `area`, whose lines lie half a line inside it. The lines
@@ -84,7 +84,14 @@ pub(crate) fn wind(
             }
         }
         let apart = fitted.apart as f64;
-        let spirals = chained(&nested(closed), apart, &piece, false, outward)?;
+        let spirals = chained(
+            &nested(closed),
+            apart,
+            &piece,
+            false,
+            outward,
+            how.start.as_ref(),
+        )?;
         out.extend(with_open_walls(spirals, open, outward));
     }
     Ok(out)
@@ -167,7 +174,15 @@ fn chained(
     area: &ExPolygon,
     plug: bool,
     outward: bool,
+    start: Option<&crate::air::LoopStart>,
 ) -> Result<Vec<ThickPolyline>, ClipError> {
+    // A bridge's is moved to where it is held.
+    let start_corner = |ring: &Polygon| {
+        let corner = start_corner(ring);
+        start.map_or(corner, |start| {
+            start.corner(&ring.points, ring.points[corner])
+        })
+    };
     // The way across is laid, not travelled: it may be a little over the
     // distance between two loops anywhere, up to four times that where it
     // stays within the area, as into a sharp corner, and never more.
@@ -478,6 +493,7 @@ mod tests {
             },
             part: 0,
             height: 0.2,
+            start: None,
         };
         fill(area, &flow, &how, Point2::from_mm(0.0, 0.0)).unwrap()
     }

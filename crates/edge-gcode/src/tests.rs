@@ -3606,12 +3606,16 @@ fn a_tool_changed_where_it_is_goes_round_the_tower_to_its_gap() {
 
 #[test]
 fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
-    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
-        prime_tower: true,
-        retraction_length: 0.8,
-        retraction_speed: 30.0,
-        ..tool
-    });
+    let settings = |minimum: f64| {
+        two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+            prime_tower: true,
+            z_hop: 0.4,
+            retraction_minimum_travel: minimum,
+            retraction_length: 0.8,
+            retraction_speed: 30.0,
+            ..tool
+        })
+    };
     let loops = [wall(0.0, 0.0, 10.0, 0)];
     let part = |part: u32, from, to| ExtrusionPath {
         part,
@@ -3621,7 +3625,7 @@ fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
     let wall_line = part(ExtrusionPath::TOWER_WALL, (40.0, 40.0), (60.0, 40.0));
     let ram = [line((42.0, 50.0), (50.0, 50.0), Role::PrimeTower)];
     let enter = [Point2::from_mm(41.5, 47.0), Point2::from_mm(41.0, 49.0)];
-    let text_of = |before: &[ExtrusionPath]| {
+    let text_of = |before: &[ExtrusionPath], own_way: bool, minimum: f64| {
         let plan = [
             one_layer(&loops, &[0..1], &[])[0],
             Layer {
@@ -3636,12 +3640,13 @@ fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
                 before: Some(crate::TowerBefore {
                     lines: before,
                     first_speed: false,
+                    own_way,
                 }),
                 ..one_layer(&loops, &[0..1], &[])[0]
             },
         ];
         let mut out = Vec::new();
-        write_tools(&mut out, &plan, &settings).unwrap();
+        write_tools(&mut out, &plan, &settings(minimum)).unwrap();
         String::from_utf8(out).unwrap()
     };
     let at = |text: &str, wanted: &str| {
@@ -3651,23 +3656,52 @@ fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
     };
     // In through the gap, the fill, on to the block's corner at 120 mm/s,
     // the ram, and then the change.
-    let text = text_of(std::slice::from_ref(&fill));
+    let first = std::slice::from_ref(&fill);
+    let near = text_of(first, false, 50.0);
     let order = [
-        at(&text, "G1 X41.500 Y47.000"),
-        at(&text, "G1 X55.000 Y45.000 E"),
-        at(&text, "G1 X41.000 Y49.000 F7200"),
-        at(&text, "G1 X50.000 Y50.000 E"),
-        at(&text, "; Change Tool0 -> Tool1"),
+        at(&near, "G1 X41.500 Y47.000"),
+        at(&near, "G1 X55.000 Y45.000 E"),
+        at(&near, "G1 X41.000 Y49.000 F7200"),
+        at(&near, "G1 X50.000 Y50.000 E"),
+        at(&near, "; Change Tool0 -> Tool1"),
     ];
     assert!(order.is_sorted(), "{order:?}");
+    // No longer a way than a travel may be without: as it is.
     assert_eq!(order[2], order[1] + 1);
-    // Off the wall the filament is pulled back on the way to the block.
-    let text = text_of(&[fill, wall_line]);
-    let laid = at(&text, "G1 X60.000 Y40.000 E");
-    let after: Vec<&str> = text.lines().skip(laid + 1).take(3).collect();
-    assert!(after[0].starts_with("G1 E-0.8"), "{after:?}");
-    assert!(after[1].starts_with("G1 X41.000 Y49.000"), "{after:?}");
-    assert!(after[2].starts_with("G1 E0.8"), "{after:?}");
+    // Else as for any travel, straight up before it sets off and down where
+    // it arrives.
+    let after = |text: &str, laid: &str, count: usize| -> Vec<String> {
+        let laid = at(text, laid);
+        (text.lines().skip(laid + 1).take(count))
+            .map(str::to_owned)
+            .collect()
+    };
+    let begins = |lines: &[String], wanted: &[&str]| {
+        assert!(
+            (lines.iter().zip(wanted)).all(|(line, wanted)| line.starts_with(wanted)),
+            "{lines:?}"
+        );
+    };
+    begins(
+        &after(&text_of(first, false, 2.0), "G1 X55.000 Y45.000 E", 5),
+        &[
+            "G1 E-0.8",
+            "G1 Z0.6",
+            "G1 X41.000 Y49.000",
+            "G1 Z0.2",
+            "G1 E0.8",
+        ],
+    );
+    // A banded tower's own way off its wall is only pulled back for, however
+    // short it is.
+    begins(
+        &after(
+            &text_of(&[fill, wall_line], true, 50.0),
+            "G1 X60.000 Y40.000 E",
+            3,
+        ),
+        &["G1 E-0.8", "G1 X41.000 Y49.000", "G1 E0.8"],
+    );
 }
 
 #[test]
@@ -10266,4 +10300,115 @@ fn each_objects_brim_is_laid_with_its_own_share() {
     let own = fed(&settings);
     assert!((own[0] / alike[0] - 1.0).abs() < 1e-2, "{own:?}");
     assert!((own[1] / alike[1] - 0.5).abs() < 1e-2, "{own:?}");
+}
+
+#[test]
+fn waves_go_down_before_the_walls_that_hold_on_to_them() {
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let bridge = |part: u32, y: f64| ExtrusionPath {
+        part,
+        ..line((1.0, y), (9.0, y), Role::BridgeInfill)
+    };
+    let kept = ExtrusionPath::KEPT_WAY;
+    let paths = [
+        bridge(1 | kept, 2.0),
+        bridge(1 | kept | ExtrusionPath::WAVES, 5.0),
+    ];
+    let settings = PrintSettings {
+        bridge_speed: 40.0,
+        wave_bridge_speed: FloatOrPercent::Percent(20.0),
+        slow_down_layer_time: 0.0,
+        ..PrintSettings::default()
+    };
+    let layers = [
+        one_layer(&loops, &[0..1], &[])[0],
+        Layer {
+            z: 0.4,
+            ..one_layer(&loops, &[0..1], &paths)[0]
+        },
+    ];
+    let (text, _) = print(&layers, &settings);
+    let upper = &text[text.rfind(";LAYER_CHANGE").unwrap()..];
+    let at = |wanted: &str| {
+        (upper.lines().position(|line| line.starts_with(wanted)))
+            .unwrap_or_else(|| panic!("no {wanted} in {upper}"))
+    };
+    let (waves, outer, lines) = (
+        at("G1 X9.000 Y5.000 E"),
+        at(";TYPE:Outer wall"),
+        at("G1 X9.000 Y2.000 E"),
+    );
+    assert!(waves < outer && outer < lines, "{waves} {outer} {lines}");
+    let feed = |line: usize| {
+        upper
+            .lines()
+            .nth(line)
+            .unwrap()
+            .split(" F")
+            .nth(1)
+            .map(str::to_owned)
+    };
+    assert_eq!(feed(waves).as_deref(), Some("480"));
+    assert_eq!(feed(lines).as_deref(), Some("2400"));
+}
+
+#[test]
+fn an_outer_wall_has_the_lower_acceleration_where_it_slows_for_an_overhang() {
+    let settings = |ramp: Option<f64>| PrintSettings {
+        default_acceleration: 10000.0,
+        outer_wall_acceleration: 5000.0,
+        overhang_ramp: ramp.map(|acceleration| crate::OverhangRamp {
+            acceleration,
+            corner: 9.0,
+        }),
+        ..overhanging()
+    };
+    let plain = wall_over_a_smaller_plate(&settings(None), true);
+    let ramped = wall_over_a_smaller_plate(&settings(Some(1000.0)), true);
+    // What it is laid at, and how long that is; the end of a cut move lies
+    // on it.
+    let laid = |text: &str| {
+        let (mut acceleration, mut at, mut found) = (0.0, (0.0, 0.0), Vec::new());
+        for line in text.lines() {
+            if let Some(set) = word(line, 'S').filter(|_| line.starts_with("M204")) {
+                acceleration = set;
+            } else if line.starts_with("G1 ")
+                && let (Some(x), Some(y)) = (word(line, 'X'), word(line, 'Y'))
+            {
+                let feed = word(line, 'E').unwrap_or(0.0);
+                if feed > 0.0 {
+                    found.push((acceleration, (x - at.0).hypot(y - at.1), feed));
+                }
+                at = (x, y);
+            }
+        }
+        found
+    };
+    let sum = |found: &[(f64, f64, f64)], of: Option<f64>| {
+        (found.iter())
+            .filter(|one| of.is_none_or(|of| of == one.0))
+            .fold((0.0, 0.0), |sum, one| (sum.0 + one.1, sum.1 + one.2))
+    };
+    // What follows finds the acceleration the wall leaves without it.
+    let last = |text: &str| {
+        text.lines()
+            .rfind(|line| line.starts_with("M204"))
+            .map(str::to_owned)
+    };
+    assert!(
+        last(&ramped).is_some_and(|line| line.contains("5000")),
+        "{ramped}"
+    );
+    let (plain, ramped) = (laid(&plain), laid(&ramped));
+    assert_eq!(sum(&plain, Some(1000.0)), (0.0, 0.0));
+    let (all, of_old) = (sum(&ramped, None), sum(&plain, None));
+    assert!((all.0 - of_old.0).abs() < 0.01 && (all.1 - of_old.1).abs() < 1e-3);
+    // Some of it, and not all.
+    let low = sum(&ramped, Some(1000.0)).0;
+    assert!(low > 2.0 && low < 0.9 * all.0, "{low} of {}", all.0);
+    // It has no other where nothing slows it.
+    assert_eq!(
+        wall_over_a_smaller_plate(&settings(Some(1000.0)), false),
+        wall_over_a_smaller_plate(&settings(None), false)
+    );
 }

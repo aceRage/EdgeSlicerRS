@@ -44,6 +44,8 @@ pub enum Warning {
     Crossing {
         name: String,
     },
+    /// Counterbore holes bridged in part, and that in loops.
+    BridgedInLoops,
     /// Filaments of different diameters on one prime tower.
     Diameters,
     /// The setting `key` is more, or less, than the printer does well.
@@ -193,6 +195,10 @@ impl Warning {
                      and make the nozzle scrape the infill. Use the Non-crossing strategy or fewer lines.",
                 ),
                 &[name],
+            ),
+            Self::BridgedInLoops => tr(
+                "Partially bridged counterbore holes do not print well with the Contour Concentric and Spiral Inset external bridge patterns in most cases: \
+                 the loops run along the open side of each strip and leave small gaps. Auto, Rectilinear or One-way Rectilinear suit them better.",
             ),
             Self::Diameters => tr(
                 "Different filament diameters may not work well when the prime tower is enabled. \
