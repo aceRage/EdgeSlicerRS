@@ -1130,7 +1130,9 @@ Working:
   reference 148; and the top taken as the reference has it, from corners
   rounded about the middle of their part, `SlicingMesh::top`: a 7 mm part
   that ends at 6.9999998 has 23 layers of 0.3 mm in both, not 24, and the
-  "Variable layer height" tool shows 23 too since 2026-12-24). Each set
+  "Variable layer height" tool shows 23 too since 2026-12-24). A shorter
+  object ends by the same rule since 2026-12-25: 1.5 mm in 0.2 mm layers
+  beside a taller part had a layer at 1.6 mm that it has not alone. Each set
   of objects whose layers agree is sliced by itself, everything up to the
   order of tools, the prime tower, skirt and brim; their layers are then
   laid together by their tops, tops within `EPSILON` as one, at their
