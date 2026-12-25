@@ -944,7 +944,13 @@ Working:
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's
     settings over its own, a later modifier laid over an earlier where
-    they overlap; one that sets nothing new leaves its parent's region,
+    they overlap; the regions are made in the reference's order
+    (PrintApply.cpp `generate_print_object_regions`), as walls that
+    several share are laid by the settings of the one made first: a U1
+    block of 30 by 24 mm with an extra wall on every other layer in one
+    modifier and another line width in a second half over it has 7.607 mm
+    of filament a layer in its inner walls in both programs, and had 6.340
+    here till 2026-12-25; one that sets nothing new leaves its parent's region,
     and one with a filament of its own prints what it takes in it.
     Height ranges (`Metadata/layer_config_ranges.xml`) give the object's
     parts their settings on the ranges' layers, before the modifiers.
@@ -1279,7 +1285,11 @@ Working:
   `tools/make_fixture.py`) is 1.63 m here against 1.66: the same to
   0.1 mm on the first three bridged layers, then up to a tenth longer or
   shorter from layer to layer, each bridge being cut from the lines
-  beneath it. Not explained yet: the first layer where that starts.
+  beneath it. It starts where the lines beneath vote for two directions
+  all but equally (`determine_bridging_angle`, 9.5 against 9.5 on one such
+  layer): the two engines then add up fractions of a micron in another
+  order and turn the bridge another way. With `internal_bridge_angle` set
+  every layer is the reference's.
 
 Known gap: typed settings (values are text until a stage needs them).
 
@@ -1377,6 +1387,13 @@ Known gap: typed settings (values are text until a stage needs them).
   only under layers with something to bridge, and are not printed).
   It stays within what is filled in the filament of its solid fill, where
   a part or a modifier has a filament of its own for that.
+  A strip that a bridge over air and one over infill both cover is laid by
+  the bridge over air, which holds on to it. The reference gives it to the
+  bridge with the greater angle (Fill.cpp `group_fills`), so on a wide
+  block over a narrower one 2 to 3 mm of filament go under the other name;
+  the sum is the same. Two regions' bridges over infill that run the same
+  way are laid at the flow of the first here, and there at the closer
+  spacing of the two.
   Its direction is chosen by those lines: every 2 mm or so along its
   outline the nearest line votes for running square to itself, and a
   patch run out near one already made takes that one's direction; for
