@@ -5,8 +5,11 @@ use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
 
 use super::contacts::{Layout, corners, evenly, grid, turned_grid};
 use super::draw::{Body, Drawn, draw, hold_holes, largest, meets};
-use super::nodes::{Node, Nodes, Rules, crosses, drop, middle_of, smooth, spanning_tree};
-use super::space::{Space, along, move_out, onto, within};
+use super::nodes::{
+    Node, Nodes, Rules, a_step_off, crosses, drop, middle_of, smooth, spanning_tree,
+};
+use super::space::{Space, along, apart2, move_out, onto, within};
+use super::thicknesses;
 use crate::tree::overhangs::detect_typed;
 use crate::{Annotations, Interlock, Job, SupportSettings};
 
@@ -78,12 +81,78 @@ fn neighbours_are_joined_by_the_shortest_tree() {
 #[test]
 fn a_line_through_the_part_is_seen() {
     let part = [square(4.0)];
-    assert!(crosses(&part, at(-5.0, 0.0), at(5.0, 0.0)));
-    assert!(crosses(&part, at(0.0, 0.0), at(5.0, 0.0)));
-    assert!(!crosses(&part, at(-5.0, 3.0), at(5.0, 3.0)));
-    // One wholly within is cut by it as much, one along its edge is not.
-    assert!(crosses(&part, at(-1.0, 0.0), at(1.0, 0.0)));
-    assert!(!crosses(&part, at(-2.0, 2.0), at(2.0, 2.0)));
+    let crosses = |a, b| crosses(&part, a, b).unwrap();
+    assert!(crosses(at(-5.0, 0.0), at(5.0, 0.0)));
+    assert!(crosses(at(0.0, 0.0), at(5.0, 0.0)));
+    assert!(!crosses(at(-5.0, 3.0), at(5.0, 3.0)));
+    // One wholly within is cut by it as much.
+    assert!(crosses(at(-1.0, 0.0), at(1.0, 0.0)));
+}
+
+/// As the reference's slicer answers for the same square (its
+/// `intersection_ln`, Clipper2 3.0.0, the line asked for from its second end).
+#[test]
+fn a_line_along_an_edge_is_in_the_part_by_its_side_and_its_ends() {
+    let part = [square(4.0)];
+    let crosses = |a, b| crosses(&part, a, b).unwrap();
+    // Below, never; on the left between two corners.
+    assert!(!crosses(at(-1.0, -2.0), at(1.0, -2.0)));
+    assert!(crosses(at(-2.0, -1.0), at(-2.0, 1.0)));
+    // On the right only up to the corner.
+    assert!(!crosses(at(2.0, -1.0), at(2.0, 1.0)));
+    assert!(crosses(at(2.0, 2.0), at(2.0, -1.0)));
+    // Above, by which end it is asked from.
+    assert!(!crosses(at(-2.0, 2.0), at(1.0, 2.0)));
+    assert!(crosses(at(1.0, 2.0), at(-2.0, 2.0)));
+}
+
+/// A tip on a slanting edge, as whole units allow, 0.6 of one within: the
+/// way out of the part is cut where it ends on another unit than it begins.
+#[test]
+fn a_tip_less_than_a_unit_within_the_part_is_in_it() {
+    let unit = |x: i64, y: i64| Point2 { x, y };
+    let part = [ExPolygon {
+        contour: Polygon {
+            points: vec![
+                unit(10_483_229, 2_569_038),
+                unit(9_767_780, 2_865_384),
+                unit(9_000_000, 0),
+            ],
+        },
+        holes: Vec::new(),
+    }];
+    let tip = unit(10_421_119, 2_594_764);
+    assert!(crosses(&part, tip, unit(10_586_966, 3_854_519)).unwrap());
+    assert!(
+        !crosses(
+            &part,
+            unit(10_421_119, 2_594_765),
+            unit(10_586_966, 3_854_519)
+        )
+        .unwrap()
+    );
+}
+
+/// Tips 0.2 mm apart on layers of 0.2 mm, which branches at 45 degrees move
+/// by in one: less than a step where the layer comes out a hair thicker.
+#[test]
+fn a_layer_is_as_thick_as_what_lies_between_its_ends() {
+    let (thick, tops) = thicknesses([0.2; 40].into_iter(), 0.5);
+    assert_eq!(thick[0], 0.2);
+    assert_eq!(thick[2], (0.2 + 0.2 + 0.2) - (0.2 + 0.2));
+    assert!((tops[39] - 8.5).abs() < 1e-9);
+    assert!(thick.iter().any(|thick| *thick > 0.2) && thick.iter().any(|thick| *thick < 0.2));
+    let (a, b) = (at(0.0, 0.0), at(0.0, 0.2));
+    let lean = 45.0f64.to_radians().tan();
+    for thick in thick {
+        assert_eq!(
+            apart2(a, b) < (lean * thick).powi(2),
+            thick > 0.2,
+            "{thick}"
+        );
+        // A float falls short of it all the same.
+        assert!(!a_step_off(a, b, lean * thick));
+    }
 }
 
 #[test]

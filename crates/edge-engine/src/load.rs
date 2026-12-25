@@ -157,6 +157,8 @@ pub struct OwnObject {
     /// supports or to keep them off, in world coordinates, each facing
     /// out of the part.
     pub support_paint: Vec<(edge_mesh::Triangle, edge_3mf::SeamPaint)>,
+    /// The same as the reference cuts it with the layers, by kind.
+    pub support_paint_cut: Vec<(edge_3mf::SeamPaint, edge_mesh::SlicingMesh)>,
 }
 
 /// The corners of a part's mesh by itself, and what takes it to the plate: the
@@ -392,6 +394,10 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
             settings: object.settings(),
             volumes,
             support_paint,
+            support_paint_cut: [edge_3mf::SeamPaint::Enforcer, edge_3mf::SeamPaint::Blocker]
+                .into_iter()
+                .filter_map(|kind| Some((kind, placement.cut_support_paint(object, kind)?)))
+                .collect(),
             layer_height_profile: object.layer_height_profile(),
             solid,
             // From the bed, wherever the object's own bottom is.
@@ -1114,9 +1120,13 @@ impl Standing<'_> {
     pub(crate) fn shift(self, x: f64, y: f64) {
         shift(self.bodies, x, y);
         let by = [edge_3mf::new_scale(x), edge_3mf::new_scale(y)];
-        let volumes = (self.own.iter_mut())
-            .flat_map(|object| &mut object.volumes)
-            .filter_map(|volume| volume.cut.as_mut());
+        let volumes = (self.own.iter_mut()).flat_map(|object| {
+            (object
+                .volumes
+                .iter_mut()
+                .filter_map(|volume| volume.cut.as_mut()))
+            .chain(object.support_paint_cut.iter_mut().map(|(_, cut)| cut))
+        });
         let coloured = (self.painted.iter_mut().chain(self.fuzzy_painted.iter_mut()))
             .flat_map(|object| object.part_cuts.iter_mut().chain(&mut object.negative_cut));
         for at in (volumes.chain(coloured).map(|cut| &mut cut.shift)).chain(self.middles) {
@@ -1232,7 +1242,9 @@ impl Standing<'_> {
             }
             let volumes = object.volumes.iter_mut().map(|volume| &mut volume.mesh);
             meshes(&mut volumes.chain([&mut object.solid]), middle);
-            for cut in object.volumes.iter_mut().filter_map(|own| own.cut.as_mut()) {
+            let volumes = object.volumes.iter_mut().filter_map(|own| own.cut.as_mut());
+            let painted = object.support_paint_cut.iter_mut().map(|(_, cut)| cut);
+            for cut in volumes.chain(painted) {
                 cut.stretch(across, up);
             }
             triangles(

@@ -35,6 +35,23 @@ use crate::{Claims, Job, Laid, SupportError, SupportSettings, fill};
 use draw::{Body, Drawn};
 use nodes::Rules;
 
+/// How thick layers asked for with `heights` come out, and where each ends
+/// over the bed, `raised` by a raft. A thickness is where the layer ends
+/// less where it begins, summed up from the first, and so a hair off what
+/// was asked for (Slicing.cpp `generate_object_layers`, PrintObjectSlice.cpp
+/// `new_layers`): a tip a step from the next is less than a step from it, or
+/// not, by that hair.
+fn thicknesses(heights: impl Iterator<Item = f64>, raised: f64) -> (Vec<f64>, Vec<f64>) {
+    let mut top = 0.0;
+    heights
+        .map(|height| {
+            let bottom = top;
+            top += height;
+            (top - bottom, top + raised)
+        })
+        .unzip()
+}
+
 pub(crate) fn build(
     job: &Job<'_>,
     claims: &Claims,
@@ -46,14 +63,11 @@ pub(crate) fn build(
     let slices = &job.slices[ground..];
     let count = slices.len();
     let mut lines = vec![Vec::new(); job.slices.len()];
-    let mut top = 0.0;
-    let (heights, tops): (Vec<f64>, Vec<f64>) = (0..job.slices.len())
-        .map(|layer| {
-            top += job.height_of(layer);
-            (job.height_of(layer), top)
-        })
-        .skip(ground)
-        .unzip();
+    let raised: f64 = (0..ground).map(|layer| job.height_of(layer)).sum();
+    let (heights, tops) = thicknesses(
+        (ground..job.slices.len()).map(|layer| job.height_of(layer)),
+        raised,
+    );
     let base_radius = (settings.tree_branch_diameter / 2.0).max(nodes::MIN_RADIUS);
     let lean = settings.tree_branch_angle.to_radians().tan();
     let rules = Rules {

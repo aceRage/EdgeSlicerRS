@@ -2561,103 +2561,31 @@ pub(crate) fn lay_over_parts(
     Ok(laid)
 }
 
-/// The pieces of `triangles` that face downward, each cut to the slab
-/// of every layer it passes through and laid flat: what is painted under
-/// a part, projected up onto the layers it hangs over (PrintObject.cpp
-/// `project_and_append_custom_facets`: "Project downward facing painted
-/// areas upwards to their respective slicing plane", by
-/// `slice_mesh_slabs`). A layer's slab runs from the plane the layer
-/// below is cut at to its own. Not as the reference: painted triangles
-/// that stand upright, which it hands tree supports as points to grow a
-/// tip from, are not followed.
-pub(crate) fn project_down(
-    triangles: &[edge_mesh::Triangle],
-    planes: &[f64],
-) -> Result<Vec<Vec<edge_geom::ExPolygon>>, edge_clip::ClipError> {
-    use edge_geom::{Point2, Polygon};
-    let mut by_layer: Vec<Vec<Polygon>> = vec![Vec::new(); planes.len()];
-    for triangle in triangles {
-        let [a, b, c] = triangle.map(|corner| corner.map(f64::from));
-        let normal_z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-        if normal_z >= 0.0 {
-            continue;
-        }
-        let low = a[2].min(b[2]).min(c[2]);
-        let high = a[2].max(b[2]).max(c[2]);
-        let first = planes.partition_point(|plane| *plane < low);
-        for index in first..planes.len() {
-            let floor = if index == 0 {
-                f64::NEG_INFINITY
-            } else {
-                planes[index - 1]
-            };
-            if floor > high {
-                break;
-            }
-            // The triangle cut to floor < z <= plane.
-            let mut piece = vec![a, b, c];
-            for (level, keep_above) in [(floor, true), (planes[index], false)] {
-                if !level.is_finite() {
-                    continue;
-                }
-                let inside = |p: &[f64; 3]| {
-                    if keep_above {
-                        p[2] >= level
-                    } else {
-                        p[2] <= level
-                    }
-                };
-                let mut cut = Vec::with_capacity(piece.len() + 1);
-                for at in 0..piece.len() {
-                    let (p, q) = (piece[at], piece[(at + 1) % piece.len()]);
-                    if inside(&p) {
-                        cut.push(p);
-                    }
-                    if inside(&p) != inside(&q) {
-                        let t = (level - p[2]) / (q[2] - p[2]);
-                        cut.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), level]);
-                    }
-                }
-                piece = cut;
-                if piece.len() < 3 {
-                    break;
-                }
-            }
-            if piece.len() < 3 {
-                continue;
-            }
-            // Facing down, it runs clockwise seen from above.
-            let mut points: Vec<Point2> =
-                piece.iter().map(|p| Point2::from_mm(p[0], p[1])).collect();
-            points.reverse();
-            by_layer[index].push(Polygon { points });
-        }
-    }
-    by_layer
-        .into_iter()
-        .map(|polygons| {
-            if polygons.is_empty() {
-                Ok(Vec::new())
-            } else {
-                edge_clip::union(&polygons)
-            }
-        })
-        .collect()
+/// Where supports are asked for and kept off on every layer.
+#[derive(Default)]
+pub(crate) struct Annotated {
+    /// For each object, in the order asked for: its support enforcers and
+    /// blockers cut at the layer, each whole though it may reach over
+    /// another object, and what is painted under its parts
+    /// (PrintObjectSlice.cpp `slice_support_volumes`).
+    pub(crate) by_object: Vec<edge_support::Annotations>,
+    /// Those of all of them together, each only where it lies over its own
+    /// object.
+    pub(crate) over_parts: edge_support::Annotations,
 }
 
-/// Where supports are asked for and kept off on every layer: each
-/// object's support enforcers and blockers cut at the layer
-/// (PrintObjectSlice.cpp `slice_support_volumes`), an enforcer only where
-/// it lies over its own object, and what is painted under its parts.
+/// What is asked for of supports on the objects at `places`, with one or
+/// none of them all that `own` tells.
 pub(crate) fn support_annotations(
     own: &[crate::OwnObject],
+    places: &[usize],
     bodies: &[edge_3mf::Body],
     planes: &[f64],
     making: edge_slice::Making,
-) -> Result<edge_support::Annotations, crate::Failure> {
+) -> Result<Annotated, crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
-    let mut annotations = edge_support::Annotations {
+    let none = edge_support::Annotations {
         enforcers: vec![Vec::new(); planes.len()],
         blockers: vec![Vec::new(); planes.len()],
         bridges: Vec::new(),
@@ -2665,7 +2593,20 @@ pub(crate) fn support_annotations(
         groups: Vec::new(),
         size: None,
     };
+    let mut found = Annotated {
+        by_object: vec![none.clone(); places.len().max(1)],
+        over_parts: none,
+    };
     for (at, object) in own.iter().enumerate() {
+        let place = match places {
+            [] | [_] => 0,
+            places => match places.iter().position(|place| *place == object.object) {
+                Some(place) => place,
+                None => continue,
+            },
+        };
+        let annotations = &mut found.by_object[place];
+        let over_parts = &mut found.over_parts;
         let volumes: Vec<&crate::OwnVolume> = (object.volumes.iter())
             .filter(|volume| {
                 matches!(
@@ -2686,29 +2627,36 @@ pub(crate) fn support_annotations(
                 .collect();
             let outline = edge_slice::slice_regions(&parts, planes, making)?;
             for volume in volumes {
+                // An enforcer is taken whole as a blocker is, for all that it
+                // asks for supports under its own object alone: cut to the
+                // part here, and once more to what hangs over, its outline
+                // has other corners, and tree supports set their tips from
+                // those (TreeSupport.cpp `detect_overhangs`).
                 let cut: Vec<Vec<edge_geom::ExPolygon>> = match &volume.cut {
                     Some(cut) => edge_slice::slice_cut(cut, planes),
                     None => edge_slice::slice(&volume.mesh, planes),
                 }
                 .into_par_iter()
-                .zip(&outline)
-                .map(|(layer, outline)| {
-                    if layer.polygons.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                    let cut = edge_clip::union(&layer.polygons)?;
-                    // A blocker is taken whole: tree branches keep out
-                    // of all of it. An enforcer asks for supports under
-                    // its own object alone (`intersection(layer.lslices,
-                    // enforcers)`).
-                    if volume.kind == PartKind::SupportBlocker {
-                        Ok(cut)
-                    } else {
-                        edge_clip::intersection(&cut, &outline.regions)
-                    }
+                .map(|layer| match layer.polygons.is_empty() {
+                    true => Ok(Vec::new()),
+                    false => edge_clip::union(&layer.polygons),
                 })
                 .collect::<Result<_, edge_clip::ClipError>>()?;
-                if volume.kind == PartKind::SupportEnforcer {
+                let enforces = volume.kind == PartKind::SupportEnforcer;
+                let over: Vec<Vec<edge_geom::ExPolygon>> = (cut.par_iter().zip(&outline))
+                    .map(|(cut, outline)| match enforces || own.len() > 1 {
+                        true => edge_clip::intersection(cut, &outline.regions),
+                        false => Ok(cut.clone()),
+                    })
+                    .collect::<Result<_, _>>()?;
+                let into = match enforces {
+                    true => &mut over_parts.enforcers,
+                    false => &mut over_parts.blockers,
+                };
+                for (layer, areas) in into.iter_mut().zip(over) {
+                    layer.extend(areas);
+                }
+                if enforces {
                     for (layer, areas) in annotations.enforcers.iter_mut().zip(cut) {
                         layer.extend(areas);
                     }
@@ -2723,27 +2671,44 @@ pub(crate) fn support_annotations(
                 }
             }
         }
-        for (kind, into) in [
-            (edge_3mf::SeamPaint::Enforcer, &mut annotations.enforcers),
-            (edge_3mf::SeamPaint::Blocker, &mut annotations.blockers),
+        for (kind, into, over) in [
+            (
+                edge_3mf::SeamPaint::Enforcer,
+                &mut annotations.enforcers,
+                &mut over_parts.enforcers,
+            ),
+            (
+                edge_3mf::SeamPaint::Blocker,
+                &mut annotations.blockers,
+                &mut over_parts.blockers,
+            ),
         ] {
-            let painted: Vec<edge_mesh::Triangle> = (object.support_paint.iter())
-                .filter(|(_, of)| *of == kind)
-                .map(|(triangle, _)| *triangle)
-                .collect();
-            if painted.is_empty() {
+            // What faces down of it, up to the plane the layer over it is
+            // cut at (PrintObject.cpp `project_and_append_custom_facets`:
+            // "Project downward facing painted areas upwards to their
+            // respective slicing plane"). Not as the reference: upright
+            // pieces, which it hands tree supports as points to grow a tip
+            // from, are not followed.
+            let Some((_, cut)) = object.support_paint_cut.iter().find(|(of, _)| *of == kind) else {
                 continue;
-            }
-            for (layer, areas) in into.iter_mut().zip(project_down(&painted, planes)?) {
+            };
+            let laid = (edge_slice::facing_down(cut, planes).into_par_iter())
+                .map(|pieces| match pieces.is_empty() {
+                    true => Ok(Vec::new()),
+                    false => edge_clip::union(&pieces),
+                })
+                .collect::<Result<Vec<Vec<edge_geom::ExPolygon>>, _>>()?;
+            for ((layer, over), areas) in into.iter_mut().zip(over).zip(laid) {
+                over.extend(areas.iter().cloned());
                 layer.extend(areas);
             }
         }
     }
-    Ok(annotations)
+    Ok(found)
 }
 
 /// Whether supports are painted onto an upright part of an object, which
-/// the reference grows branches to and [`project_down`]
+/// the reference grows branches to and [`support_annotations`]
 /// leaves out.
 pub(crate) fn paints_a_wall(object: &crate::OwnObject) -> bool {
     object.support_paint.iter().any(|(triangle, kind)| {
@@ -2939,6 +2904,7 @@ pub(crate) mod tests {
                 volumes,
                 ranges,
                 support_paint: Vec::new(),
+                support_paint_cut: Vec::new(),
                 layer_height_profile: None,
                 solid: cube(15.0),
             }],
@@ -4304,6 +4270,7 @@ pub(crate) mod tests {
             volumes,
             ranges: Vec::new(),
             support_paint: Vec::new(),
+            support_paint_cut: Vec::new(),
             layer_height_profile: profile,
             solid: Mesh::default(),
         };
@@ -5163,43 +5130,49 @@ pub(crate) mod tests {
         );
     }
 
+    /// An enforcer is each object's own and is not cut to its part: tree
+    /// supports set their tips from the corners of what hangs over in it,
+    /// and cutting it twice makes other corners.
     #[test]
-    fn what_is_painted_underneath_is_laid_on_the_layers_it_hangs_over() {
-        // A square face 1 mm up, facing down; and one facing up.
-        let down: Vec<edge_mesh::Triangle> = vec![
-            [[0.0, 0.0, 1.0], [0.0, 2.0, 1.0], [2.0, 2.0, 1.0]],
-            [[0.0, 0.0, 1.0], [2.0, 2.0, 1.0], [2.0, 0.0, 1.0]],
-        ];
-        let up: Vec<edge_mesh::Triangle> = down.iter().map(|[a, b, c]| [*a, *c, *b]).collect();
-        let planes = [0.1, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3];
-        let laid = project_down(&down, &planes).unwrap();
-        let area = |layer: &[edge_geom::ExPolygon]| -> f64 {
-            layer.iter().map(edge_geom::ExPolygon::area_mm2).sum()
+    fn an_enforcer_is_taken_whole_and_for_its_own_object_alone() {
+        let block = |x: [f32; 2], y: [f32; 2]| {
+            Mesh::from_triangle_soup(primitives::cuboid([x[0], y[0], 0.0], [x[1], y[1], 2.0]))
         };
-        for (index, layer) in laid.iter().enumerate() {
-            let expected = if index == 5 { 4.0 } else { 0.0 };
-            assert!(
-                (area(layer) - expected).abs() < 1e-6,
-                "{index}: {}",
-                area(layer)
-            );
-        }
-        assert!(
-            project_down(&up, &planes)
-                .unwrap()
-                .iter()
-                .all(Vec::is_empty)
+        let mut loaded = loaded_two(
+            &|x| block([x, x + 10.0], [0.0, 10.0]),
+            &[],
+            &[],
+            vec![OwnVolume {
+                placed: None,
+                kind: PartKind::SupportEnforcer,
+                name: "enforcer".into(),
+                filament: None,
+                settings: Vec::new(),
+                mesh: block([5.0, 20.0], [-3.0, 4.0]),
+                cut: None,
+            }],
+            Vec::new(),
         );
-        // A face leaning out as it goes down is laid out in strips, one
-        // a layer, each as wide as the face is in the layer's slab.
-        let leaning: Vec<edge_mesh::Triangle> = vec![
-            [[0.0, 0.0, 0.0], [1.0, 2.0, 1.0], [1.0, 0.0, 1.0]],
-            [[0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 2.0, 1.0]],
-        ];
-        let laid = project_down(&leaning, &planes).unwrap();
-        assert!((area(&laid[1]) - 0.4).abs() < 1e-6, "{}", area(&laid[1]));
-        let all: f64 = laid.iter().map(|layer| area(layer)).sum();
-        assert!((all - 2.0).abs() < 1e-6, "{all}");
+        // The first cube is an object of its own, without an enforcer.
+        loaded.bodies[0].part = Some((1, 0));
+        loaded.own.push(OwnObject {
+            object: 0,
+            volumes: Vec::new(),
+            ..loaded.own[0].clone()
+        });
+        let making = edge_slice::Making::from(edge_geom::scaled(0.049));
+        let found =
+            support_annotations(&loaded.own, &[0, 1], &loaded.bodies, &[0.5, 1.0], making).unwrap();
+        let area = |of: &[edge_geom::ExPolygon]| {
+            of.iter().map(edge_geom::ExPolygon::area_mm2).sum::<f64>()
+        };
+        for layer in 0..2 {
+            assert!(found.by_object[0].enforcers[layer].is_empty());
+            let whole = area(&found.by_object[1].enforcers[layer]);
+            assert!((whole - 15.0 * 7.0).abs() < 1e-3, "{whole}");
+            let over = area(&found.over_parts.enforcers[layer]);
+            assert!((over - 5.0 * 4.0).abs() < 1e-3, "{over}");
+        }
     }
 
     #[test]
@@ -5212,6 +5185,7 @@ pub(crate) mod tests {
             volumes: Vec::new(),
             ranges: Vec::new(),
             support_paint: vec![(triangle, kind)],
+            support_paint_cut: Vec::new(),
             layer_height_profile: None,
             solid: Mesh::default(),
         };

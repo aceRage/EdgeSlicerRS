@@ -149,6 +149,14 @@ pub(super) fn apart(a: Point2, b: Point2) -> f64 {
     })
 }
 
+/// The same squared, in mm², worked out as the reference does where it
+/// compares distances (`vsize2_with_unscale`): two tips are often just a
+/// step apart, and a root taken in between tips the balance.
+pub(super) fn apart2(a: Point2, b: Point2) -> f64 {
+    let (x, y) = ((b.x - a.x) as f64 * UNIT, (b.y - a.y) as f64 * UNIT);
+    x * x + y * y
+}
+
 /// A direction's length, in mm.
 pub(super) fn length(of: Point2) -> f64 {
     let (x, y) = (of.x as f64 * UNIT, of.y as f64 * UNIT);

@@ -609,10 +609,13 @@ fn clear_of(
         holes: Vec::new(),
     }];
     let zero = Point2 { x: 0, y: 0 };
-    let passes = area.rings().any(|ring| {
+    let mut passes = false;
+    for ring in area.rings() {
         let points = &ring.points;
-        (0..points.len()).any(|at| crosses(&within, points[at], points[(at + 1) % points.len()]))
-    });
+        for at in 0..points.len() {
+            passes = passes || crosses(&within, points[at], points[(at + 1) % points.len()])?;
+        }
+    }
     if !passes {
         return Ok(Some((zero, zero, zero)));
     }
