@@ -2321,13 +2321,25 @@ pub(crate) fn lay_over_parts(
             continue;
         }
         // The keys the object's parts are under, and what each step
-        // makes of every key it may meet.
-        let mut met: BTreeSet<usize> = (bodies.iter().zip(body_keys))
-            .filter(|(body, _)| body.part.is_some_and(|(of, _)| of == at))
-            .map(|(_, key)| *key)
-            .collect();
+        // makes of every key it may meet, in the order the regions come to
+        // be: of several that share their walls and are filled alike the
+        // first says how they are laid.
+        fn meet(met: &mut Vec<usize>, keys: impl IntoIterator<Item = usize>) {
+            for key in keys {
+                if !met.contains(&key) {
+                    met.push(key);
+                }
+            }
+        }
+        let mut met = Vec::new();
+        meet(
+            &mut met,
+            (bodies.iter().zip(body_keys))
+                .filter(|(body, _)| body.part.is_some_and(|(of, _)| of == at))
+                .map(|(_, key)| *key),
+        );
         let mut steps: Vec<Step> = Vec::new();
-        let mut range_children = BTreeSet::new();
+        let mut range_children = Vec::new();
         for range in &object.ranges {
             let label = format!(
                 "height range {}-{} mm of \"{}\"",
@@ -2360,7 +2372,7 @@ pub(crate) fn lay_over_parts(
                 });
                 let child = regions.key_for(plate, features.wall, &overrides, home, on);
                 becomes.insert(*key, child);
-                range_children.insert(child);
+                range_children.push(child);
             }
             steps.push(Step {
                 span: (range.min_z, range.max_z),
@@ -2368,7 +2380,7 @@ pub(crate) fn lay_over_parts(
                 becomes,
             });
         }
-        met.extend(range_children);
+        meet(&mut met, range_children);
         for &(modifier_at, modifier) in &modifiers {
             note_set(
                 set,
@@ -2378,7 +2390,10 @@ pub(crate) fn lay_over_parts(
                 &format!("modifier \"{}\" of \"{}\"", modifier.name, object.name),
             );
             let mut becomes = BTreeMap::new();
-            for key in &met {
+            let mut children = Vec::new();
+            // The region made last is laid over first, as in the reference
+            // (PrintApply.cpp `generate_print_object_regions`).
+            for key in met.iter().rev() {
                 let mut overrides = regions.overrides(*key);
                 lay_over(&mut overrides, &told_from, &modifier.settings, |key| {
                     scope(key) == Scope::Region
@@ -2401,12 +2416,11 @@ pub(crate) fn lay_over_parts(
                     part,
                     base: features.given(),
                 });
-                becomes.insert(
-                    *key,
-                    regions.key_for(plate, features.wall, &overrides, home, on),
-                );
+                let child = regions.key_for(plate, features.wall, &overrides, home, on);
+                becomes.insert(*key, child);
+                children.push(child);
             }
-            met.extend(becomes.values().copied());
+            meet(&mut met, children);
             let cut = match &modifier.cut {
                 Some(cut) => edge_slice::slice_cut(cut, planes),
                 None => edge_slice::slice(&modifier.mesh, planes),
@@ -3894,6 +3908,53 @@ pub(crate) mod tests {
         assert!(plain > 1.0, "{plain}");
         let over = sparse(&[("solid_infill_direction", "10")]);
         assert!((over - plain).abs() < 0.01 * plain, "{over} for {plain}");
+    }
+
+    /// Where a modifier lies half over another, its two regions share their
+    /// walls, and those are laid by the settings of the one over the other
+    /// modifier, which is made first: on every second layer one more here.
+    /// On a U1 block of 30 by 24 mm so made, 7.607 mm of filament a layer in
+    /// the reference; by the other's it was 6.340.
+    #[test]
+    fn walls_two_modifiers_share_go_by_the_region_made_first() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 3.0]))
+        };
+        let sliced = two_of(
+            &block,
+            &[],
+            &[],
+            vec![
+                modifier(
+                    [16.0, 2.0, -1.0],
+                    [23.0, 8.0, 11.0],
+                    &[("alternate_extra_wall", "1")],
+                ),
+                modifier(
+                    [12.0, 2.0, -1.0],
+                    [19.0, 8.0, 11.0],
+                    &[("inner_wall_line_width", "0.55")],
+                ),
+            ],
+            Vec::new(),
+            "{}",
+        );
+        let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+        let mut wide: Vec<usize> = Vec::new();
+        for layer in text.split(";LAYER_CHANGE").skip(1) {
+            let mut on = false;
+            wide.push(
+                (layer.lines())
+                    .filter(|line| {
+                        if let Some(of) = line.strip_prefix(";WIDTH:") {
+                            on = of.starts_with("0.55");
+                        }
+                        on && line.starts_with("G1 X") && line.contains(" E")
+                    })
+                    .count(),
+            );
+        }
+        assert!(wide[3] > wide[2] && wide[5] > wide[4], "{wide:?}");
     }
 
     #[test]
