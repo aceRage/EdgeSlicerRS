@@ -1389,13 +1389,6 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             "the Type 1 tower is not supported on {what} yet; {instead}"
         )));
     }
-    if changes && settings.mixed_extruders {
-        return Err(PlanError::Unsupported(
-            "a filament switcher on extruders of two kinds: the extra cooling before the tower \
-             (Bambu's 10 °C) is not done yet; turn the prime tower off to slice this print"
-                .to_owned(),
-        ));
-    }
     if settings.edge_interface {
         return Err(PlanError::Unsupported(
             "the tower interface options (wipe_tower_interface_temp, _run_in, _extra_prime) are \

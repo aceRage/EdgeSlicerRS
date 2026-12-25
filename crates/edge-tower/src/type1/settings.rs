@@ -205,10 +205,6 @@ pub struct Settings {
     /// `enable_tower_interface_cooldown_during_tower`: the print
     /// temperature goes back on before a contact block's rows, not after.
     pub interface_cooldown: bool,
-    /// A filament switcher on extruders of two kinds
-    /// (`has_filament_switcher`, `extruder_type`): the change cools 10 °C
-    /// more before the tower, which is not done.
-    pub mixed_extruders: bool,
     /// `prime_tower_side_scrape`: the nozzle scrapes on the tower's side
     /// before a purge (Bambu Studio 2.9.1's, set by the H3C's presets).
     pub side_scrape: Option<super::SideScrape>,
@@ -609,6 +605,11 @@ impl Settings {
         let extra_prime = list("filament_tower_interface_pre_extrusion_length")?;
         let nozzle_diameters: Vec<f32> = nozzles.iter().map(|d| d.unwrap_or(0.4) as f32).collect();
         let extruders = nozzle_diameters.len().max(1);
+        let switcher_cooling = edge_config::variants::switcher_cooling(
+            flag("has_filament_switcher", false)?,
+            |key| config.texts(key).unwrap_or_default(),
+            extruders,
+        );
         let mut filaments = Vec::with_capacity(count);
         for index in 0..count {
             let material = types
@@ -724,12 +725,8 @@ impl Settings {
                 retract_speed: at(&retract_speed, index, 0.0) as f32,
                 iron_area: at(&iron, index, 4.0) as f32,
                 speed_factor_curve,
-                // Nil or absent is none. Bambu's filament switcher adds 10 °C on
-                // printers of two kinds of extruder only
-                // (PrintConfig.cpp `filament_cooling_before_tower_at`): not the
-                // H2D, whose two are alike; such a printer is refused
-                // ([`Settings::mixed_extruders`]).
-                cooling_before_tower: at(&cooling, index, 0.0) as f32,
+                // Nil or absent is none.
+                cooling_before_tower: (at(&cooling, index, 0.0) + switcher_cooling) as f32,
                 extruder: 0,
                 nozzle: 0.0,
                 change_length: (
@@ -829,12 +826,6 @@ impl Settings {
             interface_features,
             interface_cooldown: flag("enable_tower_interface_cooldown_during_tower", false)?,
             side_scrape: side_scrape(config)?,
-            // PrintConfig.cpp `has_mixed_extruder_types`.
-            mixed_extruders: flag("has_filament_switcher", false)? && {
-                let texts = |key: &str| config.texts(key).unwrap_or_default();
-                let bowden = |at| edge_config::variants::is_bowden(texts, at);
-                (1..extruders).any(|at| bowden(at) != bowden(0))
-            },
             edge_interface,
             bambu: config
                 .text("printer_model")
@@ -1028,11 +1019,23 @@ mod tests {
     /// The X2D's drives, as its preset lists them; a project the reference
     /// saved has no `extruder_type`.
     #[test]
-    fn a_bowden_beside_a_direct_drive_is_mixed_by_either_list() {
-        let mixed = |more: &str| {
-            let head = r#"{"nozzle_diameter": ["0.4", "0.4"], "has_filament_switcher": "1""#;
-            read(&format!("{head}{more}}}")).mixed_extruders
+    fn a_switcher_on_a_bowden_and_a_direct_drive_cools_ten_degrees_more() {
+        let cooling = |more: &str| {
+            let head = r#"{"nozzle_diameter": ["0.4", "0.4"], "filament_diameter": ["1.75", "1.75"],
+                "filament_cooling_before_tower": ["5", "nil"]"#;
+            let read = read(&format!("{head}{more}}}"));
+            [0, 1].map(|filament| read.filaments[filament].cooling_before_tower)
         };
+        let mixed = |more: &str| match cooling(&format!(r#"{more}, "has_filament_switcher": "1""#))
+        {
+            [15.0, 10.0] => true,
+            [5.0, 0.0] => false,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            cooling(r#", "extruder_type": ["Direct Drive", "Bowden"]"#),
+            [5.0, 0.0]
+        );
         assert!(!mixed(""));
         assert!(mixed(r#", "extruder_type": ["Direct Drive", "Bowden"]"#));
         assert!(mixed(

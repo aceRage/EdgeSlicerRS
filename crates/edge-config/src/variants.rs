@@ -496,6 +496,23 @@ pub fn is_bowden<'a>(texts: impl Fn(&str) -> &'a [String], extruder: usize) -> b
         || word("extruder_variant_list").is_some_and(|list| list.starts_with("Bowden"))
 }
 
+/// What a change to another filament cools the nozzle before the prime
+/// tower beyond `filament_cooling_before_tower`, in °C: 10 where a filament
+/// switcher (`has_filament_switcher`) feeds extruders of two kinds, as an
+/// X2D's, for Bambu's tower alone (PrintConfig.cpp
+/// `filament_cooling_before_tower_at`, `has_mixed_extruder_types`).
+pub fn switcher_cooling<'a>(
+    switcher: bool,
+    texts: impl Fn(&str) -> &'a [String],
+    extruders: usize,
+) -> f64 {
+    let bowden = |at| is_bowden(&texts, at);
+    match switcher && (1..extruders).any(|at| bowden(at) != bowden(0)) {
+        true => 10.0,
+        false => 0.0,
+    }
+}
+
 /// The variant extruder `extruder` (from 0) prints with, as printer presets
 /// name it: "Direct Drive Standard". A hybrid nozzle is no variant of its
 /// own.
