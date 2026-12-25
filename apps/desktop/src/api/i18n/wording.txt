@@ -1038,6 +1038,16 @@ The printer profile has no load/unload time; 60 s per change is assumed.	GUI/Giz
 %1% changes, ~%2% g purge, ~%3% swapping	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1888
 Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
 Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.	GUI/Gizmos/GLGizmoMmuSegmentation.cpp:260
+Step file import parameters	GUI/StepMeshDialog.cpp:76
+Smaller linear and angular deflections result in higher-quality transformations but increase the processing time.	GUI/StepMeshDialog.cpp:119
+View Wiki for more information	GUI/StepMeshDialog.cpp:121
+Linear Deflection	GUI/StepMeshDialog.cpp:137
+Please input a valid value (0.001 < linear deflection < 0.1)	GUI/StepMeshDialog.cpp:158
+Angle Deflection	GUI/StepMeshDialog.cpp:190
+Please input a valid value (0.01 < angle deflection < 1.0)	GUI/StepMeshDialog.cpp:211
+Split compound and compsolid into multiple objects	GUI/StepMeshDialog.cpp:243
+Number of triangular facets	GUI/StepMeshDialog.cpp:250
+Calculating, please wait...	GUI/StepMeshDialog.cpp:349
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -1397,3 +1407,4 @@ other settings
 An object made by a cut cannot fill the plate.
 An object that is not printable cannot fill the plate.
 There is no room for another copy on this plate.
+This file does not fit together everywhere

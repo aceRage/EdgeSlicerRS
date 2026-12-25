@@ -384,8 +384,9 @@
     async add() {
       if (!this.editing()) return;
       const path = await this.host.pick('model', this.host.remembered.get('model') || '');
-      if (!path) return;
-      if (await this.commit({ op: 'add', path }, { select: true })) this.host.remembered.set('model', path);
+      const how = path && await window.StepFiles.options(path);
+      if (!how) return;
+      if (await this.commit({ op: 'add', path, ...how }, { select: true })) this.host.remembered.set('model', path);
     },
 
     // The one object what is selected is of, or null (Plater.cpp
@@ -724,8 +725,9 @@
     // of the object (GUI_ObjectList.cpp `load_subobject`).
     async addPart(object, copy, kind) {
       const path = await this.host.pick('model', this.host.remembered.get('model') || '');
-      if (!path) return;
-      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path }, { part: true })) this.host.remembered.set('model', path);
+      const how = path && await window.StepFiles.options(path);
+      if (!how) return;
+      if (await this.commit({ op: 'part_add', object: object.id, copy: copy.id, kind, path, ...how }, { part: true })) this.host.remembered.set('model', path);
     },
 
     // The menu of the parts selected (GUI_Factories.cpp

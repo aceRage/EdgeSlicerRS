@@ -1527,10 +1527,12 @@ async function newProject() {
 async function openProject(path = null) {
   const file = path || await pick('model', remembered.get('model') || '');
   if (!file) return;
-  let listing = await call('project_open', { path: file });
+  const how = await window.StepFiles.options(file);
+  if (!how) return;
+  let listing = await call('project_open', { path: file, ...how });
   if (listing.full) {
     if (!(await makeRoom(listing))) return;
-    listing = await call('project_open', { path: file });
+    listing = await call('project_open', { path: file, ...how });
     if (listing.full) return;
   }
   remembered.set('model', file);

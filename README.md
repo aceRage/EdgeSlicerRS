@@ -7329,7 +7329,9 @@ and 0.5 rad), edges cut twice as fine as faces. The triangles are others.
 `edge slice`, `edge save` and `edge_engine::open` open .step and .stp as
 the reference's command line does (Snapmaker_Orca.cpp l.2407): one object
 named after the file, a part for each body, stood on the bed, at the
-defaults above. The app does not open them yet.
+defaults above. The app asks for the deflections and the split first
+(the reference's "Step file import parameters"), counts the triangles as
+they change, and keeps what was chosen.
 
 Read: units (metric, inch, degrees), assemblies (occurrences and mapped
 items), names in every encoding of the format; planes, cylinders, cones,
