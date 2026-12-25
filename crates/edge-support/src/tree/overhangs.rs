@@ -79,6 +79,9 @@ struct Cluster {
 pub(crate) struct Overhangs {
     pub areas: Polys,
     pub tails_from: usize,
+    /// The slices of the part that are a sharp tail here, held up or not:
+    /// they begin in mid-air or narrow on the bed, and are narrow still.
+    pub narrow: Polys,
 }
 
 /// The overhangs organic trees hold up, layer by layer; the sharp tails
@@ -478,9 +481,15 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
             };
             let tails_from = out.len();
             out.extend(tails);
+            // With "(manual)" supports those on the bed alone.
+            let narrow = match settings.auto || layer > ground {
+                true => &sharp_tails[layer],
+                false => &found[layer].sharp_tails,
+            };
             Ok(Overhangs {
                 areas: out,
                 tails_from,
+                narrow: narrow.iter().map(|(slice, _)| slice.clone()).collect(),
             })
         })
         .collect::<Result<_, _>>()?;

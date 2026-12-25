@@ -115,7 +115,15 @@ pub(crate) fn build(
     };
     nodes::drop(&mut nodes, &space, &rules)?;
     nodes::smooth(&mut nodes);
-    let mut drawn = draw::draw(job, slices, &rules, &space, &nodes, &placed)?;
+    let mut drawn = draw::draw(
+        job,
+        slices,
+        &rules,
+        &space,
+        &nodes,
+        &placed,
+        &held[ground..],
+    )?;
     let filled = match settings.base_pattern {
         Pattern::Hollow => Filled::Nothing,
         Pattern::Default if style == OlderTree::Hybrid => Filled::Wide,
@@ -319,6 +327,17 @@ struct Plan<'a> {
     branches: &'a [Vec<Vec<Point2>>],
 }
 
+/// How far around it the tip of a branch holds up what is over it: twice as
+/// dense as lines `apart` would be, and never sparser than 15 %
+/// (Generator.cpp, `generate_toolpaths`). In floats, as there: a unit more or
+/// less moves every point that is held up, and which of them comes first goes
+/// by where it lies.
+fn held_by_a_tip(width: f64, spacing: f32, apart: f64) -> i64 {
+    let spacing = f64::from(spacing);
+    let density = (2.0 * spacing / (spacing + apart)).min(1.0) as f32;
+    (scaled(width) as f32 / density.max(0.15)) as i64
+}
+
 /// Branches in the bodies that hold up what lies over them: the dense
 /// layers, and bodies that end or draw in (`draw_circles`,
 /// "with_lightning_infill"). The topmost layer has none, nor the first.
@@ -354,11 +373,12 @@ fn branches(
         outlines.push(outline);
         own.push(lower);
     }
-    // Twice as dense as lines would be, and never sparser than 15 %
-    // (Generator.cpp).
-    let density = (2.0 * line.spacing / (line.spacing + settings.base_spacing)).clamp(0.15, 1.0);
     let how = edge_infill::LightningHow {
-        radius: (scaled(settings.sparse_infill_width()) as f64 / density) as i64,
+        radius: held_by_a_tip(
+            settings.sparse_infill_width(),
+            line.float_spacing(),
+            settings.base_spacing,
+        ),
         // Tangents of 45 degrees.
         overhang: 1.0,
         prune: 1.0,

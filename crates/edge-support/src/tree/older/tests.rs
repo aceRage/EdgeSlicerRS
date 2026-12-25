@@ -10,7 +10,7 @@ use super::nodes::{
 };
 use super::space::{Space, along, apart2, move_out, onto, within};
 use super::thicknesses;
-use crate::tree::overhangs::detect_typed;
+use crate::tree::overhangs::{Overhangs, detect_typed};
 use crate::{Annotations, Interlock, Job, SupportSettings};
 
 fn at(x: f64, y: f64) -> Point2 {
@@ -436,6 +436,16 @@ fn what_of_a_hole_is_beside_the_body_is_laid_with_a_hole_that_is_all_beside_it()
 
 /// Draws one area of support on the topmost of some layers.
 fn drawn(slices: &[&[ExPolygon]], settings: &SupportSettings, node: Node) -> Drawn {
+    drawn_beside(slices, settings, node, &[])
+}
+
+/// The same with slices of the part that are sharp tails on that layer.
+fn drawn_beside(
+    slices: &[&[ExPolygon]],
+    settings: &SupportSettings,
+    node: Node,
+    tails: &[ExPolygon],
+) -> Drawn {
     let rules = rules(false);
     let job = Job {
         slices,
@@ -455,7 +465,9 @@ fn drawn(slices: &[&[ExPolygon]], settings: &SupportSettings, node: Node) -> Dra
         by_layer: vec![Vec::new(); slices.len()],
     };
     nodes.by_layer[slices.len() - 1].push(0);
-    let mut layers = draw(&job, slices, &rules, &space, &nodes, &nodes).unwrap();
+    let mut held = vec![Overhangs::default(); slices.len()];
+    held[slices.len() - 1].narrow = tails.to_vec();
+    let mut layers = draw(&job, slices, &rules, &space, &nodes, &nodes, &held).unwrap();
     layers.pop().unwrap()
 }
 
@@ -487,6 +499,46 @@ fn a_body_keeps_clear_of_the_layer_under_it() {
     let slices: Vec<&[ExPolygon]> = vec![&post, &post, &[], &[]];
     let found = drawn(&slices, &settings, wide_node(square(30.0)));
     assert!((found.floors[0].area_mm2() - 100.0).abs() < 0.01);
+}
+
+/// `get_trim_support_regions`: beside a slice that is a sharp tail a body
+/// keeps 0.2 mm too, whatever it is asked to keep from the part.
+#[test]
+fn a_body_keeps_clear_of_a_sharp_tail_beside_it() {
+    let settings = SupportSettings {
+        xy_distance: 0.0,
+        ..SupportSettings::default()
+    };
+    let (tail, wall) = (square(2.0), moved(&square(2.0), 8.0, 0.0));
+    let layer = vec![tail.clone(), wall];
+    let slices: Vec<&[ExPolygon]> = vec![&[], &[], &layer];
+    let left = |tails: &[ExPolygon]| {
+        let found = drawn_beside(&slices, &settings, wide_node(square(30.0)), tails);
+        900.0 - found.base[0].area.area_mm2()
+    };
+    let near = left(&[]);
+    // Four sides of 2 mm by 0.2 and the corners between them, cut off square.
+    let kept = left(&[tail]) - near;
+    assert!(
+        (kept - (4.0 * 2.0 * 0.2 + 0.16 - 0.027452)).abs() < 1e-3,
+        "{near} {kept}"
+    );
+}
+
+/// `Generator::Generator`: what the tips of lightning's branches hold up is
+/// worked out in floats. In doubles it is a unit less.
+#[test]
+fn how_far_a_tip_holds_up_is_worked_out_in_floats() {
+    let line = Flow::new(0.42, 0.2, 0.4).unwrap();
+    assert_eq!(
+        super::held_by_a_tip(0.45, line.float_spacing(), 2.0),
+        1_418_382
+    );
+    // Never sparser than 15 %.
+    assert_eq!(
+        super::held_by_a_tip(0.45, line.float_spacing(), 50.0),
+        3_000_000
+    );
 }
 
 /// An area that took in branches is woven by how deep its dense layers are,

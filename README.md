@@ -2354,7 +2354,7 @@ Known gap: typed settings (values are text until a stage needs them).
     | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
     | hybrid, honeycomb | 716 / 716 | 759 / 759 | 738 / 738 |
     | hybrid, hollow | 537 / 537 | 574 / 574 | 554 / 554 |
-    | hybrid, lightning | 694 / 656 | 736 / 697 | 715 / 677 |
+    | hybrid, lightning | 656 / 657 | 697 / 698 | 676 / 678 |
 
     Which neighbour a branch joins hangs on the last nanometre, as tips lie
     on grids of even steps, and the clipping library here cuts where two
@@ -2367,10 +2367,10 @@ Known gap: typed settings (values are text until a stage needs them).
     of support came to the reference's 302. Of what the reference does by
     a slip and this engine does not, two show: a branch here is
     pushed clear of the part below it as well as beside it, and an area
-    is grown in steps no wider than the wall it must not cross. The
-    lightning's branches alone are 30 % more here than there: as many at
-    the top, and drawn back less on the first layers under it; those of
-    sparse infill differ as well ("Infill" says why), but not all one way.
+    is grown in steps no wider than the wall it must not cross.
+    Lightning's branches come within 0.3 % of the reference's there, and
+    with its slips in them mended ("Infill" names them) every layer of them
+    is as it is here.
   - Rafts (`raft_layers`), with supports or without, on the whole plate
     or under one object while another stands on the bed beside it
     (`crates/edge-support/src/raft.rs`; Slicing.cpp, SupportCommon.cpp).
@@ -5973,27 +5973,29 @@ infill is about
 square, its direction can be another of the pattern's three, as with
 tri-hexagon (`steps`, 15%: 2.99 / 2.72 m of bridge).
 
-`lightning` (Fill/Lightning; `lightning.rs`) grows branches from the
-top of each object down, only under what has no sparse fill above it and
-is further from a wall or another branch than a line's width over the
-density. From layer to layer loose ends draw back and bends straighten
+`lightning` (Fill/Lightning; `lightning.rs`) grows branches from the top of
+each object down, only under what has no sparse fill above it and is further
+from a wall or another branch than a line's width over the density. From
+layer to layer loose ends draw back and bends straighten
 (`lightning_overhang_angle`, `lightning_prune_angle`,
-`lightning_straightening_angle`). Its lines do not lie on the C++
-slicer's, and cannot: the order the points are held up in is shuffled by
-a hash of their exact place, so that an outline a millionth of a
-millimetre off gives other trees. Only the amount can be compared, and
-the shuffle alone moves that by a tenth or more on a small part. Metres of
-sparse fill, C++ slicer / this engine: `steps` at 15% 3.90 / 3.26 and at
-40% 7.12 / 7.07, `steps` 2.5 times as large 45.19 / 47.35, `table`
-1.75 / 1.61, Benchy 5.77 / 5.41. With the hash shifted by the right one of
-its 191 values and the reference's two slips copied in a test build, 91%
-of the lines of `table` lay on its own; what keeps the rest off was not
-traced. The slips are not kept: where a tree cut off by a wall should
-grow from that wall, the reference measures from a value not yet set and
-often misses it; and it leaves out some points a new branch already
-holds up. Nor is it kept that every layer counts as `layer_height` high.
-Each region has trees by its own density and angles, and on a raft each
-layer its own branches, as in the reference since cff428bd5b.
+`lightning_straightening_angle`). Its lines do not lie on the C++ slicer's,
+and cannot: the order the points are held up in is shuffled by a hash of
+their exact place, so that an outline a millionth of a millimetre off gives
+other trees. Given the reference's own outlines, and with its slips mended
+in a test build, this engine grows every branch from the same place and in
+the same order on seven small parts of eight, and all but two of 47 on the
+eighth. Filament of the sparse fill on the U1 in mm, C++ slicer / the same
+without its slips / this engine: `steps` at 15% 129.3 / 130.4 / 126.9 and at
+40% 236.0 / 236.2 / 234.4, `table` 58.4 / 59.3 / 57.4, Benchy 199.3 / 182.9
+/ 192.6, the bunny 829.6 / 870.9 / 798.8. The slips are not kept: a tree cut
+off by a wall should grow from that wall, and the reference hardly ever
+finds the one in between (it gives a function that wants a point and a
+direction two points, that function has a sign the wrong way round, and the
+distance is measured from a value not yet set); and it leaves out some
+points a new branch already holds up. Nor is it kept that every layer counts
+as `layer_height` high. Each region has trees by its own density and angles,
+and on a raft each layer its own branches, as in the reference since
+cff428bd5b.
 
 Where less than everything lies together the pattern's own lines are
 in the same places, checked line by line; what differs is which wall a

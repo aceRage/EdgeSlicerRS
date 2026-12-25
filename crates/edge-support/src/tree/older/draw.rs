@@ -13,6 +13,7 @@ use super::contacts::lie;
 use super::nodes::{Node, Nodes, Rules, crosses};
 use super::space::{Space, along, apart, simplified, within};
 use crate::raft::spread_out;
+use crate::tree::overhangs::Overhangs;
 use crate::{Job, NEIGHBOUR_GAP, SupportError, top_of};
 
 /// The supports of one layer.
@@ -91,6 +92,7 @@ pub(super) fn draw(
     space: &Space,
     nodes: &Nodes,
     contacts: &Nodes,
+    held: &[Overhangs],
 ) -> Result<Vec<Drawn>, SupportError> {
     // Squares where there are very many, turned the way they lie.
     let (each, angle) = lie(contacts);
@@ -135,6 +137,7 @@ pub(super) fn draw(
                 slices,
                 rules,
                 space,
+                tails: held.get(layer).map_or(&[], |held| &held.narrow),
                 layer,
             }
             .draw(&own, outline, &stands)
@@ -153,6 +156,8 @@ struct Layer<'a> {
     slices: &'a [&'a [ExPolygon]],
     rules: &'a Rules,
     space: &'a Space,
+    /// The part's slices that are a sharp tail on this layer.
+    tails: &'a [ExPolygon],
     layer: usize,
 }
 
@@ -274,8 +279,15 @@ impl Layer<'_> {
         {
             base = self.spread(base, &wide)?;
         }
-        // Clear of the part under it as the gap says.
+        // Clear of the part under it as the gap says, and as far from a
+        // sharp tail beside it (`get_trim_support_regions`).
         let mut under = Polys::new();
+        for slice in self.slices[self.layer] {
+            let one = std::slice::from_ref(slice);
+            if !self.tails.is_empty() && !intersection(one, self.tails)?.is_empty() {
+                under.extend(offset(one, scaled(NEIGHBOUR_GAP), Join::Square)?);
+            }
+        }
         for layer in self.layer.saturating_sub(self.job.gap_below)..self.layer {
             under.extend(offset(
                 self.slices[layer],
