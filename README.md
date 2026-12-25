@@ -526,8 +526,12 @@ Working:
   it holds up (`warnings.rs`; SupportOverlapCheck.cpp). Of an object printed
   without supports it is said when something of it starts in mid-air or
   reaches more than 6 mm out over nothing (`edge-support`'s `need`;
-  PrintObject.cpp `is_support_necessary`). By the settings
-  alone, as Print.cpp `validate` (`plate_warnings.rs`): support enforcers
+  PrintObject.cpp `is_support_necessary`). A modifier that lies beside its
+  object, sets nothing new, or names a filament that paint goes over is named
+  with the reason, and so is an object that floats, with its gap
+  (`idle_modifiers.rs`; PrintObjectSlice.cpp `PrintObject::slice`). As there,
+  nothing is said of an enforcer or a negative part that touches nothing. By
+  the settings alone, as Print.cpp `validate` (`plate_warnings.rs`): support enforcers
   with supports off; acceleration, jerk or junction deviation above the
   printer's own limits, and a jerk of 1; filaments of different diameters on
   a prime tower; two walls on organic trees with a filled pattern; crossing

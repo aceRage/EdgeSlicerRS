@@ -2299,6 +2299,8 @@ struct Step {
 ///
 /// Where objects are `touching`, what lies over one is laid over its own
 /// outlines alone.
+///
+/// Gives back what each modifier came to (`crate::idle_modifiers`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lay_over_parts(
     layers: &mut [edge_slice::LayerRegions],
@@ -2311,12 +2313,14 @@ pub(crate) fn lay_over_parts(
     plate: &Settings,
     set: &mut BTreeMap<String, BTreeSet<String>>,
     touching: Option<&crate::owners::Owners<'_>>,
-) -> Result<(), crate::Failure> {
+) -> Result<Vec<crate::idle_modifiers::Laid>, crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
     let count = crate::mixed::numbers(plate);
     let told_from = regions.told_from(plate).into_owned();
+    let mut laid = Vec::new();
     for (at, object) in own.iter().enumerate() {
+        let mut ground = crate::idle_modifiers::Ground::of(bodies, body_keys, at);
         let modifiers: Vec<(usize, &crate::OwnVolume)> = (object.volumes.iter().enumerate())
             .filter(|(_, volume)| volume.kind == PartKind::Modifier)
             .collect();
@@ -2378,6 +2382,7 @@ pub(crate) fn lay_over_parts(
                 becomes.insert(*key, child);
                 range_children.push(child);
             }
+            ground.range((range.min_z, range.max_z), |key| becomes.get(&key).copied());
             steps.push(Step {
                 span: (range.min_z, range.max_z),
                 cut: None,
@@ -2425,6 +2430,15 @@ pub(crate) fn lay_over_parts(
                 children.push(child);
             }
             meet(&mut met, children);
+            laid.push(crate::idle_modifiers::Laid {
+                object: at,
+                modifier: modifier_at,
+                ..ground.lay(
+                    modifier.mesh.bounds(),
+                    |key| becomes.get(&key).copied(),
+                    |key| regions.features(key),
+                )
+            });
             let cut = match &modifier.cut {
                 Some(cut) => edge_slice::slice_cut(cut, planes),
                 None => edge_slice::slice(&modifier.mesh, planes),
@@ -2544,7 +2558,7 @@ pub(crate) fn lay_over_parts(
             }
         }
     }
-    Ok(())
+    Ok(laid)
 }
 
 /// The pieces of `triangles` that face downward, each cut to the slab

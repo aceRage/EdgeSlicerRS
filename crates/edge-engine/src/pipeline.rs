@@ -2218,7 +2218,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let crowded = owners.as_ref().filter(|owners| owners.crowded());
         // Height ranges and modifiers lay their settings over what of an
         // object's parts they take (`crate::regions`).
-        crate::regions::lay_over_parts(
+        let laid = crate::regions::lay_over_parts(
             &mut layers,
             &planes,
             making,
@@ -4258,6 +4258,49 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             };
             let mut warnings = Vec::new();
+            for (index, object) in own.iter().enumerate() {
+                let Some(at) = places.iter().position(|place| *place == object.object) else {
+                    continue;
+                };
+                let (number, name) = named(at);
+                // Whether a part is painted in other filaments: a side
+                // that is lies within the part's bounds.
+                let coloured = |part: usize| {
+                    let Some((low, high)) = bodies[part].solid.bounds() else {
+                        return false;
+                    };
+                    let within = |corner: &[f32; 3]| {
+                        (0..3).all(|axis| {
+                            (low[axis] - 1e-3..=high[axis] + 1e-3).contains(&corner[axis])
+                        })
+                    };
+                    (painted.iter())
+                        .filter(|one| one.object == Some(object.object))
+                        .flat_map(|one| &one.facets)
+                        .any(|facet| facet.filament > 0 && facet.corners.iter().all(within))
+                };
+                let idle = crate::idle_modifiers::modifiers(&own, index, &name, &laid, &coloured);
+                warnings.extend(idle.into_iter().map(|warning| (number, warning)));
+            }
+            // An object that floats prints on supports alone
+            // (PrintObject.cpp `floating_gap`).
+            for at in 0..middles.len().max(1) {
+                let bounds = objects.get(at).and_then(Mesh::bounds);
+                let low = bounds.map_or(min[2], |(low, _)| low[2]);
+                if f64::from(low) < crate::idle_modifiers::FLOATS {
+                    continue;
+                }
+                let first = outlines.iter().position(|layer| {
+                    (layer.iter()).any(|island| {
+                        middles.len() < 2 || crate::owners::of_island(&middles, island, grown) == at
+                    })
+                });
+                if let Some(first) = first.filter(|first| *first > 0) {
+                    let (number, name) = named(at);
+                    let gap = over.bottom_of(under + first);
+                    warnings.push((number, Warning::Floats { name, gap }));
+                }
+            }
             for (at, summary) in wells.summaries() {
                 let (object, name) = named(at);
                 let wells = *summary;
