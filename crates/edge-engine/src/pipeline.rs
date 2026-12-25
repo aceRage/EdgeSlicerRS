@@ -3095,13 +3095,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             None => crate::slabs::OfPlate::default(),
         };
-        let beds = crate::bed_slabs::Beds::of(
+        let mut beds = crate::bed_slabs::Beds::of(
             settings,
             &printed,
             &|slot| !share(slot, 0).is_empty(),
             &|slot| slabs.bed(slot).map(|top| heights.top_of(top)),
             heights.height_of(0),
         )?;
+        for (slot, layer) in &slabs.left_out {
+            beds.leave_out(printed[*slot].0, heights.top_of(*layer));
+        }
         step(watch, Stage::Walls)?;
         let started = Instant::now();
         // With each layer's walls, what of it is left to be bridged without
@@ -6695,6 +6698,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect();
         remarks.extend(beds.note(&settings, &on_bed, first_layer_height, names)?);
     }
+    remarks.extend(beds.left_out_notes(&settings, names)?);
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));

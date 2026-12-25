@@ -17,6 +17,10 @@ pub(crate) struct Beds {
     pub(crate) slabs: BTreeMap<usize, f64>,
     /// Those that lay the first layer though it is too thin for their nozzle.
     pub(crate) thin: BTreeSet<usize>,
+    /// Those a layer of whose is left out higher up, too thin for the nozzle
+    /// with nothing to go with ([`crate::slabs::Plan::left_out`]): how high
+    /// the lowest is, and how many there are.
+    pub(crate) left_out: BTreeMap<usize, (f64, usize)>,
 }
 
 /// Whether a layer of `height` is too thin for a nozzle of `size` to lay on
@@ -65,6 +69,41 @@ impl Beds {
             *own = own.max(*top);
         }
         self.thin.extend(&other.thin);
+        for (filament, (lowest, count)) in &other.left_out {
+            let own = self.left_out.entry(*filament).or_insert((*lowest, 0));
+            *own = (own.0.min(*lowest), own.1 + count);
+        }
+    }
+
+    /// Notes that the walls' filament `filament` leaves out a layer that ends
+    /// at `height`.
+    pub(crate) fn leave_out(&mut self, filament: usize, height: f64) {
+        let own = self.left_out.entry(filament).or_insert((height, 0));
+        *own = (own.0.min(height), own.1 + 1);
+    }
+
+    /// What the person is told of the layers left out.
+    pub(crate) fn left_out_notes(
+        &self,
+        settings: &Settings,
+        names: Names,
+    ) -> Result<Vec<String>, Failure> {
+        if self.left_out.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(tools) = crate::nozzle_process::mixed(settings)? else {
+            return Ok(Vec::new());
+        };
+        Ok((self.left_out.iter())
+            .map(|(filament, (lowest, count))| {
+                format!(
+                    "Filament {}: {count} layer(s) of a part, the lowest at {} mm, are too thin                      for its {} mm nozzle and have none of their own above or below to be laid                      with. They are left out.",
+                    names.of(*filament),
+                    crate::nozzle_process::size_text(*lowest),
+                    crate::nozzle_process::size_text(tools.size_of(*filament))
+                )
+            })
+            .collect())
     }
 
     /// What the person is told of a first layer `first` mm high, `supports`
@@ -128,6 +167,19 @@ mod tests {
         assert_eq!(thin.thin, BTreeSet::from([1]));
         beds.merge(&thin);
         assert_eq!(beds.slabs[&3], 0.3);
+        // What is left out is told of by its filament, once.
+        assert!((beds.left_out_notes(&settings, Names::default()).unwrap()).is_empty());
+        let mut others = thin.clone();
+        others.leave_out(1, 0.5);
+        beds.leave_out(1, 2.5);
+        beds.merge(&others);
+        let notes = beds.left_out_notes(&settings, Names::default()).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].starts_with("Filament 1: 2 layer(s) of a part, the lowest at 0.5 mm")
+                && notes[0].contains("0.8 mm nozzle"),
+            "{notes:?}"
+        );
         let note = |beds: &Beds, supports: &[usize]| {
             let supports = supports.iter().copied().collect();
             (beds.note(&settings, &supports, 0.1, Names::default())).unwrap()
