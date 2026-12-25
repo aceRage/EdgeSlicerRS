@@ -53,6 +53,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
 | `vendor/cpp_map` | A copy of the `cpp_map` crate (MIT or Apache-2.0), the skip list under the Voronoi library, changed so that a list is the same shape on every run; patched in for the published crate by both workspaces. Its README says what was changed. Not a member of the workspace, and kept in its own formatting |
+| `vendor/boostvoronoi` | A copy of `boostvoronoi` 0.12.1 (Boost Software License), the Voronoi library itself, with quicker sums and products of the long integers it settles close cases with, which was more than half of a diagram's time. The numbers are the same to the last chunk and the diagrams to the last bit. Patched in like `vendor/cpp_map`, and its README says what was changed |
 | `apps/desktop` | The desktop app (Tauri): several projects open at once, each prepared, sliced, looked through layer by layer and exported, in the C++ application's tabs. A workspace of its own |
 
 ## Build and run
@@ -442,10 +443,17 @@ Working:
   under the 1 mm of the U1's `top_shell_thickness`, so a sixth layer is
   made solid under the cube's top, as in the reference (5.56 m of
   internal solid fill there and 5.57 m here). Noted
-  and not done: a part of fewer than six layers, or a difference the
-  five cannot take up, is left as it was; and everything on a plate is
-  cut at the same heights, so only the tallest object comes out exact
-  (the reference tunes each object).
+  and not done, as in the reference: a part of fewer than six layers, or
+  a difference the five cannot take up, is left as it was. Each object is
+  tuned to its own height (since 2026-12-25; before, only the tallest),
+  so objects of different heights are sliced apart from one another and
+  a prime tower they share has the layers of them all. On 27 projects for
+  the U1, Centauri Carbon, X1 Carbon, P2S and H2D with two to four objects
+  of 0.93 to 7.9 mm (in one filament and in two over a tower, one by one,
+  on a raft, with layer heights of their own) all have the reference's
+  layers, where 23 had up to ten too few, and on each layer as much of
+  every kind of line within 2%, but for the supports of one, which are as
+  far from the reference's without a precise height.
 - Overhangs made printable (`make_overhang_printable`, with
   `make_overhang_printable_angle` and
   `make_overhang_printable_hole_size`): from the top layer down, each
@@ -1411,9 +1419,7 @@ Known gap: typed settings (values are text until a stage needs them).
   from one gap to the next, and they are joined by straight steps, not
   along the wall. On six plates and two cylinders for the U1 and the
   Centauri Carbon no layer of it differs. The chain they are joined in is
-  shortened by cutting it in two places and in three; the reference does
-  the latter for any number of lines, this engine up to 80 in an area,
-  since it takes seconds a layer at a few hundred. The first solid layer over sparse
+  shortened by cutting it in two places as long as that helps. The first solid layer over sparse
   fill is laid as an internal bridge: round threads across the lines
   beneath, at `internal_bridge_speed`. What it lies over is taken from
   the whole layer beneath, whatever the filament, so a colour that
@@ -4559,6 +4565,34 @@ visibility measure made beside the slicing; none of it moves the
 G-code. On one thread plate 1 takes 15.2 s (16.7 s before): painting
 6 s, the visibility measure 3.4 s, finding where parts meet 1.2 s.
 
+Whole runs, start to end, 2026-12-25, after a second pass for speed over
+whatever went through a whole layer for each line, hole, island or piece
+of paint (U1 where no printer is named; the reference takes 2.1 s to
+start and end alone; other work was running):
+
+| Project | CPU, 1 thread | | Wall clock, 18 threads | | Peak memory | |
+| --- | --- | --- | --- | --- | --- | --- |
+| | C++ | here | C++ | here | C++ | here |
+| 220 x 200 x 60 mm, gyroid | 37.9 s | 17.1 s | 11.1 s | 4.6 s | 5391 MB | 1376 MB |
+| The same with crosshatch | 30.6 s | 14.4 s | 8.1 s | 3.8 s | 3319 MB | 967 MB |
+| 400 cells with walls of 0.6 mm | 23.1 s | 14.1 s | 11.2 s | 3.7 s | 1225 MB | 574 MB |
+| 40 x 40 cells, Centauri Carbon | 3.32 s | 1.75 s | 3.1 s | 0.6 s | 410 MB | 162 MB |
+| 256 small pins | 8.83 s | 5.56 s | 4.1 s | 1.9 s | 605 MB | 233 MB |
+| 30 small parts | 17.4 s | 13.3 s | 5.1 s | 2.1 s | 792 MB | 369 MB |
+| 2 million triangles | 11.2 s | 9.70 s | 5.1 s | 2.1 s | 952 MB | 1220 MB |
+| The 3D bunny | 7.18 s | 5.23 s | 4.1 s | 0.9 s | 541 MB | 231 MB |
+| The bunny, Arachne walls | 15.2 s | 11.6 s | 3.1 s | 1.4 s | 557 MB | 189 MB |
+| The bunny, organic trees | 14.0 s | 14.6 s | 5.1 s | 2.4 s | 1048 MB | 440 MB |
+| Four colours, prime tower | 8.84 s | 7.98 s | 3.1 s | 1.3 s | 404 MB | 198 MB |
+| 3DBenchy, X1 Carbon | 2.59 s | 1.92 s | 2.1 s | 0.4 s | 183 MB | 172 MB |
+| `mcbrim_test.3mf` plate 1 | 9.73 s | 12.8 s | 4.1 s | 2.1 s | 358 MB | 528 MB |
+| A vase painted with an airbrush | 18.9 s | 49.9 s | 6.1 s | 7.9 s | 1126 MB | 1021 MB |
+
+More work than for the reference are paint in fragments, as from an
+airbrush, where this engine gives what no line fits in to a colour that
+lays it (the reference leaves a slot), and plates of copies, which the
+reference slices once and this engine one by one.
+
 By feature, in metres of extruded path, reference against this engine:
 
 | Project | Overhang wall | Internal bridge | Internal solid fill | Gap fill |
@@ -5404,7 +5438,9 @@ The `back` and `random` do not go by what is seen and are as they
 were. It costs time: 30000 points and 750000 rays an object, 0.17 s
 more on the Benchy (0.48 s to 0.65 s for the whole run, best of 7),
 0.54 s on plate 1 of `mcbrim_test.3mf` with its many objects (2.30 s to
-2.85 s), 0.02 s on the `holes` part.
+2.85 s), 0.02 s on the `holes` part. Since 2026-12-25 the rays take a
+third less (the tree is parted where its boxes are smallest, and a ray
+looks in the nearer box first), with the same hits.
 
 Lined up (the reference's lines of seams, each with its fitted curve):
 the cube at `aligned_back` goes from the other back corner on every
@@ -7429,7 +7465,16 @@ tree of triangles comes to first, the port took the one of the lower
 number. The order of the reference's tree settles it now
 (`crates/edge-visibility/src/bvh.rs`), the outer walls of all 60 layers
 start where the reference's do, at layers of 0.12 to 0.28 mm too, and
-travel is 2.94 m against 2.92. At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
+travel is 2.94 m against 2.92. A ray whose distance to both came out
+lower once rounded to single precision could still miss the one that
+counts, until 2026-12-25: of 12 parts made of eight to twelve blocks
+that touch, 8 had every seam where the reference has it, now all 12.
+Those are one mesh. Blocks that are parts of their own are not settled:
+of 20 objects of five slabs with one outline 15 have every seam where
+the reference has it. It moves each part's mesh to its own middle when it
+loads it and back in single precision, so that two faces that meet may
+lie the last bit apart; here they are taken as they are in the file.
+At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
 travel is 45 to 59% longer than the reference's: at 0.24 mm the sparse
 infill of its square column is joined from the other end, a mirror image
 of the reference's and as long. That is not followed. On a square the
@@ -7833,8 +7878,9 @@ What is left of the motion: walls slowed to cool are 1 to 6 % slower here
 ## Licence
 
 AGPL-3.0, the same as EdgeSlicer, so algorithms may be ported from it.
-`vendor/cpp_map` is another's work under MIT or Apache-2.0, which this
-licence can take in; both texts are kept beside it.
+`vendor/cpp_map` is another's work under MIT or Apache-2.0 and
+`vendor/boostvoronoi` another's under the Boost Software License 1.0,
+which this licence can take in; the texts are kept beside them.
 
 The desktop app's translations (`apps/desktop/src/api/i18n/*.json`) are
 made by `tools/make_translations.py` from the reference's catalogs

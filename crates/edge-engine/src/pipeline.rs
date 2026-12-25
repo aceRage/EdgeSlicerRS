@@ -1342,13 +1342,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let supported = each_with_own(objects.len(), &own, &instance_labels);
     let model: std::collections::BTreeSet<usize> = (bodies.iter())
         .flat_map(|body| body_filaments(&settings, &own, body))
-        .chain(
+        .chain(crate::mixed::loaded_of(
+            &settings,
             (painted.iter())
                 .flat_map(|object| &object.facets)
-                .flat_map(|facet| {
-                    crate::mixed::loaded_of(&settings, [usize::from(facet.filament)])
-                }),
-        )
+                .map(|facet| usize::from(facet.filament))
+                .collect::<std::collections::BTreeSet<_>>(),
+        ))
         .collect();
     let interface = crate::interface_temperature::apply(&mut settings, &supported, &model, names)?;
     let mut own_temperatures = interface.own;
@@ -2020,11 +2020,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // How thick each layer is. With `precise_z_height` the last five are
         // tuned, and cut where they then lie, so that the print ends at the
         // top of the part; `crate::layer_heights` has the rest.
-        let tops: Vec<f64> = objects
-            .iter()
-            .filter_map(Mesh::bounds)
-            .map(|(_, high)| high[2].into())
-            .collect();
         let (heights, mut quality_notes) = match own_layers {
             None => crate::layer_heights::settle(
                 settings,
@@ -2034,14 +2029,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     first_layer_height,
                     layer_height,
                     filaments: &filaments,
-                    tops: &tops,
                 },
             )?,
             // Tuned for `precise_z_height` already, object by object
             // (`crate::layering`).
             Some(spans) => (
                 crate::layer_heights::LayerHeights::spans(first_layer_height, layer_height, spans),
-                Vec::new(),
+                crate::layer_heights::note_of_own(
+                    settings,
+                    spans,
+                    top - f64::from(min[2]),
+                    layer_height,
+                    &filaments,
+                )?
+                .into_iter()
+                .collect(),
             ),
         };
         // With Z contouring every layer but the first is sliced `zaa_min_z`
@@ -11181,8 +11183,10 @@ pub(crate) fn printing(
         });
     }
     all.retain(|one| !one.filaments.is_empty());
+    // One for each painted facet among them.
+    let mixed = edge_config::mixed::Mixed::read(plate).unwrap_or_default();
     for one in &mut all {
-        one.filaments = crate::mixed::loaded_of(plate, std::mem::take(&mut one.filaments));
+        one.filaments = crate::mixed::made_of(&mixed, std::mem::take(&mut one.filaments));
     }
     all
 }

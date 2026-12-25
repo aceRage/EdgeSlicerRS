@@ -153,11 +153,18 @@ pub struct Nearby {
 
 impl Nearby {
     pub fn new(regions: &[ExPolygon]) -> Self {
-        let rings = paths(rings(regions))
-            .into_iter()
-            .filter_map(|ring| Some((extents(&ring)?, ring)))
-            .collect();
-        Self { rings }
+        let mut nearby = Self::default();
+        nearby.add(regions);
+        nearby
+    }
+
+    /// Has these with the others from now on.
+    pub fn add(&mut self, regions: &[ExPolygon]) {
+        self.rings.extend(
+            paths(rings(regions))
+                .into_iter()
+                .filter_map(|ring| Some((extents(&ring)?, ring))),
+        );
     }
 
     pub fn is_empty(&self) -> bool {

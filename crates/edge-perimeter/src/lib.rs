@@ -421,7 +421,12 @@ fn split_top_surfaces(
     // What hangs over air, and a margin round it, keeps its walls.
     let supported = match around.lower {
         Some(lower) => {
-            let over_air = edge_clip::difference(inside, lower)?;
+            // Of a layer of many islands only a few lie under this one.
+            let under: Vec<ExPolygon> = (lower.iter())
+                .filter(|below| inside.iter().any(|island| island.may_reach(below, 0)))
+                .cloned()
+                .collect();
+            let over_air = edge_clip::difference(inside, &under)?;
             let reach = ext_spacing.max(width) * 3 / 2 + top.bridge_margin + spacing / 2;
             edge_clip::difference(inside, &edge_clip::offset(&over_air, reach, Join::MITER)?)?
         }
@@ -2038,6 +2043,41 @@ mod tests {
         );
         // One that runs out over the plate's edge is not lettering.
         assert!(inner(&[block(10.0, 5.0, 11.5, 21.0)]) > 0);
+    }
+
+    #[test]
+    fn a_top_surface_is_told_alike_whatever_else_the_layer_below_has() {
+        let layer = [block(0.0, 0.0, 20.0, 10.0)];
+        let with = Params {
+            one_wall_top: Some(OneWall {
+                min_width: scaled(0.9),
+                infill_width: scaled(0.45),
+                bridge_margin: scaled(1.0),
+                wall_loops: 3,
+                overlap_percent: 25.0,
+                cut_inner: false,
+            }),
+            ..params(3)
+        };
+        let made = |lower: &[ExPolygon]| {
+            let around = Around {
+                fuzzy: &[],
+                upper: &[block(0.0, 0.0, 8.0, 10.0)],
+                lower: Some(lower),
+            };
+            let walls = classic_between(&layer, &with, Some(around)).unwrap();
+            (walls.infill, walls.loops.len())
+        };
+        // It hangs out over air to the right.
+        let own = block(0.0, 0.0, 14.0, 10.0);
+        let alone = made(std::slice::from_ref(&own));
+        let mut all: Vec<ExPolygon> = (0..30)
+            .map(|at| 21.0 + f64::from(at))
+            .map(|x| block(x, 0.0, x + 0.5, 10.0))
+            .collect();
+        all.insert(15, own);
+        assert_eq!(made(&all), alone);
+        assert_ne!(made(&layer), alone);
     }
 
     /// `split_top_surfaces` takes the layer above by the island's bounds before

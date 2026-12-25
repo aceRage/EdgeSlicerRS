@@ -108,6 +108,9 @@ debug-assertions = false
 # entry is in `apps/desktop/Cargo.toml`: a patch is not inherited.
 [patch.crates-io]
 cpp_map = { path = "vendor/cpp_map" }
+# The library itself with quicker long integers, which half of its time goes
+# into (the README in `vendor/boostvoronoi` says what was changed).
+boostvoronoi = { path = "vendor/boostvoronoi" }
 
 # Light optimisation for this workspace's own code as well: the tests that
 # run whole projects spend their time in it.

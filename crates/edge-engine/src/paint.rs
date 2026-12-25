@@ -453,7 +453,11 @@ pub(crate) fn apply(
     base: usize,
 ) -> Result<(), ClipError> {
     let regions = layer.regions.clone();
-    for shares in [&mut layer.by_filament, &mut layer.cut_by_filament] {
+    // As cut they are the same until a later stage changes the one: then
+    // what comes out is the same too.
+    let both = layer.by_filament == layer.cut_by_filament;
+    let shares = [&mut layer.by_filament, &mut layer.cut_by_filament];
+    for shares in shares.into_iter().take(if both { 1 } else { 2 }) {
         if shares.is_empty() {
             *shares = vec![(base, regions.clone())];
         }
@@ -537,6 +541,9 @@ pub(crate) fn apply(
             .into_iter()
             .filter(|(_, own)| !own.is_empty())
             .collect();
+    }
+    if both {
+        (layer.cut_by_filament).clone_from(&layer.by_filament);
     }
     Ok(())
 }
@@ -656,7 +663,8 @@ mod tests {
             .map(|(filament, own)| (*filament, area(own).round()))
             .collect();
         assert_eq!(shares, [(1, 150.0), (3, 50.0)]);
-        assert_eq!(layer.cut_by_filament.len(), 2);
+        // What is cut is what is printed so far, and is shared out alike.
+        assert_eq!(layer.cut_by_filament, layer.by_filament);
 
         // Painted for the filament it already is, nothing moves; painted
         // over another's, that one gives way.
@@ -900,6 +908,11 @@ mod tests {
         apply(&mut painted, &[(&paint, &becomes)], 1).unwrap();
         let by: Vec<usize> = painted.by_filament.iter().map(|(key, _)| *key).collect();
         assert_eq!(by, [2, 71, 80]);
+        // As cut it was all filament 1's, which says nothing of the colour.
+        let cut: Vec<usize> = (painted.cut_by_filament.iter())
+            .map(|(key, _)| *key)
+            .collect();
+        assert_eq!(cut, [2]);
         let area = |of: usize| -> f64 {
             (painted.by_filament.iter())
                 .filter(|(key, _)| *key == of)

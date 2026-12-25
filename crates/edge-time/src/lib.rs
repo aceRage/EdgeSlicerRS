@@ -293,9 +293,26 @@ pub(crate) trait Planner {
 
 /// Times a G-code file.
 pub fn estimate(gcode: &str, limits: &Limits, model: Model) -> Estimate {
+    estimate_pieces(std::iter::once((gcode, true)), limits, model)
+}
+
+/// Whether `piece` can be told by itself to be the end of a file that comes in
+/// pieces: for a Bambu Lab printer the end G-code is what is after the last
+/// tag of its kind, wherever in the file that is.
+pub fn may_end(piece: &str, limits: &Limits) -> bool {
+    !limits.bambu || piece.lines().any(|line| line.trim_end() == reader::CUSTOM)
+}
+
+/// [`estimate`] of a file that comes in pieces, each with whether it is the
+/// last: each is of whole lines, and the last [`may_end`] a file for `limits`.
+pub fn estimate_pieces<T: AsRef<str>>(
+    pieces: impl Iterator<Item = (T, bool)>,
+    limits: &Limits,
+    model: Model,
+) -> Estimate {
     let (mut by_line, firmware) = match model {
-        Model::Reference => reader::read(gcode, limits, model, marlin::Marlin::new(limits)),
-        Model::Klipper => reader::read(gcode, limits, model, klipper::Klipper::new(limits)),
+        Model::Reference => reader::read_pieces(pieces, limits, model, marlin::Marlin::new(limits)),
+        Model::Klipper => reader::read_pieces(pieces, limits, model, klipper::Klipper::new(limits)),
     };
     for (line, seconds) in &firmware {
         by_line[*line] += seconds;

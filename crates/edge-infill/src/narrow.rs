@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
 
-use edge_clip::{ClipError, Join};
+use edge_clip::{ClipError, Join, Nearby};
 use edge_config::FloatOrPercent;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
@@ -437,6 +437,8 @@ pub(crate) fn split(
 
     let mut wide = edge_clip::offset(&edge_clip::union(&covered)?, SAFETY_OFFSET, Join::MITER)?;
     let mut narrow = Vec::new();
+    // A plate full of holes has a piece or more at every one of them.
+    let mut nearby = Nearby::new(&wide);
     for piece in edge_clip::difference(areas, &wide)? {
         // A piece too small for a line of its own goes with the wide
         // part where it touches it: the strokes stop half a spacing
@@ -444,7 +446,8 @@ pub(crate) fn split(
         let one = std::slice::from_ref(&piece);
         if edge_clip::offset(one, -(spacing / 2), Join::MITER)?.is_empty() {
             let around = edge_clip::offset(one, (0.3 * spacing as f64) as Coord, Join::MITER)?;
-            if !edge_clip::intersection(&wide, &around)?.is_empty() {
+            if !nearby.within(&around)?.is_empty() {
+                nearby.add(one);
                 wide.push(piece);
                 continue;
             }
@@ -511,8 +514,15 @@ pub(crate) fn loops(
     let pieces = if inside.is_empty() {
         vec![area.clone()]
     } else {
+        // Of a layer of many islands only a few lie round this area; a
+        // mitred corner is moved out by no more than three times the
+        // distance.
+        let round: Vec<ExPolygon> = (inside.iter())
+            .filter(|piece| piece.may_reach(area, 4 * SAFETY_OFFSET))
+            .cloned()
+            .collect();
         edge_clip::intersection(
-            inside,
+            &round,
             &edge_clip::offset(std::slice::from_ref(area), SAFETY_OFFSET, Join::MITER)?,
         )?
     };
@@ -1004,6 +1014,24 @@ mod tests {
         // More than there is leaves no line.
         clip_end(&mut line, scaled(50.0) as f64);
         assert!(line.points.len() < 2);
+    }
+
+    #[test]
+    fn a_strip_is_filled_alike_whatever_else_the_layer_has() {
+        let flow = Flow::new(0.45, 0.2, 0.4).unwrap();
+        let narrow = NarrowFill {
+            nozzle: 0.4,
+            seam_gap: FloatOrPercent::Value(0.06),
+        };
+        let strip = rect(0.0, 0.0, 20.0, 1.2);
+        // Room to spare to the left, and an island of its own to each side.
+        let own = rect(-3.0, 0.1, 19.0, 1.2);
+        let beside = [rect(-9.0, 0.0, -4.0, 1.2), rect(20.001, 0.0, 25.0, 1.2)];
+        let alone = loops(&strip, std::slice::from_ref(&own), &flow, &narrow, 0).unwrap();
+        assert!(!alone.is_empty());
+        let mut all = vec![beside[0].clone(), own, beside[1].clone()];
+        all.extend((0..30).map(|at| rect(0.0, 5.0 + f64::from(at), 9.0, 5.5 + f64::from(at))));
+        assert_eq!(loops(&strip, &all, &flow, &narrow, 0).unwrap(), alone);
     }
 
     #[test]

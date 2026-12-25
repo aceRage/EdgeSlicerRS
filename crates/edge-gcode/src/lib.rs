@@ -28,6 +28,7 @@ mod contour;
 mod cooling;
 mod copy_order;
 mod curled;
+mod decimals;
 mod even;
 mod fan_mover;
 mod fans;
@@ -59,6 +60,7 @@ mod smoothing;
 mod spiral_vase;
 mod swap;
 mod timelapse;
+mod timing;
 mod together;
 pub mod tower_cool;
 mod tower_interface;
@@ -87,6 +89,7 @@ use edge_extrusion::{
 use edge_geom::{ExPolygon, Point2, scaled, unscaled};
 use edge_template::{TemplateError, Value, Variables, stream_double};
 use rayon::prelude::*;
+use timing::{Timed, Timing};
 
 pub use adaptive::{AdaptiveAdvance, AdvanceModel};
 pub use bambu_tower::{Cools, TowerRamming, TowerVisit};
@@ -586,6 +589,10 @@ enum TowerWay {
 /// thread busy, few enough that what is fitted is not held for the whole
 /// print.
 const FITTED_AHEAD: usize = 64;
+
+/// How many layers have what is beneath them made ready at once: a large
+/// plate's takes a few megabytes a layer.
+const LAID_OUT_AHEAD: usize = 16;
 
 /// Writes the whole print in one filament and reports what it used.
 pub fn write(
@@ -1367,6 +1374,7 @@ fn pass(
         below: None,
         held_by: None,
         lain_on: ((0, 0), None),
+        laid_out: HashMap::new(),
         part_height: None,
         ground: None,
         curled,
@@ -1467,6 +1475,9 @@ fn pass(
         longer: vec![0.0; groups.len()],
         counted: 0..0,
         spread_at: None,
+        timing: (settings[first].limits)
+            .filter(|_| (writer.even.as_ref()).is_none_or(|even| even.probes.is_none()))
+            .map(Timing::new),
         block_fans: (writer.labelling() == Some(Labelling::Bambu) && writer.copies().len() > 1)
             .then(block_fans::BlockFans::default),
         copy_fan: (settings[first].print_mode.as_ref()).and_then(|own| own.fan.clone()),
@@ -1604,6 +1615,10 @@ fn pass(
             // And so are the layers made ready to route travel on.
             writer.preroute(layers, ahead, index)?;
         }
+        if index % LAID_OUT_AHEAD == 0 {
+            let until = groups[(index + LAID_OUT_AHEAD).min(groups.len()) - 1].end;
+            writer.lay_out_beneath(&layers[group.start..until]);
+        }
         let parts = thinned.layers(&layers[group.clone()], group.start - thinned_from);
         // Which of the lines about to be laid are contoured, by where
         // they are kept now.
@@ -1713,40 +1728,20 @@ fn pass(
         changes,
         counted,
         spread_at,
+        timing,
         ..
     } = output;
     summary.seconds_at_speeds = summary.seconds;
     summary.first_layer_seconds = writer.file.first_layer_seconds;
 
-    // With a printer profile the file is timed as its firmware will run
-    // it. `ends` is where each line ends and `elapsed` the seconds gone
-    // by then.
-    let limits = settings[first].limits;
+    // With a printer profile the file is timed as its firmware will run it.
     let text = std::str::from_utf8(&whole).ok();
-    let mut timed_by_line: Option<Vec<f64>> = None;
-    let timed = limits.zip(text).map(|(limits, text)| {
-        let model = limits.own_model();
-        let estimate = edge_time::estimate(text, &limits, model);
-        timed_by_line = Some(estimate.without_firmware());
-        let mut at = 0;
-        let ends: Vec<usize> = text
-            .split_inclusive('\n')
-            .map(|line| {
-                at += line.len();
-                at
-            })
-            .collect();
-        (model, estimate.elapsed(), ends)
-    });
+    let timed = timing.zip(text).map(|(timing, text)| timing.done(text));
     // Seconds gone when the file has been run up to `at`.
-    let gone = |at: usize| -> Option<f64> {
-        let (_, elapsed, ends) = timed.as_ref()?;
-        let lines = ends.partition_point(|end| *end <= at);
-        Some(if lines == 0 { 0.0 } else { elapsed[lines - 1] })
-    };
-    if let Some((model, elapsed, _)) = &timed {
-        summary.seconds = elapsed.last().copied().unwrap_or(0.0);
-        summary.timed = Some(*model);
+    let gone = |at: usize| timed.as_ref().map(|timed| timed.gone(at));
+    if let Some(timed) = &timed {
+        summary.seconds = timed.elapsed.last().copied().unwrap_or(0.0);
+        summary.timed = Some(timed.model);
         // The first layer, to the start of the next. The file's note has
         // everything up to there, the start G-code too (GCodeProcessor.cpp
         // `get_first_layer_time`; Orca #17328).
@@ -1800,7 +1795,7 @@ fn pass(
     // between there and the change is taken out (`; removed M104`), so
     // a tool wanted again within `preheat_time` is not cooled at all.
     let mut cut: Vec<(usize, usize)> = Vec::new();
-    if let (Some((_, elapsed, ends)), Some(text)) = (&timed, text) {
+    if let (Some(Timed { elapsed, ends, .. }), Some(text)) = (&timed, text) {
         let line_at = |index: usize| {
             let from = if index == 0 { 0 } else { ends[index - 1] };
             &text[from..ends[index]]
@@ -1939,29 +1934,22 @@ fn pass(
     // the other prints and heated back in time for its turn
     // (`enable_pre_heating`; GCodeProcessor.cpp `plan_pre_cooling`), by
     // the file's time.
-    if let (Some((_, _, ends)), Some(text), Some(params), Some(map)) = (
+    if let (Some(timed), Some(text), Some(params), Some(map)) = (
         &timed,
         text,
         settings[first].pre_heating.as_ref(),
         settings[first].plate.nozzles.as_ref(),
     ) && settings[first].pre_heats()
     {
-        let by_line = timed_by_line.as_deref().unwrap_or_default();
-        for (line, lines) in pre_heating::plan(text, by_line, params, map) {
-            if let Some(end) = ends.get(line) {
+        for (line, lines) in pre_heating::plan(text, &timed.by_line, params, map) {
+            if let Some(end) = timed.ends.get(line) {
                 slipped.push((*end, lines.concat()));
             }
         }
     }
     // The figures the templates asked for before they were known.
-    for (name, value) in late(&summary, writer.file.fed, writer.file.weight) {
-        let mark = late_mark(name);
-        let mut from = 0;
-        while let Some(at) = find(&whole[from..], mark.as_bytes()) {
-            filled.push((from + at, from + at + mark.len(), value.clone()));
-            from += at + mark.len();
-        }
-    }
+    let figures = late(&summary, writer.file.fed, writer.file.weight);
+    filled.extend(late_marks(&whole, &figures));
     // Each cooldown taken out leaves the reference's note in its place.
     cut.sort_unstable();
     cut.dedup();
@@ -2013,7 +2001,7 @@ fn pass(
     )?;
     // Getting ready counts in the time the print is said to take, not in
     // what the file says (GCodeProcessor.cpp `get_time`).
-    summary.seconds += limits.map_or(0.0, |limits| limits.prepare_time);
+    summary.seconds += (settings[first].limits).map_or(0.0, |limits| limits.prepare_time);
     timings.estimate = started.elapsed();
     Ok((summary, timings, writer.even.take()))
 }
@@ -2058,6 +2046,9 @@ struct Output {
     timer: Option<layer_time::LayerTimer>,
     /// By how much that made each layer longer, in seconds.
     longer: Vec<f64>,
+    /// With a printer profile, the file being timed as its firmware will run
+    /// it.
+    timing: Option<Timing>,
     /// The fans set again after a copy the printer may skip.
     block_fans: Option<block_fans::BlockFans>,
     /// The part fan of a second head that lays a copy, set as the first's
@@ -2097,6 +2088,9 @@ impl Output {
             text = advancer.layer(&String::from_utf8_lossy(&text)).into_bytes();
         }
         self.between(&text);
+        if let Some(timing) = &mut self.timing {
+            timing.more(&self.whole);
+        }
     }
 
     /// Adds text from before the layers, or from between two copies, which
@@ -2617,6 +2611,9 @@ struct Writer<'a> {
     /// Where the outlines `below` and `held_by` were made of are kept, and
     /// their lengths.
     lain_on: ((usize, usize), Option<(usize, usize)>),
+    /// The outlines the layers about to be written lie on, made ready to be
+    /// measured against, by where they are kept (`shared_pass.rs`).
+    laid_out: HashMap<(usize, usize), overhang::Below>,
     /// Where the part being written has slabs of several layers laid as one,
     /// how high its layer is: higher walls are slabs.
     part_height: Option<f64>,
@@ -2659,8 +2656,8 @@ struct Writer<'a> {
     /// The ways found so far on the layer being written, by where a
     /// move starts and ends and what kind it is.
     ways: HashMap<(Point2, Point2, Kind), Vec<Point2>>,
-    /// The areas a way round has been asked to stay within on the layer
-    /// being written, by where they are kept.
+    /// The areas a way round is asked to stay within on the layers made
+    /// ready to route on, by where they are kept.
     shelters: HashMap<(usize, usize), edge_avoid::Shelter>,
     /// The lines of the layer being written that are contoured in
     /// height, by where they are kept (`contour.rs`).
@@ -5179,7 +5176,6 @@ impl Writer<'_> {
         self.state.layer = index;
         self.state.top = layer.z;
         self.ways.clear();
-        self.shelters.clear();
         // The nozzle itself moves up with the layer's first travel.
         self.state.z = z;
         self.state.max_z = self.state.max_z.max(top);
@@ -9687,13 +9683,14 @@ impl Writer<'_> {
     fn go(&mut self, to: Point2, z: Option<f64>, speed: f64, length: f64) -> io::Result<()> {
         self.feed(speed);
         let feed_word = self.feed_word();
-        let height = z.map_or(String::new(), |z| format!(" Z{z:.3}"));
-        writeln!(
-            self.out,
-            "G1 X{:.3} Y{:.3}{height}{feed_word}",
-            self.gcode_x(to),
-            self.gcode_y(to)
-        )?;
+        let [x, y] = [self.gcode_x(to), self.gcode_y(to)];
+        decimals::word(&mut self.out, "G1 X", x, 3);
+        decimals::word(&mut self.out, " Y", y, 3);
+        if let Some(z) = z {
+            decimals::word(&mut self.out, " Z", z, 3);
+        }
+        self.out.extend_from_slice(feed_word.as_bytes());
+        self.out.push(b'\n');
         // The very first move has no known start, so it is not counted.
         if length.is_finite() {
             self.state.summary.travel_mm += length;
@@ -10032,58 +10029,44 @@ impl Writer<'_> {
         if self.smoother.is_some() && !matches!(role, Role::PrimeTower | Role::PrimeLine) {
             feed_word.push_str(&smoothing::mark(role, self.state.tool, held));
         }
-        match (turn, &sloping) {
+        // GCodeWriter.cpp `extrude_arc_to_xy`: G3 goes round
+        // counter-clockwise and G2 clockwise.
+        self.out.extend_from_slice(match &turn {
+            Some(arc) if arc.ccw => b"G3",
+            Some(_) => b"G2",
+            None => b"G1",
+        });
+        let [x, y] = [self.gcode_x(to), self.gcode_y(to)];
+        decimals::word(&mut self.out, " X", x, 3);
+        decimals::word(&mut self.out, " Y", y, 3);
+        if let Some(arc) = &turn {
+            // Where the centre is from where the move starts, to the same
+            // three places as X and Y.
+            let across = |centre, start| thousandths(unscaled(centre) - unscaled(start));
+            let (i, j) = (
+                across(arc.center.x, arc.start.x),
+                across(arc.center.y, arc.start.y),
+            );
+            decimals::word(&mut self.out, " I", i, 3);
+            decimals::word(&mut self.out, " J", j, 3);
+        } else if let Some(z) = (contoured.as_ref().filter(|_| sloping.is_none()))
+            .map(|contoured| contoured.z)
+            .or(sloping.as_ref().map(|sloping| sloping.z))
+        {
             // GCodeWriter.cpp `extrude_to_xyz`: every move of a scarf
             // says its height, the way down too, which stays level.
             // So does every move of a contoured line.
-            (None, None) if let Some(contoured) = &contoured => {
-                writeln!(
-                    self.out,
-                    "G1 X{:.3} Y{:.3} Z{:.3} E{feed:.5}{feed_word}",
-                    self.gcode_x(to),
-                    self.gcode_y(to),
-                    contoured.z
-                )?;
-                self.state.height = Some(contoured.z);
-            }
-            (None, Some(sloping)) => {
-                writeln!(
-                    self.out,
-                    "G1 X{:.3} Y{:.3} Z{:.3} E{feed:.5}{feed_word}",
-                    self.gcode_x(to),
-                    self.gcode_y(to),
-                    sloping.z
-                )?;
-                self.state.height = Some(sloping.z);
-            }
-            // GCodeWriter.cpp `extrude_to_xy`: a move that feeds nothing
-            // (the ironing flow calibration's 0 %) says no E.
-            (None, None) if feed.abs() <= f64::EPSILON => writeln!(
-                self.out,
-                "G1 X{:.3} Y{:.3}{feed_word}",
-                self.gcode_x(to),
-                self.gcode_y(to)
-            )?,
-            (None, None) => writeln!(
-                self.out,
-                "G1 X{:.3} Y{:.3} E{feed:.5}{feed_word}",
-                self.gcode_x(to),
-                self.gcode_y(to)
-            )?,
-            // GCodeWriter.cpp `extrude_arc_to_xy`: G3 goes round
-            // counter-clockwise and G2 clockwise, and I and J say where
-            // the centre is from where the move starts, to the same
-            // three places as X and Y.
-            (Some(arc), _) => writeln!(
-                self.out,
-                "G{} X{:.3} Y{:.3} I{:.3} J{:.3} E{feed:.5}{feed_word}",
-                if arc.ccw { 3 } else { 2 },
-                self.gcode_x(to),
-                self.gcode_y(to),
-                thousandths(unscaled(arc.center.x) - unscaled(arc.start.x)),
-                thousandths(unscaled(arc.center.y) - unscaled(arc.start.y)),
-            )?,
+            decimals::word(&mut self.out, " Z", z, 3);
+            self.state.height = Some(z);
         }
+        // GCodeWriter.cpp `extrude_to_xy`: a move that feeds nothing (the
+        // ironing flow calibration's 0 %) says no E.
+        let level = turn.is_none() && sloping.is_none() && contoured.is_none();
+        if !(level && feed.abs() <= f64::EPSILON) {
+            decimals::word(&mut self.out, " E", feed, 5);
+        }
+        self.out.extend_from_slice(feed_word.as_bytes());
+        self.out.push(b'\n');
         self.state.primed = true;
         self.state.line_speed = motion.speed;
         self.state.wipe_speed = self.settings.wipe_speed;
@@ -10369,18 +10352,15 @@ impl Writer<'_> {
                 if length == 0.0 {
                     continue;
                 }
-                let pulled = if during > 0.0 {
-                    format!(" E-{:.5}", during * length / reach)
-                } else {
-                    String::new()
-                };
                 let height = self.wipe_height(heights.as_deref(), pair[1]);
-                writeln!(
-                    self.out,
-                    "G1 X{:.3} Y{:.3}{height}{pulled}",
-                    self.gcode_x(pair[1]),
-                    self.gcode_y(pair[1])
-                )?;
+                let [x, y] = [self.gcode_x(pair[1]), self.gcode_y(pair[1])];
+                decimals::word(&mut self.out, "G1 X", x, 3);
+                decimals::word(&mut self.out, " Y", y, 3);
+                self.out.extend_from_slice(height.as_bytes());
+                if during > 0.0 {
+                    decimals::word(&mut self.out, " E-", during * length / reach, 5);
+                }
+                self.out.push(b'\n');
                 self.state.summary.travel_mm += length;
                 self.spend(length / wipe_speed);
                 self.state.position = Some(pair[1]);
@@ -11308,8 +11288,32 @@ fn short_time([days, hours, minutes, seconds]: [u64; 4]) -> String {
     }
 }
 
+/// What every [`late_mark`] starts with.
+const LATE_MARK: &str = "@_LATE_";
+
 fn late_mark(name: &str) -> String {
-    format!("@_LATE_{name}@")
+    format!("{LATE_MARK}{name}@")
+}
+
+/// Where the marks of `figures` are in a file, from which byte to which,
+/// and what goes in their place. The file is gone through once for them
+/// all: few have any, and it may be a hundred megabytes.
+fn late_marks(whole: &[u8], figures: &[(&str, String)]) -> Vec<(usize, usize, String)> {
+    let mut marks = Vec::new();
+    let mut from = 0;
+    while let Some(at) = find(&whole[from..], LATE_MARK.as_bytes()) {
+        let start = from + at;
+        from = start + LATE_MARK.len();
+        let figure = (figures.iter()).find(|(name, _)| {
+            (whole[from..].strip_prefix(name.as_bytes()))
+                .is_some_and(|rest| rest.first() == Some(&b'@'))
+        });
+        if let Some((name, value)) = figure {
+            from += name.len() + 1;
+            marks.push((start, from, value.clone()));
+        }
+    }
+    marks
 }
 
 /// Each of [`LATE`] as the reference writes it: the length in metres, the
@@ -11362,8 +11366,15 @@ const EXECUTABLE_START: &[u8] = b"; EXECUTABLE_BLOCK_START\n";
 
 /// Where `needle` first is in `text`.
 fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
-    text.windows(needle.len())
-        .position(|window| window == needle)
+    let first = needle.first()?;
+    let mut from = 0;
+    loop {
+        from += text[from..].iter().position(|byte| byte == first)?;
+        if text[from..].starts_with(needle) {
+            return Some(from);
+        }
+        from += 1;
+    }
 }
 
 /// Markers a layer is written with where the fan is to change for an

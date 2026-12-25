@@ -110,6 +110,12 @@ struct Outline {
     edges: Vec<[i64; 4]>,
     /// How many of `edges` belong to the contour; the rest are holes'.
     contour: usize,
+    /// The edges that reach into each of a number of rows of equal height,
+    /// from the lowest point up and with [`EPSILON`] to spare: all that a
+    /// question about one point has to look at. A layer full of holes has
+    /// thousands of edges, and a point to ask about for every one of them.
+    rows: Vec<Vec<u32>>,
+    row_height: f64,
 }
 
 impl Outline {
@@ -142,11 +148,42 @@ impl Outline {
                 contour = edges.len();
             }
         }
-        Ok(Self {
+        // As many rows as leave each edge in only a few, however long the
+        // edges are.
+        let height = all().map(|point| point.y - origin.y).max().unwrap_or(0);
+        let climbed: i64 = edges.iter().map(|[_, ay, _, by]| (by - ay).abs()).sum();
+        let wanted = (edges.len() / 8).max(1);
+        let row_height = (height as f64 / wanted as f64)
+            .max(climbed as f64 / (4 * edges.len()).max(1) as f64)
+            .max(1.0);
+        let mut outline = Self {
             origin,
             edges,
             contour,
-        })
+            rows: vec![Vec::new(); (height as f64 / row_height) as usize + 1],
+            row_height,
+        };
+        for edge in 0..outline.edges.len() {
+            let (a, b) = outline.ends(edge);
+            let (low, high) = (a.1.min(b.1) - EPSILON, a.1.max(b.1) + EPSILON);
+            for row in outline.row(low)..=outline.row(high) {
+                outline.rows[row].push(edge as u32);
+            }
+        }
+        Ok(outline)
+    }
+
+    /// The row a height falls in, the lowest or the highest for one beyond.
+    fn row(&self, height: f64) -> usize {
+        ((height / self.row_height).max(0.0) as usize).min(self.rows.len() - 1)
+    }
+
+    /// Every edge less than [`EPSILON`] above or below `point`, or at its
+    /// height, and some that are further off.
+    fn beside(&self, point: Vec2) -> impl Iterator<Item = (Vec2, Vec2)> {
+        self.rows[self.row(point.1)]
+            .iter()
+            .map(|&edge| self.ends(edge as usize))
     }
 
     fn ends(&self, edge: usize) -> (Vec2, Vec2) {
@@ -158,8 +195,7 @@ impl Outline {
     /// from it crosses.
     fn contains(&self, point: Vec2) -> bool {
         let mut inside = false;
-        for edge in 0..self.edges.len() {
-            let (a, b) = self.ends(edge);
+        for (a, b) in self.beside(point) {
             if (a.1 > point.1) != (b.1 > point.1)
                 && point.0 < a.0 + (point.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
             {
@@ -170,10 +206,8 @@ impl Outline {
     }
 
     fn on_boundary(&self, point: Vec2) -> bool {
-        (0..self.edges.len()).any(|edge| {
-            let (a, b) = self.ends(edge);
-            distance_to_segment(point, a, b) < EPSILON
-        })
+        self.beside(point)
+            .any(|(a, b)| distance_to_segment(point, a, b) < EPSILON)
     }
 
     fn point(&self, at: Vec2) -> Point2 {
@@ -332,11 +366,11 @@ impl Skeleton<'_> {
             let Some((from, to)) = self.ends(edge)? else {
                 continue;
             };
+            // Looked at last, being the slowest to answer.
             let inside = |at: Vec2| !self.outline.on_boundary(at) && self.outline.contains(at);
-            if !inside(from) && !inside(to) {
-                continue;
-            }
-            if let Some(widths) = self.measure(edge)? {
+            if let Some(widths) = self.measure(edge)?
+                && (inside(from) || inside(to))
+            {
                 self.active[pair] = true;
                 self.widths[pair] = widths;
             }
@@ -510,6 +544,51 @@ mod tests {
             },
             holes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_point_is_told_apart_by_the_edges_at_its_height() {
+        // A plate of 20 x 20 square holes, one mm to each, their sides
+        // askew.
+        let mut plate = region(&[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)]);
+        for at in 0..400 {
+            let (x, y) = (f64::from(at % 20) + 0.2, f64::from(at / 20) + 0.2);
+            let mut hole = region(&[(x, y), (x + 0.5, y + 0.1), (x + 0.4, y + 0.6), (x, y + 0.5)]);
+            hole.contour.points.reverse();
+            plate.holes.push(hole.contour);
+        }
+        let outline = Outline::new(&plate).unwrap();
+        let ends: Vec<_> = (0..outline.edges.len())
+            .map(|edge| outline.ends(edge))
+            .collect();
+        assert_eq!(ends.len(), 1604);
+        let (mut inside, mut on) = (0, 0);
+        for at in 0..10_000 {
+            // Every fourth on an edge, near its middle.
+            let point = if at % 4 == 0 {
+                let (a, b) = ends[at / 4 % ends.len()];
+                ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+            } else {
+                let at = at as f64;
+                (
+                    at * 7919.0 % 20_500.0 * 1e3 - 2e5,
+                    at * 104_729.0 % 20_500.0 * 1e3 - 2e5,
+                )
+            };
+            let crossed = (ends.iter())
+                .filter(|(a, b)| {
+                    (a.1 > point.1) != (b.1 > point.1)
+                        && point.0 < a.0 + (point.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+                })
+                .count();
+            assert_eq!(outline.contains(point), crossed % 2 == 1, "{point:?}");
+            let bound = (ends.iter()).any(|(a, b)| distance_to_segment(point, *a, *b) < EPSILON);
+            assert_eq!(outline.on_boundary(point), bound, "{point:?}");
+            (inside, on) = (inside + crossed % 2, on + usize::from(bound));
+            // And few of them are looked at.
+            assert!(outline.beside(point).count() < 200);
+        }
+        assert!(inside > 3000 && on >= 2500, "{inside} {on}");
     }
 
     #[test]
