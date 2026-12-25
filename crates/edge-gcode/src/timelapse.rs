@@ -1248,6 +1248,7 @@ mod tests {
             shelter: &[],
             below: &[],
             slabs: false,
+            hanging: &[],
             landing: None,
         };
         let a = [part(0), part(2)];

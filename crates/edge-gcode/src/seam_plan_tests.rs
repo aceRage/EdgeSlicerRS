@@ -95,6 +95,7 @@ pub(crate) fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygo
         shelter: &[],
         below,
         slabs: false,
+        hanging: &[],
         landing: None,
     }
 }

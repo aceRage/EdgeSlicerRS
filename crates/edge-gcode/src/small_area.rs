@@ -470,6 +470,7 @@ mod tests {
             shelter: &[],
             below: &[],
             slabs: false,
+            hanging: &[],
             landing: None,
         }];
         let mut out = Vec::new();

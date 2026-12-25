@@ -1838,7 +1838,12 @@ Known gap: typed settings (values are text until a stage needs them).
     is held to `machine_max_speed_z`, worked out from the coordinates as
     written, and every step of a spiral has the one speed), after every
     line or only off top surfaces, on the first layer or both
-    (`retract_lift_enforce`). To the reference's own prime tower the
+    (`retract_lift_enforce`). A lift left to the slicer (`Auto Lift`) is a
+    ramp, but goes round and up on the spot between layers and where the
+    ramp would cross an overhang laid within the last 0.4 mm
+    (`detect_overhangs_for_lift`, `is_through_overhang`; `edge-gcode`
+    `hanging.rs`): on an X1C block that widens by 45 degrees 55 lifts are
+    so in both programs, 28 here till 2026-12-25. To the reference's own prime tower the
     nozzle is lifted, and the filament pulled back, however near it is,
     an "Auto" lift turning on the spot (`z_hop_when_prime`; off on the
     U1, where that way is a travel like any other). The very first such

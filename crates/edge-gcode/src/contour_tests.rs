@@ -111,6 +111,7 @@ fn written(settings: &PrintSettings, speed_scaling: bool) -> String {
         shelter: &[],
         below: &[],
         slabs: false,
+        hanging: &[],
         landing: None,
     };
     let flat = LayerProfiles::default();
@@ -315,6 +316,7 @@ fn without_contours_the_writer_lays_what_it_always_has() {
         shelter: &[],
         below: &[],
         slabs: false,
+        hanging: &[],
         landing: None,
     };
     let settings = settings();

@@ -1817,7 +1817,15 @@ mod tests {
         };
         let (outer, inner) = drawn_in(&strip, 0.0);
         let turn = std::f64::consts::FRAC_PI_4;
-        let joined = paths_turned(&outer, &inner, 0.46e6, 0.0, turn, 1_500_000, Order::Monotonic);
+        let joined = paths_turned(
+            &outer,
+            &inner,
+            0.46e6,
+            0.0,
+            turn,
+            1_500_000,
+            Order::Monotonic,
+        );
         assert_eq!(joined.len(), 1, "{joined:?}");
         let apart = paths_turned(&outer, &inner, 0.46e6, 0.0, turn, 0, Order::Monotonic);
         assert!(apart.len() > 10);

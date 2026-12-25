@@ -34,6 +34,7 @@ mod fans;
 mod file_vars;
 mod flow_table;
 mod flush;
+pub mod hanging;
 mod height;
 mod inside;
 mod labels;
@@ -334,6 +335,11 @@ pub struct Layer<'a> {
     /// different layer heights, that is only how far the layer is above the
     /// plate's one before.
     pub slabs: bool,
+    /// What of the layer hangs so far over the edge of the one beneath that
+    /// a travel left to the slicer (`z_hop_types` at `Auto Lift`) goes
+    /// round and up on the spot before it crosses it, and not up on its
+    /// way (`hanging.rs`). The same for every part of a layer.
+    pub hanging: &'a [ExPolygon],
     /// Which of what hangs over air on the layer comes to lie on support
     /// material: walls there are laid as walls and not as bridges, where
     /// `over_support_surfaces` is on. None for none of it.
@@ -378,6 +384,7 @@ impl Layer<'static> {
             shelter: &[],
             below: &[],
             slabs: false,
+            hanging: &[],
             landing: None,
             region: None,
             pass: None,
@@ -1344,6 +1351,7 @@ fn pass(
         fits: HashMap::new(),
         off_bed: None,
         slices,
+        hanging: Vec::new(),
         routes: Vec::new(),
         routes_from: 0,
         ways: HashMap::new(),
@@ -1571,6 +1579,7 @@ fn pass(
         // `process_layer`: a layer with a tool change is not one).
         writer.spiral_layer =
             vase.is_some() && group.len() == 1 && spiral.get(group.start) == Some(&true);
+        writer.hanging = hanging::about(layers, &groups[..=index]);
         writer.layer(index, &parts, group.start)?;
         if let Some(vase) = &mut vase {
             vase.enable(writer.spiral_layer);
@@ -2603,6 +2612,9 @@ struct Writer<'a> {
     /// What each entry's travel is routed by, where travel is to go
     /// round the inside of the walls; none where it goes straight.
     slices: &'a [Slices<'a>],
+    /// What hangs over the edge of the layer beneath on the layer being
+    /// written and those just under it (`hanging.rs`).
+    hanging: Vec<&'a [ExPolygon]>,
     /// The layers being written made ready to route on, the first of
     /// them layer `routes_from` of the print (`avoid.rs`).
     routes: Vec<edge_avoid::Layer>,
@@ -9340,7 +9352,12 @@ impl Writer<'_> {
             && leaves_outer_wall;
         let long = off_wall || length > s.retraction_minimum_travel && exposed;
         if long {
+            let over = from.is_some_and(|from| self.over_hanging(from, way[0]));
+            let waiting = self.state.pending_lift;
             self.retract(false)?;
+            if over && waiting.is_none() && self.state.pending_lift == Some(Lift::Slope) {
+                self.state.pending_lift = Some(self.lift_kind(true));
+            }
             // A wipe moves the nozzle, and the way is found again from
             // where it ends (GCode.cpp `travel_to`), except for a move
             // that is to go straight, which stays so, as the reference

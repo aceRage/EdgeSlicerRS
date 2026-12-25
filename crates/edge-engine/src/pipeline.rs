@@ -9899,6 +9899,29 @@ impl Sliced {
         for turn in &self.entries {
             split[turn.layer] |= turn.rise.is_some();
         }
+        // What a lift left to the slicer goes round and up for.
+        let hanging: Vec<Vec<ExPolygon>> = match edge_gcode::hanging::wanted(&prints) {
+            true => {
+                let nozzle = prints.first().map_or(0.4, |own| own.nozzle_diameter);
+                let width = (self.settings.float_or_percent("line_width")?)
+                    .map_or(nozzle, |width| width.resolve(nozzle));
+                (0..self.layers.len())
+                    .into_par_iter()
+                    .map(|index| {
+                        let below = match &self.below {
+                            Some(below) => below[index].as_slice(),
+                            None if index > 0 => outlines[index - 1],
+                            None => &[],
+                        };
+                        if index == 0 {
+                            return Ok(Vec::new());
+                        }
+                        edge_gcode::hanging::of(outlines[index], below, width)
+                    })
+                    .collect::<Result<_, edge_clip::ClipError>>()?
+            }
+            false => Vec::new(),
+        };
         let base: Vec<edge_gcode::Layer<'_>> = self
             .entries
             .iter()
@@ -9962,6 +9985,7 @@ impl Sliced {
                     },
                     slabs: (self.ground.get(*filament))
                         .is_some_and(|ground| ground[index].is_some()),
+                    hanging: hanging.get(index).map_or(&[], Vec::as_slice),
                     landing: self.landings.get(index),
                     region: region_of[*filament],
                     pass: match split[index] {

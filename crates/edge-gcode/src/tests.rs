@@ -96,6 +96,7 @@ pub(crate) fn one_layer<'a>(
         shelter: &[],
         below: &[],
         slabs: false,
+        hanging: &[],
         landing: None,
     }]
 }
@@ -872,6 +873,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             shelter: &[],
             below: &[],
             slabs: false,
+            hanging: &[],
             landing: None,
         },
         Layer {
@@ -900,6 +902,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             shelter: &[],
             below: &[],
             slabs: false,
+            hanging: &[],
             landing: None,
         },
     ];
@@ -988,6 +991,7 @@ fn temperatures_change_after_the_first_layer() {
         shelter: &[],
         below: &[],
         slabs: false,
+        hanging: &[],
         landing: None,
     };
     let settings = PrintSettings {
@@ -1111,6 +1115,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         shelter: &area,
         below: &[],
         slabs: false,
+        hanging: &[],
         landing: None,
     }];
 
@@ -1153,6 +1158,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         shelter: &holed,
         below: &[],
         slabs: false,
+        hanging: &[],
         landing: None,
         ..layer[0]
     }];
@@ -1633,6 +1639,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             shelter: &[],
             below: &[],
             slabs: false,
+            hanging: &[],
             landing: None,
         })
         .collect();
@@ -1738,6 +1745,7 @@ fn a_travel_off_a_wall_over_support_is_retracted_as_off_an_outer_wall() {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &elsewhere },
                 slabs: false,
+                hanging: &[],
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1, 1..2], &[])[0]
             })
@@ -2628,6 +2636,56 @@ fn a_spiral_lift_turns_once_and_needs_to_know_the_bed() {
         .nth(1)
         .unwrap();
     assert!(ramp.ends_with("Z0.800 F7200"), "{ramp}");
+}
+
+/// GCode.cpp `needs_retraction`, `is_through_overhang`: the ramp of a lift
+/// of 0.4 mm at 3 degrees is 7.63 mm long, and an overhang within that on
+/// the layer or on one no more than 0.4 mm under it is gone over from a
+/// lift on the spot. On the X1C a block that widens by 45 degrees has 55 of
+/// its 55 lifts so in the reference; 28 of them were here.
+#[test]
+fn a_lift_left_to_the_slicer_turns_on_the_spot_before_an_overhang() {
+    let far = [wall(0.0, 0.0, 10.0, 0), wall(50.0, 0.0, 10.0, 0)];
+    let settings = PrintSettings {
+        lift: Lift::Auto,
+        bed: Some([-20.0, -20.0, 100.0, 100.0]),
+        ..basic()
+    };
+    let strip = |x: f64| {
+        vec![ExPolygon {
+            contour: Polygon {
+                points: [(x, -5.0), (x + 1.0, -5.0), (x + 1.0, 5.0), (x, 5.0)]
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        }]
+    };
+    let islands = [0..1, 1..2];
+    // How the last of five layers is lifted, with the strip on one of them.
+    let turns = |over: &[ExPolygon], on: usize| {
+        let layers: Vec<Layer<'_>> = (0..5)
+            .map(|index| Layer {
+                loops: &far,
+                islands: &islands,
+                hanging: if index == on { over } else { &[] },
+                ..Layer::empty(0.2 * (index + 1) as f64, 0.2)
+            })
+            .collect();
+        let (text, _) = print(&layers, &settings);
+        let last = text.split(";LAYER_CHANGE").last().unwrap();
+        let up = last.lines().skip_while(|line| !line.starts_with("G1 E-"));
+        let up = up.skip(1).find(|line| line.contains(" Z")).unwrap();
+        // The first step of a turn, or the whole of a ramp.
+        word(up, 'Z').unwrap() < 1.35
+    };
+    // The last layer's travel starts at x 10.
+    let near = strip(16.0);
+    assert!(turns(&near, 4));
+    assert!(turns(&near, 3));
+    assert!(!turns(&near, 1));
+    assert!(!turns(&strip(18.0), 4));
+    assert!(!turns(&[], 4));
 }
 
 /// GCodeWriter.cpp `_spiral_travel_to_z`, `xyz_travel_speed`: the limit of
@@ -4038,6 +4096,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         shelter: &[],
         below,
         slabs: false,
+        hanging: &[],
         landing: None,
     };
     let layers = [
@@ -4602,6 +4661,7 @@ fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
                 z: 0.2 * f64::from(index + 1),
                 below: if index == 0 { &[] } else { &beneath },
                 slabs: false,
+                hanging: &[],
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1], &[])[0]
             })
@@ -5090,6 +5150,7 @@ fn each_copy_of_a_pass_has_its_own_supports_beneath() {
         z: [0.4, 0.45][copy],
         below: &elsewhere,
         slabs: false,
+        hanging: &[],
         landing: Some(&landings[copy]),
         pass: Some(pass),
         ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
@@ -5684,6 +5745,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         shelter: &[],
         below,
         slabs: false,
+        hanging: &[],
         landing: None,
     };
     let layers = [
@@ -5779,6 +5841,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         shelter: &[],
         below,
         slabs: false,
+        hanging: &[],
         landing: None,
     };
     let layers = [
@@ -5839,6 +5902,7 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
         z: 0.4,
         below: &block,
         slabs: false,
+        hanging: &[],
         landing: None,
         ..one_layer(&loops, &[0..3], &fill)[0]
     };

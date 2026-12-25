@@ -372,6 +372,7 @@ mod tests {
             shelter: &[],
             below: &[],
             slabs: false,
+            hanging: &[],
             landing: None,
         }
     }

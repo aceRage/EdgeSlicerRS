@@ -107,6 +107,7 @@ fn layer<'a>(
         shelter: &[],
         below: &[],
         slabs: false,
+        hanging: &[],
         landing: None,
     }
 }
