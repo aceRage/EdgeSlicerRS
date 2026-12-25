@@ -61,7 +61,7 @@ cargo run --release -p edge-cli -- slice reference/EdgeSlicer/resources/handy_mo
 cargo run --release -p edge-cli -- slice model.stl --vendor Snapmaker --machine "Snapmaker U1 (0.4 nozzle)" \
   --process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)" --filament "Snapmaker PLA @U1" --bed-type "Textured PEI Plate" --gcode model.gcode
 cargo run --release -p edge-cli -- preset Snapmaker process "0.20mm Standard @Snapmaker U1 (0.4 nozzle)"
-# slice arranges a model that is not a project of the reference's kind (an STL or OBJ, a 3MF
+# slice arranges a model that is not a project of the reference's kind (an STL, OBJ or STEP file, a 3MF
 # another program wrote or one without printer settings) before slicing it, as the reference's
 # command line does; --arrange 0 leaves it where the file has it (--arrange takes the reference's
 # 0 off, 1 on, else as it decides). The pile goes where the printer would rather have it
@@ -7326,7 +7326,10 @@ reference has Open CASCADE 7.6 do that (Format/STEP.cpp); nothing of the
 library is here. What is the same: a body for each product with a shape,
 named and split as `getNamedSolids` does, and the two deflections (0.003 mm
 and 0.5 rad), edges cut twice as fine as faces. The triangles are others.
-The app and the command line do not open STEP files yet.
+`edge slice`, `edge save` and `edge_engine::open` open .step and .stp as
+the reference's command line does (Snapmaker_Orca.cpp l.2407): one object
+named after the file, a part for each body, stood on the bed, at the
+defaults above. The app does not open them yet.
 
 Read: units (metric, inch, degrees), assemblies (occurrences and mapped
 items), names in every encoding of the format; planes, cylinders, cones,
@@ -7369,6 +7372,15 @@ Translation Framework (`.step`), and two of Euclid's from Open CASCADE's
 sources; all are read. No file known to come from Fusion, SolidWorks,
 Onshape, FreeCAD or Creo was: how those write is covered only by the files
 made here.
+
+Sliced by both from the .step file (U1, 0.20mm Standard, Snapmaker PLA),
+filament in mm of line, here and there: `bracket` 1594.3 and 1595.0,
+`window` 686.8 and 686.7, `lofted` 262.9 in both, `assembly` 413.3 in both,
+`countersunk` 521.9 and 521.5, `elbow` 110.5 and 110.4, Euclid's screw
+837.5 and 837.2, a cross-drilled bar 1413.1 and 1413.7. Layers are the same
+and so is every kind of line, to less than a mm, but for gap infill in
+walls of just 2 mm (a strainer: 434.9 and 445.4), where the corners of the
+two meshes decide; with one mesh for both it is the same.
 
 A file of 73 MB (30 solids, 17 160 faces) takes 2.4 s on four threads, 1.1 s of it
 reading; one of 33 MB (420 bodies, 4.1 million triangles) 2.1 s, and 71 s

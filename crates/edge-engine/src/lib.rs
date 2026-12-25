@@ -86,6 +86,7 @@ mod skirt_nozzles;
 mod slabs;
 pub mod sliced_file;
 mod spiral;
+mod step;
 mod sublayers;
 mod support_bridges;
 mod support_filaments;
@@ -159,6 +160,7 @@ pub use preview::Stroke;
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
+pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
 pub use toolpath::{Feature, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
 pub use warnings::{Motion, ThinKind, ThinNotice, Warning};
 

@@ -412,6 +412,7 @@ dependencies = [
  "edge-paint",
  "edge-perimeter",
  "edge-slice",
+ "edge-step",
  "edge-support",
  "edge-text",
  "edge-time",

@@ -11,6 +11,8 @@ use crate::Failure;
 pub struct Opened {
     pub(crate) path: PathBuf,
     pub(crate) held: Held,
+    /// What of the file does not fit together, in words for a person.
+    pub(crate) notes: Vec<String>,
 }
 
 impl Opened {
@@ -19,6 +21,7 @@ impl Opened {
         Self {
             path: PathBuf::from(name),
             held: Held::Model(mesh),
+            notes: Vec::new(),
         }
     }
 }
@@ -406,9 +409,10 @@ fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
     used
 }
 
-/// Reads an STL (binary or ASCII), an OBJ (its geometry) or a 3MF project. `plate` is the number
-/// of the plate to take from a project; left out, it is plate 1 when the
-/// project has plates.
+/// Reads an STL (binary or ASCII), an OBJ (its geometry), a STEP file (cut at
+/// the deflections the reference's command line takes, Snapmaker_Orca.cpp
+/// l.2407) or a 3MF project. `plate` is the number of the plate to take from
+/// a project; left out, it is plate 1 when the project has plates.
 pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     let named = |e: &dyn std::error::Error| format!("{}: {e}", path.display());
     let is_3mf = path
@@ -417,6 +421,9 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
     if !is_3mf {
         if plate.is_some() {
             return Err("--plate only applies to 3MF files".into());
+        }
+        if crate::is_step(path) {
+            return crate::open_step(path, crate::Fineness::default(), false);
         }
         let is_obj = path
             .extension()
@@ -429,6 +436,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         return Ok(Opened {
             path: path.to_owned(),
             held: Held::Model(solid),
+            notes: Vec::new(),
         });
     }
 
@@ -451,6 +459,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
             project: Box::new(project),
             plate,
         },
+        notes: Vec::new(),
     })
 }
 
@@ -458,7 +467,7 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
 /// the bed by itself, as the reference does with a plain model
 /// (Snapmaker_Orca.cpp l.2621, Model.cpp `ensure_on_bed`): all its copies
 /// go up or down by what the first one needs.
-fn stand_on_bed(project: &mut Project) {
+pub(crate) fn stand_on_bed(project: &mut Project) {
     for object in &mut project.objects {
         let stays = (object.kept.as_ref()).is_some_and(|kept| kept.keeps_height);
         if let Some([low, _]) = object.reach_up()
@@ -638,6 +647,11 @@ impl Opened {
                     .collect(),
             })
             .collect()
+    }
+
+    /// What of the file does not fit together, in words for a person.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// The settings a project was saved with.
