@@ -286,7 +286,7 @@ impl Sculpt {
     }
 
     /// The triangles about these corners, each once, in their order.
-    fn touched(&mut self, under: &[(u32, f64)]) -> Vec<u32> {
+    pub(crate) fn touched(&mut self, under: &[(u32, f64)]) -> Vec<u32> {
         self.step += 1;
         let mut touched = Vec::new();
         for (corner, _) in under {

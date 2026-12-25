@@ -28,6 +28,7 @@ edge-measure.workspace = true
 edge-svg.workspace = true
 edge-text.workspace = true
 edge-edit.workspace = true
+edge-sculpt.workspace = true
 edge-texture.workspace = true
 edge-tower.workspace = true
 flate2.workspace = true

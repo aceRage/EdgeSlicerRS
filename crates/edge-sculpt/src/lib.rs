@@ -140,12 +140,18 @@ impl Sculpt {
         true
     }
 
-    /// The stroke taken back.
-    pub fn drop_stroke(&mut self) {
+    /// The stroke taken back. Answers the triangles it had changed.
+    pub fn drop_stroke(&mut self) -> Vec<u32> {
+        let under: Vec<(u32, f64)> = (self.moved.iter().enumerate())
+            .filter(|(_, moved)| **moved)
+            .map(|(corner, _)| (corner as u32, 0.0))
+            .collect();
+        let changed = self.touched(&under);
         self.settle();
         for corner in 0..self.at.len() {
             self.normals[corner] = self.normal(corner);
         }
+        changed
     }
 
     fn settle(&mut self) {

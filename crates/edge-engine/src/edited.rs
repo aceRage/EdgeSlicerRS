@@ -120,7 +120,7 @@ impl Model {
         };
         let (part, _) = self.measure_part(bed, anchor)?;
         let paint = paint_of(part);
-        self.set_edited(bed, anchor, mesh, paint)?;
+        self.set_edited(bed, (anchor.copy, anchor.part), Arc::new(mesh), paint)?;
         Ok(Ok(()))
     }
 
@@ -144,28 +144,28 @@ impl Model {
         };
         let (part, _) = self.measure_part(bed, anchor)?;
         let paint = laid_out(part, &made.mesh);
-        self.set_edited(bed, anchor, made.mesh, paint)?;
+        self.set_edited(bed, (anchor.copy, anchor.part), Arc::new(made.mesh), paint)?;
         Ok(Ok(made.width))
     }
 
     /// Puts an edited mesh in a part's place. A text or a drawing is a
     /// plain part from here on, as it no longer has that shape.
-    fn set_edited(
+    pub(super) fn set_edited(
         &mut self,
         bed: Option<&Bed>,
-        anchor: &Anchor,
-        mesh: Mesh,
+        (copy, part): (u64, u64),
+        mesh: Arc<Mesh>,
         paint: Paint,
     ) -> Result<(), Failure> {
-        let (at, _) = self.copy_at(anchor.copy)?;
-        let index = self.part_at(at, anchor.part)?;
+        let (at, _) = self.copy_at(copy)?;
+        let index = self.part_at(at, part)?;
         let shape = self.objects[at].shape.clone();
         let mut list = shape.parts.clone();
         let old = &list[index];
         let kept =
             (old.kept.as_deref().cloned().unwrap_or_default()).with_new_mesh(MeshStat::default());
         let next = Part {
-            mesh: Arc::new(mesh),
+            mesh,
             paint: None,
             seam: None,
             text: None,
@@ -181,9 +181,9 @@ impl Model {
     }
 }
 
-type Paint = Vec<(PaintKind, Vec<(u32, String)>)>;
+pub(super) type Paint = Vec<(PaintKind, Vec<(u32, String)>)>;
 
-fn paint_of(part: &Part) -> Paint {
+pub(super) fn paint_of(part: &Part) -> Paint {
     (PaintKind::ALL.into_iter())
         .map(|kind| (kind, part.paint_codes(kind)))
         .filter(|(_, codes)| !codes.is_empty())
@@ -195,7 +195,7 @@ fn paint_of(part: &Part) -> Paint {
 const LOOK: f64 = 2.0;
 const LEAST: f64 = 0.2;
 /// How often a triangle is cut in four at most.
-const DEEPEST: u32 = 9;
+pub(super) const DEEPEST: u32 = 9;
 
 /// A part's paint on another mesh of nearly the same surface: a triangle
 /// that is still there keeps its pieces, another has what is painted
@@ -243,7 +243,11 @@ fn laid_out(part: &Part, mesh: &Mesh) -> Paint {
 }
 
 /// A triangle cut into fours until each piece is painted one way.
-fn pieces(corners: [[f32; 3]; 3], at: &dyn Fn([f64; 3]) -> u8, deeper: u32) -> Vec<Node> {
+pub(super) fn pieces(
+    corners: [[f32; 3]; 3],
+    at: &dyn Fn([f64; 3]) -> u8,
+    deeper: u32,
+) -> Vec<Node> {
     let whole = corners.map(|corner| corner.map(f64::from));
     let place = |weights: [f64; 3]| -> [f64; 3] {
         std::array::from_fn(|k| (0..3).map(|c| weights[c] * whole[c][k]).sum())

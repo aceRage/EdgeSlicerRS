@@ -3,6 +3,7 @@ use std::sync::Arc;
 use edge_measure::vec3::{Vec3, distance};
 use edge_mesh::boolean::check;
 use edge_mesh::primitives::{cuboid, sphere};
+use edge_mesh::selector::code;
 use edge_mesh::{Mesh, Transform};
 
 use super::*;
@@ -453,10 +454,11 @@ fn subdividing_leaves_the_shape() {
     assert_eq!(fine.triangles.len(), 4 * mesh.triangles.len());
     assert!(check::is_closed(&fine));
     near(fine.signed_volume(), mesh.signed_volume(), 0.01);
-    // The four of a triangle lie in it.
-    for (t, corners) in mesh.triangles.iter().enumerate() {
-        for (k, corner) in corners.iter().enumerate() {
-            assert_eq!(fine.triangles[4 * t + k][k], *corner);
+    // As a painted triangle is cut in four.
+    for t in 0..mesh.triangles.len() {
+        let fours = code::split_corners(mesh.triangle(t), 3, 0);
+        for (k, four) in fours.into_iter().enumerate() {
+            assert_eq!(fine.triangle(4 * t + k), four);
         }
     }
     let part = |mesh| sculpt(mesh, &plain()).edges(None).unwrap();
@@ -475,7 +477,8 @@ fn a_dropped_stroke_leaves_nothing() {
     let ray = over(10.0, 10.0);
     Stroke::press(&mut part, how(Tool::Inflate), ray, [0.0, 0.0, -1.0], false).unwrap();
     assert!(part.at != at);
-    part.drop_stroke();
+    assert!(!part.drop_stroke().is_empty());
+    assert!(part.drop_stroke().is_empty());
     assert!(part.at == at && part.normals == normals);
     assert!(!part.keep());
 }

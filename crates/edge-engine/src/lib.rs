@@ -135,6 +135,7 @@ pub use model::edited;
 pub use model::emboss;
 pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
 pub use model::measure;
+pub use model::sculpted;
 pub use model::textured;
 pub use model::{
     ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,

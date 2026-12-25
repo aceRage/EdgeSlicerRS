@@ -373,11 +373,21 @@ impl Model {
         bed: Option<&Bed>,
         anchor: &Anchor,
     ) -> Result<(&Part, Transform), Failure> {
-        let (at, _) = self.copy_at(anchor.copy)?;
-        let part = &self.objects[at].shape.parts[self.part_at(at, anchor.part)?];
+        self.part_in(bed, anchor.copy, anchor.part)
+    }
+
+    /// A part, and where it stands in the scene with a copy of its object.
+    pub(super) fn part_in(
+        &self,
+        bed: Option<&Bed>,
+        copy: u64,
+        part: u64,
+    ) -> Result<(&Part, Transform), Failure> {
+        let (at, _) = self.copy_at(copy)?;
+        let part = &self.objects[at].shape.parts[self.part_at(at, part)?];
         let (scene, _) = self
-            .in_scene(bed, anchor.copy)
-            .ok_or_else(|| refused(format!("there is no copy {}", anchor.copy)))?;
+            .in_scene(bed, copy)
+            .ok_or_else(|| refused(format!("there is no copy {copy}")))?;
         Ok((part, part.transform.then(&scene)))
     }
 

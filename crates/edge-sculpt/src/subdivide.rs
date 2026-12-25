@@ -10,7 +10,9 @@ pub const MOST_TRIANGLES: usize = 2_000_000;
 
 /// The mesh with every triangle cut into four at the middles of its edges
 /// (`its_subdivide_midpoint`): those of triangle `t` are `4 t` to
-/// `4 t + 3`, the last one the middle one. None if that makes too many.
+/// `4 t + 3`, the middle one last, as a painted triangle is cut in four
+/// (`edge_mesh::selector::code::split_corners`). None if that makes too
+/// many.
 pub fn subdivided(mesh: &Mesh) -> Option<Mesh> {
     if mesh.triangles.len() * 4 > MOST_TRIANGLES {
         return None;
@@ -29,7 +31,7 @@ pub fn subdivided(mesh: &Mesh) -> Option<Mesh> {
                     vertices.len() as u32 - 1
                 })
         });
-        triangles.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+        triangles.extend([[a, ab, ca], [ab, b, bc], [bc, c, ca], [ab, bc, ca]]);
     }
     Some(Mesh {
         vertices,
