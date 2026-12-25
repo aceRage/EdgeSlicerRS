@@ -11,7 +11,7 @@ pub mod fit;
 pub mod mate;
 mod stretch;
 mod surface;
-mod vec3;
+pub mod vec3;
 
 pub use between::{Angle, Measurement, Span, in_front, measure};
 pub use feature::{Edge, Face, FaceKind, Feature};
