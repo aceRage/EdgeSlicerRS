@@ -306,6 +306,60 @@ fn package(parts: &[(&str, &str)]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// A project from before resin wells had a mode: its rim's height, and its
+/// objects' own, say what they lower; one that has the mode is as it is.
+#[test]
+fn a_resin_rim_from_before_the_mode_lowers_the_highest_tops() {
+    let model = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+ <resources><object id="2" type="model"><mesh>
+  <vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/><vertex x="0" y="0" z="1"/></vertices>
+  <triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="1" v2="2" v3="3"/><triangle v1="0" v2="3" v3="2"/></triangles>
+ </mesh></object></resources>
+ <build><item objectid="2"/></build>
+</model>"#;
+    let modes = |project: &str, own: &str| {
+        let own = format!(r#"<config><object id="2">{own}</object></config>"#);
+        let read = Project::read(Cursor::new(package(&[
+            ("3D/3dmodel.model", model),
+            ("Metadata/model_settings.config", &own),
+            ("Metadata/project_settings.config", project),
+        ])))
+        .unwrap();
+        // What is written back says the same as what is read.
+        let text = (read.kept.as_ref())
+            .and_then(|kept| kept.settings_text())
+            .unwrap();
+        let again = edge_config::Settings::from_json(text).unwrap();
+        let mode =
+            |settings: &edge_config::Settings| settings.text("resin_well_mode").map(str::to_owned);
+        let settings = read.settings.as_ref().unwrap();
+        assert_eq!(mode(&again), mode(settings));
+        let own = (read.objects[0].settings().into_iter())
+            .find(|(key, _)| key == "resin_well_mode")
+            .map(|(_, value)| value);
+        (mode(settings), own)
+    };
+    let height = |layers: u32| format!(r#"<metadata key="resin_rim_layers" value="{layers}"/>"#);
+    let lowered = Some("lower_highest".to_owned());
+    let off = Some("off".to_owned());
+    assert_eq!(
+        modes(r#"{"resin_rim_layers": "2"}"#, ""),
+        (lowered.clone(), None)
+    );
+    assert_eq!(
+        modes(r#"{"resin_rim_layers": "2"}"#, &height(0)),
+        (lowered.clone(), off.clone())
+    );
+    assert_eq!(
+        modes(r#"{"resin_rim_layers": "0"}"#, &height(4)),
+        (None, lowered)
+    );
+    assert_eq!(modes(r#"{"layer_height": "0.2"}"#, ""), (None, None));
+    let new = r#"{"resin_rim_layers": "3", "resin_well_mode": "off"}"#;
+    assert_eq!(modes(new, &height(4)), (off, None));
+}
+
 /// An object with two copies, each with its place in the assembly view.
 fn two_copies() -> Project {
     let model = r#"<?xml version="1.0" encoding="UTF-8"?>

@@ -48,10 +48,6 @@ pub struct Loops {
     pub bottom: Option<(Follow, LoopOrder)>,
     /// Solid fill inside the part.
     pub solid: Option<Follow>,
-    /// Bridges over air (`bridge_pattern`), whose loops are always laid in
-    /// one order (`bridge_fill_order`): with the least travel one might be
-    /// laid in the air before those that hold it.
-    pub bridge: Option<(Follow, LoopOrder)>,
     /// The nozzle the walls are shares of, and the seam gap.
     pub with: NarrowFill,
 }
@@ -71,6 +67,8 @@ pub(crate) struct How {
     pub part: u32,
     /// The height of the layer, which a bridge's thread may not have.
     pub height: f64,
+    /// Where the loops of a bridge begin.
+    pub start: Option<crate::air::LoopStart>,
 }
 
 /// How walls of changing width are fitted to an area.
@@ -171,7 +169,7 @@ pub(crate) fn fill(
             }
             let mut last_end = origin;
             for wall in walls {
-                lines.extend(wall.laid_from(&mut last_end, gap));
+                lines.extend(wall.laid_from(&mut last_end, gap, how.start.as_ref()));
             }
             if how.order == LoopOrder::Default {
                 narrow::nearest_next(&mut lines[first..]);
@@ -625,6 +623,7 @@ mod tests {
             },
             part: 3,
             height: 0.2,
+            start: None,
         };
         fill(area, flow, &how, Point2::from_mm(0.0, 0.0)).unwrap()
     }

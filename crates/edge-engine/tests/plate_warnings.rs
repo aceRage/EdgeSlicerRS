@@ -205,6 +205,15 @@ fn filaments_and_patterns_that_do_not_go_together_are_said() {
     assert_eq!(trees("2", "rectilinear")[0], Warning::TreeWalls);
     assert_eq!(trees("2", "default"), []);
     assert_eq!(trees("1", "rectilinear"), []);
+    let strips = |hole: &str, bridge: &str| {
+        let set =
+            format!(r#"{{"counterbore_hole_bridging": "{hole}", "bridge_pattern": "{bridge}"}}"#);
+        warned(&blocks(false), &set)
+    };
+    let said = strips("partiallybridge", "spiralinset");
+    assert_eq!(said, [Warning::BridgedInLoops, Warning::BridgedInLoops]);
+    assert_eq!(strips("partiallybridge", "auto"), []);
+    assert_eq!(strips("none", "spiralinset"), []);
     let infill = |lines: &str| {
         let set = format!(
             r#"{{"sparse_infill_strategy": "crossing", "sparse_infill_pattern": "grid", "sparse_infill_density": "30%", "fill_multiline": "{lines}"}}"#

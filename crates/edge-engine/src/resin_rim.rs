@@ -1,8 +1,12 @@
-//! Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`): an object's last
-//! layers print walls alone, and the layer under them is its top surface,
-//! so that resin can be poured into the tray that makes (PrintObject.cpp
-//! `make_perimeters`, `validate_resin_rim`, `shell_layer_count`; Layer.cpp
-//! `make_perimeters`; LayerRegion.cpp `make_perimeters`).
+//! Resin rim (`resin_well_mode` at "lower_highest", `resin_rim_layers`,
+//! `resin_rim_wall_loops`): an object's last layers print walls alone, and
+//! the layer under them is its top surface, so that resin can be poured
+//! into the tray that makes. A port of the reference as it was at
+//! cff428bd5b (PrintObject.cpp `make_perimeters`, `validate_resin_rim`,
+//! `shell_layer_count`; Layer.cpp `make_perimeters`; LayerRegion.cpp
+//! `make_perimeters`). It has wells since, told apart by a mode and cut in
+//! any flat top (ResinWells.cpp): those are not here yet, and
+//! [`note`] says so.
 //!
 //! A plate is sliced as one here, so what the reference marks on a layer of
 //! an object (`Layer::resin_rim`) is a region: what of an object lies on
@@ -33,12 +37,67 @@ pub(crate) fn loops_of(regions: &Regions, key: usize) -> Option<usize> {
     regions.own(key)?.overrides.get(MARK)?.parse().ok()
 }
 
+/// What is not a rim: no wells asked for.
+const OFF: &str = "off";
+/// The one mode of `resin_well_mode` followed so far, as the rim it was
+/// before it had a name.
+const LOWERED: &str = "lower_highest";
+/// How deep a well is where its depth is 0 (ResinWells.hpp
+/// `DEFAULT_DEPTH`).
+const DEFAULT_DEPTH: usize = 3;
+
+/// The settings of resin wells: a part's, a modifier's or a height range's
+/// are the reference's too, but a rim is a whole object's here.
+pub(crate) const KEYS: [&str; 3] = [MODE, DEPTH, "resin_rim_wall_loops"];
+const MODE: &str = "resin_well_mode";
+const DEPTH: &str = "resin_rim_layers";
+
 /// How many layers of a rim `settings` ask for.
 pub(crate) fn asked(settings: &Settings) -> Result<usize, edge_config::ConfigError> {
+    if settings.text(MODE) != Some(LOWERED) {
+        return Ok(0);
+    }
     Ok(settings
-        .integer("resin_rim_layers")?
+        .integer(DEPTH)?
         .and_then(|layers| usize::try_from(layers).ok())
-        .unwrap_or(0))
+        .filter(|layers| *layers > 0)
+        .unwrap_or(DEFAULT_DEPTH))
+}
+
+/// What of `mode` is not done, and what is made in its place.
+fn undone(mode: &str) -> Option<&'static str> {
+    match mode {
+        OFF => None,
+        LOWERED => Some(
+            "made as the resin rim it was before: the last layers of the whole object are walls \
+             alone, and an object that cannot have that is refused",
+        ),
+        _ => Some("not followed yet; the print is made as if it were \"off\""),
+    }
+}
+
+/// What the plate's resin wells are not.
+pub(crate) fn note(settings: &Settings) -> Option<String> {
+    let mode = match settings.unnoted(MODE)? {
+        edge_config::Value::One(mode) => mode,
+        edge_config::Value::Many(modes) => modes.first()?,
+    };
+    Some(format!("{MODE} \"{mode}\": {}", undone(mode)?))
+}
+
+/// The same of each object that has a mode of its own.
+pub(crate) fn object_notes(plate: &Settings, own: &[crate::OwnObject]) -> Vec<String> {
+    let of_plate = plate.text(MODE).unwrap_or(OFF);
+    own.iter()
+        .filter_map(|object| {
+            let (_, mode) = (object.settings.iter().rev()).find(|(key, _)| key == MODE)?;
+            let undone = undone(mode).filter(|_| mode != of_plate)?;
+            Some(format!(
+                "{MODE} \"{mode}\" of object \"{}\": {undone}",
+                object.name
+            ))
+        })
+        .collect()
 }
 
 /// One object of a plate and its rim.
@@ -513,7 +572,8 @@ mod tests {
         let mut settings = Settings::from_json(
             r#"{"layer_height": "0.2", "initial_layer_print_height": "0.2", "wall_loops": "2",
                 "top_shell_layers": "4", "top_shell_thickness": "0", "top_surface_density": "100%",
-                "sparse_infill_density": "15%", "resin_rim_layers": "3"}"#,
+                "sparse_infill_density": "15%", "resin_rim_layers": "3",
+                "resin_well_mode": "lower_highest"}"#,
         )
         .unwrap();
         for (key, value) in more {
@@ -665,7 +725,11 @@ mod tests {
             "wall_loops": "2", "top_shell_layers": "4", "top_shell_thickness": "0",
             "ironing_type": "topmost"}"#;
         let sliced = crate::regions::tests::two_cubes(
-            &[("resin_rim_layers", "3"), ("resin_rim_wall_loops", "1")],
+            &[
+                ("resin_well_mode", "lower_highest"),
+                ("resin_rim_layers", "3"),
+                ("resin_rim_wall_loops", "1"),
+            ],
             &[],
             Vec::new(),
             Vec::new(),
@@ -799,5 +863,42 @@ mod tests {
             assert!(followed.read.contains("resin_rim_wall_loops"));
             assert_eq!(followed.notes_on("resin_rim_layers").count(), 0);
         }
+    }
+
+    #[test]
+    fn a_rim_is_the_wells_that_lower_the_highest_tops() {
+        let depth = |json: &str| asked(&Settings::from_json(json).unwrap()).unwrap();
+        // The depth alone asks for nothing; 0 is the usual depth.
+        assert_eq!(depth(r#"{"resin_rim_layers": "3"}"#), 0);
+        assert_eq!(
+            depth(r#"{"resin_rim_layers": "2", "resin_well_mode": "off"}"#),
+            0
+        );
+        for (layers, lowered) in [("2", 2), ("0", 3)] {
+            let json = format!(
+                r#"{{"resin_rim_layers": "{layers}", "resin_well_mode": "lower_highest"}}"#
+            );
+            assert_eq!(depth(&json), lowered);
+        }
+        assert_eq!(asked(edge_config::reference_defaults()).unwrap(), 0);
+    }
+
+    #[test]
+    fn what_wells_are_not_is_said() {
+        let said = |mode: &str| {
+            let json = format!(r#"{{"resin_well_mode": "{mode}"}}"#);
+            crate::unfollowed::notes(&Settings::from_json(&json).unwrap(), 1)
+        };
+        assert_eq!(said("off"), Vec::<String>::new());
+        for mode in ["seal", "lower_backdrop", "lower_all", "border"] {
+            let notes = said(mode);
+            assert_eq!(notes.len(), 1);
+            assert!(notes[0].starts_with(&format!("resin_well_mode \"{mode}\": not followed")));
+        }
+        assert!(said("lower_highest")[0].contains("resin rim"));
+        // A part's are the reference's, and not here.
+        let on = |on: &str| crate::unfollowed_note("resin_well_mode", on);
+        assert!(on("part \"a\" of \"b\"").is_some_and(|note| note.contains("not followed there")));
+        assert_eq!(on("object \"b\"").or(on("an object")), None);
     }
 }
