@@ -95,6 +95,7 @@ fn layer<'a>(z: f64, paths: &'a [ExtrusionPath], shelter: &'a [ExPolygon]) -> La
         below: &[],
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     }
 }

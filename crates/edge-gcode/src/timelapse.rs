@@ -1249,6 +1249,7 @@ mod tests {
             below: &[],
             slabs: false,
             hanging: &[],
+            outline: &[],
             landing: None,
         };
         let a = [part(0), part(2)];

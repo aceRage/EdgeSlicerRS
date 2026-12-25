@@ -192,6 +192,7 @@ mod tests {
             below: &[],
             slabs: false,
             hanging: &[],
+            outline: &[],
             landing: None,
             region: None,
             pass: None,

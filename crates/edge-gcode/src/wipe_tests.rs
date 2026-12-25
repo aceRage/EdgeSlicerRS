@@ -100,6 +100,7 @@ fn print(
         below: &[],
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     }];
     let mut out = Vec::new();

@@ -398,6 +398,7 @@ fn printed(loops: &[ExtrusionLoop], below: &[ExPolygon], settings: &PrintSetting
         below,
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     };
     let mut out = Vec::new();
@@ -948,6 +949,7 @@ fn a_conditional_scarf_wants_a_smooth_loop_resting_on_the_layer_beneath() {
             below,
             slabs: false,
             hanging: &[],
+            outline: &[],
             landing: None,
         };
         let mut out = Vec::new();

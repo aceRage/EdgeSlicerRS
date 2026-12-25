@@ -59,6 +59,7 @@ mod smoothing;
 mod spiral_vase;
 mod swap;
 mod timelapse;
+mod together;
 pub mod tower_cool;
 mod tower_interface;
 mod tower_wait;
@@ -340,6 +341,10 @@ pub struct Layer<'a> {
     /// round and up on the spot before it crosses it, and not up on its
     /// way (`hanging.rs`). The same for every part of a layer.
     pub hanging: &'a [ExPolygon],
+    /// The whole layer's outlines, each of them an island (the reference's
+    /// `lslices`). Regions one tool prints in a row are laid island by
+    /// island with it (`together.rs`), and one after the other without.
+    pub outline: &'a [ExPolygon],
     /// Which of what hangs over air on the layer comes to lie on support
     /// material: walls there are laid as walls and not as bridges, where
     /// `over_support_surfaces` is on. None for none of it.
@@ -385,6 +390,7 @@ impl Layer<'static> {
             below: &[],
             slabs: false,
             hanging: &[],
+            outline: &[],
             landing: None,
             region: None,
             pass: None,
@@ -5618,7 +5624,17 @@ impl Writer<'_> {
             }
         }
         let on_first = self.state.first_layer;
+        let mut laid_to = 0;
         for (offset, layer) in parts.iter().enumerate() {
+            // Laid with the one before it.
+            if offset < laid_to {
+                continue;
+            }
+            let regions = (parts[offset + 1..].iter())
+                .take_while(|next| together::goes_on(layer, next))
+                .count();
+            laid_to = offset + 1 + regions;
+            let regions = &parts[offset..laid_to];
             self.state.first_layer = on_first || self.in_first_phase(layer.filament);
             self.pass_beneath(layer);
             self.part_beneath(layer);
@@ -5822,14 +5838,7 @@ impl Writer<'_> {
                 }
             }
             self.part_height = layer.slabs.then_some(layer.height);
-            self.inner_walls.clear();
-            for wall in layer.loops {
-                if wall.role == Role::Perimeter
-                    && !(self.inner_walls.iter()).any(|had| had.height == wall.flow.height)
-                {
-                    self.inner_walls.push(wall.flow);
-                }
-            }
+            self.region_walls(layer);
             self.state.tower_first = layer.tower_first;
             self.tower_lines(layer.tower, low, layer.wipe.is_some())?;
             self.state.tower_first = false;
@@ -5873,6 +5882,19 @@ impl Writer<'_> {
                 self.around(&around)?;
                 self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
+                if regions.len() > 1 {
+                    let homes: Vec<Vec<usize>> = regions.iter().map(self::homes).collect();
+                    let entries: Vec<together::Entry<'_>> = (regions.iter().zip(&homes))
+                        .map(|(layer, homes)| together::Entry {
+                            layer,
+                            homes,
+                            islands: (0..layer.islands.len()).collect(),
+                            loose: None,
+                        })
+                        .collect();
+                    self.regions_together(&entries, ironing_fan, picture)?;
+                    continue;
+                }
                 self.part_islands(layer, &homes, &islands, None, ironing_fan, picture)?;
                 continue;
             }
@@ -5894,12 +5916,30 @@ impl Writer<'_> {
                 .collect();
             self.around(&shared)?;
             let mut present = vec![false; copies.len()];
-            for owner in brims.iter().flatten().chain(&support_of).chain(&island_of) {
+            for owner in brims.iter().flatten().chain(&support_of) {
                 present[*owner] = true;
             }
-            for (owner, home) in loose_of.iter().zip(&homes) {
-                if *home == layer.islands.len() {
+            // The regions laid with this one, and what of each is whose.
+            let others: Vec<(Vec<usize>, CopyShares)> = (regions[1..].iter())
+                .map(|region| {
+                    let homes = self::homes(region);
+                    let shares = CopyShares::with_homes(region, &homes, &copies);
+                    (homes, shares)
+                })
+                .collect();
+            let shares = (others.iter()).map(|(homes, own)| (homes, &own.islands, &own.paths));
+            let shares: Vec<(&Vec<usize>, &Vec<usize>, &Vec<usize>)> =
+                std::iter::once((&homes, &island_of, &loose_of))
+                    .chain(shares)
+                    .collect();
+            for (homes, island_of, loose_of) in &shares {
+                for owner in *island_of {
                     present[*owner] = true;
+                }
+                for (owner, home) in loose_of.iter().zip(*homes) {
+                    if *home == island_of.len() {
+                        present[*owner] = true;
+                    }
                 }
             }
             let tower = (self.settings.prime_tower && self.file.filaments.len() > 1)
@@ -5920,11 +5960,22 @@ impl Writer<'_> {
                     .collect();
                 self.around(&own)?;
                 self.support(layer, ironing_fan, |line| support_of[line] == copy)?;
-                let islands: Vec<usize> = (0..layer.islands.len())
-                    .filter(|island| island_of[*island] == copy)
+                let entries: Vec<together::Entry<'_>> = (regions.iter().zip(&shares))
+                    .map(|(layer, (homes, island_of, loose_of))| together::Entry {
+                        layer,
+                        homes,
+                        islands: (0..island_of.len())
+                            .filter(|island| island_of[*island] == copy)
+                            .collect(),
+                        loose: Some(loose_of.iter().map(|owner| *owner == copy).collect()),
+                    })
                     .collect();
-                let loose: Vec<bool> = loose_of.iter().map(|owner| *owner == copy).collect();
-                self.part_islands(layer, &homes, &islands, Some(&loose), ironing_fan, picture)?;
+                if let [alone] = &entries[..] {
+                    let loose = alone.loose.as_deref();
+                    self.part_islands(layer, &homes, &alone.islands, loose, ironing_fan, picture)?;
+                } else {
+                    self.regions_together(&entries, ironing_fan, picture)?;
+                }
                 self.end_copy(copy)?;
             }
         }
@@ -6651,6 +6702,19 @@ impl Writer<'_> {
         }
         self.state.interface_fan = wanted;
         Ok(())
+    }
+
+    /// Takes in the inner walls of a part of a layer, which walls over air
+    /// go by.
+    fn region_walls(&mut self, layer: &Layer<'_>) {
+        self.inner_walls.clear();
+        for wall in layer.loops {
+            if wall.role == Role::Perimeter
+                && !(self.inner_walls.iter()).any(|had| had.height == wall.flow.height)
+            {
+                self.inner_walls.push(wall.flow);
+            }
+        }
     }
 
     /// The islands `chosen` of a part, and of the fill with no island

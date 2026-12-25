@@ -940,7 +940,14 @@ Working:
   and the first region's is used for all. The single set of walls that tells walls
   between regions from the shell is as deep as the deepest walls of the
   object on each layer (`discover_vertical_shells`). Tool order is
-  worked out for tools, each printing its regions in turn.
+  worked out for tools. The regions a tool prints in a row are laid copy
+  by copy and island by island (GCode.cpp `process_layer`; `edge-gcode`
+  `together.rs`): on each the walls of every region, then the fill of
+  every region. Till 2026-12-25 each region was laid by itself, so that
+  the block's fill was down before the walls in a modifier with walls of
+  its own were laid against it, and a copy was begun once for each region
+  (`EXCLUDE_OBJECT_START`: 60 times on a U1 part with two modifiers, 19
+  in the reference and now).
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's
     settings over its own, a later modifier laid over an earlier where

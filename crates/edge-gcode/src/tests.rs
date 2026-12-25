@@ -35,7 +35,7 @@ pub(crate) fn wall(x: f64, y: f64, side: f64, depth: usize) -> ExtrusionLoop {
     }
 }
 
-fn line(a: (f64, f64), b: (f64, f64), role: Role) -> ExtrusionPath {
+pub(crate) fn line(a: (f64, f64), b: (f64, f64), role: Role) -> ExtrusionPath {
     ExtrusionPath {
         points: vec![Point2::from_mm(a.0, a.1), Point2::from_mm(b.0, b.1)],
         role,
@@ -48,7 +48,7 @@ fn line(a: (f64, f64), b: (f64, f64), role: Role) -> ExtrusionPath {
 /// The reference's defaults, less what would get in the way of reading a
 /// small test: walls start at the nearest corner and close fully, lifts go
 /// straight up, and layers that take no time at all are not slowed down.
-fn basic() -> PrintSettings {
+pub(crate) fn basic() -> PrintSettings {
     PrintSettings {
         seam: Seam::Nearest,
         seam_gap: 0.0,
@@ -58,7 +58,7 @@ fn basic() -> PrintSettings {
     }
 }
 
-fn print(layers: &[Layer<'_>], settings: &PrintSettings) -> (String, Summary) {
+pub(crate) fn print(layers: &[Layer<'_>], settings: &PrintSettings) -> (String, Summary) {
     let mut out = Vec::new();
     let summary = write(&mut out, layers, settings).unwrap();
     (String::from_utf8(out).unwrap(), summary)
@@ -97,6 +97,7 @@ pub(crate) fn one_layer<'a>(
         below: &[],
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     }]
 }
@@ -874,6 +875,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             below: &[],
             slabs: false,
             hanging: &[],
+            outline: &[],
             landing: None,
         },
         Layer {
@@ -903,6 +905,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             below: &[],
             slabs: false,
             hanging: &[],
+            outline: &[],
             landing: None,
         },
     ];
@@ -992,6 +995,7 @@ fn temperatures_change_after_the_first_layer() {
         below: &[],
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     };
     let settings = PrintSettings {
@@ -1116,6 +1120,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         below: &[],
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     }];
 
@@ -1159,6 +1164,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         below: &[],
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
         ..layer[0]
     }];
@@ -1640,6 +1646,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             below: &[],
             slabs: false,
             hanging: &[],
+            outline: &[],
             landing: None,
         })
         .collect();
@@ -1746,6 +1753,7 @@ fn a_travel_off_a_wall_over_support_is_retracted_as_off_an_outer_wall() {
                 below: if index == 0 { &[] } else { &elsewhere },
                 slabs: false,
                 hanging: &[],
+                outline: &[],
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1, 1..2], &[])[0]
             })
@@ -4134,6 +4142,7 @@ fn wall_over_a_smaller_plate(settings: &PrintSettings, measured: bool) -> String
         below,
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     };
     let layers = [
@@ -4699,6 +4708,7 @@ fn a_wall_that_lands_on_support_is_laid_as_a_wall() {
                 below: if index == 0 { &[] } else { &beneath },
                 slabs: false,
                 hanging: &[],
+                outline: &[],
                 landing: Some(&landing),
                 ..one_layer(&walls, &[0..1], &[])[0]
             })
@@ -5188,6 +5198,7 @@ fn each_copy_of_a_pass_has_its_own_supports_beneath() {
         below: &elsewhere,
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: Some(&landings[copy]),
         pass: Some(pass),
         ..one_layer(&walls[copy], std::slice::from_ref(&(0..1)), &[])[0]
@@ -5783,6 +5794,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         below,
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     };
     let layers = [
@@ -5879,6 +5891,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         below,
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
     };
     let layers = [
@@ -5940,6 +5953,7 @@ fn loops_over_air_go_last_and_those_out_of_reach_after_the_fill() {
         below: &block,
         slabs: false,
         hanging: &[],
+        outline: &[],
         landing: None,
         ..one_layer(&loops, &[0..3], &fill)[0]
     };

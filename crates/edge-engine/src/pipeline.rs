@@ -9913,7 +9913,11 @@ impl Sliced {
                             None if index > 0 => outlines[index - 1],
                             None => &[],
                         };
-                        if index == 0 {
+                        // What lies on the bed or on a raft hangs over
+                        // nothing. The reference leaves as many of the
+                        // object's layers out as its raft has, though it
+                        // does not count the raft's among them.
+                        if index == 0 || below.is_empty() {
                             return Ok(Vec::new());
                         }
                         edge_gcode::hanging::of(outlines[index], below, width)
@@ -9986,6 +9990,7 @@ impl Sliced {
                     slabs: (self.ground.get(*filament))
                         .is_some_and(|ground| ground[index].is_some()),
                     hanging: hanging.get(index).map_or(&[], Vec::as_slice),
+                    outline: outlines[index],
                     landing: self.landings.get(index),
                     region: region_of[*filament],
                     pass: match split[index] {

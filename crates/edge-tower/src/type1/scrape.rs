@@ -319,6 +319,7 @@ mod tests {
             above_base: 0.8,
             slabs: false,
             hanging: &[],
+            outline: &[],
             planned: false,
         }
     }
