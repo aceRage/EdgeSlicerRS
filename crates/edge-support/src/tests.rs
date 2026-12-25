@@ -2,6 +2,9 @@ use edge_config::Settings;
 use edge_geom::{Point2, Polygon};
 
 use super::*;
+use crate::grid::Grid;
+
+mod normal;
 
 fn shape(corners: &[(f64, f64)]) -> ExPolygon {
     ExPolygon {
@@ -591,25 +594,40 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     );
 }
 
+/// A grid of squares `cell` mm wide, lying level, and how wide its lines
+/// are.
+fn grid(cell: f64) -> (Grid, f64) {
+    let flow = on().flow(0.2, false).unwrap();
+    let settings = SupportSettings {
+        base_spacing: cell - flow.spacing,
+        angle: 0.0,
+        ..on()
+    };
+    (Grid::new(&settings, &flow), flow.spacing)
+}
+
+fn area_of(found: &[ExPolygon]) -> f64 {
+    found.iter().map(ExPolygon::area_mm2).sum()
+}
+
 #[test]
 fn areas_are_squared_off_to_a_grid_once_and_for_all() {
-    let cell = scaled(2.0);
+    let (grid, spacing) = grid(2.0);
+    let snap = |area: &[ExPolygon]| grid.square(area, &[], true).unwrap();
     // A blob from 0.5 to 3.5 reaches into two squares each way.
-    let snapped = snap(&[rect(0.5, 0.5, 3.5, 3.5)], cell).unwrap();
-    assert_eq!(snapped.len(), 1);
-    assert_eq!(
-        bounds(&snapped[0]),
-        [0, 0, scaled(4.0), scaled(4.0)],
-        "{snapped:?}"
-    );
-    assert!((snapped[0].area_mm2() - 16.0).abs() < 1e-9);
+    let Squared { laid, kept } = snap(&[rect(0.5, 0.5, 3.5, 3.5)]);
+    assert_eq!((laid.len(), kept.len()), (1, 1));
+    // What goes on down lies a hair within the squares, what is filled with
+    // lines half a line past them.
+    let four = scaled(4.0);
+    assert_eq!(bounds(&kept[0]), [3, 3, four - 3, four - 3], "{kept:?}");
+    let past = -unscaled(bounds(&laid[0])[0]);
+    assert!((past - spacing / 2.0).abs() < 1e-4, "{past}");
     // Squaring off what is already square changes nothing.
-    let again = snap(&snapped, cell).unwrap();
-    assert_eq!(bounds(&again[0]), bounds(&snapped[0]));
-    assert!((again[0].area_mm2() - 16.0).abs() < 1e-9);
+    assert_eq!(snap(&kept).kept, kept);
     // Blobs in separate squares stay separate; an L keeps its shape.
-    let two = snap(&[rect(0.5, 0.5, 1.5, 1.5), rect(6.5, 0.5, 7.5, 1.5)], cell).unwrap();
-    assert_eq!(two.len(), 2);
+    let two = snap(&[rect(0.5, 0.5, 1.5, 1.5), rect(6.5, 0.5, 7.5, 1.5)]);
+    assert_eq!(two.kept.len(), 2);
     let ell = shape(&[
         (0.5, 0.5),
         (5.5, 0.5),
@@ -618,21 +636,51 @@ fn areas_are_squared_off_to_a_grid_once_and_for_all() {
         (1.5, 5.5),
         (0.5, 5.5),
     ]);
-    let area: f64 = snap(&[ell], cell)
-        .unwrap()
-        .iter()
-        .map(ExPolygon::area_mm2)
-        .sum();
-    assert!((area - 20.0).abs() < 1e-9, "{area}");
+    let area = area_of(&snap(&[ell]).kept);
+    assert!((area - 20.0).abs() < 1e-3, "{area}");
     // A square a corner only just reaches into is taken too, one it comes
     // within a hair of is not.
     let peak = |high: f64| shape(&[(0.5, 0.5), (1.5, 0.5), (1.0, high)]);
-    for (high, squares) in [(1.95, 1.0), (2.003, 1.0), (2.03, 2.0)] {
-        let area: f64 = (snap(&[peak(high)], cell).unwrap().iter())
-            .map(ExPolygon::area_mm2)
-            .sum();
-        assert!((area - 4.0 * squares).abs() < 1e-9, "{high}: {area}");
+    for (high, squares) in [(1.95, 1.0), (1.9995, 1.0), (2.003, 2.0), (2.03, 2.0)] {
+        let area = area_of(&snap(&[peak(high)]).kept);
+        assert!((area - 4.0 * squares).abs() < 1e-3, "{high}: {area}");
     }
+}
+
+#[test]
+fn a_square_is_filled_as_far_as_the_part_lets_it() {
+    let (grid, _) = grid(2.0);
+    // A wall two pixels thick and more through the middle of a square: what
+    // is held up on one side of it does not come out on the other.
+    let wall = rect(0.0, -5.0, 10.0, 5.0);
+    let blob = [rect(-1.5, 0.5, -0.5, 1.5)];
+    let beside = grid.square(&blob, &[rect(-0.4, -9.0, 1.4, 9.0)], true);
+    let beside = beside.unwrap();
+    assert!(bounds(&beside.laid[0])[2] <= scaled(-0.4), "{beside:?}");
+    // Up to its edge it is, whatever pixel that falls in.
+    let up_to = grid.square(&blob, &[wall], true).unwrap();
+    let area = area_of(&up_to.kept);
+    assert!((area - 4.0).abs() < 1e-3, "{area}");
+    // A piece the part cuts off a square that nothing reaches into is none.
+    let strip = rect(-1.3, -9.0, -1.1, 9.0);
+    let cut = grid.square(&[rect(-0.9, 0.5, -0.5, 1.5)], &[strip], true);
+    let area = area_of(&cut.unwrap().kept);
+    assert!((area - 2.2).abs() < 1e-3, "{area}");
+}
+
+#[test]
+fn a_gap_a_pixel_wide_is_closed() {
+    // Squares no wider than about a line are pixels themselves.
+    let line = on().flow(0.2, false).unwrap().spacing;
+    let cell = 1.5 * line;
+    let (grid, _) = grid(cell);
+    let blob = |from: f64| rect((from + 0.2) * cell, 0.1, (from + 0.8) * cell, 0.2);
+    let area = |blobs: &[ExPolygon], closed: bool| {
+        (area_of(&grid.square(blobs, &[], closed).unwrap().kept) / (cell * cell)).round()
+    };
+    assert_eq!(area(&[blob(0.0), blob(2.0)], true), 3.0);
+    assert_eq!(area(&[blob(0.0), blob(2.0)], false), 2.0);
+    assert_eq!(area(&[blob(0.0), blob(3.0)], true), 2.0);
 }
 
 fn tree() -> SupportSettings {
@@ -2677,10 +2725,10 @@ fn a_turned_grid_is_squared_off_once_and_for_all_too() {
     let flow = settings.flow(0.2, false).unwrap();
     let outline = Outline::new(&settings, &flow);
     let cell = flow.spacing + 1.6;
-    let area = |found: &[ExPolygon]| found.iter().map(ExPolygon::area_mm2).sum::<f64>();
-    let once = outline.even(&[rect(0.5, 0.5, 9.0, 7.0)]).unwrap();
+    let even = |area: &[ExPolygon]| outline.even(area, &[], true).unwrap().kept;
+    let once = even(&[rect(0.5, 0.5, 9.0, 7.0)]);
     // Whole squares, lying as the lines do.
-    let squares = area(&once) / (cell * cell);
+    let squares = area_of(&once) / (cell * cell);
     assert!((squares - squares.round()).abs() < 1e-4, "{squares}");
     let (sin, cos) = 54.0f64.to_radians().sin_cos();
     for p in &once[0].contour.points {
@@ -2693,9 +2741,9 @@ fn a_turned_grid_is_squared_off_once_and_for_all_too() {
     // It is done again on every layer of a column, which stays as wide.
     let mut again = once.clone();
     for _ in 0..200 {
-        again = outline.even(&again).unwrap();
+        again = even(&again);
     }
-    assert!((area(&again) - area(&once)).abs() < 1e-3);
+    assert!((area_of(&again) - area_of(&once)).abs() < 1e-3);
 }
 
 #[test]
@@ -3218,7 +3266,7 @@ fn ball_held(raft: Option<&Raft>) -> f64 {
         raft,
         nozzles: None,
     };
-    let held = overhangs(&job).unwrap();
+    let (held, _) = overhangs(&job).unwrap();
     // Above where it hangs over by more than its angle allows.
     (held[ground + 5..].iter().flatten())
         .map(ExPolygon::area_mm2)
@@ -3263,12 +3311,13 @@ fn a_tail_hanging_in_mid_air_is_held_at_every_step() {
         raft: None,
         nozzles: None,
     };
-    let found = tails::find(&job, 0.42).unwrap();
+    let found = tails::find(&job, 0.42, &vec![Vec::new(); 32], |_| true).unwrap();
     // The post is no tail, being wider than 6 mm where it stands.
     assert!(found.slices[..20].iter().all(Vec::is_empty));
     assert!(found.slices[20..].iter().all(|tails| tails.len() == 1));
-    let held = overhangs(&job).unwrap();
-    assert!((held[20][0].area_mm2() - 4.0).abs() < 1e-6);
+    let (held, _) = overhangs(&job).unwrap();
+    // Its tip, a hair wider.
+    assert!((held[20][0].area_mm2() - 2.04 * 2.04).abs() < 1e-3);
     // Every step, a ring 0.1 mm wide.
     for (layer, held) in held.iter().enumerate().take(32).skip(21) {
         let area: f64 = held.iter().map(ExPolygon::area_mm2).sum();

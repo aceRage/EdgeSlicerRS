@@ -189,10 +189,7 @@ pub(crate) fn lay(
     let count = raft.layers.len();
     let body = |index: usize| reaching.bodies.get(index).map_or(&[][..], Vec::as_slice);
     let expansion = settings.raft_expansion.max(0.0);
-    let mut contact = union(
-        &edge_clip::offset(stands, scaled(expansion), Join::MITER)?,
-        &reaching.contacts,
-    )?;
+    let mut contact = edge_clip::offset(stands, scaled(expansion), Join::MITER)?;
     // Lines keep the pitch of the supports' over the raft whatever the
     // raft's layers are thick, so that they lie over one another.
     let nominal = settings.flow(layer_height, false)?;
@@ -204,13 +201,11 @@ pub(crate) fn lay(
         // Squared off to the grid their columns stand on, or snug, as every
         // contact of normal supports is (SupportMaterial.cpp
         // `fill_contact_layer`).
-        let outline = Outline::new(settings, &nominal);
-        contact = edge_clip::offset(
-            &outline.even(&contact)?,
-            outline.reach(&nominal),
-            Join::MITER,
-        )?;
+        contact = Outline::new(settings, &nominal)
+            .even(&contact, &[], true)?
+            .laid;
     }
+    contact = union(&contact, &reaching.contacts)?;
     let fine = scaled(if count > 1 { FINE } else { EPSILON });
     let dense = edge_clip::offset(&union(&contact, &reaching.dense)?, fine, Join::Square)?;
     let spread = (scaled(settings.first_layer_expansion) - fine).max(0);
@@ -230,6 +225,8 @@ pub(crate) fn lay(
         let flow = top_line.flow;
         let mut columns = body(0).to_vec();
         if !columns.is_empty() {
+            // What of them is within the contact layer's own outline is none.
+            columns = edge_clip::difference(&columns, &contact)?;
             let trimming =
                 edge_clip::offset(stands, scaled(settings.first_layer_gap), Join::Square)?;
             columns = spread_out(columns, spread, &first_flow, &trimming)?;
@@ -239,14 +236,18 @@ pub(crate) fn lay(
                 first_spacing,
                 angle + 90.0,
                 &first_flow,
-                Laid::Grid,
+                Laid::Swept,
                 &mut out[0],
             )?;
             first_line.ask(&mut out[0]);
         }
         let from = out[0].len();
         let top = union(&contact, &reaching.beside)?;
-        let close = flow.spacing + settings.top_gap();
+        // Its lines are apart as a layer's as thick as the part's.
+        let close = match nozzles {
+            Some(_) => flow.spacing + settings.top_gap(),
+            None => close,
+        };
         let angle = raft.dense_angle(0, angle);
         contact_layer(&top, settings, close, angle, &flow, &mut out[0])?;
         let nominal = settings.flow(raft.layers[0], false)?;

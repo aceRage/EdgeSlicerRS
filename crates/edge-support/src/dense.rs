@@ -102,15 +102,26 @@ impl SupportSettings {
         }
     }
 
-    /// What dense layers are filled with (`contact_fill_pattern`).
-    fn dense_lines(&self) -> Result<DensePattern, Laid> {
+    /// What dense layers are filled with (`contact_fill_pattern`), the
+    /// lines of one being `spacing` mm wide. A support's feet go by the gap
+    /// between the lines of its top, unless it has no dense top.
+    fn dense_lines(&self, spacing: f64) -> Result<DensePattern, Laid> {
         match self.interface_pattern {
             InterfacePattern::Grid => Ok(DensePattern::Grid),
             InterfacePattern::Concentric => Ok(DensePattern::Loops),
             InterfacePattern::SpiralInset => Ok(DensePattern::Spiral),
             InterfacePattern::Auto if self.touches() => Ok(DensePattern::Loops),
             InterfacePattern::Interlaced => Err(Laid::Swept),
-            InterfacePattern::Auto | InterfacePattern::Rectilinear => Err(Laid::Base),
+            InterfacePattern::Auto | InterfacePattern::Rectilinear => {
+                let gap = match self.interface_top_layers {
+                    0 => self.bottom_interface_spacing,
+                    _ => self.top_gap(),
+                };
+                match spacing / (spacing + gap) > 0.95 {
+                    true => Err(Laid::Swept),
+                    false => Err(Laid::Open),
+                }
+            }
         }
     }
 }
@@ -140,7 +151,7 @@ pub(crate) fn lay_along(
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
     let role = Role::SupportInterface;
-    match own.dense_lines() {
+    match own.dense_lines(flow.spacing) {
         Err(laid) => fill(areas, spacing, angle, role, flow, laid, paths),
         Ok(pattern) => {
             let density = flow.spacing / spacing;
@@ -295,12 +306,33 @@ mod tests {
             top_z_distance,
             ..SupportSettings::default()
         };
-        assert_eq!(with(0.2).dense_lines(), Err(Laid::Base));
-        assert_eq!(with(0.0).dense_lines(), Ok(DensePattern::Loops));
+        assert_eq!(with(0.2).dense_lines(0.4), Err(Laid::Open));
+        assert_eq!(with(0.0).dense_lines(0.4), Ok(DensePattern::Loops));
         let straight = SupportSettings {
             interface_pattern: InterfacePattern::Rectilinear,
             ..with(0.0)
         };
-        assert_eq!(straight.dense_lines(), Err(Laid::Base));
+        assert_eq!(straight.dense_lines(0.4), Err(Laid::Open));
+    }
+
+    #[test]
+    fn a_foots_lines_are_laid_as_the_tops_are() {
+        let with = |interface_spacing, bottom_interface_spacing, interface_top_layers| {
+            let own = SupportSettings {
+                interface_spacing,
+                bottom_interface_spacing,
+                interface_top_layers,
+                top_z_distance: 0.2,
+                bottom_z_distance: 0.2,
+                ..SupportSettings::default()
+            };
+            own.dense_lines(0.4)
+        };
+        // Whatever the gap between a foot's own is.
+        assert_eq!(with(0.0, 0.5, 2), Err(Laid::Swept));
+        assert_eq!(with(0.5, 0.0, 2), Err(Laid::Open));
+        // But for a support that is dense at its foot alone.
+        assert_eq!(with(0.5, 0.0, 0), Err(Laid::Swept));
+        assert_eq!(with(0.0, 0.5, 0), Err(Laid::Open));
     }
 }
