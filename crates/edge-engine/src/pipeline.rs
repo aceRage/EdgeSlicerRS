@@ -3664,6 +3664,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
         }
+        let mut walls_with = std::collections::BTreeMap::new();
         // The walls themselves are the region's by whose settings they were
         // laid, so that its speeds and seams are theirs too
         // (`layerm_config->perimeters`).
@@ -3683,6 +3684,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
             for (index, first, lays) in moves.into_iter().filter(|(_, a, b)| a != b) {
+                walls_with.insert((groups[first], index), lays);
                 let from = &mut walls_by[first][index];
                 let kept = Perimeters {
                     infill: std::mem::take(&mut from.infill),
@@ -4563,16 +4565,54 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         )?;
         let sparse_lines = |index: usize| -> Result<Vec<Vec<Point2>>, Failure> {
             let mut lines = Vec::new();
-            for (filament, surfaces) in anchored_by.iter().enumerate() {
-                let sparse: Vec<edge_infill::Surface> = surfaces[index]
-                    .iter()
-                    .filter(|s| s.kind == edge_infill::SurfaceKind::Sparse)
+            let height = heights.height_of(index);
+            let kind = edge_infill::SurfaceKind::Sparse;
+            let sparse_of = |slot: usize| -> Vec<edge_infill::Surface> {
+                (anchored_by[slot][index].iter())
+                    .filter(|surface| surface.kind == kind)
                     .cloned()
-                    .collect();
-                if sparse.is_empty() {
-                    continue;
+                    .collect()
+            };
+            let settings_of = |slot: usize| {
+                (regions.own(keys[slot])).map_or(plate_settings, |region| &*region.settings)
+            };
+            // Regions whose sparse fill is laid alike have it as one, as it
+            // is printed (`generate_sparse_infill_polylines_for_anchoring`
+            // goes by `group_fills` too).
+            let mut left: Vec<usize> = (0..anchored_by.len()).collect();
+            while let Some(filament) = left.first().copied() {
+                let own_params = params_of(filament, index, height, false)?;
+                let mut alike = vec![filament];
+                if regions.any() && !slabs.takes_part(filament) {
+                    let (own, set) = (keys[filament], settings_of(filament));
+                    for other in left.iter().copied().skip(1) {
+                        let theirs = keys[other];
+                        if !slabs.takes_part(other)
+                            && regions.turn_alike(theirs, own)
+                            && regions.laid(theirs).fill_of(kind) == regions.laid(own).fill_of(kind)
+                            && crate::regions::fill_written_alike(settings_of(other), set, kind)
+                            && params_of(other, index, height, false)?.alike(&own_params, kind)
+                        {
+                            alike.push(other);
+                        }
+                    }
                 }
-                let params = params_of(filament, index, heights.height_of(index), false)?.bearing();
+                left.retain(|slot| !alike.contains(slot));
+                let sparse: Vec<Vec<edge_infill::Surface>> = (alike.into_iter().map(sparse_of))
+                    .filter(|own| !own.is_empty())
+                    .collect();
+                let sparse = match sparse.as_slice() {
+                    [] => continue,
+                    [one] => one.clone(),
+                    several => {
+                        crate::regions::merge_surfaces(
+                            several.iter().map(Vec::as_slice),
+                            std::iter::empty(),
+                        )?
+                        .0
+                    }
+                };
+                let params = own_params.bearing();
                 lines.extend(
                     edge_infill::fill_layer(
                         &sparse,
@@ -4679,7 +4719,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         // fill alike.
                         &(alike.iter().enumerate())
                             .map(|(at, slot)| {
-                                let walls = alike.iter().position(|own| *own == groups[*slot]);
+                                let first = groups[*slot];
+                                let with = *walls_with.get(&(first, index)).unwrap_or(&first);
+                                let walls = alike.iter().position(|own| *own == with);
                                 walls.unwrap_or(at)
                             })
                             .collect::<Vec<_>>(),

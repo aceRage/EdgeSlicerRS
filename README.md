@@ -926,7 +926,9 @@ Working:
   its own fuzzy skin;
   regions in one filament whose fill is laid alike and at the same
   speeds on a layer are filled as one where they meet, and each object's
-  fill after its own walls. That goes by the kind of surface, as the
+  fill after its own walls. (So are the sparse lines that bridges over them
+  are run out to, `generate_sparse_infill_polylines_for_anchoring`.) That
+  goes by the kind of surface, as the
   reference's (Fill.cpp `group_fills`): a modifier that sets the sparse
   fill, or the walls' speeds, leaves the top and bottom surfaces and the
   solid fill over it whole. (Till 2026-12-25 any such modifier split them
@@ -1440,7 +1442,10 @@ Known gap: typed settings (values are text until a stage needs them).
   (`disabled`) leaves out those narrower than a whole outer wall, and
   widens what is narrower than two solid lines by one. Each region of a
   part goes by its own value (figures under Comparing with the
-  reference).
+  reference). On a slope the reference's solid fill under these three
+  falls into rings 10 nm apart, one for each layer above, and what lies
+  over such rings is laid as a bridge right across the sparse fill; here
+  they are one, and nothing is bridged that `ensure_all` would not.
   A shell is as many layers as `top_shell_layers` or
   `bottom_shell_layers` says, and as many more as it takes to measure
   `top_shell_thickness` or `bottom_shell_thickness`: a layer is shell

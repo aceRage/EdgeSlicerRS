@@ -3961,6 +3961,54 @@ pub(crate) mod tests {
         assert!((with - plain).abs() < 0.025 * plain, "{with} for {plain}");
     }
 
+    /// Layer.cpp `generate_sparse_infill_polylines_for_anchoring`: the lines a
+    /// bridge over sparse fill is run out to are laid as they are printed, as
+    /// one over regions whose sparse fill is alike. On a U1 part of 34 by 24 mm
+    /// with a wedge that sets `bridge_flow` in it, 78.78 mm of filament of such
+    /// bridges in both programs; with each region's lines by themselves it was
+    /// 78.40 here.
+    #[test]
+    fn bridges_over_fill_are_run_out_to_lines_laid_across_a_modifier() {
+        let block = |x: f32| {
+            let high = if x < 5.0 {
+                [5.0, 5.0, 1.0]
+            } else {
+                [50.0, 24.0, 4.0]
+            };
+            let low = [if x < 5.0 { 0.0 } else { 16.0 }, 0.0, 0.0];
+            Mesh::from_triangle_soup(primitives::cuboid(low, high))
+        };
+        // Its right side leans in from 0.9 mm up.
+        let mut wedge = modifier([0.0; 3], [1.0; 3], &[("bridge_flow", "1.1")]);
+        let steps = (0..14).map(|step| {
+            let (low, right) = (0.2 * step as f32, (38.8 - 0.8 * step as f32).min(38.0));
+            let from = if step == 0 { -1.0 } else { low };
+            primitives::cuboid([29.8, 19.0, from], [right, 38.0, low + 0.2])
+        });
+        wedge.mesh = Mesh::from_triangle_soup(steps.flatten().collect::<Vec<_>>());
+        let process = r#"{"internal_bridge_angle": "30", "sparse_infill_pattern": "grid",
+            "only_one_wall_top": "1", "infill_wall_overlap": "15%",
+            "outer_wall_line_width": "0.42", "inner_wall_line_width": "0.45",
+            "sparse_infill_line_width": "0.45", "line_width": "0.42",
+            "internal_solid_infill_line_width": "0.42", "top_surface_line_width": "0.42",
+            "sparse_infill_density": "15%", "bottom_shell_layers": "3",
+            "top_shell_layers": "5", "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let sliced = two_of(&block, &[], &[], vec![wedge], Vec::new(), process);
+        let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+        let mut on = false;
+        let bridged: f64 = (text.lines())
+            .filter_map(|line| {
+                if let Some(of) = line.strip_prefix(";TYPE:") {
+                    on = of == "Internal Bridge";
+                }
+                let fed = (line.split(' ')).find_map(|word| word.strip_prefix('E'))?;
+                (on && line.starts_with("G1 X")).then(|| fed.parse::<f64>().ok())?
+            })
+            .sum();
+        // 93.70 with the lines of each region by themselves.
+        assert!((bridged - 93.90).abs() < 0.05, "{bridged}");
+    }
+
     /// Layer.cpp `make_perimeters`: the walls laid round a part and its
     /// modifier are those of the region with the densest sparse fill, and so
     /// are the speeds and seams they are written with. A U1 block with such a
