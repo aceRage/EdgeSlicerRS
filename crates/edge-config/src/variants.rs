@@ -618,7 +618,7 @@ pub fn for_extruders(settings: &mut Settings) -> Vec<String> {
 /// PrintConfig.cpp `per_nozzle_process_options`: `process_flow_variant_options`
 /// but the four read once for the whole print
 /// ([`PRINT_WIDE_PROCESS_KEYS`]).
-pub const PER_NOZZLE_PROCESS_KEYS: [&str; 52] = [
+pub const PER_NOZZLE_PROCESS_KEYS: [&str; 54] = [
     "outer_wall_speed",
     "inner_wall_speed",
     "sparse_infill_speed",
@@ -627,6 +627,7 @@ pub const PER_NOZZLE_PROCESS_KEYS: [&str; 52] = [
     "gap_infill_speed",
     "bridge_speed",
     "internal_bridge_speed",
+    "wave_bridge_speed",
     "ironing_speed",
     "small_perimeter_speed",
     "small_perimeter_threshold",
@@ -657,6 +658,7 @@ pub const PER_NOZZLE_PROCESS_KEYS: [&str; 52] = [
     "top_surface_acceleration",
     "initial_layer_acceleration",
     "bridge_acceleration",
+    "overhang_ramp_acceleration",
     "travel_acceleration",
     "initial_layer_travel_acceleration",
     "sparse_infill_acceleration",

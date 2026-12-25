@@ -19,6 +19,7 @@ mod own;
 mod package;
 mod paint;
 mod placement;
+mod resin;
 pub use placement::{Placement, lone_cut, placement};
 mod recipe;
 mod sliced;
@@ -399,6 +400,12 @@ impl Project {
         if let Some(real) = settings.as_ref().and_then(tower_flush::real_flush_volumes) {
             project_text = Some(write::settings_text(&real));
             settings = Some(real);
+        }
+        // A resin rim from before resin wells had a mode.
+        if let Some(own) = &mut settings
+            && resin::keep(own, &mut kept_settings.objects)
+        {
+            project_text = Some(write::settings_text(own));
         }
         let header = match package.read(&root)? {
             Some(text) => kept::read_header(&text, &root)?,

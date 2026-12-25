@@ -34,7 +34,7 @@ fn many<'a>(out: &'a Config, key: &str) -> Vec<&'a str> {
 #[test]
 fn the_table_is_the_references() {
     assert_eq!(known::KEYS.len(), 659);
-    assert_eq!(known::ENUMS.len(), 94);
+    assert_eq!(known::ENUMS.len(), 134);
     assert!(
         known::KEYS.windows(2).all(|pair| pair[0].key < pair[1].key),
         "sorted, for the search"

@@ -519,14 +519,19 @@ Working:
   and project it opens); a note says so of a project that asks for it.
   `machine_prepare_time` counts in the time the
   print is said to take, not in the file's own figure, as there.
-- Resin rim (`resin_rim_layers`, `resin_rim_wall_loops`; `edge_engine`'s
+- Resin rim (`resin_well_mode` at `lower_highest`, `resin_rim_layers`,
+  `resin_rim_wall_loops`; `edge_engine`'s
   `resin_rim`): an object's last layers are walls alone, as many as asked
   for, closed without a seam gap and with nothing between them, and the
   layer under them is its top surface, with the shell under that, ironed
   as a topmost layer is. Set on the plate or on an object. A rim that would
   not hold (a hole or a step in it, a floor that hangs over, walls that
   leave no opening, a top that is not solid) stops the slice with the
-  reference's message, which names the object.
+  reference's message, which names the object. This is what the reference
+  had before its resin wells (ResinWells.cpp), which cut each flat top for
+  itself, leave out what cannot hold resin and may be set on a part: the
+  other modes, and what is set on a part, are not followed yet, and a note
+  says so. A project from before the mode keeps its rim, as there.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -1770,7 +1775,12 @@ Known gap: typed settings (values are text until a stage needs them).
     U1, where that way is a travel like any other). The very first such
     move goes across before it goes up: from where the start G-code left
     the nozzle no height is known, and there the reference goes to the
-    lift's height first, which may be down. With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
+    lift's height first, which may be down. Between two parts of a Type 2
+    tower (from what the tool in use laid on it to where its ram begins,
+    and between two pieces the new tool lays) the nozzle crosses at
+    120 mm/s, pulled back and lifted straight up as for any travel of
+    that length; only a banded tower's way off its own wall is pulled back
+    for alone. With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
     when it stays inside one piece of the layer that is neither a top
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
@@ -1909,6 +1919,19 @@ Known gap: typed settings (values are text until a stage needs them).
     more and at up to two cuts beside the ends of such a line, and
     nowhere else; a line goes at the slower of its two ends, and a
     speed within 1 mm/s of the last one written is not written.
+    With `overhang_ramp_acceleration` an outer wall has that lower
+    acceleration, no lower than 500 mm/s², where it slows down for an
+    overhang and where it speeds up again (`overhang_ramp.rs`;
+    GCode/OverhangRamp.cpp): over the length the change of speed takes at
+    it and a quarter more, ended by a corner that is taken no faster than
+    the overhang. The wall's line, flow and speeds stay as they are. Three
+    parts with a leaning side, on the U1, with either wall generator, arcs,
+    a scarf seam and jerks, against the reference 6ebfe26d14: the outer
+    wall laid at each acceleration within 0.1 mm of 4 to 9 m, as many
+    changes of acceleration (265 to 735), and at 99.8 % of the way or more
+    the same one in the same place.
+    One of them on the H2D: the same lengths, 743
+    changes there and 741 here, two of them there without the setting too.
     Bridges, overhang walls and stretches past `overhang_fan_threshold`
     get `overhang_fan_speed` where that is more than the layer's fan;
     a layer that ends on one leaves the fan as it is for the next to set;
@@ -4564,8 +4587,8 @@ being split differently, not these walls. Not a port of the whole of
 
 ### Resin rim
 
-`resin_rim_layers`, reference against this engine, a 20 mm cube with the
-0.4 mm presets (`tools/make_fixture.py`):
+`resin_rim_layers`, the reference at cff428bd5b (before it had resin wells)
+against this engine, a 20 mm cube with the 0.4 mm presets (`tools/make_fixture.py`):
 
 | Printer, walls, rim | Off by more than 0.3 mm, features by layer | Path, m |
 |---|---|---|
@@ -5666,7 +5689,10 @@ nanometre, and until 2026-12-23 the plate was refused for that.
 Each region has cubes of its own density (`steps` at 30% with a height
 range at 60%: 16.00 / 16.01 m), and on a raft the lines are measured from
 the part's foot, as its cubes are (on a raft of 3: 6.05 / 6.04 m); the
-reference does both since cff428bd5b. Not explained: where a bridge over
+reference does both since cff428bd5b. The cubes, and the branches of
+`lightning`, are spaced for the width a sparse line has on the nozzle that
+lays it: `sparse_infill_line_width`, at 0 `line_width`, at 0 the nozzle's
+own (0.8 and 0.4 mm nozzles on one plate: within 0.05 %). Not explained: where a bridge over
 infill is about
 square, its direction can be another of the pattern's three, as with
 tri-hexagon (`steps`, 15%: 2.99 / 2.72 m of bridge).
@@ -5791,6 +5817,21 @@ from its edge (`bridge_pattern`), from the edge in or the middle out
 `bridge`, `table` and `ledge` of `tools/make_fixture.py`, either pattern, at
 80, 100 and 120 %, thick or not, as much bridge as in the reference to
 0.01 m, at its speeds.
+
+Or in waves (`wave`, `wavezigzag`; FillWave.cpp, `edge-infill` `wave.rs`):
+lines that follow the edge that holds the bridge and go out from it one
+after another, each held by the one before, laid before the layer's walls
+at `wave_bridge_speed`, round and 0.8 of their width apart whatever
+`thick_bridges` says (`thick_wave_bridges`). `auto` lays a bridge held on
+two sides in straight lines and one held on one in waves, unless supports
+are on, and `cantilever_bridge_pattern` gives those held on one side a
+pattern of their own; `onewayrectilinear` lays straight lines that all start
+where the bridge is held. On a ledge, a span, an inner corner and a plate on
+a column, each of the nine choices, against the reference 6ebfe26d14: the
+filament within 0.01 %, every wave on the reference's to 0.06 mm, laid the
+same way round and in its order (on the plate with `thick_wave_bridges` off
+7 % of them the other way round). Where two directions are equally good, as
+across a square, straight lines may take the other.
 
 `top_surface_global_fill` and `bottom_surface_global_fill` lay a surface in
 one sweep across its holes (FillRectilinear.cpp

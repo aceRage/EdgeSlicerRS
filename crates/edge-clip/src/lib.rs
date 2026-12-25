@@ -755,7 +755,7 @@ pub fn simplify_rings(regions: &[ExPolygon], tolerance: Coord) -> Vec<ExPolygon>
 /// Simplifies an open path, keeping both ends. A port of the reference's
 /// `MultiPoint::_douglas_peucker`, including measuring to the segment rather
 /// than to the infinite line through it.
-fn douglas_peucker(points: &[Point2], tolerance: f64) -> Vec<Point2> {
+pub fn douglas_peucker(points: &[Point2], tolerance: f64) -> Vec<Point2> {
     let Some(&first) = points.first() else {
         return Vec::new();
     };

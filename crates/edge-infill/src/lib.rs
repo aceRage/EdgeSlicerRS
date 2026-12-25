@@ -9,6 +9,7 @@
 //! Bridges over infill are run out to the sparse lines that carry them and
 //! turned to cross them, as `PrintObject::bridge_over_infill` does.
 
+mod air;
 mod anchored;
 mod bounce;
 mod bridges;
@@ -42,7 +43,9 @@ mod support_dense;
 mod surfaces;
 mod turning;
 mod turns;
+mod wave;
 
+pub use air::{AirBridges, AirPattern};
 pub use combine::{Combined, Endings, combination_plan, combine_infill};
 pub use concentric::{Follow, LoopOrder, Loops};
 pub use counterbore::bridge_counterbores;

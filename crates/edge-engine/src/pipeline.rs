@@ -4200,6 +4200,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             fill_turns[filament].turn(&mut params, index);
             params.origin = middle;
+            if index > 0 && params.air.asks_below() {
+                params.air.below = Some(std::sync::Arc::new(outlines[index - 1].to_vec()));
+            }
             params.z = lift + heights.top_of(index);
             // The trees stand on the object's foot, on a raft as on
             // the bed.
@@ -6433,6 +6436,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             (object.name.as_str(), set)
         }),
     )?);
+    order_notes.extend(crate::resin_rim::object_notes(&settings, &own));
     regions.note_nozzles(&settings, &keys, &mut own_set);
     order_notes.extend(crate::regions::unfollowed(&own_set));
     // What a region's own settings ask of its walls and fill that is not
@@ -9272,6 +9276,9 @@ impl Sliced {
                     before: (!turn.before.is_empty()).then_some(edge_gcode::TowerBefore {
                         lines: &turn.before,
                         first_speed: turn.first_speed.0,
+                        own_way: self.tower.banded
+                            && (turn.before.iter())
+                                .any(|line| line.part == ExtrusionPath::TOWER_WALL),
                     }),
                     wipe: turn.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
                         cool: turn.cool,

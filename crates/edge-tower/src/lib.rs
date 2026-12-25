@@ -1370,6 +1370,8 @@ pub struct Tower {
     /// Whether it is there for the time its loops take
     /// ([`TowerSettings::time_loops`]).
     pub timed: bool,
+    /// Whether each filament material has a band of its own (`blocks.rs`).
+    pub banded: bool,
     /// Where purges run in from outside it, beside its two sides and as far
     /// as any can start ([`Interfaces`]), or the nozzle goes down round it to
     /// scrape on its side: no brim or skirt is laid there.
@@ -2631,6 +2633,7 @@ pub fn plan_changes(
         envelope: None,
         mesh_bottom: None,
         body: None,
+        banded: false,
         timed: false,
         primed: Vec::new(),
     };
@@ -2765,6 +2768,7 @@ pub fn plan_changes(
         most = most.max(used_at(span, layer));
         deep[layer] = most;
     }
+    tower.banded = banded.is_some();
     if banded.is_some() {
         deep = deep32.iter().map(|deep| f64::from(*deep)).collect();
     }

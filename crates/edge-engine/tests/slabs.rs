@@ -553,11 +553,18 @@ fn what_is_not_done_with_slabs_is_refused_by_name() {
         "rotation template",
     );
     // A resin rim, on the whole plate or on the one object of either nozzle.
-    refused(&apart, r#"{"resin_rim_layers": "2"}"#, "a resin rim");
+    refused(
+        &apart,
+        r#"{"resin_rim_layers": "2", "resin_well_mode": "lower_highest"}"#,
+        "a resin rim",
+    );
     for object in 0..2 {
         let mut model = two_blocks(dir.path(), 2.2, true);
         let id = model.objects()[object].id();
-        let rim = [("resin_rim_layers".into(), Some("2".into()))];
+        let rim = [
+            ("resin_rim_layers".into(), Some("2".into())),
+            ("resin_well_mode".into(), Some("lower_highest".into())),
+        ];
         model.set_object_settings(None, id, &rim).unwrap();
         refused(&model, "{}", "a resin rim");
     }
