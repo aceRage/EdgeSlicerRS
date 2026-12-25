@@ -579,7 +579,8 @@ Working:
 - Walls over air (`extra_perimeters_on_overhangs`): where the fill of a
   layer hangs over nothing and cannot be bridged, it is covered with
   lines that start from what holds it up and work inward, each against
-  the one before, laid as overhang walls ahead of the island's loops. A
+  the one before, laid as overhang walls ahead of the island's loops and
+  slowed as such. A
   port of the reference's `generate_extra_perimeters_over_overhangs`.
 - Bridges beside another region (`edge_engine`'s `neighbours`): a bridge
   that is a colour or a part of its own takes a strip of each region it
@@ -2185,7 +2186,8 @@ Known gap: typed settings (values are text until a stage needs them).
   `min_skirt_length` of filament asks for if that is more, begun on the
   first layer where the `skirt_start_angle` of the object it goes round
   says (of several, or of all, the first on the plate), and up to the
-  top of the print as a wall against draughts with `draft_shield`; and a
+  top of the print as a wall against draughts with `draft_shield` (at
+  `support_speed` above the first layer where `skirt_speed` is 0); and a
   brim round
   each part, in its holes or both, of the width asked for or, with
   `brim_type` `auto_brim` (the default), round the outside as wide as the

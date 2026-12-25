@@ -2888,6 +2888,36 @@ fn skirt_and_brim_go_down_before_the_part() {
 }
 
 #[test]
+fn a_shield_without_a_speed_of_its_own_goes_at_the_supports() {
+    let part = [wall(0.0, 0.0, 10.0, 0)];
+    let mut shield = [wall(-3.0, -3.0, 16.0, 0)];
+    shield[0].role = Role::Skirt;
+    let layers: Vec<Layer<'_>> = [0.2, 0.4]
+        .into_iter()
+        .map(|z| Layer {
+            z,
+            around: &shield,
+            ..one_layer(&part, &[0..1], &[])[0]
+        })
+        .collect();
+    let speeds = |skirt_speed| {
+        let settings = PrintSettings {
+            skirt_speed,
+            support_speed: 90.0,
+            outer_wall_speed: 130.0,
+            initial_layer_infill_speed: 40.0,
+            ..basic()
+        };
+        let mut speeds = speeds_in(&print(&layers, &settings).0, "Skirt");
+        speeds.iter_mut().for_each(|speed| *speed = speed.round());
+        speeds.dedup();
+        speeds
+    };
+    assert_eq!(speeds(0.0), [40.0, 90.0]);
+    assert_eq!(speeds(60.0), [60.0]);
+}
+
+#[test]
 fn supports_go_down_before_the_part_at_their_own_speeds() {
     let part = [wall(0.0, 0.0, 10.0, 0)];
     let support = [
@@ -4648,6 +4678,49 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
         !speeds.is_empty() && speeds.iter().all(|speed| *speed <= 10.0),
         "{speeds:?}"
     );
+}
+
+#[test]
+fn a_wall_added_over_air_is_measured_like_any_other() {
+    // Laid from the edge of the layer beneath out into the air
+    // (`extra_perimeters_on_overhangs`).
+    let loops = [wall(0.0, 0.0, 10.0, 0)];
+    let added = [line((9.0, 5.0), (30.0, 5.0), Role::OverhangPerimeter)];
+    let beneath = [ExPolygon {
+        contour: wall(0.0, 0.0, 10.0, 0).polygon,
+        holes: Vec::new(),
+    }];
+    let islands = [0..1];
+    let under = one_layer(&loops, &islands, &[])[0];
+    let layers = [
+        under,
+        Layer {
+            z: 0.4,
+            paths: &added,
+            below: &beneath,
+            ..under
+        },
+    ];
+    let lengths = |curled: bool| {
+        let settings = PrintSettings {
+            slowdown_for_curled_perimeters: curled,
+            ..overhanging()
+        };
+        let laid = laid_at(&print(&layers, &settings).0, "Overhang wall");
+        let whole: f64 = laid.iter().map(|(_, length)| length).sum();
+        assert!((whole - 21.0).abs() < 0.01, "{laid:?}");
+        let at = |wanted: f64| -> f64 {
+            (laid.iter().filter(|(speed, _)| *speed == wanted))
+                .map(|(_, length)| length)
+                .sum()
+        };
+        (at(25.0), at(10.0))
+    };
+    // At the bridge's speed, or with the setting on at the last of the
+    // overhang speeds once it is clear of the layer beneath.
+    assert!(lengths(false).0 > 19.0);
+    let (bridge, slow) = lengths(true);
+    assert!(slow > 19.0 && bridge < 2.0, "{bridge} {slow}");
 }
 
 /// The speeds and lengths of the lines laid in a feature.
