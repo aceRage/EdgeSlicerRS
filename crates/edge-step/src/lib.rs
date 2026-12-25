@@ -111,6 +111,10 @@ impl Fineness {
     }
 }
 
+/// The most triangles of all bodies together; one shape placed very often
+/// comes to more than it was cut to.
+const MOST_TRIANGLES: usize = 50_000_000;
+
 /// One body of a file as a mesh, where the file has it.
 #[derive(Clone, Debug)]
 pub struct Part {
@@ -208,6 +212,9 @@ impl StepFile {
         stop: &AtomicBool,
     ) -> Result<Vec<Part>, StepError> {
         let cut = self.cut(fine, stop)?;
+        if self.triangles(&cut) > MOST_TRIANGLES {
+            return Err(StepError::TooFine);
+        }
         let mut parts = Vec::new();
         for body in &self.bodies {
             let solid = |&&(at, _): &&(usize, Placement)| self.solids[at].kind() == Kind::Solid;
@@ -235,11 +242,14 @@ impl StepFile {
 
     /// How many triangles the bodies come to, for the import dialog.
     pub fn count(&self, fine: Fineness, stop: &AtomicBool) -> Result<usize, StepError> {
-        let cut = self.cut(fine, stop)?;
-        Ok((self.bodies.iter())
+        Ok(self.triangles(&self.cut(fine, stop)?))
+    }
+
+    fn triangles(&self, cut: &[solid::Cut]) -> usize {
+        (self.bodies.iter())
             .flat_map(|body| &body.solids)
             .map(|&(at, _)| cut[at].triangles.len())
-            .sum())
+            .sum()
     }
 
     fn cut(&self, fine: Fineness, stop: &AtomicBool) -> Result<Vec<solid::Cut>, StepError> {

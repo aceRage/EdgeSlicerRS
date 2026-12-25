@@ -61,13 +61,16 @@ impl Solid {
                     if stop.load(Ordering::Relaxed) {
                         return Err(StepError::Stopped);
                     }
-                    mesh(shape, face, &lines, fine).map_err(|what| StepError::Entity {
+                    mesh(shape, face, &lines, fine, stop).map_err(|what| StepError::Entity {
                         id: face.id,
                         name: "ADVANCED_FACE".into(),
                         what,
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if stop.load(Ordering::Relaxed) {
+                return Err(StepError::Stopped);
+            }
             crossed = (0..faces.len()).filter(|&at| meshes[at].crossed).collect();
             if crossed.is_empty() || round == 3 {
                 break;

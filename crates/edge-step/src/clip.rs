@@ -138,9 +138,9 @@ pub fn clip(polygon: &[Corner], scale: P2) -> Clipped {
         let (a, b) = (&polygon[a as usize], &polygon[b as usize]);
         a.id == b.id && !(a.pole.is_some() && b.pole.is_some())
     };
-    let is_ear = |k: u32, next: &[u32], before: &[u32], gone: &[bool]| {
+    let is_ear = |k: u32, next: &[u32], before: &[u32], gone: &[bool], loose: bool| {
         let (a, c) = (before[k as usize], next[k as usize]);
-        if bent(a, k, c) <= 0 || same(a, c) {
+        if bent(a, k, c) <= 0 || (!loose && same(a, c)) {
             return false;
         }
         let three = [a, k, c].map(|at| points[at as usize]);
@@ -179,10 +179,13 @@ pub fn clip(polygon: &[Corner], scale: P2) -> Clipped {
         }
     };
     while left > 3 {
-        let mut ear = is_ear(at, &next, &before, &gone).then_some(at);
+        let mut ear = is_ear(at, &next, &before, &gone, idle >= left).then_some(at);
         if ear.is_none() {
             idle += 1;
-            if idle <= left {
+            // Twice around: then also with two corners that are one point on
+            // both sides of a seam. In this plane that is a triangle like
+            // others, which is turned later or falls out as a flat one.
+            if idle <= 2 * left {
                 at = next[at as usize];
                 continue;
             }
@@ -210,7 +213,7 @@ pub fn clip(polygon: &[Corner], scale: P2) -> Clipped {
             (a[0] - c[0]).pow(2) + (a[1] - c[1]).pow(2)
         };
         for other in [next[ear as usize], before[ear as usize]] {
-            if long(other) < long(ear) && is_ear(other, &next, &before, &gone) {
+            if long(other) < long(ear) && is_ear(other, &next, &before, &gone, false) {
                 ear = other;
             }
         }

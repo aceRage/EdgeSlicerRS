@@ -2,6 +2,8 @@
 //! parameter plane, and those are divided until they lie as close to the
 //! surface as asked. The points along the edges are given and stay.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::Fineness;
 use crate::clip::{Clipped, Cut, NOBODY, clip};
 use crate::curve::off_segment;
@@ -11,7 +13,7 @@ use crate::shape::{Face, Shape};
 use crate::surface::Surface;
 
 /// The most triangles of one face.
-const MOST: usize = 4_000_000;
+const MOST: usize = 1_000_000;
 
 pub struct FaceMesh {
     /// Points only this face has; numbers from [`OWN`] on count in them.
@@ -21,7 +23,14 @@ pub struct FaceMesh {
     pub crossed: bool,
 }
 
-pub fn mesh(shape: &Shape, face: &Face, lines: &Lines, fine: Fineness) -> Result<FaceMesh, String> {
+/// `stop` ends it early with what is there, which nobody then looks at.
+pub fn mesh(
+    shape: &Shape,
+    face: &Face,
+    lines: &Lines,
+    fine: Fineness,
+    stop: &AtomicBool,
+) -> Result<FaceMesh, String> {
     let Outline {
         polygons,
         own,
@@ -43,6 +52,7 @@ pub fn mesh(shape: &Shape, face: &Face, lines: &Lines, fine: Fineness) -> Result
             lines,
             own: std::mem::take(&mut whole.own),
             fine,
+            stop,
             triangles: vec![],
             round: 0,
         };
@@ -107,6 +117,7 @@ struct Work<'a> {
     lines: &'a Lines,
     own: Vec<P3>,
     fine: Fineness,
+    stop: &'a AtomicBool,
     triangles: Vec<Triangle>,
     round: u32,
 }
@@ -302,7 +313,8 @@ impl Work<'_> {
         if !off.is_finite() {
             return 0.0;
         }
-        if distance(from, to) > self.fine.least() && a.pole.is_none() && b.pole.is_none() {
+        let long = distance(from, to).min(self.apart(a, b));
+        if long > self.fine.least() && a.pole.is_none() && b.pole.is_none() {
             let normal = |corner: &Corner| {
                 let (_, by_u, by_v) = at(self.surface, corner.at, self.quarter);
                 unit(cross(by_u, by_v))
@@ -324,6 +336,9 @@ impl Work<'_> {
         // halved, the worst first, until none is.
         let mut look: Vec<u32> = (0..3 * self.triangles.len() as u32).collect();
         for round in 2..=200 {
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             self.round = round;
             let mut worst: Vec<(f64, u32)> = Vec::new();
             for &side in &look {
@@ -335,6 +350,9 @@ impl Work<'_> {
                 }
                 let off = self.off(&held.corners[k], &held.corners[(k + 1) % 3]);
                 if off > 1.0 {
+                    if self.torn(&held.corners[k], &held.corners[(k + 1) % 3]) {
+                        return Err("its surface is torn or folded".into());
+                    }
                     worst.push((off, side.min(over)));
                 }
             }
@@ -374,6 +392,55 @@ impl Work<'_> {
             look.dedup();
         }
         Ok(())
+    }
+
+    /// How long a side is by its parameters.
+    fn apart(&self, a: &Corner, b: &Corner) -> f64 {
+        let along = |axis: usize| {
+            if a.pole == Some(axis) || b.pole == Some(axis) {
+                0.0
+            } else {
+                (a.at[axis] - b.at[axis]) * self.scale[axis]
+            }
+        };
+        along(0).hypot(along(1))
+    }
+
+    /// Whether the surface turns right back over a short side, as one put too
+    /// far beside a tighter bend does.
+    fn folded(&self, a: &Corner, b: &Corner) -> bool {
+        if a.pole.is_some() || b.pole.is_some() {
+            return false;
+        }
+        let [from, to] = [a, b].map(|corner| at(self.surface, corner.at, self.quarter));
+        if distance(from.0, to.0) > self.fine.linear {
+            return false;
+        }
+        let normal = |(_, by_u, by_v): (P3, P3, P3)| {
+            let normal = cross(by_u, by_v);
+            let long = length(normal);
+            (long > 1e-3 * length(by_u) * length(by_v) && length(by_u) * length(by_v) > 1e-12)
+                .then(|| normal.map(|c| c / long))
+        };
+        matches!((normal(from), normal(to)), (Some(a), Some(b)) if dot(a, b) < -0.95)
+    }
+
+    /// Whether a side goes over a tear, which no cut closes: next to nothing
+    /// by its parameters, and its middle many times that off. The slopes of
+    /// the surface there are no help, being endless.
+    fn torn(&self, a: &Corner, b: &Corner) -> bool {
+        let long = self.apart(a, b);
+        if self.folded(a, b) {
+            return true;
+        }
+        if long > 0.1 * self.fine.linear {
+            return false;
+        }
+        let point = |part: f64| at(self.surface, Self::between(a, b, part), self.quarter).0;
+        let (from, to) = (point(0.0), point(1.0));
+        [0.25, 0.5, 0.75]
+            .iter()
+            .any(|&part| off_segment(point(part), from, to) > self.fine.linear.max(10.0 * long))
     }
 
     /// Whether a triangle was made in this round.

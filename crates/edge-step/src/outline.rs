@@ -188,8 +188,8 @@ impl Maker<'_> {
 
     /// The parameters of a point, a whole number of turns from where the
     /// surface gives them, so that they are next to `near`.
-    fn placed(&self, point: P3, near: Option<P2>) -> P2 {
-        let (mut place, _) = self.surface.place(point, near);
+    fn placed(&self, point: P3, near: Option<P2>) -> (P2, f64) {
+        let (mut place, off) = self.surface.place(point, near);
         if let Some(near) = near {
             for axis in 0..2 {
                 if let Some(period) = self.periods[axis] {
@@ -197,7 +197,7 @@ impl Maker<'_> {
                 }
             }
         }
-        place
+        (place, off)
     }
 
     /// Follows a loop. `None` for one that comes to nothing.
@@ -221,6 +221,9 @@ impl Maker<'_> {
         // which differ at a pole only.
         let mut run: Vec<(u32, P2, P2, Option<Pole>)> = Vec::new();
         let mut last: Option<P2> = None;
+        let mut beside_by = 0.0f64;
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
         for used in &uses {
             let edge = &shape.edges[used.edge];
             let ids = &lines.along[used.edge];
@@ -244,9 +247,14 @@ impl Maker<'_> {
             };
             for k in 0..count {
                 let point = lines.points[id(k) as usize];
+                for c in 0..3 {
+                    low[c] = low[c].min(point[c]);
+                    high[c] = high[c].max(point[c]);
+                }
                 let (come, left) = match self.pole_at(point) {
                     None => {
-                        let place = self.placed(point, last);
+                        let (place, off) = self.placed(point, last);
+                        beside_by = beside_by.max(off);
                         if !(place[0].is_finite() && place[1].is_finite()) {
                             return Err("a point that has no place on its surface".into());
                         }
@@ -257,10 +265,10 @@ impl Maker<'_> {
                     Some(pole) => {
                         let mut ends = [None; 2];
                         if k > 0 {
-                            ends[0] = Some(self.placed(beside(k, k - 1), last));
+                            ends[0] = Some(self.placed(beside(k, k - 1), last).0);
                         }
                         if k + 1 < count {
-                            ends[1] = Some(self.placed(beside(k, k + 1), None));
+                            ends[1] = Some(self.placed(beside(k, k + 1), None).0);
                         }
                         for end in ends.iter_mut().flatten() {
                             end[pole.fixed] = pole.at;
@@ -272,6 +280,13 @@ impl Maker<'_> {
                 last = Some(left);
                 run.push((id(k), come, left, self.pole_at(point)));
             }
+        }
+        // As for the ends of an edge and its curve: programs differ by some
+        // hundredths, more is a face whose parts do not belong together.
+        if beside_by > 0.05 && beside_by > 0.05 * distance(low, high) {
+            return Err(format!(
+                "its edges lie up to {beside_by:.2} mm beside its surface"
+            ));
         }
         // Two runs share the point where one ends and the next starts.
         let mut joined: Vec<(u32, P2, P2, Option<Pole>)> = Vec::with_capacity(run.len());
@@ -1006,7 +1021,8 @@ mod tests {
             for j in i + 1..count {
                 let ((a, b), (c, d)) = (side(i), side(j));
                 let small = 1e-9;
-                if turn(a, b, c) * turn(a, b, d) < -small && turn(c, d, a) * turn(c, d, b) < -small {
+                if turn(a, b, c) * turn(a, b, d) < -small && turn(c, d, a) * turn(c, d, b) < -small
+                {
                     return Some((a, b, c, d));
                 }
             }
@@ -1016,8 +1032,19 @@ mod tests {
 
     #[test]
     fn many_holes_in_a_grid_are_joined_without_crossing() {
-        let plane = Arc::new(Surface::Plane(crate::math::Frame::new([0.0; 3], None, None)));
-        for (n, count) in [(3usize, 84u32), (6, 81), (7, 82), (8, 83), (9, 84), (12, 115), (6, 13), (6, 14)] {
+        let plane = Arc::new(Surface::Plane(crate::math::Frame::new(
+            [0.0; 3], None, None,
+        )));
+        for (n, count) in [
+            (3usize, 84u32),
+            (6, 81),
+            (7, 82),
+            (8, 83),
+            (9, 84),
+            (12, 115),
+            (6, 13),
+            (6, 14),
+        ] {
             let wide = 5.0 * n as f64 + 1.0;
             let mut id = 0;
             let mut corner = |at: P2| {
@@ -1046,7 +1073,11 @@ mod tests {
             let mut maker = maker(&plane);
             maker.take_in(&mut outline, holes, None).unwrap();
             assert_eq!(crossing(&outline), None, "{n} {count}");
-            assert_eq!(crate::clip::clip(&outline, [1.0, 1.0]).forced, 0, "{n} {count}");
+            assert_eq!(
+                crate::clip::clip(&outline, [1.0, 1.0]).forced,
+                0,
+                "{n} {count}"
+            );
         }
     }
 }
