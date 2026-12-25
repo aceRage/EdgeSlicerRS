@@ -9416,14 +9416,17 @@ impl Writer<'_> {
                 role,
                 Some(Role::OverhangPerimeter | Role::ExternalPerimeter)
             );
-        let acceleration = if self.state.first_layer
-            && s.first_layer_travel_acceleration > 0.0
-            && s.default_acceleration > 0.0
-        {
-            s.first_layer_travel_acceleration.round()
-        } else if self.state.first_layer && s.initial_layer_acceleration > 0.0 {
-            s.initial_layer_acceleration
-        } else if s.default_acceleration > 0.0 {
+        let acceleration = if s.default_acceleration <= 0.0 {
+            0.0
+        } else if self.state.first_layer {
+            // Its travels' own, or else its lines'; with neither nothing
+            // is set, and a travel keeps what the line before it had.
+            if s.first_layer_travel_acceleration > 0.0 {
+                s.first_layer_travel_acceleration.round()
+            } else {
+                s.initial_layer_acceleration
+            }
+        } else {
             let bridge = s.bridge_acceleration.resolve(s.outer_wall_acceleration);
             match role {
                 Some(Role::OverhangPerimeter) if short => bridge,
@@ -9435,8 +9438,6 @@ impl Writer<'_> {
                     s.travel_acceleration.min(limit.acceleration.round())
                 }),
             }
-        } else {
-            0.0
         };
         // The jerk alike: the first layer's travel jerk, or else its
         // own; the outer wall's into a wall, as its acceleration; else

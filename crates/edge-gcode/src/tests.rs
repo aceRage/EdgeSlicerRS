@@ -2321,6 +2321,42 @@ fn marlin_2_is_told_printing_and_travel_accelerations_apart() {
     );
 }
 
+/// GCode.cpp `travel_to`: on the first layer a travel goes at that layer's
+/// travel acceleration, or else at its lines'; with neither set none is
+/// said, not the travels' of the layers above.
+#[test]
+fn a_first_layer_with_no_acceleration_of_its_own_sets_none_for_its_travels() {
+    let travels = |first: f64, travel: f64| -> Vec<Vec<String>> {
+        let settings = PrintSettings {
+            acceleration_form: AccelerationForm::PrintTravel,
+            default_acceleration: 10000.0,
+            outer_wall_acceleration: 5000.0,
+            initial_layer_acceleration: first,
+            first_layer_travel_acceleration: travel,
+            travel_acceleration: 12000.0,
+            ..basic()
+        };
+        let text = printed(2, &settings);
+        (text.split(";LAYER_CHANGE").skip(1))
+            .map(|layer| {
+                (layer.lines())
+                    .filter(|line| line.starts_with("M204 T"))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(travels(0.0, 0.0), [vec![], vec!["M204 T12000"]]);
+    assert_eq!(
+        travels(0.0, 3000.0),
+        [vec!["M204 T3000"], vec!["M204 T12000"]]
+    );
+    assert_eq!(
+        travels(500.0, 0.0),
+        [vec!["M204 T500"], vec!["M204 T12000"]]
+    );
+}
+
 #[test]
 fn acceleration_forms_and_limits_follow_the_flavor() {
     use edge_config::Settings;
@@ -8936,6 +8972,7 @@ fn nothing_is_lost_behind_a_change_on_bambus_tower() {
         for s in &mut settings {
             s.default_acceleration = acceleration;
             s.travel_acceleration = 9000.0;
+            s.first_layer_travel_acceleration = 9000.0;
         }
         let text = on_bambus_tower(&mut settings);
         assert_eq!(text.matches("; change ").count(), 5, "{text}");
