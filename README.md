@@ -2306,42 +2306,39 @@ Known gap: typed settings (values are text until a stage needs them).
     the dense layers and wherever a body ends) for the older tree styles.
     Where a kind does not have the pattern it gets straight lines and a
     note, as in the reference. Filament of the bodies in mm, this engine /
-    C++ slicer, `mushroom`, 2026-12-24 (the H2D's are the X1C's):
+    C++ slicer, `mushroom`, 2026-12-25 (the H2D's are the X1C's):
 
     | | Centauri Carbon | U1 | X1C |
     | --- | --- | --- | --- |
     | normal, lines | 734 / 734 | 783 / 783 | 757 / 757 |
     | normal, honeycomb | 859 / 859 | 912 / 912 | 886 / 886 |
-    | organic, default | 525 / 525 | 693 / 703 | 671 / 681 |
-    | organic, rectilinear | 719 / 712 | 944 / 939 | 920 / 916 |
-    | organic, grid | 719 / 713 | 942 / 940 | 918 / 917 |
-    | organic, honeycomb | 645 / 631 | 838 / 839 | 815 / 816 |
-    | slim, default | 326 / 327 | 345 / 346 | 344 / 345 |
-    | slim, rectilinear | 421 / 420 | 443 / 441 | 437 / 437 |
-    | slim, honeycomb | 355 / 354 | 375 / 373 | 369 / 366 |
-    | strong, default | 584 / 585 | 617 / 618 | 587 / 587 |
-    | strong, rectilinear | 644 / 643 | 703 / 701 | 661 / 660 |
-    | strong, honeycomb | 613 / 612 | 660 / 658 | 631 / 630 |
+    | organic, default | 525 / 525 | 702 / 703 | 680 / 681 |
+    | organic, rectilinear | 712 / 712 | 938 / 939 | 915 / 916 |
+    | organic, grid | 713 / 713 | 938 / 940 | 915 / 917 |
+    | organic, honeycomb | 632 / 631 | 838 / 839 | 815 / 816 |
+    | slim, default | 327 / 327 | 346 / 346 | 345 / 345 |
+    | slim, rectilinear | 420 / 420 | 441 / 441 | 437 / 437 |
+    | slim, honeycomb | 354 / 354 | 373 / 373 | 366 / 366 |
+    | strong, default | 584 / 585 | 618 / 618 | 587 / 587 |
+    | strong, rectilinear | 643 / 643 | 701 / 701 | 660 / 660 |
+    | strong, honeycomb | 612 / 612 | 658 / 658 | 630 / 630 |
     | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
     | hybrid, honeycomb | 716 / 716 | 759 / 759 | 738 / 738 |
     | hybrid, hollow | 537 / 537 | 574 / 574 | 554 / 554 |
-    | hybrid, lightning | 693 / 656 | 735 / 697 | 715 / 677 |
+    | hybrid, lightning | 694 / 656 | 736 / 697 | 715 / 677 |
 
-    The branches of slim and strong trees stand where the reference's do
-    (on the U1 all 1067 loops of the slim tree are within 0.03 mm). Which
-    neighbour a branch joins hangs on the last nanometre, as the tips lie
-    on a grid of even steps: an object whose size is no whole number of
-    micrometres can still grow other branches there and here
-    (a slab of 44.3 by 37.3 mm round a post does).
-
-    The branches of organic trees met lower down than the reference's
-    and took 2 to 4 % more filament, up to 2026-12-24: where a branch may
-    be was thinned by 0.025 mm on every layer, which the reference means
-    to do and does not (`polygons_simplify` in TreeSupport3D.cpp
-    `increase_single_area`, whose result is dropped). Left whole, as
-    there, what remains is 1.5 % or less but for the honeycomb of the
-    Centauri Carbon (2 %). Branches 0.002 mm thicker or thinner move the
-    reference's own filament by as much (699 to 716 mm on the U1). The
+    Which neighbour a branch joins hangs on the last nanometre, as tips lie
+    on grids of even steps, and the clipping library here cuts where two
+    edges cross toward zero while the reference's rounds it. So on a part
+    with many tips just as far apart (a cone, a round funnel) branches can
+    join in another order than there: the U1's worst were 3.5 % of an
+    organic tree's filament and 0.4 % of a slim one's. With that one
+    function rounding as well, every organic tip of 54 test slices lay to
+    the nanometre where the reference has it, and that funnel's 316.5 mm
+    of support came to the reference's 302. Of what the reference does by
+    a slip and this engine does not, two show: a branch here is
+    pushed clear of the part below it as well as beside it, and an area
+    is grown in steps no wider than the wall it must not cross. The
     lightning's branches alone are 30 % more here than there: as many at
     the top, and drawn back less on the first layers under it; those of
     sparse infill differ as well ("Infill" says why), but not all one way.
@@ -4326,20 +4323,20 @@ Normal supports are laid as the reference lays them but for some of its
 slips (body stops a layer low beside a contact with no dense part, layers
 are left out under a part that starts in mid-air, and what hangs one layer
 over the bed gets its support beside it instead of under it). Tree supports
-are a port of the reference's organic trees and of its older styles.
+are a port of the reference's organic trees and of its older styles, read
+against them line by line on 2026-12-25.
 What still differs in the older ones: where two branches run into one can
-be elsewhere, by where an outline starts; they are laid on the part's
+be elsewhere, by the last nanometre; they are laid on the part's
 layers alone; and points painted to be held up on a wall get no branch of
-their own. What still differs in the organic ones: the sharp corners between branches are filled as the
+their own. What still differs in the organic ones, besides that nanometre:
+the sharp corners between branches are filled as the
 reference fills them, but for a notch with one long side, where it moves
 the wrong end of the cut; and a second overhang on a layer joining a
 cluster is supported, as in the reference since aceRage/EdgeSlicer#984
 (TreeSupport.cpp `detect_overhangs`; before it, never). The smoothing pushes a ball clear of the part by the
 square of the distance, as the reference does (it reads like a slip,
 but moved the distance itself the balls swing back and forth instead of
-settling, and the support comes no further from the part). On `ledge` the reference holds up a 0.37 mm overhang round
-the frame that its own small-overhang rule drops on a plain block
-(`lip`, nothing in either); why was not found, and here it is dropped.
+settling, and the support comes no further from the part).
 
 ## Comparing with the reference
 
