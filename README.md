@@ -53,6 +53,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_project.py` | Writes one of those parts as a project whose settings are named presets, with as many filaments as are named, each list holding the value each filament reads at standard flow: how the test prints for a printer are made |
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
 | `vendor/cpp_map` | A copy of the `cpp_map` crate (MIT or Apache-2.0), the skip list under the Voronoi library, changed so that a list is the same shape on every run; patched in for the published crate by both workspaces. Its README says what was changed. Not a member of the workspace, and kept in its own formatting |
+| `vendor/boostvoronoi` | A copy of `boostvoronoi` 0.12.1 (Boost Software License), the Voronoi library itself, with quicker sums and products of the long integers it settles close cases with, which was more than half of a diagram's time. The numbers are the same to the last chunk and the diagrams to the last bit. Patched in like `vendor/cpp_map`, and its README says what was changed |
 | `apps/desktop` | The desktop app (Tauri): several projects open at once, each prepared, sliced, looked through layer by layer and exported, in the C++ application's tabs. A workspace of its own |
 
 ## Build and run
@@ -7816,8 +7817,9 @@ What is left of the motion: walls slowed to cool are 1 to 6 % slower here
 ## Licence
 
 AGPL-3.0, the same as EdgeSlicer, so algorithms may be ported from it.
-`vendor/cpp_map` is another's work under MIT or Apache-2.0, which this
-licence can take in; both texts are kept beside it.
+`vendor/cpp_map` is another's work under MIT or Apache-2.0 and
+`vendor/boostvoronoi` another's under the Boost Software License 1.0,
+which this licence can take in; the texts are kept beside them.
 
 The desktop app's translations (`apps/desktop/src/api/i18n/*.json`) are
 made by `tools/make_translations.py` from the reference's catalogs
