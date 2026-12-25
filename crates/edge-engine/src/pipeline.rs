@@ -261,6 +261,8 @@ pub struct Sliced {
     /// each group is sliced by where they are not the plate's
     /// (`crate::layering::Layering::groups`, from 1).
     pub(crate) support_group: Vec<Vec<usize>>,
+    /// The copy each support line holds up, by its place among the labels.
+    pub(crate) support_copy: Vec<Vec<usize>>,
     pub(crate) group_settings: Vec<Arc<Settings>>,
     support_tools: crate::support_filaments::Tools,
     /// The turn, an index into `entries`, each support line is laid in;
@@ -4971,7 +4973,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut support_filament,
         mut support_leans,
         support_woven,
-        support_owner: _,
+        support_owner,
         cutting: _,
         matching: _,
         support,
@@ -6996,10 +6998,22 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if instance_labels.len() == labelled.len() {
         labelled.sort_by_key(|at| (instance_labels[*at].object, instance_labels[*at].copy));
     }
+    let support_copy: Vec<Vec<usize>> = (support_owner.iter())
+        .map(|lines| {
+            let label = |place: &usize| labelled.iter().position(|own| own == place).unwrap_or(0);
+            lines.iter().map(label).collect()
+        })
+        .collect();
     let by_nozzle = regions.by_nozzle();
     let owner = |at: Point2| match middles.is_empty() {
         true => 0,
         false => owner_of(&middles, at),
+    };
+    // Whose a support line is, told and not guessed from where it lies: one
+    // may start nearer to another object than to its own.
+    let held_up = |index: usize, line: usize| -> usize {
+        let told = support_owner.get(index).and_then(|lines| lines.get(line));
+        told.copied().unwrap_or(0).min(middles.len().max(1) - 1)
     };
     // The filaments that print something of a layer, in their order there,
     // and which objects each prints on. Of supports only those asked for in
@@ -7013,10 +7027,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .filter(|(at, line)| {
                     layer_by_layer || (support_tools.suits(index, *at, line.role, 1)).is_none()
                 })
-                .filter_map(|(at, line)| {
+                .map(|(at, _)| {
                     let filament = support_tools.laid_in(index, at);
                     let turn = order.iter().position(|slot| used[*slot] == filament);
-                    Some((turn.unwrap_or(0), owner(*line.points.first()?)))
+                    (turn.unwrap_or(0), held_up(index, at))
                 })
                 .collect();
         (order.iter().enumerate())
@@ -7046,11 +7060,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         on[*object][index].tools.push(filament - 1);
                     }
                 }
-                for line in supports.get(index).into_iter().flatten() {
-                    let Some(start) = line.points.first() else {
-                        continue;
-                    };
-                    let own: &mut crate::by_object::Turns = &mut on[owner(*start)][index];
+                for line in 0..supports.get(index).map_or(0, Vec::len) {
+                    let own: &mut crate::by_object::Turns = &mut on[held_up(index, line)][index];
                     if own.tools.is_empty() {
                         own.any = true;
                         own.tools = turns.iter().map(|(filament, _)| filament - 1).collect();
@@ -7082,16 +7093,25 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         _ => BTreeMap::new(),
     };
-    // The filament of the first turn that prints each of `footprints`,
-    // supports with the turn that starts the layer.
+    // The filament of the first turn that prints each of `footprints`, its
+    // supports with the turn that lays them.
     let first_in: Vec<Option<usize>> = {
         let mut first_in = vec![None; footprints.len()];
-        for line in supports.first().into_iter().flatten() {
-            if let (Some(start), false) = (line.points.first(), bounds.is_empty()) {
-                first_in[owner_of(&bounds, *start)] = starts;
-            }
+        let order = orders.first().map_or(&[][..], Vec::as_slice);
+        // The turn each object's supports begin in.
+        let mut held: BTreeMap<usize, usize> = BTreeMap::new();
+        for line in 0..supports.first().map_or(0, Vec::len) {
+            let filament = support_tools.laid_in(0, line);
+            let turn = order.iter().position(|slot| used[*slot] == filament);
+            let first = held.entry(held_up(0, line)).or_insert(usize::MAX);
+            *first = (*first).min(turn.unwrap_or(0));
         }
-        for slot in orders.first().into_iter().flatten() {
+        for (turn, slot) in order.iter().enumerate() {
+            for (first, (object, ..)) in first_in.iter_mut().zip(&footprints) {
+                if held.get(object) == Some(&turn) {
+                    first.get_or_insert(used[*slot]);
+                }
+            }
             let walls = walls_by[*slot].first().into_iter();
             let walls = walls.flat_map(|walls| &walls.loops);
             let fills = fills_by[*slot].first().into_iter().flatten();
@@ -7321,9 +7341,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 islands[owner_of(&middles, *start)].push(island.clone());
             }
         }
-        for line in supports_beside.iter().copied().flatten() {
-            if let Some(start) = line.points.first() {
-                held[owner_of(&middles, *start)].push(line.clone());
+        for (index, lines) in supports_beside.iter().enumerate() {
+            for (at, line) in lines.iter().enumerate() {
+                held[held_up(index, at)].push(line.clone());
             }
         }
         let grounds: Vec<&[ExPolygon]> = (footprints.iter().map(|own| own.1.as_slice())).collect();
@@ -7777,11 +7797,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let mine = turns.map_or(starts, |turns| turns.get(*at) == Some(&turn));
                     mine || !rises.is_empty()
                 })
-                .map(|(_, line)| line);
+                .map(|(at, _)| held_up(entry.layer, at));
             let mut prints = vec![false; middles.len().max(1)];
+            held.for_each(|object| prints[object] = true);
             for start in (walls.flat_map(|walls| &walls.loops))
                 .filter_map(|wall| wall.polygon.points.first())
-                .chain((fills.flatten().chain(held)).filter_map(|path| path.points.first()))
+                .chain(fills.flatten().filter_map(|path| path.points.first()))
             {
                 prints[owner_of(&middles, *start)] = true;
             }
@@ -7904,6 +7925,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         rafts,
         own_layers,
         support_group,
+        support_copy,
         group_settings,
         support_tools,
         support_turn,
@@ -8065,8 +8087,7 @@ pub(crate) struct ObjectStage {
     /// The filament each support line is asked to be laid in, from 1, and
     /// 0 where any will do.
     pub(crate) support_filament: Vec<Vec<usize>>,
-    /// The object each support line holds up, by its place on the plate,
-    /// until filaments are matched.
+    /// The object each support line holds up, by its place on the plate.
     pub(crate) support_owner: Vec<Vec<usize>>,
     /// How the objects were cut.
     pub(crate) cutting: crate::conflicts::Cutting,
@@ -9048,6 +9069,7 @@ impl Sliced {
         // ahead of the first layer's, are the filament's own.
         let starts = self.starts();
         let mut support_own: Vec<Vec<Option<usize>>> = vec![Vec::new(); self.entries.len()];
+        let mut support_of: Vec<Vec<Option<usize>>> = vec![Vec::new(); self.entries.len()];
         let mut prints_of: std::collections::BTreeMap<(usize, usize), usize> = Default::default();
         for (entry, turn) in self.entries.iter().enumerate() {
             let Some(groups) = self.support_group.get(turn.layer) else {
@@ -9064,6 +9086,10 @@ impl Sliced {
             let ahead = (shared.get(entry))
                 .map_or(0, |(_, lines)| lines.len().saturating_sub(groups.len()));
             support_own[entry].resize(ahead, None);
+            support_of[entry].resize(ahead, None);
+            let copies = self.support_copy.get(turn.layer);
+            support_of[entry]
+                .extend((self.support_lines_in(entry)).map(|line| copies?.get(line).copied()));
             for group in &groups {
                 let own = match group
                     .checked_sub(1)
@@ -9180,6 +9206,7 @@ impl Sliced {
                         None => &[],
                     },
                     support_own: &support_own[entry],
+                    support_of: &support_of[entry],
                     support_islands: &self.support_islands[index],
                     loops: if turn.flushes { &[] } else { &own.loops },
                     islands: if turn.flushes { &[] } else { &own.islands },

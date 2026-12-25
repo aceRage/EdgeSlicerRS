@@ -2865,6 +2865,12 @@ with the plate's origin; before it, the chain started from the first
 plate's corner). With labels off
 (`exclude_object` off, not a Bambu Lab printer) and `gcode_label_objects`
 off, nothing changes.
+A support line is its own object's, wherever it lies (2026-12-24). Before,
+whose it was was told from its first point: a ball's support that began
+nearer to the block beside it was written under the block's label, so that
+whoever skipped the block lost it, and the block's brim was laid in the
+filament that lays that support. Walls and fill go by the outline they lie
+in, or else by the nearest outline.
 
 A Bambu Lab printer skips a copy by dropping its blocks, `M624` to `M625`,
 whole. What a block changes for the copies after it is therefore put right
@@ -3716,7 +3722,10 @@ its part's, and those of a modifier or a height range it runs through,
 each of which gives the paint a region of its own (PrintApply.cpp, "add
 painting regions"). A modifier with "Override paint" (`override_paint`)
 that names a filament keeps the paint off all it covers; without one it
-changes nothing. What is painted on a top or bottom
+changes nothing. Where paint in small pieces lies beside paint in large
+ones, the large are split at the small ones' corners first, as in the
+reference (`get_facets_strict`), so that no hair is left between them to
+be widened into a slot. What is painted on a top or bottom
 face is carried through the shell
 layers behind it, or as many layers as `top_color_penetration_layers` and
 `bottom_color_penetration_layers` say (Bambu Lab's H2 and P2S processes
@@ -4249,6 +4258,28 @@ Normal support lines come as close to the part as the reference's
 with the same layers of air above and below. Tree supports are compared
 below.
 
+Under what hangs near the bed the dense layers go down to the bed itself
+(2026-12-24; before, all of the first layer was body). They are as wide
+and as far apart there as above it, and the body beside them spreads out,
+but not over them (SupportCommon.cpp `generate_raft_base`). On a 27 mm
+ball on a U1, support filament on the first layer in mm, reference /
+before / now:
+
+| | Body | Dense |
+| --- | --- | --- |
+| Threshold 44 | 47.87 / 58.44 / 47.88 | 5.73 / 0 / 5.73 |
+| Threshold 30 | 27.61 / 38.45 / 27.62 | 5.73 / 0 / 5.73 |
+| Threshold 50 | 53.89 / 64.77 / 53.89 | 5.73 / 0 / 5.73 |
+| Snug | 27.36 / 37.37 / 27.37 | 4.73 / 0 / 4.73 |
+| No dense layers | 58.14 / 58.44 / 58.20 | |
+
+The layers above are the same to 0.01 mm, but for one. Where the highest
+contact has no dense part, as on a slope that is only just held up, the
+reference lays nothing on that contact's own layer, so that 0.4 mm are
+left under the ball with a distance of 0.2 mm set
+(`raft_and_intermediate_support_layers`: body only up to the contact's
+bottom). Here the support goes up to the distance set: 3.65 mm against 3.45.
+
 `support_interface_loop_pattern` (set by Bambu's "0.20mm Bambu Support W"
 process) edges a normal support's top contact with a loop where it faces
 the overhang, as the reference's `LoopInterfaceProcessor` does with one
@@ -4257,7 +4288,10 @@ hexagons 1.5 line widths across are set along each outline of the
 contact that comes within half a line of the overhang, three radii
 apart and at most one a stretch of outline, cut out of it, and what is
 left within 1.5 mm of the overhang is laid as interface before the
-contact's fill, which keeps 1.1 radii off it. With dense tops only, as
+contact's fill, which keeps 1.1 radii off it. The loop goes round the
+dense part of the contact alone, and a ring's two outlines are cut as one
+(2026-12-24; the ball above, interface over the first layer: reference
+78.89 mm, before 95.91, now 78.61). With dense tops only, as
 there; tree supports have none (the reference's trees carry no
 overhang outline for it). On the X1 Carbon `mushroom` with that
 process, both lay the loop round the stem on the contact layer

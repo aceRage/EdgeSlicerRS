@@ -391,7 +391,10 @@ impl Job<'_> {
         planned: Option<&Level>,
         own: Option<&SupportSettings>,
     ) -> Result<Line, SupportError> {
-        let first_layer = index == 0;
+        // Dense lines on the bed are as wide as those above it; only the
+        // body and a raft take the first layer's width (SupportCommon.cpp
+        // `generate_support_toolpaths`, `interface_as_base`, `first_layer_flow`).
+        let first_layer = index == 0 && (kind == Kind::Body || self.ground() > 0);
         let Some(nozzles) = self.nozzles else {
             return plain(self.settings, self.height_of(index), first_layer);
         };

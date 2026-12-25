@@ -283,6 +283,11 @@ pub struct Layer<'a> {
     /// regions' settings, as `region` is one, or none for the filament's
     /// own. Empty for the filament's own throughout.
     pub support_own: &'a [Option<usize>],
+    /// The copy each of `support`'s lines holds up, by its place among the
+    /// plate's labels. Supports reach past their copy's outline and into
+    /// others', so where they lie does not tell; a line without one (a
+    /// stretch of brim) goes by that all the same.
+    pub support_of: &'a [Option<usize>],
     /// What the layer's supports cover, in every filament: a move to a
     /// line of a support's body that stays within one piece of it skips
     /// retraction (GCode.cpp `needs_retraction`, `support_islands`). One to
@@ -10271,11 +10276,12 @@ impl CopyShares {
                 _ => labels::brim_owner(copies, around),
             })
             .collect();
-        let support = (layer.support.iter())
-            .map(|line| {
-                line.points
-                    .first()
-                    .map_or(0, |at| labels::owner(copies, *at))
+        let support = (layer.support.iter().enumerate())
+            .map(|(line, path)| {
+                let told = layer.support_of.get(line).copied().flatten();
+                told.filter(|copy| *copy < copies.len()).unwrap_or_else(|| {
+                    (path.points.first()).map_or(0, |at| labels::owner(copies, *at))
+                })
             })
             .collect();
         let islands: Vec<usize> = (layer.islands.iter())
