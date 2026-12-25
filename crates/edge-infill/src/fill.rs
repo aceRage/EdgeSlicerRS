@@ -278,6 +278,111 @@ pub enum GapFillTarget {
 }
 
 impl FillParams {
+    /// Whether surfaces of `kind` are filled the same with either: a layer's
+    /// surfaces are filled as one across regions by what their own fill goes
+    /// by, whatever other kinds of fill the regions have (Fill.cpp
+    /// `group_fills`, whose `SurfaceFillParams` hold one surface's). A
+    /// modifier with a sparse density of its own leaves the top surface over
+    /// it in one piece.
+    pub fn alike(&self, other: &Self, kind: SurfaceKind) -> bool {
+        // With solid lines given over to a locked zigzag all is one fill.
+        let all_locked = |params: &Self| params.locked.as_ref().is_some_and(|own| own.all);
+        self == other
+            || !(all_locked(self) || all_locked(other))
+                && self.of_kind(other, kind) == other.of_kind(other, kind)
+    }
+
+    /// As it is, but `like` in what surfaces of `kind` do not go by.
+    fn of_kind(&self, like: &Self, kind: SurfaceKind) -> Self {
+        use SurfaceKind::{
+            Bottom, Bridge, InternalBridge, InternalSolid, OverSupport, Sparse, Top,
+        };
+        let like = like.clone();
+        let mut own = self.clone();
+        if kind != Sparse {
+            own.sparse = like.sparse;
+            own.sparse_spacing = like.sparse_spacing;
+            own.density = like.density;
+            own.reinforced = like.reinforced;
+            own.non_crossing = like.non_crossing;
+            own.side_by_side = like.side_by_side;
+            own.octree_crossing = like.octree_crossing;
+            own.gyroid_optimized = like.gyroid_optimized;
+            own.graded = like.graded;
+            own.octree = like.octree;
+            own.lightning = like.lightning;
+            own.smooth = like.smooth;
+            own.sparse_link_max = like.sparse_link_max;
+            own.sparse_anchor = like.sparse_anchor;
+            own.lattice_leans = like.lattice_leans;
+            own.by_body.0 = like.by_body.0;
+            own.mirrored = like.mirrored;
+            own.locked = like.locked;
+            own.cross_step = like.cross_step;
+            own.overhang_lean = like.overhang_lean;
+        }
+        // A bridge over sparse fill lies across that fill's lines.
+        if !matches!(kind, Sparse | InternalBridge) {
+            own.pattern = like.pattern;
+            own.sparse_angle = like.sparse_angle;
+            own.sparse_alternate = like.sparse_alternate;
+        }
+        if kind != Top {
+            own.top = like.top;
+            own.top_density = like.top_density;
+            own.top_angle = like.top_angle;
+            own.top_joined = like.top_joined;
+            own.loops.top = like.loops.top;
+            own.curves[0] = like.curves[0];
+            own.across[0] = like.across[0];
+            own.steady[0] = like.steady[0];
+        }
+        // Bridges are laid in turn where tops are.
+        if matches!(kind, Sparse | Bottom | OverSupport | InternalSolid) {
+            own.top_ordered = like.top_ordered;
+        }
+        if !matches!(kind, Bottom | OverSupport) {
+            own.bottom = like.bottom;
+            own.bottom_density = like.bottom_density;
+            own.bottom_joined = like.bottom_joined;
+            own.bottom_ordered = like.bottom_ordered;
+            own.loops.bottom = like.loops.bottom;
+            own.curves[1] = like.curves[1];
+            own.across[1] = like.across[1];
+            own.steady[1] = like.steady[1];
+            if kind != Bridge {
+                own.bottom_angle = like.bottom_angle;
+            }
+        }
+        if kind != InternalSolid {
+            own.solid = like.solid;
+            own.under_top = like.under_top;
+            own.narrow = like.narrow;
+            own.loops.solid = like.loops.solid;
+            own.curves[2] = like.curves[2];
+            own.solid_joined = like.solid_joined;
+            own.solid_ordered = like.solid_ordered;
+            own.steady[2] = like.steady[2];
+        }
+        if kind == Sparse {
+            own.solid_angle = like.solid_angle;
+            own.solid_alternate = like.solid_alternate;
+        }
+        if kind != Bridge {
+            own.bridge = like.bridge;
+            own.bridge_spacing = like.bridge_spacing;
+            own.air = like.air;
+            own.across[2] = like.across[2];
+        }
+        if kind != InternalBridge {
+            own.internal_bridge = like.internal_bridge;
+            own.internal_bridge_spacing = like.internal_bridge_spacing;
+        }
+        own
+    }
+}
+
+impl FillParams {
     /// The sets of lines a sparse pattern of crossing lines is made of:
     /// each set's direction and how far it is moved sideways, in mm
     /// (FillRectilinear.cpp, the `SweepParams` each pattern hands to

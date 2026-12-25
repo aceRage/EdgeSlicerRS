@@ -925,7 +925,16 @@ Working:
   keeping its own part of the area inside and its own fuzzy skin;
   regions in one filament whose fill is laid alike and at the same
   speeds on a layer are filled as one where they meet, and each object's
-  fill after its own walls. The single set of walls that tells walls
+  fill after its own walls. That goes by the kind of surface, as the
+  reference's (Fill.cpp `group_fills`): a modifier that sets the sparse
+  fill, or the walls' speeds, leaves the top and bottom surfaces and the
+  solid fill over it whole. (Till 2026-12-25 any such modifier split them
+  at its edge: on a U1, a top of 40 by 30 mm with a modifier of 40 % in one
+  corner has 126 lines in both programs, and had 206 here; on the
+  Centauri Carbon with one in the middle 126 and 236.) Unlike the reference
+  a modifier's own flow for bridges over sparse fill
+  (`internal_bridge_flow`) is followed there: its groups leave that out,
+  and the first region's is used for all. The single set of walls that tells walls
   between regions from the shell is as deep as the deepest walls of the
   object on each layer (`discover_vertical_shells`). Tool order is
   worked out for tools, each printing its regions in turn.

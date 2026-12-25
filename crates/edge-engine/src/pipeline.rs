@@ -4742,11 +4742,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     Ok(paths)
                 };
-                let mut alike = vec![filament];
-                // Those with the same picture on their solid fill, whose walls
-                // are laid as one: that is filled as one too, whatever each is
-                // painted in, and their sparse fill by what it is.
-                let mut in_picture = vec![filament];
+                // The regions that lay each kind of surface alike, kinds laid
+                // with the same regions together: by the kind, as a modifier
+                // that sets the sparse fill alone leaves the solid fill over
+                // it in one piece. Those with the same picture on their solid
+                // fill, whose walls are laid as one, have that filled as one
+                // whatever each is painted in.
+                type Kinds = Vec<edge_infill::SurfaceKind>;
+                let mut together: Vec<(Vec<usize>, Kinds)> = Vec::new();
                 if regions.any() {
                     let settings_of = |slot: usize| {
                         regions
@@ -4755,49 +4758,55 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     };
                     // Asked of the whole layer, so that all agree on who is
                     // laid with whom.
-                    let landed = (bridged_by.iter().flat_map(|layers| &layers[index]))
-                        .any(|surface| surface.kind == edge_infill::SurfaceKind::OverSupport);
-                    let same = |other: usize, solid: bool| -> Result<bool, String> {
-                        let (own, theirs) = (keys[filament], keys[other]);
-                        let named = if solid {
-                            groups[other] == groups[filament]
-                                && (stages[filament].infill.locked.as_ref())
-                                    .is_none_or(|locked| !locked.all)
-                                && regions.one_picture_on_solid(theirs, own)
-                        } else {
-                            regions.laid(theirs).fill() == regions.laid(own).fill()
-                                && regions.turn_alike(theirs, own)
-                        };
-                        Ok(named
-                            && !slabs.takes_part(other)
-                            && !slabs.takes_part(filament)
-                            && params_of(other, index, own_height, false)
-                                .map_err(|e| e.to_string())?
-                                == params
-                            && crate::regions::written_alike(
-                                settings_of(other),
-                                settings_of(filament),
-                            )
-                            && (!landed
-                                || crate::regions::landed_alike(
-                                    settings_of(other),
-                                    settings_of(filament),
-                                )))
-                    };
-                    for other in 0..bridged_by.len() {
-                        if other == filament {
-                            continue;
-                        }
-                        let one = same(other, false)?;
-                        if one {
-                            alike.push(other);
-                        }
-                        if one || same(other, true)? {
-                            in_picture.push(other);
+                    let mut kinds: Kinds = Vec::new();
+                    for surface in bridged_by.iter().flat_map(|layers| &layers[index]) {
+                        if !kinds.contains(&surface.kind) {
+                            kinds.push(surface.kind);
                         }
                     }
-                    alike.sort_unstable();
-                    in_picture.sort_unstable();
+                    let landed = kinds.contains(&edge_infill::SurfaceKind::OverSupport);
+                    let mut alike_in: Vec<Vec<usize>> = vec![vec![filament]; kinds.len()];
+                    for other in 0..bridged_by.len() {
+                        if other == filament
+                            || slabs.takes_part(other)
+                            || slabs.takes_part(filament)
+                        {
+                            continue;
+                        }
+                        let (own, theirs) = (keys[filament], keys[other]);
+                        let pictured = groups[other] == groups[filament]
+                            && (stages[filament].infill.locked.as_ref())
+                                .is_none_or(|locked| !locked.all)
+                            && regions.one_picture_on_solid(theirs, own);
+                        let turned = regions.turn_alike(theirs, own);
+                        if !pictured && !turned {
+                            continue;
+                        }
+                        let set = (settings_of(other), settings_of(filament));
+                        let other_params = params_of(other, index, own_height, false)
+                            .map_err(|e| e.to_string())?;
+                        for (kind, alike) in kinds.iter().zip(&mut alike_in) {
+                            let sparse = *kind == edge_infill::SurfaceKind::Sparse;
+                            let named = turned
+                                && regions.laid(theirs).fill_of(*kind)
+                                    == regions.laid(own).fill_of(*kind)
+                                || pictured && !sparse;
+                            if named
+                                && other_params.alike(&params, *kind)
+                                && crate::regions::fill_written_alike(set.0, set.1, *kind)
+                                && (!landed || crate::regions::landed_alike(set.0, set.1))
+                            {
+                                alike.push(other);
+                            }
+                        }
+                    }
+                    for (kind, mut alike) in kinds.into_iter().zip(alike_in) {
+                        alike.sort_unstable();
+                        match (together.iter_mut()).find(|(with, _)| *with == alike) {
+                            Some((_, kinds)) => kinds.push(kind),
+                            None => together.push((alike, vec![kind])),
+                        }
+                    }
                 }
                 // The top surfaces of the layer above, in every filament,
                 // where the solid fill under them is laid apart
@@ -4868,12 +4877,20 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map_err(|e| e.to_string())?;
                     fill(&merged, &no_overlap)
                 };
-                let mut paths = if in_picture.len() == alike.len() {
-                    lay(&alike, &|_| true)?
+                let mut paths = if together.len() < 2 {
+                    let alone = vec![filament];
+                    lay(together.first().map_or(&alone, |(alike, _)| alike), &|_| {
+                        true
+                    })?
                 } else {
-                    let sparse = |kind| kind == edge_infill::SurfaceKind::Sparse;
-                    let mut paths = lay(&in_picture, &|kind| !sparse(kind))?;
-                    edge_infill::append_parts(&mut paths, lay(&alike, &sparse)?);
+                    let mut paths = Vec::new();
+                    // Sparse fill last, where it is laid by itself.
+                    let sparse = [edge_infill::SurfaceKind::Sparse];
+                    together.sort_by_key(|(_, kinds)| *kinds == sparse);
+                    for (alike, kinds) in &together {
+                        let own = lay(alike, &|kind| kinds.contains(&kind))?;
+                        edge_infill::append_parts(&mut paths, own);
+                    }
                     paths
                 };
                 edge_infill::append_parts(&mut paths, combined()?);

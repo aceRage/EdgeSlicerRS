@@ -1959,6 +1959,55 @@ pub(crate) fn written_alike(a: &Settings, b: &Settings) -> bool {
     all_alike(&WRITTEN_BY_REGION, a, b) && all_alike(contouring, a, b)
 }
 
+/// The same of their fill of `kind` alone, whose lines are written by what is
+/// set for them: neither the walls' speeds nor another fill's keep two
+/// regions' apart (Fill.cpp `group_fills`, where a surface has the speed of
+/// its own role).
+pub(crate) fn fill_written_alike(
+    a: &Settings,
+    b: &Settings,
+    kind: edge_infill::SurfaceKind,
+) -> bool {
+    use edge_infill::SurfaceKind::{Bottom, Bridge, InternalBridge, OverSupport, Sparse, Top};
+    if written_alike(a, b) {
+        return true;
+    }
+    let matters = |key: &&str| match *key {
+        // Lines on supports go by the outer wall's speed where they have none
+        // of their own (`over_support_speed`).
+        "outer_wall_speed" => kind == OverSupport,
+        "outer_wall_jerk"
+        | "inner_wall_jerk"
+        | "inner_wall_speed"
+        | "small_perimeter_speed"
+        | "small_perimeter_threshold"
+        | "enable_overhang_speed"
+        | "overhang_1_4_speed"
+        | "overhang_2_4_speed"
+        | "overhang_3_4_speed"
+        | "overhang_4_4_speed"
+        | "outer_wall_acceleration"
+        | "inner_wall_acceleration"
+        | "ironing_speed"
+        | "filament_ironing_speed" => false,
+        "sparse_infill_speed" | "sparse_infill_acceleration" => kind == Sparse,
+        "top_surface_speed"
+        | "top_surface_acceleration"
+        | "top_surface_jerk"
+        | "top_solid_infill_flow_ratio" => kind == Top,
+        "bottom_solid_infill_flow_ratio" => matches!(kind, Bottom | OverSupport),
+        "bridge_speed" | "bridge_acceleration" => matches!(kind, Bridge | InternalBridge),
+        "bridge_flow" => kind == Bridge,
+        "internal_bridge_speed" | "internal_bridge_flow" => kind == InternalBridge,
+        "internal_solid_infill_speed" | "internal_solid_infill_acceleration" => kind != Sparse,
+        _ => true,
+    };
+    let keys: Vec<&str> = (WRITTEN_BY_REGION.into_iter()).filter(matters).collect();
+    all_alike(&keys, a, b)
+        && (!plate_text(a, "zaa_enabled").is_some_and(|on| same_value(&on, "1"))
+            || all_alike(&CONTOURED_BY_REGION, a, b))
+}
+
 /// Whether what of two regions lies on supports is written alike: asked
 /// where some does, as other fill is laid together all the same (Fill.cpp
 /// `group_fills`, `SurfaceFillParams::over_support_flow`).
@@ -2196,8 +2245,17 @@ pub(crate) fn merge_surfaces<'a>(
             // Pieces that meet along a region's edge are made one, the
             // seam between them closed (Fill.cpp `group_fills`:
             // `union_safety_offset_ex`).
-            edge_clip::union_ex(&edge_clip::offset(&areas, 10, edge_clip::Join::MITER)?)
-                .and_then(|grown| edge_clip::offset(&grown, -10, edge_clip::Join::MITER))?
+            let grown =
+                edge_clip::union_ex(&edge_clip::offset(&areas, 10, edge_clip::Join::MITER)?)?;
+            // Solid fill is told apart into wide and narrow by its width to
+            // the unit, of the pieces as they are grown there. Of several
+            // pieces `told_apart` grows them itself; of one it cannot know
+            // that it was several.
+            if kind == edge_infill::SurfaceKind::InternalSolid && grown.len() == 1 {
+                grown
+            } else {
+                edge_clip::offset(&grown, -10, edge_clip::Join::MITER)?
+            }
         } else {
             areas
         };
@@ -3741,6 +3799,63 @@ pub(crate) mod tests {
                 (word('E')? > 0.0 && word('Z').is_some()).then(|| word('X'))?
             })
             .collect()
+    }
+
+    /// A modifier with sparse fill of its own, on the U1 and the Centauri
+    /// Carbon: the reference lays a top surface of 40 by 30 mm over it in 126
+    /// lines from wall to wall, as it lays one without. In two pieces that
+    /// met at the modifier's edge it was 206 and 236.
+    #[test]
+    fn a_modifier_of_the_sparse_fill_leaves_the_solid_fill_whole() {
+        let block = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 4.0]))
+        };
+        // Lines laid as `kind`, over all layers.
+        let lines = |settings: &[(&str, &str)], kinds: &[&str]| {
+            let half = (!settings.is_empty())
+                .then(|| modifier([18.0, 3.0, -1.0], [22.0, 7.0, 11.0], settings));
+            let sliced = two_of(
+                &block,
+                &[],
+                &[],
+                half.into_iter().collect(),
+                Vec::new(),
+                "{}",
+            );
+            let text = String::from_utf8(sliced.gcode("").unwrap().text).unwrap();
+            let mut kind = "";
+            (text.lines())
+                .filter(|line| {
+                    if let Some(of) = line.strip_prefix(";TYPE:") {
+                        kind = kinds.iter().find(|kind| **kind == of).map_or("", |own| own);
+                    }
+                    !kind.is_empty() && line.starts_with("G1 X") && line.contains(" E")
+                })
+                .count()
+        };
+        let solid = ["Top surface", "Bottom surface"];
+        let plain = lines(&[], &solid);
+        assert!(plain > 50, "{plain}");
+        for own in [
+            ("sparse_infill_density", "60%"),
+            ("sparse_infill_pattern", "gyroid"),
+            ("sparse_infill_speed", "33"),
+            ("top_surface_speed", "33"),
+        ] {
+            let kinds: &[&str] = match own.0 {
+                "top_surface_speed" => &solid[1..],
+                _ => &solid,
+            };
+            assert_eq!(lines(&[own], kinds), lines(&[], kinds), "{own:?}");
+        }
+        assert!(
+            lines(&[("sparse_infill_density", "60%")], &["Sparse infill"])
+                > lines(&[], &["Sparse infill"])
+        );
+        // What the surface goes by itself keeps it apart.
+        let top = |settings: &[(&str, &str)]| lines(settings, &solid[..1]);
+        assert!(top(&[("top_surface_speed", "33")]) > top(&[]));
+        assert!(top(&[("top_layer_direction", "0")]) != top(&[]));
     }
 
     #[test]
