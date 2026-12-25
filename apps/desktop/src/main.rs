@@ -63,7 +63,10 @@ fn call_bytes(
 #[tauri::command(async)]
 fn pick_models(app: tauri::AppHandle) -> Vec<String> {
     let picked = (app.dialog().file())
-        .add_filter("Models", &["3mf", "stl", "obj", "step", "stp", "svg"])
+        .add_filter(
+            "Models",
+            &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+        )
         .blocking_pick_files();
     (picked.unwrap_or_default().into_iter())
         .filter_map(|file| Some(file.into_path().ok()?.to_string_lossy().into_owned()))
@@ -86,7 +89,10 @@ fn pick(
     }
     let picked = match what.as_str() {
         "model" => {
-            let mut dialog = dialog.add_filter("Models", &["3mf", "stl", "obj", "step", "stp"]);
+            let mut dialog = dialog.add_filter(
+                "Models",
+                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf"],
+            );
             // Where the file was, when it is one to be read again.
             let was = suggested.map(std::path::PathBuf::from);
             if let Some(dir) = (was.as_deref())
@@ -98,7 +104,10 @@ fn pick(
             dialog.blocking_pick_file()
         }
         "import" => dialog
-            .add_filter("Models", &["3mf", "stl", "obj", "step", "stp", "svg"])
+            .add_filter(
+                "Models",
+                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+            )
             .blocking_pick_file(),
         "svg" => dialog
             .set_title("Choose SVG file for emboss:")

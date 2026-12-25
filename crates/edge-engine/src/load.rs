@@ -490,7 +490,7 @@ fn filaments_on(project: &Project, plate: Option<usize>) -> Vec<usize> {
     used
 }
 
-/// Reads an STL (binary or ASCII), an OBJ (its geometry), a STEP file (cut at
+/// Reads an STL (binary or ASCII), an OBJ, a glTF file, a STEP file (cut at
 /// the deflections the reference's command line takes, Snapmaker_Orca.cpp
 /// l.2407) or a 3MF project. `plate` is the number of the plate to take from
 /// a project; left out, it is plate 1 when the project has plates.
@@ -505,6 +505,9 @@ pub fn open(path: &Path, plate: Option<u32>) -> Result<Opened, Failure> {
         }
         if crate::is_step(path) {
             return crate::open_step(path, crate::Fineness::default(), false);
+        }
+        if crate::is_gltf(path) {
+            return crate::gltf::open_gltf(path);
         }
         let is_obj = path
             .extension()
@@ -599,6 +602,43 @@ fn not_printed(project: &Project) -> Vec<String> {
         }
     }
     notes
+}
+
+/// A file whose parts are one object, standing on the bed.
+pub(crate) fn one_object(
+    path: &Path,
+    name: Option<String>,
+    parts: Vec<edge_3mf::Part>,
+    notes: Vec<String>,
+) -> Opened {
+    let mut project = Project {
+        objects: vec![edge_3mf::Object {
+            id: 1,
+            name,
+            filament: None,
+            parts,
+            instances: vec![edge_3mf::Instance {
+                transform: edge_mesh::Transform::IDENTITY,
+                printable: true,
+            }],
+            kept: None,
+        }],
+        plates: Vec::new(),
+        settings: None,
+        custom_gcode: Default::default(),
+        kept: None,
+    };
+    let raised = stand_on_bed(&mut project);
+    Opened {
+        path: path.to_owned(),
+        held: Held::Project {
+            project: Box::new(project),
+            plate: None,
+        },
+        notes,
+        raised,
+        look: None,
+    }
 }
 
 /// Stands every object of a file that is no project of the reference's on
