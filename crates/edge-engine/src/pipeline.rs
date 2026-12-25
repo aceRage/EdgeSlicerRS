@@ -6317,6 +6317,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 tower,
                 by_plate_map,
                 &reach,
+                &crate::grouping::Printing {
+                    objects: object_filaments.clone(),
+                    supports: (0..own.len().max(1))
+                        .flat_map(|at| support_filaments(&settings, own.get(at)))
+                        .collect(),
+                },
             )?;
             nozzles = grouped
                 .grouping

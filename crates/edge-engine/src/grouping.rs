@@ -250,12 +250,34 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
         nozzles,
         master_extruder: settings.integer("master_extruder_id")?.unwrap_or(1) as i32 - 1,
         max_group_size,
-        // Only a Bowden extruder would rather print support, and the
-        // reference reads `extruder_type` as one Direct Drive entry
-        // whatever the project says (a legacy key, dropped on load).
-        prefer_non_model: vec![false; extruders],
+        // ToolOrdering.cpp `build_filament_group_context`.
+        prefer_non_model: (0..extruders)
+            .map(|at| {
+                let texts = |key: &str| settings.texts(key).unwrap_or_default();
+                edge_config::variants::is_bowden(texts, at)
+            })
+            .collect(),
         multi_nozzle,
     })
+}
+
+/// The filaments, from 1, that print the plate's objects and those chosen
+/// for their supports (Print.cpp `get_filament_usage_type`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Printing {
+    pub(crate) objects: Vec<usize>,
+    pub(crate) supports: Vec<usize>,
+}
+
+impl Printing {
+    fn of(&self, filament: usize) -> Usage {
+        let supports = self.supports.contains(&filament);
+        match (supports, self.objects.contains(&filament)) {
+            (true, true) => Usage::Hybrid,
+            (true, false) => Usage::SupportOnly,
+            (false, _) => Usage::ModelOnly,
+        }
+    }
 }
 
 /// The grouping for a plate on a printer the reference groups filaments
@@ -269,7 +291,8 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
 /// after another (GCode.cpp `_do_export`, ToolOrdering.cpp
 /// `group_by_plate_map`: the manual mode, nothing unprintable); `bodies`,
 /// each printed body's filament (from 0), outline points, top and object
-/// (from 0), for the reach of that map and of one set by hand.
+/// (from 0), for the reach of that map and of one set by hand; `usage` what
+/// the filaments print.
 pub(crate) fn group(
     settings: &Settings,
     layers: Vec<Vec<u32>>,
@@ -277,6 +300,7 @@ pub(crate) fn group(
     tower: Option<[f64; 4]>,
     by_plate_map: bool,
     bodies: &[(u32, Vec<[f64; 2]>, f64, usize)],
+    usage: &Printing,
 ) -> Result<Grouped, Failure> {
     let mut settings = merged(settings);
     // A rack pin on an automatic map: the pinned filament's extruder one
@@ -353,9 +377,11 @@ pub(crate) fn group(
         filament_count,
         layer_filaments: layers,
         flush,
-        // What each filament prints only counts on an extruder that would
-        // rather print support, and there is none (see `machine`).
-        usage: vec![Usage::ModelOnly; filament_count],
+        // Counts on an extruder that would rather print support (see
+        // `machine`).
+        usage: (1..=filament_count)
+            .map(|filament| usage.of(filament))
+            .collect(),
         diameters: numbers(settings, "filament_diameter")?
             .into_iter()
             .map(|d| d as f32)
@@ -578,6 +604,61 @@ mod tests {
         lines: Vec::new(),
         brims: Vec::new(),
     };
+
+    /// Where what the filaments print does not matter.
+    fn group(
+        settings: &Settings,
+        layers: Vec<Vec<u32>>,
+        barred: &Barred,
+        tower: Option<[f64; 4]>,
+        by_plate_map: bool,
+        bodies: &[(u32, Vec<[f64; 2]>, f64, usize)],
+    ) -> Result<Grouped, Failure> {
+        let usage = Printing::default();
+        super::group(
+            settings,
+            layers,
+            barred,
+            tower,
+            by_plate_map,
+            bodies,
+            &usage,
+        )
+    }
+
+    /// An X2D's second nozzle is fed through a Bowden tube, and what only
+    /// prints supports goes there where the flushing leaves the choice
+    /// (ToolOrdering.cpp l.2226, FilamentGroup.cpp `prefer_non_model_filament`).
+    #[test]
+    fn a_filament_for_supports_goes_to_the_bowden_nozzle() {
+        let map = |drive: Option<(&str, [&str; 2])>, supports: &[usize]| {
+            let mut settings = h2d();
+            settings.insert("master_extruder_id", edge_config::Value::One("1".into()));
+            if let Some((key, drives)) = drive {
+                settings.insert(key, many(&drives));
+            }
+            let objects = (1..=2).filter(|own| !supports.contains(own)).collect();
+            let usage = Printing {
+                objects,
+                supports: supports.to_vec(),
+            };
+            let layers = vec![vec![0, 1]; 3];
+            let grouped = super::group(&settings, layers, &NONE, None, false, &[], &usage);
+            grouped.unwrap().grouping.unwrap().filament_map
+        };
+        let listed = [
+            "Direct Drive Standard,Direct Drive High Flow",
+            "Bowden Standard,Bowden High Flow",
+        ];
+        for bowden in [
+            ("extruder_variant_list", listed),
+            ("extruder_type", ["Direct Drive", "Bowden"]),
+        ] {
+            assert_eq!(map(Some(bowden), &[1]), [2, 1]);
+            assert_eq!(map(Some(bowden), &[2]), [1, 2]);
+        }
+        assert_eq!(map(None, &[1]), map(None, &[2]));
+    }
 
     #[test]
     fn diameters_are_written_short() {

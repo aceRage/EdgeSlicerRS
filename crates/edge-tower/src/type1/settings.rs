@@ -829,10 +829,12 @@ impl Settings {
             interface_features,
             interface_cooldown: flag("enable_tower_interface_cooldown_during_tower", false)?,
             side_scrape: side_scrape(config)?,
-            mixed_extruders: flag("has_filament_switcher", false)?
-                && config
-                    .texts("extruder_type")
-                    .is_some_and(|types| types.windows(2).any(|pair| pair[0] != pair[1])),
+            // PrintConfig.cpp `has_mixed_extruder_types`.
+            mixed_extruders: flag("has_filament_switcher", false)? && {
+                let texts = |key: &str| config.texts(key).unwrap_or_default();
+                let bowden = |at| edge_config::variants::is_bowden(texts, at);
+                (1..extruders).any(|at| bowden(at) != bowden(0))
+            },
             edge_interface,
             bambu: config
                 .text("printer_model")
@@ -1021,6 +1023,24 @@ mod tests {
 
     fn read(json: &str) -> Settings {
         Settings::from_settings(&Config::from_json(json).unwrap(), 0).unwrap()
+    }
+
+    /// The X2D's drives, as its preset lists them; a project the reference
+    /// saved has no `extruder_type`.
+    #[test]
+    fn a_bowden_beside_a_direct_drive_is_mixed_by_either_list() {
+        let mixed = |more: &str| {
+            let head = r#"{"nozzle_diameter": ["0.4", "0.4"], "has_filament_switcher": "1""#;
+            read(&format!("{head}{more}}}")).mixed_extruders
+        };
+        assert!(!mixed(""));
+        assert!(mixed(r#", "extruder_type": ["Direct Drive", "Bowden"]"#));
+        assert!(mixed(
+            r#", "extruder_variant_list": ["Direct Drive Standard", "Bowden Standard,Bowden High Flow"]"#
+        ));
+        assert!(!mixed(
+            r#", "extruder_variant_list": ["Direct Drive Standard", "Direct Drive High Flow"]"#
+        ));
     }
 
     #[test]
