@@ -707,3 +707,46 @@ fn the_gcode_reads_back_as_the_moves_of_the_print() {
             .all(|step| matches!(step.kind, MoveKind::Start | MoveKind::Extrude))
     );
 }
+
+/// Two parts stand face to face on a third: the rays that say how much of
+/// the outside can be seen from a place cross both faces at once, and
+/// which of them counts decides the side the seam is on. It is the front
+/// in the reference's G-code (Y 128.21), on every layer beneath the two.
+#[test]
+fn the_seam_beneath_two_parts_face_to_face_is_at_the_front() {
+    let project = "tests/data/support_corpus/twopart_groups_oversupport.3mf";
+    let sliced = edge_engine::slice(job(project), &edge_engine::Unwatched).unwrap();
+    let file = sliced.gcode("1970-01-01 at 00:00:01 UTC").unwrap();
+    let text = String::from_utf8(file.text).unwrap();
+    let (mut at, mut outer) = (0.0, false);
+    let mut seams = Vec::new();
+    for line in text.lines() {
+        if let Some(kind) =
+            (line.strip_prefix("; FEATURE: ")).or_else(|| line.strip_prefix(";TYPE:"))
+        {
+            outer = kind == "Outer wall";
+            continue;
+        }
+        if !line.starts_with("G1 ") {
+            continue;
+        }
+        let word = |letter: char| {
+            (line
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix(letter)))
+            .and_then(|value| value.parse::<f64>().ok())
+        };
+        // The first line of an outer wall starts where the head stands.
+        if outer && word('E').is_some_and(|e| e > 0.0) && word('X').or(word('Y')).is_some() {
+            seams.push(at);
+            outer = false;
+        }
+        at = word('Y').unwrap_or(at);
+    }
+    // The first layer's is drawn in; the parts begin on the 51st.
+    let beneath = &seams[1..50];
+    assert!(
+        beneath.iter().all(|y| (y - 128.21).abs() < 0.01),
+        "{beneath:?}"
+    );
+}

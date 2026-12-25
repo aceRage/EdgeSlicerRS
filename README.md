@@ -7004,6 +7004,19 @@ stabilizers): their output is what it was. One of them,
 walls are now the reference's on every layer (3.82% apart before, 0.00%
 now), filament 615.3 mm against 615.1 (606.5 before).
 
+Its seam was at the back corner where the reference has it at the front
+one, and travel 1.95 m against 2.92 m, until 2026-12-24. Its two upper
+parts stand face to face, and a ray that looks for what hides a place
+meets both faces at the same distance: the reference takes the one its
+tree of triangles comes to first, the port took the one of the lower
+number. The order of the reference's tree settles it now
+(`crates/edge-visibility/src/bvh.rs`), the outer walls of all 60 layers
+start where the reference's do, at layers of 0.12 to 0.28 mm too, and
+travel is 2.94 m against 2.92. At 0.12, 0.18, 0.22, 0.24 and 0.28 mm
+travel is 45 to 59% longer than the reference's: at 0.24 mm the sparse
+infill of its square column is joined from the other end, a mirror image
+of the reference's and as long. That is not followed.
+
 ### Top surfaces on slopes
 
 2026-11-11, on parts from `tools/make_fixture.py` with the U1's presets
