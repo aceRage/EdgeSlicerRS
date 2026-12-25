@@ -201,7 +201,7 @@
     },
 
     push(by) {
-      this.send('shape_push', { by });
+      if (by) this.send('shape_push', { by });
     },
 
     bevel() {
