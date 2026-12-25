@@ -130,10 +130,11 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 #ears-panel .paint-foot button { white-space: nowrap; }
 .ears-box { padding: 0; border: 1px dashed var(--accent); border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
 
-/* ---- "Measure" and "Assemble" (measure.js), "Edit" (shaping.js) ---- */
+/* ---- "Measure" and "Assemble" (measure.js), "Edit" (shaping.js),
+   "Sculpt" (sculpting.js) ---- */
 
 /* At the side: what is measured is in the middle. */
-#measure-panel, #shape-panel { left: auto; margin-inline: 0; }
+#measure-panel, #shape-panel, #sculpt-panel { left: auto; margin-inline: 0; }
 .measure-row { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-s); }
 .measure-row > .edit-label { flex: 0 0 108px; }
 .measure-row > select { flex: 1; min-width: 0; }
@@ -151,6 +152,7 @@ input.obj-rename { height: var(--control-s); min-width: 0; margin: 0 2px; }
 #measure-panel .paint-foot { flex-wrap: wrap; justify-content: flex-start; }
 #measure-panel .paint-foot button { white-space: nowrap; }
 .measure-label { transform: translate(-50%, -150%); padding: 1px 6px; font: var(--size-small) var(--font-mono); white-space: nowrap; pointer-events: none; }
+.edit-check.dim { opacity: .5; }
 .measure-copied { position: fixed; left: -999px; }
 
 /* ---- a generic shape's dimensions (shapes.js) ---- */

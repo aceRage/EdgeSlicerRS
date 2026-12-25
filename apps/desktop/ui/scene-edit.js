@@ -73,6 +73,8 @@
     // GLGizmoEdit.cpp: on any part there is, the one that is pointed at; no
     // key, as there; shaping.js.
     shape: { name: t('Edit'), shape: true, icon: 'M1.5,6.5l6-2.5l6,2.5l-6,2.5ZM1.5,6.5v5l6,3l6-3v-5M7.5,9v5.5M7.5,6v-4.5M5.5,3l2-2l2,2' },
+    // GLGizmoSculpt.cpp: the same; sculpting.js.
+    sculpt: { name: t('Sculpt'), shape: true, icon: 'M1.5,13.5c1-5.5 3.5-8 6.5-8s5.5,2.5 6.5,8ZM8,5.5v-4M5.8,3.4l2.2-2.2l2.2,2.2' },
     // GLGizmoMeasure.cpp and GLGizmoAssembly.cpp: on anything there is, with
     // nothing selected too; measure.js.
     measure: { name: t('Measure'), key: 'u', measure: true, icon: 'M1.5,11l9.5-9.5l3.5,3.5l-9.5,9.5ZM4,8.5l1.5,1.5M6.5,6l2,2M9,3.5l1.5,1.5' },
@@ -180,6 +182,7 @@
       if (GL.svger) GL.svger.init(host, this);
       if (GL.measurer) GL.measurer.init(host, this);
       if (GL.shaper) GL.shaper.init(host, this);
+      if (GL.sculptor) GL.sculptor.init(host, this);
       if (GL.vlh) GL.vlh.init(host, this);
       if (GL.ears) GL.ears.init(host, this);
       if (GL.painter) {
@@ -227,7 +230,7 @@
       }
       const b = this.buttons;
       this.bar = el('div', { className: 'toolbar', id: 'edit-bar' },
-        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, b.shape, gap(),
+        b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, b.shape, b.sculpt, gap(),
         b.supports, b.seam, b.fuzzy_skin, b.color, b.texture, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Prepare'));
@@ -603,6 +606,7 @@
       const { measurer } = GL;
       if (measurer && measurer.active() && tool !== this.tool) measurer.close();
       if (GL.shaper && GL.shaper.active() && tool !== 'shape') GL.shaper.close();
+      if (GL.sculptor && GL.sculptor.active() && tool !== 'sculpt') GL.sculptor.close();
       if (GL.ears && GL.ears.active() && tool !== 'ears') GL.ears.close();
       if (GL.ears && tool === 'ears' && tool !== this.tool) GL.ears.start(this.chosen().copies[0].id);
       const opening = tool === 'text' && tool !== this.tool;
@@ -615,6 +619,7 @@
       if (tool === 'svg' && !GL.svger.active()) GL.svger.start();
       if (tool && TOOLS[tool].measure && !measurer.active()) measurer.start(tool);
       if (tool === 'shape' && !GL.shaper.active()) GL.shaper.start();
+      if (tool === 'sculpt' && !GL.sculptor.active()) GL.sculptor.start();
     },
 
     // Escape closes the tool that is open before it lets go of what is
@@ -630,6 +635,7 @@
       // Esc lets go of the last pick first ("Cancel a feature until exit").
       if (GL.measurer && GL.measurer.active() && GL.measurer.back()) return true;
       if (GL.shaper && GL.shaper.active() && GL.shaper.back()) return true;
+      if (GL.sculptor && GL.sculptor.active() && GL.sculptor.back()) return true;
       if (this.tool) {
         this.setTool(null);
         return true;
@@ -878,6 +884,7 @@
       // has it.
       // A painting tool's own keys come first (GLGizmosManager.cpp `on_key`).
       if (GL.painter && GL.painter.active() && GL.painter.key(event)) { event.preventDefault(); return; }
+      if (GL.sculptor && GL.sculptor.active() && GL.sculptor.key(event)) { event.preventDefault(); return; }
       if (GL.cutter && GL.cutter.active() && GL.cutter.key(event)) { event.preventDefault(); return; }
       // Delete is not in every system's menu bar (menu.rs).
       if (GL.ears && GL.ears.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.ears.removeChosen()); return; }
@@ -926,6 +933,7 @@
       if (GL.svger && GL.svger.active()) GL.svger.follow();
       if (GL.measurer && GL.measurer.active()) GL.measurer.follow();
       if (GL.shaper && GL.shaper.active()) GL.shaper.follow();
+      if (GL.sculptor && GL.sculptor.active()) GL.sculptor.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);
       this.followCut();
       if (GL.meshTools) GL.meshTools.follow();
@@ -1380,6 +1388,7 @@
       if (GL.meshTools && GL.meshTools.active()) GL.meshTools.draw(frame);
       if (GL.measurer && GL.measurer.active()) { if (this.editing()) GL.measurer.draw(frame); return; }
       if (GL.shaper && GL.shaper.active()) { if (this.editing()) GL.shaper.draw(frame); return; }
+      if (GL.sculptor && GL.sculptor.active()) { GL.sculptor.draw(frame); return; }
       const chosen = this.tool && this.editing() ? this.chosen() : null;
       if (!chosen) return;
       const r = this.stage.renderer;

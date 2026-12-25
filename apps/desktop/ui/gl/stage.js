@@ -780,6 +780,12 @@
 
     // ---- the mouse and the keys ----
 
+    // The tool that has a brush, if one is open: paint.js, sculpting.js.
+    brush() {
+      if (!this.model || this.model.tab !== 'prepare') return null;
+      return [GL.painter, GL.sculptor].find((tool) => tool && tool.active()) || null;
+    },
+
     listen() {
       const canvas = this.canvas;
       let press = null;
@@ -797,8 +803,8 @@
         // A painting tool paints with the button on the object
         // (GLGizmoPainterBase.cpp `on_mouse`); off it, the view turns or
         // moves, and no object is dragged while the tool is open.
-        const painter = this.model.tab === 'prepare' && GL.painter && GL.painter.active() ? GL.painter : null;
-        if (painter) press.paint = painter.press(x, y, event);
+        const painter = this.brush();
+        if (painter && painter.press(x, y, event)) press.paint = painter;
         // In Prepare the left button takes hold of a tool's handle, or of
         // the object under it, which a drag then moves (GLCanvas3D.cpp
         // `on_mouse`); anywhere else it turns the view.
@@ -821,7 +827,7 @@
         // A stroke of paint follows the pointer from the first pixel.
         if (press.paint) {
           press.moved = true;
-          GL.painter.drag(x, y);
+          press.paint.drag(x, y, event);
           return;
         }
         if (!press.moved && Math.hypot(x - press.from[0], y - press.from[1]) < CLICK) return;
@@ -844,7 +850,7 @@
         const done = press;
         press = null;
         canvas.classList.remove('dragging');
-        if (done.paint) { GL.painter.release(); return; }
+        if (done.paint) { done.paint.release(event.type === 'pointerup'); return; }
         if (done.grab && done.moved) GL.edit.drop(done.grab, event.type === 'pointerup');
         // A press that is a tool's own when it is let go where it was
         // ("Cut": a click on its plane flips it).
@@ -873,12 +879,14 @@
       canvas.addEventListener('pointermove', (event) => {
         if (press || !this.model || this.model.tab !== 'prepare' || !GL.edit) return;
         const [x, y] = at(event);
-        if (GL.painter && GL.painter.active()) { GL.painter.hover(x, y); return; }
+        const painter = this.brush();
+        if (painter) { painter.hover(x, y, event); return; }
         if (GL.edit.hover(x, y)) this.frame();
       });
       canvas.addEventListener('pointerleave', () => { if (!press && GL.painter && GL.painter.active()) GL.painter.leave(); });
       canvas.addEventListener('pointerleave', () => { if (!press && GL.ears && GL.ears.active()) GL.ears.leave(); });
       canvas.addEventListener('pointerleave', () => { if (!press && GL.measurer && GL.measurer.active()) GL.measurer.leave(); });
+      canvas.addEventListener('pointerleave', () => { if (!press && GL.sculptor && GL.sculptor.active()) GL.sculptor.leave(); });
       canvas.addEventListener('pointerleave', () => { if (!press && GL.shaper && GL.shaper.active()) GL.shaper.leave(); });
       canvas.addEventListener('pointerup', release);
       canvas.addEventListener('pointercancel', release);
@@ -887,7 +895,8 @@
         if (!this.model) return;
         // A painting tool takes the wheel with Ctrl (its size) or Alt (its
         // section view).
-        if (this.model.tab === 'prepare' && GL.painter && GL.painter.active() && GL.painter.wheel(event)) return;
+        const painter = this.brush();
+        if (painter && painter.wheel(event)) return;
         if (this.model.tab === 'prepare' && GL.ears && GL.ears.active() && GL.ears.wheel(event)) return;
         // A notch of a wheel is a step; a pad sends many small ones, and
         // a pinch comes as a wheel with Ctrl.

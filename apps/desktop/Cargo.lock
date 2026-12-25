@@ -1251,6 +1251,7 @@ dependencies = [
  "edge-mesh",
  "edge-paint",
  "edge-perimeter",
+ "edge-sculpt",
  "edge-slice",
  "edge-support",
  "edge-svg",
@@ -1375,6 +1376,14 @@ dependencies = [
  "edge-geom",
  "edge-medial",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "edge-sculpt"
+version = "0.0.0"
+dependencies = [
+ "edge-measure",
+ "edge-mesh",
 ]
 
 [[package]]

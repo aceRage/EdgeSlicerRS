@@ -36,6 +36,7 @@ mod preset_files;
 mod presets;
 mod save;
 mod scene;
+mod sculpting;
 mod setup;
 mod shaping;
 mod svg;
@@ -94,6 +95,8 @@ pub struct Session {
     surfaces: measure::Known,
     /// The same for "Edit".
     looks: shaping::Known,
+    /// The part that is being sculpted.
+    hands: sculpting::Known,
     /// The printers' connections and the files being sent to them.
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
@@ -1212,6 +1215,7 @@ impl Session {
             svg: svg::Last::default(),
             surfaces: measure::Known::default(),
             looks: shaping::Known::default(),
+            hands: sculpting::Known::default(),
             mesh_jobs: Mutex::default(),
             hosts: Hosts {
                 kept: Mutex::new(kept),
@@ -1275,6 +1279,7 @@ impl Session {
             name if edit::BYTES.contains(&name) => self.edit_bytes(name, args),
             name if mesh::BYTES.contains(&name) => self.mesh_bytes(name, args),
             name if texture::BYTES.contains(&name) => self.texture_bytes(name, args),
+            name if sculpting::BYTES.contains(&name) => self.sculpt_bytes(name, args),
             other => Err(format!(
                 "there is no call named {other} that answers in bytes"
             )),
@@ -1527,6 +1532,7 @@ impl Session {
             name if svg::JSON.contains(&name) => self.svg_json(name, args),
             name if measure::JSON.contains(&name) => self.measure_json(name, args),
             name if shaping::JSON.contains(&name) => self.shape_json(name, args),
+            name if sculpting::JSON.contains(&name) => self.sculpt_json(name, args),
             name if texture::JSON.contains(&name) => self.texture_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)

@@ -183,7 +183,7 @@ fn to32(p: [f64; 3]) -> [f32; 3] {
 /// The bytes of a mesh's triangles for the page's mesh program: each
 /// triangle three vertices of 16 bytes (`renderer.js` `mesh`): `f32` x, y,
 /// z, the face's normal as three `i8`, and a mark.
-fn push_triangle(out: &mut Vec<u8>, corners: [[f32; 3]; 3], mark: u8) {
+pub(super) fn push_triangle(out: &mut Vec<u8>, corners: [[f32; 3]; 3], mark: u8) {
     let [a, b, c] = corners;
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];

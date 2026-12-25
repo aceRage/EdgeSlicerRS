@@ -210,6 +210,9 @@ fn what_is_shown_is_what_comes_of_it() {
             let on = 1.0 + 0.5 * f64::from(k);
             shown.extend(hands.draw(&[over(&model, [on, on])], false));
         }
+        for one in &shown {
+            assert_eq!(one.mark, was.marks[one.triangle as usize]);
+        }
         let expected = patched(&was, &shown);
         // Until then the model is what it was.
         alike(&patched(&looks(&model), &[]), &was, 1e-9);
@@ -293,10 +296,9 @@ fn a_mask_stays_with_its_part() {
     assert!(masked(&model));
     let held = |model: &Model| {
         let all = model.sculpt_held(Some(&BED), &hands, which, GUARD).unwrap();
-        assert_eq!(all.len(), looks(model).triangles.len());
-        all.iter()
-            .filter(|one| one.held && one.corners[0][2] > 9.0)
-            .count()
+        assert!(all.iter().all(|one| one.held));
+        // The side on the bed is, besides.
+        all.iter().filter(|one| one.corners[0][2] > 9.0).count()
     };
     let holds = held(&model);
     assert!(holds > 10);

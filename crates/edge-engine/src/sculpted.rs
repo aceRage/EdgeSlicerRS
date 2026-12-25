@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use edge_3mf::{PaintKind, Part};
+use edge_3mf::{Facet, PaintKind, Part, PartKind};
 use edge_measure::vec3::{Vec3, cross, dot, sub};
 use edge_mesh::{
     Mesh, Transform,
@@ -26,7 +26,10 @@ use super::{
     refused,
     textured::Painted,
 };
-use crate::Failure;
+use crate::{
+    Failure,
+    scene::{Mark, mark_of},
+};
 
 pub use edge_sculpt::{Ray, Settings, Tool};
 
@@ -57,6 +60,9 @@ struct Seen {
     first: u32,
     /// From the part's own frame to the object's.
     place: Transform,
+    /// What it was made from.
+    paint: Option<Arc<Vec<Facet>>>,
+    filament: usize,
     /// For a part painted with filaments: where the pieces of each triangle
     /// begin, and each piece's corners by how much of the triangle's they
     /// are.
@@ -68,6 +74,8 @@ struct Seen {
 pub struct Shown {
     pub triangle: u32,
     pub corners: [[f32; 3]; 3],
+    /// The filament it prints in.
+    pub mark: Mark,
     /// Whether no brush moves it.
     pub held: bool,
 }
@@ -89,11 +97,19 @@ pub struct State {
 const HELD: f32 = 0.5;
 
 impl Seen {
-    fn of(parts: &[Part], index: usize) -> Seen {
-        let count = |part: &Part| match (&part.paint, part.kind) {
-            (Some(paint), edge_3mf::PartKind::Normal) => paint.len(),
-            _ => part.mesh.triangles.len(),
+    /// Whether it is still how the part is among the others.
+    fn still(&self, parts: &[Part], index: usize) -> bool {
+        let part = &parts[index];
+        let same = match (&self.paint, &part.paint) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
         };
+        same && (self.first, self.filament, self.place)
+            == (first(parts, index), part.filament, part.transform)
+    }
+
+    fn of(parts: &[Part], index: usize) -> Seen {
         let part = &parts[index];
         let cut = part.paint.as_ref().map(|paint| {
             // The pieces are in the order of the triangles, each of which
@@ -122,8 +138,10 @@ impl Seen {
             (firsts, cut)
         });
         Seen {
-            first: parts[..index].iter().map(|part| count(part) as u32).sum(),
+            first: first(parts, index),
             place: part.transform,
+            paint: part.paint.clone(),
+            filament: part.filament,
             cut,
         }
     }
@@ -131,12 +149,17 @@ impl Seen {
     /// The pieces of a triangle of the part.
     fn show(&self, sculpt: &Sculpt, triangle: u32, out: &mut Vec<Shown>) {
         let corners = sculpt.corners(triangle as usize);
-        let held = sculpt.held(triangle as usize).iter().all(|h| *h >= HELD);
+        let held = held(sculpt, triangle);
         let mirrored = self.place.is_mirrored();
         let mut push = |at: u32, corners: [Vec3; 3]| {
             let [a, b, c] = corners.map(|c| self.place.apply(c).map(|c| c as f32));
+            let filament = (self.paint.as_ref())
+                .map(|paint| usize::from(paint[at as usize].filament))
+                .filter(|filament| *filament > 0)
+                .unwrap_or(self.filament);
             out.push(Shown {
                 triangle: self.first + at,
+                mark: mark_of(PartKind::Normal, filament),
                 corners: if mirrored { [a, c, b] } else { [a, b, c] },
                 held,
             });
@@ -154,6 +177,16 @@ impl Seen {
             );
         }
     }
+}
+
+/// The first triangle of a part among those of its object to look at.
+fn first(parts: &[Part], index: usize) -> u32 {
+    (parts[..index].iter())
+        .map(|part| match (&part.paint, part.kind) {
+            (Some(paint), PartKind::Normal) => paint.len() as u32,
+            _ => part.mesh.triangles.len() as u32,
+        })
+        .sum()
 }
 
 /// How far on the next triangle is looked for that a piece is of.
@@ -231,6 +264,10 @@ impl Hands {
     }
 }
 
+fn held(sculpt: &Sculpt, triangle: u32) -> bool {
+    (sculpt.held(triangle as usize).iter()).all(|held| *held >= HELD)
+}
+
 fn shown(sculpt: &Sculpt, seen: &Seen, triangles: Vec<u32>) -> Vec<Shown> {
     let mut out = Vec::with_capacity(triangles.len());
     for triangle in triangles {
@@ -252,7 +289,7 @@ impl Model {
         let (at, _) = self.copy_at(copy)?;
         let index = self.part_at(at, part)?;
         let (held, placed) = self.part_in(bed, copy, part)?;
-        if held.kind != edge_3mf::PartKind::Normal {
+        if held.kind != PartKind::Normal {
             return Err(refused("only a part that is printed can be sculpted"));
         }
         let mut hand = hands.lock();
@@ -284,7 +321,10 @@ impl Model {
         if let Some(next) = &mut next {
             (next.copy, next.part) = (copy, part);
             // The paint may be another on the same mesh.
-            next.seen = Seen::of(&self.objects[at].shape.parts, index);
+            let parts = &self.objects[at].shape.parts;
+            if !next.seen.still(parts, index) {
+                next.seen = Seen::of(parts, index);
+            }
             if next.guard != guard {
                 next.sculpt.protect(guard.bed, guard.sharp);
                 next.guard = guard;
@@ -313,7 +353,7 @@ impl Model {
         })
     }
 
-    /// All the part's triangles, and whether each is held.
+    /// The part's triangles no brush moves.
     pub fn sculpt_held(
         &self,
         bed: Option<&Bed>,
@@ -324,7 +364,8 @@ impl Model {
         let hand = self.sculpt_hand(bed, hands, which, guard)?;
         let hand = hand.as_ref().ok_or_else(gone)?;
         let all = 0..hand.sculpt.mesh().triangles.len() as u32;
-        Ok(shown(&hand.sculpt, &hand.seen, all.collect()))
+        let held = all.filter(|triangle| held(&hand.sculpt, *triangle));
+        Ok(shown(&hand.sculpt, &hand.seen, held.collect()))
     }
 
     /// The brush pressed on a part. Answers what changed; None beside it.
@@ -360,7 +401,9 @@ impl Model {
         let Some(hand) = hand.as_mut() else {
             return Ok(None);
         };
-        hand.stroke = None;
+        if hand.stroke.take().is_none() {
+            return Ok(None);
+        }
         let (part, placed) = self.part_in(bed, hand.copy, hand.part)?;
         if !hand.sculpt.is(&part.mesh, &placed) {
             hand.sculpt.drop_stroke();

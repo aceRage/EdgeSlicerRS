@@ -77,7 +77,7 @@ pub const MARK_SUPPORT_ENFORCER: u8 = 254;
 /// The highest filament a mark byte can say; one above is given as this.
 pub const MARK_LAST_FILAMENT: u8 = 250;
 
-fn mark_byte(mark: Mark) -> u8 {
+pub(super) fn mark_byte(mark: Mark) -> u8 {
     match mark {
         Mark::Filament(filament) => filament.clamp(1, MARK_LAST_FILAMENT),
         Mark::Negative => MARK_NEGATIVE,
@@ -123,7 +123,8 @@ fn uniform_mark(object: &SceneObject) -> Option<u8> {
 ///
 /// A mark is the filament a triangle prints in, 1 to 250 (a higher one is
 /// given as 250), or 251 for a negative part, 252 for a modifier, 253 for
-/// a support blocker and 254 for a support enforcer.
+/// a support blocker and 254 for a support enforcer. 255 is a triangle no
+/// brush of "Sculpt" moves (`sculpting`), which is never sent here.
 pub fn mesh_bytes(object: &SceneObject) -> Vec<u8> {
     let uniform = uniform_mark(object);
     let mut out = Vec::with_capacity(mesh_size(object));
