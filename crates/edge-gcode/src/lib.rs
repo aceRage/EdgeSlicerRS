@@ -1954,14 +1954,8 @@ fn pass(
         }
     }
     // The figures the templates asked for before they were known.
-    for (name, value) in late(&summary, writer.file.fed, writer.file.weight) {
-        let mark = late_mark(name);
-        let mut from = 0;
-        while let Some(at) = find(&whole[from..], mark.as_bytes()) {
-            filled.push((from + at, from + at + mark.len(), value.clone()));
-            from += at + mark.len();
-        }
-    }
+    let figures = late(&summary, writer.file.fed, writer.file.weight);
+    filled.extend(late_marks(&whole, &figures));
     // Each cooldown taken out leaves the reference's note in its place.
     cut.sort_unstable();
     cut.dedup();
@@ -11283,8 +11277,32 @@ fn short_time([days, hours, minutes, seconds]: [u64; 4]) -> String {
     }
 }
 
+/// What every [`late_mark`] starts with.
+const LATE_MARK: &str = "@_LATE_";
+
 fn late_mark(name: &str) -> String {
-    format!("@_LATE_{name}@")
+    format!("{LATE_MARK}{name}@")
+}
+
+/// Where the marks of `figures` are in a file, from which byte to which,
+/// and what goes in their place. The file is gone through once for them
+/// all: few have any, and it may be a hundred megabytes.
+fn late_marks(whole: &[u8], figures: &[(&str, String)]) -> Vec<(usize, usize, String)> {
+    let mut marks = Vec::new();
+    let mut from = 0;
+    while let Some(at) = find(&whole[from..], LATE_MARK.as_bytes()) {
+        let start = from + at;
+        from = start + LATE_MARK.len();
+        let figure = (figures.iter()).find(|(name, _)| {
+            (whole[from..].strip_prefix(name.as_bytes()))
+                .is_some_and(|rest| rest.first() == Some(&b'@'))
+        });
+        if let Some((name, value)) = figure {
+            from += name.len() + 1;
+            marks.push((start, from, value.clone()));
+        }
+    }
+    marks
 }
 
 /// Each of [`LATE`] as the reference writes it: the length in metres, the

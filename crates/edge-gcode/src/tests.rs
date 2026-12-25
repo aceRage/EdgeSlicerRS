@@ -10965,3 +10965,31 @@ fn a_print_says_what_each_filament_went_into() {
     let all = one.total + two.total;
     assert!(near(all, summary.filament_mm3 + summary.templates_mm3));
 }
+
+/// Every mark of a figure known only at the end is found in one go, one
+/// that begins as another does and one that nothing is known by included.
+#[test]
+fn late_marks_are_found_in_one_go() {
+    let figures = [
+        ("print_time_day", "1".to_owned()),
+        ("print_time", "1d2h".to_owned()),
+        ("total_weight", "3.50".to_owned()),
+    ];
+    let text = "M117 @_LATE_print_time@ @_LATE_print_time_day@\n\
+                ; @_LATE_@_LATE_total_weight@ @_LATE_print_time_@ @_LATE_none@ @_LATE_print_time@";
+    let found = late_marks(text.as_bytes(), &figures);
+    let places = |name: &str| {
+        let mark = late_mark(name);
+        (text.match_indices(&mark))
+            .map(|(at, _)| (at, at + mark.len()))
+            .collect::<Vec<_>>()
+    };
+    let mut looked_for: Vec<(usize, usize, String)> = (figures.iter())
+        .flat_map(|(name, value)| {
+            (places(name).into_iter()).map(move |(from, to)| (from, to, value.clone()))
+        })
+        .collect();
+    looked_for.sort();
+    assert_eq!(found, looked_for);
+    assert_eq!(found.len(), 4);
+}
