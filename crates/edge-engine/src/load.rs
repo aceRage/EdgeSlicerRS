@@ -202,14 +202,17 @@ impl PlacedMesh {
     }
 }
 
-/// Where a part's mesh stands.
+/// Where a part's mesh stands. It is told from the middle of the mesh, where
+/// the reference has each part's origin once it has loaded it (Model.cpp
+/// `center_geometry_after_creation`): a picture's own box is in that frame.
 fn placed_mesh(mesh: &Mesh, to_plate: &edge_mesh::Transform) -> Option<PlacedMesh> {
     let (low, high) = mesh.bounds()?;
+    let middle: [f64; 3] = std::array::from_fn(|c| (f64::from(low[c]) + f64::from(high[c])) * 0.5);
     let [origin, x, y, z] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        .map(|corner| to_plate.apply(corner));
+        .map(|from| to_plate.apply(std::array::from_fn(|c| middle[c] + from[c])));
     Some(PlacedMesh {
-        low: low.map(f64::from),
-        high: high.map(f64::from),
+        low: std::array::from_fn(|c| f64::from(low[c]) - middle[c]),
+        high: std::array::from_fn(|c| f64::from(high[c]) - middle[c]),
         to_plate: std::array::from_fn(|row| {
             let along = |to: [f64; 3]| to[row] - origin[row];
             [along(x), along(y), along(z), origin[row]]

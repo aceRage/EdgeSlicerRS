@@ -346,6 +346,8 @@ impl OnRegion {
                 let theirs = &mut pieces[at + nth].1;
                 theirs.push(ExtrusionPath {
                     points,
+                    // From the seam on round the wall.
+                    part: line.part | ExtrusionPath::KEPT_WAY,
                     in_turn: !theirs.is_empty(),
                     ..line.clone()
                 });

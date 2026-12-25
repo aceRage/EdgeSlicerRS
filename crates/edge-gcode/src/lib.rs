@@ -7084,7 +7084,7 @@ impl Writer<'_> {
         // there, chained with the rest (Fill.cpp `make_fills` gives each
         // of a region's `thin_fills` a collection of its own among its
         // `fills`, which `extrude_infill` chains together).
-        let fill = |path: &ExtrusionPath| path.part != 0 || path.role == Role::GapFill;
+        let fill = |path: &ExtrusionPath| path.of_an_area() || path.role == Role::GapFill;
         // Supports go down together, bodies and dense layers alike, where
         // they are of one filament (`extrude_support` with `erMixed`).
         let support =

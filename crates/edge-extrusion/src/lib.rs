@@ -381,7 +381,8 @@ impl ExtrusionPath {
     /// order but each only from its first point: a sparse grid, whose
     /// lines the reference marks as not to be turned (Fill.cpp
     /// `make_fills`, `params.can_reverse = false` for `ipGrid`, and
-    /// FillBase.cpp `set_reverse`).
+    /// FillBase.cpp `set_reverse`). By itself on a stretch of a wall that is
+    /// laid in several, each the way round the wall goes.
     pub const KEPT_WAY: u32 = 1 << 30;
     /// Set on the part number of a bridge laid in waves, each line held by
     /// the one before it: laid before the walls of its island, which hold
@@ -395,6 +396,11 @@ impl ExtrusionPath {
     /// ([`Self::LOOPED`]).
     pub fn looped(&self) -> bool {
         self.part >= Self::LOOPED
+    }
+
+    /// Whether the path is of a numbered area.
+    pub fn of_an_area(&self) -> bool {
+        self.part & !Self::KEPT_WAY != 0
     }
 
     /// Whether the path is laid only from its first point when the lines
