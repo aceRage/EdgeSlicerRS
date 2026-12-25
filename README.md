@@ -3436,9 +3436,11 @@ nozzle lays its first layers as one slab of about half its size, with the
 first layer's lines, speeds, fans and temperature, and the bed cools down
 only after it (`crates/edge-engine/src/bed_slabs.rs`; 2026-12-24). On 12
 plates of the U1 and the H2D with 0.1 mm layers the plastic is the
-reference's, kind by kind, to 0.1 mm of filament. The slab goes no higher
-than its part stands straight and clear of the other nozzle's: the reference
-leaves out a rim one layer high there. Where no slab fits, on supports of the
+reference's, kind by kind, to 0.1 mm of filament. Layers left over it that
+are too thin for that nozzle are laid with it, as the reference does, and what
+could be laid by nothing is told of by height (2026-12-25). The slab goes no
+higher than its part stands straight and clear of the other nozzle's: the
+reference leaves out a rim one layer high there. Where no slab fits, on supports of the
 larger nozzle and printing object by object the thin layer is printed as it
 is, with a note. On either kind of plate Bambu's tower is laid in slabs too
 (2026-12-24; `crates/edge-tower/src/type1/merge.rs`, WipeTower.cpp
@@ -3611,6 +3613,11 @@ P2S's `filament_max_volumetric_speed[…]/2` of 21 is 10.5, not 10. On a
 PLA cube the H2S's 306 and the P2S's 268 lines of start G-code are now
 the reference's; `main` refused both (`cooling_filter_enabled`,
 `initial_no_support_filament_id`).
+A print that starts with a filament for support (`filament_is_support`)
+has the start G-code load and purge with the first filament of the model
+(`initial_no_support_extruder`, `initial_no_support_tool`), and the first
+layer's is changed to after it (2026-12-25). The reference takes the first
+of the last layer, where its search was to stop at the first.
 
 The layer change G-code is told the mass on a bed-slinger's bed, as the
 reference tells it (GCode.cpp `mass_load_limited_machine_acceleration`,
@@ -3654,8 +3661,11 @@ WipeTower.cpp `toolchange_side_scrape`): after the change it goes down
 outside the wall with the filament still pulled back, no lower than 0.4 mm
 above the last brim loop, up a slope to the wall, on along that and to
 the purge, where the filament is pushed on again. The two walls of a pair
-take turns and the starts go along them; the tower keeps its full depth on
-every layer, and its first layer is filled solid. Against the reference on
+take turns and the starts go along them; where the corners the purges start
+at are planned (a tower laid in slabs, or `wipe_tower_stagger_toolchange_start`)
+the scrape on the left and right goes down the wall its purge starts at
+(2026-12-25: 101 of 101 scrapes on two H2D plates in slabs). The tower keeps
+its full depth on every layer, and its first layer is filled solid. Against the reference on
 twelve plates (X1C, H2D, H2C; ribs, a square and a round tower, both pairs
 of walls, layers left out, a contact interface, a smooth timelapse) all 398
 scrapes are the same moves to 0.001 mm and the tower takes the same
@@ -3928,7 +3938,7 @@ beside paint where another height of the object has more walls. With
 painted colours alike, are keyed into each other where they touch by beams
 of each that cross layer by layer (`edge_slice::interlock`), away from the
 outside (`interlocking_boundary_avoidance`), as the whole process, or an
-object for itself, asks. Parts up to 0.1 mm apart count as touching, as the
+object for itself, asks, whatever stands beside it on the plate. Parts up to 0.1 mm apart count as touching, as the
 reference means it; as it counts, only those a ten-thousandth apart do. Seams
 painted on or off are followed (G-code, Seams, below), and so are
 supports painted on or off (Regions, below) and fuzzy skin painted on
