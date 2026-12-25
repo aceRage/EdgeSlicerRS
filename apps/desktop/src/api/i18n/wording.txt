@@ -48,6 +48,10 @@ Side stabilizers and support fins must be off too.	GUI/ConfigManipulation.cpp:18
 Absolute	GUI/Gizmos/GizmoObjectManipulation.cpp:1561
 Add fuzzy skin	GUI/Gizmos/GLGizmoFuzzySkin.cpp:47
 All non-solid parts (modifiers) were deleted	GUI/Plater.cpp:16185
+%1% connector(s) are not clear of the cut surface's edge; the split may only make part of them. Move them further onto the surface.	GUI/Gizmos/GLGizmoCut.cpp:5642
+%1% connector(s) stand more than %2%° off the cut direction; they will print at an angle and may need supports.	GUI/Gizmos/GLGizmoCut.cpp:5647
+%1$d connector stands where the cut surface is not flat enough under it	GUI/Gizmos/GLGizmoCut.cpp:9395
+(more than %1% mm off flat across the connector). Move them to a flatter spot, use smaller connectors, or flatten the surface there.	GUI/Gizmos/GLGizmoCut.cpp:9399
 Angular width of one lug, in degrees. It has to share its slice of the bore with the entry channel and the track.	GUI/Gizmos/GLGizmoCut.cpp:7551
 Apply All	GUI/Plater.cpp:3688
 made for a %1% mm nozzle	GUI/Plater.cpp:5906
@@ -1262,12 +1266,14 @@ Back to the sidebar
 Back to the sidebar [Esc]
 Browse ...
 Change…
+A Flexi joint needs a flat cut: its two halves are parted by a flat gap of its own.
 Collapse all groups
 Drag to widen or narrow the sidebar; double-click for its usual width
 EdgeSlicerRS
 Expand all groups
 Filaments on this nozzle: %s
 The side (nozzle) this filament prints on.
+The surface stays as it is while there are connectors on it: remove them to change it.
 This is for what is painted in the mix; a whole part in it needs "Full domain" as well.
 Fit bed
 Fit part

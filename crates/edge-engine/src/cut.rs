@@ -304,6 +304,15 @@ impl Connector {
             _ => self.radius + self.radius_tolerance.max(0.0),
         }
     }
+
+    /// Why it cannot be where it stands on a bent or drawn surface.
+    pub fn refused_on(&self, stand: &crate::standing::Stand) -> Option<&'static str> {
+        stand.refusal().or_else(|| {
+            (self.kind == ConnectorKind::Tac)
+                .then(|| crate::tac::validate(&self.tac, stand.faces[0], stand.faces[1]))
+                .flatten()
+        })
+    }
 }
 
 /// How far a connector's hole reaches through the cut face, so that the
@@ -1268,12 +1277,7 @@ impl Model {
             let mut stands = Vec::with_capacity(options.connectors.len());
             for c in &options.connectors {
                 let stand = standing.stand(c.at, c);
-                if let Some(why) = stand.refusal() {
-                    return Err(refused(why));
-                }
-                if c.kind == ConnectorKind::Tac
-                    && let Some(why) = crate::tac::validate(&c.tac, stand.faces[0], stand.faces[1])
-                {
+                if let Some(why) = c.refused_on(&stand) {
                     return Err(refused(why));
                 }
                 stands.push(stand);
@@ -1597,7 +1601,21 @@ impl Model {
                 )
             });
             let shape = Shape::new(parts);
-            // A dowel stands upright where it was (`add_separate_parts`).
+            // A dowel stands upright where it was (`add_separate_parts`), on
+            // the bed; so does a half flipped or laid on its cut, once, when
+            // its object keeps its height (`post_process`).
+            let to_bed = match side {
+                None => true,
+                Some(upper) => {
+                    !held.auto_drop()
+                        && !to_parts
+                        && if upper {
+                            options.place_on_cut_upper || options.flip_upper
+                        } else {
+                            options.place_on_cut_lower || options.flip_lower
+                        }
+                }
+            };
             let about = if let (false, Some(side)) = (to_parts, side) {
                 let place = if side {
                     options.place_on_cut_upper
@@ -1652,6 +1670,9 @@ impl Model {
                     for axis in 0..3 {
                         local.rows[3][axis] += old.local.rows[3][axis];
                     }
+                    if to_bed && let Some([low, _]) = shape.reach(&local) {
+                        local.rows[3][2] -= low[2];
+                    }
                     ModelCopy {
                         id,
                         reach: shape.reach(&local),
@@ -1669,7 +1690,7 @@ impl Model {
             };
             // Dowels carry no recipe: the cut is edited from its halves.
             let recipe = recipe.as_ref().filter(|_| side.is_some());
-            objects.push(ModelObject {
+            let mut object = ModelObject {
                 id: fresh(),
                 name,
                 filament: held.filament,
@@ -1684,7 +1705,13 @@ impl Model {
                             .with_cut_id(cut_id),
                     )),
                 },
-            });
+            };
+            // A part laid out to be printed is on the bed whatever its
+            // object's "Auto-Drop".
+            if side.is_none() {
+                object.keep_height(false);
+            }
+            objects.push(object);
         }
         // The pins: each an object in its print pose, in a row along +x five
         // millimetres past its copy, eight to a row (`add_separate_parts`).
@@ -1723,7 +1750,7 @@ impl Model {
                     }
                 })
                 .collect();
-            objects.push(ModelObject {
+            let mut object = ModelObject {
                 id: fresh(),
                 name: format!("{base}-Pin-{}", number + 1),
                 filament: held.filament,
@@ -1736,7 +1763,9 @@ impl Model {
                         .unwrap_or_default()
                         .with_cut_id(cut_id),
                 )),
-            });
+            };
+            object.keep_height(false);
+            objects.push(object);
         }
         self.objects.remove(at);
         let count = objects.len();

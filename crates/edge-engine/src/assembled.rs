@@ -16,7 +16,7 @@ impl ModelObject {
         !(self.kept.as_ref()).is_some_and(|kept| kept.keeps_height)
     }
 
-    fn keep_height(&mut self, keeps: bool) {
+    pub(super) fn keep_height(&mut self, keeps: bool) {
         if self.auto_drop() != keeps {
             return;
         }

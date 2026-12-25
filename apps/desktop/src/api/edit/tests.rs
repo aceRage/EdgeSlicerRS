@@ -1827,6 +1827,73 @@ fn a_curved_cut_is_previewed_made_and_put_back_with_its_surface() {
 }
 
 #[test]
+fn connectors_are_placed_on_a_bent_surface_by_a_line_of_sight() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(&dir.path().join("box.stl"), &[([0.0; 3], [30.0; 3])]);
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let (copy, low, high) = first_copy(&session, project);
+    let plane = across(low, high, (low[2] + high[2]) / 2.0);
+    let mut z = vec![0.0; 25];
+    z[12] = 6.0;
+    let sheet = json!({ "nx": 5, "ny": 5, "half_u": 40.0, "half_v": 40.0, "z": z });
+    let mid = [
+        (low[0] + high[0]) / 2.0,
+        (low[1] + high[1]) / 2.0,
+        (low[2] + high[2]) / 2.0,
+    ];
+    let plug = |at: [f64; 3]| {
+        json!({ "at": at, "radius": 2.5, "height": 3.0, "radius_tolerance": 0.0,
+                "height_tolerance": 0.1, "z_angle": 0.0, "type": "plug", "style": "prism",
+                "shape": "circle" })
+    };
+    let ask_at = |x: f64, y: f64| {
+        ask(
+            &session,
+            "cut_place",
+            json!({ "project": project, "copy": copy, "plane": plane, "sheet": sheet,
+                    "connectors": [plug(mid), plug([0.0; 3])],
+                    "ray": { "from": [x, y, high[2] + 40.0], "toward": [0.0, 0.0, -1.0], "index": 1 } }),
+        )
+    };
+    // Straight down on the dome's top: 6 mm over the plane, both there.
+    let top = ask_at(mid[0], mid[1]);
+    assert!(
+        (numbers(&top["point"])[2] - mid[2] - 6.0).abs() < 0.02,
+        "{top}"
+    );
+    for at in 0..2 {
+        let stand = &top["stands"][at];
+        assert!(
+            (numbers(&stand["at"])[2] - mid[2] - 6.0).abs() < 0.02,
+            "{top}"
+        );
+        assert!(stand["inside"] == true && stand["flat"] == true && stand["why"].is_null());
+        assert!(numbers(&stand["axes"][2])[2] > 0.999);
+    }
+    // 10 mm aside it leans outward; beside the part there is nothing.
+    let side = ask_at(mid[0] + 10.0, mid[1]);
+    assert!(numbers(&side["stands"][1]["axes"][2])[0] > 0.1, "{side}");
+    assert!(side["stands"][1]["tilt"].as_f64().unwrap() > 5.0);
+    assert!(ask_at(high[0] + 2.0, mid[1])["point"].is_null());
+    // Cut with it where it was placed: the plug on the lower half.
+    let at = numbers(&side["stands"][1]["at"]);
+    let done = edit(
+        &session,
+        json!({ "project": project, "op": "cut", "copy": copy, "plane": plane, "sheet": sheet,
+                "connectors": [plug([at[0], at[1], at[2]])] }),
+    );
+    assert_eq!(done["scene"]["objects"].as_array().unwrap().len(), 2);
+    // A flat cut has no surface to place them on.
+    let error = refused(
+        &session,
+        "cut_place",
+        json!({ "project": project, "copy": done["made"][0], "plane": plane }),
+    );
+    assert!(error.contains("no surface"), "{error}");
+}
+
+#[test]
 fn a_drawn_cut_is_made_from_its_line_and_not_put_back_as_a_flat_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = boxes(

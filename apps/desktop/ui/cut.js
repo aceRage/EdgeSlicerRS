@@ -535,7 +535,7 @@
         hidden: Boolean(this.previewing() && o.preview),
         pieces: o.parts ? { mesh: o.parts.mesh, ranges: o.parts.ranges, sides: o.parts.sides, offset: o.parts.offset, upper: UPPER, lower: LOWER } : null,
         // While connectors are placed, what is over the plane is not drawn.
-        clip: o.editing ? [...n, M.dot(n, o.middle)] : null,
+        clip: o.editing && !this.shaped() ? [...n, M.dot(n, o.middle)] : null,
       };
       // The cut face was of another plane.
       if (o.cap && o.cap.key !== JSON.stringify(this.frame())) this.dropCap();
@@ -619,7 +619,7 @@
             o.sheetMesh = null;
           }
           // The connectors are measured on the cut face where the plane is.
-          if (!this.dovetail() && (o.editing || o.connectors.length)) this.fetchCap();
+          if (!this.dovetail() && !this.shaped() && (o.editing || o.connectors.length)) this.fetchCap();
           this.checkConnectors();
           // The dovetail's result shown while the plane stands still
           // (`reset_cut_by_contours`, `process_contours`).
@@ -654,7 +654,7 @@
     canPerform() {
       const p = this.options;
       // Not while connectors are placed, nor with one that does not fit.
-      if (this.open && !this.dovetail() && (this.open.editing || (this.open.invalid && this.open.invalid.size))) return false;
+      if (this.open && !this.dovetail() && (this.open.editing || this.open.standing || (this.open.invalid && this.open.invalid.size))) return false;
       const parts = this.open && this.open.parts;
       // A dovetail only where it can be cut (`has_valid_groove`).
       if (this.open && this.dovetail()) return this.open.grooveValid === true && (p.keep_upper || p.keep_lower) && !this.editor.busy;
@@ -1215,10 +1215,13 @@
       // Placing connectors: the cut face, the section and the connectors
       // only (`render_connectors`, the plane hidden).
       if (o.editing) {
+        // On a bent or drawn surface: the lower half, whose face they
+        // stand on.
+        if (this.shaped()) this.drawHalves(frame);
         this.drawConnectors(frame);
         const r = this.stage.renderer;
         r.gl.disable(r.gl.DEPTH_TEST);
-        if (this.sectionLines) r.drawLines(this.sectionLines, M.multiply(frame.projection, frame.view), SECTION, 1.5);
+        if (this.sectionLines && !this.shaped()) r.drawLines(this.sectionLines, M.multiply(frame.projection, frame.view), SECTION, 1.5);
         r.gl.enable(r.gl.DEPTH_TEST);
         return;
       }
@@ -1390,7 +1393,8 @@
       rows.push(el('div', { className: 'cut-row' }, el('span', { className: 'edit-label', textContent: t('Mirror cut') }), mirrors));
       if (tac) rows.push(el('p', { className: 'edit-hint', textContent: t('Mirroring is unavailable with TAC Joint. Use connector rotation instead.') }));
       if (dovetail) rows.push(...this.grooveRows(busy));
-      else rows.push(...this.surfaceRows(busy));
+      // The surface stays as it is while connectors stand on it.
+      else rows.push(...this.surfaceRows(busy, o.connectors.length > 0));
       // "Thickness": what the cut takes away, and from which side.
       if (!dovetail) {
       const tip = t('Width of the band of material the cut removes, measured along the cut normal. 0 is a zero-width cut - the two halves meet exactly, as they do today.');
@@ -1402,7 +1406,8 @@
       const setThickness = (value, redraw) => {
         if (!Number.isFinite(value)) return;
         o.thickness = Math.min(THICKNESS_MAX, Math.max(0, value));
-        if (redraw) this.panel(); else number.value = fixed(o.thickness);
+        // Its halves, and where the connectors stand, follow.
+        if (redraw) this.changed(); else number.value = fixed(o.thickness);
         this.stage.frame();
       };
       range.addEventListener('input', () => setThickness(Number(range.value), false));
@@ -1416,7 +1421,7 @@
         from.setAttribute('aria-label', t('Remove from'));
         for (const [value, label] of [['centred', t('Centred')], ['above', t('Above')], ['below', t('Below')]]) {
           const radio = el('input', { type: 'radio', name: 'cut-from', value, checked: o.from === value, disabled: busy });
-          radio.addEventListener('change', () => { o.from = value; this.panel(); this.stage.frame(); });
+          radio.addEventListener('change', () => { o.from = value; this.changed(); });
           from.append(el('label', { className: 'edit-check' }, radio, ` ${label}`));
         }
         rows.push(el('div', { className: 'cut-row' }, el('span', { className: 'edit-label', textContent: t('Remove from') }), from));

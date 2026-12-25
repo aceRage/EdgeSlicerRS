@@ -244,7 +244,8 @@
 
     drawHover(x, y) {
       const d = this.open.draw;
-      if (!d) return null;
+      // The line stays as it is while connectors stand on its surface.
+      if (!d || this.open.connectors.length) return null;
       if (d.editing) {
         const at = this.pointAt(x, y);
         if (at !== d.hoverPoint) { d.hoverPoint = at; this.stage.frame(); }
@@ -262,7 +263,7 @@
     drawGrab(x, y, event) {
       const o = this.open;
       const d = o.draw;
-      if (event.ctrlKey || event.metaKey || event.altKey) return null;
+      if (event.ctrlKey || event.metaKey || event.altKey || o.connectors.length) return null;
       if (d.editing) {
         if (event.shiftKey) {
           const seg = this.segmentAt(x, y);
@@ -426,7 +427,7 @@
     // point"), while more than the least are left.
     drawRightClick(x, y) {
       const d = this.open.draw;
-      if (!d || !d.editing) return false;
+      if (!d || !d.editing || this.open.connectors.length) return false;
       const at = this.pointAt(x, y);
       if (at < 0 || d.points.length <= MIN_POINTS) return at >= 0;
       this.pushDraw();

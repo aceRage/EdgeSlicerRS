@@ -38,7 +38,7 @@ mod fill_bed;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 16] = [
+pub(super) const JSON: [&str; 17] = [
     "scene_edit",
     "fill_bed",
     "undo",
@@ -55,6 +55,7 @@ pub(super) const JSON: [&str; 16] = [
     "cut_snap",
     "cut_draw",
     "cut_draw_hits",
+    "cut_place",
 ];
 
 /// The calls here answered in bytes (`Session::call_bytes`).
@@ -742,6 +743,8 @@ pub(super) struct Previews {
     last: Option<(u64, [edge_engine::Mesh; 2])>,
     /// The copy's printed parts in the plane's frame, for drawing on.
     in_plane: Option<Arc<draw::InPlane>>,
+    /// The surface connectors were last placed on, and what it is of.
+    standing: Option<(String, Arc<edge_engine::CutStanding>)>,
 }
 
 /// A curved surface as the page gives it: `nx`, `ny` (2–15),
@@ -1811,6 +1814,7 @@ impl Session {
             "cut_preview" => self.cut_preview(args),
             "cut_draw" => self.cut_draw(args),
             "cut_draw_hits" => self.cut_draw_hits(args),
+            "cut_place" => self.cut_place(args),
             "cut_snap" => {
                 let stage = self.stage_of(args)?;
                 let file = stage.file.as_ref().ok_or("the project has no model")?;
@@ -2079,6 +2083,86 @@ impl Session {
         let triangles = [meshes[0].triangles.len(), meshes[1].triangles.len()];
         previews.last = Some((id, meshes));
         Ok(json!({ "id": id, "triangles": triangles }))
+    }
+
+    /// Where connectors stand on a bent or a drawn surface: `connectors` as
+    /// the cut takes them, and `ray` (`{ from, toward }`, in the scene) for
+    /// where a line of sight meets the cut face through the part; its
+    /// `index` puts that connector there first. Answers
+    /// `{ point, stands }`, a stand `{ at, axes, inside, clear, deviation,
+    /// tilt, faces, relief, why }` in the scene, `why` what the cut would
+    /// say of it.
+    fn cut_place(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let bed = stage.bed();
+        let file = stage.file.as_ref().ok_or("the project has no model")?;
+        let copy = whole(args, "copy")?;
+        let plane = transform_of(args.get("plane").unwrap_or(&Value::Null))?;
+        let mut options = cut_options(args)?;
+        let part = |key: &str| args.get(key).unwrap_or(&Value::Null).to_string();
+        let key = format!(
+            "{}|{copy}|{}",
+            Arc::as_ptr(file) as usize,
+            ["plane", "sheet", "drawn", "thickness", "thickness_from"]
+                .map(part)
+                .join("|"),
+        );
+        let held = lock(&self.cut_preview)
+            .standing
+            .as_ref()
+            .filter(|(of, _)| *of == key)
+            .map(|(_, standing)| standing.clone());
+        let standing = match held {
+            Some(standing) => standing,
+            None => {
+                let made = file
+                    .model
+                    .cut_standing(bed.as_ref(), copy, &plane, &options)
+                    .map_err(|error| super::i18n::tr(&error.to_string()))?
+                    .map(Arc::new)
+                    .ok_or("there is no surface to place connectors on")?;
+                lock(&self.cut_preview).standing = Some((key, made.clone()));
+                made
+            }
+        };
+        let point = match args.get("ray") {
+            None | Some(Value::Null) => None,
+            Some(ray) => {
+                let point = standing.pick(numbers(ray, "from")?, numbers(ray, "toward")?);
+                let index = ray.get("index").and_then(Value::as_u64);
+                if let (Some(point), Some(index)) = (point, index) {
+                    options
+                        .connectors
+                        .get_mut(index as usize)
+                        .ok_or("there is no connector of that number")?
+                        .at = point;
+                }
+                point
+            }
+        };
+        let turned = |v: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|axis| (0..3).map(|row| v[row] * plane.rows[row][axis]).sum())
+        };
+        let stands: Vec<Value> = options
+            .connectors
+            .iter()
+            .map(|connector| {
+                let stand = standing.stand(connector.at, connector);
+                json!({
+                    "at": plane.apply(stand.at),
+                    "axes": stand.axes.map(turned),
+                    "inside": stand.on && stand.inside,
+                    "flat": stand.deviation <= edge_engine::standing::MAX_DEVIATION,
+                    "clear": stand.clear,
+                    "deviation": stand.deviation,
+                    "tilt": stand.tilt,
+                    "faces": stand.faces,
+                    "relief": stand.relief(),
+                    "why": connector.refused_on(&stand).map(super::i18n::tr),
+                })
+            })
+            .collect();
+        Ok(json!({ "point": point, "stands": stands }))
     }
 
     /// How a copy's object was cut, when the cut was kept editable, set
