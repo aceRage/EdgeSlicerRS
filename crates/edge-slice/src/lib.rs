@@ -10,6 +10,7 @@ mod circle_compensation;
 mod elephant_foot;
 mod flat;
 mod interlocking;
+mod open;
 mod polyholes;
 mod rings;
 
@@ -18,6 +19,7 @@ pub use circle_compensation::{
 };
 pub use elephant_foot::compensate_elephant_foot;
 pub use interlocking::{Beams, Side, interlock};
+pub use open::LARGEST_GAP;
 pub use polyholes::{
     Margin, Polyholes, RoundHole, Share, create_polyholes, hole_to_polyholes, polyhole_edges,
     round_hole,
@@ -38,8 +40,9 @@ pub struct Layer {
     /// Closed contours with the solid on their left: outer boundaries run
     /// counter-clockwise, holes clockwise.
     pub polygons: Vec<Polygon>,
-    /// Contours that never closed. Non-zero means the mesh is not watertight
-    /// at this height; the count is a defect indicator, not an exact tally.
+    /// Pieces of outlines that nothing closed: the mesh is open at this
+    /// height by [`LARGEST_GAP`] or more, and what they go round is not in
+    /// `polygons`.
     pub open_chains: usize,
 }
 
@@ -757,38 +760,7 @@ fn slice_layer(
         FxHashMap::with_capacity_and_hasher(triangles.len(), Default::default());
 
     for &triangle in triangles {
-        let ids = mesh.triangles[triangle as usize];
-        let v = ids.map(|id| mesh.vertices[id as usize].map(f64::from));
-        let above = v.map(|p| p[2] >= z);
-
-        // Exactly one vertex sits alone on its side of the plane, and the
-        // segment joins its two edges. With counter-clockwise winding, leaving
-        // through the edge after an above-plane vertex keeps the solid on the
-        // left. Deciding this from winding rather than from the segment's
-        // direction also holds when the plane passes through a vertex and the
-        // segment has zero length.
-        let lone = if above[0] == above[1] {
-            2
-        } else if above[0] == above[2] {
-            1
-        } else {
-            0
-        };
-        let (after, before) = ((lone + 1) % 3, (lone + 2) % 3);
-        let meet = |a: usize, b: usize| match frame {
-            None => {
-                let (key, [x, y]) = crossing(ids[a], v[a], ids[b], v[b], z);
-                (key, Point2::from_mm(x, y))
-            }
-            Some(shift) => crossing_units(ids[a], v[a], ids[b], v[b], z, shift),
-        };
-        let leaving = meet(lone, after);
-        let entering = meet(before, lone);
-        let ((from, point), (to, _)) = if above[lone] {
-            (leaving, entering)
-        } else {
-            (entering, leaving)
-        };
+        let [(from, point), (to, _)] = cross(mesh, z, triangle, frame);
         let sibling = unused.insert(from, segments.len() as u32).unwrap_or(NONE);
         segments.push(Segment {
             from,
@@ -798,20 +770,21 @@ fn slice_layer(
         });
     }
 
-    // Removes and returns an unused segment leaving `edge`.
-    let take = |unused: &mut FxHashMap<u64, u32>, edge: u64| -> Option<&Segment> {
+    // Removes and returns an unused segment leaving `edge`, with its number.
+    let take = |unused: &mut FxHashMap<u64, u32>, edge: u64| -> Option<(usize, &Segment)> {
         let head = unused.get_mut(&edge)?;
-        let segment = segments.get(*head as usize)?;
+        let at = *head as usize;
+        let segment = segments.get(at)?;
         *head = segment.sibling;
-        Some(segment)
+        Some((at, segment))
     };
 
     // Start contours in triangle order so output is identical run to run and
     // across thread counts; parity checks against the reference depend on that.
     let mut polygons = Vec::new();
-    let mut open_chains = 0;
+    let mut pieces = Vec::new();
     for start in segments.iter().map(|segment| segment.from) {
-        while let Some(first) = take(&mut unused, start) {
+        while let Some((mut last, first)) = take(&mut unused, start) {
             // A crossing on a flat edge is never a point of the contour,
             // the first no more than the rest ("The seed point is also a
             // triangle junction"). It is left out as it is met, not taken
@@ -829,7 +802,8 @@ fn slice_layer(
                     break true;
                 }
                 match take(&mut unused, to) {
-                    Some(segment) => {
+                    Some((at, segment)) => {
+                        last = at;
                         // Planes through a vertex yield zero-length segments.
                         if kept(segment.from) && points.last() != Some(&segment.point) {
                             points.push(segment.point);
@@ -839,22 +813,87 @@ fn slice_layer(
                     None => break false,
                 }
             };
+            if !closed {
+                // A piece has both its ends, on a flat edge or not.
+                if !kept(first.from) {
+                    points.insert(0, first.point);
+                }
+                let [_, (_, end)] = cross(mesh, z, triangles[last], frame);
+                points.push(end);
+                pieces.push(open::Piece {
+                    start: corner_or_edge(mesh, z, first.from),
+                    end: corner_or_edge(mesh, z, to),
+                    points,
+                });
+                continue;
+            }
             if points.len() > 1 && points.last() == points.first() {
                 points.pop();
             }
-            if !closed {
-                open_chains += 1;
-            } else if points.len() >= 3 {
+            if points.len() >= 3 {
                 polygons.push(Polygon { points });
             }
         }
     }
 
+    let open_chains = match pieces.is_empty() {
+        true => 0,
+        false => open::join(pieces, flat, &mut polygons),
+    };
     Layer {
         z,
         polygons,
         open_chains,
     }
+}
+
+/// Where a triangle that crosses the plane is cut, each point with its
+/// edge's key: where the outline comes in and where it goes out, with the
+/// solid on its left.
+#[inline]
+fn cross(mesh: &Mesh, z: f64, triangle: u32, frame: Option<[i64; 2]>) -> [(u64, Point2); 2] {
+    let ids = mesh.triangles[triangle as usize];
+    let v = ids.map(|id| mesh.vertices[id as usize].map(f64::from));
+    let above = v.map(|p| p[2] >= z);
+
+    // Exactly one vertex sits alone on its side of the plane, and the
+    // segment joins its two edges. With counter-clockwise winding, leaving
+    // through the edge after an above-plane vertex keeps the solid on the
+    // left. Deciding this from winding rather than from the segment's
+    // direction also holds when the plane passes through a vertex and the
+    // segment has zero length.
+    let lone = if above[0] == above[1] {
+        2
+    } else if above[0] == above[2] {
+        1
+    } else {
+        0
+    };
+    let (after, before) = ((lone + 1) % 3, (lone + 2) % 3);
+    let meet = |a: usize, b: usize| match frame {
+        None => {
+            let (key, [x, y]) = crossing(ids[a], v[a], ids[b], v[b], z);
+            (key, Point2::from_mm(x, y))
+        }
+        Some(shift) => crossing_units(ids[a], v[a], ids[b], v[b], z, shift),
+    };
+    let leaving = meet(lone, after);
+    let entering = meet(before, lone);
+    if above[lone] {
+        [leaving, entering]
+    } else {
+        [entering, leaving]
+    }
+}
+
+/// What a piece ends on: the edge whose key it is, or the corner of it
+/// that lies on the plane, which all edges that meet there share
+/// (`IntersectionReference`).
+fn corner_or_edge(mesh: &Mesh, z: f64, edge: u64) -> u64 {
+    let corners = [(edge >> 32) as u32, edge as u32];
+    (corners.into_iter())
+        .find(|&corner| f64::from(mesh.vertices[corner as usize][2]) == z)
+        .map_or(edge, |corner| flat::edge_key(corner, corner))
 }
 
 /// [`crossing`] in the reference's slicing frame, in whole units moved
@@ -1220,6 +1259,56 @@ mod tests {
         let layers = slice(&Mesh::from_triangle_soup(soup), &[5.0]);
         assert!(layers[0].polygons.is_empty());
         assert!(layers[0].open_chains > 0);
+    }
+
+    #[test]
+    fn a_missing_triangle_costs_no_outline() {
+        // Each of a box's twelve triangles taken away in turn: a cut is
+        // whole where the side it opens is crossed by less than 2 mm of
+        // hole, or the rest of that side's cut is still there.
+        for gone in 0..12 {
+            let mut soup = cube(0.0, 1.5);
+            soup.remove(gone);
+            let layers = slice(&Mesh::from_triangle_soup(soup), &[0.2, 0.75, 1.3]);
+            for layer in &layers {
+                assert_eq!(layer.open_chains, 0, "{gone} at {}", layer.z);
+                let whole = areas(layer);
+                assert_eq!(whole.len(), 1, "{gone} at {}", layer.z);
+                assert!((whole[0] - 2.25).abs() < 1e-6, "{gone}: {whole:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn corners_that_are_not_shared_make_the_same_outline() {
+        // Every triangle with corners of its own, as some files have them.
+        let shared = Mesh::from_triangle_soup(cube(0.0, 10.0));
+        let apart = Mesh {
+            vertices: (shared.triangles.iter().flatten())
+                .map(|&corner| shared.vertices[corner as usize])
+                .collect(),
+            triangles: (0..shared.triangles.len() as u32)
+                .map(|at| [3 * at, 3 * at + 1, 3 * at + 2])
+                .collect(),
+        };
+        let layers = slice(&apart, &[0.5, 5.0, 9.9]);
+        for layer in &layers {
+            assert_eq!(layer.open_chains, 0);
+            assert_eq!(areas(layer), [100.0]);
+        }
+    }
+
+    #[test]
+    fn a_triangle_turned_round_costs_no_outline() {
+        for turned in 0..12 {
+            let mut soup = cube(0.0, 10.0);
+            soup[turned].swap(1, 2);
+            let layers = slice(&Mesh::from_triangle_soup(soup), &[2.0, 5.0, 9.0]);
+            for layer in &layers {
+                assert_eq!(layer.open_chains, 0, "{turned}");
+                assert_eq!(areas(layer), [100.0], "{turned}");
+            }
+        }
     }
 
     #[test]
