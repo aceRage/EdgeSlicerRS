@@ -39,9 +39,11 @@ use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 
 mod flatten;
 mod heal;
+mod pairs;
 mod scan;
 
-pub use heal::heal;
+pub use heal::{heal, heal_polygons};
+pub use pairs::{crossings_within, near_within};
 pub use scan::{ScannedFace, scan_file};
 
 /// A thousandth of a font unit: what glyph points are kept in (Emboss.cpp
@@ -265,7 +267,7 @@ pub fn raw_glyph(font: &Font, ch: char, flatness: f32) -> Result<Option<Glyph>, 
     let shape = if polygons.is_empty() {
         Vec::new()
     } else {
-        heal::heal_polygons(&polygons, 10)?
+        heal::heal_polygons(&polygons, false, 10)?.0
     };
     Ok(Some(Glyph { shape, advance }))
 }

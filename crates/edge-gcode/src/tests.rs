@@ -4645,6 +4645,7 @@ fn copies_in_filaments(filaments: &[usize], count: usize, settings: &[PrintSetti
             .map(|copy| ObjectRun {
                 copy,
                 entries: copy * count..(copy + 1) * count,
+                tower: None,
             })
             .collect();
     }
@@ -4732,6 +4733,7 @@ fn a_layer_is_sped_up_no_further_than_its_own_filament_melts() {
                     .map(|copy| ObjectRun {
                         copy,
                         entries: copy * 3..(copy + 1) * 3,
+                        tower: None,
                     })
                     .collect();
             }
@@ -6692,10 +6694,12 @@ fn copies_printed_object_by_object_are_each_finished_before_the_next() {
         ObjectRun {
             copy: 1,
             entries: 0..3,
+            tower: None,
         },
         ObjectRun {
             copy: 0,
             entries: 3..6,
+            tower: None,
         },
     ];
     let (text, _) = print(&layers, &settings);
@@ -8641,6 +8645,7 @@ fn the_bed_is_heated_for_the_hottest_filament_on_it() {
             .map(|copy| ObjectRun {
                 copy,
                 entries: 2 * copy..2 * copy + 2,
+                tower: None,
             })
             .collect();
     }
@@ -8873,10 +8878,12 @@ fn the_head_is_lifted_over_a_taller_copy_before_the_end_gcode() {
             ObjectRun {
                 copy: 1,
                 entries: 0..counts[0],
+                tower: None,
             },
             ObjectRun {
                 copy: 0,
                 entries: counts[0]..counts[0] + counts[1],
+                tower: None,
             },
         ];
         let (text, _) = print(&layers, &settings);
@@ -9171,6 +9178,7 @@ fn between_copies_and_on_a_tower_a_temperature_is_for_the_nozzle_in_use() {
             .map(|copy| ObjectRun {
                 copy,
                 entries: 2 * copy..2 * copy + 2,
+                tower: None,
             })
             .collect();
     }

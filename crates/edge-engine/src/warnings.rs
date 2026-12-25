@@ -78,6 +78,14 @@ pub enum Warning {
     Vibrates(edge_gcode::Vibrates),
     /// Parts that place seams that could not be followed to the letter.
     PreciseSeam(edge_gcode::SeamTroubles),
+    /// The copy `name` has no prime tower of its own, or not where it was
+    /// dragged to.
+    OwnTower {
+        name: String,
+        why: crate::object_towers::Trouble,
+    },
+    /// The plate has no prime tower for each object, for what it is set to.
+    NoOwnTowers(&'static str),
 }
 
 /// What of its motion a printer is asked too much of.
@@ -264,6 +272,8 @@ impl Warning {
                     ],
                 )
             }
+            Self::OwnTower { name, why } => why.said_in(name, tr),
+            Self::NoOwnTowers(why) => tr(why),
             // SeamPlacer.cpp `precise_seam_warning_message`.
             Self::PreciseSeam(found) => {
                 let said: Vec<String> = [

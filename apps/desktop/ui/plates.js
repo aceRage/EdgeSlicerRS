@@ -97,7 +97,7 @@
         [t('Arrange'), () => this.commit({ op: 'arrange', plate: id }), { disabled: !on.length, title: t('arrange current plate') }],
         [t('Auto Rotate'), () => this.commit({ op: 'orient', plate: id }), { disabled: !on.length, title: t('auto rotate current plate') }],
         [t('Delete Plate'), () => this.commit({ op: 'delete_plate', plate: id }), { disabled: count < 2, title: t('Remove the selected plate') }],
-        [t('Add Primitive'), null, { items: window.Shapes.items((shape, size) => this.commit({ op: 'primitive_add', plate: id, shape, size }, { select: true }), !this.edit().hasPrinter()) }],
+        [t('Add Primitive'), null, { items: window.Shapes.items((shape, size) => this.commit({ op: 'primitive_add', plate: id, shape, size }, { select: true }), !this.edit().hasPrinter()).concat([null, [t('SVG'), () => GL.svger.add('part', null, null)]]) }],
         null,
         [plate.locked ? t('Unlock') : t('Lock'), () => this.commit({ op: 'plate_lock', plate: id, value: !plate.locked })],
         [t('Edit Plate Name'), () => this.rename(id)],

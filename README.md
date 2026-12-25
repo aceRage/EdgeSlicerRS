@@ -30,11 +30,12 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-visibility` | How much of a part's outside can be seen from each place on its surface, which is where a seam shows least: points scattered over the mesh, rays cast from each, and the measure at any place taken from the points round it (a port of the visibility measure of the reference's SeamPlacer); and where the parts of an object meet, points on each part's surface that touch another part, which seams are moved to (its `gather_part_joints`) |
 | `crates/edge-infill` | Top, bottom, bridge, solid, bridged-over-infill and sparse surfaces, and the lines that fill them, with loops for the narrow parts of solid fill; and ironing: which areas are gone over again, and the lines that do it |
 | `crates/edge-text` | Text as flat shapes from a TrueType font, as the reference's embosser makes them (Emboss.cpp `text2shapes`): outlines read with `ttf-parser` and flattened as the pin's stb_truetype flattens them (checked point for point against it), laid out by advance widths with no kerning, united and healed; a character the font lacks taken from the fallback symbol font, else left out. For the ironing flow calibration's labels and the Text tool; with the style's gaps, boldness and skew, and a scan of a font file that reads only its names (`scan_file`) |
+| `crates/edge-svg` | An SVG drawing as flat shapes, as the reference's reader and embosser make them (nanosvg.h, NSVGUtils.cpp): shapes with their transforms and styles, fills by the drawing's rule, strokes with joins, ends and dashes, and what of it is not made as drawn. A reader of its own, bounded in size, shapes and points; nothing in a file is run or fetched |
 | `crates/edge-template` | The placeholder language of custom G-code: `{expression}`, `{if}`, `[variable]`, and scripts, with the reference's functions (`one_of`, `digits`, `random`, `interpolate_table` …), lists and regular expressions |
 | `crates/edge-time` | How long a G-code file takes, with acceleration: the file is read as a printer reads it and planned as the reference's estimator plans, or as Klipper does |
 | `crates/edge-tower` | The prime tower a nozzle is primed on after a tool change |
 | `crates/edge-slice` | Mesh to per-layer contours, with the model's corners and not its triangles', then to regions with holes; parallel across layers. Elephant foot compensation of the first layers; round holes made polygons of few sides, and round outlines and holes resized by what the filament prints them off by; the last layers' heights tuned so a part comes out its exact height, and layers grown downward under overhangs so they can be printed |
-| `crates/edge-engine` | The whole pipeline behind one call, for whatever drives it: open a model and list its plates, settle its settings, slice with progress and cancel, G-code, a layer's lines for drawing, a vendor's presets by printer, arranging the plates (`arrange.rs`), auto orient (`orient.rs`, the reference's Orient.cpp with its cost and weights, and `orient_job.rs`, what its OrientJob orients and how the turn is put back), and its printer models with the presets, picture and sizes of each; and, for a set of settings, which of them a slice reads and what it notes (`followed`); where a setting may be set for one object, part or height range and whether it is followed there (`settable`), and the regions a plate is shared out among (`regions.rs`); the model's cuts (`cut.rs`: by a plane, a dovetail, with connectors and push-fit pins (`pushfit`), by a curved surface (`curved`) and by a surface swept along a line drawn on the model (`drawn`, a port of the reference's DrawCut.cpp), with the fork's print-in-place Flexi joints (`flexi`, FlexiJoint.cpp) and its TAC Joint (`tac`, TacJoint.cpp, its reference meshes in `tac_data.rs`), each kept editable in the project's recipe); and text made into a part (`emboss.rs`, the reference's Emboss tool), raised flat or, with "Use surface", following the surface it stands on (`emboss_surface.rs`: the reference's CutSurface.cpp, the model's surface cut along the text's outline by one boolean through `edge_mesh::boolean` and made a solid as its `cut2model` does) |
+| `crates/edge-engine` | The whole pipeline behind one call, for whatever drives it: open a model and list its plates, settle its settings, slice with progress and cancel, G-code, a layer's lines for drawing, a vendor's presets by printer, arranging the plates (`arrange.rs`), auto orient (`orient.rs`, the reference's Orient.cpp with its cost and weights, and `orient_job.rs`, what its OrientJob orients and how the turn is put back), and its printer models with the presets, picture and sizes of each; and, for a set of settings, which of them a slice reads and what it notes (`followed`); where a setting may be set for one object, part or height range and whether it is followed there (`settable`), and the regions a plate is shared out among (`regions.rs`); the model's cuts (`cut.rs`: by a plane, a dovetail, with connectors and push-fit pins (`pushfit`), by a curved surface (`curved`) and by a surface swept along a line drawn on the model (`drawn`, a port of the reference's DrawCut.cpp), with the fork's print-in-place Flexi joints (`flexi`, FlexiJoint.cpp) and its TAC Joint (`tac`, TacJoint.cpp, its reference meshes in `tac_data.rs`), each kept editable in the project's recipe); and text made into a part (`emboss.rs`, the reference's Emboss tool), raised flat or, with "Use surface", following the surface it stands on (`emboss_surface.rs`: the reference's CutSurface.cpp, the model's surface cut along the text's outline by one boolean through `edge_mesh::boolean` and made a solid as its `cut2model` does); and an SVG drawing made into a part the same way (`emboss_svg.rs`, GLGizmoSVG.cpp), kept editable in the project |
 | `crates/edge-cli` | The `edge` command line |
 | `tools/make_defaults.py` | Asks the reference for its default of every setting and writes the table `edge-config` carries; run again when the pin moves |
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
@@ -3017,6 +3018,26 @@ on a U1: all as in the reference since aceRage/EdgeSlicer#1019 and
 #1020 (WipeTower.cpp `plan_layer_is_laid`, Print.cpp `deg2rad`; before
 them, plain mistakes there, and the reference accepted the tower at
 x 224 and 225).
+
+**A prime tower for each object** (`prime_tower_per_object`, 2026-12-24;
+`crates/edge-engine/src/object_towers.rs`, Print.cpp `plan_object_towers`).
+Printed one after another, each object that changes filament gets a small
+tower of its own beside it, at most four to a plate, printed with that
+object: to the right, left, behind or in front, as far from the others as
+there is room, or where it was dragged to (`prime_tower_offset_x`, `_y`);
+`object_prime_tower` turns it off for one object. Object and tower count as
+one for the clearance between objects and for their order; brims and skirts
+go round both. Where one has no room the reference's words say so. On the
+U1, Centauri Carbon, X1C and H2D (100 plates: two to six objects, brims,
+rafts, supports, heights to 60 mm, dragged and opted out) the towers stand
+where the reference's do to 0.01 mm and take its plastic to 0.1 %, where the
+filaments are changed in the same order (they are but where they differ
+without the towers too). Not as the reference: a tower that would stand in its
+own object's supports or raft, or whose skirt would leave the bed, is
+placed clear of that; with `wipe_tower_no_sparse_layers` every layer is
+laid, as the head would go down beside the finished object; the check for
+crossing paths takes the towers in; and two copies of one object are each
+printed once (the reference prints both in each one's turn).
 
 **The way to the prime tower, and the retractions round it** (2026-11-13,
 `edge-parity`). The reference's own tower (WipeTower2) lays its frame,

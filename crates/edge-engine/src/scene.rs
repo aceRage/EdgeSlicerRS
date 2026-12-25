@@ -271,6 +271,7 @@ mod tests {
             transform: Transform::IDENTITY,
             decoration: false,
             text: None,
+            svg: None,
         }
     }
 

@@ -1289,6 +1289,16 @@ fn package<W: Write + Seek>(
     } else {
         HashMap::new()
     };
+    // The drawings parts are made of. The reference writes them as it comes
+    // to each part.
+    let drawn = if sliced.is_none() {
+        crate::svg::files(project, &zip.entries)
+    } else {
+        crate::svg::Files::default()
+    };
+    for (name, bytes) in &drawn.entries {
+        zip.add(name, bytes)?;
+    }
     let mut names: Vec<_> = sprayed.iter().collect();
     names.sort_unstable_by_key(|(at, _)| **at);
     for (_, (name, bytes)) in names {
@@ -1298,7 +1308,14 @@ fn package<W: Write + Seek>(
     // Metadata/model_settings.config.
     let settings = match sliced {
         Some(sliced) => sliced_model_settings(project, sliced, &pictures, save.filaments),
-        None => model_settings(project, &objects_out, &pictures, save.filaments, &sprayed),
+        None => model_settings(
+            project,
+            &objects_out,
+            &pictures,
+            save.filaments,
+            &sprayed,
+            &drawn,
+        ),
     };
     zip.add(MODEL_SETTINGS, settings.as_bytes())?;
 
@@ -1677,6 +1694,7 @@ fn model_settings(
     pictures: &[(u32, Picture)],
     filaments: usize,
     sprayed: &crate::airbrush::Files,
+    drawn: &crate::svg::Files,
 ) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n");
     for (index, (object, written)) in project.objects.iter().zip(objects_out).enumerate() {
@@ -1689,6 +1707,11 @@ fn model_settings(
         let _ = writeln!(out, r#"  <object id="{}"{auto_drop}>"#, written.id);
         let (entries, mut parts) = entries_of(object, &written.name);
         for (part, entries) in parts.iter_mut().enumerate() {
+            let name = drawn.names.get(&(index, part)).map(String::as_str);
+            let now = &object.parts[part];
+            let read = now.kept.as_ref().and_then(|kept| kept.read.as_ref());
+            let read = read.and_then(|read| read.svg.as_ref());
+            crate::svg::describe(entries, read, now.svg.as_ref(), name, &now.mesh);
             if let Some((name, _)) = sprayed.get(&(index, part)) {
                 crate::airbrush::name_in(entries, name);
             }

@@ -138,6 +138,26 @@ impl Reach {
         Ok(Self::of(settings)?.filter(|reach| !one && reach.areas.len() > 2))
     }
 
+    /// What every nozzle reaches (ExtruderAreas.cpp, `shared`).
+    pub(crate) fn shared(&self) -> Result<Vec<edge_geom::ExPolygon>, Failure> {
+        let mut shared: Option<Vec<edge_geom::ExPolygon>> = None;
+        for area in &self.areas {
+            let area = edge_clip::union_ex(&[edge_geom::ExPolygon {
+                contour: edge_geom::Polygon {
+                    points: (area.iter())
+                        .map(|[x, y]| Point2::from_mm(*x, *y))
+                        .collect(),
+                },
+                holes: Vec::new(),
+            }])?;
+            shared = Some(match shared {
+                Some(shared) => edge_clip::intersection(&shared, &area)?,
+                None => area,
+            });
+        }
+        Ok(shared.unwrap_or_default())
+    }
+
     /// Whether `extruder` (from 0) reaches every one of `points` with
     /// `half` mm round it. One the printer names no area for does.
     fn holds(&self, extruder: usize, mut points: impl Iterator<Item = Point2>, half: f64) -> bool {

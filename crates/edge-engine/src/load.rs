@@ -1232,6 +1232,7 @@ mod tests {
             transform: Transform::IDENTITY,
             decoration: false,
             text: None,
+            svg: None,
         };
         let at = |x, y| Instance {
             transform: Transform::translation([x, y, 0.0]),
