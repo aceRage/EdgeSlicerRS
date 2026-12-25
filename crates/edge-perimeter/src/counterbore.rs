@@ -164,7 +164,7 @@ pub fn split_counterbores(
     while at < surfaces.len() {
         let surface = surfaces[at].clone();
         let mut last = vec![surface.clone()];
-        let unsupported = cut(&last, &lower)?;
+        let unsupported = cut(&last, lower)?;
         // "remove small overhangs"
         let mut filtered = if unsupported.is_empty() {
             Vec::new()
@@ -267,7 +267,7 @@ pub fn split_counterbores(
                             &grown(std::slice::from_ref(cover), SAFETY_OFFSET)?,
                         )?;
                         if !around.is_empty()
-                            && edge_clip::intersection(&around, &grown(&lower, SAFETY_OFFSET)?)?
+                            && edge_clip::intersection(&around, &grown(lower, SAFETY_OFFSET)?)?
                                 .is_empty()
                         {
                             cover.holes.remove(hole);
