@@ -953,6 +953,7 @@
     },
 
     selectionChanged() {
+      if (GL.sculptor && GL.sculptor.active()) GL.sculptor.chosen();
       if (GL.texter && GL.texter.active()) GL.texter.follow();
       if (GL.svger && GL.svger.active()) GL.svger.follow();
       if (this.tool && !this.usable(this.tool)) this.setTool(null);

@@ -68,7 +68,8 @@
     active() { return Boolean(this.open); },
 
     start() {
-      this.open = { which: this.selected(), is: null };
+      const which = this.selected();
+      this.open = { which, is: null, selected: JSON.stringify(which) };
       this.hit = null;
       this.panel();
       this.refresh();
@@ -101,6 +102,22 @@
       const [copy] = chosen.copies;
       const parts = (data.objects[copy.object].part_list || []).filter((part) => part.kind === 'part');
       return parts.length === 1 ? { copy: copy.id, part: parts[0].id } : null;
+    },
+
+    // Another part is selected, in the list say: it is the one now.
+    chosen() {
+      const which = this.selected();
+      const key = JSON.stringify(which);
+      const { open } = this;
+      if (key === open.selected) return;
+      open.selected = key;
+      if (!which || this.stroke || (open.which && open.which.copy === which.copy && open.which.part === which.part)) return;
+      this.queue(async () => {
+        if (this.open !== open) return;
+        open.which = which;
+        await this.look(this.pointer);
+        await this.shade();
+      });
     },
 
     // ---- one thing after another ----
@@ -297,8 +314,10 @@
         const { which } = open;
         const other = !which || which.copy !== copy || which.part !== part;
         if (other) {
-          this.unshade();
           open.which = { copy, part };
+          await this.look();
+          await this.shade();
+          if (this.open !== open || !open.which) return;
         }
         const bytes = await this.stage.bytes('sculpt_press', {
           project: this.project(), ...open.which, ...this.guard(), rays: [this.ray(...at)], forward,
