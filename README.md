@@ -2141,10 +2141,10 @@ Known gap: typed settings (values are text until a stage needs them).
     | --- | --- | --- | --- |
     | normal, lines | 737 / 734 | 783 / 783 | 760 / 757 |
     | normal, honeycomb | 863 / 859 | 912 / 912 | 889 / 886 |
-    | organic, default | 536 / 525 | 713 / 703 | 690 / 681 |
-    | organic, rectilinear | 725 / 712 | 963 / 939 | 939 / 916 |
-    | organic, grid | 728 / 713 | 963 / 940 | 939 / 917 |
-    | organic, honeycomb | 656 / 631 | 870 / 839 | 847 / 816 |
+    | organic, default | 525 / 525 | 693 / 703 | 671 / 681 |
+    | organic, rectilinear | 719 / 712 | 944 / 939 | 920 / 916 |
+    | organic, grid | 719 / 713 | 942 / 940 | 918 / 917 |
+    | organic, honeycomb | 645 / 631 | 838 / 839 | 815 / 816 |
     | slim, default | 326 / 327 | 345 / 346 | 344 / 345 |
     | slim, rectilinear | 421 / 420 | 443 / 441 | 437 / 437 |
     | slim, honeycomb | 355 / 354 | 375 / 373 | 369 / 366 |
@@ -2163,13 +2163,14 @@ Known gap: typed settings (values are text until a stage needs them).
     micrometres can still grow other branches there and here
     (a slab of 44.3 by 37.3 mm round a post does).
 
-    What is off with organic trees is off with "default" too: their
-    branches join other neighbours. On the U1 the honeycomb was 6 % under the reference and is 4 %
-    over it since line widths are counted in whole nanometres (788, then
-    870 mm); branches 0.002 mm thicker or thinner move the reference's own
-    filament by up to 2 % (699 to 716 mm, the honeycomb's 836 to 848) and
-    this engine's as much (704 to 713, 854 to 871). Filled branches are
-    2 to 4 % over; why is not known. The
+    The branches of organic trees met lower down than the reference's
+    and took 2 to 4 % more filament, up to 2026-12-24: where a branch may
+    be was thinned by 0.025 mm on every layer, which the reference means
+    to do and does not (`polygons_simplify` in TreeSupport3D.cpp
+    `increase_single_area`, whose result is dropped). Left whole, as
+    there, what remains is 1.5 % or less but for the honeycomb of the
+    Centauri Carbon (2 %). Branches 0.002 mm thicker or thinner move the
+    reference's own filament by as much (699 to 716 mm on the U1). The
     lightning's branches alone are 30 % more here than there: as many at
     the top, and drawn back less on the first layers under it; those of
     sparse infill differ as well ("Infill" says why), but not all one way.
@@ -5972,7 +5973,8 @@ dense there, a line's spacing out from it, as under any roof. In 24
 random cases of the raft's and the supports' settings on three of these,
 14 came out the same but for what the projects differ in already.
 
-Organic trees once more, 2026-12-22, since branches merge on every layer
+Organic trees once more, 2026-12-22 (and before their branches were kept
+from thinning, 2026-12-24), since branches merge on every layer
 in the reference's order, the notches between joined branches are
 filled, square corners stay square and wide tips get all their dense
 layers (these take the place of the trees' figures above; `wide` is a
