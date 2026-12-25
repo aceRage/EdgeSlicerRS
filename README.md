@@ -1769,7 +1769,12 @@ Known gap: typed settings (values are text until a stage needs them).
     U1, where that way is a travel like any other). The very first such
     move goes across before it goes up: from where the start G-code left
     the nozzle no height is known, and there the reference goes to the
-    lift's height first, which may be down. With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
+    lift's height first, which may be down. Between two parts of a Type 2
+    tower (from what the tool in use laid on it to where its ram begins,
+    and between two pieces the new tool lays) the nozzle crosses at
+    120 mm/s, pulled back and lifted straight up as for any travel of
+    that length; only a banded tower's way off its own wall is pulled back
+    for alone. With `reduce_infill_retraction_mode` a move to a fill line goes unretracted
     when it stays inside one piece of the layer that is neither a top
     face nor a bottom one, walls included
     (RetractWhenCrossingPerimeters.cpp), unless it leaves an outer or
@@ -5541,7 +5546,10 @@ nanometre, and until 2026-12-23 the plate was refused for that.
 Each region has cubes of its own density (`steps` at 30% with a height
 range at 60%: 16.00 / 16.01 m), and on a raft the lines are measured from
 the part's foot, as its cubes are (on a raft of 3: 6.05 / 6.04 m); the
-reference does both since cff428bd5b. Not explained: where a bridge over
+reference does both since cff428bd5b. The cubes, and the branches of
+`lightning`, are spaced for the width a sparse line has on the nozzle that
+lays it: `sparse_infill_line_width`, at 0 `line_width`, at 0 the nozzle's
+own (0.8 and 0.4 mm nozzles on one plate: within 0.05 %). Not explained: where a bridge over
 infill is about
 square, its direction can be another of the pattern's three, as with
 tri-hexagon (`steps`, 15%: 2.99 / 2.72 m of bridge).

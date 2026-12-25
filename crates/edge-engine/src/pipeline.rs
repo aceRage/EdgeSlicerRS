@@ -9145,6 +9145,9 @@ impl Sliced {
                     before: (!turn.before.is_empty()).then_some(edge_gcode::TowerBefore {
                         lines: &turn.before,
                         first_speed: turn.first_speed.0,
+                        own_way: self.tower.banded
+                            && (turn.before.iter())
+                                .any(|line| line.part == ExtrusionPath::TOWER_WALL),
                     }),
                     wipe: turn.wipe.as_ref().map(|wipe| edge_gcode::TowerWipe {
                         cool: turn.cool,

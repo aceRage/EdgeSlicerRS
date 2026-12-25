@@ -1822,6 +1822,20 @@ impl InfillSettings {
         self.sparse_flow(height)
     }
 
+    /// The width of a sparse line past the first layer, in mm, which an
+    /// octree pattern and lightning are spaced for: its own, else the
+    /// common one, else what the nozzle that lays it does by itself
+    /// (PrintRegion.cpp `sparse_infill_width`).
+    fn sparse_layout_width(&self) -> f64 {
+        let widths = self.widths_of(Feature::SparseInfill);
+        let nozzle = widths.nozzle_diameter;
+        [self.sparse_infill_line_width, widths.line_width]
+            .map(|width| width.resolve(nozzle))
+            .into_iter()
+            .find(|width| *width > 0.0)
+            .unwrap_or_else(|| Flow::auto_width(nozzle))
+    }
+
     /// How far apart an octree pattern's lines lie at their closest, where
     /// the sparse fill is one (FillAdaptive.cpp `adaptive_fill_line_spacing`:
     /// the line's width over a third of the density, for three sets of
@@ -1832,16 +1846,9 @@ impl InfillSettings {
             Pattern::SupportCubic => true,
             _ => return None,
         };
-        let nozzle = self.widths_of(Feature::SparseInfill).nozzle_diameter;
-        let set = self.sparse_infill_line_width.resolve(nozzle);
-        let width = if set > 0.0 {
-            set
-        } else {
-            Flow::auto_width(nozzle)
-        };
         let density = self.sparse_infill_density_percent / 100.0;
         (density > 0.0).then(|| crate::OctreeSpacing {
-            lines: width * self.side_by_side as f64 / (density / 3.0),
+            lines: self.sparse_layout_width() * self.side_by_side as f64 / (density / 3.0),
             overhangs_only,
         })
     }
@@ -1855,14 +1862,7 @@ impl InfillSettings {
         if self.pattern != Pattern::Lightning || self.sparse_infill_density_percent <= 0.0 {
             return None;
         }
-        let widths = self.widths_of(Feature::SparseInfill);
-        let nozzle = widths.nozzle_diameter;
-        let width = [self.sparse_infill_line_width, widths.line_width]
-            .map(|width| width.resolve(nozzle))
-            .into_iter()
-            .find(|width| *width > 0.0)
-            .unwrap_or_else(|| Flow::auto_width(nozzle));
-        let whole = edge_geom::scaled(width) as f64 * 100.0;
+        let whole = edge_geom::scaled(self.sparse_layout_width()) as f64 * 100.0;
         let [overhang, prune, straighten] =
             (self.lightning_angles).map(|angle| angle.to_radians().tan());
         Some(crate::LightningHow {
@@ -3255,8 +3255,13 @@ mod tests {
             assert!(own.unsupported.is_empty(), "{:?}", own.unsupported);
             let turning = read(pattern, r#", "sparse_infill_strategy": "non_crossing""#);
             assert!(turning.unsupported.is_empty(), "{:?}", turning.unsupported);
-            // A width of 0 is the nozzle's own.
-            let auto = read(pattern, r#", "sparse_infill_line_width": "0""#);
+            // A width of 0 is the common one, and without that the nozzle's
+            // own.
+            let common = r#", "sparse_infill_line_width": "0", "line_width": "0.5""#;
+            let spacing = read(pattern, common).octree_spacing().unwrap();
+            assert!((spacing.lines - 5.0).abs() < 1e-9, "{spacing:?}");
+            let auto = r#", "sparse_infill_line_width": "0", "line_width": "0""#;
+            let auto = read(pattern, auto);
             let width = Flow::auto_width(0.4);
             assert!((auto.octree_spacing().unwrap().lines - 10.0 * width).abs() < 1e-9);
         }

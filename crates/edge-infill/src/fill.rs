@@ -4310,6 +4310,42 @@ mod tests {
         assert!((lines[0].flow.spacing / base.solid.spacing - 20.0 / 19.0).abs() < 1e-4);
     }
 
+    /// A line as high as it is wide is laid no thinner for its spacing
+    /// having been cut to whole units: only one that is moved apart changes
+    /// (FillRectilinear.cpp `fill_surface_by_lines`, "Preserve the original
+    /// flow spacing", which the reference has since aceRage/EdgeSlicer#1583).
+    #[test]
+    fn a_solid_line_as_high_as_wide_keeps_its_flow_until_it_is_spread() {
+        let round = Flow::new(0.4, 0.4, 0.4).unwrap();
+        let base = FillParams {
+            solid_angle: 0.0,
+            solid: round,
+            ..params(Pattern::Grid, 0.2)
+        };
+        // Ten lines across, to the unit; and ten with a little to share.
+        let ten = 10 * round.scaled_spacing() + 5;
+        for (width, spread) in [(ten, false), (ten + 200_000, true)] {
+            let (long, none) = (scaled(20.0), 0);
+            let strip = Surface {
+                area: ExPolygon {
+                    contour: Polygon {
+                        points: [(none, none), (long, none), (long, width), (none, width)]
+                            .map(|(x, y)| Point2 { x, y })
+                            .to_vec(),
+                    },
+                    holes: Vec::new(),
+                },
+                ..surface(SurfaceKind::InternalSolid, 20.0)
+            };
+            let lines = fill(&[strip], 0, &base).unwrap();
+            assert!(!lines.is_empty());
+            for line in &lines {
+                assert_eq!(line.flow != round, spread, "{width}: {:?}", line.flow);
+                assert!(line.flow.spacing >= round.spacing);
+            }
+        }
+    }
+
     #[test]
     fn the_fitted_pitch_is_the_references() {
         // FillBase.cpp `_adjust_solid_spacing`, in scaled units.

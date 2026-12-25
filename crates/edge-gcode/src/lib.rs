@@ -182,6 +182,11 @@ pub struct TowerBefore<'a> {
     /// Whether they are laid at the first layer's speed
     /// ([`Layer::tower_first`]).
     pub first_speed: bool,
+    /// Whether the way on to the change's block is the tower's own, which
+    /// pulls the filament back for it wherever there is a wall among the
+    /// lines, and does not lift: a banded tower's wall laid first
+    /// (WipeTower2.cpp `merge_in_front`, `shell_in_front`).
+    pub own_way: bool,
 }
 
 /// A new nozzle's block on the prime tower, as the tower lays it out:
@@ -4126,7 +4131,11 @@ impl Writer<'_> {
             // once, to lay the block (the reference since
             // aceRage/EdgeSlicer#1117).
             None => {
-                if let Some(over) = over.filter(|_| self.state.primed && !in_place) {
+                // Come there from the lines the tool laid on the tower
+                // first ([`Self::tower_before`]) it is there already, the
+                // filament pulled back.
+                let there = enter.is_empty() && cool.is_none() && self.state.position == over;
+                if let Some(over) = over.filter(|_| self.state.primed && !in_place && !there) {
                     let first = enter.first().copied().unwrap_or(over);
                     self.leave_for_tower(first, s.hop_to_tower)?;
                     self.tower_route(first, self.state.position)?;
@@ -6927,7 +6936,8 @@ impl Writer<'_> {
     /// reference's tower writes its moves (WipeTower2.cpp `finish_layer`,
     /// `WipeTowerWriter2::travel`): straight, without pulling the filament
     /// back or lifting, at the speed in force; from a change's block to
-    /// the first of them at 120 mm/s (`merge_tcr`, `F7200`). A closed line
+    /// the first of them at 120 mm/s, the filament pulled back and the
+    /// nozzle lifted for it ([`Self::tower_cross`]). A closed line
     /// starts at its corner nearest the nozzle and goes round the way it
     /// is drawn (`rectangle`, the brim's loops); the wall, whole or in
     /// pieces ([`ExtrusionPath::TOWER_WALL`]), is laid as one from the
@@ -7102,10 +7112,11 @@ impl Writer<'_> {
     /// What the tool in use lays on the tower before it is put away: in
     /// through the gap in the wall (the first of `enter`, whose last is the
     /// block's corner for a tool that is `rammed`), its lines, and on to
-    /// where the change starts (that corner, or `over`) at 120 mm/s
-    /// (WipeTower2.cpp `merge_in_front`, `merge_tcr`). Off the tower's
-    /// wall or brim the filament is pulled back on the way, which crosses
-    /// them.
+    /// where the change starts (that corner, or `over`) at 120 mm/s, the
+    /// filament pulled back and the nozzle lifted for it
+    /// ([`Self::tower_cross`]; WipeTower2.cpp `merge_tcr`). Off the wall of
+    /// a banded tower it is only pulled back, however short the way
+    /// ([`TowerBefore::own_way`]).
     fn tower_before(
         &mut self,
         before: TowerBefore<'_>,
@@ -7128,16 +7139,63 @@ impl Writer<'_> {
         };
         let length = distance(at, start);
         self.state.wipe_path.clear();
-        if length > 0.0 {
-            let walled = (before.lines.iter()).any(|line| line.part == ExtrusionPath::TOWER_WALL)
-                && self.settings.retraction_length > 0.0;
-            if walled {
-                self.tower_pull(true)?;
-            }
+        if before.own_way && length > 0.0 && self.settings.retraction_length > 0.0 {
+            self.tower_pull(true)?;
             self.go(start, None, TOWER_MERGE_SPEED, length)?;
-            if walled {
-                self.tower_pull(false)?;
+            return self.tower_pull(false);
+        }
+        // Without a ram the change comes next and pulls the filament back
+        // further: it stays back until then.
+        self.tower_cross(start, rammed)
+    }
+
+    /// Across the prime tower at 120 mm/s, from a change's block to the
+    /// tower's own lines or from those to a block, over what was just laid:
+    /// as before any travel the filament is pulled back and the nozzle goes
+    /// up, straight and before it sets off, and comes down where it
+    /// arrives, the filament pushed on again if it `lays` there. Without a
+    /// wipe, and not for a way shorter than `retraction_minimum_travel`
+    /// (WipeTower2.cpp `merge_tcr`; GCode.cpp `append_tcr2`,
+    /// `retract_for_crossing`).
+    fn tower_cross(&mut self, to: Point2, lays: bool) -> io::Result<()> {
+        let length = (self.state.position).map_or(0.0, |at| distance(at, to));
+        self.state.wipe_path.clear();
+        if length <= 0.0 {
+            return Ok(());
+        }
+        let over = self.retraction_length() > 0.0
+            && length >= self.settings.retraction_minimum_travel
+            && !self.state.retracted;
+        if over {
+            self.retract(false)?;
+            if self.state.pending_lift.take().is_some()
+                && let Some(height) = self.state.height
+            {
+                self.rise_or_sink(height + self.settings.z_hop)?;
             }
+        }
+        self.go(to, None, TOWER_MERGE_SPEED, length)?;
+        if over {
+            self.lower_to_lay()?;
+            if lays {
+                self.unretract()?;
+            }
+            // What moves on from there goes on as fast as it came.
+            self.feed(TOWER_MERGE_SPEED);
+        }
+        Ok(())
+    }
+
+    /// Straight up or down to `z`, where the nozzle is not there yet.
+    fn rise_or_sink(&mut self, z: f64) -> io::Result<()> {
+        if self.state.height != Some(z) {
+            self.feed(self.climb_speed());
+            let feed_word = self.feed_word();
+            writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
+            if let Some(height) = self.state.height {
+                self.spend((height - z).abs() / self.climb_speed());
+            }
+            self.state.height = Some(z);
         }
         Ok(())
     }
@@ -7192,7 +7250,7 @@ impl Writer<'_> {
                 self.tower_pull(false)?;
             }
             TowerWay::Gap => self.go(to, None, TOWER_GAP_SPEED, length)?,
-            TowerWay::Merge => self.go(to, None, TOWER_MERGE_SPEED, length)?,
+            TowerWay::Merge => self.tower_cross(to, true)?,
             _ => {
                 let speed = match self.state.feedrate.abs() {
                     0.0 => s.travel_speed,
@@ -9697,16 +9755,7 @@ impl Writer<'_> {
     fn lower_to_lay(&mut self) -> io::Result<()> {
         // The layer's height, or the foot of a scarf seam.
         let z = self.laying_height();
-        if self.state.height != Some(z) {
-            self.feed(self.climb_speed());
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 Z{z:.3}{feed_word}")?;
-            if let Some(height) = self.state.height {
-                self.spend((height - z).abs() / self.climb_speed());
-            }
-            self.state.height = Some(z);
-        }
-        Ok(())
+        self.rise_or_sink(z)
     }
 
     /// Pushes back what was retracted, at once.

@@ -106,6 +106,7 @@ pub(crate) fn plan(
         envelope: None,
         mesh_bottom: None,
         body: None,
+        banded: false,
         timed: tower_settings.time_loops.is_some(),
         primed: Vec::new(),
     };
