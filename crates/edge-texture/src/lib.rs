@@ -241,9 +241,7 @@ pub fn bake(
     fine.stand(foot, 0.1);
     let moving = fine.moves.iter().filter(|moves| **moves).count();
     let slack = (edge / 32.0).clamp(0.005, 0.05);
-    if !fine.thin(&mut marks, slack, fineness.triangles, stop) {
-        return Err(Cancelled);
-    }
+    let takes = fine.thin(&mut marks, slack, fineness.triangles, stop)?;
     going(1.0)?;
 
     // Back to the mesh's own coordinates; what has not moved is not
@@ -281,7 +279,11 @@ pub fn bake(
         mesh: out,
         same,
         marks: kept,
-        limited: (!enough || moving > fineness.triangles).then_some(moving),
+        limited: match (enough, takes > fineness.triangles) {
+            (true, true) => Some(takes),
+            (true, false) => None,
+            (false, _) => Some(moving),
+        },
     }))
 }
 

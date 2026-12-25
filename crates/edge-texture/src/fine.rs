@@ -5,14 +5,12 @@
 //! place at every step, and mends what comes apart at the end. Here a
 //! corner is one corner for every triangle that has it, so nothing can.
 
-use std::collections::HashMap;
-
 use rayon::prelude::*;
 
 use crate::vec3::{Vec3, across, add, along, cross, dot, length, middle, sub, unit};
 
 /// How often edges are halved, at most.
-const PASSES: usize = 12;
+const PASSES: usize = 64;
 /// How many triangles there may be before a mesh is moved: what fits in
 /// memory with all that is worked out for each.
 pub(crate) const MOST: usize = 4_000_000;
@@ -40,95 +38,146 @@ fn edges([a, b, c]: [u32; 3]) -> [(u32, u32); 3] {
     [edge(a, b), edge(b, c), edge(c, a)]
 }
 
+/// The edges of a mesh by number: one for all the triangles that share it.
+struct Sides {
+    /// Of each triangle, in the order of [`edges`].
+    edges: Vec<[u32; 3]>,
+    /// Where each edge begins in `all`, and where the last ends.
+    first: Vec<u32>,
+    /// The edge, and its triangle.
+    all: Vec<(u64, u32)>,
+}
+
+impl Sides {
+    fn of(triangles: &[[u32; 3]]) -> Self {
+        let mut all: Vec<(u64, u32)> = (triangles.par_iter().enumerate())
+            .flat_map_iter(|(t, triangle)| {
+                edges(*triangle).map(|(a, b)| (u64::from(a) << 32 | u64::from(b), t as u32))
+            })
+            .collect();
+        all.par_sort_unstable();
+        let mut first = Vec::new();
+        let mut numbers = vec![[0; 3]; triangles.len()];
+        for (at, (edge, t)) in all.iter().enumerate() {
+            if at == 0 || all[at - 1].0 != *edge {
+                first.push(at as u32);
+            }
+            for (k, (a, b)) in edges(triangles[*t as usize]).into_iter().enumerate() {
+                if u64::from(a) << 32 | u64::from(b) == *edge {
+                    numbers[*t as usize][k] = first.len() as u32 - 1;
+                }
+            }
+        }
+        first.push(all.len() as u32);
+        Self {
+            edges: numbers,
+            first,
+            all,
+        }
+    }
+
+    /// The triangles at an edge.
+    fn at(&self, edge: u32) -> impl Iterator<Item = usize> + '_ {
+        let edge = edge as usize;
+        (self.all[self.first[edge] as usize..self.first[edge + 1] as usize].iter())
+            .map(|(_, t)| *t as usize)
+    }
+}
+
 impl Fine {
     fn corners(&self, triangle: [u32; 3]) -> [Vec3; 3] {
         triangle.map(|v| self.at[v as usize])
     }
 
-    /// Halves every edge longer than `most` until none is left. What does
-    /// not move is only cut where an edge it shares is, and further by
-    /// steps the farther it is from what moves, if `near` tells. False
-    /// when it stopped for the number of triangles.
+    /// Halves the longest edge of every triangle that has one longer than
+    /// `most`, until none has. A triangle that would be cut across a
+    /// shorter edge is cut across its longest first, and so is the one
+    /// behind that: no corner gets sharper than half of what it was, where
+    /// the long thin triangles round a cylinder would else become ever
+    /// more and ever thinner ones (the reference halves every long edge
+    /// at once, and collapses the slivers afterwards).
+    ///
+    /// Only what comes near what moves is cut, if `near` tells, and what
+    /// lies round it by steps, larger the farther it is; without it what
+    /// does not move is only cut where an edge it shares is. False when it
+    /// stopped for the number of triangles.
     pub fn refine(&mut self, most: f64, near: Option<&Near<'_>>) -> bool {
         for _ in 0..PASSES {
-            let long = |(a, b): (u32, u32)| {
-                let (a, b) = (self.at[a as usize], self.at[b as usize]);
-                let long = length(sub(a, b));
-                // Half its length is less for where its nearest point is:
-                // rather halved than not.
-                long > most
-                    && near.is_none_or(|near| near(middle(a, b), 0.5 * long + (long - most)))
-            };
-            let want: Vec<[bool; 3]> = (self.triangles.par_iter())
-                .map(|triangle| edges(*triangle).map(long))
+            let sides = Sides::of(&self.triangles);
+            let cuts: Vec<(u8, bool)> = (self.triangles.par_iter().zip(&self.moves))
+                .map(|(triangle, moves)| {
+                    let mut longest = (0.0, (0, 0), 0);
+                    let mut want = false;
+                    for (k, (a, b)) in edges(*triangle).into_iter().enumerate() {
+                        let (from, to) = (self.at[a as usize], self.at[b as usize]);
+                        let long = length(sub(from, to));
+                        if (long, (a, b)) > (longest.0, longest.1) {
+                            longest = (long, (a, b), k as u8);
+                        }
+                        // Half its length is less for where its nearest
+                        // point is: rather halved than not.
+                        want |= *moves
+                            && long > most
+                            && near.is_none_or(|near| {
+                                near(middle(from, to), 0.5 * long + (long - most))
+                            });
+                    }
+                    (longest.2, want)
+                })
                 .collect();
-            let mut halved: HashMap<(u32, u32), u32> = HashMap::new();
-            let mark = |t: usize, halved: &mut HashMap<(u32, u32), u32>| {
-                for (edge, want) in edges(self.triangles[t]).into_iter().zip(want[t]) {
-                    if want {
-                        halved.insert(edge, 0);
-                    }
-                }
-            };
-            let mut waiting = Vec::new();
-            for t in 0..want.len() {
-                if self.moves[t] {
-                    mark(t, &mut halved);
-                } else if near.is_some() && want[t].contains(&true) {
-                    waiting.push(t);
+            let longest = |t: usize| sides.edges[t][usize::from(cuts[t].0)];
+            let mut halved = vec![false; sides.first.len() - 1];
+            let mut reached = Vec::new();
+            for (t, (_, want)) in cuts.iter().enumerate() {
+                let edge = longest(t);
+                if *want && !std::mem::replace(&mut halved[edge as usize], true) {
+                    reached.push(edge);
                 }
             }
-            // One that is reached halves its own long edges too, and so on.
-            loop {
-                let before = waiting.len();
-                waiting.retain(|t| {
-                    let reached =
-                        (edges(self.triangles[*t]).iter()).any(|edge| halved.contains_key(edge));
-                    if reached {
-                        mark(*t, &mut halved);
-                    }
-                    !reached
-                });
-                if waiting.len() == before {
-                    break;
-                }
-            }
-            if halved.is_empty() {
+            if reached.is_empty() {
                 return true;
             }
-            let more: usize = (self.triangles.par_iter())
-                .map(|triangle| {
-                    (edges(*triangle).iter())
-                        .filter(|edge| halved.contains_key(edge))
-                        .count()
-                })
-                .sum();
+            let mut more = 0;
+            while let Some(edge) = reached.pop() {
+                for t in sides.at(edge) {
+                    more += 1;
+                    let next = longest(t);
+                    if (self.moves[t] || near.is_some())
+                        && !std::mem::replace(&mut halved[next as usize], true)
+                    {
+                        reached.push(next);
+                    }
+                }
+            }
             // All of a pass or none of it.
             if self.triangles.len() + more > MOST {
                 return false;
             }
-            self.halve(halved, more);
+            self.halve(&sides, &halved, more);
         }
         true
     }
 
-    fn halve(&mut self, mut halved: HashMap<(u32, u32), u32>, more: usize) {
+    fn halve(&mut self, sides: &Sides, halved: &[bool], more: usize) {
         let many = self.triangles.len() + more;
         let mut triangles = Vec::with_capacity(many);
         let (mut of, mut moves) = (Vec::with_capacity(many), Vec::with_capacity(many));
+        let mut places = vec![0; halved.len()];
         let at = &mut self.at;
         for (t, triangle) in self.triangles.iter().enumerate() {
             // The corners in the order of the triangles, so that the same
             // mesh always comes out the same.
-            let cut = edges(*triangle).map(|edge| {
-                halved.get_mut(&edge).map(|place| {
-                    if *place == 0 {
-                        *place = at.len() as u32;
-                        at.push(middle(at[edge.0 as usize], at[edge.1 as usize]));
+            let mut cut = [None; 3];
+            for (k, (a, b)) in edges(*triangle).into_iter().enumerate() {
+                let edge = sides.edges[t][k] as usize;
+                if halved[edge] {
+                    if places[edge] == 0 {
+                        places[edge] = at.len() as u32;
+                        at.push(middle(at[a as usize], at[b as usize]));
                     }
-                    *place
-                })
-            });
+                    cut[k] = Some(places[edge]);
+                }
+            }
             let [a, b, c] = *triangle;
             let before = triangles.len();
             match cut {
@@ -379,6 +428,8 @@ impl Fine {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     /// A sheet 10 mm square, of two triangles, the second not moving.
@@ -462,5 +513,26 @@ mod tests {
         fine.displace(&|_, _| -2.0);
         fine.stand(0.0, 0.1);
         assert!(fine.at.iter().all(|at| at[2] == 0.0));
+    }
+
+    #[test]
+    fn a_long_thin_triangle_is_not_cut_into_thinner_ones() {
+        // One of the side of a cylinder: 1 mm wide, 30 mm high.
+        let mut fine = Fine {
+            at: vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 30.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            of: vec![0],
+            moves: vec![true],
+        };
+        assert!(fine.refine(0.25, None));
+        let even = 0.25 * 0.25 * 3f64.sqrt() / 4.0;
+        let least = 15.0 / even;
+        let many = fine.triangles.len() as f64;
+        // Every long edge halved at once made some twenty times as many.
+        assert!(many < 6.0 * least, "{many} triangles, at least {least}");
+        for t in &fine.triangles {
+            let long = |(a, b): (u32, u32)| length(sub(fine.at[a as usize], fine.at[b as usize]));
+            assert!(edges(*t).into_iter().all(|edge| long(edge) <= 0.25));
+        }
     }
 }

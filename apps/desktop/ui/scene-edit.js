@@ -58,6 +58,9 @@
     seam: { name: t('Seam painting'), key: 'p', one: true, paint: 'seam', icon: 'M8,1.5a6.5,6.5,0,1,0,0.01,0ZM8,1.5v13' },
     fuzzy_skin: { name: t('Paint-on fuzzy skin'), key: 'h', one: true, paint: 'fuzzy_skin', icon: 'M2,13.5l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1l1.5-2l1.5,1M3.5,8.5l7-7l3,3l-7,7' },
     color: { name: t('Color Painting'), key: 'n', one: true, paint: 'color', icon: 'M9.5,1.5l5,5l-7,7l-5-5ZM2.5,8.5l-1,6h6M6,5l5,5' },
+    // GLGizmoTextureDisplacement.cpp: painted like these, a layer at a time;
+    // no key, as there; texture.js.
+    texture: { name: t('Texture displacement'), one: true, paint: 'texture', icon: 'M1.5,5l2-2.5l3,3l3-3l3,3l2-2.5M1.5,9l2-2.5l3,3l3-3l3,3l2-2.5M1.5,13.5h13' },
     // GLGizmoBrimEars.cpp: on one whole copy; ears.js.
     ears: { name: t('Brim Ears'), key: 'e', one: true, ears: true, icon: 'M4,4h8v8h-8ZM4,1.5a2.5,2.5,0,1,0,0.01,0M12,9.5a2.5,2.5,0,1,0,0.01,0' },
     // GLGizmoEmboss.cpp: on a text part, or adding one to the object
@@ -215,13 +218,13 @@
         redo: button('redo', t('Redo'), `${t('Redo')} [Ctrl+Y]`, ICONS.redo, () => this.step('redo')),
       };
       for (const [tool, { name, key, icon }] of Object.entries(TOOLS).filter(([, each]) => each.icon)) {
-        this.buttons[tool] = button(tool, name, `${name} [${key.toUpperCase()}]`, icon, () => this.setTool(this.tool === tool ? null : tool));
+        this.buttons[tool] = button(tool, name, key ? `${name} [${key.toUpperCase()}]` : name, icon, () => this.setTool(this.tool === tool ? null : tool));
         this.buttons[tool].setAttribute('aria-pressed', 'false');
       }
       const b = this.buttons;
       this.bar = el('div', { className: 'toolbar', id: 'edit-bar' },
         b.add, b.addPlate, gap(), b.orient, b.arrange, gap(), b.splitObjects, b.splitParts, b.layers, gap(), b.move, b.rotate, b.scale, b.flatten, b.cut, b.boolean, gap(),
-        b.supports, b.seam, b.fuzzy_skin, b.color, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
+        b.supports, b.seam, b.fuzzy_skin, b.color, b.texture, b.ears, b.text, gap(), b.measure, b.assemble, gap(), b.undo, b.redo);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Prepare'));
       this.buttons.arrange.setAttribute('aria-pressed', 'false');

@@ -253,7 +253,7 @@ fn it_is_called_off_and_does_nothing_without_paint() {
             &|_, _| 0,
             &Fineness {
                 edge: Some(0.4),
-                triangles: 5000,
+                triangles: 3000,
             },
             &|_| {},
             &move || stop,
@@ -264,7 +264,7 @@ fn it_is_called_off_and_does_nothing_without_paint() {
     assert_eq!(run(facing(&mesh, |_| true), true), Err(Cancelled));
     // As many triangles as it was told at the most.
     let (limited, many) = run(facing(&mesh, |_| true), false).unwrap().unwrap();
-    assert!(limited && many > 2000 && many <= 5000, "{many}");
+    assert!(limited && many > 1500 && many <= 3000, "{many}");
 }
 
 #[test]

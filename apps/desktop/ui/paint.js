@@ -1,7 +1,8 @@
 'use strict';
 
 // The painting tools of Prepare: "Support Painting" [L], "Seam painting"
-// [P], "Paint-on fuzzy skin" [H] and "Color Painting" [N]
+// [P], "Paint-on fuzzy skin" [H] and "Color Painting" [N], and the paint of
+// "Texture displacement", whose layers and bake are texture.js's
 // (Gizmos/GLGizmoPainterBase.cpp, GLGizmoFdmSupports.cpp, GLGizmoSeam.cpp,
 // GLGizmoFuzzySkin.cpp, GLGizmoMmuSegmentation.cpp).
 //
@@ -114,6 +115,16 @@
       rows: [[t('Left mouse button'), t('Paint')], [t('Shift+') + t('Left mouse button'), t('Erase')], [t('Key 1~9'), t('Choose filament')], [t('Ctrl+') + t('Mouse wheel'), t('Pen size')], [t('Alt+') + t('Mouse wheel'), t('Section view')]],
     },
   };
+  // "Texture displacement" (GLGizmoTextureDisplacement.cpp): the paint of one
+  // layer of one part.
+  KINDS.texture = {
+    name: t('Texture displacement'), size: t('Brush size'), shape: t('Tool type'),
+    tools: ['circle', 'sphere', 'triangle', 'fill'],
+    keys: {},
+    left: 1, right: 0,
+    step: (erase, right) => (erase || right ? 'Erase texture displacement paint' : 'Paint texture displacement'),
+    rows: [[t('Left mouse button'), t('Paint')], [t('Right mouse button'), t('Erase')], [t('Shift+') + t('Left mouse button'), t('Erase')], [t('Ctrl+') + t('Mouse wheel'), t('Brush size')], [t('Alt+') + t('Mouse wheel'), t('Section view')]],
+  };
   // The tools' own names (their tooltips in the reference).
   const TOOL_NAMES = { circle: t('Circle'), sphere: t('Sphere'), triangle: t('Triangle'), height: t('Height Range'), fill: t('Fill'), spread: t('Spread'), airbrush: t('Airbrush'), gap: t('Gap Fill') };
   const TOOL_TIPS = { spread: t('Spread: press and hold on the model. The colour grows over the surface from that point until you let go, and stops at edges sharper than the angle limit. Shift erases; Esc while holding cancels.'), airbrush: t('Airbrush: hold or drag on the model to spray the selected filament. Holding still builds up colour. When you let go, the spray turns into printable specks and steps. Shift erases.') };
@@ -143,7 +154,10 @@
       this.host = host;
       this.stage = host.stage;
       GL.paint = this;
+      GL.texturer.init(host, this);
     },
+
+    icon(path) { return svg(path); },
 
     kinds() { return KINDS; },
 
@@ -176,7 +190,16 @@
       this.band = null;
       this.panel();
       try {
-        const opened = await this.host.call('paint_open', { project: project.id, copy, kind, filaments });
+        let of = {};
+        if (kind === 'texture') {
+          await GL.texturer.load(open);
+          if (this.open !== open) return false;
+          open.revision = project.edit ? project.edit.revision : null;
+          // No layer yet: the panel alone.
+          if (open.slot === null) { this.panel(); return true; }
+          of = { part: open.part, slot: open.slot };
+        }
+        const opened = await this.host.call('paint_open', { project: project.id, copy, kind, filaments, ...of });
         if (this.open !== open) return false;
         open.parts = opened.parts;
         if (kind === 'seam') this.autoStart(open, opened.auto);
@@ -186,7 +209,8 @@
         }
         if (kind === 'supports') await this.thresholds(open, true);
         open.max = opened.max_state;
-        this.host.say(`${KINDS[kind].name}: ${Math.round(opened.ms)} ms`, false);
+        // Opened anew after a bake, which has said what it made.
+        if (kind !== 'texture') this.host.say(`${KINDS[kind].name}: ${Math.round(opened.ms)} ms`, false);
         const bytes = await this.host.bytes('paint_mesh', { project: project.id });
         if (this.open !== open) return false;
         const count = new DataView(bytes).getUint32(0, true);
@@ -328,6 +352,7 @@
       this.open = null;
       this.stroke = null;
       this.waiting = [];
+      if (open.kind === 'texture') GL.texturer.closed(open);
       const r = this.stage.renderer;
       r.drop(open.base);
       for (const block of open.blocks.values()) r.drop(block);
@@ -366,6 +391,13 @@
       // stage before the rest of the page).
       const shown = (this.stage.model && this.stage.model.project) || project;
       const revision = shown.edit ? shown.edit.revision : null;
+      if (open.kind === 'texture') {
+        if (open.texture && revision !== open.revision) {
+          open.revision = revision;
+          GL.texturer.follow(open);
+        }
+        return;
+      }
       if (open.ready && revision !== open.revision) {
         open.revision = revision;
         this.queue(() => this.send({ op: 'refresh' }).then(async () => {
@@ -529,6 +561,8 @@
     press(x, y, event) {
       const open = this.open;
       if (!open || !open.ready || event.ctrlKey || event.metaKey) return false;
+      // "Wait for the bake to finish."
+      if (open.kind === 'texture' && GL.texturer.baking) return false;
       const kind = KINDS[open.kind];
       const right = event.button === 2;
       if (event.button !== 0 && !right) return false;
@@ -972,6 +1006,11 @@
       const kind = KINDS[open.kind];
       const s = this.settings(open.kind);
       const rows = [el('h3', { textContent: kind.name })];
+      if (open.kind === 'texture') {
+        rows.push(...GL.texturer.layers(open));
+        if (!open.ready) { node.replaceChildren(...rows); return; }
+        rows.push(el('hr', {}));
+      }
       const field = (label, limits, key, unit, changed, { title = '', off = false, dim = false, of = s } = {}) => {
         const range = el('input', { type: 'range', min: String(limits.min), max: String(limits.max), step: String(limits.step / 4), value: String(of[key]) });
         range.setAttribute('aria-label', label);
@@ -1106,9 +1145,10 @@
       }
       const erase = el('button', { type: 'button', textContent: t('Erase all painting') });
       erase.disabled = !open.states.length;
+      if (open.kind === 'texture') rows.push(...GL.texturer.foot(open));
       erase.addEventListener('click', () => this.queue(() => this.send({ op: 'erase_all', name: 'Reset selection' }).then(() => this.panel())));
       foot.append(erase);
-      rows.push(foot);
+      if (open.kind !== 'texture') rows.push(foot);
       // Fuzzy skin off for the object: what is painted will not take
       // effect, and the link turns it on for the object alone.
       if (open.kind === 'fuzzy_skin' && open.fuzzyOff) {

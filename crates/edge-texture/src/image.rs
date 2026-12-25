@@ -240,7 +240,7 @@ impl Head {
         if laced != 0 {
             return Err("an interlaced image cannot be read");
         }
-        let points = width.checked_mul(height).unwrap_or(usize::MAX);
+        let points = width.saturating_mul(height);
         if points == 0 {
             return Err("the image is empty");
         }

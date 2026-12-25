@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use crate::Cancelled;
 use crate::fine::Fine;
 use crate::vec3::{Vec3, across, dot, length};
 
@@ -58,14 +59,15 @@ impl Fine {
     /// where it was, and more while there are more than `most` triangles
     /// that move. What does not move stays as it is, and so does its edge,
     /// and the edge between triangles of different `marks` (one for each).
-    /// `stop` is asked now and then; false when it said so.
+    /// `stop` is asked now and then. Answers how many that move there would
+    /// be with nothing but `slack` lost.
     pub fn thin(
         &mut self,
         marks: &mut Vec<u32>,
         slack: f64,
         most: usize,
         stop: &dyn Fn() -> bool,
-    ) -> bool {
+    ) -> Result<usize, Cancelled> {
         let mut left = self.moves.iter().filter(|moves| **moves).count();
         let mut round: Vec<Vec<u32>> = vec![Vec::new(); self.at.len()];
         let mut planes = vec![Planes::default(); self.at.len()];
@@ -87,24 +89,28 @@ impl Fine {
         let mut looks = vec![0u32; self.at.len()];
         let mut heap: BinaryHeap<Candidate> = BinaryHeap::new();
         let mut near = Vec::new();
-        for v in 0..self.at.len() {
-            if !held[v]
+        for (v, held) in held.iter().enumerate() {
+            if !held
                 && let Some((cost, _)) = self.onto(v as u32, &round, &planes, &mut near)
             {
                 heap.push(Reverse((cost.to_bits(), v as u32, 0)));
             }
         }
+        let mut takes = None;
         let mut turns = 0u32;
         while let Some(Reverse((cost, v, look))) = heap.pop() {
             turns = turns.wrapping_add(1);
             if turns.is_multiple_of(4096) && stop() {
-                return false;
+                return Err(Cancelled);
             }
             if looks[v as usize] != look || round[v as usize].is_empty() {
                 continue;
             }
-            if f64::from_bits(cost) > slack * slack && left <= most {
-                break;
+            if f64::from_bits(cost) > slack * slack {
+                takes.get_or_insert(left);
+                if left <= most {
+                    break;
+                }
             }
             let Some((_, to)) = self.onto(v, &round, &planes, &mut near) else {
                 continue;
@@ -147,7 +153,7 @@ impl Fine {
         self.moves.retain(|_| kept.next() == Some(true));
         let mut kept = gone.iter().map(|gone| !gone);
         marks.retain(|_| kept.next() == Some(true));
-        true
+        Ok(takes.unwrap_or(left))
     }
 
     /// The neighbour a corner is laid onto for the least, and what that
@@ -262,7 +268,7 @@ mod tests {
         let mut fine = make(true);
         let before = volume(&fine);
         let mut marks = vec![0; fine.triangles.len()];
-        assert!(fine.thin(&mut marks, 0.01, usize::MAX, &|| false));
+        assert!(fine.thin(&mut marks, 0.01, usize::MAX, &|| false).is_ok());
         assert_eq!(marks.len(), fine.triangles.len());
         assert!(fine.triangles.len() < 250, "{}", fine.triangles.len());
         assert!((volume(&fine) - before).abs() < 1e-9);
@@ -270,12 +276,12 @@ mod tests {
         // Down to a number of triangles, whatever that costs.
         let mut few = make(false);
         let mut marks = vec![0; few.triangles.len()];
-        assert!(few.thin(&mut marks, 0.0, 100, &|| false));
+        assert!(few.thin(&mut marks, 0.0, 100, &|| false).is_ok());
         assert!(few.triangles.len() <= 160, "{}", few.triangles.len());
         // The line between two marks stays where it is.
         let mut two = make(false);
         let mut marks: Vec<u32> = (0..two.triangles.len() as u32).map(|t| t / 400).collect();
-        assert!(two.thin(&mut marks, 0.01, usize::MAX, &|| false));
+        assert!(two.thin(&mut marks, 0.01, usize::MAX, &|| false).is_ok());
         let area = |mark: u32| -> f64 {
             (two.triangles.iter().zip(&marks))
                 .filter(|(_, of)| **of == mark)

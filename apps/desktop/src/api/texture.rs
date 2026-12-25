@@ -339,10 +339,10 @@ impl Session {
         })?;
         let (before, after) = (file.model.mesh_of_part(object, Some(part)), made.mesh());
         let before = before.map_err(fail)?.1.triangles.len();
-        let mut note = fill(
-            &tr("Triangles: %1% -> %2%."),
-            &[&before, &after.triangles.len()],
-        );
+        let counts = format!("{before} → {}", after.triangles.len());
+        let mut note = (fill(&tr("Triangles: %1%\n"), &[&counts]))
+            .trim()
+            .to_owned();
         if let Some((takes, kept)) = made.limited {
             let count = |many: usize| match many {
                 1_000_000.. => format!("{:.1} M", many as f64 / 1e6),
