@@ -92,8 +92,8 @@ pub use arrange::{ArrangeOptions, ArrangeScope, Arranged, FillLayout, FillOption
 pub use brim_ears::{BrimEar, BrimEars, EAR_RADIUS};
 pub use cut::{
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Connector, ConnectorKind, ConnectorShape,
-    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutThickness, DrawnCut,
-    FaceHit, Groove, Prepared, connector_mesh,
+    ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutStanding, CutThickness,
+    DrawnCut, FaceHit, Groove, Prepared, connector_mesh,
 };
 pub use edge_arrange::FILL_CAP;
 pub use filaments::{FlushBasis, MAX_FILAMENTS, NEXT_COLOURS};

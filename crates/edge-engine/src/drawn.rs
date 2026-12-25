@@ -23,9 +23,10 @@
 //! its close-along-a-path and the screen-space end pick
 //! (`undo_last_stroke`, `close_along_path`, `draw_cut_chain_end_at_pixel`,
 //! `draw_cut_chain_snap_radius`, `draw_cut_distance_to_polyline`), the
-//! capture's skim filter (`draw_cut_filter_capture_skims`), the surface
-//! queries connectors stand on (`draw_cut_surface_*`, the curvature and
-//! tilt checks) and the shader's voxel field (`draw_cut_inside_field`).
+//! capture's skim filter (`draw_cut_filter_capture_skims`), the curvature
+//! check of the surface under a Flexi joint, which needs a flat cut
+//! ([`crate::standing`]), and the shader's voxel field
+//! (`draw_cut_inside_field`).
 
 use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
 use edge_mesh::Mesh;
@@ -2679,6 +2680,229 @@ pub fn migrate_draw_v2(version: u32, drawn: bool, params: &mut DrawCutParams) {
         params.angle_deg = (90.0 - params.angle_deg.abs()).clamp(0.0, MAX_LIP_ANGLE_DEG);
         params.depth = 3.0;
         params.through_all = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The surface's own coordinates: what a connector stands on.
+// ---------------------------------------------------------------------------
+
+/// How far along the path each sample is, the closing span's end last for a
+/// loop (`path_arc_table`).
+fn path_arc_table(stroke: &DrawCutStroke) -> Vec<f64> {
+    let p = stroke.path();
+    let mut out = Vec::with_capacity(p.len() + 1);
+    let mut far = 0.0;
+    for (i, sample) in p.iter().enumerate() {
+        if i > 0 {
+            far += norm(sub(sample.pos, p[i - 1].pos));
+        }
+        out.push(far);
+    }
+    if stroke.is_closed() && p.len() > 1 {
+        out.push(far + norm(sub(p[0].pos, p[p.len() - 1].pos)));
+    }
+    out
+}
+
+/// The span the arc length `s` is in, and how far along it, 0 to 1
+/// (`locate_arc`): round a loop, held to the ends of an open line.
+fn locate_arc(stroke: &DrawCutStroke, arcs: &[f64], s: f64) -> (usize, f64) {
+    let total = arcs.last().copied().unwrap_or(0.0);
+    if arcs.len() < 2 || stroke.path().len() < 2 || total < 1e-12 {
+        return (0, 0.0);
+    }
+    let d = if stroke.is_closed() {
+        s.rem_euclid(total)
+    } else {
+        s.clamp(0.0, total)
+    };
+    let mut i = 0;
+    while i + 2 < arcs.len() && arcs[i + 1] <= d {
+        i += 1;
+    }
+    let len = arcs[i + 1] - arcs[i];
+    let t = if len > 1e-12 {
+        ((d - arcs[i]) / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (i, t)
+}
+
+/// The direction the surface leaves the line in at each sample, into the
+/// part (`surface_frame_pieces`' and `draw_cut_surface_project`'s
+/// `ruling_at`): an open line's ruling; a loop's band, or straight along
+/// the core's normal with "Through all".
+fn surface_rulings(stroke: &DrawCutStroke, params: &DrawCutParams) -> Vec<V> {
+    let p = stroke.path();
+    let Some((mut n, c)) = draw_cut_core_plane(stroke, params) else {
+        return (0..p.len())
+            .map(|i| draw_cut_inward_dir(stroke, params, i))
+            .collect();
+    };
+    // The normal's side as `build_core_band` pins it.
+    let skin = p.iter().fold([0.0; 3], |a, s| add(a, s.normal));
+    if norm(skin) > 0.25 * p.len() as f64 && dot(n, skin) < 0.0 {
+        n = neg(n);
+    }
+    (0..p.len())
+        .map(|i| {
+            if params.through_all {
+                neg(n)
+            } else {
+                let inward = draw_cut_core_inward(stroke, params, n, c, i);
+                draw_cut_band_dir(inward, n, params.angle_deg)
+            }
+        })
+        .collect()
+}
+
+/// A finished line's surface, asked about by how far along the line (`s`)
+/// and how far into the part along the surface (`w`) a point of it is
+/// (the reference's `draw_cut_surface_*`).
+#[derive(Clone, Debug)]
+pub struct DrawnSurface {
+    stroke: DrawCutStroke,
+    params: DrawCutParams,
+    arcs: Vec<f64>,
+    rulings: Vec<V>,
+}
+
+/// Where a point is on a drawn surface ([`DrawnSurface::project`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OnDrawn {
+    /// How far along the line, in mm.
+    pub s: f64,
+    /// How far from the line along the surface, into the part.
+    pub w: f64,
+    /// How far off the surface's rulings the point is.
+    pub off: f64,
+}
+
+impl DrawnSurface {
+    /// None for a line that cannot be cut along.
+    pub fn new(stroke: &DrawCutStroke, params: &DrawCutParams) -> Option<Self> {
+        let arcs = path_arc_table(stroke);
+        (stroke.valid() && arcs.len() > 1).then(|| Self {
+            rulings: surface_rulings(stroke, params),
+            stroke: stroke.clone(),
+            params: params.clone(),
+            arcs,
+        })
+    }
+
+    /// The line's length.
+    pub fn length(&self) -> f64 {
+        self.arcs.last().copied().unwrap_or(0.0)
+    }
+
+    /// The line's point at `s`, the ruling and the tangent there
+    /// (`surface_frame_pieces`).
+    fn pieces(&self, s: f64) -> (V, V, V) {
+        let p = self.stroke.path();
+        let n = p.len();
+        let (span, t) = locate_arc(&self.stroke, &self.arcs, s);
+        let (i, j) = (span % n, (span + 1) % n);
+        let mix = |a: V, b: V| add(mul(a, 1.0 - t), mul(b, t));
+        (
+            mix(p[i].pos, p[j].pos),
+            unit(mix(self.rulings[i], self.rulings[j]), self.rulings[i]),
+            unit(
+                mix(self.stroke.tangent(i), self.stroke.tangent(j)),
+                self.stroke.tangent(i),
+            ),
+        )
+    }
+
+    /// `draw_cut_surface_point`.
+    pub fn point(&self, s: f64, w: f64) -> V {
+        let (pos, dir, _) = self.pieces(s);
+        add(pos, mul(dir, w))
+    }
+
+    /// The surface's normal at `s`, on the side of the line's outward
+    /// binormal there (`draw_cut_surface_normal`): the same all along a
+    /// ruling.
+    pub fn normal(&self, s: f64) -> V {
+        let (_, dir, tangent) = self.pieces(s);
+        let (span, t) = locate_arc(&self.stroke, &self.arcs, s);
+        let near = if t < 0.5 { span } else { span + 1 } % self.stroke.path().len();
+        let side = self.stroke.binormal(near);
+        let normal = cross(tangent, dir);
+        if norm(normal) < 1e-9 {
+            return side;
+        }
+        let normal = unit(normal, side);
+        if dot(normal, side) < 0.0 {
+            neg(normal)
+        } else {
+            normal
+        }
+    }
+
+    /// The nearest place on the surface to `p`
+    /// (`draw_cut_surface_project`): the nearest ruling, looked for finer
+    /// in the spans beside the nearest sample.
+    pub fn project(&self, p: V) -> OnDrawn {
+        let path = self.stroke.path();
+        let n = path.len();
+        let off = |pos: V, dir: V| {
+            let v = sub(p, pos);
+            let w = dot(v, dir);
+            (norm(sub(v, mul(dir, w))), w)
+        };
+        let mut best = OnDrawn {
+            s: 0.0,
+            w: 0.0,
+            off: f64::INFINITY,
+        };
+        let mut nearest = 0;
+        for (i, sample) in path.iter().enumerate() {
+            let (far, w) = off(sample.pos, self.rulings[i]);
+            if far < best.off {
+                best = OnDrawn {
+                    s: self.arcs[i],
+                    w,
+                    off: far,
+                };
+                nearest = i;
+            }
+        }
+        let spans = self.arcs.len() - 1;
+        let around = if self.stroke.is_closed() {
+            [(nearest + n - 1) % n, nearest % spans]
+        } else {
+            [nearest.saturating_sub(1), nearest.min(spans - 1)]
+        };
+        for span in around {
+            let (from, to) = (self.arcs[span], self.arcs[span + 1]);
+            for k in 0..=8 {
+                let s = from + (to - from) * f64::from(k) / 8.0;
+                let (pos, dir, _) = self.pieces(s);
+                let (far, w) = off(pos, dir);
+                if far < best.off {
+                    best = OnDrawn { s, w, off: far };
+                }
+            }
+        }
+        best
+    }
+
+    /// Whether a place on the surface is `margin` clear of its edges, the
+    /// surface going `reach` into the part (`draw_cut_surface_contains`).
+    pub fn contains(&self, at: OnDrawn, margin: f64, reach: f64) -> bool {
+        let margin = margin.max(0.0);
+        let out = self
+            .params
+            .extension_clearance
+            .iter()
+            .fold(self.params.extension.max(0.0), |a, c| a.min(c.max(0.0)));
+        let (low, high) = (-out + margin, reach.max(0.0) - margin);
+        if low > high || at.w < low || at.w > high {
+            return false;
+        }
+        self.stroke.is_closed() || (at.s >= margin && at.s <= self.length() - margin)
     }
 }
 
