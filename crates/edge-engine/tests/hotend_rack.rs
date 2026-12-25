@@ -1,5 +1,6 @@
 //! Plates sliced whole for the Bambu Lab H3C, whose rack hotends count as
-//! extruders: every filament keeps a hotend.
+//! extruders: every filament keeps a hotend, and stays in it as it was
+//! pulled back.
 
 use std::path::{Path, PathBuf};
 
@@ -13,13 +14,19 @@ fn reference(path: &str) -> PathBuf {
         .join(path)
 }
 
-fn h3c() -> Chosen {
+fn chosen(printer: &str) -> Chosen {
     let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
-    let filament = preset(Kind::Filament, "Bambu PLA Basic @BBL H3C");
+    let filament = preset(Kind::Filament, &format!("Bambu PLA Basic @BBL {printer}"));
     Chosen {
-        machine: Some(preset(Kind::Machine, "Bambu Lab H3C 0.4 nozzle")),
-        process: Some(preset(Kind::Process, "0.20mm Standard @BBL H3C")),
+        machine: Some(preset(
+            Kind::Machine,
+            &format!("Bambu Lab {printer} 0.4 nozzle"),
+        )),
+        process: Some(preset(
+            Kind::Process,
+            &format!("0.20mm Standard @BBL {printer}"),
+        )),
         filaments: vec![filament.clone(), filament],
     }
 }
@@ -27,6 +34,10 @@ fn h3c() -> Chosen {
 /// Two blocks 1 mm high, parts of one object, in filaments 1 and `other`,
 /// sliced with `settings` over the presets.
 fn sliced(other: usize, settings: &str) -> Result<(String, Vec<String>), String> {
+    sliced_on("H3C", other, settings)
+}
+
+fn sliced_on(printer: &str, other: usize, settings: &str) -> Result<(String, Vec<String>), String> {
     let dir = tempfile::tempdir().unwrap();
     let soup = [120.0, 150.0]
         .into_iter()
@@ -50,7 +61,7 @@ fn sliced(other: usize, settings: &str) -> Result<(String, Vec<String>), String>
         settings: Settings::from_json(settings).unwrap(),
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(model.place(None).unwrap(), &h3c(), &overrides)
+    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen(printer), &overrides)
         .map_err(|error| error.to_string())?;
     let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
     let notes = sliced.remarks.iter().chain(sliced.notes()).cloned();
@@ -227,4 +238,114 @@ fn an_idle_hotend_cools_in_the_rack_and_is_heated_ahead() {
     }
     assert!(cooled.iter().all(|times| *times > 1), "{cooled:?}");
     assert!(heated.iter().all(|times| *times > 1), "{heated:?}");
+}
+
+/// The number behind `letter` in a line's words.
+fn word(line: &str, letter: char) -> Option<f64> {
+    let line = line.split(';').next()?;
+    line.split_whitespace()
+        .find_map(|word| word.strip_prefix(letter)?.parse().ok())
+}
+
+/// Of each change after the start: the filament it goes to, how far the
+/// printer is told that one is pulled back, and what is pushed on in all
+/// before the first line is laid with it.
+fn given_back(gcode: &str) -> Vec<(usize, f64, f64)> {
+    let mut changes: Vec<(usize, f64, f64)> = Vec::new();
+    let (mut to, mut open) = (None, false);
+    let printed = gcode.split_once("; MACHINE_START_GCODE_END").unwrap().1;
+    let printed = printed.split("; MACHINE_END_GCODE_START").next().unwrap();
+    for line in printed.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("M620 S")
+            && let Some((filament, _)) = rest.split_once('A')
+        {
+            to = filament.parse::<usize>().ok();
+        } else if line.starts_with("M983.3 ")
+            && let Some(to) = to.take()
+        {
+            changes.push((to, word(line, 'R').unwrap(), 0.0));
+            open = true;
+        } else if open && line.starts_with("G1 ") {
+            match (word(line, 'E'), word(line, 'X').or(word(line, 'Y'))) {
+                (Some(length), Some(_)) if length > 0.0 => open = false,
+                (Some(length), _) => changes.last_mut().unwrap().2 += length,
+                _ => {}
+            }
+        }
+    }
+    changes
+}
+
+/// After a change the filament is pushed on by what its own path was left
+/// pulled back by: its hotend on the H3C, its extruder on the H2D, over the
+/// prime tower as without one. It was by the outgoing filament's length.
+/// The printer is told the same length.
+#[test]
+fn a_change_gives_back_what_the_filaments_own_path_was_pulled_back_by() {
+    for (printer, map) in [
+        ("H3C", ["1", "1"]),
+        ("H2D", ["1", "2"]),
+        ("H2D", ["2", "2"]),
+    ] {
+        for tower in [0, 1] {
+            let mode = if printer == "H3C" {
+                "Auto For Flush"
+            } else {
+                "Manual"
+            };
+            let settings = format!(
+                r#"{{"enable_prime_tower": "{tower}", "filament_map_mode": "{mode}",
+                    "filament_map": ["{}", "{}"],
+                    "filament_retract_length_toolchange": ["nil", "5"],
+                    "filament_retract_restart_extra_toolchange": ["nil", "0.3"]}}"#,
+                map[0], map[1],
+            );
+            let (gcode, _) = sliced_on(printer, 2, &settings).unwrap();
+            let changes = given_back(&gcode);
+            assert!(changes.len() > 3, "{printer} {map:?} {tower}: {changes:?}");
+            let shared = map == ["2", "2"];
+            let mut loaded = 1 - changes[0].0;
+            for (number, &(to, told, pushed)) in changes.iter().enumerate() {
+                assert_ne!(to, loaded, "{changes:?}");
+                // In one path the outgoing filament's, else its own; nothing
+                // on a path's first use but what the way there pulls back.
+                let of = if shared { loaded } else { to };
+                let wanted = [(2.0, 2.0), (5.0, 5.3)][of];
+                let wanted = if number == 0 && !shared {
+                    (0.0, 0.0)
+                } else {
+                    wanted
+                };
+                assert!(
+                    (told - wanted.0).abs() < 1e-3,
+                    "{printer} {map:?} {tower}: {changes:?}"
+                );
+                // `pushed` nets the way's own retraction out.
+                assert!(
+                    (pushed - wanted.1).abs() < 1e-3,
+                    "{printer} {map:?} {tower}: {changes:?}"
+                );
+                loaded = to;
+            }
+        }
+    }
+}
+
+/// A change G-code that says one length at every change, as projects saved
+/// with an older one have it, gets that one back over the tower.
+#[test]
+fn a_change_gcode_that_reports_a_fixed_length_gets_that_back() {
+    let settings = r#"{"filament_map_mode": "Manual", "filament_map": ["1", "2"],
+        "enable_prime_tower": "1",
+        "change_filament_gcode": "M620 S[next_filament_id]A\nT[next_filament_id]\nM983.3 F1 A0.4 R{retract_length_toolchange[0]}\nM621 S[next_filament_id]A"}"#;
+    let (gcode, _) = sliced_on("H2D", 2, settings).unwrap();
+    let changes = given_back(&gcode);
+    assert!(changes.len() > 3, "{changes:?}");
+    for (_, told, pushed) in &changes {
+        assert!(
+            (told - 2.0).abs() < 1e-3 && (pushed - 2.0).abs() < 1e-3,
+            "{changes:?}"
+        );
+    }
 }

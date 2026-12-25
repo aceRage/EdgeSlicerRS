@@ -1043,6 +1043,9 @@ fn pass(
     } else {
         Vec::new()
     };
+    let paths =
+        (plate.nozzles.as_ref()).and_then(|map| two_nozzles::Paths::new(settings, map, &used));
+    let shelves = (paths.as_ref()).map_or(settings.len(), two_nozzles::Paths::count);
     let mut writer = Writer {
         out: Vec::new(),
         all: settings,
@@ -1056,7 +1059,8 @@ fn pass(
             // lift before the first layer rises from there.
             z: settings[first].z_offset,
             tool: first,
-            parked: vec![(false, 0.0, 0.0); settings.len()],
+            parked: vec![Pulled::default(); shelves],
+            paths,
             held: two_nozzles::Held::new(),
             used: vec![(0.0, 0.0); settings.len()],
             apart: vec![(0.0, 0.0); settings.len()],
@@ -2526,6 +2530,23 @@ impl<'a> Laid<'a> {
     }
 }
 
+/// How far a filament put away is pulled back (Extruder.hpp `Retraction`).
+#[derive(Clone, Copy, Debug, Default)]
+struct Pulled {
+    back: bool,
+    length: f64,
+    /// How much more than that is pushed on with it, and whether that is a
+    /// change's.
+    extra: f64,
+    of_change: bool,
+}
+
+impl Pulled {
+    fn in_all(self) -> f64 {
+        if self.back { self.length } else { 0.0 }
+    }
+}
+
 /// Where the machine stands as the text is written. Kept apart so a layer
 /// can be laid out once to see how long it takes and then again, slower.
 #[derive(Clone, Debug, Default)]
@@ -2596,12 +2617,13 @@ struct State {
     /// Whether the fill line being laid has its short moves thinned
     /// (`small_area.rs`).
     short_lines: bool,
-    /// The tool in use, and what was left retracted in each tool put away.
     tool: usize,
-    /// (the extra to push back with it last).
-    parked: Vec<(bool, f64, f64)>,
-    /// On a printer of two nozzles, what each nozzle holds and how far
-    /// each extruder's filament was left retracted (`two_nozzles`).
+    /// How far the filament of each tool put away was left pulled back, or
+    /// that of each path where there are `paths`.
+    parked: Vec<Pulled>,
+    paths: Option<two_nozzles::Paths>,
+    /// On a printer of two nozzles, what each nozzle holds
+    /// (`two_nozzles`).
     held: two_nozzles::Held,
     tool_changes: usize,
     /// The top of the highest layer begun so far, which a printer's
@@ -2631,6 +2653,8 @@ struct State {
     /// after a change of filament `retract_restart_extra_toolchange`),
     /// less where it is below zero.
     restart_extra: f64,
+    /// `restart_extra` is a change's, not yet pushed on.
+    extra_of_change: bool,
     /// The retraction is one a template says it left (`e_retracted`),
     /// which may be less than the next travel wants.
     retraction_set: bool,
@@ -2976,7 +3000,13 @@ impl Writer<'_> {
             self.spend(back / speed);
         }
         self.pull_to(least)?;
-        self.state.blocks.start_retracted = self.pulled();
+        // After a change of filament, with the extra it asks for: that is
+        // how far back the block has to end (`toolchange_restart_extra`).
+        self.state.blocks.start_extra = match self.state.extra_of_change {
+            true => self.state.restart_extra,
+            false => 0.0,
+        };
+        self.state.blocks.start_retracted = self.pulled() + self.state.blocks.start_extra;
         self.state.blocks.start_height = self.head_height();
         Ok(())
     }
@@ -3033,7 +3063,8 @@ impl Writer<'_> {
             return Ok(());
         }
         let change = self.change_retraction();
-        if self.state.blocks.start_retracted + 1e-4 < change {
+        let before = self.state.blocks.start_retracted - self.state.blocks.start_extra;
+        if before + 1e-4 < change {
             self.retract(false)?;
         } else {
             self.retract_for_change(change)?;
@@ -3709,14 +3740,13 @@ impl Writer<'_> {
             (Some(_), Some(_)) => self.state.layer as i64,
             (_, layer) => layer.map_or(-1, |layer| layer as i64),
         };
-        // How far the incoming extruder's filament is retracted, as the
-        // change G-code tells the printer (`M620.10 R`, `M983.3 R`).
-        let incoming = match nozzles {
-            Some(map) => {
-                let outgoing = self.state.retracted_length;
-                self.state.held.swap_retraction(map, old, to, outgoing)
-            }
-            None => 0.0,
+        // How far the incoming filament is pulled back, as the change G-code
+        // tells the printer (`M620.10 R`, `M983.3 R`): what is pushed on
+        // after the change (GCode.cpp `incoming_extruder_retracted_length`).
+        let incoming = match (&self.state.paths, old) {
+            (Some(paths), Some(from)) if paths.of(from) == paths.of(to) => self.pulled(),
+            (Some(paths), _) => self.state.parked[paths.of(to)].in_all(),
+            (None, _) => 0.0,
         };
         let v = &mut self.variables;
         v.set("new_extruder_retracted_length", Value::Float(incoming));
@@ -4291,7 +4321,7 @@ impl Writer<'_> {
                 self.state.retracted = true;
                 self.state.retracted_length = length;
             }
-            self.state.restart_extra = s.retract_restart_extra_toolchange;
+            self.owe_change_extra();
         }
         if let Some(template) = &s.filament_end_gcode {
             // Told which filament it ends (GCode.cpp `set_extruder`).
@@ -4321,7 +4351,7 @@ impl Writer<'_> {
         // the filament taken up (Extruder.cpp `m_share_retracted`, with
         // `single_extruder_multi_material`), so the new filament is
         // pushed on by as much as the change pulled back.
-        if !s.single_nozzle {
+        if self.state.paths.is_some() || !s.single_nozzle {
             self.park(from, to);
         }
         self.state.blocks.give_back = 0.0;
@@ -9596,10 +9626,27 @@ impl Writer<'_> {
 
     /// How far the filament is pulled back before a change of tool.
     fn change_retraction(&self) -> f64 {
-        match self.settings.firmware_retraction {
-            Some(_) => 1.0,
-            None => self.settings.retract_length_toolchange,
+        match (self.settings.firmware_retraction, self.change_in_path()) {
+            (Some(_), _) => 1.0,
+            (None, Some([length, _])) => length,
+            (None, None) => self.settings.retract_length_toolchange,
         }
+    }
+
+    /// The length and the extra the filament in use is changed with in
+    /// place of its own.
+    fn change_in_path(&self) -> Option<[f64; 2]> {
+        (self.state.paths.as_ref())?.change(self.state.tool)
+    }
+
+    /// What is pushed on more after the change of filament being made.
+    fn owe_change_extra(&mut self) {
+        let extra = match self.change_in_path() {
+            Some([_, extra]) => extra,
+            None => self.settings.retract_restart_extra_toolchange,
+        };
+        self.state.restart_extra = extra;
+        self.state.extra_of_change = extra != 0.0;
     }
 
     /// Pulls the filament back by `length` mm where the head stands, or
@@ -9655,7 +9702,11 @@ impl Writer<'_> {
             if more > 1e-4 {
                 self.pull_back(more)?;
                 self.state.retracted_length = total;
-                self.state.restart_extra = s.retract_restart_extra;
+                // A change's own is kept until it is pushed on
+                // (Extruder.cpp `store_restart_extra`).
+                if !self.state.extra_of_change {
+                    self.state.restart_extra = s.retract_restart_extra;
+                }
             }
         }
         if self.state.retracted || !self.state.primed || total <= 0.0 {
@@ -9865,6 +9916,7 @@ impl Writer<'_> {
             self.state.retraction_set = false;
             self.state.retracted_length = 0.0;
             self.state.restart_extra = 0.0;
+            self.state.extra_of_change = false;
         }
         if self.state.retracted {
             let speed = if s.deretraction_speed > 0.0 {
@@ -9877,6 +9929,7 @@ impl Writer<'_> {
             // Whatever this tool's filament was last pulled back by, and
             // the extra asked for (Extruder.cpp `unretract`).
             let extra = std::mem::take(&mut self.state.restart_extra);
+            self.state.extra_of_change = false;
             let length = self.state.retracted_length + extra;
             writeln!(self.out, "G1 E{length:.5}{feed_word}")?;
             self.state.retracted = false;
@@ -9895,11 +9948,24 @@ impl Writer<'_> {
     }
 
     /// Leaves filament `from` pulled back as it is and takes up `to` as it
-    /// was left.
+    /// was left, or as its path was.
     fn park(&mut self, from: usize, to: usize) {
         let state = &mut self.state;
-        state.parked[from] = (state.retracted, state.retracted_length, state.restart_extra);
-        (state.retracted, state.retracted_length, state.restart_extra) = state.parked[to];
+        let (from, to) = match &state.paths {
+            Some(paths) => (paths.of(from), paths.of(to)),
+            None => (from, to),
+        };
+        state.parked[from] = Pulled {
+            back: state.retracted,
+            length: state.retracted_length,
+            extra: state.restart_extra,
+            of_change: state.extra_of_change,
+        };
+        let taken = state.parked[to];
+        state.retracted = taken.back;
+        state.retracted_length = taken.length;
+        state.restart_extra = taken.extra;
+        state.extra_of_change = taken.of_change;
     }
 
     /// Makes `speed` (mm/s) the feedrate of the move about to be written.

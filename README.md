@@ -2199,7 +2199,12 @@ Known gap: typed settings (values are text until a stage needs them).
     heat and select the new tool, and push its filament back as far as it
     was pulled when last put away (on a printer of one nozzle, as far as
     the change pulled it back: the one retraction is shared, Extruder.cpp
-    `m_share_retracted`). The change's retraction is one, the wipe within
+    `m_share_retracted`; on a Bambu Lab printer with several filament paths
+    the filaments of one path share it, a hotend on the H3C and P3C, an
+    extruder on the H2D, H2C and X2D: `track_retraction_per_path`, as the
+    reference does since C++ #1649 and #1652, where the change G-code tells
+    the printer the same length, `new_extruder_retracted_length`). The
+    change's retraction is one, the wipe within
     it (`retract_for_toolchange`), which `prime_tower_wipe_speed` and
     `prime_tower_wipe_distance` give a speed and a length of its own, with
     or without a tower. Where the tool is changed over the

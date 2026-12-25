@@ -570,6 +570,11 @@ pub struct PrintSettings {
     pub change_filament_gcode: Option<String>,
     /// How far a filament is pulled back when its tool is put away.
     pub retract_length_toolchange: f64,
+    /// For PVA where rack hotends count as extruders: the printer's own
+    /// `retract_length_toolchange` and `retract_restart_extra_toolchange`,
+    /// which it is changed with in a hotend it shares
+    /// ([`crate::two_nozzles::Paths`]).
+    pub change_in_shared_hotend: Option<[f64; 2]>,
     /// The firmware pulls the filament back and gives it back by itself
     /// (`use_firmware_retraction`): the two commands for it.
     pub firmware_retraction: Option<[&'static str; 2]>,
@@ -1036,6 +1041,7 @@ impl Default for PrintSettings {
             filament_end_gcode: None,
             change_filament_gcode: None,
             retract_length_toolchange: 10.0,
+            change_in_shared_hotend: None,
             firmware_retraction: None,
             standby_temperature_delta: None,
             idle_temperature: None,
@@ -2231,6 +2237,29 @@ impl PrintSettings {
                 "retract_length_toolchange",
                 defaults.retract_length_toolchange,
             )?,
+            change_in_shared_hotend: {
+                let kind = (settings.texts("filament_type"))
+                    .and_then(|kinds| kinds.get(index).or(kinds.last()));
+                let printers = |key: &str, default: f64| -> Result<f64, ConfigError> {
+                    let list = listed.floats(key)?.unwrap_or_default();
+                    Ok(list
+                        .get(index)
+                        .or(list.last())
+                        .copied()
+                        .flatten()
+                        .unwrap_or(default))
+                };
+                match kind.is_some_and(|kind| kind == "PVA") && settings.hotends_as_extruders()? {
+                    true => Some([
+                        printers(
+                            "retract_length_toolchange",
+                            defaults.retract_length_toolchange,
+                        )?,
+                        printers("retract_restart_extra_toolchange", 0.0)?,
+                    ]),
+                    false => None,
+                }
+            },
             firmware_retraction: match (
                 settings.flag("use_firmware_retraction")?.unwrap_or(false),
                 settings.text("gcode_flavor"),

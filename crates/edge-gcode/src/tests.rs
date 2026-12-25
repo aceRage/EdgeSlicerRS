@@ -7709,6 +7709,66 @@ fn two_nozzles() -> [PrintSettings; 3] {
     [filament(220.0), filament(230.0), filament(240.0)]
 }
 
+/// Which filaments share a retraction: those of one hotend where hotends
+/// count as extruders, else of one extruder, and only where the change G-code
+/// names the length. PVA in a hotend it shares is changed with the printer's
+/// own lengths.
+#[test]
+fn filaments_share_a_retraction_by_their_path() {
+    use crate::two_nozzles::Paths;
+    let settings = two_nozzles();
+    let map = NozzleMap {
+        extruders: vec![1, 2, 1],
+        nozzles: vec![0, 1, 3],
+        ..NozzleMap::default()
+    };
+    let of = |paths: &Paths| [0, 1, 2].map(|filament| paths.of(filament));
+    let paths = Paths::new(&settings, &map, &[0, 1, 2]).unwrap();
+    assert_eq!(of(&paths), [0, 1, 0]);
+    let older = settings.clone().map(|own| PrintSettings {
+        change_filament_gcode: Some("T[next_filament_id]".into()),
+        ..own
+    });
+    assert_eq!(Paths::new(&older, &map, &[0, 1, 2]), None);
+
+    let rack = settings.map(|own| PrintSettings {
+        single_nozzle: true,
+        change_in_shared_hotend: Some([2.0, 0.0]),
+        ..own
+    });
+    let map = NozzleMap {
+        extruders: vec![1; 3],
+        nozzles: vec![4, 1, 4],
+        hotends: true,
+        ..NozzleMap::default()
+    };
+    let paths = Paths::new(&rack, &map, &[0, 1, 2]).unwrap();
+    assert_eq!(of(&paths), [4, 1, 4]);
+    assert_eq!(paths.count(), 5);
+    let change = |paths: &Paths| [0, 1, 2].map(|filament| paths.change(filament));
+    assert_eq!(change(&paths), [Some([2.0, 0.0]), None, Some([2.0, 0.0])]);
+    // The other one in the hotend is not printed with.
+    let alone = Paths::new(&rack, &map, &[0, 1]).unwrap();
+    assert_eq!(change(&alone), [None; 3]);
+
+    let told = |kind: &str, own: &str| {
+        let text = format!(
+            r#"{{"printer_model": "Bambu Lab H3C", "nozzle_diameter": ["0.4"],
+                "handle_hotend_as_extruder": "{own}", "filament_type": ["PLA", "{kind}"],
+                "retract_length_toolchange": ["2"], "retract_restart_extra_toolchange": ["0.1"],
+                "filament_retract_length_toolchange": ["nil", "10"],
+                "filament_retract_restart_extra_toolchange": ["nil", "-2"]}}"#
+        );
+        let settings = edge_config::Settings::from_json(&text).unwrap();
+        let own = PrintSettings::for_filament_from(&settings, 1, None).unwrap();
+        assert_eq!(own.retract_length_toolchange, 10.0);
+        own.change_in_shared_hotend
+    };
+    assert_eq!(told("PVA", "1"), Some([2.0, 0.1]));
+    assert_eq!(told("PLA", "1"), None);
+    assert_eq!(told("PVA", "0"), None);
+}
+
 /// A Bambu Lab printer of two nozzles: the filament the start G-code
 /// loaded is taken up without the change G-code; a change onto the other
 /// nozzle flushes what that nozzle still holds (nothing the first time),

@@ -322,7 +322,7 @@ impl Writer<'_> {
                 self.state.retracted = true;
                 self.state.retracted_length = length;
             }
-            self.state.restart_extra = s.retract_restart_extra_toolchange;
+            self.owe_change_extra();
         }
         self.out.extend_from_slice(crate::CHANGE_MARK);
         writeln!(self.out, "T{to} S{:.0}", self.temperature(to, layer == 0))?;
@@ -451,6 +451,15 @@ impl Writer<'_> {
             self.nozzle_photo(z, Some(to), false)?;
             self.inserted_photo();
         }
+        // The filament to push on is the one in the new path, not the one
+        // just put away in the old: the way to the tower pulls it back too,
+        // where the change left it as it was (GCode.cpp `append_tcr`,
+        // `retraction_per_path`).
+        let by_path = self.state.paths.is_some();
+        if by_path {
+            self.park(from, to);
+            self.state.wipe_path.clear();
+        }
         // To where the purge starts, and the filament pushed back
         // ("Move to start pos", `unretract`).
         self.settings = &self.all[to];
@@ -463,11 +472,11 @@ impl Writer<'_> {
         } else {
             self.push_on(visit, to)?;
         }
-        // Each nozzle keeps its own filament's retraction: the reference
-        // takes the new filament's up only after the travel and the push
-        // back, which are the outgoing one's (`append_tcr` asks the writer
-        // for the tool command last).
-        if !s.single_nozzle {
+        // Where the change G-code does not tell the printer how far the
+        // incoming filament is pulled back, the travel and the push back are
+        // the outgoing one's, as such a change G-code has it, and the new
+        // filament's is taken up after them.
+        if !by_path && !s.single_nozzle {
             self.park(from, to);
         }
         Ok(())

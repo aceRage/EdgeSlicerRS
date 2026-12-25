@@ -196,20 +196,77 @@ pub(crate) fn rack_change(map: &NozzleMap, from: usize, to: usize) -> bool {
     map.extruder(from) == map.extruder(to) && nozzle_of(map, from) != nozzle_of(map, to)
 }
 
+/// The filament paths of a Bambu Lab printer with several (GCode.cpp
+/// `track_retraction_per_path`, Bambu Studio's
+/// `Extruder::retracted_slot_id`): a rack's hotends where they count as
+/// extruders (H3C, P3C), else the extruders (H2D, H2C, X2D; the nozzles of
+/// the H2C's rack are all on its right one). The filaments of one path share
+/// a retraction, and what a change pushes on again is what the incoming
+/// filament's path was left pulled back by: nothing on its first use.
+///
+/// Only where the change G-code tells the printer the same length
+/// (`new_extruder_retracted_length`). A project saved with an older one,
+/// which says `retract_length_toolchange` at every change, keeps what that
+/// was made for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Paths {
+    of: Vec<usize>,
+    /// Per filament, the length and the extra it is changed with in place of
+    /// its own: PVA's own are for a hotend that keeps it. In one it shares it
+    /// is unloaded at every change, and its shorter restart would be missing
+    /// on the next filament (Bambu Studio's
+    /// `Extruder::filament_toolchange_override`).
+    change: Vec<Option<[f64; 2]>>,
+}
+
+impl Paths {
+    /// Of the filaments `used` on a plate grouped as `map` has it.
+    pub(crate) fn new(all: &[PrintSettings], map: &NozzleMap, used: &[usize]) -> Option<Self> {
+        let first = all.first()?;
+        let told = (first.change_filament_gcode.as_ref())
+            .is_some_and(|code| code.contains("new_extruder_retracted_length"));
+        if !told || (map.hotends && !first.single_nozzle) {
+            return None;
+        }
+        let of: Vec<usize> = (0..all.len())
+            .map(|filament| match map.hotends {
+                true => map.nozzle(filament),
+                false => map.extruder(filament),
+            })
+            .collect();
+        let sharing = |path: usize| used.iter().filter(|other| of[**other] == path).count() > 1;
+        let change = (all.iter().zip(&of))
+            .map(|(own, path)| {
+                (own.change_in_shared_hotend).filter(|_| map.hotends && sharing(*path))
+            })
+            .collect();
+        Some(Self { of, change })
+    }
+
+    pub(crate) fn of(&self, filament: usize) -> usize {
+        self.of.get(filament).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn change(&self, filament: usize) -> Option<[f64; 2]> {
+        self.change.get(filament).copied().flatten()
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.of.iter().max().map_or(0, |last| last + 1)
+    }
+}
+
 /// What a change between filaments on a printer of several nozzles keeps
-/// track of: the filament each nozzle holds, and how far each extruder's
-/// filament was left retracted when it was put away.
+/// track of: the filament each nozzle holds.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Held {
     filament: Vec<Option<usize>>,
-    retracted: Vec<f64>,
 }
 
 impl Held {
     pub(crate) fn new() -> Self {
         Self {
             filament: vec![None; 2],
-            retracted: vec![0.0; 2],
         }
     }
 
@@ -254,26 +311,6 @@ impl Held {
             Some(held) if held != to => flush_volume(s, map, held, to),
             _ => 0.0,
         })
-    }
-
-    /// How far the incoming extruder's filament is retracted, the
-    /// outgoing extruder's left at `outgoing` (GCode.cpp
-    /// `incoming_extruder_retracted_length`, Bambu Studio's
-    /// `get_extruder_retracted_length`): one state to an extruder, shared
-    /// by its filaments, 0 before its first use.
-    pub(crate) fn swap_retraction(
-        &mut self,
-        map: &NozzleMap,
-        from: Option<usize>,
-        to: usize,
-        outgoing: f64,
-    ) -> f64 {
-        if let Some(from) = from
-            && let Some(slot) = self.retracted.get_mut(map.extruder(from))
-        {
-            *slot = outgoing;
-        }
-        self.retracted.get(map.extruder(to)).copied().unwrap_or(0.0)
     }
 }
 

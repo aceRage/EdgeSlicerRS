@@ -145,6 +145,8 @@ pub(crate) struct Neutral {
     /// How far back the filament was as the block in hand started, and how
     /// high the head was, where known.
     pub start_retracted: f64,
+    /// Of that, a change's extra still to be pushed on.
+    pub start_extra: f64,
     pub start_height: Option<f64>,
     /// What the last block pulled back beyond the travel's retraction, to
     /// be pushed on again before the next starts.
