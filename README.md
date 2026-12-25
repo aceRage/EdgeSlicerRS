@@ -579,7 +579,8 @@ Working:
 - Walls over air (`extra_perimeters_on_overhangs`): where the fill of a
   layer hangs over nothing and cannot be bridged, it is covered with
   lines that start from what holds it up and work inward, each against
-  the one before, laid as overhang walls ahead of the island's loops. A
+  the one before, laid as overhang walls ahead of the island's loops and
+  slowed as such. A
   port of the reference's `generate_extra_perimeters_over_overhangs`.
 - Bridges beside another region (`edge_engine`'s `neighbours`): a bridge
   that is a colour or a part of its own takes a strip of each region it
@@ -2186,7 +2187,8 @@ Known gap: typed settings (values are text until a stage needs them).
   `min_skirt_length` of filament asks for if that is more, begun on the
   first layer where the `skirt_start_angle` of the object it goes round
   says (of several, or of all, the first on the plate), and up to the
-  top of the print as a wall against draughts with `draft_shield`; and a
+  top of the print as a wall against draughts with `draft_shield` (at
+  `support_speed` above the first layer where `skirt_speed` is 0); and a
   brim round
   each part, in its holes or both, of the width asked for or, with
   `brim_type` `auto_brim` (the default), round the outside as wide as the
@@ -2836,7 +2838,8 @@ Known gap: typed settings (values are text until a stage needs them).
     the first layer and `prime_tower_acceleration` above it, or
     `default_acceleration` where that is 0. A tower whose saved place no
     longer fits it is moved onto the bed as the reference's command line
-    moves it (`estimate_wipe_tower_polygon`), and said in a note.
+    moves it (`estimate_wipe_tower_polygon`; by the first layer the
+    project states, not one raised for its nozzle), and said in a note.
 - Printer profiles: the machine's start, end and layer-change G-code and the
   filament's start and end G-code are expanded from their templates, with
   every filament-level retraction override applied

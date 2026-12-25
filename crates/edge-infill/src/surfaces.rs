@@ -1073,6 +1073,31 @@ pub struct Anchoring {
     pub align_to_model: bool,
 }
 
+/// Makes a layer's sparse fill solid (`extra_solid_infills`, PrintObject.cpp
+/// `discover_horizontal_shells`), one area with the solid fill it meets, as
+/// that of a shell beside a leaning wall: `process_external_surfaces` takes
+/// a layer's solid fill as one (LayerRegion.cpp, `union_ex` of its
+/// `stInternalSolid`), so no strip of its own is laid along the seam.
+pub fn make_solid(layer: &mut Vec<Surface>) -> Result<(), ClipError> {
+    let kind = SurfaceKind::InternalSolid;
+    let meets = layer.iter().any(|surface| surface.kind == kind);
+    for surface in layer.iter_mut() {
+        if surface.kind == SurfaceKind::Sparse {
+            surface.kind = kind;
+        }
+    }
+    if meets {
+        let solid: Vec<ExPolygon> = (layer.iter())
+            .filter(|surface| surface.kind == kind)
+            .map(|surface| surface.area.clone())
+            .collect();
+        layer.retain(|surface| surface.kind != kind);
+        let whole = edge_clip::union_ex(&solid)?;
+        layer.extend(whole.into_iter().map(|area| Surface::new(kind, area)));
+    }
+    Ok(())
+}
+
 /// Grows each layer's bridges, bottoms and tops into the fill beside
 /// them, and gives every bridge the direction that carries it from
 /// support to support (`LayerRegion::process_external_surfaces`). The
@@ -1743,6 +1768,32 @@ mod tests {
         // The second bridge layer is over what is a bridge alone.
         assert_eq!(areas(Landing::Nowhere, 0.0, 0.0, true)[2], 200.0);
         assert_eq!(areas(Landing::Everywhere, 0.0, 0.0, true)[2], 0.0);
+    }
+
+    #[test]
+    fn sparse_fill_made_solid_is_one_with_the_shell_beside_it() {
+        let of = |kind, area: Vec<ExPolygon>| Surface::new(kind, area[0].clone());
+        // A shell 3 mm wide along the fill, a face beside it, and fill apart.
+        let mut layer = vec![
+            of(InternalSolid, block(0.0, 0.0, 3.0, 20.0)),
+            of(Top, block(20.0, 0.0, 25.0, 20.0)),
+            of(Sparse, block(3.0, 0.0, 20.0, 20.0)),
+            of(Sparse, block(40.0, 0.0, 50.0, 20.0)),
+        ];
+        make_solid(&mut layer).unwrap();
+        let mut found: Vec<(SurfaceKind, f64)> = (layer.iter())
+            .map(|surface| (surface.kind, surface.area.area_mm2().round()))
+            .collect();
+        found.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(
+            found,
+            [(Top, 100.0), (InternalSolid, 200.0), (InternalSolid, 400.0)]
+        );
+        // With no shell to meet, only the kind changes.
+        let mut layer = vec![of(Sparse, block(0.0, 0.0, 3.0, 20.0))];
+        let area = layer[0].area.clone();
+        make_solid(&mut layer).unwrap();
+        assert_eq!(layer, [Surface::new(InternalSolid, area)]);
     }
 
     #[test]
