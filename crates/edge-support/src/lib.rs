@@ -74,8 +74,6 @@ pub enum SupportError {
 /// it, which it does not share a height with (SupportMaterial.cpp
 /// `no_overlap_xy_gap`).
 const NEIGHBOUR_GAP: f64 = 0.2;
-/// What of a snug support is narrower than this, in mm, both ways is dropped.
-const SPLINTER: f64 = 0.05;
 /// An overhang that reaches this far from the layer below, in mm, is kept
 /// however thin it is: it sticks out with nothing under its far end.
 const CANTILEVER: f64 = 3.0;
@@ -104,6 +102,56 @@ fn touching(regions: Vec<ExPolygon>, kept: &[ExPolygon]) -> Result<Vec<ExPolygon
         }
     }
     Ok(out)
+}
+
+/// `areas` in one, a hair wider so that those that only touch are too
+/// (ClipperUtils.hpp `union_safety_offset`).
+fn joined(areas: &[ExPolygon]) -> Result<Vec<ExPolygon>, SupportError> {
+    const SAFETY: i64 = 10;
+    Ok(edge_clip::offset(areas, SAFETY, Join::MITER)?)
+}
+
+/// What of `slice` is a top to the reference, `over` it and `under` it
+/// being the layers next to it: not what hangs over nothing too, but for a
+/// crack, less than three walls wide, that is no part of a larger bottom
+/// (PrintObject.cpp `detect_surfaces_type`).
+fn top_of(
+    slice: &[ExPolygon],
+    under: &[ExPolygon],
+    over: &[ExPolygon],
+    wall_width: f64,
+) -> Result<Vec<ExPolygon>, SupportError> {
+    let bare = |other: &[ExPolygon]| {
+        let bare = edge_clip::difference(slice, other)?;
+        edge_clip::opening(&bare, scaled(0.1 * wall_width), Join::MITER)
+    };
+    let small = scaled(1.5 * wall_width);
+    let is_small = |area: &[ExPolygon]| -> Result<bool, SupportError> {
+        Ok(edge_clip::offset(area, -small, Join::MITER)?.is_empty())
+    };
+    let top = bare(over)?;
+    if top.is_empty() {
+        return Ok(top);
+    }
+    let mut bottoms = bare(under)?;
+    for crack in edge_clip::intersection(&top, &bottoms)? {
+        let crack = std::slice::from_ref(&crack);
+        if !is_small(crack)? {
+            continue;
+        }
+        let mut within = false;
+        for bottom in &bottoms {
+            let bottom = std::slice::from_ref(bottom);
+            within |= bottom[0].area_mm2() > crack[0].area_mm2() * 2.0
+                && edge_clip::difference(crack, &joined(bottom)?)?.is_empty()
+                && !is_small(&edge_clip::difference(bottom, crack)?)?;
+        }
+        if !within {
+            let wider = edge_clip::offset(crack, small, Join::MITER)?;
+            bottoms = edge_clip::difference(&bottoms, &wider)?;
+        }
+    }
+    Ok(edge_clip::difference(&top, &bottoms)?)
 }
 
 /// `overhangs` grown by `distance`, off the layer below: half a millimetre
@@ -204,9 +252,9 @@ fn dense_under(
 }
 
 /// Drops overhangs too small to need support (`support_remove_small_overhang`):
-/// groups of overhangs that all but touch, on a layer or the next, and that, taken
-/// together, are under two lines wide and neither a cantilever nor under a
-/// sharp tail.
+/// groups of overhangs that all but touch, whichever of their layers they
+/// are on, and that, taken together, are under two lines wide and neither a
+/// cantilever nor beside a sharp tail.
 ///
 /// A cantilever is one that reaches further than [`CANTILEVER`] from where
 /// it lies along the layer below; a step however long that runs beside a
@@ -226,71 +274,68 @@ fn drop_small(
     beside: impl Fn(usize) -> i64 + Sync,
 ) -> Result<(), SupportError> {
     // Every island, with its layer, extent and a copy grown by a line.
-    let mut islands = Vec::new();
-    for (layer, overhang) in overhangs.iter().enumerate() {
-        for (index, region) in overhang.iter().enumerate() {
-            let grown = edge_clip::offset(
-                std::slice::from_ref(region),
-                scaled(line_width),
-                Join::MITER,
-            )?;
-            islands.push((layer, index, bounds(region), grown));
-        }
-    }
-    let mut group: Vec<usize> = (0..islands.len()).collect();
-    fn root(group: &mut [usize], mut at: usize) -> usize {
-        while group[at] != at {
-            group[at] = group[group[at]];
-            at = group[at];
-        }
-        at
-    }
+    type Island = (usize, usize, [i64; 4], Vec<ExPolygon>);
     let margin = scaled(line_width);
-    let mut from = 0;
-    while from < islands.len() {
-        let layer = islands[from].0;
-        let until = islands[from..]
-            .iter()
-            .position(|island| island.0 != layer)
-            .map_or(islands.len(), |offset| from + offset);
-        let next_until = islands[until..]
-            .iter()
-            .position(|island| island.0 != layer + 1)
-            .map_or(islands.len(), |offset| until + offset);
-        let has_next = until < islands.len() && islands[until].0 == layer + 1;
-        // With those of its own layer, and with the next one's.
-        let last = if has_next { next_until } else { until };
-        for a in from..until {
-            for b in a + 1..last {
-                let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (islands[a].2, islands[b].2);
-                let apart = a0 - margin > b2 + margin
-                    || b0 - margin > a2 + margin
-                    || a1 - margin > b3 + margin
-                    || b1 - margin > a3 + margin;
-                if apart {
-                    continue;
-                }
-                if !edge_clip::intersection(&islands[a].3, &islands[b].3)?.is_empty() {
-                    let (ra, rb) = (root(&mut group, a), root(&mut group, b));
-                    group[ra.max(rb)] = ra.min(rb);
+    let islands: Vec<Island> = (overhangs.par_iter().enumerate())
+        .flat_map_iter(|(layer, overhang)| {
+            (overhang.iter().enumerate()).map(move |(index, region)| {
+                let grown = edge_clip::offset(std::slice::from_ref(region), margin, Join::MITER)?;
+                Ok((layer, index, bounds(region), grown))
+            })
+        })
+        .collect::<Result<_, SupportError>>()?;
+    let apart = |[a0, a1, a2, a3]: [i64; 4], [b0, b1, b2, b3]: [i64; 4]| {
+        a0 - margin > b2 + margin
+            || b0 - margin > a2 + margin
+            || a1 - margin > b3 + margin
+            || b1 - margin > a3 + margin
+    };
+    let extent =
+        |[a, b, c, d]: [i64; 4], [e, f, g, h]: [i64; 4]| [a.min(e), b.min(f), c.max(g), d.max(h)];
+    // A group takes in what lies over any of it, on whichever layer that
+    // is, as long as it goes on without leaving a layer out.
+    struct Group {
+        islands: Vec<usize>,
+        extent: [i64; 4],
+        last: usize,
+    }
+    let mut done: Vec<Group> = Vec::new();
+    let mut open: Vec<Group> = Vec::new();
+    for (at, (layer, _, own, grown)) in islands.iter().enumerate() {
+        let (still, ended): (Vec<_>, Vec<_>) =
+            open.into_iter().partition(|group| group.last + 1 >= *layer);
+        done.extend(ended);
+        open = Vec::with_capacity(still.len() + 1);
+        let mut joined = Group {
+            islands: Vec::new(),
+            extent: *own,
+            last: *layer,
+        };
+        for group in still {
+            let mut joins = false;
+            if !apart(group.extent, *own) {
+                for &other in &group.islands {
+                    let (_, _, theirs, other) = &islands[other];
+                    if !apart(*theirs, *own) && !edge_clip::intersection(other, grown)?.is_empty() {
+                        joins = true;
+                        break;
+                    }
                 }
             }
+            match joins {
+                true => {
+                    joined.extent = extent(joined.extent, group.extent);
+                    joined.islands.extend(group.islands);
+                }
+                false => open.push(group),
+            }
         }
-        from = until;
+        joined.islands.push(at);
+        open.push(joined);
     }
-    // Each group's extent decides for all its islands.
-    let mut extent: Vec<[i64; 4]> = vec![[i64::MAX, i64::MAX, i64::MIN, i64::MIN]; islands.len()];
-    for (index, island) in islands.iter().enumerate() {
-        let at = root(&mut group, index);
-        let [a, b, c, d] = island.2;
-        let [e, f, g, h] = extent[at];
-        extent[at] = [a.min(e), b.min(f), c.max(g), d.max(h)];
-    }
-    let reaches = |island: &(usize, usize, [i64; 4], Vec<ExPolygon>)| {
-        let (layer, index, [min_x, min_y, max_x, max_y], grown) = island;
-        if !edge_clip::intersection(grown, &tails[*layer])?.is_empty() {
-            return Ok(true);
-        }
+    done.append(&mut open);
+    let is_cantilever = |island: &Island| -> Result<bool, SupportError> {
+        let (layer, index, [min_x, min_y, max_x, max_y], _) = island;
         if unscaled(max_x - min_x).hypot(unscaled(max_y - min_y)) <= CANTILEVER {
             return Ok(false);
         }
@@ -315,20 +360,37 @@ fn drop_small(
         Ok((beyond.iter().flat_map(ExPolygon::rings))
             .any(|ring| ring.points.iter().any(|p| corners.contains(p))))
     };
-    let reach: Vec<bool> = (islands.par_iter())
-        .map(reaches)
-        .collect::<Result<_, SupportError>>()?;
-    let mut far = vec![false; islands.len()];
-    for (index, reach) in reach.into_iter().enumerate() {
-        far[root(&mut group, index)] |= reach;
-    }
-    let mut small: Vec<Vec<usize>> = vec![Vec::new(); overhangs.len()];
-    for (index, island) in islands.iter().enumerate() {
-        let at = root(&mut group, index);
-        let [min_x, min_y, max_x, max_y] = extent[at];
+    let is_small = |group: &Group| -> Result<bool, SupportError> {
+        let [min_x, min_y, max_x, max_y] = group.extent;
         let (across, deep) = (unscaled(max_x - min_x), unscaled(max_y - min_y));
-        if across.min(deep) < 2.0 * line_width && !far[at] {
-            small[island.0].push(island.1);
+        if across.min(deep) >= 2.0 * line_width {
+            return Ok(false);
+        }
+        // A tail of any layer it goes through counts for all of it.
+        let first = islands[group.islands.iter().copied().min().unwrap_or(0)].0;
+        for tails in tails[first..=group.last].iter().filter(|t| !t.is_empty()) {
+            for &at in &group.islands {
+                if !edge_clip::intersection(&islands[at].3, tails)?.is_empty() {
+                    return Ok(false);
+                }
+            }
+        }
+        for &at in &group.islands {
+            if is_cantilever(&islands[at])? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let dropped: Vec<bool> = (done.par_iter())
+        .map(is_small)
+        .collect::<Result<_, SupportError>>()?;
+    let mut small: Vec<Vec<usize>> = vec![Vec::new(); overhangs.len()];
+    for (group, dropped) in done.iter().zip(dropped) {
+        if dropped {
+            for &at in &group.islands {
+                small[islands[at].0].push(islands[at].1);
+            }
         }
     }
     for (overhang, dropped) in overhangs.iter_mut().zip(small) {
@@ -1000,6 +1062,8 @@ fn overhangs(job: &Job<'_>) -> Result<(Layers, Layers), SupportError> {
 /// What normal supports come to on a layer.
 #[derive(Default)]
 struct Made {
+    /// Which of the reference's kinds of layer it has, dense or not.
+    has: dense::Has,
     /// All of it.
     area: Vec<ExPolygon>,
     /// Dense layers under what is held up and over the part, by the parts
@@ -1214,13 +1278,18 @@ fn normal(
         }
         above = edge_clip::union_ex(&above)?;
         let foot = index + 1 + gap_below;
-        if settings.interface_bottom_layers > 0
-            && beneath.is_empty()
-            && foot < count
-            && !slices[index].is_empty()
-        {
-            let top = edge_clip::difference(slices[index], slices[index + 1])?;
-            let top = edge_clip::opening(&top, scaled(0.1 * wall_width), Join::MITER)?;
+        // With no dense layers over the part a foot is laid as body.
+        if beneath.is_empty() && foot < count && !slices[index].is_empty() {
+            let top = match index > ground {
+                true => top_of(
+                    slices[index],
+                    slices[index - 1],
+                    slices[index + 1],
+                    wall_width,
+                )?,
+                // The part's first layer is all bottom.
+                false => Vec::new(),
+            };
             let landing = edge_clip::intersection(&top, &above)?;
             if !landing.is_empty() {
                 let wider = edge_clip::offset(&landing, flow.scaled_width(), Join::Square)?;
@@ -1240,16 +1309,7 @@ fn normal(
             Some(beneath) => beneath.clone(),
             None => edge_clip::offset(slices[index], SCALED_EPSILON, Join::MITER)?,
         };
-        let mut clear = edge_clip::difference(&above, &part)?;
-        if settings.snug {
-            // The top of a slope is narrower than a line, and is held up
-            // with what comes under it; what the cut leaves narrower still
-            // carries nothing.
-            clear = edge_clip::intersection(
-                &edge_clip::opening(&clear, scaled(SPLINTER), Join::MITER)?,
-                &clear,
-            )?;
-        }
+        let clear = edge_clip::difference(&above, &part)?;
         let Squared { laid, kept } = outline.even(&clear, &part, true)?;
         columns[index] = laid;
         above = kept;
@@ -1306,10 +1366,10 @@ fn normal(
     let line = settings.flow(layer_height, false)?.scaled_spacing();
     let rounded = |areas: Vec<ExPolygon>, open: f64| -> Result<Vec<ExPolygon>, SupportError> {
         if !settings.snug {
-            return Ok(areas);
+            return joined(&areas);
         }
         let (closed, smoothing) = tree::closed_up(&areas, line, line + scaled(open.max(0.0)))?;
-        outline::fill_notches(&closed, smoothing)
+        smooth::outward(&closed, smoothing)
     };
     // What of each layer is dense, by the parts whose settings it goes by,
     // and what is body.
@@ -1320,12 +1380,28 @@ fn normal(
                 return Ok(Made::default());
             }
             let mut rest = edge_clip::difference(&columns[index], &off[index])?;
+            // Contacts and feet with no dense layers asked for are body, but
+            // no dense layer goes on into them.
+            let mut plain: Vec<ExPolygon> = Vec::new();
+            let mut has = dense::Has::Body;
+            for ((tops, feet), own) in tops.iter().zip(&feet).zip(&claims.settings) {
+                if own.interface_top_layers == 0 {
+                    plain.extend(tops[index].iter().cloned());
+                }
+                if own.interface_bottom_layers == 0 {
+                    plain.extend(feet[index].iter().cloned());
+                }
+                if !feet[index].is_empty() {
+                    has = dense::Has::Dense;
+                } else if !tops[index].is_empty() && has == dense::Has::Body {
+                    has = dense::Has::Contact;
+                }
+            }
             // The contact and the layers just under it are dense, so the
             // part has something even to rest on; the rest is sparse.
             let mut interfaces: Vec<Vec<ExPolygon>> = (tops.iter().zip(&claims.settings))
                 .map(
                     |(tops, own)| match (own.interface_top_layers, settings.snug) {
-                        // With no dense layers asked for it is body.
                         (0, _) => Ok(Vec::new()),
                         (_, true) => edge_clip::intersection(&tops[index], &rest),
                         (_, false) => Ok(tops[index].clone()),
@@ -1335,7 +1411,7 @@ fn normal(
             let mut area = [rest.clone(), interfaces.concat()].concat();
             area.extend(feet.iter().flat_map(|feet| feet[index].iter().cloned()));
             let area = edge_clip::union_ex(&area)?;
-            rest = edge_clip::difference(&rest, &interfaces.concat())?;
+            rest = edge_clip::difference(&rest, &[interfaces.concat(), plain.clone()].concat())?;
             for (interface, (dense, own)) in
                 (interfaces.iter_mut()).zip(dense.iter().zip(&claims.settings))
             {
@@ -1343,13 +1419,14 @@ fn normal(
                 // A snug support's own contact is widened like those above
                 // it where the column goes on up beside it.
                 let from = if settings.snug { index } else { index + 1 };
-                if from >= top {
+                if from >= top || own.interface_top_layers < 2 {
                     continue;
                 }
                 let under: Vec<_> = dense[from..top].iter().flatten().cloned().collect();
                 let near = edge_clip::union_ex(&rounded(under, own.top_gap())?)?;
                 let near = edge_clip::intersection(&near, &rest)?;
                 if !near.is_empty() {
+                    has = dense::Has::Dense;
                     rest = edge_clip::difference(&rest, &near)?;
                     interface.extend(near);
                     *interface = edge_clip::union_ex(interface)?;
@@ -1359,19 +1436,30 @@ fn normal(
             // too, so it comes away from the surface under it cleanly.
             let mut footings: Vec<Vec<ExPolygon>> = Vec::with_capacity(feet.len());
             for (own, feet) in claims.settings.iter().zip(&feet) {
+                if own.interface_bottom_layers == 0 {
+                    footings.push(Vec::new());
+                    continue;
+                }
                 let mut foot = feet[index].clone();
-                let lowest = (index + 1).saturating_sub(own.interface_bottom_layers.max(1));
+                let lowest = (index + 1).saturating_sub(own.interface_bottom_layers);
                 let over: Vec<_> = feet[lowest..index].iter().flatten().cloned().collect();
                 if !over.is_empty() {
                     let near = edge_clip::union_ex(&rounded(over, own.bottom_interface_spacing)?)?;
                     let near = edge_clip::intersection(&near, &rest)?;
+                    if !near.is_empty() {
+                        has = dense::Has::Dense;
+                    }
                     rest = edge_clip::difference(&rest, &near)?;
                     foot.extend(near);
                     foot = edge_clip::union_ex(&foot)?;
                 }
                 footings.push(foot);
             }
+            if !plain.is_empty() {
+                rest = joined(&[rest, plain].concat())?;
+            }
             Ok(Made {
+                has,
                 area,
                 interfaces,
                 footings,
@@ -1381,29 +1469,7 @@ fn normal(
         })
         .collect::<Result<_, _>>()?;
     let levels = folded(job, &made, claims, &tops[0], &dense[0])?;
-    let turns = dense::turns(&claims.settings, job.raft, count, |index| {
-        let own = &made[index];
-        if own.area.is_empty() {
-            return Ok(dense::Has::Nothing);
-        }
-        if own.footings.iter().any(|foot| !foot.is_empty()) {
-            return Ok(dense::Has::Dense);
-        }
-        let near: Vec<ExPolygon> = own.interfaces.concat();
-        if near.is_empty() {
-            return Ok(dense::Has::Body);
-        }
-        let flow = settings.flow(height_of(index), false)?;
-        let top: Vec<ExPolygon> = (tops.iter())
-            .flat_map(|tops| tops[index].iter().cloned())
-            .collect();
-        let rest = edge_clip::difference(&near, &top)?;
-        let rest = edge_clip::opening(&rest, flow.scaled_width() / 2, Join::MITER)?;
-        Ok(match rest.is_empty() {
-            true => dense::Has::Contact,
-            false => dense::Has::Dense,
-        })
-    })?;
+    let turns = dense::turns(&claims.settings, job.raft, count, |index| made[index].has);
     // What lies over a layer's tops is not ironed.
     let covers: Vec<Vec<ExPolygon>> = match claims.settings.iter().any(|own| own.ironing.is_some())
     {
@@ -1426,6 +1492,7 @@ fn normal(
                 mut interfaces,
                 mut footings,
                 mut base,
+                ..
             } = made;
             if area.is_empty() {
                 return Ok((Vec::new(), Vec::new()));
@@ -1532,6 +1599,29 @@ fn normal(
                     paths.extend(loops);
                 }
             }
+            // The dense layers under a top and over a foot are one to the
+            // reference, and are laid as the tops are wherever on the layer
+            // it has a top within reach. With a contact on it the feet
+            // themselves are too (`generate_support_toolpaths`,
+            // `could_merge`).
+            if let ([own], [interface], [foot]) =
+                (&claims.settings[..], &mut interfaces[..], &mut footings[..])
+                && own.interlock.is_none()
+                && down == 0
+                && !foot.is_empty()
+            {
+                let reach = (index + own.interface_top_layers).min(count);
+                let contact = own.interface_top_layers > 0 && !tops[0][index].is_empty();
+                if contact {
+                    interface.append(foot);
+                } else if own.interface_top_layers > 1
+                    && dense[0][index..reach].iter().any(|held| !held.is_empty())
+                {
+                    let own_foot = edge_clip::intersection(foot, &feet[0][index])?;
+                    interface.extend(edge_clip::difference(foot, &own_foot)?);
+                    *foot = own_foot;
+                }
+            }
             for (foot, own) in footings.iter().zip(&claims.settings) {
                 if foot.is_empty() {
                     continue;
@@ -1539,7 +1629,14 @@ fn normal(
                 let from = paths.len();
                 let line = job.line(Kind::Dense, index, 0, level, Some(own))?;
                 let gap = own.bottom_interface_spacing;
-                dense::lay(foot, own, gap, turns[index], &line.flow, &mut paths)?;
+                dense::lay(
+                    &joined(foot)?,
+                    own,
+                    gap,
+                    turns[index],
+                    &line.flow,
+                    &mut paths,
+                )?;
                 own.asks_for(&mut paths[from..]);
                 line.ask(&mut paths[from..]);
             }
@@ -1598,6 +1695,7 @@ fn normal(
                     0 => job.nominal(&line.flow)?,
                     _ => line.flow,
                 };
+                let interface = joined(&interface)?;
                 dense::lay(&interface, own, gap, turns[index], &apart, &mut paths)?;
                 for path in &mut paths[from..] {
                     path.flow = line.flow;

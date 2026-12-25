@@ -126,7 +126,7 @@ pub(crate) fn build(
         .map(|dense| dense.contacts.clone())
         .collect();
     let covers = covers(claims, &layers)?;
-    let turns = turns(job, claims, &layers)?;
+    let turns = turns(job, claims, &layers);
     let levels = folded(job, claims, &mut layers)?;
     let plan = Plan {
         tops: &tops,
@@ -486,23 +486,21 @@ fn covers(claims: &Claims, layers: &Layers) -> Result<Vec<Polys>, SupportError> 
         .collect()
 }
 
-fn turns(job: &Job<'_>, claims: &Claims, layers: &Layers) -> Result<Vec<usize>, SupportError> {
+fn turns(job: &Job<'_>, claims: &Claims, layers: &Layers) -> Vec<usize> {
     use crate::dense::Has;
     crate::dense::turns(&claims.settings, job.raft, layers.base.len(), |layer| {
         let any = |of: fn(&Dense) -> &Vec<Polys>| {
             (layers.dense.iter()).any(|own| !of(own)[layer].is_empty())
         };
-        Ok(
-            if any(|own| &own.interfaces) || any(|own| &own.bottom_interfaces) {
-                Has::Dense
-            } else if any(|own| &own.contacts) {
-                Has::Contact
-            } else if !layers.base[layer].is_empty() {
-                Has::Body
-            } else {
-                Has::Nothing
-            },
-        )
+        if any(|own| &own.interfaces) || any(|own| &own.bottom_interfaces) {
+            Has::Dense
+        } else if any(|own| &own.contacts) {
+            Has::Contact
+        } else if !layers.base[layer].is_empty() {
+            Has::Body
+        } else {
+            Has::Nothing
+        }
     })
 }
 

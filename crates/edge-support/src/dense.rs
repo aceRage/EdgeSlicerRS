@@ -217,8 +217,9 @@ fn path(points: Vec<Point2>, role: Role, flow: Flow) -> ExtrusionPath {
 }
 
 /// What a support has on a layer, for the number of its dense layers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Has {
+    #[default]
     Nothing,
     /// Its body alone.
     Body,
@@ -233,13 +234,12 @@ pub(crate) fn turns(
     settings: &[SupportSettings],
     raft: Option<&crate::Raft>,
     count: usize,
-    has: impl Fn(usize) -> Result<Has, SupportError>,
-) -> Result<Vec<usize>, SupportError> {
+    has: impl Fn(usize) -> Has,
+) -> Vec<usize> {
     if (settings.iter()).all(|own| own.interface_pattern != InterfacePattern::Interlaced) {
-        return Ok(vec![0; count]);
+        return vec![0; count];
     }
-    let layers = (0..count).map(has).collect::<Result<Vec<_>, _>>()?;
-    Ok(numbered(layers.into_iter(), raft.map_or(0, in_raft)))
+    numbered((0..count).map(has), raft.map_or(0, in_raft))
 }
 
 /// How many dense layers of a raft lie under its contact layer.

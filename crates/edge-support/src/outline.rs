@@ -12,29 +12,13 @@ use crate::{SupportError, SupportSettings, touching};
 /// (`support_closing_radius`).
 const CLOSING: f64 = 2.0;
 
-/// Rounds off concave corners over `distance`. The reference does it as
-/// `smooth::outward` does; for normal supports a closing by half as much
-/// fills the same notches, and leaves the body nearer the reference's (the
-/// 3DBenchy's 1% under it, 3% the other way).
-pub(crate) fn fill_notches(
-    regions: &[ExPolygon],
-    distance: i64,
-) -> Result<Vec<ExPolygon>, SupportError> {
-    let (half, join) = (distance / 2, Join::MITER);
-    Ok(edge_clip::offset(
-        &edge_clip::offset(regions, half, join)?,
-        -half,
-        join,
-    )?)
-}
-
 /// The outline the areas of normal supports are given.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Outline {
     /// Squared off to a grid.
     Grid(Grid),
     /// As what is held up, narrow notches filled: closed by `closing` and
-    /// the corners left cut over `corner`.
+    /// the inner corners left cut over `corner`.
     Snug { closing: i64, corner: i64 },
 }
 
@@ -65,17 +49,21 @@ impl Outline {
             Self::Snug { closing, corner } => {
                 let wider = edge_clip::offset(area, closing, Join::Square)?;
                 let evened = edge_clip::offset(&wider, -closing, Join::Square)?;
-                let mut evened = fill_notches(&evened, corner)?;
+                let evened = crate::smooth::outward(&evened, corner)?;
+                if part.is_empty() {
+                    return Ok(Squared {
+                        laid: evened.clone(),
+                        kept: evened,
+                    });
+                }
                 // Never into a place that was not reached already: the bore
                 // of a narrow tube a snug support goes round stays empty,
-                // where the reference fills it.
-                if !part.is_empty() {
-                    evened = touching(edge_clip::difference(&evened, part)?, area)?;
-                }
-                Ok(Squared {
-                    laid: evened.clone(),
-                    kept: evened,
-                })
+                // where the reference fills it. What of the part is filled
+                // goes on down with the column, as there.
+                let laid = touching(edge_clip::difference(&evened, part)?, area)?;
+                let within = edge_clip::intersection(&evened, part)?;
+                let kept = edge_clip::union_ex(&[&laid[..], &within].concat())?;
+                Ok(Squared { laid, kept })
             }
         }
     }
