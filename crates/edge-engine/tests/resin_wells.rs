@@ -141,8 +141,8 @@ fn a_cubes_top_is_lowered_by_the_depth() {
             panic!("{layer}");
         };
         assert_eq!(region.holes.len(), 1);
-        let ring = 900.0 - area(&own, layer);
-        let wall = (30.0 - ring.sqrt()) / 2.0;
+        let pocket = 900.0 - area(&own, layer);
+        let wall = (30.0 - pocket.sqrt()) / 2.0;
         assert!((0.6..1.1).contains(&wall), "{wall}");
         // Nothing but walls.
         assert!(
@@ -154,8 +154,12 @@ fn a_cubes_top_is_lowered_by_the_depth() {
     }
     assert!((area(&own, 26) - 900.0).abs() < 0.01);
     assert!(said(&own).is_empty());
-    let (mut threads, mut texts) = ([1, 4].into_iter(), Vec::new());
-    while let Some(count) = threads.next() {
+}
+
+#[test]
+fn any_number_of_threads_writes_the_same_file() {
+    let mut texts = Vec::new();
+    for count in [1, 4] {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(count).build();
         let gcode = pool.unwrap().install(|| {
             let own = sliced(&plaque(2), &mode("lower_all"));

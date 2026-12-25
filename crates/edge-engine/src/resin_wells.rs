@@ -44,10 +44,6 @@ const MODE: &str = "resin_well_mode";
 const DEPTH: &str = "resin_rim_layers";
 const LOOPS: &str = "resin_rim_wall_loops";
 
-/// The settings of resin wells.
-#[cfg(test)]
-pub(crate) const KEYS: [&str; 3] = [MODE, DEPTH, LOOPS];
-
 /// `ResinWellMode`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -127,7 +123,7 @@ impl Asked {
             wall_loops: self.loops,
             only_one_wall_top: false,
             only_one_wall_bottom: false,
-            ..walls.clone()
+            ..*walls
         }
     }
 }
