@@ -37,11 +37,13 @@ use std::sync::Arc;
 
 use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 
+pub mod bend;
 mod flatten;
 mod heal;
 mod pairs;
 mod scan;
 
+pub use bend::Laid;
 pub use heal::{heal, heal_polygons};
 pub use pairs::{crossings_within, near_within};
 pub use scan::{ScannedFace, scan_file};
@@ -439,49 +441,54 @@ impl<'a> Typesetter<'a> {
     /// and shrunk back, and healed.
     pub fn shapes(&mut self, text: &str) -> Result<Vec<ExPolygon>, TextError> {
         let letters = self.letters(text)?;
+        let letters: Vec<Vec<ExPolygon>> = letters.into_iter().map(|one| one.shape).collect();
         Ok(union_with_delta(&letters, to_shape_units(1.0), 10)?.0)
     }
 
     /// Each character's shapes, laid out and aligned (`text2vshapes`): one
     /// entry for every character, a new line or a character no font has
-    /// an empty one.
-    pub fn letters(&mut self, text: &str) -> Result<Vec<Vec<ExPolygon>>, TextError> {
+    /// an empty one; with it the room it takes along its line.
+    pub fn letters(&mut self, text: &str) -> Result<Vec<Laid>, TextError> {
         let chars: Vec<char> = text.chars().collect();
         let mut cursor = Point2::default();
         let mut result = Vec::with_capacity(chars.len());
         for &ch in &chars {
+            let from = cursor.x;
+            let mut shape = Vec::new();
             match ch {
                 '\n' => {
                     cursor.x = 0;
                     cursor.y -= self.line_height();
-                    result.push(Vec::new());
                 }
                 '\t' => {
                     // "'\t' = 4*space => same as imgui"
                     if let Some(space) = self.glyph(' ')? {
                         cursor.x += 4 * space.advance;
                     }
-                    result.push(Vec::new());
                 }
-                '\r' => result.push(Vec::new()),
-                _ => match self.glyph(ch)? {
-                    Some(glyph) => {
-                        let shift = cursor;
-                        let mut shape = glyph.shape.clone();
-                        cursor.x += glyph.advance;
-                        translate(&mut shape, shift);
-                        result.push(shape);
+                '\r' => {}
+                _ => {
+                    if let Some(glyph) = self.glyph(ch)? {
+                        shape = glyph.shape.clone();
+                        let advance = glyph.advance;
+                        translate(&mut shape, cursor);
+                        cursor.x += advance;
                     }
-                    None => result.push(Vec::new()),
-                },
+                }
             }
+            let ends_line = ch == '\n';
+            result.push(Laid {
+                shape,
+                advance: (!ends_line && cursor.x > from).then_some([from as f64, cursor.x as f64]),
+                ends_line,
+            });
         }
         self.align(&mut result, &chars);
         Ok(result)
     }
 
     /// Emboss.cpp `align_shape`.
-    fn align(&self, shapes: &mut [Vec<ExPolygon>], chars: &[char]) {
+    fn align(&self, letters: &mut [Laid], chars: &[char]) {
         let lines = if chars.is_empty() {
             0
         } else {
@@ -492,19 +499,19 @@ impl<'a> Typesetter<'a> {
         }
         let y = align_y(self.font, &self.prop, lines) as Coord;
         if self.prop.horizontal == HorizontalAlign::Left {
-            for shape in shapes.iter_mut() {
-                translate(shape, Point2 { x: 0, y });
+            for letter in letters.iter_mut() {
+                translate(&mut letter.shape, Point2 { x: 0, y });
             }
             return;
         }
         // An empty box is the reference's default one, at the origin.
         let empty = (Point2::default(), Point2::default());
-        let (lo, hi) = extents(shapes.iter().flatten()).unwrap_or(empty);
+        let (lo, hi) = extents(letters.iter().flat_map(|letter| &letter.shape)).unwrap_or(empty);
         let line_box = |from: usize| {
             extents(
                 (from..chars.len())
                     .take_while(|at| chars[*at] != '\n')
-                    .flat_map(|at| &shapes[at]),
+                    .flat_map(|at| &letters[at].shape),
             )
             .unwrap_or(empty)
         };
@@ -528,9 +535,12 @@ impl<'a> Typesetter<'a> {
                 }
             })
             .collect();
-        for (shape, x) in shapes.iter_mut().zip(offsets) {
+        for (letter, x) in letters.iter_mut().zip(offsets) {
             if let Some(x) = x {
-                translate(shape, Point2 { x, y });
+                translate(&mut letter.shape, Point2 { x, y });
+                for end in letter.advance.iter_mut().flatten() {
+                    *end += x as f64;
+                }
             }
         }
     }

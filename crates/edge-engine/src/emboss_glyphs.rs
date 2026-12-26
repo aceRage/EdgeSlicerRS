@@ -290,7 +290,8 @@ pub fn emboss_per_glyph(
     check_text(config, depth)?;
     let prop = font_prop(config);
     let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
-    let shapes = setter.letters(&config.text).map_err(|e| e.to_string())?;
+    let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
+    let shapes = letters.into_iter().map(|letter| letter.shape).collect();
     let scale = edge_text::shape_scale(fonts.font, &prop);
     let off = if surface.is_some() { 0.0 } else { off };
     let letters = set_out(&config.text, shapes, lines, scale, off);

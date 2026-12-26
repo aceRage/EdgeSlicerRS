@@ -390,6 +390,8 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-panel .cut-note { margin: 0; }
 .text-panel .text-font-button { flex: 1 1 0; min-width: 0; max-width: 140px; height: var(--control-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .text-panel .text-face { flex: 0 1 auto; min-width: 0; max-width: 92px; }
+.text-panel .text-arc { display: grid; gap: var(--space-1); }
+.text-panel .text-held { color: var(--warn); }
 .text-panel .text-face.wide { flex: 1 1 auto; max-width: none; }
 .text-panel .cut-line:has(.text-font-button) { flex-wrap: nowrap; }
 .text-panel .text-style { font: 700 var(--size-small) var(--font-ui); }
@@ -399,7 +401,7 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-panel .text-number { width: 84px; height: var(--control-s); font-size: var(--size-small); }
 .text-panel input[type="range"] { flex: 1 1 120px; min-width: 0; }
 .text-panel .text-advanced summary { cursor: pointer; color: var(--text-2); padding: var(--space-1) 0; }
-.text-panel .text-advanced[open] { display: grid; gap: var(--space-2); }
+.text-panel .text-advanced > * + * { margin-top: var(--space-2); }
 .text-panel .text-checks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .text-panel .text-checks .edit-check:has(input:disabled) { color: var(--text-off); }
 .text-panel .text-kinds { flex: 0 1 auto; min-width: 0; }

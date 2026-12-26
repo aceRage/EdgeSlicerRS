@@ -569,8 +569,9 @@ fn a_text_is_set_out_letter_by_letter_and_back() {
     assert_eq!(info["style"]["per_glyph"], true);
     assert_eq!(info["not_yet"], Value::Null);
     let drawn = lines();
-    let line = drawn[0].as_array().unwrap();
-    assert_eq!(line.len(), 3 * 180);
+    let line = drawn.as_array().unwrap();
+    // Each side of the outline by its two ends.
+    assert_eq!(line.len(), 6 * 180);
     // The outline is the cylinder's, where it stands.
     for point in line.chunks(3) {
         let [x, y] = [0, 1].map(|i| point[i].as_f64().unwrap() - middle(i));
@@ -592,4 +593,93 @@ fn a_text_is_set_out_letter_by_letter_and_back() {
     set(json!({ "per_glyph": false, "distance": 0.0 }));
     assert!((deep() - 1.0).abs() < 1e-3);
     assert_eq!(lines(), json!([]));
+}
+
+#[test]
+fn a_text_is_curved_along_a_round_face_and_centred_on_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disc.stl");
+    std::fs::write(&path, cylinder(30.0, 5.0, 180)).unwrap();
+    let session = session();
+    ask(
+        &session,
+        "project_open",
+        json!({ "path": path.to_string_lossy() }),
+    );
+    let scene = ask(&session, "scene", json!({}));
+    let object = scene["objects"][0]["id"].clone();
+    let copy = scene["placings"][0]["id"].clone();
+    let reach = &scene["placings"][0]["box"];
+    let middle = |i: usize| (reach[0][i].as_f64().unwrap() + reach[1][i].as_f64().unwrap()) / 2.0;
+    let added = ask(
+        &session,
+        "text_edit",
+        json!({
+            "op": "add", "object": object, "copy": copy, "kind": "part",
+            "origin": [middle(0) + 2.0, middle(1) + 3.0, 100.0], "direction": [0.0, 0.0, -1.0],
+            "style": style(&json!(0), "Round"),
+        }),
+    );
+    let at = json!({ "object": object, "part": added["part"], "copy": copy });
+    let set = |style_more: Value, more: Value| {
+        let mut args = json!({ "op": "set", "kind": "part", "style": style(&json!(0), "Round") });
+        for (key, value) in at
+            .as_object()
+            .unwrap()
+            .iter()
+            .chain(more.as_object().unwrap())
+        {
+            args[key] = value.clone();
+        }
+        for (key, value) in style_more.as_object().unwrap() {
+            args["style"][key] = value.clone();
+        }
+        ask(&session, "text_edit", args)
+    };
+    let info = || ask(&session, "text_part", at.clone());
+    let shown = || ask(&session, "text_lines", at.clone());
+    assert_eq!(info()["style"]["curve"], Value::Null);
+
+    // Ticked over a disc of 30 mm: its edge, the letters and a margin in.
+    set(json!({}), json!({ "curve_on": true }));
+    let curve = info()["style"]["curve"].clone();
+    assert_eq!(curve["by"], "radius");
+    let radius = curve["amount"].as_f64().unwrap();
+    assert!((18.0..28.5).contains(&radius), "{radius}");
+    let said = shown();
+    assert!((said["curve"]["radius"].as_f64().unwrap() - radius).abs() < 1e-3);
+    assert_eq!(said["curve"]["too_long"], false);
+    // 180 pieces of the circle and the two of the cross.
+    assert_eq!(said["lines"].as_array().unwrap().len(), 182 * 6);
+
+    // Centred: the circle's middle is the disc's.
+    set(json!({ "curve": curve }), json!({ "curve_center": true }));
+    let lines = shown()["lines"].clone();
+    let lines: Vec<f64> = (lines.as_array().unwrap().iter())
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    for point in lines[..180 * 6].chunks(3) {
+        let far = (point[0] - middle(0)).hypot(point[1] - middle(1));
+        assert!((far - radius).abs() < 1e-3, "{far}");
+    }
+
+    // What is not said is kept; letter by letter only on the surface.
+    set(json!({ "size": 6.0, "per_glyph": true }), json!({}));
+    let now = info();
+    assert_eq!(now["style"]["curve"], curve);
+    assert_eq!(now["style"]["per_glyph"], false);
+    let by_angle = json!({ "by": "angle", "amount": 90.0, "inside": false, "rigid": true });
+    set(
+        json!({ "size": 6.0, "per_glyph": true, "use_surface": true, "curve": by_angle }),
+        json!({}),
+    );
+    let now = info();
+    assert_eq!(now["style"]["curve"], by_angle);
+    assert_eq!(now["style"]["per_glyph"], true);
+    // A flat face: the arc on it is the flat one.
+    let said = shown()["curve"].clone();
+    let [flat, on] = [&said["radius"], &said["surface"]["radius"]].map(|v| v.as_f64().unwrap());
+    assert!((flat - on).abs() < 0.01 * flat, "{said}");
+    set(json!({ "curve": null }), json!({}));
+    assert_eq!(info()["style"]["curve"], Value::Null);
 }
