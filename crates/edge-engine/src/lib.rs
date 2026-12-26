@@ -144,6 +144,10 @@ pub use edge_3mf::{
     TextureLayer, Textures, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
+pub use edge_3mf::{
+    InlineAnchor, InlineShape, InlineSource, MAX_INLINE_SHAPES, MAX_INLINE_USES, add_inline,
+    inline_entry_name, inline_from_json, inline_to_json, is_inline_code,
+};
 pub use edge_gcode::{PlannedSeam, Seam};
 pub use edge_mesh::Transform;
 /// Stops a mesh boolean under way (a curved cut's preview).

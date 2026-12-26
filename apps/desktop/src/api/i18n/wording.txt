@@ -1719,6 +1719,32 @@ The arc is laid out in the text plane and the whole text is projected onto the s
 The surface has no arc of that size; the curve was limited.	GUI/Gizmos/GLGizmoEmboss.cpp:4153
 The text is an object of its own, so there is nothing to centre it on.	GUI/Gizmos/GLGizmoEmboss.cpp:4163
 The text is too tall for a tighter curve; the curve was limited.	GUI/Gizmos/GLGizmoEmboss.cpp:4070
+The SVG file cannot be inserted into the text (%1%): %2%.	GUI/Gizmos/EmbossInsert.cpp:456
+The SVG file is too large to be inserted into the text (limit %1% MB) (%2%).	GUI/Gizmos/EmbossInsert.cpp:453
+A text can hold at most %1% shapes.	GUI/Gizmos/EmbossInsert.cpp:203
+A text can use at most %1% different shapes.	GUI/Gizmos/EmbossInsert.cpp:211
+Bullets and marks	GUI/Gizmos/EmbossInsert.cpp:95
+Stars	GUI/Gizmos/EmbossInsert.cpp:95
+Hearts and cards	GUI/Gizmos/EmbossInsert.cpp:95
+Geometric	GUI/Gizmos/EmbossInsert.cpp:95
+Arrows	GUI/Gizmos/EmbossInsert.cpp:96
+Weather and nature	GUI/Gizmos/EmbossInsert.cpp:96
+Signs	GUI/Gizmos/EmbossInsert.cpp:96
+Marks	GUI/Gizmos/EmbossInsert.cpp:102
+Nature	GUI/Gizmos/EmbossInsert.cpp:104
+Symbols	GUI/Gizmos/EmbossInsert.cpp:105
+Shapes	GUI/Gizmos/EmbossInsert.cpp:107
+Insert	GUI/Gizmos/EmbossInsert.cpp:224
+My SVGs	GUI/Gizmos/EmbossInsert.cpp:242
+The shape library is missing from the installation.	GUI/Gizmos/EmbossInsert.cpp:311
+The symbol font is missing from the installation.	GUI/Gizmos/EmbossInsert.cpp:356
+The selected font lacks it: drawn with the bundled symbol font.	GUI/Gizmos/EmbossInsert.cpp:402
+From SVG file	GUI/Gizmos/EmbossInsert.cpp:442
+The SVG is embedded into the project (not its location on disk). Colours are ignored: the drawing becomes one solid silhouette.	GUI/Gizmos/EmbossInsert.cpp:467
+Used in this project	GUI/Gizmos/EmbossInsert.cpp:489
+SVGs used in this project are listed here.	GUI/Gizmos/EmbossInsert.cpp:472
+Shift + click inserts more than one.	GUI/Gizmos/EmbossInsert.cpp:251
+Insert a shape, a symbol or an SVG at the cursor of the text.	GUI/Gizmos/EmbossInsert.cpp:229
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -2106,3 +2132,4 @@ How far each colour goes into the part. Left empty, it goes as deep as the proce
 # (bake.rs, bake.js).
 Turn on the object's side stabilizers (Auto or Manual) before baking them.
 Turn on the object's support fins, fin walls or brim fins before baking them.
+%d drawings of this text are missing here and leave a gap in it.

@@ -8,7 +8,8 @@ use std::{collections::HashMap, sync::Arc};
 use edge_mesh::Mesh;
 
 use crate::{
-    EmbossShape, Object, Project,
+    EmbossShape, Object, Project, TextConfiguration, TextVolume,
+    inline::{InlineShape, InlineSource, inline_entry_name, is_entry_name},
     kept::{Entry, KeptFile},
 };
 
@@ -31,6 +32,9 @@ pub struct SvgVolume {
 pub(crate) struct Files {
     pub names: HashMap<(usize, usize), String>,
     pub entries: Vec<(String, Arc<Vec<u8>>)>,
+    /// The texts whose drawings go under other names than they had, as
+    /// they are to be described.
+    pub texts: HashMap<(usize, usize), TextConfiguration>,
 }
 
 /// Gives each part the drawing its shape names, taking the entry off those
@@ -40,7 +44,11 @@ pub(crate) fn attach(objects: &mut [Object], files: &mut Vec<KeptFile>) {
     let mut used: Vec<String> = Vec::new();
     for part in objects.iter_mut().flat_map(|object| &mut object.parts) {
         let Some(own) = &mut part.kept else { continue };
-        if part.text.is_some() {
+        if let Some(text) = &mut part.text {
+            attach_inline(text, files, &mut used);
+            if let Some(read) = &mut Arc::make_mut(own).read {
+                read.text = Some(text.clone());
+            }
             continue;
         }
         let Some(shape) = EmbossShape::from_entries(&own.entries) else {
@@ -66,6 +74,24 @@ pub(crate) fn attach(objects: &mut [Object], files: &mut Vec<KeptFile>) {
         part.svg = Some(svg);
     }
     files.retain(|file| !used.contains(&file.name));
+}
+
+/// Gives a text's own drawings their files. One that is missing stays
+/// without, and is not drawn.
+fn attach_inline(text: &mut Arc<TextVolume>, files: &[KeptFile], used: &mut Vec<String>) {
+    let wants = |shape: &InlineShape| matches!(shape.source, InlineSource::Svg { data: None, .. });
+    if !text.text.inline_shapes.iter().any(wants) {
+        return;
+    }
+    for shape in &mut Arc::make_mut(text).text.inline_shapes {
+        if let InlineSource::Svg { data, path } = &mut shape.source
+            && let Some(file) = files.iter().find(|file| file.name == *path)
+            && file.bytes.len() <= MAX_BYTES
+        {
+            *data = Some(file.bytes.clone());
+            used.push(path.clone());
+        }
+    }
 }
 
 /// Whether an entry's name is one the reference looks for a drawing under
@@ -101,29 +127,70 @@ pub(crate) fn files(project: &Project, taken: &[String]) -> Files {
                 Some(name) => name[DIR.len()..name.len() - 4].to_owned(),
                 None => stem(svg.shape.svg_path.as_deref().unwrap_or_default()),
             };
-            for number in 1.. {
-                let name = match number {
-                    1 => format!("{DIR}{base}.svg"),
-                    _ => format!("{DIR}{base}_{number}.svg"),
-                };
-                let same = |other: &str| other.eq_ignore_ascii_case(&name);
-                if let Some((_, data)) = out.entries.iter().find(|(other, _)| same(other)) {
-                    if *data != svg.data {
-                        continue;
-                    }
-                } else if taken.iter().any(|other| same(other)) {
+            let name = out.placed(&base, &svg.data, taken);
+            out.names.insert(at, name);
+        }
+    }
+    // The drawings within texts, named by what is in them.
+    for (at, object) in project.objects.iter().enumerate() {
+        for (index, part) in object.parts.iter().enumerate() {
+            let Some(text) = &part.text else { continue };
+            let mut config = text.text.clone();
+            for shape in &mut config.inline_shapes {
+                let InlineSource::Svg {
+                    data: Some(data),
+                    path,
+                } = &mut shape.source
+                else {
                     continue;
-                } else {
-                    out.entries.push((name.clone(), svg.data.clone()));
+                };
+                if !is_entry_name(path) {
+                    *path = inline_entry_name(data);
                 }
-                let entry = out.entries.iter().find(|(other, _)| same(other));
-                let name = entry.map_or(name, |(name, _)| name.clone());
-                out.names.insert(at, name);
-                break;
+                let base = path[DIR.len()..path.len() - 4].to_owned();
+                *path = out.placed(&base, data, taken);
+            }
+            if config.inline_shapes != text.text.inline_shapes {
+                out.texts.insert((at, index), config);
             }
         }
     }
     out
+}
+
+impl Files {
+    /// The entry `data` is written as: `base`, numbered while another
+    /// drawing has that name.
+    fn placed(&mut self, base: &str, data: &Arc<Vec<u8>>, taken: &[String]) -> String {
+        let mut number = 1;
+        loop {
+            let name = match number {
+                1 => format!("{DIR}{base}.svg"),
+                _ => format!("{DIR}{base}_{number}.svg"),
+            };
+            number += 1;
+            let same = |other: &str| other.eq_ignore_ascii_case(&name);
+            if let Some((other, held)) = self.entries.iter().find(|(other, _)| same(other)) {
+                if held == data {
+                    return other.clone();
+                }
+            } else if !taken.iter().any(|other| same(other)) {
+                self.entries.push((name.clone(), data.clone()));
+                return name;
+            }
+        }
+    }
+}
+
+/// Describes a text again whose drawings go under other names.
+pub(crate) fn rename(entries: &mut [Entry], text: &TextConfiguration) {
+    for entry in entries {
+        if let Entry::Raw(raw) = entry
+            && raw.starts_with("<slic3rpe:text")
+        {
+            *raw = text.written();
+        }
+    }
 }
 
 /// Whether a name stays inside the package ([`crate::kept::role`]).

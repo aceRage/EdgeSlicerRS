@@ -9,6 +9,7 @@
 
 mod colour;
 mod image;
+mod inline;
 mod number;
 mod shapes;
 mod simple;
@@ -17,6 +18,7 @@ mod warnings;
 mod xml;
 
 pub use image::{Curves, Image, LineCap, LineJoin, MAX_BYTES, Paint, Shape, parse};
+pub use inline::{Builtin, Library, UnitBox, unit};
 pub use shapes::{PathShape, count_points, shapes, tolerance};
 pub use simple::{SimpleKind, SimpleShape};
 pub use split::{Split, SplitColour, SplitPart, hex, split};
@@ -37,6 +39,12 @@ pub enum SvgError {
     TooComplex,
     #[error("the SVG drawing reaches further than any printer")]
     OutOfReach,
+    #[error("the SVG drawing shows nothing")]
+    Empty,
+    #[error("the SVG drawing has no usable size")]
+    NoSize,
+    #[error("the SVG drawing is too long for its width")]
+    TooThin,
     #[error(transparent)]
     Clip(#[from] edge_clip::ClipError),
     #[error(transparent)]

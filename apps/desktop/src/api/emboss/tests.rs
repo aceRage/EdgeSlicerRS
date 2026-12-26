@@ -114,7 +114,7 @@ fn a_text_is_added_on_an_object_edited_as_one_step_and_saved() {
     assert_eq!(info["face"], 0);
     assert_eq!(info["kind"], "part");
     assert!(info["angle"].as_f64().unwrap().abs() < 1e-6);
-    assert_eq!(info["not_yet"], Value::Null);
+    assert_eq!(info["lost"], 0);
 
     // Two changes while the tool is open are one step.
     let edit = |text: &str, merge: bool, kind: &str| {
@@ -567,7 +567,7 @@ fn a_text_is_set_out_letter_by_letter_and_back() {
     assert!(deep() > 5.0, "{}", deep());
     let info = ask(&session, "text_part", at.clone());
     assert_eq!(info["style"]["per_glyph"], true);
-    assert_eq!(info["not_yet"], Value::Null);
+    assert_eq!(info["lost"], 0);
     let drawn = lines();
     let line = drawn.as_array().unwrap();
     // Each side of the outline by its two ends.
@@ -682,4 +682,106 @@ fn a_text_is_curved_along_a_round_face_and_centred_on_it() {
     assert!((flat - on).abs() < 0.01 * flat, "{said}");
     set(json!({ "curve": null }), json!({}));
     assert_eq!(info()["style"]["curve"], Value::Null);
+}
+
+#[test]
+fn drawings_are_put_into_a_text_and_stay_in_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session();
+    let offered = ask(&session, "text_shapes", json!({ "face": 0 }));
+    let shapes = offered["shapes"].as_array().unwrap();
+    assert_eq!(shapes.len(), 25);
+    assert_eq!(shapes[0]["category"], "Geometric");
+    assert!(shapes[0]["d"].as_str().unwrap().starts_with('M'));
+    let symbols = offered["symbols"].as_array().unwrap();
+    assert_eq!(symbols.len(), 8);
+    let marks = symbols
+        .iter()
+        .map(|group| group["marks"].as_array().unwrap());
+    assert_eq!(marks.flatten().count(), 122);
+    assert_eq!(offered["own"], json!([]));
+
+    // Into an object of a text by itself.
+    let added = ask(
+        &session,
+        "text_edit",
+        json!({ "op": "add", "kind": "part", "style": style(&json!(0), "a") }),
+    );
+    let data = ask(&session, "scene", json!({}));
+    let object = data["objects"][0]["id"].clone();
+    let copy = data["placings"][0]["id"].clone();
+    let at = json!({ "object": object, "part": added["part"], "copy": copy });
+    let insert = |inline: &Value, text: &str, what: Value| {
+        let args = json!({ "face": 0, "inline": inline, "text": text, "what": what });
+        session.call("text_insert", &args)
+    };
+    let star = insert(&json!([]), "a", json!({ "id": "star" })).unwrap();
+    let path = dir.path().join("my logo.svg");
+    std::fs::write(
+        &path,
+        r#"<svg viewBox="0 0 9 9"><circle cx="4" cy="4" r="4"/></svg>"#,
+    )
+    .unwrap();
+    let logo = insert(&star["inline"], "a", json!({ "path": path })).unwrap();
+    let table = &logo["inline"];
+    assert_eq!(table.as_array().unwrap().len(), 2);
+    assert_eq!(table[1]["id"], "my logo");
+    let words = format!(
+        "a{}{}",
+        star["ch"].as_str().unwrap(),
+        logo["ch"].as_str().unwrap()
+    );
+    let font = json!({ "face": 0, "inline": table });
+    let font = ask(&session, "text_box_font", font);
+    assert!(font["font"].as_str().unwrap().starts_with("00010000"));
+
+    let set = |more: Value| {
+        let mut args = json!({ "op": "set", "kind": "part", "style": style(&json!(0), &words) });
+        for (key, value) in at.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        for (key, value) in more.as_object().unwrap() {
+            args["style"][key] = value.clone();
+        }
+        ask(&session, "text_edit", args)
+    };
+    set(json!({ "inline": table }));
+    let info = ask(&session, "text_part", at.clone());
+    assert_eq!(
+        (&info["style"]["inline"], &info["lost"]),
+        (table, &json!(0))
+    );
+    // A change that says nothing of them keeps them.
+    set(json!({ "size": 12.0 }));
+    let info = ask(&session, "text_part", at.clone());
+    assert_eq!(&info["style"]["inline"], table);
+
+    // In the project's file, and from it into another text.
+    let file = dir.path().join("text.3mf");
+    ask(&session, "project_save", json!({ "path": file }));
+    let other = self::session();
+    ask(&other, "project_open", json!({ "path": file }));
+    let offered = ask(&other, "text_shapes", json!({ "face": 0 }));
+    assert_eq!(offered["own"][0]["name"], "my logo");
+    let key = offered["own"][0]["key"].clone();
+    let again = json!({ "face": 0, "text": "", "what": { "key": key } });
+    let again = ask(&other, "text_insert", again);
+    assert_eq!(again["inline"][0]["f"], key);
+
+    // What cannot be put in, in the reference's words.
+    let full = star["ch"].as_str().unwrap().repeat(200);
+    let refused = |text: &str, what: Value| insert(&json!([]), text, what).unwrap_err();
+    assert_eq!(
+        refused(&full, json!({ "id": "star" })),
+        "A text can hold at most 200 shapes."
+    );
+    let empty = refused("", json!({ "data": "<svg/>", "name": "none.svg" }));
+    assert_eq!(
+        empty,
+        "The SVG file cannot be inserted into the text (none.svg): the SVG drawing shows nothing."
+    );
+    // A character that stands for nothing here is said.
+    set(json!({ "text": "a\u{f8f0}", "inline": [] }));
+    let info = ask(&session, "text_part", at.clone());
+    assert_eq!(info["lost"], 1);
 }

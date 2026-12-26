@@ -40,8 +40,8 @@ use rayon::prelude::*;
 use super::super::{Model, refused};
 use super::surface::{NO_SURFACE, Surface, try_on_surface};
 use super::{
-    Embossed, NewEmboss, TextFonts, UNION_DELTA, UNION_MAX_HEAL, check_text, font_prop, raise,
-    text_name, transform_of, turn,
+    Embossed, NewEmboss, TextFonts, UNION_DELTA, UNION_MAX_HEAL, check_text, described, font_prop,
+    raise, text_name, transform_of, turn, typesetter,
 };
 use crate::Failure;
 
@@ -289,7 +289,7 @@ pub fn emboss_per_glyph(
 ) -> Result<NewEmboss, Failure> {
     check_text(config, depth)?;
     let prop = font_prop(config);
-    let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
+    let mut setter = typesetter(fonts, config)?;
     let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
     let shapes = letters.into_iter().map(|letter| letter.shape).collect();
     let scale = edge_text::shape_scale(fonts.font, &prop);
@@ -309,9 +309,9 @@ pub fn emboss_per_glyph(
         Some(surface) => cut_letters(&letters, scale, depth, kind, surface)?,
     };
     Ok(NewEmboss {
-        name: text_name(&config.text),
+        name: text_name(config),
         volume: Embossed::Text(Arc::new(TextVolume {
-            text: config.clone(),
+            text: described(config),
             shape: EmbossShape {
                 scale,
                 depth,

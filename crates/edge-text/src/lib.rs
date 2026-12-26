@@ -40,8 +40,10 @@ use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 pub mod bend;
 mod flatten;
 mod heal;
+pub mod inline;
 mod pairs;
 mod scan;
+pub mod shown;
 
 pub use bend::Laid;
 pub use heal::{heal, heal_polygons};
@@ -408,20 +410,25 @@ impl<'a> Typesetter<'a> {
             glyph.advance += Coord::from(gap);
         }
         glyph.advance = to_shape_units(glyph.advance as f64);
-        if glyph.shape.is_empty() {
+        self.styled(&mut glyph.shape)
+    }
+
+    /// An outline grown by the boldness and skewed.
+    fn styled(&self, shape: &mut Vec<ExPolygon>) -> Result<(), TextError> {
+        let prop = &self.prop;
+        if shape.is_empty() {
             return Ok(());
         }
         if let Some(boldness) = prop.boldness {
             // A float in the reference, handed to Clipper as a double;
             // here a whole shape unit (a millionth of the em).
             let delta = (f64::from(boldness) / SHAPE_SCALE / f64::from(prop.size_in_mm)) as f32;
-            let grown =
-                edge_clip::offset(&glyph.shape, delta.round() as Coord, edge_clip::Join::MITER)?;
-            glyph.shape = edge_clip::union_ex(&grown)?;
+            let grown = edge_clip::offset(shape, delta.round() as Coord, edge_clip::Join::MITER)?;
+            *shape = edge_clip::union_ex(&grown)?;
         }
         if let Some(skew) = prop.skew {
             let ratio = f64::from(skew);
-            for region in &mut glyph.shape {
+            for region in shape.iter_mut() {
                 for ring in std::iter::once(&mut region.contour).chain(&mut region.holes) {
                     for p in &mut ring.points {
                         p.x += (p.y as f64 * ratio).round() as Coord;

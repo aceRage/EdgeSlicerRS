@@ -29,7 +29,9 @@ use rayon::prelude::*;
 
 use super::super::refused;
 use super::surface::{NO_SURFACE, Surface, try_on_surface};
-use super::{Embossed, NewEmboss, TextFonts, check_text, font_prop, text_name};
+use super::{
+    Embossed, NewEmboss, TextFonts, check_text, described, font_prop, text_name, typesetter,
+};
 use crate::Failure;
 
 /// A curve on the surface with a larger radius than this counts as straight
@@ -571,7 +573,7 @@ fn set_out(
     let nothing = || refused("Font doesn't have any shape for given text.");
     let bend = asked(Some(curve)).ok_or_else(|| refused("the curve of the text bends nothing"))?;
     let prop = font_prop(config);
-    let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
+    let mut setter = typesetter(fonts, config)?;
     let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
     let scale = edge_text::shape_scale(fonts.font, &prop);
     let (pivots, wanted) = layout(&letters, &bend, scale).ok_or_else(nothing)?;
@@ -646,9 +648,9 @@ pub fn emboss_on_arc(
         return Err(refused(NO_SURFACE));
     }
     let new = NewEmboss {
-        name: text_name(&config.text),
+        name: text_name(config),
         volume: Embossed::Text(Arc::new(TextVolume {
-            text: config.clone(),
+            text: described(config),
             shape: EmbossShape {
                 scale,
                 depth,

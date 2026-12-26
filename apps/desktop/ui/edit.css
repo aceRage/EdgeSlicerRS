@@ -386,7 +386,7 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 /* "Emboss" (text.js): the panel, the text box, the list of fonts that
    floats under the font's button, each family drawn in itself. */
 .text-panel { width: min(400px, calc(100% - var(--stage-left) - var(--stage-inset))); }
-.text-panel .text-input { width: 100%; min-height: 3.6em; resize: vertical; font: var(--size-body) var(--font-ui); }
+.text-panel .text-input { width: 100%; min-height: 3.6em; resize: vertical; font: var(--size-body) text-drawings, var(--font-ui); }
 .text-panel .cut-note { margin: 0; }
 .text-panel .text-font-button { flex: 1 1 0; min-width: 0; max-width: 140px; height: var(--control-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .text-panel .text-face { flex: 0 1 auto; min-width: 0; max-width: 92px; }
@@ -446,6 +446,15 @@ dialog label.svg-field[hidden] { display: none; }
 .text-font-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .text-font-sample { height: 20px; display: flex; align-items: center; justify-content: flex-end; overflow: hidden; }
 .text-font-sample .text-sample { height: 18px; max-width: 120px; fill: currentColor; }
+.text-insert { position: absolute; z-index: 30; width: 300px; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius-l); box-shadow: var(--shadow-float); }
+.text-insert p { margin: 0; font-size: var(--size-small); }
+.text-insert .text-held { color: var(--warn); }
+.text-insert-body { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-1); align-items: stretch; }
+.text-insert-body > button { align-self: start; }
+.text-insert-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; margin-bottom: var(--space-1); }
+.text-insert-grid button { width: 100%; height: auto; aspect-ratio: 1; padding: 4px; }
+.text-insert-grid button.icon svg.text-shape { width: 100%; height: 100%; }
+.text-insert-grid button.icon svg.text-shape path { fill: currentColor; stroke: none; }
 .text-skipped { margin: 0; font-size: var(--size-small); }
 
 /* A part's support group after its name, and the window "Support groups"
