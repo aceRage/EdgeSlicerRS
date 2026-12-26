@@ -14,6 +14,7 @@
 mod arrange_to_slice;
 mod bambu_mixes;
 mod bambu_tower;
+mod bed_edge;
 mod bed_marks;
 mod bed_slabs;
 mod beside;

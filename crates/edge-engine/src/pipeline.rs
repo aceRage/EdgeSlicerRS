@@ -11136,9 +11136,19 @@ impl Sliced {
                         ))
                     }))
             });
+            // Round beds and those with a corner cut off have an edge inside
+            // their box.
+            let edge = crate::bed_edge::Edge::in_settings(&self.settings);
+            let mut furthest = (0.0, [0.0; 2]);
             let mut reach: Option<[f64; 4]> = None;
             for point in points {
                 let (x, y) = (unscaled(point.x), unscaled(point.y));
+                if let Some(edge) = &edge {
+                    let over = edge.beyond([x, y]);
+                    if over > furthest.0 {
+                        furthest = (over, [x, y]);
+                    }
+                }
                 let [a, b, c, d] = reach.unwrap_or([x, y, x, y]);
                 reach = Some([a.min(x), b.min(y), c.max(x), d.max(y)]);
             }
@@ -11156,6 +11166,9 @@ impl Sliced {
                      from {min_x} x {min_y} to {max_x} x {max_y} mm; no G-code was written"
                 )
                 .into());
+            }
+            if let Some(off) = edge.and_then(|edge| edge.refusal(furthest)) {
+                return Err(off.into());
             }
         }
         // Nor a nozzle where it does not reach.

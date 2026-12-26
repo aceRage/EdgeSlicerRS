@@ -692,7 +692,10 @@ Working:
   plate is printed (`load.rs`; Model.cpp `calc_print_volume_state`, and
   `BuildVolume::object_state`). The reference does so without a word; here
   a note names each. One that is partly on the bed is refused, as there,
-  and so is a plate with nothing on the bed. Of a project whose object
+  and so is a plate with nothing on the bed. A round bed, or one with a
+  corner cut off, ends at its own edge and not at the box round it
+  (`bed_edge.rs`, since 2026-12-26: 14 printers, most of them deltas; the
+  desktop app says so when the plate is sliced). Of a project whose object
   stands off the bed the filament comes to 148.30 mm on the U1, 239.48 on
   the X1 Carbon and 369.85 on the Centauri Carbon, on both sides; with
   more on the plate 714.92 against 714.95, 801.88 against 801.90 and
