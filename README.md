@@ -2307,7 +2307,8 @@ Known gap: typed settings (values are text until a stage needs them).
     bridge (`detect_overhang_wall`), and is cut out of the wall where
     the reference cuts it. One partly supported slows between the four
     overhang speeds by how much of its width has something under it
-    (`enable_overhang_speed`). It is measured at its own points, where
+    (`enable_overhang_speed`); an object's first layer over a raft does
+    not, nor has it the overhang fan, as in the reference. It is measured at its own points, where
     it crosses the outline beneath, at probes inside a line of 2 mm or
     more and at up to two cuts beside the ends of such a line, and
     nowhere else; a line goes at the slower of its two ends, and a
@@ -3726,15 +3727,31 @@ nozzle that does not reach something it lays, or does not print that high
 H2D's left and right edges, of one to four filaments and 322 mm high, the
 maps are the reference's and each filament's plastic, kind of line by kind
 of line, is within 0.1 mm of filament a part. On purpose not as there:
-supports, brims and skirts count too, which the reference writes where the
-nozzle cannot go (on a roof at the left edge 213 support moves of the
-right nozzle left of its 25 mm); a support laid in any filament goes to
-one whose nozzle reaches it; nothing is flushed into what one nozzle does
+supports count too. What an object has of supports in any filament goes, on
+each layer, to the filament the layer begins with if its nozzle reaches all
+of it, else to the first that does, one that dissolves last
+(`crates/edge-engine/src/support_filaments.rs`, SupportFilament.cpp): on 26
+of 28 plates with supports and rafts at the H2D's and H2C's edges each
+filament lays what it lays there; one has another map of the same cost, and
+on one the reference lays a support where its nozzle does not go. A support
+no nozzle of a map set by hand reaches is refused, where the reference writes it; nothing is flushed into what one nozzle does
 not reach; an object wider than either nozzle's reach is printed where
 each filament's own lines fit one, where the reference goes by the whole
 object and refuses it. The finished plan is looked through once more, and
-refused if a line lies where its nozzle does not go, such as a skirt round
-parts at both edges. Fourteen filaments and more on two nozzles are
+refused if a line lies where its nozzle does not go. Brims and skirts are
+wishes, not limits, as in the reference (BrimSkirtReach.cpp,
+`crates/edge-engine/src/reach_skirts.rs`): an automatic map is made once more
+where that saves a brim; what still sticks out of its nozzle's reach is
+cut there; a skirt round everything is laid on each layer by the first
+filament whose nozzle reaches all of it, round each object where there is
+none, and cut where that does not help either. Each of these is said. On 18
+of 19 plates of the H2D with parts at its edges the plastic is the
+reference's and skirts and brims end at the same places. On purpose not as
+there: without a prime tower each brim, and each object's own skirt, stays
+with its object's filament, where the reference lays them all in the first
+and cuts them for that one's nozzle (the nineteenth plate); and a brim shared
+out by the nearest wall asks for its own object's filament when the map is
+made again, not for any on the layer. Fourteen filaments and more on two nozzles are
 searched by k-medoids as there (`crates/edge-group/src/kmedoids.rs`),
 always through all thirty starts where the reference stops after three
 seconds, so that a plate comes out alike on every computer; on five plates

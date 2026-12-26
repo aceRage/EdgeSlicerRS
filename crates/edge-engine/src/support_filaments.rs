@@ -61,11 +61,13 @@ pub(crate) fn woven(supports: &[Vec<ExtrusionPath>]) -> Vec<Vec<bool>> {
 /// lays a support line that no filament is chosen for.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Lean {
-    /// The filament its width is of.
+    /// The filament its width is of; 0 for none more than the others.
     pub own: usize,
     /// Those that lay it as well: their nozzles lay its height and are no
     /// finer than its own. None for one planned for its own.
     pub others: Vec<usize>,
+    /// Whether no other nozzle than theirs reaches it.
+    pub bound: bool,
 }
 
 impl Lean {
@@ -97,7 +99,11 @@ pub(crate) fn leaning(
             })
             .map(|nozzle| nozzle.filament)
             .collect();
-        Some(Lean { own, others })
+        Some(Lean {
+            own,
+            others,
+            bound: false,
+        })
     };
     (supports.iter())
         .map(|lines| lines.iter().map(lean).collect())
@@ -143,20 +149,29 @@ pub(crate) fn settle_leaning(
     }
 }
 
-/// Keeps each line no filament is chosen for, and that one of two nozzles
-/// does not reach, to the filaments that are not on that nozzle: those
-/// `kept_off` it, for each nozzle (from 0) the filaments (from 1)
-/// known not to be on it, of which `filaments` may lay supports. On a layer where none of them prints, `on` giving
-/// those that do, the line asks for one. Where there are none, `free` says
-/// that the map is still to be made: the first that does for it is then
-/// kept off that nozzle.
+/// Keeps the supports no filament is chosen for, and that one of two nozzles
+/// does not reach, to the filaments that are not on that nozzle. What an
+/// object (`owners`, by layer and line; none where there is one) has of them
+/// on a layer goes together, in one filament (SupportFilament.cpp
+/// `support_layer_filaments`): not one side of a part in another than the
+/// rest. Where no nozzle reaches all of it, each line goes by itself; the
+/// reference leaves it to a nozzle that does not reach.
+///
+/// `kept_off` has for each nozzle (from 0) the filaments (from 1) known not
+/// to be on it, of which `filaments` may lay supports, and `last` where none
+/// of those does: the ones that dissolve. On a layer where none
+/// of them prints, `on` giving those that do, the supports ask for one.
+/// Where there are none, `free` says that the map is still to be made: the
+/// first that does for them is then kept off that nozzle.
 #[expect(clippy::too_many_arguments, reason = "one use")]
 pub(crate) fn settle_reach(
     asked: &mut [Vec<usize>],
     leans: &mut Vec<Vec<Option<Lean>>>,
     supports: &[Vec<ExtrusionPath>],
+    owners: &[Vec<usize>],
     kept_off: &mut [BTreeSet<usize>],
     filaments: &[usize],
+    last: &[usize],
     free: bool,
     lays: &dyn Fn(usize, usize, &ExtrusionPath) -> bool,
     on: &dyn Fn(usize) -> BTreeSet<usize>,
@@ -164,47 +179,93 @@ pub(crate) fn settle_reach(
     leans.resize_with(supports.len(), Vec::new);
     for (layer, lines) in supports.iter().enumerate() {
         leans[layer].resize(lines.len(), None);
-        let mut here: Option<BTreeSet<usize>> = None;
-        for (at, line) in lines.iter().enumerate() {
-            if asked[layer][at] != 0 {
-                continue;
-            }
-            let mut out = (0..kept_off.len()).filter(|nozzle| !lays(*nozzle, layer, line));
-            // A line neither reaches is refused with the rest of the plan.
-            let (Some(nozzle), None) = (out.next(), out.next()) else {
-                continue;
+        // The nozzles that do not reach a line, of those left to any.
+        let missed: Vec<Option<Vec<usize>>> = (lines.iter().enumerate())
+            .map(|(at, line)| {
+                let out = |nozzle: &usize| !lays(*nozzle, layer, line);
+                (asked[layer][at] == 0).then(|| (0..kept_off.len()).filter(out).collect())
+            })
+            .collect();
+        if missed.iter().flatten().all(Vec::is_empty) {
+            continue;
+        }
+        let owner = |at: usize| owners.get(layer).and_then(|own| own.get(at)).copied();
+        let mut parts: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        for (at, own) in missed.iter().enumerate() {
+            let Some(own) = own else { continue };
+            let alike = |(lines, _): &&mut (Vec<usize>, Vec<usize>)| {
+                owner(lines[0]) == owner(at) && leans[layer][lines[0]] == leans[layer][at]
             };
-            let here = here.get_or_insert_with(|| {
-                let mut here = on(layer);
-                here.extend(asked[layer].iter().copied().filter(|own| *own != 0));
-                here
-            });
-            let does = |filament: &usize| {
-                filaments.contains(filament)
-                    && (leans[layer][at].as_ref()).is_none_or(|own| own.may(*filament))
+            match parts.iter_mut().find(alike) {
+                Some((lines, out)) => {
+                    lines.push(at);
+                    out.extend(
+                        own.iter()
+                            .filter(|own| !out.contains(own))
+                            .copied()
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                None => parts.push((vec![at], own.clone())),
+            }
+        }
+        let parts = parts.into_iter().flat_map(|(lines, out)| match out.len() {
+            2.. => (lines.into_iter())
+                .map(|at| (vec![at], missed[at].clone().unwrap_or_default()))
+                .collect(),
+            _ => vec![(lines, out)],
+        });
+        let mut here = on(layer);
+        here.extend(asked[layer].iter().copied().filter(|own| *own != 0));
+        for (lines, out) in parts {
+            // A line neither reaches is refused with the rest of the plan.
+            let [nozzle] = out[..] else { continue };
+            let lean = leans[layer][lines[0]].clone();
+            let does = |of: &[usize], filament: &usize| {
+                of.contains(filament) && (lean.as_ref()).is_none_or(|own| own.may(*filament))
             };
             let beyond = |filament: &usize| {
                 (kept_off.iter().enumerate())
                     .any(|(other, own)| other != nozzle && own.contains(filament))
             };
-            if free && !kept_off[nozzle].iter().any(does) {
-                let first = (here.iter().chain(filaments)).find(|own| does(own) && !beyond(own));
+            if free && !(kept_off[nozzle].iter()).any(|own| does(filaments, own)) {
+                let first = [filaments, last].into_iter().find_map(|of| {
+                    (here.iter().chain(of)).find(|own| does(of, own) && !beyond(own))
+                });
                 if let Some(first) = first.copied() {
                     kept_off[nozzle].insert(first);
                 }
             }
-            let may: Vec<usize> = (kept_off[nozzle].iter().copied()).filter(does).collect();
-            let printing = may.iter().find(|own| here.contains(own)).copied();
-            let Some(own) = printing.or(may.first().copied()) else {
+            let of = |of: &[usize]| -> Vec<usize> {
+                (kept_off[nozzle].iter().copied())
+                    .filter(|own| does(of, own))
+                    .collect()
+            };
+            let may = Some(of(filaments)).filter(|own| !own.is_empty());
+            let may = may.unwrap_or_else(|| of(last));
+            let printing = may.iter().any(|own| here.contains(own));
+            let Some(first) = may.first().copied() else {
                 continue;
             };
-            if printing.is_none() {
-                asked[layer][at] = own;
-            }
-            leans[layer][at] = Some(Lean {
+            // Of those the layer is printed in the one that comes first on it
+            // (`Tools::settle`), unless the line is as wide as one's nozzle.
+            let own = match (printing, &lean) {
+                (false, _) => first,
+                (true, Some(lean)) if may.contains(&lean.own) => lean.own,
+                (true, _) => 0,
+            };
+            let lean = Lean {
                 own,
                 others: may.into_iter().filter(|other| *other != own).collect(),
-            });
+                bound: true,
+            };
+            for at in lines {
+                if !printing {
+                    asked[layer][at] = own;
+                    here.insert(own);
+                }
+                leans[layer][at] = Some(lean.clone());
+            }
         }
     }
 }
@@ -377,6 +438,13 @@ impl Tools {
                                             && self.suits(layer, at, line.role, *filament)
                                                 == Some(true)
                                     })
+                                    // Rather in the dense layers' own, or one
+                                    // that dissolves, than from a nozzle that
+                                    // does not lay it.
+                                    .or_else(|| {
+                                        let lean = self.lean(layer, at).filter(|own| own.bound)?;
+                                        order.iter().copied().find(|own| lean.may(*own))
+                                    })
                                     .or(order.first().copied())
                                     .unwrap_or(0)
                             }),
@@ -463,6 +531,44 @@ mod tests {
         }
     }
 
+    /// Nozzle 0 reaches lines of parts 1 and 2, nozzle 1 those of 1 and 3.
+    #[test]
+    fn an_objects_supports_on_a_layer_go_together() {
+        let lays = |nozzle: usize, _: usize, line: &ExtrusionPath| match line.part {
+            1 => true,
+            2 => nozzle == 0,
+            _ => nozzle == 1,
+        };
+        let settled = |parts: &[u32], owners: &[usize]| {
+            let lines: Vec<_> = (parts.iter())
+                .map(|own| line(Role::Support, *own))
+                .collect();
+            let (mut asked, mut leans) = (vec![vec![0; lines.len()]], Vec::new());
+            // Filament 1 is on nozzle 0, filament 2 on nozzle 1.
+            let mut off = [BTreeSet::from([2]), BTreeSet::from([1])];
+            settle_reach(
+                &mut asked,
+                &mut leans,
+                &[lines],
+                &[owners.to_vec()],
+                &mut off,
+                &[1, 2],
+                &[],
+                false,
+                &lays,
+                &|_| BTreeSet::from([1, 2]),
+            );
+            let laid = |own: &Option<Lean>| own.as_ref().map_or(vec![], |own| own.others.clone());
+            leans[0].iter().map(laid).collect::<Vec<_>>()
+        };
+        // One's lines all follow the one that a single nozzle reaches.
+        assert_eq!(settled(&[1, 2, 1], &[0, 0, 0]), [[1], [1], [1]]);
+        let other = settled(&[1, 3, 1, 1], &[0, 0, 0, 1]);
+        assert_eq!(other, [vec![2], vec![2], vec![2], vec![]]);
+        // No nozzle reaches all of it: line by line.
+        assert_eq!(settled(&[1, 2, 3], &[0, 0, 0]), [vec![], vec![1], vec![2]]);
+    }
+
     #[test]
     fn a_woven_stripe_is_laid_in_what_the_part_is_printed_in() {
         let mut lines = vec![vec![
@@ -505,6 +611,7 @@ mod tests {
         Some(Lean {
             own,
             others: others.to_vec(),
+            bound: false,
         })
     }
 

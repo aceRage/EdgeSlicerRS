@@ -5938,6 +5938,7 @@ impl Writer<'_> {
             if self.labelling().is_none() && !by_copy {
                 let around: Vec<&ExtrusionLoop> = layer.around.iter().collect();
                 self.around(&around)?;
+                self.cut_skirt(layer)?;
                 self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
                 if regions.len() > 1 || together::walls_are_loose(layer, &homes) {
@@ -5973,8 +5974,12 @@ impl Writer<'_> {
                 .map(|(around, _)| around)
                 .collect();
             self.around(&shared)?;
+            self.cut_skirt(layer)?;
             let mut present = vec![false; copies.len()];
-            for owner in brims.iter().flatten().chain(&support_of) {
+            let held = (support_of.iter().zip(layer.support))
+                .filter(|(_, line)| line.role != Role::Skirt)
+                .map(|(owner, _)| owner);
+            for owner in brims.iter().flatten().chain(held) {
                 present[*owner] = true;
             }
             // The regions laid with this one, and what of each is whose.
@@ -6683,6 +6688,20 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// What is left of a skirt cut to the reach of the nozzle that lays it:
+    /// open lines among the layer's supports, laid as the skirt's loops are
+    /// and in their order (GCode.cpp `generate_skirt`, `skirt_cut`).
+    fn cut_skirt(&mut self, layer: &Layer<'_>) -> io::Result<()> {
+        let mut laid = false;
+        for line in (layer.support.iter()).filter(|line| line.role == Role::Skirt) {
+            self.state.routing.kind = Kind::Outside;
+            self.path(&line.points, line.role, &line.flow, false, false)?;
+            laid = true;
+        }
+        self.state.routing.straight_once |= laid && self.state.first_layer;
+        Ok(())
+    }
+
     /// The support lines of a layer that `chosen` picks. Supports stand outside the part, and their moves
     /// are routed by its outline wherever they go (the reference's
     /// `is_support_layer`). An object's own support speeds are its
@@ -6701,7 +6720,7 @@ impl Writer<'_> {
             .support
             .iter()
             .enumerate()
-            .filter(|(at, _)| chosen(*at))
+            .filter(|(at, line)| line.role != Role::Skirt && chosen(*at))
         {
             let brim_flow = (self.all.first())
                 .filter(|_| line.role == Role::Brim)
@@ -8346,8 +8365,11 @@ impl Writer<'_> {
             .get(self.measured_used)
             .filter(|(known, _)| *known == key)
             .map(|(_, runs)| runs.clone());
+        // Not on an object's first layer over a raft (GCode.cpp `_extrude`,
+        // at `need_overhang_detection`): all of it would count as hanging.
+        let below = self.below.is_some() && !self.first_over_raft(role);
         let measure = is_wall
-            && self.below.is_some()
+            && below
             && (s.enable_overhang_speed || s.detect_overhang_wall || fan.is_some())
             // A bridge is slowed beside its anchors and over curled edges.
             // Its fan is on all along whatever is under it. So it is with a
@@ -8356,7 +8378,7 @@ impl Writer<'_> {
             || matches!(
                 role,
                 Role::BridgeInfill | Role::InternalBridge | Role::OverhangPerimeter
-            ) && self.below.is_some()
+            ) && below
                 && s.enable_overhang_speed;
         self.interface_fan(Some(role))?;
         if known.is_none() && !measure {

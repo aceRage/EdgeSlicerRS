@@ -209,6 +209,30 @@ fn read_object(
     )
 }
 
+/// Refuses a height range whose layers are higher than every nozzle the
+/// object prints from is wide, as the plate's and the object's own layer
+/// height are. The reference checks those two alone and stops while slicing
+/// ("Invalid spacing supplied to Flow::with_spacing()").
+fn check_range(
+    settings: &Settings,
+    filaments: &[usize],
+    range: &HeightRange,
+) -> Result<(), Failure> {
+    let mut found = None;
+    for filament in filaments {
+        match crate::nozzle_set::check_height(settings, &[*filament], range.layer_height, false) {
+            Ok(()) => return Ok(()),
+            Err(failure) => found = Some(failure),
+        }
+    }
+    match found {
+        Some(failure) => {
+            Err(format!("Height range {} to {} mm: {failure}", range.low, range.high).into())
+        }
+        None => Ok(()),
+    }
+}
+
 /// One object's layering from its settings (the plate's with its own
 /// laid over them), its own settings as written (for its `layer_height`),
 /// the filaments its parts print in, its height ranges in its own
@@ -270,7 +294,12 @@ fn object_of(
     });
     let profile = match file_profile {
         Some(profile) if layering::profile_fits(&params, profile) => profile.to_vec(),
-        _ => layering::profile_from_ranges(&params, &ranges),
+        _ => {
+            for range in ranges.iter().filter(|range| range.low < height) {
+                check_range(settings, filaments, range)?;
+            }
+            layering::profile_from_ranges(&params, &ranges)
+        }
     };
     let supported = settings.flag("enable_support")? == Some(true)
         || on_raft
@@ -1634,6 +1663,32 @@ pub(crate) fn clear_of_each_other(
 mod tests {
     use super::*;
     use edge_mesh::Mesh;
+
+    /// A height range's layers may be as high as the nozzle is wide and no
+    /// higher; of two nozzles the wider counts.
+    #[test]
+    fn a_ranges_layers_are_no_higher_than_the_nozzle() {
+        let check = |nozzles: &str, filaments: &[usize], layer_height: f64| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"nozzle_diameter": [{nozzles}], "filament_diameter": ["1.75", "1.75"]}}"#
+            ))
+            .unwrap();
+            let range = HeightRange {
+                low: 6.0,
+                high: 14.4,
+                layer_height,
+            };
+            check_range(&settings, filaments, &range).map_err(|failure| failure.to_string())
+        };
+        assert_eq!(
+            check(r#""0.2""#, &[1], 0.24).unwrap_err(),
+            "Height range 6 to 14.4 mm: The nozzle is 0.2 mm; layer height 0.24 mm is too high \
+             (max 0.2 mm). Lower the layer height, or use a larger nozzle."
+        );
+        assert!(check(r#""0.2""#, &[1], 0.2).is_ok());
+        assert!(check(r#""0.2", "0.4""#, &[1, 2], 0.24).is_ok());
+        assert!(check(r#""0.2", "0.4""#, &[1], 0.24).is_err());
+    }
 
     /// Two ranges that overlap are not laid one over the other: the lower has
     /// what they share.
