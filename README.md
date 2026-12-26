@@ -427,6 +427,10 @@ Working:
   first layer's outer wall lies within 0.011 mm of the C++ slicer's
   everywhere; it was up to 0.17 mm off while wide parts were shrunk by
   the whole amount and narrow ones not at all.
+  The solid shell above goes by the layers as modelled where an object
+  has more than one filament or kind of settings, fuzzy skin painted on
+  among them, and by the walls as they are where it has one, as in the
+  reference.
 - Thinner solid fill over the first layer (`elefant_foot_layers_density`,
   from 50% to 100%; 100% is the default and leaves everything as it
   was): what the first layer is squeezed out by has somewhere to go when
@@ -1093,9 +1097,21 @@ Working:
     and one with a filament of its own prints what it takes in it.
     Height ranges (`Metadata/layer_config_ranges.xml`) give the object's
     parts their settings on the ranges' layers, before the modifiers.
+    A range takes all of its object there: till 2026-12-26 it left slivers
+    in the object's own filament, laid as walls, with a change of filament
+    on every layer, where `xy_contour_compensation` made the outlines larger.
+    Of two that overlap the lower has what they share, and a layer cut right
+    at the edge of one goes by its middle as a float (PrintApply.cpp
+    `LayerRanges::assign`, PrintObjectSlice.cpp).
     Those a "Color Pattern..." made (bands of the object by height) are
     ranges like any other; the record of what they were made from
     (`Metadata/edgeslicer_height_patterns.json`) is kept with the object.
+    What the reference asks of one object is asked of each by itself here
+    too, though objects in the same settings share their regions: whether its
+    walls are thought as one set when its shells are made (only with a
+    modifier, a part or paint in settings of its own; PrintObject.cpp
+    `discover_vertical_shells`), and whether a layer of it is solid right
+    through (`ironing_type` `solid`; Fill.cpp `make_ironing`).
   - Support blockers and enforcers, and supports painted on or off
     (`paint_supports`, the downward faces projected onto the layers they
     hang over): normal supports take blockers out of the overhangs and
@@ -4221,6 +4237,11 @@ taken up to the highest layer printed so far and across to the middle of
 the next copy's box, then `printing_by_object_gcode` and the first layer's
 temperatures; layers are numbered on through the copies, and first-layer
 speeds, fans and the second layer's temperatures go by each copy's own.
+The filaments of a copy's layers go in the order the reference works out for
+that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
+first copy begins with the one whose smallest piece of that copy is largest,
+each after it with the one in hand, and above the first layer they go in the
+order that costs least.
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode

@@ -424,6 +424,9 @@ pub struct Sliced {
     /// (`crate::object_towers`).
     pub(crate) own_towers: bool,
     pub(crate) object_towers: Vec<crate::object_towers::ObjectTower>,
+    /// The turns of each copy, in the order they are printed one after
+    /// another.
+    pub(crate) copy_turns: Vec<crate::object_towers::CopyTurns>,
     /// What the profile asks of the order of tools that is not followed.
     pub(crate) order_notes: Vec<String>,
     /// What the profile asks of painted colours that is not followed.
@@ -1345,6 +1348,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let custom_gcode = loaded.custom_gcode;
     let picture_files = loaded.pictures;
     let mut own = loaded.own;
+    for object in &mut own {
+        object.ranges = crate::layering::clear_of_each_other(std::mem::take(&mut object.ranges));
+    }
     // "Override paint" means something over colour painted alone: on an
     // object without any it would only part the walls at a modifier's
     // outline (PrintApply.cpp `modifier_region_config`). And it is a
@@ -2585,6 +2591,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             plate_settings,
                             colour,
                             own_sparse || keeps_fill,
+                            place,
                         );
                         if key != colour {
                             becomes.insert((under, colour), key);
@@ -2773,6 +2780,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // does where it changes anything (PrintObjectSlice.cpp
         // `apply_fuzzy_skin_segmentation`).
         let mut fuzzy_regions = false;
+        // And in which objects.
+        let mut fuzzy_objects: Vec<Option<usize>> = Vec::new();
         for object in fuzzy_painted {
             let mut band = 0.0f64;
             let mut changes = false;
@@ -2812,6 +2821,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 fuzzy_regions = true;
                 painted_outlines.push(own);
                 as_cut.push(object.object);
+                fuzzy_objects.push(object.object);
             }
             fuzzy_paint.resize(planes.len(), Vec::new());
             for (all, own) in fuzzy_paint.iter_mut().zip(shares) {
@@ -4191,15 +4201,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .collect()
             })
             .collect();
-        let printed: Vec<&[ExPolygon]> = layers
-            .iter()
-            .map(|layer| layer.regions.as_slice())
-            .collect();
-        let around = if used.len() > 1 {
-            infill.walls_around(layer_height)?
-        } else {
-            None
-        };
         // The one region of its object is told apart from nothing: the
         // reference counts regions object by object.
         let mates = |slot: usize| -> Vec<usize> {
@@ -4209,39 +4210,94 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect()
         };
-        // With regions of their own settings, as deep as the deepest walls of
-        // those of the object, and spaced as the closest: of all it has, on
-        // the layer or not, as the reference has every region on every layer
-        // (PrintObject.cpp `discover_vertical_shells`). One set as deep as
-        // the walls that are there reaches into thin places where they are
-        // not, and the shell over a slope would be left open there.
-        let by_object = !interfaces && regions.any() && used.len() > 1;
+        // Round an object of several regions goes one set of walls, as deep
+        // as the deepest of its regions' and spaced as the closest: of all it
+        // has, on the layer or not, as the reference has every region on every
+        // layer (PrintObject.cpp `discover_vertical_shells`). One set as deep
+        // as the walls that are there reaches into thin places where they are
+        // not, and the shell over a slope would be left open there. An object
+        // of one region has none, whatever stands beside it, and with a shell
+        // for each share no object has. Fuzzy skin painted on makes a region
+        // of its own as well, in the same filament. The first layers count as modelled,
+        // not as shrunk against elephant foot (PrintObjectSlice.cpp gives
+        // their `lslices` back): the layer above the shrunk ones would have a
+        // solid ring over what they lost.
+        let by_object = !interfaces && (used.len() > 1 || !fuzzy_objects.is_empty());
         let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
-        let inside_all: std::collections::BTreeMap<&[usize], _> = if by_object {
+        let mut walled = Vec::new();
+        if by_object {
             let own_around: Vec<Option<edge_infill::WallsAround>> = (stages.iter())
                 .map(|own| own.infill.walls_around(layer_height))
                 .collect::<Result<_, _>>()?;
+            let apart = regions_ref.are_apart();
+            // Kept apart, each has its shares to itself on every other layer.
+            let whole = match apart {
+                true => modelled.len().min(outlines.len()),
+                false => outlines.len(),
+            };
+            let mut by = match middles.len() > 1 {
+                true => islands_by_object(&outlines[..whole], &middles, grown),
+                false => Vec::new(),
+            };
+            for at in 0..middles.len().max(1) {
+                let place = (places.get(at))
+                    .and_then(|place| own.iter().position(|own| own.object == *place));
+                let slots: Vec<usize> = (0..used.len())
+                    .filter(|slot| middles.len() < 2 || regions_ref.holds(keys[*slot], place))
+                    .collect();
+                let deepest = (slots.iter())
+                    .filter_map(|slot| own_around[*slot])
+                    .reduce(|a, b| edge_infill::WallsAround {
+                        depth: a.depth.max(b.depth),
+                        spacing: a.spacing.min(b.spacing),
+                    });
+                let fuzzy = (fuzzy_objects.iter())
+                    .any(|of| of.is_none() || of.as_ref() == places.get(at) || places.len() < 2);
+                let Some(deepest) = deepest.filter(|_| slots.len() > 1 || fuzzy) else {
+                    continue;
+                };
+                let islands: Vec<Vec<ExPolygon>> = match by.get_mut(at) {
+                    Some(own) => {
+                        let mut own = std::mem::take(own);
+                        own.extend((whole..layers.len()).map(|index| {
+                            (slots.iter())
+                                .flat_map(|slot| share(*slot, index).iter().cloned())
+                                .collect()
+                        }));
+                        own
+                    }
+                    None => outlines.iter().map(|layer| layer.to_vec()).collect(),
+                };
+                walled.push((slots, deepest, islands));
+            }
+        }
+        let inside_round = |inside_by: &[Vec<&[ExPolygon]>], mates: Option<&[usize]>| {
+            let round: Vec<edge_infill::Walled<'_>> = (walled.iter())
+                .filter(|(slots, _, _)| {
+                    mates.is_none_or(|mates| match mates.len() {
+                        // Alone in its object: painted fuzzy, or without a
+                        // set of its own.
+                        1 => slots.as_slice() == mates,
+                        _ => slots.iter().any(|slot| mates.contains(slot)),
+                    })
+                })
+                .map(|(_, walls, islands)| edge_infill::Walled {
+                    walls: *walls,
+                    islands,
+                })
+                .collect();
+            edge_infill::inside_walls(inside_by, layers.len(), &round)
+        };
+        let inside_all: std::collections::BTreeMap<&[usize], _> = if by_object {
             (mates_of.iter().map(Vec::as_slice))
                 .filter(|mates| mates.len() > 1)
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
-                .map(|mates| {
-                    let deepest =
-                        (mates.iter())
-                            .filter_map(|slot| own_around[*slot])
-                            .reduce(|a, b| edge_infill::WallsAround {
-                                depth: a.depth.max(b.depth),
-                                spacing: a.spacing.min(b.spacing),
-                            });
-                    let inside = edge_infill::inside_walls(&inside_by, &printed, deepest);
-                    Ok((mates, inside?))
-                })
+                .map(|mates| Ok((mates, inside_round(&inside_by, Some(mates))?)))
                 .collect::<Result<_, edge_clip::ClipError>>()?
         } else {
             // Each share a shell of its own: no one set of walls round it all.
-            let around = around.filter(|_| !interfaces);
-            let inside = edge_infill::inside_walls(&inside_by, &printed, around)?;
-            [(&[][..], inside)].into()
+            [(&[][..], inside_round(&inside_by, None)?)].into()
         };
         let mut anchored_by = Vec::with_capacity(used.len());
         let mut shelter: Vec<Vec<ExPolygon>> = vec![Vec::new(); layers.len()];
@@ -4305,14 +4361,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map(|index| share(filament, index))
                     .collect();
                 let mates = mates_of[filament].as_slice();
-                let own_inside = if mates.len() == 1 && used.len() > 1 {
+                let own_inside = if mates.len() == 1 && (used.len() > 1 || by_object) {
                     Some(
-                        edge_infill::inside_walls(
-                            std::slice::from_ref(inside_walls),
-                            &slices,
-                            None,
-                        )
-                        .map_err(|e| e.to_string())?,
+                        inside_round(std::slice::from_ref(inside_walls), Some(mates))
+                            .map_err(|e| e.to_string())?,
                     )
                 } else {
                     None
@@ -5545,6 +5597,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             let solid = fill_turns[filament].solid.as_ref();
                             let own = own.turned_with(solid.map(|solid| solid[index]));
                             let ends_here = |point: Point2| ends.at(point, index);
+                            let object_of = |piece: &ExPolygon| {
+                                crate::owners::of_island(&middles, piece, grown)
+                            };
                             let landed = match &over_support_of[filament] {
                                 Some(over) if index > 0 => {
                                     over.split(index, &faces[index].1)
@@ -5570,10 +5625,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     }),
                                     laid_above: (combined_by[filament].iter().enumerate())
                                         .skip(index + 1)
-                                        .any(|(top, own)| {
-                                            (own.as_ref())
-                                                .is_some_and(|own| index + own.layers > top)
-                                        }),
+                                        .filter_map(|(top, own)| {
+                                            (own.as_ref()).filter(|own| index + own.layers > top)
+                                        })
+                                        .flat_map(|own| &own.areas)
+                                        .collect(),
                                     // As modelled: the reference keeps a layer
                                     // shrunk against elephant foot its outline
                                     // from before (PrintObjectSlice.cpp,
@@ -5581,6 +5637,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     // and ironing is kept back from that.
                                     outline: outlines[index],
                                     ends_here: &ends_here,
+                                    object_of: (middles.len() > 1).then_some(&object_of),
                                     well_floors: (wells.on(index))
                                         .map_or(&[], |wells| &wells.floors),
                                 },
@@ -6501,7 +6558,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .floats("nozzle_diameter")?
             .and_then(|nozzles| nozzles.first().copied().flatten())
             .unwrap_or(0.4);
-        let line = match settings.float_or_percent("initial_layer_line_width")? {
+        // One copy after another the first of them says, by its own pieces
+        // alone; those after it start with the filament in hand
+        // (`generate_first_layer_tool_order` of an object, which leaves out
+        // what is too slight for a line of any layer, not of the first).
+        let begins = (sequence.as_ref().and_then(|order| order.first()))
+            .and_then(|label| copies_at.get(*label).copied())
+            .filter(|_| middles.len() > 1);
+        let of_it = |region: &&ExPolygon| match (begins, region.contour.points.first()) {
+            (Some(begins), Some(at)) => owner_of(&middles, *at) == begins,
+            _ => true,
+        };
+        let line = match settings.float_or_percent(match begins {
+            Some(_) => "line_width",
+            None => "initial_layer_line_width",
+        })? {
             Some(FloatOrPercent::Value(width)) => width,
             Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
             None => 0.0,
@@ -6524,7 +6595,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .flat_map(|(slot, at)| match shares.get(slot) {
                     Some(own) => own[at].as_slice(),
                     None => layers[at].regions.as_slice(),
-                });
+                })
+                .filter(of_it);
             let mut smallest = f64::INFINITY;
             for region in kept {
                 let shrunk = edge_clip::offset(
@@ -8569,7 +8641,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 };
                 order.iter().copied().find(washes)
             };
-            crate::by_object::turns_of(&copies, &fixed, &washes)
+            let costs = crate::by_object::Costs {
+                number: &|filament| names.of(filament + 1) as u32,
+                change: &|old, new| match &nozzles {
+                    Some(map) => {
+                        tower_settings.change_cost_on(old, new, map.extruder(new), filament_count)
+                    }
+                    None => tower_settings.change_cost(old, new),
+                },
+            };
+            crate::by_object::turns_of(&copies, &fixed, &washes, &costs)
         }
     };
     // The filament each object begins with there: its brim is cut for it.
@@ -8639,7 +8720,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .unwrap_or(0)
                 },
             };
-            for (label, turns) in sequence.iter().flatten().zip(copy_turns) {
+            for (label, turns) in sequence.iter().flatten().zip(copy_turns.iter().cloned()) {
                 let placed = plan.towers.iter().find(|tower| tower.copy == *label);
                 let Some((placed, at)) = placed.and_then(|own| Some((own, own.at?))) else {
                     continue;
@@ -9567,6 +9648,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_settings,
         own_towers: own_towers.is_some(),
         object_towers,
+        copy_turns,
         centred,
         elephant_foot,
         elephant_layers,
@@ -11093,6 +11175,7 @@ impl Sliced {
                         (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
                         crate::Names::new(self.tools.as_deref()),
                     )?,
+                    &self.copy_turns,
                     &self.object_towers,
                 )?)
             }

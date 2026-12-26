@@ -5,11 +5,10 @@
 //! of the plate's layer is that copy's, as the writer shares a layer out
 //! among the copies it labels (`edge_gcode::CopyShares`).
 //!
-//! On each of a copy's layers its filaments go in the plate's order, but
-//! the one in use goes first, as the reference's tool order for one
-//! object starts from the tool the last one ended with
-//! (ToolOrdering.cpp `reorder_extruders`), or in the order set for that
-//! layer of the copy ([`Fixed`]). The skirt goes with the first
+//! On each of a copy's layers its filaments go in the order the reference
+//! works out for one object alone, which starts from the tool the last one
+//! ended with (ToolOrdering.cpp `reorder_extruders`; [`turns_of`]), or in the
+//! order set for that layer of the copy ([`Fixed`]). The skirt goes with the first
 //! copy, which the reference prints it with (GCode.cpp
 //! `m_skirt_group_done`). A copy's support and brim go with its first
 //! filament on the layer, whichever filament began the plate's layer; a
@@ -26,7 +25,7 @@ use edge_gcode::{CopyShares, Layer, ObjectLabel, ObjectRun};
 use edge_geom::Point2;
 
 use crate::Failure;
-use crate::object_towers::ObjectTower;
+use crate::object_towers::{CopyTurns, ObjectTower};
 use crate::order::Fixed;
 
 /// One entry of a copy's layer: what of a plate entry is the copy's.
@@ -104,41 +103,78 @@ pub(crate) struct Turns {
     pub(crate) any: bool,
 }
 
+/// What the order of a copy's filaments is worked out from, filaments from
+/// 0: the number each goes by in the project, and what going from one to
+/// another costs.
+pub(crate) struct Costs<'a> {
+    pub(crate) number: &'a dyn Fn(usize) -> u32,
+    pub(crate) change: &'a dyn Fn(usize, usize) -> f32,
+}
+
 /// The turns of each of `copies`, in the order they are printed, as
 /// [`Split::new`] will have them: its layers, by their places among the
-/// plate's, with the filaments that print there in their order. `first` says
-/// which filament a copy starts with if it has it on its first layer, given
-/// the copy and what prints there.
+/// plate's, with the filaments that print there in their order. The first
+/// copy starts in the plate's order, which is settled by that copy's own
+/// pieces, and each after it with the filament in hand; the layers above are
+/// put in order as a plate's are, of what the copy itself prints on them
+/// ([`crate::order::layers`]). `first` says which filament a copy starts with
+/// if it has it on its first layer, given the copy and what prints there.
 pub(crate) fn turns_of(
     copies: &[&[Turns]],
     fixed: &Fixed,
     first: &dyn Fn(usize, &[usize]) -> Option<usize>,
-) -> Vec<Vec<(usize, Vec<usize>)>> {
-    let mut held = None;
+    costs: &Costs<'_>,
+) -> Vec<CopyTurns> {
+    let mut held: Option<usize> = None;
     (copies.iter().enumerate())
         .map(|(copy, layers)| {
-            let own = (layers.iter().enumerate()).filter(|(_, layer)| !layer.tools.is_empty());
-            (own.enumerate())
-                .map(|(at, (index, Turns { tools, any }))| {
-                    if *any {
-                        if !held.is_some_and(|held| tools.contains(&held)) {
-                            held = tools.first().copied();
-                        }
-                        return (index, held.into_iter().collect());
-                    }
-                    let turns = in_turn(tools, at, held, fixed);
-                    let mut order: Vec<usize> = turns.iter().map(|turn| tools[*turn]).collect();
+            let own: Vec<(usize, &Turns)> = (layers.iter().enumerate())
+                .filter(|(_, layer)| !layer.tools.is_empty())
+                .collect();
+            let Some(((_, begins), later)) = own.split_first() else {
+                return Vec::new();
+            };
+            // The filaments of a layer from the lowest up, `held` first; where
+            // any will do, `held` alone if it is one of them.
+            let listed = |Turns { tools, any }: &Turns, held: Option<usize>| {
+                let held = held.filter(|held| tools.contains(held));
+                if *any {
+                    return held.or(tools.first().copied()).into_iter().collect();
+                }
+                let mut list = tools.clone();
+                list.sort_by_key(|tool| (Some(*tool) != held, (costs.number)(*tool)));
+                list.dedup();
+                list
+            };
+            let set = |at: usize, on: &[usize]| fixed.order(at, on, |tool| tool as u32 + 1);
+            let mut order: Vec<usize> = match held {
+                None if !begins.any => {
+                    let mut order = begins.tools.clone();
                     order.dedup();
-                    let begins = (at == 0
-                        && fixed.order(at, tools, |tool| tool as u32 + 1).is_none())
-                    .then(|| first(copy, &order))
-                    .flatten();
-                    if let Some(at) = order.iter().position(|own| Some(*own) == begins) {
-                        order.swap(0, at);
-                    }
-                    held = order.last().copied();
-                    (index, order)
+                    order
+                }
+                _ => listed(begins, held),
+            };
+            let goes_first = (!begins.any && set(0, &order).is_none())
+                .then(|| first(copy, &order))
+                .flatten();
+            if let Some(at) = order.iter().position(|own| Some(*own) == goes_first) {
+                order.swap(0, at);
+            }
+            let mut ended = order.last().copied();
+            let lists: Vec<Vec<usize>> = (later.iter())
+                .map(|(_, turns)| {
+                    let list = listed(turns, ended);
+                    ended = list.last().copied().or(ended);
+                    let mut from_lowest = list;
+                    from_lowest.sort_by_key(|tool| (costs.number)(*tool));
+                    from_lowest
                 })
+                .collect();
+            let orders = crate::order::layers(order, &lists, set, costs.change);
+            held = orders.last().and_then(|order| order.last()).copied();
+            (own.iter().zip(orders))
+                .map(|((index, _), order)| (*index, order))
                 .collect()
         })
         .collect()
@@ -153,8 +189,9 @@ impl Split {
     /// otherwise all of a copy's go with its first turn on a layer.
     /// `brim_chosen` says whether a copy's brim is its entry's filament's to
     /// lay, and `skirt_chosen` whether a skirt is. `fixed` has the orders set for layers, counted for each copy from
-    /// its own first. A copy with one of `towers` has the turns its tower was
-    /// laid for.
+    /// its own first. `turned` has the turns of each copy in the order they
+    /// are printed ([`turns_of`]); one with one of `towers` has those its tower
+    /// was laid for.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         base: &[Layer<'_>],
@@ -166,6 +203,7 @@ impl Split {
         brim_chosen: &dyn Fn(usize) -> bool,
         skirt_chosen: bool,
         fixed: &Fixed,
+        turned: &[CopyTurns],
         towers: &[ObjectTower],
     ) -> Result<Self, Failure> {
         let shares: Vec<CopyShares> = base
@@ -188,11 +226,11 @@ impl Split {
             let start = kept.len();
             let mut own_layer = 0;
             let own_tower = towers.iter().position(|tower| tower.copy == copy);
-            let planned = |layer: usize| -> Option<&[usize]> {
-                let turns = &towers[own_tower?].turns;
+            let on = |turns: &'_ CopyTurns, layer: usize| -> Option<Vec<usize>> {
                 let at = turns.binary_search_by_key(&layer, |turn| turn.0).ok()?;
-                Some(&turns[at].1)
+                Some(turns[at].1.clone())
             };
+            let planned = |layer: usize| on(&towers[own_tower?].turns, layer);
             for range in &layers {
                 let mut on_layer: Vec<Kept> = Vec::new();
                 let mut around = Vec::new();
@@ -285,7 +323,7 @@ impl Split {
                     }
                 }
                 let planned = planned(layer_of[range.start]);
-                for filament in planned.unwrap_or_default() {
+                for filament in planned.iter().flatten() {
                     let of = |entry: &usize| base[*entry].filament == *filament;
                     if !on_layer.iter().any(|kept| of(&kept.entry))
                         && let Some(entry) = range.clone().find(of)
@@ -314,27 +352,30 @@ impl Split {
                 let tools: Vec<usize> = (on_layer.iter())
                     .map(|own| base[own.entry].filament)
                     .collect();
+                // `tools` in `order`, if those are the same filaments.
+                let ordered = |order: &[usize]| -> Option<Vec<usize>> {
+                    let mut turns: Vec<(usize, usize)> = (tools.iter().enumerate())
+                        .map(|(turn, own)| {
+                            Some((order.iter().position(|filament| filament == own)?, turn))
+                        })
+                        .collect::<Option<_>>()?;
+                    turns.sort_unstable();
+                    (order.iter().all(|filament| tools.contains(filament)))
+                        .then(|| turns.into_iter().map(|(_, turn)| turn).collect())
+                };
                 let turns = match planned {
-                    None => in_turn(&tools, own_layer, tool, fixed),
-                    Some(order) => {
-                        let mut turns: Vec<(usize, usize)> = (tools.iter().enumerate())
-                            .map(|(turn, own)| {
-                                let at = order.iter().position(|filament| filament == own);
-                                Some((at?, turn))
-                            })
-                            .collect::<Option<_>>()
-                            .filter(|_| order.iter().all(|filament| tools.contains(filament)))
-                            .ok_or_else(|| {
-                                format!(
-                                    "prime_tower_per_object: the prime tower of {} was not laid \
-                                     for the filaments of its layer {}; no G-code was written",
-                                    copies[copy].name,
-                                    own_layer + 1
-                                )
-                            })?;
-                        turns.sort_unstable();
-                        turns.into_iter().map(|(_, turn)| turn).collect()
-                    }
+                    None => (turned.get(run))
+                        .and_then(|own| on(own, layer_of[range.start]))
+                        .and_then(|order| ordered(&order))
+                        .unwrap_or_else(|| in_turn(&tools, own_layer, tool, fixed)),
+                    Some(order) => ordered(&order).ok_or_else(|| {
+                        format!(
+                            "prime_tower_per_object: the prime tower of {} was not laid \
+                             for the filaments of its layer {}; no G-code was written",
+                            copies[copy].name,
+                            own_layer + 1
+                        )
+                    })?,
                 };
                 let mut unordered: Vec<Option<Kept>> = on_layer.into_iter().map(Some).collect();
                 let mut on_layer: Vec<Kept> = (turns.iter())
@@ -439,6 +480,36 @@ mod tests {
 
     use super::*;
 
+    const ALIKE: Costs<'_> = Costs {
+        number: &|filament| filament as u32,
+        change: &|_, _| 1.0,
+    };
+
+    /// The filaments of a copy's layers go in the order that costs least from
+    /// the one in hand, and not in turn from it on: from 2 to 0 is dear here.
+    #[test]
+    fn a_copy_takes_its_filaments_in_the_cheapest_order() {
+        let all = || Turns {
+            tools: vec![0, 1, 2],
+            any: false,
+        };
+        let none = Fixed::from_settings(
+            &Settings::from_json("{}").unwrap(),
+            3,
+            crate::Names::default(),
+        )
+        .unwrap();
+        let costs = Costs {
+            change: &|old, new| if (old, new) == (2, 0) { 9.0 } else { 1.0 },
+            ..ALIKE
+        };
+        let (one, other) = ([all(), all()], [all(), all()]);
+        let turns = turns_of(&[&one, &other], &none, &|_, _| None, &costs);
+        assert_eq!(turns[0], [(0, vec![0, 1, 2]), (1, vec![2, 1, 0])]);
+        // The next copy begins with 0, the others from the lowest up.
+        assert_eq!(turns[1], [(0, vec![0, 1, 2]), (1, vec![2, 1, 0])]);
+    }
+
     /// Two filaments in the first copy and both in the second: the second
     /// begins with the one the first copy ended with.
     #[test]
@@ -456,7 +527,7 @@ mod tests {
         )
         .unwrap();
         let begins_with = |copies: &[&[Turns]], fixed: &Fixed| -> Vec<Option<usize>> {
-            (turns_of(copies, fixed, &|_, _| None).iter())
+            (turns_of(copies, fixed, &|_, _| None, &ALIKE).iter())
                 .map(|turns| turns.first()?.1.first().copied())
                 .collect()
         };

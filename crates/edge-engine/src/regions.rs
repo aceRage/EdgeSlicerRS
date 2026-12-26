@@ -1365,6 +1365,7 @@ impl Regions {
         plate: &Settings,
         colour: usize,
         own_sparse: bool,
+        object: Option<usize>,
     ) -> usize {
         let settings = self.own(key).map_or(plate, |region| &region.settings);
         if settings.flag("override_paint").ok().flatten() == Some(true) {
@@ -1379,8 +1380,11 @@ impl Regions {
         let splits = self.split.contains(&colour);
         let part = self.pictured(key).map(|on| OnPart { base: colour, ..on });
         let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
-        if let Some(homes) = self.homes.get(&key).cloned() {
-            self.homes.entry(made).or_default().extend(homes);
+        match (object, self.homes.get(&key).cloned()) {
+            // Another object in the same region is not painted for that.
+            (Some(_), _) => self.met(made, object),
+            (None, Some(homes)) => self.homes.entry(made).or_default().extend(homes),
+            (None, None) => {}
         }
         made
     }
@@ -1428,6 +1432,12 @@ impl Regions {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
         }
+    }
+
+    /// Whether `object` has something in region `key`, as far as is known: an
+    /// object with nothing set on it has what no other is known to have.
+    pub(crate) fn holds(&self, key: usize, object: Option<usize>) -> bool {
+        (self.homes.get(&key)).is_none_or(|homes| homes.contains(&object) || homes.contains(&None))
     }
 
     /// Whether any region has settings of its own.
@@ -2530,6 +2540,7 @@ pub(crate) fn lay_over_parts(
             .collect();
         let outline = edge_slice::slice_regions(&parts, planes, making)?;
         let single = body_keys.first().copied().unwrap_or(1);
+        let lone = (bodies.iter()).all(|body| body.part.is_some_and(|(of, _)| of == at));
         layers
             .par_iter_mut()
             .zip(outline)
@@ -2539,20 +2550,19 @@ pub(crate) fn lay_over_parts(
                     if outline.regions.is_empty() {
                         return Ok(());
                     }
-                    let lay = |layer: &mut edge_slice::LayerRegions| {
+                    // `alone`: nothing of another object is on the layer.
+                    let lay = |layer: &mut edge_slice::LayerRegions, alone: bool| {
                         for step in &steps {
-                            let z = planes[index];
+                            // As a float, as the reference asks
+                            // (PrintObjectSlice.cpp `slices_to_regions`): a
+                            // layer cut at the very edge of a range is of
+                            // the side it is rounded to.
+                            let z = f64::from(planes[index] as f32);
                             if z < step.span.0 || z >= step.span.1 {
                                 continue;
                             }
-                            let within = match &step.cut {
-                                Some(cut) if cut[index].is_empty() => continue,
-                                Some(cut) => {
-                                    edge_clip::intersection(&cut[index], &outline.regions)?
-                                }
-                                None => outline.regions.clone(),
-                            };
-                            if within.is_empty() {
+                            let cut = step.cut.as_ref().map(|cut| cut[index].as_slice());
+                            if cut.is_some_and(<[_]>::is_empty) {
                                 continue;
                             }
                             let whole = layer.regions.clone();
@@ -2567,12 +2577,35 @@ pub(crate) fn lay_over_parts(
                                     else {
                                         continue;
                                     };
-                                    let inside = edge_clip::intersection(area, &within)?;
-                                    if inside.is_empty() {
-                                        continue;
+                                    let (own, others) = match alone {
+                                        true => (std::mem::take(area), Vec::new()),
+                                        false => {
+                                            of_outline(std::mem::take(area), &outline.regions)?
+                                        }
+                                    };
+                                    *area = others;
+                                    let inside = match cut {
+                                        // A range takes all there is. What it
+                                        // left when the outline was taken off
+                                        // instead, slivers with no area to
+                                        // speak of, grew to walls in the
+                                        // filament beneath once the outline
+                                        // was grown (`xy_contour_compensation`).
+                                        None => own,
+                                        Some(cut) => {
+                                            let inside = edge_clip::intersection(&own, cut)?;
+                                            match inside.is_empty() {
+                                                true => area.extend(own),
+                                                false => {
+                                                    area.extend(edge_clip::difference(&own, cut)?);
+                                                }
+                                            }
+                                            inside
+                                        }
+                                    };
+                                    if !inside.is_empty() {
+                                        moved.push((*child, inside));
                                     }
-                                    *area = edge_clip::difference(area, &within)?;
-                                    moved.push((*child, inside));
                                 }
                                 for (child, inside) in moved {
                                     match shares.iter_mut().find(|(key, _)| *key == child) {
@@ -2592,10 +2625,10 @@ pub(crate) fn lay_over_parts(
                     let Some((owners, at)) =
                         touching.and_then(|owners| Some((owners, owners.at(object.object)?)))
                     else {
-                        return lay(layer);
+                        return lay(layer, lone);
                     };
                     let mut apart = owners.split(layer, index)?;
-                    lay(&mut apart[at])?;
+                    lay(&mut apart[at], true)?;
                     crate::owners::together(layer, apart, single)
                 },
             )?;
@@ -2613,6 +2646,43 @@ pub(crate) fn lay_over_parts(
         }
     }
     Ok(laid)
+}
+
+/// The pieces of `area` that belong to the object whose outline is given,
+/// and the rest: a piece is of the object that has most of it. They are
+/// kept whole, since an outline cut a second time is not the same to the
+/// last nanometre.
+#[allow(clippy::type_complexity)]
+fn of_outline(
+    area: Vec<edge_geom::ExPolygon>,
+    outline: &[edge_geom::ExPolygon],
+) -> Result<(Vec<edge_geom::ExPolygon>, Vec<edge_geom::ExPolygon>), edge_clip::ClipError> {
+    let bounds = |region: &edge_geom::ExPolygon| {
+        (region.contour.points.iter()).fold(
+            [i64::MAX, i64::MAX, i64::MIN, i64::MIN],
+            |[x0, y0, x1, y1], p| [x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)],
+        )
+    };
+    let boxes: Vec<_> = outline.iter().map(bounds).collect();
+    let (mut own, mut others) = (Vec::new(), Vec::new());
+    for piece in area {
+        let [x0, y0, x1, y1] = bounds(&piece);
+        let near: Vec<edge_geom::ExPolygon> = (outline.iter().zip(&boxes))
+            .filter(|(_, [a0, b0, a1, b1])| *a0 <= x1 && *a1 >= x0 && *b0 <= y1 && *b1 >= y0)
+            .map(|(region, _)| region.clone())
+            .collect();
+        let shared: f64 = match near.is_empty() {
+            true => 0.0,
+            false => (edge_clip::intersection(std::slice::from_ref(&piece), &near)?.iter())
+                .map(edge_geom::ExPolygon::area_mm2)
+                .sum(),
+        };
+        match shared > 0.5 * piece.area_mm2() {
+            true => own.push(piece),
+            false => others.push(piece),
+        }
+    }
+    Ok((own, others))
 }
 
 /// Where supports are asked for and kept off on every layer.
@@ -5261,6 +5331,178 @@ pub(crate) mod tests {
         );
     }
 
+    /// A height range takes all of its object on its layers. Cut out by
+    /// the object's outline sliced anew, whose points are not thinned out
+    /// as the layer's are, it left slivers in the object's own filament
+    /// along what curves inwards, which `xy_contour_compensation`
+    /// grew and `detect_thin_wall` laid as walls, with a change of
+    /// filament on every layer.
+    #[test]
+    fn a_height_range_leaves_nothing_of_its_layers_behind() {
+        let notched = |x: f32| {
+            let mut outline = vec![[x, 10.0], [x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0]];
+            outline.extend((0..=250u8).map(|at| {
+                let (sin, cos) = (f32::from(at) * std::f32::consts::PI / 250.0).sin_cos();
+                [x + 5.0 + 4.0 * cos, 10.0 - 4.0 * sin]
+            }));
+            primitives::prism(&[(outline, Vec::new())], 0.0, 3.0).unwrap()
+        };
+        let range = edge_3mf::LayerRange {
+            min_z: 1.0,
+            max_z: 9.0,
+            settings: vec![("extruder".into(), "3".into())],
+        };
+        let plate = r#"{"filament_diameter": ["1.75", "1.75", "1.75"],
+            "xy_contour_compensation": "0.1", "detect_thin_wall": "1"}"#;
+        let sliced = two_of(&notched, &[], &[], Vec::new(), vec![range], plate);
+        assert_eq!(sliced.used, [1, 3]);
+        for (slot, filament) in sliced.slots.iter().enumerate() {
+            for layer in 0..sliced.layers.len() {
+                let walls = &sliced.walls_by[slot][layer];
+                let far = (walls.loops.iter())
+                    .flat_map(|wall| &wall.polygon.points)
+                    .chain(walls.gap_fill.iter().flat_map(|line| &line.points))
+                    .any(|point| edge_geom::unscaled(point.x) > 12.5);
+                let above = sliced.top_of(layer) > 1.1;
+                assert!(!far || (*filament == 3) == above, "{filament} on {layer}");
+            }
+        }
+    }
+
+    /// A layer whose middle is the lower edge of a height range lies below
+    /// it where the middle is a hair less as a float, as the reference has it.
+    #[test]
+    fn a_layer_cut_at_the_edge_of_a_range_goes_by_the_middle_as_a_float() {
+        let range = edge_3mf::LayerRange {
+            min_z: 4.16,
+            max_z: 5.76,
+            settings: vec![("extruder".into(), "3".into())],
+        };
+        let plate = r#"{"filament_diameter": ["1.75", "1.75", "1.75"],
+            "layer_height": "0.08", "initial_layer_print_height": "0.2"}"#;
+        let sliced = two_cubes(&[], &[], Vec::new(), vec![range], plate);
+        let tops: Vec<f64> = (0..sliced.layers.len())
+            .filter(|&layer| {
+                let slot = sliced.slots.iter().position(|slot| *slot == 3).unwrap();
+                !sliced.walls_by[slot][layer].loops.is_empty()
+            })
+            .map(|layer| sliced.top_of(layer))
+            .collect();
+        assert!((tops[0] - 4.28).abs() < 1e-6, "{tops:?}");
+        assert!((tops.last().unwrap() - 5.72).abs() < 1e-6, "{tops:?}");
+    }
+
+    /// Only an object of several regions has one set of walls thought round
+    /// it when its shells are made. A cube of one region, whose every other
+    /// layer has a wall more, keeps the solid ring where that wall is not,
+    /// though the cube beside it, in the same settings, has a modifier.
+    #[test]
+    fn a_modifier_of_one_object_leaves_the_shells_of_another_alone() {
+        let plate = r#"{"wall_loops": "2", "alternate_extra_wall": "1",
+            "sparse_infill_density": "15%", "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let solid = |extra: Vec<OwnVolume>| -> f64 {
+            let sliced = two_cubes(&[], &[], extra, Vec::new(), plate);
+            (sliced.fills_by.iter())
+                .flat_map(|fills| &fills[24])
+                .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                .flat_map(|path| path.points.windows(2))
+                .filter(|ends| edge_geom::unscaled(ends[0].x) < 12.5)
+                .map(|ends| (ends[1].x - ends[0].x).abs() + (ends[1].y - ends[0].y).abs())
+                .map(edge_geom::unscaled)
+                .sum()
+        };
+        let fuzzy = modifier(
+            [14.0, -1.0, 4.0],
+            [27.0, 11.0, 8.0],
+            &[("fuzzy_skin", "external")],
+        );
+        let (alone, beside) = (solid(Vec::new()), solid(vec![fuzzy]));
+        assert!(alone > 20.0, "{alone}");
+        assert!((alone - beside).abs() < 1e-3, "{alone} {beside}");
+    }
+
+    /// The one set of walls round an object in two filaments goes round its
+    /// first layers as modelled, so that what they were shrunk by against
+    /// elephant foot is not a step to be closed above them. One in a single
+    /// filament has the walls that are there, and its step is closed, in the
+    /// reference too (PrintObject.cpp `discover_vertical_shells`).
+    #[test]
+    fn no_solid_ring_over_the_layers_shrunk_against_elephant_foot() {
+        let plate = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "bottom_shell_layers": "3", "bottom_shell_thickness": "0",
+            "elefant_foot_compensation": "0.6", "elefant_foot_compensation_layers": "3",
+            "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        // Of the second cube, which the range is for.
+        let solid = |ranges: Vec<edge_3mf::LayerRange>| -> Vec<usize> {
+            let sliced = two_cubes(&[], &[], Vec::new(), ranges, plate);
+            (3..10)
+                .filter(|layer| {
+                    (sliced.fills_by.iter())
+                        .flat_map(|fills| &fills[*layer])
+                        .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                        .flat_map(|path| &path.points)
+                        .any(|point| edge_geom::unscaled(point.x) > 12.5)
+                })
+                .collect()
+        };
+        let upper = edge_3mf::LayerRange {
+            min_z: 5.0,
+            max_z: 8.0,
+            settings: vec![("extruder".into(), "2".into())],
+        };
+        assert_eq!(solid(vec![upper]), Vec::<usize>::new());
+        assert_eq!(solid(Vec::new()), [3]);
+    }
+
+    /// Fuzzy skin painted on makes a region of its own of what it is on, in
+    /// the same filament too, and the object has the one set of walls round
+    /// it (PrintApply.cpp `fuzzy_skin_painted_regions`). Its neighbour in
+    /// the same settings has not.
+    #[test]
+    fn fuzzy_skin_painted_on_counts_as_a_region_of_its_own() {
+        let plate = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "bottom_shell_layers": "3", "bottom_shell_thickness": "0",
+            "elefant_foot_compensation": "0.6", "elefant_foot_compensation_layers": "3",
+            "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
+        };
+        // Whether the layer above the shrunk ones has solid fill, in the
+        // first cube and in the second.
+        let solid = |fuzzy: bool| -> [bool; 2] {
+            let mut loaded = loaded_two(&cube, &[], &[], Vec::new(), Vec::new());
+            for (at, body) in loaded.bodies.iter_mut().enumerate() {
+                body.object = Some(at);
+            }
+            if fuzzy {
+                let side = [[25.0, 0.0, 4.0], [25.0, 10.0, 4.0], [25.0, 5.0, 9.0]];
+                loaded.fuzzy_painted.push(edge_3mf::Painted {
+                    name: "cube".into(),
+                    object: Some(1),
+                    negative: None,
+                    facets: vec![edge_3mf::Facet {
+                        corners: side,
+                        filament: 1,
+                    }],
+                    parts: vec![cube(15.0)],
+                    painted_parts: Vec::new(),
+                    part_cuts: Vec::new(),
+                    negative_cut: None,
+                });
+            }
+            let sliced = laid(loaded, plate);
+            [false, true].map(|second| {
+                (sliced.fills_by.iter())
+                    .flat_map(|fills| &fills[3])
+                    .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                    .flat_map(|path| &path.points)
+                    .any(|point| (edge_geom::unscaled(point.x) > 12.5) == second)
+            })
+        };
+        assert_eq!(solid(false), [true, true]);
+        assert_eq!(solid(true), [true, false]);
+    }
+
     /// An enforcer is each object's own and is not cut to its part: tree
     /// supports set their tips from the corners of what hangs over in it,
     /// and cutting it twice makes other corners.
@@ -5454,7 +5696,7 @@ pub(crate) mod tests {
         let thin = regions.key(&plate, 5, &BTreeMap::new());
         assert_eq!(density(&regions, thin).as_deref(), Some("15%"));
         assert_eq!((regions.mix(mixed), regions.mix(thin)), (Some(4), Some(5)));
-        let painted = regions.painted(1, &plate, 4, false);
+        let painted = regions.painted(1, &plate, 4, false, None);
         assert_eq!(density(&regions, painted).as_deref(), Some("20%"));
     }
 

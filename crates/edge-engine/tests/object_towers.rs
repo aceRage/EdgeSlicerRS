@@ -590,6 +590,30 @@ fn a_filament_that_washes_out_is_laid_first() {
     assert_eq!(changes(&soluble.text)[0], "T0");
 }
 
+/// The object printed first says by its own pieces which filament goes first
+/// on the bed, and not by those of the objects after it: the smaller piece of
+/// the first is in filament 1, the smallest of all, of the second, in 2.
+#[test]
+fn the_first_object_starts_with_the_filament_of_its_own_larger_piece() {
+    let first = Object {
+        parts: vec![
+            ([0.0; 3], [8.0, 20.0, 2.0], 1),
+            ([8.0, 0.0, 0.0], [20.0, 20.0, 2.0], 2),
+        ],
+        copies: vec![[60.0, 60.0]],
+        own: &[],
+    };
+    let small = Object {
+        parts: vec![([0.0; 3], [6.0, 6.0, 2.0], 2)],
+        copies: vec![[160.0, 160.0]],
+        own: &[],
+    };
+    let printed = slice(&U1, &[first, small], r#""prime_tower_per_object": "0""#).unwrap();
+    // Filament 2 is in the nozzle that begins, so that the first change is
+    // to 1.
+    assert_eq!(changes(&printed.text)[0], "T0");
+}
+
 /// A setting that has nothing to do changes nothing: by layer, for one
 /// object, and where the plate asks for no tower at all.
 #[test]

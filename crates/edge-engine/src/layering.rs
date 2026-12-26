@@ -1601,10 +1601,57 @@ fn about(regions: &[ExPolygon]) -> Vec<ExPolygon> {
     }]
 }
 
+/// An object's height ranges from the lowest up, cut clear of each other: of
+/// two that overlap the one that starts first has what they share, and one
+/// with nothing left is none (PrintApply.cpp `LayerRanges::assign`: "First
+/// range trims the other ranges").
+pub(crate) fn clear_of_each_other(
+    mut ranges: Vec<edge_3mf::LayerRange>,
+) -> Vec<edge_3mf::LayerRange> {
+    const EPSILON: f64 = 1e-4;
+    ranges.sort_by(|a, b| (a.min_z.total_cmp(&b.min_z)).then(a.max_z.total_cmp(&b.max_z)));
+    let mut last = 0.0;
+    ranges.retain_mut(|range| {
+        if range.min_z > last + EPSILON {
+            last = range.min_z;
+        }
+        range.min_z = last;
+        let kept = range.max_z > last + EPSILON;
+        if kept {
+            last = range.max_z;
+        }
+        kept
+    });
+    ranges
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use edge_mesh::Mesh;
+
+    /// Two ranges that overlap are not laid one over the other: the lower has
+    /// what they share.
+    #[test]
+    fn overlapping_height_ranges_are_cut_clear_of_each_other() {
+        let spans = |ranges: &[(f64, f64)]| -> Vec<(f64, f64)> {
+            let ranges = (ranges.iter()).map(|&(min_z, max_z)| edge_3mf::LayerRange {
+                min_z,
+                max_z,
+                settings: Vec::new(),
+            });
+            (clear_of_each_other(ranges.collect()).iter())
+                .map(|range| (range.min_z, range.max_z))
+                .collect()
+        };
+        assert_eq!(
+            spans(&[(4.0, 8.0), (1.0, 5.0), (2.0, 3.0)]),
+            [(1.0, 5.0), (5.0, 8.0)]
+        );
+        // Of one and the same span the first alone is laid.
+        assert_eq!(spans(&[(1.0, 5.0), (1.0, 5.0)]), [(1.0, 5.0)]);
+        assert_eq!(spans(&[(5.0, 8.0), (1.0, 5.0)]), [(1.0, 5.0), (5.0, 8.0)]);
+    }
 
     fn own(
         place: usize,

@@ -133,36 +133,45 @@ pub struct WallsAround {
     pub spacing: Coord,
 }
 
-/// Each layer's area inside the walls taken over every filament:
-/// `by_filament[f][i]` is filament `f`'s on layer `i` and `slices[i]` the
-/// layer's whole cross-section as printed. Where filaments meet inside a
-/// part each has walls of its own; with `walls` given, the area inside
-/// one set of walls around the whole layer counts as well, so that those
-/// inner walls are not taken for the part's shell. This is the `holes` of
-/// the reference's `PrintObject::discover_vertical_shells`.
+/// An object in more than one region, with the one set of walls it would
+/// have and its islands by layer, as printed.
+#[derive(Clone, Copy, Debug)]
+pub struct Walled<'a> {
+    pub walls: WallsAround,
+    pub islands: &'a [Vec<ExPolygon>],
+}
+
+/// Each of `count` layers' area inside the walls taken over every filament:
+/// `by_filament[f][i]` is filament `f`'s on layer `i`. Where filaments meet
+/// inside a part each has walls of its own; for the objects `walled` the
+/// area inside one set of walls around the whole object counts as well, so
+/// that those inner walls are not taken for the part's shell. This is the
+/// `holes` of the reference's `PrintObject::discover_vertical_shells`, which
+/// goes object by object: one that is a single region has the walls that
+/// are there and no others, whatever stands beside it.
 pub fn inside_walls(
     by_filament: &[Vec<&[ExPolygon]>],
-    slices: &[&[ExPolygon]],
-    walls: Option<WallsAround>,
+    count: usize,
+    walled: &[Walled<'_>],
 ) -> Result<Vec<Vec<ExPolygon>>, ClipError> {
-    (0..slices.len())
+    (0..count)
         .into_par_iter()
         .map(|layer| {
             let mut all: Vec<ExPolygon> = by_filament
                 .iter()
                 .flat_map(|own| own[layer].iter().cloned())
                 .collect();
-            if let Some(walls) = walls {
+            for Walled { walls, islands } in walled {
                 // The layer's pieces are made to merge by growing them first.
                 let merge = (0.3 * walls.spacing as f64) as Coord;
                 all.extend(edge_clip::offset2(
-                    slices[layer],
+                    &islands[layer],
                     merge,
                     -walls.depth - merge,
                     Join::MITER,
                 )?);
             }
-            if by_filament.len() > 1 || walls.is_some() {
+            if by_filament.len() > 1 || !walled.is_empty() {
                 edge_clip::union_ex(&all)
             } else {
                 Ok(all)
@@ -1957,7 +1966,7 @@ mod tests {
         let (slices, fills) = leaning(14);
         let slices: Vec<&[ExPolygon]> = slices.iter().map(Vec::as_slice).collect();
         let fills: Vec<&[ExPolygon]> = fills.iter().map(Vec::as_slice).collect();
-        let inside = inside_walls(std::slice::from_ref(&fills), &slices, None).unwrap();
+        let inside = inside_walls(std::slice::from_ref(&fills), slices.len(), &[]).unwrap();
         let solid_on = |shells: &Shells, layer: usize| {
             classify(
                 &slices,
@@ -1998,7 +2007,7 @@ mod tests {
         let mut layers = vec![block(0.0, 0.0, 20.0, 20.0); 4];
         layers.extend(vec![block(0.0, 0.0, 10.0, 10.0); 4]);
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
-        let inside = inside_walls(std::slice::from_ref(&slices), &slices, None).unwrap();
+        let inside = inside_walls(std::slice::from_ref(&slices), slices.len(), &[]).unwrap();
         let solid_under_the_foot = |shells: &Shells| -> f64 {
             classify(&slices, &slices, &slices, &inside, &flat(8), shells).unwrap()[3]
                 .iter()
@@ -2076,7 +2085,7 @@ mod tests {
             .collect();
         let slices: Vec<&[ExPolygon]> = layers.iter().map(|l| l.0.as_slice()).collect();
         let fills: Vec<&[ExPolygon]> = layers.iter().map(|l| l.1.as_slice()).collect();
-        let inside = inside_walls(std::slice::from_ref(&fills), &slices, None).unwrap();
+        let inside = inside_walls(std::slice::from_ref(&fills), slices.len(), &[]).unwrap();
         let ensuring = Shells {
             ensure: Ensure::All(scaled(0.4)),
             ..shells(5, 3)
@@ -2101,7 +2110,7 @@ mod tests {
         let (left, right) = (block(1.0, 1.0, 9.0, 19.0), block(11.0, 1.0, 19.0, 19.0));
         let by_filament = [vec![left.as_slice()], vec![right.as_slice()]];
         let area = |regions: &[ExPolygon]| regions.iter().map(ExPolygon::area_mm2).sum::<f64>();
-        let apart = inside_walls(&by_filament, &[whole.as_slice()], None).unwrap();
+        let apart = inside_walls(&by_filament, 1, &[]).unwrap();
         assert_eq!(area(&apart[0]).round(), 288.0);
         // One set of walls a millimetre deep around the whole layer has
         // the band inside it.
@@ -2109,7 +2118,15 @@ mod tests {
             depth: scaled(1.0),
             spacing: scaled(0.4),
         };
-        let together = inside_walls(&by_filament, &[whole.as_slice()], Some(walls)).unwrap();
+        let together = inside_walls(
+            &by_filament,
+            1,
+            &[Walled {
+                walls,
+                islands: std::slice::from_ref(&whole),
+            }],
+        )
+        .unwrap();
         assert_eq!(area(&together[0]).round(), 324.0);
     }
 

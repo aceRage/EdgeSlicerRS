@@ -15,6 +15,7 @@
 //!
 //! The ironing flow calibration's ramp is [`iron_ramped`].
 
+use std::collections::BTreeSet;
 use std::f64::consts::FRAC_PI_2;
 
 use edge_clip::{ClipError, Join};
@@ -465,7 +466,7 @@ pub fn exposed(
 }
 
 /// One layer of one filament's share of the print, as ironing sees it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct IronedLayer<'a> {
     /// The share's cross-section as printed, walls and all.
     pub slices: &'a [ExPolygon],
@@ -483,9 +484,9 @@ pub struct IronedLayer<'a> {
     /// The fill it carries for layers below it too, and what that is
     /// (`infill_combination`).
     pub thick: Option<(SurfaceKind, &'a [ExPolygon])>,
-    /// Whether some of its fill is laid with a layer above it, and is not
-    /// there yet when it is ironed (`stInternalVoid`).
-    pub laid_above: bool,
+    /// What of its fill is laid with a layer above it, and is not there yet
+    /// when it is ironed (`stInternalVoid`).
+    pub laid_above: Vec<&'a ExPolygon>,
     /// The outline of everything on the layer, in whatever filament, as
     /// modelled: ironing keeps back from the edge of this.
     pub outline: &'a [ExPolygon],
@@ -493,6 +494,9 @@ pub struct IronedLayer<'a> {
     /// layer. The reference irons object by object, and `topmost` is the
     /// last layer of each; here a layer holds every object on the plate.
     pub ends_here: &'a dyn Fn(Point2) -> bool,
+    /// Which object a piece of the layer is of, where there are several:
+    /// whether all is solid is asked of each.
+    pub object_of: Option<&'a dyn Fn(&ExPolygon) -> usize>,
     /// The floors of resin wells on it, which `topmost` irons on any layer
     /// (`Layer::resin_well_floors`).
     pub well_floors: &'a [ExPolygon],
@@ -552,60 +556,71 @@ pub fn ironing_areas(
             // "Check whether there is any non-solid hole in the regions."
             // An inside left empty (no density at all) is one too.
             let sparse_is_solid = ironing.sparse_density > SOLID_DENSITY;
+            let loose = |kind: SurfaceKind| match kind {
+                SurfaceKind::Sparse => !sparse_is_solid,
+                SurfaceKind::InternalBridge => true,
+                _ => false,
+            };
+            let object = |piece: &ExPolygon| layer.object_of.map_or(0, |of| of(piece));
+            let (thick_kind, thick) = match layer.thick {
+                Some((kind, areas)) => (Some(kind), areas),
+                None => (None, &[][..]),
+            };
             // So is fill laid with a layer above (`stInternalVoid`).
-            let hollow = layer.laid_above
-                || (layer.surfaces.iter().map(|surface| surface.kind))
-                    .chain(layer.thick.map(|(kind, _)| kind))
-                    .any(|kind| match kind {
-                        SurfaceKind::Sparse => !sparse_is_solid,
-                        SurfaceKind::InternalBridge => true,
-                        _ => false,
-                    });
-            if !hollow {
-                // "Iron everything. This is likely only good for solid
-                // transparent objects." Everything is everything: a
-                // bridge on such a layer is ironed with the rest, as in
-                // the reference, though on any other layer it is left
-                // alone.
-                if all {
-                    areas.extend(layer.slices.iter().cloned());
-                } else {
-                    // Only what of it is one of the surfaces asked for.
-                    if irons(IronedSurface::Top) {
-                        areas.extend(top.iter().cloned());
-                    }
-                    if irons(IronedSurface::Bottom) {
-                        areas.extend(bottom.iter().cloned());
-                    }
-                    if irons(IronedSurface::Solid) {
-                        let faces: Vec<ExPolygon> = top.iter().chain(bottom).cloned().collect();
-                        areas.extend(edge_clip::difference(layer.slices, &faces)?);
-                    }
-                }
+            let hollow: BTreeSet<usize> = (layer.surfaces.iter())
+                .filter(|surface| loose(surface.kind))
+                .map(|surface| object(&surface.area))
+                .chain((thick.iter().filter(|_| thick_kind.is_some_and(loose))).map(object))
+                .chain(layer.laid_above.iter().map(|piece| object(piece)))
+                .collect();
+            let of = |hollow_too: bool, pieces: &[ExPolygon]| -> Vec<ExPolygon> {
+                (pieces.iter())
+                    .filter(|piece| hollow.contains(&object(piece)) == hollow_too)
+                    .cloned()
+                    .collect()
+            };
+            // "Iron everything. This is likely only good for solid
+            // transparent objects." Everything is everything: a bridge on
+            // such a layer is ironed with the rest, as in the reference,
+            // though on any other layer it is left alone.
+            if all {
+                areas.extend(of(false, layer.slices));
             } else {
-                if ironing.top_shell_layers > 0 && irons(IronedSurface::Top) {
+                // Only what of it is one of the surfaces asked for.
+                let (top, bottom) = (of(false, top), of(false, bottom));
+                if irons(IronedSurface::Top) {
                     areas.extend(top.iter().cloned());
                 }
-                if layer.on_bed && irons(IronedSurface::Bottom) && ironing.bottom_shell_layers > 0 {
+                if irons(IronedSurface::Bottom) {
                     areas.extend(bottom.iter().cloned());
+                }
+                if irons(IronedSurface::Solid) {
+                    let faces: Vec<ExPolygon> = top.into_iter().chain(bottom).collect();
+                    areas.extend(edge_clip::difference(&of(false, layer.slices), &faces)?);
+                }
+            }
+            if !hollow.is_empty() {
+                if ironing.top_shell_layers > 0 && irons(IronedSurface::Top) {
+                    areas.extend(of(true, top));
+                }
+                if layer.on_bed && irons(IronedSurface::Bottom) && ironing.bottom_shell_layers > 0 {
+                    areas.extend(of(true, bottom));
                 } else if ironing.bottom_shell_layers > 0 {
-                    areas.extend(layer.landed.iter().cloned());
+                    areas.extend(of(true, layer.landed));
                 }
                 // "Add solid fill surfaces. This may not be ideal, as one
                 // will not iron perimeters touching these solid fill
                 // surfaces, but it is likely better than nothing."
-                solid_fill.extend(
-                    layer
-                        .surfaces
-                        .iter()
-                        .filter(|surface| surface.kind == SurfaceKind::InternalSolid)
-                        .filter(|_| irons(IronedSurface::Solid))
-                        .map(|surface| surface.area.clone()),
-                );
-                if let Some((SurfaceKind::InternalSolid, areas)) = layer.thick
-                    && irons(IronedSurface::Solid)
-                {
-                    solid_fill.extend(areas.iter().cloned());
+                if irons(IronedSurface::Solid) {
+                    solid_fill.extend(
+                        (layer.surfaces.iter())
+                            .filter(|surface| surface.kind == SurfaceKind::InternalSolid)
+                            .map(|surface| surface.area.clone())
+                            .filter(|area| hollow.contains(&object(area))),
+                    );
+                    if thick_kind == Some(SurfaceKind::InternalSolid) {
+                        solid_fill.extend(of(true, thick));
+                    }
                 }
             }
         }

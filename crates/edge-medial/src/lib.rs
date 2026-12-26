@@ -251,6 +251,9 @@ impl Skeleton<'_> {
         Ok((edge.usize().min(twin.usize()), edge.usize() > twin.usize()))
     }
 
+    /// The two ends of an edge, or none where one is at infinity: an edge
+    /// without a corner there, or a corner worked out from two lines all but
+    /// parallel.
     fn ends(&self, edge: EdgeIndex) -> Result<Option<(Vec2, Vec2)>, BvError> {
         let from = self.diagram.edge_get_vertex0(edge)?;
         let to = self.diagram.edge_get_vertex1(edge)?;
@@ -258,7 +261,10 @@ impl Skeleton<'_> {
             return Ok(None);
         };
         let (from, to) = (self.diagram.vertex(from)?, self.diagram.vertex(to)?);
-        Ok(Some(((from.x(), from.y()), (to.x(), to.y()))))
+        let finite = [from.x(), from.y(), to.x(), to.y()]
+            .iter()
+            .all(|at| at.is_finite());
+        Ok(finite.then_some(((from.x(), from.y()), (to.x(), to.y()))))
     }
 
     /// Whether an edge runs along the middle of a stretch of the region
@@ -674,5 +680,51 @@ mod tests {
             (length - std::f64::consts::TAU * 4.85).abs() < 0.2,
             "{length} mm"
         );
+    }
+
+    /// The Voronoi diagram of this outline, a gap between walls round a
+    /// square stood on its corner, has a corner at infinity on an edge that
+    /// starts inside. A line drawn to it left the number range.
+    #[test]
+    fn no_line_runs_to_a_corner_at_infinity() {
+        let points = [
+            (6_963_207, 9521),
+            (7_047_376, 43_953),
+            (7_174_999, 141_328),
+            (13_054_810, 6_021_139),
+            (12_952_836, 6_123_114),
+            (6_832_343, 2621),
+            (9685, 6_825_279),
+            (6_130_178, 12_945_772),
+            (6_028_203, 13_047_746),
+            (153_932, 7_173_475),
+            (32_867, 7_002_406),
+            (0, 6_883_494),
+            (2785, 6_754_869),
+            (67_634, 6_586_698),
+            (159_880, 6_471_160),
+            (6_530_205, 104_757),
+            (6_668_113, 21_080),
+            (6_743_158, 0),
+        ];
+        // 100 mm out on the bed.
+        let away = 100_000_000;
+        let gap = ExPolygon {
+            contour: Polygon {
+                points: (points.iter())
+                    .map(|&(x, y)| Point2 {
+                        x: x + away,
+                        y: y + away,
+                    })
+                    .collect(),
+            },
+            holes: Vec::new(),
+        };
+        let lines = medial_axis(&gap, 1_000.0, 500_000.0).unwrap();
+        assert!(!lines.is_empty());
+        for point in lines.iter().flat_map(|line| &line.points) {
+            assert!((0..=13_054_810).contains(&(point.x - away)), "{point:?}");
+            assert!((0..=13_047_746).contains(&(point.y - away)), "{point:?}");
+        }
     }
 }

@@ -81,7 +81,7 @@ pub use support_dense::{
     DensePattern, iron_support, support_cells, support_pattern, support_waves,
 };
 pub use surfaces::{
-    Anchoring, Beneath, Ensure, Faces, ObjectOf, OverSupport, Shells, Surface, SurfaceKind,
+    Anchoring, Beneath, Ensure, Faces, ObjectOf, OverSupport, Shells, Surface, SurfaceKind, Walled,
     WallsAround, anchor, classify, classify_over, inside_walls, internal, make_solid, shell_depths,
     shell_faces,
 };
