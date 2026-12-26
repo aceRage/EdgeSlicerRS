@@ -2,11 +2,16 @@
 //! hollow loops, one or two, the innermost started from a hook laid
 //! inside it so that it has something to start on.
 
+use std::collections::HashMap;
+
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
-use edge_geom::{ExPolygon, Point2};
+use edge_geom::{ExPolygon, Point2, Polygon};
 
+use super::config::{EPSILON, SCALED_EPSILON};
+use super::geometry::MITER;
 use crate::SupportError;
+use crate::raft::in_order;
 
 fn mm(a: Point2, b: Point2) -> f64 {
     edge_geom::unscaled(b.x - a.x).hypot(edge_geom::unscaled(b.y - a.y))
@@ -15,8 +20,8 @@ fn mm(a: Point2, b: Point2) -> f64 {
 /// The point `share` of the way from `from` to `to`.
 fn toward(from: Point2, to: Point2, share: f64) -> Point2 {
     Point2 {
-        x: from.x + ((to.x - from.x) as f64 * share).round() as i64,
-        y: from.y + ((to.y - from.y) as f64 * share).round() as i64,
+        x: (from.x as f64 + (to.x - from.x) as f64 * share) as i64,
+        y: (from.y as f64 + (to.y - from.y) as f64 * share) as i64,
     }
 }
 
@@ -28,113 +33,148 @@ const HOOK_SPACINGS: f64 = 6.0;
 
 /// One wall round each island, and a second inside it where the island,
 /// drawn in to the wall's own line, is larger than `double_over` mm² and
-/// has room for one. With `hooked`, the innermost starts from a hook laid
-/// inside it.
+/// has room for one. The innermost starts from a hook laid inside it.
 pub(crate) fn walls(
     islands: &[ExPolygon],
     flow: &Flow,
     double_over: f64,
-    hooked: bool,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
-    let innermost = if hooked { Start::Hooked } else { Start::Whole };
-    // The outer of two is cut short of its start all the same.
-    let outer = if hooked { Start::Short } else { Start::Whole };
-    let width = flow.scaled_width();
-    for wall in edge_clip::offset(islands, -width / 2, Join::MITER)? {
+    let width = flow.scaled_width() as f64;
+    // Cracks up to 0.2 um wide are closed on the way.
+    let crack = SCALED_EPSILON as f64;
+    for wall in edge_clip::offset2_by(islands, crack, -(crack + 0.5 * width), Join::MITER)? {
         let wall = std::slice::from_ref(&wall);
         if wall[0].area_mm2() > double_over {
-            let inner = edge_clip::offset2(wall, -width * 3 / 2, width / 2, Join::MITER)?;
+            let inner = edge_clip::offset2_by(wall, -1.5 * width, 0.5 * width, Join::MITER)?;
             if !inner.is_empty() {
-                loops(&inner, flow, innermost, paths)?;
-                loops(wall, flow, outer, paths)?;
+                // Laid out as the outer wall and then the inner, and the
+                // whole list turned round, holes and all.
+                let mut both = Vec::new();
+                loops(wall, flow, false, &mut both)?;
+                loops(&inner, flow, true, &mut both)?;
+                both.reverse();
+                in_order(&mut both);
+                paths.extend(both);
                 continue;
             }
         }
-        loops(wall, flow, innermost, paths)?;
+        loops(wall, flow, true, paths)?;
     }
     Ok(())
 }
 
-/// How a wall begins.
-#[derive(Clone, Copy, PartialEq)]
-enum Start {
-    /// A closed loop.
-    Whole,
-    /// Cut a little short of where it began.
-    Short,
-    /// Cut short, and begun from a hook laid inside it.
-    Hooked,
+fn clockwise(points: &mut [Point2]) {
+    if winds_left(points) {
+        points.reverse();
+    }
 }
 
-fn clockwise(points: &mut [Point2]) {
+fn winds_left(points: &[Point2]) -> bool {
     let doubled: i128 = points
         .iter()
         .zip(points.iter().cycle().skip(1))
         .map(|(a, b)| a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128)
         .sum();
-    if doubled > 0 {
-        points.reverse();
-    }
+    doubled > 0
 }
 
-/// The outlines of some islands. Whole, each is a closed path. Hooked, each
-/// is cut short of its start and begins with a hook: from a little way
-/// round the next outline in, across to the wall, so the wall does not
-/// start on nothing.
-fn loops(
+/// An outline a hook may lie on, clockwise. `of` says of each corner which
+/// outline of the island it was moved in from, the island's contour (0) or
+/// one of its holes; none where two of those cross.
+struct Inner {
+    points: Vec<Point2>,
+    of: Vec<Option<usize>>,
+}
+
+/// The outlines a line's width inside an island
+/// (`shrink_expolygon_with_contour_idx`).
+fn inner_outlines(island: &ExPolygon, width: f64) -> Result<Vec<Inner>, SupportError> {
+    let alone = |points: &[Point2]| {
+        let mut points = points.to_vec();
+        if !winds_left(&points) {
+            points.reverse();
+        }
+        ExPolygon {
+            contour: Polygon { points },
+            holes: Vec::new(),
+        }
+    };
+    let mut from: HashMap<Point2, usize> = HashMap::new();
+    let mut note = |moved: &[ExPolygon], index: usize| {
+        let corners = moved
+            .iter()
+            .flat_map(ExPolygon::rings)
+            .flat_map(|ring| &ring.points);
+        for &corner in corners {
+            from.entry(corner).or_insert(index);
+        }
+    };
+    let mut within = edge_clip::offset_by(&[alone(&island.contour.points)], -width, MITER)?;
+    note(&within, 0);
+    let mut holes = Vec::new();
+    for (index, hole) in island.holes.iter().enumerate() {
+        let grown = edge_clip::offset_by(&[alone(&hole.points)], width, MITER)?;
+        note(&grown, index + 1);
+        holes.extend(grown);
+    }
+    if !within.is_empty() && !holes.is_empty() {
+        within = edge_clip::difference(&within, &holes)?;
+    }
+    Ok(within
+        .iter()
+        .flat_map(ExPolygon::rings)
+        .filter(|ring| ring.points.len() >= 3)
+        .map(|ring| {
+            let mut points = ring.points.clone();
+            clockwise(&mut points);
+            let of = points
+                .iter()
+                .map(|point| from.get(point).copied())
+                .collect();
+            Inner { points, of }
+        })
+        .collect())
+}
+
+/// The outlines of some islands, all of them anticlockwise and each cut
+/// short of its start (`draw_perimeters`). Hooked, each begins with a hook:
+/// from a little way round the next outline in, across to the wall, so the
+/// wall does not start on nothing.
+pub(crate) fn loops(
     islands: &[ExPolygon],
     flow: &Flow,
-    start: Start,
+    hooked: bool,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
-    let hooked = start == Start::Hooked;
     for island in islands {
-        // Where a hook may lie: one line's width further in.
-        let mut within: Vec<Vec<Point2>> = Vec::new();
-        // A wall that does not outlast shrinking by two lines' width is too
-        // small for one (`tree_supports_generate_paths`, EdgeSlicer #1470).
-        let roomy = hooked
-            && !edge_clip::offset(
-                std::slice::from_ref(island),
-                -2 * flow.scaled_width(),
-                Join::MITER,
-            )?
-            .is_empty();
-        if roomy {
-            for inner in edge_clip::offset(
-                std::slice::from_ref(island),
-                -flow.scaled_width(),
-                Join::MITER,
-            )? {
-                for ring in inner.rings() {
-                    if ring.points.len() >= 3 {
-                        let mut points = ring.points.clone();
-                        clockwise(&mut points);
-                        within.push(points);
-                    }
-                }
-            }
-        }
-        for ring in island.rings() {
+        // Where a hook may lie: one line's width further in. A wall that
+        // does not outlast shrinking by two lines' width is too small for
+        // one (`tree_supports_generate_paths`, EdgeSlicer #1470).
+        let width = flow.scaled_width() as f64;
+        let alone = std::slice::from_ref(island);
+        let roomy = hooked && !edge_clip::offset_by(alone, -2.0 * width, Join::MITER)?.is_empty();
+        let within = if roomy {
+            inner_outlines(island, width)?
+        } else {
+            Vec::new()
+        };
+        for (own, ring) in island.rings().enumerate() {
             if ring.points.len() < 3 {
                 continue;
             }
             let mut points = ring.points.clone();
-            if start == Start::Whole {
+            if hooked {
+                // Clockwise, as it is turned round once its hook is on.
+                clockwise(&mut points);
                 points.push(points[0]);
-                paths.push(ExtrusionPath {
-                    points,
-                    role: Role::Support,
-                    flow: *flow,
-                    in_turn: false,
-                    part: 0,
-                });
-                continue;
+            } else {
+                points.push(points[0]);
+                if own > 0 {
+                    points.reverse();
+                }
             }
-            // Clockwise, and short of its own start.
-            clockwise(&mut points);
-            points.push(points[0]);
+            // Short of its own start.
             let mut spare = SEAM_CLIP * flow.spacing;
             while points.len() >= 2 {
                 let (end, before) = (points[points.len() - 1], points[points.len() - 2]);
@@ -152,12 +192,18 @@ fn loops(
             }
             // The hook starts at the nearest place on the next outline
             // in, if that is within three lines' width, and runs on
-            // round it.
+            // round it, as long as that is the same outline moved in.
             let seam = points[points.len() - 1];
             let mut nearest: Option<(f64, usize, usize, Point2)> = None;
             for (which, inner) in within.iter().enumerate() {
-                for index in 0..inner.len() {
-                    let (a, b) = (inner[index], inner[(index + 1) % inner.len()]);
+                for index in 0..inner.points.len() {
+                    let next = (index + 1) % inner.points.len();
+                    let begins = inner.of[index] == Some(own);
+                    let ends = inner.of[next] == Some(own);
+                    if !begins && !ends {
+                        continue;
+                    }
+                    let (a, b) = (inner.points[index], inner.points[next]);
                     let (vx, vy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
                     let squared = vx * vx + vy * vy;
                     let share = if squared == 0.0 {
@@ -166,6 +212,9 @@ fn loops(
                         (((seam.x - a.x) as f64 * vx + (seam.y - a.y) as f64 * vy) / squared)
                             .clamp(0.0, 1.0)
                     };
+                    if !(begins || share > EPSILON) || !(ends || share < 1.0 - EPSILON) {
+                        continue;
+                    }
                     let foot = toward(a, b, share);
                     let distance = mm(seam, foot);
                     if nearest.is_none_or(|(least, ..)| distance < least) {
@@ -180,23 +229,33 @@ fn loops(
                 points.push(foot);
                 let mut left = HOOK_SPACINGS * flow.spacing - distance;
                 let mut from = foot;
-                for step in 1..=inner.len() {
+                for step in 1..=inner.points.len() {
                     if left <= 0.0 {
                         break;
                     }
-                    let to = inner[(index + step) % inner.len()];
+                    let at = (index + step) % inner.points.len();
+                    let to = inner.points[at];
                     let length = mm(from, to);
                     if length >= left {
                         points.push(toward(from, to, left / length));
                         break;
                     }
                     points.push(to);
-                    left -= length;
+                    if inner.of[at] != Some(own) {
+                        break;
+                    }
+                    // The stretch it starts on is not counted there, so a
+                    // hook is that much longer where it goes round a corner.
+                    if step > 1 {
+                        left -= length;
+                    }
                     from = to;
                 }
             }
             // The hook first, then the wall.
-            points.reverse();
+            if hooked {
+                points.reverse();
+            }
             paths.push(ExtrusionPath {
                 points,
                 role: Role::Support,
@@ -212,7 +271,7 @@ fn loops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use edge_geom::{Polygon, unscaled};
+    use edge_geom::unscaled;
 
     fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> ExPolygon {
         ExPolygon {
@@ -230,17 +289,11 @@ mod tests {
         let flow = Flow::new(0.42, 0.2, 0.4).unwrap();
         let island = [square(0.0, 0.0, 6.0, 6.0)];
         let length = |path: &ExtrusionPath| path.length_mm();
-        // Plain, a closed loop half a line in from the edge.
-        let mut plain = Vec::new();
-        walls(&island, &flow, f64::MAX, false, &mut plain).unwrap();
-        assert_eq!(plain.len(), 1);
-        assert_eq!(plain[0].points.first(), plain[0].points.last());
-        assert!((length(&plain[0]) - 4.0 * 5.58).abs() < 1e-5);
-        // Hooked, it stops 0.15 of a spacing short of its start, and
-        // before it comes six spacings of hook, the first of them the
-        // step across from the next outline in.
+        // It stops 0.15 of a spacing short of its start, and before it
+        // comes six spacings of hook, the first of them the step across
+        // from the next outline in.
         let mut hooked = Vec::new();
-        walls(&island, &flow, f64::MAX, true, &mut hooked).unwrap();
+        walls(&island, &flow, f64::MAX, &mut hooked).unwrap();
         assert_eq!(hooked.len(), 1);
         let path = &hooked[0];
         let wanted = 4.0 * 5.58 - 0.15 * flow.spacing + 6.0 * flow.spacing;
@@ -274,22 +327,38 @@ mod tests {
         // With two walls the hook goes with the inner one, and the
         // outer is cut short of its start all the same.
         let mut two = Vec::new();
-        walls(&island, &flow, 0.0, true, &mut two).unwrap();
+        walls(&island, &flow, 0.0, &mut two).unwrap();
         assert_eq!(two.len(), 2);
         assert!(length(&two[0]) < length(&two[1]));
         assert!((length(&two[1]) - (4.0 * 5.58 - 0.15 * flow.spacing)).abs() < 1e-3);
         // An island too small for anything inside it gets its wall and no hook.
         let mut small = Vec::new();
-        walls(
-            &[square(0.0, 0.0, 1.0, 1.0)],
-            &flow,
-            f64::MAX,
-            true,
-            &mut small,
-        )
-        .unwrap();
+        walls(&[square(0.0, 0.0, 1.0, 1.0)], &flow, f64::MAX, &mut small).unwrap();
         assert_eq!(small.len(), 1);
         assert!((length(&small[0]) - (4.0 * 0.58 - 0.15 * flow.spacing)).abs() < 1e-3);
+    }
+
+    /// What is left of the side a hook starts on is not counted in its
+    /// length: up to the gap in the wall.
+    #[test]
+    fn a_hook_is_longer_by_what_is_left_of_its_first_side() {
+        let flow = Flow::new(0.42, 0.2, 0.4).unwrap();
+        let corner = |number: i32| {
+            let turn = f64::from(number) * std::f64::consts::TAU / 40.0;
+            Point2::from_mm(3.0 * turn.cos(), 3.0 * turn.sin())
+        };
+        let island = ExPolygon {
+            contour: Polygon {
+                points: (0..40).map(corner).collect(),
+            },
+            holes: Vec::new(),
+        };
+        let mut hooked = Vec::new();
+        walls(&[island], &flow, f64::MAX, &mut hooked).unwrap();
+        let side = |radius: f64| 2.0 * radius * (std::f64::consts::PI / 40.0).sin();
+        let bare = 40.0 * side(2.79) - 0.15 * flow.spacing;
+        let hook = hooked[0].length_mm() - bare - 6.0 * flow.spacing;
+        assert!(hook > 0.01 && hook < 0.15 * flow.spacing, "{hook}");
     }
 
     #[test]
@@ -301,7 +370,6 @@ mod tests {
                 &[square(0.0, 0.0, size, size)],
                 &flow,
                 crate::settings::DOUBLE_WALL_AREA,
-                true,
                 &mut paths,
             )
             .unwrap();
@@ -315,6 +383,15 @@ mod tests {
         // The area of a 5 mm circle, 19.63 mm2, is asked of the wall's
         // line: 4.43 mm square, so an island of 4.85 mm.
         assert_eq!(laid(4.80).len(), 1);
-        assert_eq!(laid(4.90).len(), 2);
+        let both = laid(4.90);
+        assert_eq!(both.len(), 2);
+        // The inner one first, from its hook.
+        let wide = |path: &ExtrusionPath| {
+            let xs = || path.points.iter().map(|p| p.x);
+            unscaled(xs().max().unwrap() - xs().min().unwrap())
+        };
+        assert!((wide(&both[0]) - (4.90 - 3.0 * 0.42)).abs() < 1e-3);
+        assert!((wide(&both[1]) - (4.90 - 0.42)).abs() < 1e-3);
+        assert!(both[1].in_turn);
     }
 }

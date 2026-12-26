@@ -91,13 +91,7 @@ pub(crate) fn build(
         .collect();
     volumes.precalculate(&config, max_layer)?;
     clock.lap("volumes");
-    let mut tips = tips::place(
-        &volumes,
-        &config,
-        &overhangs,
-        job.settings.angle.to_radians(),
-        claims,
-    )?;
+    let mut tips = tips::place(&volumes, &config, &overhangs, job.settings.angle, claims)?;
     clock.lap("tips");
     let mut elements = tips.layers;
     elements.resize(max_layer, Vec::new());
@@ -126,7 +120,7 @@ pub(crate) fn build(
         .map(|dense| dense.contacts.clone())
         .collect();
     let covers = covers(claims, &layers)?;
-    let turns = turns(job, claims, &layers)?;
+    let turns = turns(job, claims, &layers, &reaching.dense_on);
     let levels = folded(job, claims, &mut layers)?;
     let plan = Plan {
         tops: &tops,
@@ -191,6 +185,7 @@ fn in_raft(raft: &Raft, layers: &mut Layers) -> Reaching {
     let own = &mut layers.dense[0];
     let mut dense = taken(&mut own.interfaces);
     Reaching {
+        dense_on: dense.iter().map(|polys| !polys.is_empty()).collect(),
         contacts: taken(&mut own.contacts).swap_remove(count - 1),
         // The raft is made round the lowest of them (`generate_raft_base`
         // takes the first).
@@ -486,23 +481,22 @@ fn covers(claims: &Claims, layers: &Layers) -> Result<Vec<Polys>, SupportError> 
         .collect()
 }
 
-fn turns(job: &Job<'_>, claims: &Claims, layers: &Layers) -> Result<Vec<usize>, SupportError> {
+fn turns(job: &Job<'_>, claims: &Claims, layers: &Layers, in_raft: &[bool]) -> Vec<usize> {
     use crate::dense::Has;
-    crate::dense::turns(&claims.settings, job.raft, layers.base.len(), |layer| {
+    let raft = job.raft.map(|raft| (raft, in_raft));
+    crate::dense::turns(&claims.settings, raft, layers.base.len(), |layer| {
         let any = |of: fn(&Dense) -> &Vec<Polys>| {
             (layers.dense.iter()).any(|own| !of(own)[layer].is_empty())
         };
-        Ok(
-            if any(|own| &own.interfaces) || any(|own| &own.bottom_interfaces) {
-                Has::Dense
-            } else if any(|own| &own.contacts) {
-                Has::Contact
-            } else if !layers.base[layer].is_empty() {
-                Has::Body
-            } else {
-                Has::Nothing
-            },
-        )
+        if any(|own| &own.interfaces) || any(|own| &own.bottom_interfaces) {
+            Has::Dense
+        } else if any(|own| &own.contacts) {
+            Has::Contact
+        } else if !layers.base[layer].is_empty() {
+            Has::Body
+        } else {
+            Has::Nothing
+        }
     })
 }
 
@@ -522,19 +516,25 @@ fn toolpaths(
         levels,
     } = *plan;
     let count = layers.base.len();
-    let under = crate::bodies_under(count, |layer| {
-        !layers.base[layer].is_empty()
-            || levels.is_some_and(|levels| !levels[layer].slab.areas.is_empty())
+    let under = crate::layers_under(count, |layer| {
+        layer < job.raft_layers()
+            || !layers.base[layer].is_empty()
+            || levels.is_some_and(|levels| levels[layer].is_laid())
+            || (layers.dense.iter()).any(|own| {
+                [&own.interfaces, &own.bottom_interfaces, &own.contacts]
+                    .into_iter()
+                    .any(|of| !of[layer].is_empty())
+            })
     });
     // Hollow branches, or an outline filled as the pattern asks (one wall
     // then, whatever `tree_support_wall_count` is, in the reference too).
     let body = |areas: &[ExPolygon], flow: &Flow, under: usize, paths: &mut Vec<_>| {
         if matches!(settings.base_pattern, Pattern::Default | Pattern::Hollow) {
-            return paths::walls(areas, flow, settings.double_wall_over(), true, paths);
+            return paths::walls(areas, flow, settings.double_wall_over(), paths);
         }
         let (open, angle) = (job.open(flow)?, settings.body_angle(under));
         let laid = settings.body_laid(Laid::Swept);
-        sheathed(areas, open, angle, flow, laid, paths)
+        sheathed(areas, (open, angle), flow, laid, false, paths)
     };
     (0..count)
         .into_par_iter()
@@ -574,10 +574,13 @@ fn toolpaths(
                 // Outlined, and filled at the first layer's density.
                 sheathed(
                     &base,
-                    flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
-                    settings.angle + 90.0,
+                    (
+                        flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
+                        settings.angle + 90.0,
+                    ),
                     &flow,
-                    Laid::Grid,
+                    Laid::Swept,
+                    true,
                     &mut paths,
                 )?;
             } else {

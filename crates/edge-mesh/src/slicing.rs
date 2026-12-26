@@ -124,6 +124,12 @@ impl SlicingMesh {
     }
 }
 
+/// A corner of a part's mesh about the middle of its box, as [`centred`]
+/// moves it.
+pub fn about(corner: [f32; 3], middle: [f64; 3]) -> [f32; 3] {
+    std::array::from_fn(|c| corner[c] - middle[c] as f32)
+}
+
 /// A part's mesh moved to the middle of its own box as the reference
 /// does when it makes the part (Model.cpp
 /// `ModelVolume::center_geometry_after_creation`): the middle taken in
@@ -147,10 +153,7 @@ pub fn centred(mesh: &Mesh) -> (Mesh, [f64; 3]) {
     if middle == [0.0; 3] {
         return (mesh.clone(), middle);
     }
-    let by = middle.map(|c| -(c as f32));
-    let vertices = (mesh.vertices.iter())
-        .map(|v| std::array::from_fn(|c| v[c] + by[c]))
-        .collect();
+    let vertices = (mesh.vertices.iter()).map(|v| about(*v, middle)).collect();
     (
         Mesh {
             vertices,

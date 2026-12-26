@@ -861,32 +861,44 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 /// reference makes them for each object alone (PrintObject.cpp
 /// `generate_support_material`, with the object's layers about its
 /// `center_offset`; TreeSupport.cpp and TreeSupport3D.cpp work in that
-/// frame). Each island of every layer, and each enforcer and blocker, goes
-/// with the object it is a part of, told by `apart` where objects stand
-/// within one another's bounds and by [`owner_of`] elsewhere. With one object
-/// or none, the plate is one, about `middle` when there is no object. On a
-/// raft the layers under the objects come first
-/// (`edge_support::generate_with`). `nozzles` are each object's, where the
-/// plate is printed from two sizes. With them, the object each line holds up.
+/// frame), each with its own of `annotations`. Each island of every layer goes
+/// with the object it is a part of, told by `apart` where objects stand within
+/// one another's bounds and by [`owner_of`] elsewhere. With one object or none,
+/// the plate is one, about `middle` when there is no object. On a raft the
+/// layers under the objects come first (`edge_support::generate_with`).
+/// `nozzles` are each object's, where the plate is printed from two sizes. With
+/// them, the object each line holds up.
 #[allow(clippy::too_many_arguments)]
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
     objects: &[(Point2, Point2, Point2)],
+    sizes: &[Point2],
     middle: Point2,
     first_layer_height: f64,
     layer_height: f64,
     support: &SupportSettings,
-    annotations: &edge_support::Annotations,
+    annotations: &[edge_support::Annotations],
+    bridges: &[Vec<ExPolygon>],
     groups: Vec<Vec<edge_support::PartGroup>>,
     raft: Option<&edge_support::Raft>,
     nozzles: &[edge_support::Nozzles],
     apart: &crate::conflicts::Apart,
 ) -> Result<(edge_support::Supports, Vec<Vec<usize>>), edge_support::SupportError> {
+    // By its bounds where it is not known.
+    let size = |at: usize| {
+        let bounds = |(low, high, _): &(Point2, Point2, Point2)| Point2 {
+            x: high.x - low.x,
+            y: high.y - low.y,
+        };
+        (sizes.get(at).copied()).or_else(|| objects.get(at).map(bounds))
+    };
     if objects.len() < 2 || (!support.enabled && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         let annotations = &edge_support::Annotations {
+            bridges: bridges.to_vec(),
             groups: groups.into_iter().next().unwrap_or_default(),
-            ..annotations.clone()
+            size: size(0),
+            ..annotations.first().cloned().unwrap_or_default()
         };
         let made = edge_support::generate_with(
             outlines,
@@ -921,10 +933,7 @@ fn supports_by_object(
         layers.iter().map(Vec::as_slice).collect()
     }
     let own_outlines = split(outlines)?;
-    let own_enforcers = split(&as_slices(&annotations.enforcers))?;
-    let own_blockers = split(&as_slices(&annotations.blockers))?;
-    let own_blocking = split(&as_slices(&annotations.blocking_volumes))?;
-    let own_bridges = split(&as_slices(&annotations.bridges))?;
+    let own_bridges = split(&as_slices(bridges))?;
     let under = raft.map_or(0, edge_support::Raft::count);
     let mut supports = edge_support::Supports {
         lines: vec![Vec::new(); under + outlines.len()],
@@ -939,11 +948,10 @@ fn supports_by_object(
             continue;
         }
         let own_annotations = edge_support::Annotations {
-            enforcers: own_enforcers[at].clone(),
-            blockers: own_blockers[at].clone(),
-            blocking_volumes: own_blocking[at].clone(),
             bridges: own_bridges[at].clone(),
             groups,
+            size: size(at),
+            ..annotations.get(at).cloned().unwrap_or_default()
         };
         let made = edge_support::generate_with(
             &as_slices(&own_outlines[at]),
@@ -1211,6 +1219,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut brim_ears = loaded.brim_ears;
     let mut object_middles = loaded.middles;
     let object_turns = loaded.turns;
+    let object_sizes = loaded.sizes;
     let mut negatives = loaded.negatives;
     let mut seam_parts = loaded.parts;
     let mut painted = loaded.painted;
@@ -1545,6 +1554,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 ),
             )
         })
+        .collect();
+    // How far each reaches across the bed, as the reference reckons it.
+    let sizes: Vec<Point2> = (objects.iter().enumerate())
+        .filter(|(_, mesh)| mesh.bounds().is_some())
+        .filter_map(|(at, _)| object_sizes.get(at))
+        .map(|&[x, y]| Point2 { x, y })
         .collect();
     // How far each is turned from how it is modelled.
     let turned_by: Vec<f64> = (objects.iter().enumerate())
@@ -3842,10 +3857,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         )
                     })
             }) {
-            crate::regions::support_annotations(&own, bodies, &planes, making)?
+            crate::regions::support_annotations(&own, places, bodies, &planes, making)?
         } else {
-            edge_support::Annotations::default()
+            crate::regions::Annotated::default()
         };
+        annotations
+            .by_object
+            .resize_with(places.len().max(1), Default::default);
+        for (at, annotations) in annotations.by_object.iter_mut().enumerate() {
+            annotations.printed_in =
+                filaments_of_one(settings, &own, (places, at), bodies, painted);
+        }
         if support.enabled
             && support.style.is_tree()
             && own.iter().any(crate::regions::paints_a_wall)
@@ -3924,7 +3946,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // What comes to lie on them, where that is laid as walls and bottoms
         // rather than as bridges.
         let landings = if (stages.iter()).any(|own| own.infill.over_support_surfaces) {
-            landings_of(settings, &support, &annotations, layers.len())?
+            landings_of(settings, &support, &annotations.over_parts, layers.len())?
         } else {
             Vec::new()
         };
@@ -4233,6 +4255,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // The supports themselves, once it is known what bridges.
         step(watch, Stage::Supports)?;
         let supporting = Instant::now();
+        let mut bridges = Vec::new();
         if let Some(rule) = crate::support_bridges::LeftOut::new(settings, &support)? {
             let regions: Vec<crate::support_bridges::Region<'_>> = (walls_by.iter())
                 .zip(&anchored_by)
@@ -4244,7 +4267,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     all_sparse: (own.infill.locked.as_ref()).is_some_and(|locked| locked.all),
                 })
                 .collect();
-            annotations.bridges =
+            bridges =
                 crate::support_bridges::left_out(rule, &regions, &outlines, &slabs, |index| {
                     heights.height_of(index)
                 })?;
@@ -4265,11 +4288,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         ) = supports_by_object(
             &outlines,
             &middles,
+            &sizes,
             middle,
             bed_layer_height,
             layer_height,
             &support,
-            &annotations,
+            &annotations.by_object,
+            &bridges,
             support_groups,
             raft.as_ref(),
             &nozzles,
@@ -10853,6 +10878,24 @@ fn object_filaments<'a>(
     all
 }
 
+/// The same of the object at one of `places` alone, or of all there is where
+/// there are not several.
+fn filaments_of_one(
+    settings: &Settings,
+    own: &[crate::OwnObject],
+    (places, at): (&[usize], usize),
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+) -> Vec<usize> {
+    let its = |object: Option<usize>| places.len() < 2 || object == places.get(at).copied();
+    object_filaments(
+        settings,
+        own,
+        bodies.iter().filter(|body| its(body.object)),
+        painted.iter().filter(|painted| its(painted.object)),
+    )
+}
+
 /// The filaments, from 1, that a body's walls, fill and surfaces print in.
 fn body_filaments(plate: &Settings, own: &[crate::OwnObject], body: &Body) -> Vec<usize> {
     crate::mixed::loaded_of(
@@ -11566,12 +11609,17 @@ mod tests {
             ));
             let lone = crate::load::lone(std::path::Path::new("part.3mf"), solid).unwrap();
             let mut body = lone.bodies.into_iter().next().unwrap();
-            (body.object, body.filament) = (Some(object), filament);
+            (body.object, body.filament, body.given) = (Some(object), filament, true);
             body
         };
         let bodies = [part(0, 1, 0.0), part(1, 2, 0.0), part(1, 3, 5.0)];
         assert_eq!(on_the_bed(&bodies, 0, 0.2, &plate), ["PLA"]);
         assert_eq!(on_the_bed(&bodies, 1, 0.2, &plate), ["PETG"]);
+        // And its supports are told what it itself is printed in.
+        let of = |at| filaments_of_one(&plate, &[], (&[0, 1], at), &bodies, &[]);
+        assert_eq!([of(0), of(1)], [vec![1], vec![2, 3]]);
+        let all = filaments_of_one(&plate, &[], (&[0], 0), &bodies, &[]);
+        assert_eq!(all, [1, 2, 3]);
     }
 
     /// A block from 1.6 to 7 mm up, centred on itself in single precision as
@@ -11649,6 +11697,7 @@ mod tests {
             }],
             ranges: Vec::new(),
             support_paint: Vec::new(),
+            support_paint_cut: Vec::new(),
             layer_height_profile: None,
             solid: Mesh::default(),
         };
@@ -11956,11 +12005,13 @@ mod tests {
         let made = supports_by_object(
             &outlines,
             &objects,
+            &[],
             Point2::from_mm(0.0, 0.0),
             0.2,
             0.2,
             &support,
-            &edge_support::Annotations::default(),
+            &[],
+            &[],
             Vec::new(),
             None,
             &[],

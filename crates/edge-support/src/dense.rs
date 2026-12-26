@@ -102,15 +102,26 @@ impl SupportSettings {
         }
     }
 
-    /// What dense layers are filled with (`contact_fill_pattern`).
-    fn dense_lines(&self) -> Result<DensePattern, Laid> {
+    /// What dense layers are filled with (`contact_fill_pattern`), the
+    /// lines of one being `spacing` mm wide. A support's feet go by the gap
+    /// between the lines of its top, unless it has no dense top.
+    fn dense_lines(&self, spacing: f64) -> Result<DensePattern, Laid> {
         match self.interface_pattern {
             InterfacePattern::Grid => Ok(DensePattern::Grid),
             InterfacePattern::Concentric => Ok(DensePattern::Loops),
             InterfacePattern::SpiralInset => Ok(DensePattern::Spiral),
             InterfacePattern::Auto if self.touches() => Ok(DensePattern::Loops),
             InterfacePattern::Interlaced => Err(Laid::Swept),
-            InterfacePattern::Auto | InterfacePattern::Rectilinear => Err(Laid::Base),
+            InterfacePattern::Auto | InterfacePattern::Rectilinear => {
+                let gap = match self.interface_top_layers {
+                    0 => self.bottom_interface_spacing,
+                    _ => self.top_gap(),
+                };
+                match spacing / (spacing + gap) > 0.95 {
+                    true => Err(Laid::Swept),
+                    false => Err(Laid::Open),
+                }
+            }
         }
     }
 }
@@ -140,7 +151,7 @@ pub(crate) fn lay_along(
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
     let role = Role::SupportInterface;
-    match own.dense_lines() {
+    match own.dense_lines(flow.spacing) {
         Err(laid) => fill(areas, spacing, angle, role, flow, laid, paths),
         Ok(pattern) => {
             let density = flow.spacing / spacing;
@@ -206,8 +217,9 @@ fn path(points: Vec<Point2>, role: Role, flow: Flow) -> ExtrusionPath {
 }
 
 /// What a support has on a layer, for the number of its dense layers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Has {
+    #[default]
     Nothing,
     /// Its body alone.
     Body,
@@ -217,32 +229,29 @@ pub(crate) enum Has {
 }
 
 /// The numbers of the dense layers of `layers`, each group's settings in
-/// `settings`: all the same where none turns by them.
+/// `settings`: all the same where none turns by them. A raft's layers count
+/// too ([`crate::Raft::turns`]).
 pub(crate) fn turns(
     settings: &[SupportSettings],
-    raft: Option<&crate::Raft>,
+    raft: Option<(&crate::Raft, &[bool])>,
     count: usize,
-    has: impl Fn(usize) -> Result<Has, SupportError>,
-) -> Result<Vec<usize>, SupportError> {
+    has: impl Fn(usize) -> Has,
+) -> Vec<usize> {
     if (settings.iter()).all(|own| own.interface_pattern != InterfacePattern::Interlaced) {
-        return Ok(vec![0; count]);
+        return vec![0; count];
     }
-    let layers = (0..count).map(has).collect::<Result<Vec<_>, _>>()?;
-    Ok(numbered(layers.into_iter(), raft.map_or(0, in_raft)))
-}
-
-/// How many dense layers of a raft lie under its contact layer.
-pub(crate) fn in_raft(raft: &crate::Raft) -> usize {
-    (raft.layers.len() - 1).saturating_sub(raft.base)
+    numbered((0..count).map(|index| match raft {
+        Some((raft, also)) if index < raft.layers.len() => raft.has(index, also),
+        _ => has(index),
+    }))
 }
 
 /// The number of each layer's dense layer, by which its lines turn
-/// (SupportCommon.cpp `generate_support_layers`, `interface_id`), `before`
-/// of them in the raft: one more than the dense layers under it, but on a
-/// layer with nothing else dense than a top one more than that of the layer
-/// this one lies on.
-pub(crate) fn numbered(layers: impl Iterator<Item = Has>, before: usize) -> Vec<usize> {
-    let mut next = before;
+/// (SupportCommon.cpp `generate_support_layers`, `interface_id`): one more
+/// than the dense layers under it, but on a layer with nothing else dense
+/// than a top one more than that of the layer this one lies on.
+pub(crate) fn numbered(layers: impl Iterator<Item = Has>) -> Vec<usize> {
+    let mut next = 0;
     let mut under = None;
     layers
         .map(|has| {
@@ -267,8 +276,7 @@ mod tests {
         let layers = [
             Body, Dense, Dense, Contact, Nothing, Contact, Dense, Body, Contact,
         ];
-        assert_eq!(numbered(layers.into_iter(), 0), [0, 0, 1, 2, 2, 2, 2, 3, 4]);
-        assert_eq!(numbered([Body, Dense].into_iter(), 3), [3, 3]);
+        assert_eq!(numbered(layers.into_iter()), [0, 0, 1, 2, 2, 2, 2, 3, 4]);
     }
 
     #[test]
@@ -295,12 +303,33 @@ mod tests {
             top_z_distance,
             ..SupportSettings::default()
         };
-        assert_eq!(with(0.2).dense_lines(), Err(Laid::Base));
-        assert_eq!(with(0.0).dense_lines(), Ok(DensePattern::Loops));
+        assert_eq!(with(0.2).dense_lines(0.4), Err(Laid::Open));
+        assert_eq!(with(0.0).dense_lines(0.4), Ok(DensePattern::Loops));
         let straight = SupportSettings {
             interface_pattern: InterfacePattern::Rectilinear,
             ..with(0.0)
         };
-        assert_eq!(straight.dense_lines(), Err(Laid::Base));
+        assert_eq!(straight.dense_lines(0.4), Err(Laid::Open));
+    }
+
+    #[test]
+    fn a_foots_lines_are_laid_as_the_tops_are() {
+        let with = |interface_spacing, bottom_interface_spacing, interface_top_layers| {
+            let own = SupportSettings {
+                interface_spacing,
+                bottom_interface_spacing,
+                interface_top_layers,
+                top_z_distance: 0.2,
+                bottom_z_distance: 0.2,
+                ..SupportSettings::default()
+            };
+            own.dense_lines(0.4)
+        };
+        // Whatever the gap between a foot's own is.
+        assert_eq!(with(0.0, 0.5, 2), Err(Laid::Swept));
+        assert_eq!(with(0.5, 0.0, 2), Err(Laid::Open));
+        // But for a support that is dense at its foot alone.
+        assert_eq!(with(0.5, 0.0, 0), Err(Laid::Swept));
+        assert_eq!(with(0.0, 0.5, 0), Err(Laid::Open));
     }
 }

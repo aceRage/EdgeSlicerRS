@@ -109,9 +109,12 @@ const Prefs = (() => {
 
   // ---- the view type Preview opens with (`preview_default_view_type`) ----
 
-  function defaultViewType(filaments) {
+  // A calibration opens in the view of what it varies, whatever is chosen
+  // (GCodeViewer.cpp `apply_default_view_type`).
+  function defaultViewType(filaments, calibration) {
     const types = (described && described.view_types) || [];
     const named = (key) => (types.find((type) => type.key === key) || {}).name;
+    if (calibration && named(calibration)) return named(calibration);
     const chosen = values.preview_default_view_type || 'auto';
     if (chosen === 'last') return named(values.preview_last_view_type) || 'Line Type';
     return named(chosen) || (filaments > 1 ? 'Filament' : 'Line Type');
@@ -242,7 +245,7 @@ const Prefs = (() => {
     get: (key) => values[key],
     flag,
     onChange: (listener) => listeners.push(listener),
-    lengthUnit, fromMm, toMm, filamentText,
+    imperial, lengthUnit, fromMm, toMm, filamentText,
     defaultViewType, viewTypePicked, printAction, choosePrintAction,
   };
 })();

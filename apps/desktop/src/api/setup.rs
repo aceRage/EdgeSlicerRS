@@ -354,6 +354,93 @@ impl Session {
         Some(shown)
     }
 
+    /// The filaments enabled brought up to what the printers given need
+    /// (PresetBundle.cpp `load_installed_filaments`). A printer none of
+    /// them is made for gets its model's usual ones (`default_materials`)
+    /// enabled, and a filament enabled for one printer is enabled for these
+    /// too (a "Generic PLA" ticked before the printer was added). With no
+    /// section every filament is shown, and there is nothing to do.
+    ///
+    /// `machines` are presets by vendor and name, one of the person's own
+    /// by the system printer it is made from. The reference does this for
+    /// all printers added at each start and after each change to them; here
+    /// it is also done for a printer a project is put on, so that no way
+    /// leads to one without a filament.
+    ///
+    /// Where the model names no usual filament, or none that goes with this
+    /// nozzle, the reference leaves the printer without one. Here the one
+    /// its preset names is enabled, else all that are made for it.
+    pub(super) fn enable_filaments(&self, machines: &[(String, String)]) {
+        let Some(enabled) = lock(&self.state).store.data.filaments.clone() else {
+            return;
+        };
+        let mut section = enabled.clone();
+        for (vendor, machine) in machines {
+            let Ok(shelf) = self.shelf(vendor) else {
+                continue;
+            };
+            // One of the shared library's ticked for another printer does
+            // not stand for its own (it may be an ABS alone); the reference
+            // takes it for enough.
+            let served = (shelf.filaments_for(machine).iter()).any(|name| section.contains(*name));
+            if !served {
+                section.extend(self.usual_filaments(&shelf, vendor, machine));
+            }
+            // Of the ones ticked, those cut for this printer.
+            let all = shelf.all_of(Kind::Filament);
+            let ticked: BTreeSet<&str> = (all.iter())
+                .filter(|name| section.contains(*name))
+                .map(|name| short_name(name))
+                .collect();
+            section.extend(
+                (shelf.filaments_for(machine).into_iter())
+                    .filter(|name| ticked.contains(short_name(name)))
+                    .map(str::to_owned),
+            );
+        }
+        if section != enabled {
+            let mut state = lock(&self.state);
+            printers::keep(&mut state, |data| data.filaments = Some(section));
+        }
+    }
+
+    /// The filaments a printer usually prints with, of those that go with
+    /// it: its model's `default_materials`, else the one its preset names,
+    /// else every one.
+    pub(super) fn usual_filaments(
+        &self,
+        shelf: &edge_engine::Shelf,
+        vendor: &str,
+        machine: &str,
+    ) -> Vec<String> {
+        let mut goes = shelf.filaments_for(machine);
+        let named = (self.located(vendor, machine))
+            .map(|(model, _)| model.default_materials)
+            .unwrap_or_default();
+        // The library's may be named for a printer that has its own too.
+        if !named.is_empty() && !named.iter().any(|name| goes.contains(&name.as_str())) {
+            goes.extend(shelf.shared_filaments_for(machine));
+        }
+        let of_model: Vec<String> = (named.into_iter())
+            .filter(|name| goes.contains(&name.as_str()))
+            .collect();
+        if !of_model.is_empty() {
+            return of_model;
+        }
+        match shelf.usual_for(machine).1 {
+            Some(usual) => vec![usual],
+            None => goes.into_iter().map(str::to_owned).collect(),
+        }
+    }
+
+    /// [`Session::enable_filaments`] for every printer added.
+    pub(super) fn enable_filaments_of_all(&self) {
+        let machines: Vec<(String, String)> = (self.guide_machines(None).into_iter())
+            .map(|(vendor, machine, _, _)| (vendor, machine))
+            .collect();
+        self.enable_filaments(&machines);
+    }
+
     /// The vendors' process presets hidden in the Process manager, but for
     /// those an open project is on.
     pub(super) fn hidden_processes(&self) -> BTreeSet<String> {
@@ -578,9 +665,9 @@ impl Session {
         if names.is_empty() {
             return Err("At least one filament must be selected.".to_owned());
         }
-        let mut state = lock(&self.state);
-        state.store.change(|data| data.filaments = Some(names))?;
-        Ok(json!({ "enabled": state.store.data.filaments }))
+        (lock(&self.state).store).change(|data| data.filaments = Some(names))?;
+        self.enable_filaments_of_all();
+        Ok(json!({ "enabled": lock(&self.state).store.data.filaments }))
     }
 
     /// The rows of the Filament manager (PresetManagerModel.cpp
@@ -667,6 +754,12 @@ impl Session {
                 }
             }
             let mut names = shelf.all_of(Kind::Filament);
+            // And the shared library's, for a printer the vendor has none for.
+            for name in for_printer.keys() {
+                if !names.iter().any(|known| known == name) {
+                    names.push((*name).to_owned());
+                }
+            }
             names.sort_by(|a, b| less_name(a, b));
             for name in names {
                 let alias = favorite_key(&name, true);

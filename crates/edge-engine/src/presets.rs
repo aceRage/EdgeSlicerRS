@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use edge_config::{Kind, Settings, Vendor};
@@ -26,6 +27,58 @@ pub struct Shelf {
     filament_types: HashMap<String, String>,
     /// Who makes each filament preset's filament (`filament_vendor`), by name.
     filament_vendors: HashMap<String, String>,
+    /// The filament presets of the shared library, read when first asked
+    /// for: there are hundreds, and most printers have their own.
+    shared: OnceLock<Filaments>,
+}
+
+/// Filament presets in the order of their index, with what lists of them
+/// go by.
+#[derive(Debug, Default)]
+struct Filaments {
+    /// (name, the printers it is for)
+    presets: Vec<(String, Vec<String>)>,
+    types: HashMap<String, String>,
+    makers: HashMap<String, String>,
+}
+
+impl Filaments {
+    /// Those of a vendor that can be picked.
+    fn of(vendor: &Vendor) -> Self {
+        let mut all = Self::default();
+        for (name, settings) in usable(vendor, Kind::Filament) {
+            let first = |key: &str| settings.texts(key)?.first().cloned();
+            if let Some(kind) = first("filament_type") {
+                all.types.insert(name.clone(), kind);
+            }
+            if let Some(maker) = first("filament_vendor") {
+                all.makers.insert(name.clone(), maker);
+            }
+            all.presets.push((name, printers_of(&settings)));
+        }
+        all
+    }
+}
+
+/// A vendor's presets of a kind, but for those only there for others to
+/// inherit from (`instantiation` not true) and those that cannot be read.
+fn usable(vendor: &Vendor, kind: Kind) -> impl Iterator<Item = (String, Settings)> {
+    vendor
+        .names(kind)
+        .filter_map(move |name| Some((name.to_owned(), vendor.resolve(kind, name).ok()?)))
+        .filter(|(_, settings)| settings.text("instantiation") == Some("true"))
+}
+
+fn printers_of(settings: &Settings) -> Vec<String> {
+    settings
+        .texts("compatible_printers")
+        .map(<[String]>::to_vec)
+        .unwrap_or_default()
+}
+
+/// A filament's name without the printer it is cut for: up to the "@".
+fn filament_alias(name: &str) -> &str {
+    name.split('@').next().unwrap_or(name).trim_end()
 }
 
 /// A printer model as a vendor's index lists it (`machine_model_list`):
@@ -123,58 +176,18 @@ impl Library {
     /// that cannot be read.
     pub fn shelf(&self, vendor: &str) -> Result<Shelf, Failure> {
         let vendor = Vendor::open(&self.dir, vendor)?;
-        let usable = |kind: Kind| -> Vec<(String, Settings)> {
-            vendor
-                .names(kind)
-                .filter_map(|name| Some((name.to_owned(), vendor.resolve(kind, name).ok()?)))
-                .filter(|(_, settings)| settings.text("instantiation") == Some("true"))
-                .collect()
-        };
-        let with_printers = |kind: Kind| -> Vec<(String, Vec<String>)> {
-            usable(kind)
-                .into_iter()
-                .map(|(name, settings)| {
-                    let printers = settings
-                        .texts("compatible_printers")
-                        .map(<[String]>::to_vec)
-                        .unwrap_or_default();
-                    (name, printers)
-                })
-                .collect()
-        };
-        let mut filament_types = HashMap::new();
-        let mut filament_vendors = HashMap::new();
-        let filaments = usable(Kind::Filament)
-            .into_iter()
-            .map(|(name, settings)| {
-                if let Some(kind) = settings
-                    .texts("filament_type")
-                    .and_then(|kinds| kinds.first())
-                {
-                    filament_types.insert(name.clone(), kind.clone());
-                }
-                if let Some(maker) = settings
-                    .texts("filament_vendor")
-                    .and_then(|makers| makers.first())
-                {
-                    filament_vendors.insert(name.clone(), maker.clone());
-                }
-                let printers = settings
-                    .texts("compatible_printers")
-                    .map(<[String]>::to_vec)
-                    .unwrap_or_default();
-                (name, printers)
-            })
-            .collect();
+        let filaments = Filaments::of(&vendor);
         Ok(Shelf {
-            machines: usable(Kind::Machine)
-                .into_iter()
+            machines: usable(&vendor, Kind::Machine)
                 .map(|(name, _)| name)
                 .collect(),
-            processes: with_printers(Kind::Process),
-            filaments,
-            filament_types,
-            filament_vendors,
+            processes: usable(&vendor, Kind::Process)
+                .map(|(name, settings)| (name, printers_of(&settings)))
+                .collect(),
+            filaments: filaments.presets,
+            filament_types: filaments.types,
+            filament_vendors: filaments.makers,
+            shared: OnceLock::new(),
             vendor,
         })
     }
@@ -353,20 +366,74 @@ impl Shelf {
         for_machine(&self.processes, machine)
     }
 
-    /// The filament presets made for a printer.
+    /// The filament presets made for a printer: its vendor's own, or for
+    /// a printer whose vendor has none for it (a Generic Klipper Printer,
+    /// a BIQU) those of the shared library that go with it.
     pub fn filaments_for(&self, machine: &str) -> Vec<&str> {
-        for_machine(&self.filaments, machine)
+        match self.has_filaments_for(machine) {
+            true => for_machine(&self.filaments, machine),
+            false => self.shared_filaments_for(machine),
+        }
+    }
+
+    /// Whether the vendor has filament presets of its own for a printer.
+    pub fn has_filaments_for(&self, machine: &str) -> bool {
+        (self.filaments.iter()).any(|(_, printers)| printers.iter().any(|name| name == machine))
+    }
+
+    /// Whether a filament is one of the shared library's and not the
+    /// vendor's own.
+    pub fn is_shared(&self, filament: &str) -> bool {
+        let among = |vendor: &Vendor| vendor.names(Kind::Filament).any(|name| name == filament);
+        !among(&self.vendor) && self.vendor.library().is_some_and(among)
+    }
+
+    fn shared(&self) -> &Filaments {
+        self.shared.get_or_init(|| {
+            (self.vendor.library())
+                .map(Filaments::of)
+                .unwrap_or_default()
+        })
+    }
+
+    /// The filaments of the shared library that go with a printer: those
+    /// cut for it by name, and those that name no printer ("Generic PLA
+    /// @System"), which go with every one the vendor has no preset of the
+    /// same filament for (Preset.cpp `is_compatible_with_printer` l.970,
+    /// `update_library_profile_excluded_from` l.4676).
+    pub fn shared_filaments_for(&self, machine: &str) -> Vec<&str> {
+        let own: Vec<&str> = for_machine(&self.filaments, machine)
+            .into_iter()
+            .map(filament_alias)
+            .collect();
+        (self.shared().presets.iter())
+            .filter(|(name, printers)| match printers.is_empty() {
+                true => !own.contains(&filament_alias(name)),
+                false => printers.iter().any(|printer| printer == machine),
+            })
+            .map(|(name, _)| name.as_str())
+            .collect()
     }
 
     /// What a filament preset is made of ("PLA"), when it says.
     pub fn filament_type(&self, filament: &str) -> Option<&str> {
-        self.filament_types.get(filament).map(String::as_str)
+        (self.filament_types.get(filament))
+            .or_else(|| self.shared_only(filament)?.types.get(filament))
+            .map(String::as_str)
     }
 
     /// Who makes a filament preset's filament ("Generic", "Polymaker"),
     /// when it says (`filament_vendor`).
     pub fn filament_vendor(&self, filament: &str) -> Option<&str> {
-        self.filament_vendors.get(filament).map(String::as_str)
+        (self.filament_vendors.get(filament))
+            .or_else(|| self.shared_only(filament)?.makers.get(filament))
+            .map(String::as_str)
+    }
+
+    /// The shared library, for one of its filaments: it is not read for
+    /// any other name.
+    fn shared_only(&self, filament: &str) -> Option<&Filaments> {
+        self.is_shared(filament).then(|| self.shared())
     }
 
     /// The process and the filament preset a printer's own profile names

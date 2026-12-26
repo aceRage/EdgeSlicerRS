@@ -16,7 +16,10 @@
 //!
 //! What is added and what was last used is kept by [`super::store`].
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use edge_config::Settings;
 use edge_engine::{ModelPreset, PrinterModel, Shelf};
@@ -216,7 +219,7 @@ fn pick_filament(
         return kept
             .filter(|name| all.contains(name))
             .map(str::to_owned)
-            .or(usual)
+            .or_else(|| usual.filter(|name| all.contains(&name.as_str())))
             .or_else(|| offered.filaments.first().cloned())
             .or_else(|| offered.user_filaments.first().cloned());
     };
@@ -646,7 +649,11 @@ impl Session {
             true => self.filament_for_each_nozzle(id, nozzles, initial),
             false => Ok(()),
         };
-        let offered = self.offered_in(&shelf, machine, &current.inside);
+        let mut offered = self.offered_in(&shelf, machine, &current.inside);
+        if offered.all_filaments().is_empty() {
+            self.enable_filaments(&[(vendor.to_owned(), base.clone())]);
+            offered = self.offered_in(&shelf, machine, &current.inside);
+        }
         // What the project is on now: its presets, or for one sliced
         // with its own settings the presets it was saved with, by name.
         let (process_now, filaments_now): (Option<String>, Vec<(String, Option<String>)>) =
@@ -1165,9 +1172,21 @@ impl Session {
             .collect();
 
         // Kept first: if it cannot be written, nothing has changed.
-        lock(&self.state)
-            .store
-            .change(|data| data.models = after.clone())?;
+        let ticked: Option<BTreeSet<String>> = (args.get("filaments").and_then(Value::as_array))
+            .map(|names| {
+                (names.iter())
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()
+            });
+        if ticked.as_ref().is_some_and(BTreeSet::is_empty) {
+            return Err("At least one filament must be selected.".to_owned());
+        }
+        lock(&self.state).store.change(|data| {
+            data.models = after.clone();
+            if ticked.is_some() {
+                data.filaments = ticked;
+            }
+        })?;
 
         // The printer the reference selects after its setup: the first
         // one newly added, on its usual nozzle (0.4, else the smallest).
@@ -1185,6 +1204,8 @@ impl Session {
                 .or_else(|| similar(model, None, None))?;
             Some((vendor.clone(), preset.name.clone()))
         });
+        // Before any project goes to one of them.
+        self.enable_filaments_of_all();
         let installed = self.installed();
         let fallback = self.usual_printer(&installed);
         let on: Vec<(u32, String, Choices)> = lock(&self.state)

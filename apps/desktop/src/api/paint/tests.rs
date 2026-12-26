@@ -791,3 +791,73 @@ fn a_gradient_is_shown_while_dragged_and_baked_when_let_go() {
     unknown["matrix"] = matrix.clone();
     assert!(session.call_bytes("paint_event", &unknown).is_err());
 }
+
+#[test]
+fn a_painted_colour_is_split_off_as_a_part() {
+    let session = Arc::new(Session::new(None));
+    let project = ask(
+        &session,
+        "project_open",
+        json!({ "path": reference(SMALL) }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let (copy, matrix, [low, high]) = first_copy(&session, project);
+    let first = |session: &Arc<Session>| {
+        let scene = ask(session, "scene", json!({ "project": project }));
+        let object = scene["placings"][0]["object"].as_u64().unwrap() as usize;
+        scene["objects"][object].clone()
+    };
+    let before = first(&session);
+    let split = json!({
+        "project": project, "op": "split_by_colour", "object": before["id"], "depth": 1.0,
+    });
+    let error = session.call("scene_edit", &split).unwrap_err();
+    assert!(error.contains("no painted colours"), "{error}");
+
+    ask(
+        &session,
+        "paint_open",
+        json!({ "project": project, "copy": copy, "kind": "color" }),
+    );
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    let ray = json!([middle[0], middle[1], high[2] + 50.0, 0.0, 0.0, -1.0]);
+    let with = |more: Value| {
+        let mut args = json!({ "project": project, "matrix": matrix, "eye": [middle[0], middle[1], high[2] + 100.0] });
+        (args.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+        args
+    };
+    let stroke =
+        json!({ "op": "paint", "rays": [ray], "state": 1, "tool": "sphere", "radius": 2.0 });
+    event(&session, with(stroke));
+    event(
+        &session,
+        with(json!({ "op": "commit", "name": "Paint-on" })),
+    );
+    ask(&session, "paint_close", json!({}));
+
+    let painted = first(&session);
+    let marks = |object: &Value| -> Vec<bool> {
+        (object["part_list"].as_array().unwrap().iter())
+            .map(|part| part["painted"].as_bool().unwrap())
+            .collect()
+    };
+    assert_eq!(marks(&painted).iter().filter(|mark| **mark).count(), 1);
+    ask(&session, "scene_edit", split);
+    let after = first(&session);
+    assert_eq!(marks(&after).len(), marks(&painted).len() + 1);
+    assert!(!marks(&after).contains(&true));
+    let made: Vec<&Value> = (after["part_list"].as_array().unwrap().iter())
+        .filter(|part| {
+            part["name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(" F1"))
+        })
+        .collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0]["own"], 1);
+    let detail = ask(&session, "project", json!({ "project": project }));
+    assert_eq!(detail["edit"]["undo"], "Split by painted colour");
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(marks(&first(&session)), marks(&painted));
+}

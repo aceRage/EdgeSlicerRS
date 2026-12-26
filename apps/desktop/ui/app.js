@@ -95,8 +95,8 @@ async function attempt(work) {
 // A file or folder from the person: the system's own dialog in the app,
 // a typed path in a browser, which may not see the disk for itself.
 const asking = {
-  model: 'Path of an STL, OBJ, STEP or 3MF file on this machine',
-  import: 'Path of an STL, OBJ, STEP, 3MF or SVG file on this machine',
+  model: 'Path of an STL, OBJ, STEP, glTF, AMF or 3MF file on this machine',
+  import: 'Path of an STL, OBJ, STEP, glTF, AMF, 3MF or SVG file on this machine',
   svg: t('Choose SVG file for emboss:'),
   svg_save: t('Save SVG file'),
   folder: 'Path of the folder of vendor profiles',
@@ -1204,6 +1204,7 @@ async function refreshHeld() {
 
 function showButtons() {
   const project = state.project;
+  AutoSlice.look(project);
   const onPlater = state.tab !== 'device';
   const plates = sliceable(project).filter((plate) => !heldBack(plate));
   const busy = slicingNow();
@@ -2069,7 +2070,7 @@ function showLegend() {
   // In 3D the legend's rows are the 3D view's own (gl/stage.js).
   const own = stage3d.active ? stage3d.legend(mine, summary, filamentColour) : null;
   const types = own ? own.types : Object.keys(viewTypes);
-  if (mine.viewType === null && summary) mine.viewPicked = mine.viewType = Prefs.defaultViewType((summary.filaments || []).length);
+  if (mine.viewType === null && summary) mine.viewPicked = mine.viewType = Prefs.defaultViewType((summary.filaments || []).length, summary.view);
   // What was picked outlives a slice (GCodeViewer.cpp
   // `apply_default_view_type`): while the new print is still being read
   // there may be no such view, so it is shown again once there is.
@@ -2921,6 +2922,18 @@ document.addEventListener('keydown', (event) => {
 
 // ---- start ----
 
+// "Reopen the open projects at the next start": those of the run before.
+async function reopenProjects() {
+  const answer = await call('session_reopen');
+  if (answer.reopened.length) {
+    await applyListing(answer);
+    await showProject();
+  }
+  if (answer.failed.length) {
+    say(answer.failed.map(({ name, error, copy }) => fmt(t('"%s" could not be reopened: %s. Its copy is kept: %s'), name, error, copy)).join('\n'), true);
+  }
+}
+
 (async () => {
   showStripShape();
   initPrinters();
@@ -2932,6 +2945,7 @@ document.addEventListener('keydown', (event) => {
     await applyListing(await call('projects'));
     const { model } = await call('startup');
     if (model) await openProject(model);
+    await reopenProjects();
     // With no printer added yet, the printer selection opens by itself.
     await firstRun();
     await Prefs.offerBackups();

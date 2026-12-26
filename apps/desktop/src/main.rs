@@ -65,7 +65,9 @@ fn pick_models(app: tauri::AppHandle) -> Vec<String> {
     let picked = (app.dialog().file())
         .add_filter(
             "Models",
-            &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+            &[
+                "3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf", "svg",
+            ],
         )
         .blocking_pick_files();
     (picked.unwrap_or_default().into_iter())
@@ -91,7 +93,7 @@ fn pick(
         "model" => {
             let mut dialog = dialog.add_filter(
                 "Models",
-                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf"],
+                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf"],
             );
             // Where the file was, when it is one to be read again.
             let was = suggested.map(std::path::PathBuf::from);
@@ -106,7 +108,9 @@ fn pick(
         "import" => dialog
             .add_filter(
                 "Models",
-                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "svg"],
+                &[
+                    "3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf", "svg",
+                ],
             )
             .blocking_pick_file(),
         "svg" => dialog
@@ -235,9 +239,22 @@ fn hand_off(connect: Option<String>, page: Option<String>, studio: Option<String
     }
 }
 
+/// Keeps the open projects for the next start, if Preferences say so.
+fn keep_projects(session: &Arc<Session>) {
+    match session.call("session_keep", &json!({})) {
+        Ok(kept) => {
+            for failed in kept["failed"].as_array().into_iter().flatten() {
+                eprintln!("not kept for the next start: {failed}");
+            }
+        }
+        Err(error) => eprintln!("the open projects were not kept: {error}"),
+    }
+}
+
 /// Closes the window once the page has asked about what is unsaved.
 #[tauri::command]
-fn close_window(window: tauri::Window) {
+fn close_window(window: tauri::Window, session: tauri::State<'_, Arc<Session>>) {
+    keep_projects(&session);
     let _ = window.destroy();
 }
 
@@ -288,6 +305,8 @@ fn main() {
                 if unsaved > 0 {
                     api.prevent_close();
                     let _ = window.emit("close-requested", ());
+                } else {
+                    keep_projects(&asking);
                 }
             }
         })

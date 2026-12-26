@@ -173,33 +173,38 @@ fn bridging_walls(
         settings.bridge_line_width,
     )?;
     // How far the layer below is taken to carry, how far a line has to
-    // reach onto it, and how much to either side of the line it covers.
-    let (carries, onto) = match rule {
-        LeftOut::All => (0.5 * settings.nozzle_diameter, flows.outer.width),
-        LeftOut::Shorter { line, .. } => (0.5 * line, line),
+    // reach onto it, and how much more than half the line it covers: a
+    // micrometre with normal supports, ten nanometres with trees.
+    let (carries, onto, more) = match rule {
+        LeftOut::All => (0.5 * settings.nozzle_diameter, flows.outer.width, 1000.0),
+        LeftOut::Shorter { line, .. } => (0.5 * line, line, 10.0),
     };
-    let half = 0.5 * bridge.width.max(bridge.spacing) + 0.001;
+    let half = 0.5 * bridge.scaled_width().max(bridge.scaled_spacing()) as f64 + more;
     let held = edge_clip::offset(below, scaled(carries), Join::Square)?;
     let mut found = Vec::new();
     for line in edge_clip::lines_outside(&lines, &held)? {
-        let Some((a, b)) = reaching(&line, onto) else {
+        let Some(line) = reaching(&line, onto) else {
             continue;
         };
+        let ends = [line[0], line[line.len() - 1]];
         if let LeftOut::Shorter { length, .. } = rule
-            && unscaled(a.x - b.x).hypot(unscaled(a.y - b.y)) > length
+            && (line.windows(2))
+                .map(|pair| unscaled(pair[1].x - pair[0].x).hypot(unscaled(pair[1].y - pair[0].y)))
+                .sum::<f64>()
+                > length + 0.00001
         {
             continue;
         }
-        if [a, b]
+        if ends
             .iter()
             .all(|end| below.iter().any(|on| holds(on, *end)))
         {
-            found.push(vec![a, b]);
+            found.push(line);
         }
     }
-    Ok(edge_clip::thicken(
+    Ok(edge_clip::thicken_by(
         found.iter().map(Vec::as_slice),
-        scaled(half),
+        half,
     )?)
 }
 
@@ -229,9 +234,11 @@ fn from_a_corner(points: &[Point2]) -> Vec<Point2> {
         .collect()
 }
 
-/// The ends of a straight line, each `further` mm out; none if the line
-/// turns anywhere (`Polyline::is_straight`, `extend_start`).
-fn reaching(line: &[Point2], further: f64) -> Option<(Point2, Point2)> {
+/// A straight line with a point more at either end, `further` mm out; none
+/// if the line turns anywhere (`Polyline::is_straight`, `extend_start`). A
+/// point between its ends stays, though it be a nanometre off the straight:
+/// tips are set from the corners of what is held up.
+fn reaching(line: &[Point2], further: f64) -> Option<Vec<Point2>> {
     let (first, last) = (*line.first()?, *line.last()?);
     let along = ((last.x - first.x) as f64, (last.y - first.y) as f64);
     let length = along.0.hypot(along.1);
@@ -247,20 +254,22 @@ fn reaching(line: &[Point2], further: f64) -> Option<(Point2, Point2)> {
         // Within `EPSILON`, 1e-4 rad.
         (x * dy - y * dx).abs() <= 1e-4 * x.hypot(y)
     });
+    if !straight {
+        return None;
+    }
     let out = scaled(further) as f64;
-    let (x, y) = ((dx * out).round() as i64, (dy * out).round() as i64);
-    straight.then(|| {
-        (
-            Point2 {
-                x: first.x - x,
-                y: first.y - y,
-            },
-            Point2 {
-                x: last.x + x,
-                y: last.y + y,
-            },
-        )
-    })
+    let on = |from: Point2, to: Point2| {
+        let (x, y) = ((to.x - from.x) as f64, (to.y - from.y) as f64);
+        let by = out / x.hypot(y);
+        Point2 {
+            x: to.x + (x * by) as i64,
+            y: to.y + (y * by) as i64,
+        }
+    };
+    let mut longer = vec![on(line[1], first)];
+    longer.extend_from_slice(line);
+    longer.push(on(line[line.len() - 2], last));
+    Some(longer)
 }
 
 /// Whether a point lies on the region.
@@ -366,6 +375,35 @@ mod tests {
         ]);
         let found = bridging(LeftOut::All, &bent, &posts(8.0));
         assert!((8.0 * 0.4..9.0 * 0.5).contains(&found), "{found}");
+    }
+
+    #[test]
+    fn what_a_bridge_covers_is_as_wide_as_its_line_and_a_little() {
+        let beam = wall(&[(0.0, 0.0), (18.0, 0.0), (18.0, 9.0), (0.0, 9.0)]);
+        let posts = [rect(-1.0, -1.0, 5.0, 10.0), rect(13.0, -1.0, 19.0, 10.0)];
+        let wide = |rule: LeftOut| {
+            let settings = WallSettings::default();
+            let found = bridging_walls(rule, &beam, &settings, &posts, 0.2).unwrap();
+            let ys = || found[0].contour.points.iter().map(|point| point.y);
+            ys().max().unwrap() - ys().min().unwrap()
+        };
+        // Ten nanometres more on either side with trees, a micrometre with
+        // normal supports.
+        assert_eq!(wide(LeftOut::All) - wide(TREES), 2 * 990);
+    }
+
+    #[test]
+    fn a_bridge_keeps_the_points_along_it() {
+        // One of them 30 nanometres off the straight, on a line that is
+        // drawn out by half a millimetre at either end, cut to whole units.
+        let at = |x: i64, y: i64| Point2 { x, y };
+        let line = [at(0, 0), at(4_000_000, 30), at(8_000_000, 0)];
+        let longer = reaching(&line, 0.5).unwrap();
+        assert_eq!(longer.len(), 5);
+        assert_eq!(longer[1..4], line);
+        assert_eq!((longer[0].x, longer[4].x), (-499_999, 8_499_999));
+        let bent = [at(0, 0), at(4_000_000, 3_000), at(8_000_000, 0)];
+        assert_eq!(reaching(&bent, 0.5), None);
     }
 
     #[test]

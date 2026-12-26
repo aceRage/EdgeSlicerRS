@@ -44,6 +44,28 @@
     }, { select: true });
   }
 
+  // ---- "Split" "By painted colour" ----
+
+  let parted = null;
+
+  // `object` and, for one part of it alone, `part`.
+  function splitByColour(which) {
+    bind();
+    parted = which;
+    $('colour-split-depth').value = '';
+    $('colour-split-dialog').showModal();
+  }
+
+  function makeColourSplit(event) {
+    event.preventDefault();
+    const field = $('colour-split-depth');
+    const depth = typed(field);
+    if (field.value.trim() !== '' && !(depth > 0)) { field.select(); return; }
+    $('colour-split-dialog').close();
+    edit().host.say(t('Splitting...'));
+    edit().commit({ op: 'split_by_colour', ...parted, ...(depth > 0 ? { depth } : {}) });
+  }
+
   // ---- "Fill bed with copies" ----
 
   let filled = null;
@@ -110,6 +132,8 @@
     if (bound) return;
     bound = true;
     listbox($('fill-layout'));
+    $('colour-split-form').addEventListener('submit', makeColourSplit);
+    $('colour-split-cancel').addEventListener('click', () => $('colour-split-dialog').close());
     $('clone-form').addEventListener('submit', makeClones);
     $('clone-cancel').addEventListener('click', () => $('clone-dialog').close());
     $('clone-fill').addEventListener('click', () => {
@@ -126,5 +150,5 @@
     for (const type of ['input', 'change']) $('fill-form').addEventListener(type, () => attempt(estimate));
   }
 
-  window.LayingOut = { clone, fill, fillable };
+  window.LayingOut = { clone, splitByColour, fill, fillable };
 })();

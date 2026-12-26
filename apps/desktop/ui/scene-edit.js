@@ -790,6 +790,7 @@
       const one = copies.length === 1 ? copies[0] : null;
       const mirror = (axis) => () => this.commit({ op: 'mirror', copies: [one.id], axis });
       const target = this.splitTarget();
+      const painted = Boolean(target && target.part_list.some((one) => one.painted));
       // "Add part", "Add negative part" and the rest (GUI_Factories.cpp
       // `append_menu_items_add_volume`), for one object: from a file
       // ("Load...") or a generic shape (shapes.js).
@@ -813,11 +814,12 @@
       const printed = object && object.part_list.find((part) => part.kind === 'part');
       const items = [
         [t('Split'), null, {
-          disabled: !target || !target.split.objects,
+          disabled: !target || !(target.split.objects || painted),
           title: t('Split the selected object'),
           items: [
             [t('To objects'), () => this.split(true), { disabled: !target || !target.split.objects, title: t('Split the selected object into multiple objects') }],
             [t('To parts'), () => this.split(false), { disabled: !target || !target.split.parts, title: t('Split the selected object into multiple parts') }],
+            [t('By painted colour'), () => window.LayingOut.splitByColour({ object: target.id }), { disabled: !painted, title: t('Split the painted colours off as separate parts') }],
           ],
         }],
         [t('Mirror'), null, {
@@ -848,6 +850,9 @@
         [t('Color Pattern...'), () => window.ColorPattern.show([...new Set(copies.map((copy) => data.objects[copy.object].id))]), { title: t('Color bands of the object by height: start, band height, gap, repeat and a filament sequence') }],
         null,
         [`${t('Clone')} Ctrl+K`, () => window.LayingOut.clone([...selection])],
+        // GUI_Factories.cpp `append_menu_item_instance_to_object`, for
+        // copies of an object that has more than one.
+        ...this.apart(copies),
         // GUI_Factories.cpp `append_menu_item_fill_bed`.
         [t('Fill bed with copies'), () => window.attempt(() => window.LayingOut.fill()), { disabled: window.LayingOut.fillable() === null, title: t('Fill the remaining area of bed with copies of the selected object') }],
         [t('Printable'), () => this.commit({ op: 'printable', copies: [...selection], value: !printable }), { checked: printable }],
@@ -966,6 +971,7 @@
       const centred = !middle || !centre || (Math.abs(centre[0] - middle[0]) < 1e-6 && Math.abs(centre[1] - middle[1]) < 1e-6);
       const mirror = (axis) => () => this.commit({ op: 'part_mirror', copy: items[0].copy.id, parts: ids, axis });
       const part = this.splitPart();
+      const painted = items.length === 1 && items[0].part.painted;
       // "Change type": the reference asks in a dialog ("Choose part type");
       // here the same choices are a sub-menu.
       const types = [[t('Part'), 'part'], [t('Negative Part'), 'negative'], [t('Modifier'), 'modifier'], [t('Support Blocker'), 'support_blocker'], [t('Support Enforcer'), 'support_enforcer'], [t('Precise Seam'), 'precise_seam']];
@@ -995,11 +1001,12 @@
           title: items.length === 1 ? t('Move this part into a new object, keeping its position in space') : t('Move the selected parts into a new assembly, keeping their position in space'),
         }],
         [t('Split'), null, {
-          disabled: !part,
+          disabled: !part && !painted,
           title: t('Split the selected object'),
           items: [
             [t('To objects'), null, { disabled: true, title: t('Split the selected object into multiple objects') }],
             [t('To parts'), () => this.split(false), { disabled: !part, title: t('Split the selected object into multiple parts') }],
+            [t('By painted colour'), () => window.LayingOut.splitByColour({ object, part: ids[0] }), { disabled: !painted, title: t('Split the painted colours off as separate parts') }],
           ],
         }],
         this.imageFill(object, ids[0], items.length === 1 && items[0].part.kind === 'part'),
@@ -1032,6 +1039,17 @@
       }
       menu.push(...window.SupportGroups.menuItem(object, items, sets));
       this.host.menu(x, y, menu);
+    },
+
+    // Copies of one object made an object of their own, or, all of them,
+    // one each (GUI_ObjectList.cpp `split_instances`).
+    apart(copies) {
+      const [first] = copies;
+      if (!first || copies.some((copy) => copy.object !== first.object)) return [];
+      const all = this.data().placings.filter((copy) => copy.object === first.object).length;
+      if (all < 2) return [];
+      const label = copies.length === all ? t('Set as individual objects') : t('Set as an individual object');
+      return [[label, () => this.commit({ op: 'set_apart', copies: copies.map((copy) => copy.id) })]];
     },
 
     // "Convert from inches" and its fellows (GUI_Factories.cpp

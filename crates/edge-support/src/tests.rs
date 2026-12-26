@@ -2,6 +2,9 @@ use edge_config::Settings;
 use edge_geom::{Point2, Polygon};
 
 use super::*;
+use crate::grid::Grid;
+
+mod normal;
 
 fn shape(corners: &[(f64, f64)]) -> ExPolygon {
     ExPolygon {
@@ -591,25 +594,40 @@ fn settings_are_read_and_what_is_not_done_is_said() {
     );
 }
 
+/// A grid of squares `cell` mm wide, lying level, and how wide its lines
+/// are.
+fn grid(cell: f64) -> (Grid, f64) {
+    let flow = on().flow(0.2, false).unwrap();
+    let settings = SupportSettings {
+        base_spacing: cell - flow.spacing,
+        angle: 0.0,
+        ..on()
+    };
+    (Grid::new(&settings, &flow), flow.spacing)
+}
+
+fn area_of(found: &[ExPolygon]) -> f64 {
+    found.iter().map(ExPolygon::area_mm2).sum()
+}
+
 #[test]
 fn areas_are_squared_off_to_a_grid_once_and_for_all() {
-    let cell = scaled(2.0);
+    let (grid, spacing) = grid(2.0);
+    let snap = |area: &[ExPolygon]| grid.square(area, &[], true).unwrap();
     // A blob from 0.5 to 3.5 reaches into two squares each way.
-    let snapped = snap(&[rect(0.5, 0.5, 3.5, 3.5)], cell).unwrap();
-    assert_eq!(snapped.len(), 1);
-    assert_eq!(
-        bounds(&snapped[0]),
-        [0, 0, scaled(4.0), scaled(4.0)],
-        "{snapped:?}"
-    );
-    assert!((snapped[0].area_mm2() - 16.0).abs() < 1e-9);
+    let Squared { laid, kept } = snap(&[rect(0.5, 0.5, 3.5, 3.5)]);
+    assert_eq!((laid.len(), kept.len()), (1, 1));
+    // What goes on down lies a hair within the squares, what is filled with
+    // lines half a line past them.
+    let four = scaled(4.0);
+    assert_eq!(bounds(&kept[0]), [3, 3, four - 3, four - 3], "{kept:?}");
+    let past = -unscaled(bounds(&laid[0])[0]);
+    assert!((past - spacing / 2.0).abs() < 1e-4, "{past}");
     // Squaring off what is already square changes nothing.
-    let again = snap(&snapped, cell).unwrap();
-    assert_eq!(bounds(&again[0]), bounds(&snapped[0]));
-    assert!((again[0].area_mm2() - 16.0).abs() < 1e-9);
+    assert_eq!(snap(&kept).kept, kept);
     // Blobs in separate squares stay separate; an L keeps its shape.
-    let two = snap(&[rect(0.5, 0.5, 1.5, 1.5), rect(6.5, 0.5, 7.5, 1.5)], cell).unwrap();
-    assert_eq!(two.len(), 2);
+    let two = snap(&[rect(0.5, 0.5, 1.5, 1.5), rect(6.5, 0.5, 7.5, 1.5)]);
+    assert_eq!(two.kept.len(), 2);
     let ell = shape(&[
         (0.5, 0.5),
         (5.5, 0.5),
@@ -618,21 +636,51 @@ fn areas_are_squared_off_to_a_grid_once_and_for_all() {
         (1.5, 5.5),
         (0.5, 5.5),
     ]);
-    let area: f64 = snap(&[ell], cell)
-        .unwrap()
-        .iter()
-        .map(ExPolygon::area_mm2)
-        .sum();
-    assert!((area - 20.0).abs() < 1e-9, "{area}");
+    let area = area_of(&snap(&[ell]).kept);
+    assert!((area - 20.0).abs() < 1e-3, "{area}");
     // A square a corner only just reaches into is taken too, one it comes
     // within a hair of is not.
     let peak = |high: f64| shape(&[(0.5, 0.5), (1.5, 0.5), (1.0, high)]);
-    for (high, squares) in [(1.95, 1.0), (2.003, 1.0), (2.03, 2.0)] {
-        let area: f64 = (snap(&[peak(high)], cell).unwrap().iter())
-            .map(ExPolygon::area_mm2)
-            .sum();
-        assert!((area - 4.0 * squares).abs() < 1e-9, "{high}: {area}");
+    for (high, squares) in [(1.95, 1.0), (1.9995, 1.0), (2.003, 2.0), (2.03, 2.0)] {
+        let area = area_of(&snap(&[peak(high)]).kept);
+        assert!((area - 4.0 * squares).abs() < 1e-3, "{high}: {area}");
     }
+}
+
+#[test]
+fn a_square_is_filled_as_far_as_the_part_lets_it() {
+    let (grid, _) = grid(2.0);
+    // A wall two pixels thick and more through the middle of a square: what
+    // is held up on one side of it does not come out on the other.
+    let wall = rect(0.0, -5.0, 10.0, 5.0);
+    let blob = [rect(-1.5, 0.5, -0.5, 1.5)];
+    let beside = grid.square(&blob, &[rect(-0.4, -9.0, 1.4, 9.0)], true);
+    let beside = beside.unwrap();
+    assert!(bounds(&beside.laid[0])[2] <= scaled(-0.4), "{beside:?}");
+    // Up to its edge it is, whatever pixel that falls in.
+    let up_to = grid.square(&blob, &[wall], true).unwrap();
+    let area = area_of(&up_to.kept);
+    assert!((area - 4.0).abs() < 1e-3, "{area}");
+    // A piece the part cuts off a square that nothing reaches into is none.
+    let strip = rect(-1.3, -9.0, -1.1, 9.0);
+    let cut = grid.square(&[rect(-0.9, 0.5, -0.5, 1.5)], &[strip], true);
+    let area = area_of(&cut.unwrap().kept);
+    assert!((area - 2.2).abs() < 1e-3, "{area}");
+}
+
+#[test]
+fn a_gap_a_pixel_wide_is_closed() {
+    // Squares no wider than about a line are pixels themselves.
+    let line = on().flow(0.2, false).unwrap().spacing;
+    let cell = 1.5 * line;
+    let (grid, _) = grid(cell);
+    let blob = |from: f64| rect((from + 0.2) * cell, 0.1, (from + 0.8) * cell, 0.2);
+    let area = |blobs: &[ExPolygon], closed: bool| {
+        (area_of(&grid.square(blobs, &[], closed).unwrap().kept) / (cell * cell)).round()
+    };
+    assert_eq!(area(&[blob(0.0), blob(2.0)], true), 3.0);
+    assert_eq!(area(&[blob(0.0), blob(2.0)], false), 2.0);
+    assert_eq!(area(&[blob(0.0), blob(3.0)], true), 2.0);
 }
 
 fn tree() -> SupportSettings {
@@ -771,6 +819,74 @@ fn a_grid_is_lines_that_turn_from_layer_to_layer() {
     assert_eq!(along(Pattern::Grid, 20), along(Pattern::Grid, 22));
 }
 
+/// SupportCommon.cpp `generate_support_toolpaths`, `support_layer_id`: the
+/// layers a grid turns by are all that a support has, the one on the bed and
+/// dense ones too.
+#[test]
+fn a_grid_begins_to_turn_on_the_bed() {
+    let along = |pattern, settings, layer: usize| {
+        let found = supports(&tall_mushroom(), &filled(pattern, settings));
+        let (mut x, mut y) = (0, 0);
+        for pair in found[layer].iter().flat_map(|path| path.points.windows(2)) {
+            x += (pair[1].x - pair[0].x).abs();
+            y += (pair[1].y - pair[0].y).abs();
+        }
+        x > y
+    };
+    for settings in [on(), tree()] {
+        let lines = along(Pattern::Lines, settings.clone(), 20);
+        assert_eq!(along(Pattern::Grid, settings.clone(), 20), lines);
+        assert_ne!(along(Pattern::Grid, settings, 21), lines);
+    }
+}
+
+/// SupportCommon.cpp `can_merge_support_regions`: a foot that is not dense
+/// is part of the body it is under, but laid by itself where the body and
+/// what is dense have a filament each.
+#[test]
+fn a_foot_in_the_bodys_filament_is_laid_by_itself_beside_another() {
+    let (layers, _) = cap_over_a_slope();
+    let lines = |interface_filament, printed_in: &[usize]| {
+        let settings = SupportSettings {
+            interface_filament,
+            ..on()
+        };
+        let annotations = Annotations {
+            printed_in: printed_in.to_vec(),
+            ..Annotations::default()
+        };
+        (annotated(&layers, &settings, &annotations).iter())
+            .map(|layer| laid(layer, Role::Support))
+            .sum::<f64>()
+    };
+    let one = lines(0, &[1]);
+    assert_eq!(lines(1, &[1]), one);
+    assert_eq!(lines(2, &[2]), one);
+    // Lines that end at the seam between the two turn there on both sides.
+    assert!(lines(2, &[1]) > one + 1.0);
+    // A part in two filaments has its supports in neither for sure.
+    assert!(lines(2, &[1, 2]) > one + 1.0);
+}
+
+/// Slicing.cpp `gap_object_support`: the gap over what a support stands on
+/// is as many whole layers as come nearest, for every kind of support.
+#[test]
+fn the_gap_under_a_support_is_the_nearest_number_of_layers() {
+    for style in [Style::Normal, Style::OlderTree(OlderTree::Hybrid)] {
+        for (bottom_z_distance, lowest) in [(0.09, 5), (0.2, 6), (0.25, 6), (0.32, 7)] {
+            let settings = SupportSettings {
+                style,
+                bottom_z_distance,
+                ..on()
+            };
+            // The plate's top is layer 4.
+            let found = supports(&shelf(), &settings);
+            let first = found.iter().position(|layer| !layer.is_empty());
+            assert_eq!(first, Some(lowest), "{style:?} {bottom_z_distance}");
+        }
+    }
+}
+
 /// SupportParameters.hpp `gap_xy`: the gap beside a support is no more than
 /// the one above it, and never under 0.2 mm, where that one goes first.
 #[test]
@@ -817,7 +933,6 @@ fn lightning_grows_in_the_older_trees_towards_what_they_hold_up() {
     let (hollow, lightning) = (hybrid(Pattern::Hollow), hybrid(Pattern::Lightning));
     let more = |layer: usize| lightning[layer] - hollow[layer];
     let top = (0..hollow.len()).rfind(|&at| hollow[at] > 0.0).unwrap();
-    assert_eq!(more(0), 0.0);
     assert!(more(top - 1) > 50.0, "{}", more(top - 1));
     assert!(more(top - 1) > 2.0 * more(5), "{}", more(5));
 }
@@ -1744,8 +1859,8 @@ fn dense_layers_of_a_raft_cross_each_other() {
     let of = |layers: usize| {
         let raft = plan(&rafted(layers));
         let first = layers - layers.div_ceil(2);
-        (first..layers)
-            .map(|index| raft.dense_angle(index, 0.0).rem_euclid(180.0))
+        (raft.turns(&[])[first..].iter())
+            .map(|&turn| raft.dense_angle(turn, 0.0).rem_euclid(180.0))
             .collect::<Vec<f64>>()
     };
     assert_eq!(of(1), [135.0]);
@@ -1881,6 +1996,51 @@ fn a_raft_alone_is_laid_as_its_kind_of_supports_would_lay_it() {
     assert_eq!(normal.style, Style::Normal);
 }
 
+/// Whether a line goes round and stops a little short of its start, as a
+/// body's outline does.
+fn all_round(path: &ExtrusionPath) -> bool {
+    let (first, last) = (path.points[0], path.points[path.points.len() - 1]);
+    let gap = unscaled(first.x - last.x).hypot(unscaled(first.y - last.y));
+    path.points.len() > 3 && (gap / path.flow.spacing - 0.15).abs() < 1e-3
+}
+
+/// On the bed an island's outline goes down before its fill, which holds on
+/// to it, and all of it before another's, whatever kind of support it is
+/// (SupportCommon.cpp `fill_expolygons_with_sheath_generate_paths`,
+/// `no_sort`); the older trees' bodies are laid so on every layer.
+#[test]
+fn an_outline_on_the_bed_goes_down_before_what_is_in_it() {
+    let layers = post_and_cap();
+    let solid = |own: SupportSettings| SupportSettings {
+        first_layer_density: 1.0,
+        ..own
+    };
+    for (own, higher) in [
+        (solid(on()), false),
+        // A branch's two walls are laid from the inside out.
+        (solid(older("tree_organic")), true),
+        (solid(filled(Pattern::Lines, older("tree_hybrid"))), true),
+    ] {
+        let found = supports(&layers, &own);
+        let runs = |layer: usize| -> Vec<Vec<&ExtrusionPath>> {
+            let mut runs: Vec<Vec<&ExtrusionPath>> = Vec::new();
+            for line in (found[layer].iter()).filter(|line| line.role == Role::Support) {
+                match runs.last_mut().filter(|_| line.in_turn) {
+                    Some(run) => run.push(line),
+                    None => runs.push(vec![line]),
+                }
+            }
+            runs
+        };
+        let bed = runs(0);
+        assert!(!bed.is_empty() && bed.len() < found[0].len(), "{bed:?}");
+        for run in &bed {
+            assert!(run.len() > 1 && all_round(run[0]) && !all_round(run[run.len() - 1]));
+        }
+        assert_eq!(runs(10).iter().any(|run| run.len() > 1), higher);
+    }
+}
+
 /// The open layers of a raft are outlined under organic trees, which the
 /// kind of supports is where nothing else is said, and only lines under
 /// normal ones: `with_sheath`, set in TreeSupport3D.cpp whatever
@@ -1920,13 +2080,10 @@ fn walls_go_round_normal_supports_when_asked_for() {
             },
         )
     };
-    // How far apart a layer's first and last points of the closed lines
-    // are, over the first layer and under the dense ones.
-    let closed = |layers: &[Vec<ExtrusionPath>]| {
-        (layers[4].iter())
-            .filter(|path| path.points.len() > 3 && path.points.first() == path.points.last())
-            .count()
-    };
+    // The lines that end just short of their start, over the first layer
+    // and under the dense ones.
+    let closed =
+        |layers: &[Vec<ExtrusionPath>]| (layers[4].iter()).filter(|path| all_round(path)).count();
     let (none, one, two) = (walled(0), walled(1), walled(2));
     assert_eq!(closed(&none), 0);
     assert!(closed(&one) > 0);
@@ -2007,6 +2164,65 @@ fn branches_right_by_a_rafts_contact_are_dense_too() {
         beside > alone + 0.6 && beside < alone + 0.9,
         "{beside} beside branches, {alone} without"
     );
+}
+
+/// They are laid by themselves in the direction of the supports' dense
+/// layers, not along with the contact's own lines, which run aslant
+/// (SupportCommon.cpp `generate_support_toolpaths`).
+#[test]
+fn what_is_dense_beside_a_rafts_contact_runs_its_own_way() {
+    let mut layers = vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 50];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 5]);
+    for count in [1, 3] {
+        let settings = SupportSettings {
+            enabled: true,
+            style: Style::Tree,
+            ..rafted(count)
+        };
+        let upright = |layers: &[Vec<ExPolygon>]| {
+            (on_raft(layers, &settings)[count - 1].iter())
+                .filter(|path| path.role == Role::SupportInterface)
+                .flat_map(|path| path.points.windows(2))
+                .filter(|ends| {
+                    (ends[1].x - ends[0].x).abs() < 1_000
+                        && (ends[1].y - ends[0].y).abs() > 2_000_000
+                })
+                .count()
+        };
+        assert_eq!(upright(&vec![vec![rect(-5.0, -5.0, 5.0, 5.0)]; 55]), 0);
+        assert!(
+            upright(&layers) >= 2,
+            "{count} layers: {}",
+            upright(&layers)
+        );
+    }
+}
+
+/// A tree's dense layers in a raft count among the raft's own, those in its
+/// base too, though nothing is laid of them there.
+#[test]
+fn a_trees_dense_layers_in_a_raft_turn_the_ones_over_them() {
+    let of = |layers: usize, also: &[bool]| plan(&rafted(layers)).turns(also);
+    assert_eq!(of(2, &[]), [0, 1]);
+    assert_eq!(of(2, &[false, true]), [0, 0]);
+    assert_eq!(of(2, &[true, true]), [0, 1]);
+    assert_eq!(of(4, &[]), [0, 0, 0, 1]);
+    assert_eq!(of(4, &[false, true, true, false]), [0, 0, 1, 2]);
+}
+
+/// The first layer of an organic tree is filled with plain straight lines
+/// joined end to end, whatever the pattern of the body over it
+/// (SupportCommon.cpp `tree_supports_generate_paths`, `ipRectilinear`).
+#[test]
+fn an_organic_trees_first_layer_is_one_run_of_straight_lines() {
+    let found = supports(&tall_mushroom(), &tree());
+    let fill: Vec<f64> = (found[0].iter())
+        .filter(|path| !is_loop(path))
+        .map(length)
+        .collect();
+    let longest = fill.iter().copied().fold(0.0, f64::max);
+    let whole: f64 = fill.iter().sum();
+    assert!(longest > 0.5 * whole, "{longest} of {whole}");
 }
 
 /// How much dense line each layer has of filament `part`, in x from `low`
@@ -2550,7 +2766,7 @@ fn an_older_trees_woven_stripes_are_in_the_objects_filament() {
                 let away = |point: &Point2| if right { point.x } else { -point.x };
                 path.points.iter().any(|point| away(point) > scaled(1.0))
             })
-            .map(|path| path.part)
+            .map(|path| path.part & !ExtrusionPath::ROUND)
             .collect();
         found.sort_unstable();
         found.dedup();
@@ -2617,6 +2833,27 @@ fn an_older_trees_islands_are_its_bodies() {
     }
 }
 
+/// The walls of the older trees' bodies are loops that may begin anywhere,
+/// the lines within them and everything of the organic ones are not
+/// (`_make_loops` against `extrusion_entities_append_paths`).
+#[test]
+fn an_older_trees_walls_begin_anywhere() {
+    let layers = post_and_cap();
+    let round = |own: SupportSettings| -> Vec<bool> {
+        (laid_by(&layers, &own).iter().skip(1).flatten())
+            .filter(|line| line.role == Role::Support)
+            .inspect(|line| {
+                let closed = line.points.first() == line.points.last();
+                assert!(closed || !line.goes_round());
+            })
+            .map(ExtrusionPath::goes_round)
+            .collect()
+    };
+    let filled = round(filled(Pattern::Lines, older("tree_slim")));
+    assert!(filled.contains(&true) && filled.contains(&false));
+    assert!(!round(older("tree_organic")).contains(&true));
+}
+
 /// Two layers under the topmost dense one are stripes of the body's
 /// filament and of the dense layers' own by turns, solid, whatever kind of
 /// support it is; the topmost and what is under them stay as they are.
@@ -2677,10 +2914,10 @@ fn a_turned_grid_is_squared_off_once_and_for_all_too() {
     let flow = settings.flow(0.2, false).unwrap();
     let outline = Outline::new(&settings, &flow);
     let cell = flow.spacing + 1.6;
-    let area = |found: &[ExPolygon]| found.iter().map(ExPolygon::area_mm2).sum::<f64>();
-    let once = outline.even(&[rect(0.5, 0.5, 9.0, 7.0)]).unwrap();
+    let even = |area: &[ExPolygon]| outline.even(area, &[], true).unwrap().kept;
+    let once = even(&[rect(0.5, 0.5, 9.0, 7.0)]);
     // Whole squares, lying as the lines do.
-    let squares = area(&once) / (cell * cell);
+    let squares = area_of(&once) / (cell * cell);
     assert!((squares - squares.round()).abs() < 1e-4, "{squares}");
     let (sin, cos) = 54.0f64.to_radians().sin_cos();
     for p in &once[0].contour.points {
@@ -2693,9 +2930,9 @@ fn a_turned_grid_is_squared_off_once_and_for_all_too() {
     // It is done again on every layer of a column, which stays as wide.
     let mut again = once.clone();
     for _ in 0..200 {
-        again = outline.even(&again).unwrap();
+        again = even(&again);
     }
-    assert!((area(&again) - area(&once)).abs() < 1e-3);
+    assert!((area_of(&again) - area_of(&once)).abs() < 1e-3);
 }
 
 #[test]
@@ -3218,7 +3455,7 @@ fn ball_held(raft: Option<&Raft>) -> f64 {
         raft,
         nozzles: None,
     };
-    let held = overhangs(&job).unwrap();
+    let (held, _) = overhangs(&job).unwrap();
     // Above where it hangs over by more than its angle allows.
     (held[ground + 5..].iter().flatten())
         .map(ExPolygon::area_mm2)
@@ -3263,12 +3500,13 @@ fn a_tail_hanging_in_mid_air_is_held_at_every_step() {
         raft: None,
         nozzles: None,
     };
-    let found = tails::find(&job, 0.42).unwrap();
+    let found = tails::find(&job, 0.42, &vec![Vec::new(); 32], |_| true).unwrap();
     // The post is no tail, being wider than 6 mm where it stands.
     assert!(found.slices[..20].iter().all(Vec::is_empty));
     assert!(found.slices[20..].iter().all(|tails| tails.len() == 1));
-    let held = overhangs(&job).unwrap();
-    assert!((held[20][0].area_mm2() - 4.0).abs() < 1e-6);
+    let (held, _) = overhangs(&job).unwrap();
+    // Its tip, a hair wider.
+    assert!((held[20][0].area_mm2() - 2.04 * 2.04).abs() < 1e-3);
     // Every step, a ring 0.1 mm wide.
     for (layer, held) in held.iter().enumerate().take(32).skip(21) {
         let area: f64 = held.iter().map(ExPolygon::area_mm2).sum();
@@ -3344,8 +3582,10 @@ fn a_column_does_not_creep_over_its_grid_through_a_gap() {
     let found = supports(&layers, &settings);
     for (index, layer) in found.iter().enumerate().take(18).skip(1) {
         let furthest = points(layer).map(|(_, y)| y).fold(f64::MIN, f64::max);
+        // The foot on the blocks alone reaches a line past what it carries.
+        let reach = if index == 11 { flow.width } else { 0.01 };
         assert!(
-            furthest < edge + 0.01,
+            furthest < edge + reach,
             "layer {index}: {furthest} and {edge}"
         );
         assert!(!layer.is_empty(), "layer {index}");

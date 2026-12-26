@@ -462,6 +462,7 @@
           await new Promise((resolve) => setTimeout(resolve, 0));
         }
         this.note('print: all moves drawn', since, { bytes: this.stats.bytes - sent, moves: path.total });
+        print.args = args;
         if (this.print === print) {
           this.host.legend();
           this.frame();
@@ -476,6 +477,30 @@
         this.say('');
         this.host.say(error.message, true);
       }
+    },
+
+    // How the moves of a print are made, for a view that goes by it: asked
+    // for once, when the first such view is shown.
+    async loadPaces(print) {
+      const path = print.path;
+      if (print.pacing || path.paced || !print.args) return;
+      print.pacing = true;
+      const here = () => this.prints.has(print.key);
+      try {
+        while (!path.paced) {
+          const bytes = await this.bytes('toolpath_paces', { ...print.args, from: path.pacesLoaded, count: path.index.at_once });
+          if (!here()) return;
+          if (!path.appendPaces(bytes)) throw new Error('the moves stopped short');
+        }
+        if (this.print === print) {
+          this.host.legend();
+          this.syncControls();
+          this.frame();
+        }
+      } catch (error) {
+        if (here()) this.host.say(error.message, true);
+      }
+      print.pacing = false;
     },
 
     say(text) {
@@ -617,12 +642,26 @@
         5: `${t('Flow: ')}${move.flow.toFixed(2)}`, 6: `${t('Fan: ')}${move.fan.toFixed(0)}`, 7: `${t('Temperature: ')}${move.temperature.toFixed(0)}`,
         8: path.index.pace ? `${t('Acceleration: ')}${path.acceleration(range.to - 1).toFixed(0)}` : '',
         9: path.index.pace ? `${t('Layer Time: ')}${path.layerSeconds(move.layer).toFixed(1)}` : '',
+        ...this.paceDetail(path, move, range.to - 1),
       }[view.id === 10 ? 9 : view.id];
       this.readout.replaceChildren(
         ...['X', 'Y', 'Z'].flatMap((axis, at) => [el('b', { className: `gl-${axis.toLowerCase()}`, textContent: `${axis} ` }), `${move.at[at].toFixed(digits(move.at[at]))}  `]),
         el('br'),
         `${t('Speed: ')}${move.feedrate.toFixed(0)}  ${detail}`,
       );
+    },
+
+    // The same for the views that go by how a move is made: as it ends.
+    paceDetail(path, move, at) {
+      const pace = path.pace(at);
+      if (!pace) return {};
+      const section = move.kind === T.KIND.line && move.feedrate > 0 ? move.flow / move.feedrate : 0;
+      return {
+        11: `${t('Actual Speed')}: ${pace.exit.toFixed(0)}`,
+        12: `${t('Jerk: ')}${pace.jerk.toFixed(1)}`,
+        13: `${t('Flow: ')}${(pace.exit * section).toFixed(2)}`,
+        14: `${t('PA: ')}${pace.advance.toFixed(4)}`,
+      };
     },
 
     layersChanged(low, high, which) {
@@ -646,6 +685,39 @@
       this.frame();
     },
 
+    // Left and Right: a move back or on, and past the first or the last of
+    // those shown into the layer before or after (GLCanvas3D.cpp `on_key`).
+    // The reference goes back to the first move of all the layers shown
+    // there; here the print goes on where it was.
+    stepMove(by) {
+      const path = this.path();
+      const range = this.range();
+      if (!path || !range) return;
+      if (by > 0 && range.to >= range.end && range.high < range.last) {
+        this.layersChanged(range.low, range.high + 1);
+        this.moveChanged(path.layerStart(range.high + 1) + 1);
+      } else if (by < 0 && range.to <= range.from + 1 && range.low === range.high && range.high > 0) {
+        this.layersChanged(range.low - 1, range.high - 1);
+      } else {
+        this.moveSlider.step(by);
+      }
+    },
+
+    // The layers that keep their colours where the others are darkened:
+    // those a thumb has been moved to ("Dim lower layers in the G-code
+    // preview"; ViewerImpl.cpp `set_layer_colors`). Null for none dark.
+    dimmed(range) {
+      if (!Prefs.flag('preview_dim_previous_layers')) return null;
+      const top = range.high < range.last || range.to < range.end;
+      const bottom = range.low > 0;
+      if (!top && !bottom) return null;
+      // With the moves stopped part of the way, the layer they stop in.
+      let at = range.high;
+      while (at > range.low && this.path().layerStart(at) >= range.to) at -= 1;
+      const percent = Number.parseInt(Prefs.get('preview_dim_previous_layers_brightness') ?? '40', 10);
+      return { lit: [bottom ? range.low : -1, top ? at : -1], brightness: Math.max(0, Math.min(99, Number.isFinite(percent) ? percent : 40)) / 100 };
+    },
+
     // app.js's own ways of going to a layer (the arrow keys, "Jump to
     // Layer") move the thumb taken up.
     setLayer(index) {
@@ -666,16 +738,18 @@
       const views = T.VIEWS.filter((view) => (!view.needs || (index && index.source === 'gcode')) && (!view.paced || index.pace));
       const view = views.find((known) => known.name === kept.viewType) || views[0];
       if (!kept.options) kept.options = new Set(T.OPTIONS.filter((option) => option.shown).map((option) => option.name));
+      if (view.made && path && path.complete) this.loadPaces(this.print);
       const head = (...names) => el('tr', {}, ...names.map((name) => el('th', { textContent: name })));
       const rows = (changed) => {
-        const toggle = (set, key, name, colour, on) => {
+        // `figures` stand between the name and the eye, a column each.
+        const toggle = (set, key, name, colour, on, figures = []) => {
           const off = set.has(key) !== on;
           const eye = el('button', { type: 'button', className: 'eye', textContent: off ? '○' : '●', title: off ? t('Show') : t('Hide') });
           eye.setAttribute('aria-label', `${off ? t('Show') : t('Hide')} ${name}`);
           eye.setAttribute('aria-pressed', String(!off));
           const swatch = el('span', { className: 'swatch' });
           swatch.style.background = colour;
-          const row = el('tr', { className: `row${off ? ' off' : ''}` }, el('td', {}, swatch, name), el('td', {}, eye));
+          const row = el('tr', { className: `row${off ? ' off' : ''}` }, el('td', figures.length ? { title: name } : {}, swatch, name), ...figures.map((figure) => el('td', { className: 'figure', textContent: figure })), el('td', {}, eye));
           row.addEventListener('click', () => {
             if (set.has(key)) set.delete(key); else set.add(key);
             changed();
@@ -683,15 +757,20 @@
           return row;
         };
         // The marks and the moves between lines, those the print has.
-        const options = (only = null) => {
+        const options = (only = null, figures = null) => {
           const present = T.OPTIONS.filter((option) => index && index.counts[option.count] > 0 && (!only || only.includes(option.name)));
           if (!present.length) return [];
-          return [head(t('Options'), t('Display')), ...present.map((option) => toggle(kept.options, option.name, t(option.name), css(option.colour), true))];
+          const names = figures ? [] : [head(t('Options'), t('Display'))];
+          return [...names, ...present.map((option) => toggle(kept.options, option.name, t(option.name), css(option.colour), true, figures ? figures(option) : []))];
         };
         if (view.id === 0) {
           // Before the moves are in, the features the slice is known to have.
           const features = index ? index.features.map((feature) => T.FEATURES[feature]) : summary.roles.map((name) => T.FEATURES.find(([known]) => known === name) || [name, [255, 255, 255]]);
-          return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...options()];
+          if (!index || index.source !== 'gcode') return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...options()];
+          const figures = this.lineFigures(index);
+          const names = el('tr', {}, el('th', { textContent: t('Line Type') }), ...(index.pace ? [el('th', { textContent: t('Time') }), el('th', { textContent: '%' })] : []),
+            el('th', { textContent: t('Usage'), colSpan: 2 }), el('th', { ariaLabel: t('Display'), title: t('Display') }));
+          return [names, ...index.features.map((feature) => toggle(kept.hidden, T.FEATURES[feature][0], t(T.FEATURES[feature][0]), css(T.FEATURES[feature][1]), false, figures.feature(feature))), ...options(null, figures.option)];
         }
         if (view.id === 1) {
           const filaments = index ? index.filaments : summary.filaments;
@@ -707,9 +786,46 @@
           const swatch = el('span', { className: 'swatch' });
           swatch.style.background = css(T.rangeColour(value, range, view.log));
           return el('tr', {}, el('td', {}, swatch, value.toFixed(view.decimals)));
-        }), ...(view.id === 2 || view.id === 8 ? options(['Travel']) : []), ...(view.id >= 9 ? this.timeSpread(index.pace.layers) : [])];
+        }), ...(T.ofAllMoves.has(view.id) ? options(['Travel']) : []), ...(view.id === 9 || view.id === 10 ? this.timeSpread(index.pace.layers) : [])];
       };
       return { types: views.map((known) => known.name), rows };
+    },
+
+    // What the lines of each feature and the moves and marks between them
+    // come to: time, its share of the whole, and what they use, in two
+    // columns (GCodeViewer.cpp `render_legend`, `append_option_item`).
+    lineFigures(index) {
+      const imperial = Prefs.imperial();
+      const pace = index.pace;
+      const fed = new Map(index.fed.features.map(([feature, metres, grams]) => [feature, [metres, grams]]));
+      const time = (seconds) => {
+        if (!pace) return [];
+        const share = pace.seconds > 0 ? seconds / pace.seconds : 0;
+        return [seconds > 0 ? Costs.span(seconds) : '', share === 0 ? '0' : share > 0.001 ? (share * 100).toFixed(1) : '<0.1'];
+      };
+      const distance = (mm) => {
+        if (imperial) return `${(mm / 25.4).toFixed(2)}in`;
+        return Math.abs(mm) < 1000 ? `${mm.toFixed(0)}mm` : `${(mm / 1000).toFixed(2)}m`;
+      };
+      // In thousands, with a tenth cut off, not rounded (`format_compact_count`).
+      const count = (number) => {
+        const sizes = ['', 'K', 'M', 'B'];
+        let size = 0;
+        while (size + 1 < sizes.length && number >= 1000 ** (size + 1)) size += 1;
+        return size ? `${Math.floor((number * 10) / 1000 ** size) / 10}${sizes[size]}` : String(number);
+      };
+      return {
+        feature: (feature) => {
+          const [metres, grams] = fed.get(feature) || [0, 0];
+          return [...time(pace ? pace.features[feature][0] : 0), ...Prefs.filamentText(metres, grams, (value, digits) => value.toFixed(digits)).split('  ')];
+        },
+        option: (option) => {
+          const [seconds, mm] = pace ? pace.kinds[option.kind] : [0, 0];
+          const way = { Travel: mm, Wipe: mm, Retract: index.fed.retracted, Unretract: index.fed.unretracted }[option.name];
+          const known = way !== undefined && (pace || option.name === 'Retract' || option.name === 'Unretract');
+          return [...time(seconds), known ? distance(way) : '', count(index.counts[option.count])];
+        },
+      };
     },
 
     // How even the layers' times are, under their legend: the first and
@@ -1072,7 +1188,7 @@
       const fast = event.shiftKey ? 5 : 1;
       if (key === 'l' && !event.shiftKey) { this.layerSlider.setOne(!this.layerSlider.one); done(); return; }
       // C ("Show G-code Window") is the menu bar's key (menu.js).
-      if (key === 'ArrowLeft' || key === 'ArrowRight') { this.moveSlider.step((key === 'ArrowRight' ? 1 : -1) * fast); done(); return; }
+      if (key === 'ArrowLeft' || key === 'ArrowRight') { this.stepMove((key === 'ArrowRight' ? 1 : -1) * fast); done(); return; }
       if (key === 'Home') { this.moveSlider.move(this.moveSlider.least); done(); return; }
       if (key === 'End') { this.moveSlider.move(this.moveSlider.most); done(); }
     },
@@ -1152,6 +1268,7 @@
             hiddenFeatures,
             hiddenFilaments: [...kept.hidden].filter((key) => /^f\d+$/.test(key)).map((key) => Number(key.slice(1))),
             options,
+            dim: this.dimmed(range),
           });
           // The nozzle, while the print is stopped part of the way.
           if (range.to < range.end && range.to - 1 < path.loaded) {

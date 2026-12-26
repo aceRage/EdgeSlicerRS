@@ -23,17 +23,34 @@ mod tests;
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
-use edge_geom::{ExPolygon, Point2, scaled};
+use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use rayon::prelude::*;
 
-use super::geometry::{offset, offset2, union};
+use super::geometry::{Polys, contains, diff, offset, offset2, union};
 use super::{overhangs, paths};
 use crate::nozzles::{Kind, Level, Piece};
-use crate::raft::{Reaching, sheathed};
+use crate::raft::{Reaching, in_order, sheathed};
 use crate::settings::{OlderTree, Pattern};
 use crate::{Claims, Job, Laid, SupportError, SupportSettings, fill};
 use draw::{Body, Drawn};
 use nodes::Rules;
+
+/// How thick layers asked for with `heights` come out, and where each ends
+/// over the bed, `raised` by a raft. A thickness is where the layer ends
+/// less where it begins, summed up from the first, and so a hair off what
+/// was asked for (Slicing.cpp `generate_object_layers`, PrintObjectSlice.cpp
+/// `new_layers`): a tip a step from the next is less than a step from it, or
+/// not, by that hair.
+fn thicknesses(heights: impl Iterator<Item = f64>, raised: f64) -> (Vec<f64>, Vec<f64>) {
+    let mut top = 0.0;
+    heights
+        .map(|height| {
+            let bottom = top;
+            top += height;
+            (top - bottom, top + raised)
+        })
+        .unzip()
+}
 
 pub(crate) fn build(
     job: &Job<'_>,
@@ -46,14 +63,11 @@ pub(crate) fn build(
     let slices = &job.slices[ground..];
     let count = slices.len();
     let mut lines = vec![Vec::new(); job.slices.len()];
-    let mut top = 0.0;
-    let (heights, tops): (Vec<f64>, Vec<f64>) = (0..job.slices.len())
-        .map(|layer| {
-            top += job.height_of(layer);
-            (job.height_of(layer), top)
-        })
-        .skip(ground)
-        .unzip();
+    let raised: f64 = (0..ground).map(|layer| job.height_of(layer)).sum();
+    let (heights, tops) = thicknesses(
+        (ground..job.slices.len()).map(|layer| job.height_of(layer)),
+        raised,
+    );
     let base_radius = (settings.tree_branch_diameter / 2.0).max(nodes::MIN_RADIUS);
     let lean = settings.tree_branch_angle.to_radians().tan();
     let rules = Rules {
@@ -88,14 +102,28 @@ pub(crate) fn build(
         roofs: settings.interface_top_layers,
         gap: settings.top_z_distance,
     };
-    let placed = contacts::place(&rules, &space, &held[ground..], &layout)?;
+    let placed = contacts::place(
+        &rules,
+        &space,
+        &held[ground..],
+        &layout,
+        job.annotations.size,
+    )?;
     let mut nodes = nodes::Nodes {
         all: placed.all.clone(),
         by_layer: placed.by_layer.clone(),
     };
     nodes::drop(&mut nodes, &space, &rules)?;
     nodes::smooth(&mut nodes);
-    let mut drawn = draw::draw(job, slices, &rules, &space, &nodes, &placed)?;
+    let mut drawn = draw::draw(
+        job,
+        slices,
+        &rules,
+        &space,
+        &nodes,
+        &placed,
+        &held[ground..],
+    )?;
     let filled = match settings.base_pattern {
         Pattern::Hollow => Filled::Nothing,
         Pattern::Default if style == OlderTree::Hybrid => Filled::Wide,
@@ -110,7 +138,7 @@ pub(crate) fn build(
         false => vec![Vec::new(); drawn.len()],
     };
     if filled == Filled::Nothing && !lightning {
-        draw::hold_holes(&mut drawn, rules.line_width)?;
+        draw::hold_holes(&mut drawn, &space, rules.line_width)?;
     }
     let covers = match claims.settings.iter().any(|own| own.ironing.is_some()) {
         true => (drawn.iter())
@@ -299,6 +327,17 @@ struct Plan<'a> {
     branches: &'a [Vec<Vec<Point2>>],
 }
 
+/// How far around it the tip of a branch holds up what is over it: twice as
+/// dense as lines `apart` would be, and never sparser than 15 %
+/// (Generator.cpp, `generate_toolpaths`). In floats, as there: a unit more or
+/// less moves every point that is held up, and which of them comes first goes
+/// by where it lies.
+fn held_by_a_tip(width: f64, spacing: f32, apart: f64) -> i64 {
+    let spacing = f64::from(spacing);
+    let density = (2.0 * spacing / (spacing + apart)).min(1.0) as f32;
+    (scaled(width) as f32 / density.max(0.15)) as i64
+}
+
 /// Branches in the bodies that hold up what lies over them: the dense
 /// layers, and bodies that end or draw in (`draw_circles`,
 /// "with_lightning_infill"). The topmost layer has none, nor the first.
@@ -334,11 +373,12 @@ fn branches(
         outlines.push(outline);
         own.push(lower);
     }
-    // Twice as dense as lines would be, and never sparser than 15 %
-    // (Generator.cpp).
-    let density = (2.0 * line.spacing / (line.spacing + settings.base_spacing)).clamp(0.15, 1.0);
     let how = edge_infill::LightningHow {
-        radius: (scaled(settings.sparse_infill_width()) as f64 / density) as i64,
+        radius: held_by_a_tip(
+            settings.sparse_infill_width(),
+            line.float_spacing(),
+            settings.base_spacing,
+        ),
         // Tangents of 45 degrees.
         overhang: 1.0,
         prune: 1.0,
@@ -377,17 +417,21 @@ fn toolpaths(
         let line = job.line(Kind::Body, whole, down, level, None)?;
         let flow = line.flow;
         for body in bodies {
-            let own = std::slice::from_ref(&body.area);
+            let from = out.len();
             if first {
                 sheathed(
-                    own,
-                    flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
-                    settings.angle,
+                    &with_strays(&body.area)?,
+                    (
+                        flow.spacing / settings.first_layer_density.clamp(0.1, 1.0),
+                        settings.angle,
+                    ),
                     &flow,
                     Laid::Swept,
+                    true,
                     &mut out,
                 )?;
             } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
+                let own = std::slice::from_ref(&body.area);
                 infilled(own, settings, job.open(&flow)?, &flow, &mut out)?;
             } else {
                 let double_over = if body.leans && settings.tree_wall_count == 0 {
@@ -395,7 +439,8 @@ fn toolpaths(
                 } else {
                     settings.double_wall_over()
                 };
-                paths::walls(own, &flow, double_over, true, &mut out)?;
+                let own = &with_strays(&body.area)?[..];
+                paths::walls(own, &flow, double_over, &mut out)?;
                 let branches = &plan.branches[layer];
                 if !branches.is_empty() {
                     let within = offset(own, -flow.scaled_spacing(), Join::MITER)?;
@@ -410,6 +455,8 @@ fn toolpaths(
                     }));
                 }
             }
+            // Its walls first and then what is in them (`base_eec`).
+            in_order(&mut out[from..]);
         }
         line.ask(&mut out[from..]);
     }
@@ -485,6 +532,41 @@ fn toolpaths(
     Ok(out)
 }
 
+/// A body as it is laid.
+///
+/// A hole on its way down goes to the first body that takes it, which is not
+/// always the one it was in: one that is not moved aside is taken to reach
+/// the object's middle (`draw_circles`, `pt_far_on_poly`), and so a branch
+/// there gets the holes of the others. What of a hole lies beside its body is
+/// none of it as long as each reaches into it. Where one does not, or is
+/// larger than the body, all is laid but what is in one hole and no more:
+/// the reference goes by which way round an outline is only within one that
+/// is round it (ClipperUtils.cpp `c2_offset_as_group`, and what follows where
+/// it does not hold). The walls over them stand on it.
+fn with_strays(area: &ExPolygon) -> Result<Polys, SupportError> {
+    let box_of = |ring: &Polygon| {
+        let far = (Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN);
+        ring.points.iter().fold(far, |to, p| {
+            (to.0.min(p.x), to.1.min(p.y), to.2.max(p.x), to.3.max(p.y))
+        })
+    };
+    let size = |ring: &Polygon| ring.signed_area_mm2().abs();
+    let (own, round) = (size(&area.contour), box_of(&area.contour));
+    let whole = [ExPolygon {
+        contour: area.contour.clone(),
+        holes: Vec::new(),
+    }];
+    let beside = |hole: &Polygon| {
+        let of = box_of(hole);
+        let boxed = round.0 < of.0 && round.1 < of.1 && round.2 > of.2 && round.3 > of.3;
+        !boxed || size(hole) > own || !hole.points.iter().any(|&p| contains(&whole, p))
+    };
+    match area.holes.iter().any(beside) {
+        true => union(std::slice::from_ref(area)),
+        false => Ok(vec![area.clone()]),
+    }
+}
+
 /// A body with lines `spacing` mm apart in it (`make_perimeter_and_infill`): as many walls as
 /// are set, or none but where it is too thin to stand without.
 fn infilled(
@@ -502,27 +584,100 @@ fn infilled(
         walls => walls,
     };
     let step = flow.scaled_spacing();
-    let mut wall = offset(area, -step / 2, Join::Square)?;
-    for number in 0..walls {
-        if number > 0 {
-            wall = offset2(&wall, -step * 7 / 5, step * 2 / 5)?;
+    // From the outside in, one piece and what is in it after another
+    // (`_make_loops`).
+    let mut whole = offset(area, -step / 2, Join::Square)?;
+    whole.reverse();
+    let mut left = vec![(walls, whole)];
+    while let Some((walls, mut pieces)) = left.pop() {
+        let Some(piece) = pieces.pop().filter(|_| walls > 0) else {
+            continue;
+        };
+        let piece = [piece];
+        outlines(&piece, flow, Role::Support, out);
+        left.push((walls, pieces));
+        if walls > 1 {
+            left.push((walls - 1, offset2(&piece, -step * 7 / 5, step * 2 / 5)?));
         }
-        outlines(&wall, flow, Role::Support, out);
     }
     let within = offset(area, -step * walls as i64, Join::Square)?;
     let laid = settings.body_laid(Laid::Swept);
-    fill(
-        &within,
-        spacing,
-        settings.angle,
-        Role::Support,
-        flow,
-        laid,
-        out,
-    )
+    let mut lines = Vec::new();
+    let mut beside = match walls {
+        0 => offset(area, -step / 2, Join::Square)?,
+        _ => Polys::new(),
+    };
+    for region in within {
+        let from = lines.len();
+        let region = [region];
+        fill(
+            &region,
+            spacing,
+            settings.angle,
+            Role::Support,
+            flow,
+            laid,
+            &mut lines,
+        )?;
+        if !beside.is_empty() {
+            beside = off_lines(beside, &lines[from..], settings.angle, flow)?;
+        }
+    }
+    // What is left beside the lines has a wall round it, where it is wide
+    // enough for one.
+    let width = flow.scaled_width();
+    for piece in beside {
+        let piece = [piece];
+        if !offset(&piece, -width, Join::MITER)?.is_empty() {
+            outlines(&piece, flow, Role::Support, out);
+        }
+    }
+    out.append(&mut lines);
+    Ok(())
 }
 
-/// The outlines of some regions, each a closed line.
+/// What of `area` lies past the first or the last of some `lines` that go
+/// along `angle` (`make_perimeter_and_infill`, "extend bounding box on
+/// x-axis"): their box is taken off, and 10 mm beyond their ends.
+fn off_lines(
+    area: Polys,
+    lines: &[ExtrusionPath],
+    angle: f64,
+    flow: &Flow,
+) -> Result<Polys, SupportError> {
+    let points = || lines.iter().flat_map(|line| &line.points);
+    let Some(&first) = points().next() else {
+        return Ok(area);
+    };
+    let (mut low, mut high) = (first, first);
+    for point in points() {
+        (low.x, low.y) = (low.x.min(point.x), low.y.min(point.y));
+        (high.x, high.y) = (high.x.max(point.x), high.y.max(point.y));
+    }
+    let past = scaled(10.0);
+    let angle = angle.to_radians();
+    if angle.cos() >= angle.sin() {
+        (low.x, high.x) = (low.x - past, high.x + past);
+    } else {
+        (low.y, high.y) = (low.y - past, high.y + past);
+    }
+    let corners = [
+        (low.x, low.y),
+        (high.x, low.y),
+        (high.x, high.y),
+        (low.x, high.y),
+    ];
+    let reached = ExPolygon {
+        contour: Polygon {
+            points: corners.map(|(x, y)| Point2 { x, y }).to_vec(),
+        },
+        holes: Vec::new(),
+    };
+    let half = 0.5 * flow.scaled_width() as f64;
+    diff(&area, &edge_clip::offset_by(&[reached], half, Join::MITER)?)
+}
+
+/// The outlines of some regions, each a loop begun anywhere on it.
 fn outlines(regions: &[ExPolygon], flow: &Flow, role: Role, out: &mut Vec<ExtrusionPath>) {
     for ring in regions.iter().flat_map(ExPolygon::rings) {
         out.push(ExtrusionPath {
@@ -530,7 +685,7 @@ fn outlines(regions: &[ExPolygon], flow: &Flow, role: Role, out: &mut Vec<Extrus
             role,
             flow: *flow,
             in_turn: false,
-            part: 0,
+            part: ExtrusionPath::ROUND,
         });
     }
 }

@@ -279,6 +279,9 @@ fn settle(project: &mut Project, before: Option<&File>) {
         };
         matches!((of(&was), of(&now)), (Some(a), Some(b)) if a == b)
     };
+    if was != now {
+        project.changed += 1;
+    }
     project.results.retain(|slot, _| same(slot));
     project.failures.retain(|slot, _| same(slot));
     if was != now
@@ -1349,6 +1352,24 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Rename Object".into();
             }
+            // A row of the object list dragged to another's place
+            // (GUI_ObjectList.cpp `OnDrop`): an object, or a part of one.
+            "reorder" => {
+                let (object, to) = (whole(args, "object")?, whole(args, "to")?);
+                match args.get("part") {
+                    Some(_) => model
+                        .move_part(bed, object, whole(args, "part")?, to)
+                        .map_err(failed)?,
+                    None => model.move_object(object, to).map_err(failed)?,
+                }
+                outcome.name = "Object order changed".into();
+            }
+            // "Set as an individual object" (GUI_ObjectList.cpp
+            // `split_instances`).
+            "set_apart" => {
+                model.set_apart(&ids(args, "copies")?).map_err(failed)?;
+                outcome.name = "Instances to Separated Objects".into();
+            }
             "auto_drop" => {
                 let value = args
                     .get("value")
@@ -1715,6 +1736,38 @@ impl Session {
                     .map_err(failed)?;
                 outcome.name = "Split to parts".into();
             }
+            // One part, or every painted one of the object.
+            "split_by_colour" => {
+                let global = global.ok_or("the project's settings were not given")?;
+                let id = whole(args, "object")?;
+                let object = (model.objects().iter())
+                    .find(|object| object.id() == id)
+                    .ok_or("there is no such object")?;
+                let parts = match args.get("part") {
+                    Some(_) => vec![whole(args, "part")?],
+                    None => (object.shape().part_ids().iter().enumerate())
+                        .filter(|(at, _)| object.shape().part_is_painted(*at))
+                        .map(|(_, part)| *part)
+                        .collect(),
+                };
+                if parts.is_empty() {
+                    return Err("The part has no painted colours.".into());
+                }
+                let depth = args.get("depth").and_then(Value::as_f64);
+                if depth.is_some_and(|depth| !(depth > 0.0 && depth.is_finite())) {
+                    return Err("the depth has to be more than nothing".into());
+                }
+                let mut notes: Vec<String> = Vec::new();
+                for part in parts {
+                    let more =
+                        (model.split_by_colour(bed, id, part, depth, global)).map_err(failed)?;
+                    notes.extend(more);
+                }
+                let mut told = std::collections::BTreeSet::new();
+                notes.retain(|note| told.insert(note.clone()));
+                outcome.note = (!notes.is_empty()).then(|| notes.join("\n"));
+                outcome.name = "Split by painted colour".into();
+            }
             "part_type" => {
                 let kind = needed(args, "kind")?;
                 let kind = kind_of(kind)
@@ -2071,7 +2124,9 @@ impl Session {
         let (global, arrange) = if arranges {
             let (options, global) = self.arrange_choice(stage.id)?;
             (Some(global), Some(options))
-        } else if items::OPS.contains(&needed(args, "op")?) {
+        } else if items::OPS.contains(&needed(args, "op")?)
+            || needed(args, "op")? == "split_by_colour"
+        {
             (Some(self.items_global(stage.id)?), None)
         } else if needed(args, "op")? == "orient" {
             // Without a printer chosen, the model's own settings or the

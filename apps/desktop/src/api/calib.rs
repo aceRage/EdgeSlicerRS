@@ -23,6 +23,21 @@ use serde_json::Value;
 
 use super::{File, Session, edit, lock, settings};
 
+/// Preview's view of what a calibration varies, where there is one: it
+/// opens in it (GCodeViewer.cpp `calibration_view_type`).
+pub(super) fn view(mode: CalibMode) -> Option<&'static str> {
+    match mode {
+        CalibMode::PressureAdvanceLine
+        | CalibMode::PressureAdvancePattern
+        | CalibMode::PressureAdvanceTower => Some("pressure_advance"),
+        CalibMode::TemperatureTower => Some("temperature"),
+        CalibMode::VolumetricSpeedTower => Some("volumetric_flow_rate"),
+        CalibMode::VfaTower => Some("speed"),
+        CalibMode::Cornering => Some("jerk"),
+        _ => None,
+    }
+}
+
 /// The Flow rate menu's tests, which have no dialog: the menu item makes
 /// the test straight away (MainFrame.cpp, `calib_flowrate`).
 fn flow_test(args: &Value) -> Option<FlowTest> {
@@ -1410,6 +1425,20 @@ mod tests {
         let gcode = slice_and_read(&session, id, dir.path());
         assert!(gcode.contains("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=1\n"));
         assert!(gcode.contains("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=15\n"));
+        // Preview opens in the view of what varies, which it does there.
+        let summary = ask(&session, "summary", json!({ "project": id }));
+        assert_eq!(summary["view"], "jerk");
+        let index = ask(&session, "toolpath", json!({ "project": id }));
+        let args = json!({ "project": id, "from": 0, "count": index["moves"] });
+        let paces = session.call_bytes("toolpath_paces", &args).unwrap();
+        let jerks: Vec<f32> = paces[24..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|pace| f32::from_le_bytes(pace[8..12].try_into().unwrap()))
+            .collect();
+        assert!(jerks.iter().any(|jerk| (jerk - 1.0).abs() < 0.01));
+        assert!(jerks.iter().any(|jerk| (jerk - 15.0).abs() < 0.01));
         ask(&session, "undo", json!({ "project": id }));
         let objects = ask(&session, "plate_view", json!({ "project": id }));
         assert_eq!(objects["objects"].as_array().map_or(0, Vec::len), 0);

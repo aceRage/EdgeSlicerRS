@@ -724,11 +724,13 @@ fn the_accelerations_of_the_moves_are_those_set_held_to_the_printers() {
         max_travel: 3_000.0,
         ..Limits::default()
     };
-    let at = |line, printing, retracting, travel| Accelerations {
-        line,
-        printing,
-        retracting,
-        travel,
+    let accelerations = |gcode: &str, limits: &Limits| -> Vec<_> {
+        (accelerations(gcode, limits).iter())
+            .map(|now| (now.line, now.printing, now.retracting, now.travel))
+            .collect()
+    };
+    let at = |line: usize, printing: f64, retracting: f64, travel: f64| {
+        (line, printing, retracting, travel)
     };
     // Until the file sets any they are the printer's most, and Marlin's
     // 1500 for a retraction with no limit of its own.
@@ -752,4 +754,93 @@ fn the_accelerations_of_the_moves_are_those_set_held_to_the_printers() {
     );
     assert_eq!(found, [at(2, 12_000.0, 5_000.0, 12_000.0)]);
     assert!(accelerations("M204 S500\n", &limits).is_empty());
+}
+
+#[test]
+fn jerk_and_pressure_advance_are_those_in_force() {
+    let limits = Limits {
+        flavor: Flavor::Marlin2,
+        jerk: [9.0, 8.0, 3.0, 2.5],
+        max_acceleration: [4_000.0, 4_000.0, 500.0, 0.0],
+        ..Limits::default()
+    };
+    const XY: [bool; 4] = [true, true, false, true];
+    const X: [bool; 4] = [true, false, true, true];
+    const Z: [bool; 4] = [false, false, true, false];
+    const E: [bool; 4] = [false, false, false, true];
+    let gcode = "G1 X10 F6000\nM205 X5 E1\nM900 K0.04\nG1 X20 Y5 E1\n\
+                 M205 J0.02\nM572 D0 S0.03\nG1 X30\n\
+                 SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.05\nG1 X40\n";
+    let found = accelerations(gcode, &limits);
+    let at = |line| found.iter().find(|now| now.line == line).unwrap();
+    assert_eq!(found.len(), 4);
+    assert_eq!(
+        [XY, X, Z, E].map(|along| at(1).jerk(1_000.0, along)),
+        [8.0, 9.0, 3.0, 2.5]
+    );
+    // Marlin's X is for both.
+    assert_eq!(
+        [XY, X, Z, E].map(|along| at(4).jerk(1_000.0, along)),
+        [5.0, 5.0, 3.0, 1.0]
+    );
+    // A junction deviation stands for the jerk it comes to, at what the
+    // axis can do.
+    let by = |acceleration: f64| (0.02 * acceleration * 2.5_f64).sqrt();
+    assert_eq!(at(7).jerk(1_000.0, XY), by(1_000.0));
+    assert_eq!(at(7).jerk(1_000.0, Z), by(500.0));
+    assert_eq!(
+        [1, 4, 7, 9].map(|line| at(line).pressure_advance),
+        [0.0, 0.04, 0.03, 0.05]
+    );
+    // Klipper has a square corner velocity, whatever deviation the profile
+    // of the printer has.
+    let klipper = Limits {
+        junction_deviation: 0.02,
+        ..klipper(20_000.0, 5_000.0)
+    };
+    let found = accelerations(
+        "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=7\nG1 X10 F600\n",
+        &klipper,
+    );
+    assert_eq!(found[0].jerk(1_000.0, XY), 7.0);
+}
+
+#[test]
+fn each_move_is_told_with_how_fast_it_is_made() {
+    // From rest to 100 mm/s at 1000 mm/s2 takes 5 mm, and as much to stop.
+    let limits = |flavor| Limits {
+        flavor,
+        max_extruding: 1_000.0,
+        max_travel: 1_000.0,
+        minimum_cruise_ratio: 0.0,
+        ..Limits::default()
+    };
+    let gcode = "; one\nG1 X100 F6000\nG4 P100\nG1 X104 E1\nG4 P100\nG1 E0 F600\n";
+    for (flavor, model) in [
+        (Flavor::Marlin2, Model::Reference),
+        (Flavor::Klipper, Model::Klipper),
+    ] {
+        let limits = limits(flavor);
+        let (told, moves) = estimate_speeds(gcode, &limits, model);
+        assert_eq!(told, estimate(gcode, &limits, model), "{model:?}");
+        let [long, short, back] = moves.as_slice() else {
+            panic!("{moves:?}");
+        };
+        let near = |a: f32, b: f64| assert!((f64::from(a) - b).abs() < 1e-3, "{moves:?}");
+        assert_eq!([long.line, short.line, back.line], [2, 4, 6]);
+        for (value, wanted) in [
+            (long.distance, 100.0),
+            (long.entry, 0.0),
+            (long.cruise, 100.0),
+            (long.exit, 0.0),
+            (long.reached, 5.0),
+            (long.slowing, 95.0),
+            // Too short to get there: up to the middle and down again.
+            (short.distance, 4.0),
+            (short.cruise, 4_000f64.sqrt()),
+            (back.distance, 1.0),
+        ] {
+            near(value, wanted);
+        }
+    }
 }

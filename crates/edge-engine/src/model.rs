@@ -72,6 +72,8 @@ mod cut;
 
 #[path = "mesh_boolean.rs"]
 mod mesh_boolean;
+#[path = "split_by_colour.rs"]
+mod split_by_colour;
 
 #[path = "assembled.rs"]
 mod assembled;
@@ -2190,6 +2192,120 @@ impl Model {
             list[index].kind = kind;
         }
         self.reshape(bed, at, list, shape.ids.clone());
+        Ok(())
+    }
+
+    /// Puts an object at another's place in the list, those between moving
+    /// up or down by one (GUI_ObjectList.cpp `OnDrop`). Both have a copy
+    /// on one plate, or neither has one on any. Printed one after another,
+    /// objects go by this order, and each plate's list then does.
+    pub fn move_object(&mut self, object: u64, to: u64) -> Result<(), Failure> {
+        let (from, to) = (self.object_at(object)?, self.object_at(to)?);
+        if from == to {
+            return Err(refused("an object cannot take its own place"));
+        }
+        let on = |at: usize| -> Vec<Option<usize>> {
+            (self.objects[at].copies.iter())
+                .map(|copy| self.plate_of(copy.id))
+                .collect()
+        };
+        let there = on(to);
+        if !on(from).iter().any(|plate| there.contains(plate)) {
+            return Err(refused("the objects are not on the same plate"));
+        }
+        let held = self.objects.remove(from);
+        self.objects.insert(to, held);
+        let place: std::collections::BTreeMap<u64, usize> = (self.objects.iter())
+            .flat_map(|object| object.copies.iter().map(|copy| copy.id))
+            .enumerate()
+            .map(|(at, copy)| (copy, at))
+            .collect();
+        for plate in &mut self.plates {
+            plate.order.sort_by_key(|copy| place.get(copy).copied());
+        }
+        Ok(())
+    }
+
+    /// Makes some of an object's copies an object of their own; with all of
+    /// them named, each after the first its own (GUI_ObjectList.cpp
+    /// `split_instances`). They stand where they stood, and come last in
+    /// the list and on their plates, as new objects do.
+    pub fn set_apart(&mut self, copies: &[u64]) -> Result<(), Failure> {
+        let mut at = (copies.iter())
+            .map(|copy| self.copy_at(*copy))
+            .collect::<Result<Vec<_>, _>>()?;
+        at.sort_unstable();
+        at.dedup();
+        let Some(&(object, _)) = at.first() else {
+            return Err(refused("nothing was named to set apart"));
+        };
+        if at.iter().any(|(other, _)| *other != object) {
+            return Err(refused("the copies are of several objects"));
+        }
+        let held = &mut self.objects[object];
+        if held.copies.len() < 2 {
+            return Err(refused("the object has one copy"));
+        }
+        let all = at.len() == held.copies.len();
+        let (mut stay, mut leave) = (Vec::new(), Vec::new());
+        for (place, copy) in std::mem::take(&mut held.copies).into_iter().enumerate() {
+            let named = at.iter().any(|(_, named)| *named == place);
+            if named && !(all && place == 0) {
+                leave.push(copy);
+            } else {
+                stay.push(copy);
+            }
+        }
+        held.copies = stay;
+        let held = held.clone();
+        let ids: Vec<u64> = leave.iter().map(|copy| copy.id).collect();
+        let own = if all {
+            leave.into_iter().map(|copy| vec![copy]).collect()
+        } else {
+            vec![leave]
+        };
+        self.objects
+            .extend(own.into_iter().map(|copies| ModelObject {
+                id: fresh(),
+                copies,
+                ..held.clone()
+            }));
+        for plate in &mut self.plates {
+            // The others first, each lot as it was.
+            plate.order.sort_by_key(|copy| ids.contains(copy));
+        }
+        Ok(())
+    }
+
+    /// Puts a part at another's place among its object's parts
+    /// (GUI_ObjectList.cpp `OnDrop`): both of one kind, since the kinds
+    /// keep their places (`can_drop`). Where parts of one kind overlap the
+    /// later one counts, so this changes what is printed there.
+    pub fn move_part(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+        part: u64,
+        to: u64,
+    ) -> Result<(), Failure> {
+        let at = self.object_at(object)?;
+        let (from, to) = (self.parts_at(at, &[part])?[0], self.parts_at(at, &[to])?[0]);
+        if from == to {
+            return Err(refused("a part cannot take its own place"));
+        }
+        let shape = self.objects[at].shape.clone();
+        if shape.parts[from].kind != shape.parts[to].kind {
+            return Err(refused("parts of different types keep their places"));
+        }
+        self.settle(bed);
+        let now = self.objects[at].shape.clone();
+        let mut list: Vec<(u64, Part)> = (now.ids.iter().copied())
+            .zip(now.parts.iter().cloned())
+            .collect();
+        let held = list.remove(from);
+        list.insert(to, held);
+        let (ids, parts) = list.into_iter().unzip();
+        self.reshape(bed, at, parts, ids);
         Ok(())
     }
 

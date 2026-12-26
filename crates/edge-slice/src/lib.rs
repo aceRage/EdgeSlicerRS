@@ -19,6 +19,7 @@ pub use circle_compensation::{
     Circle, CircleCompensation, Marked, approx_circle, auto_circle_compensation, compensation,
 };
 pub use elephant_foot::compensate_elephant_foot;
+pub use flat::one_face;
 pub use interlocking::{Beams, Side, interlock};
 pub use open::LARGEST_GAP;
 pub use polyholes::{
@@ -973,6 +974,66 @@ fn crossing_units(
     )
 }
 
+/// What of `cut` faces down, laid flat: for each plane the pieces of its
+/// triangles between the plane below and it, each running counter-clockwise
+/// (TriangleMeshSlicer.cpp `slice_mesh_slabs`, `out_bottom`). A face that
+/// lies on a plane goes with the one over it, as [`slice_cut`] cuts there
+/// what is under the face. With the same arithmetic as that, so that the
+/// pieces of a part's own faces end on the corners of its layers.
+pub fn facing_down(cut: &SlicingMesh, planes: &[f64]) -> Vec<Vec<Polygon>> {
+    let zs: Vec<f64> = planes.iter().map(|z| f64::from(*z as f32)).collect();
+    let mut laid = vec![Vec::new(); planes.len()];
+    for ids in &cut.mesh.triangles {
+        let v = ids.map(|id| cut.mesh.vertices[id as usize].map(f64::from));
+        let flat = v.map(|p| [p[0].trunc() as i64, p[1].trunc() as i64]);
+        let along = |a: [i64; 2], b: [i64; 2]| [i128::from(b[0] - a[0]), i128::from(b[1] - a[1])];
+        let (ab, bc) = (along(flat[0], flat[1]), along(flat[1], flat[2]));
+        if ab[0] * bc[1] >= ab[1] * bc[0] {
+            continue;
+        }
+        let low = v[0][2].min(v[1][2]).min(v[2][2]);
+        let high = v[0][2].max(v[1][2]).max(v[2][2]);
+        let first = match low == high {
+            true => zs.partition_point(|z| *z <= low),
+            false => zs.partition_point(|z| *z < low),
+        };
+        for index in first..zs.len() {
+            let floor = index.checked_sub(1).map_or(f64::MIN, |under| zs[under]);
+            if floor >= high && index > first {
+                break;
+            }
+            let top = zs[index];
+            let mut points: Vec<Point2> = Vec::with_capacity(5);
+            for at in 0..3 {
+                let next = (at + 1) % 3;
+                let (a, b) = (v[at], v[next]);
+                if (floor..=top).contains(&a[2]) {
+                    points.push(Point2 {
+                        x: flat[at][0] + cut.shift[0],
+                        y: flat[at][1] + cut.shift[1],
+                    });
+                }
+                let levels = if a[2] < b[2] {
+                    [floor, top]
+                } else {
+                    [top, floor]
+                };
+                for z in levels {
+                    if (a[2] < z) != (b[2] < z) && a[2] != z && b[2] != z {
+                        points.push(crossing_units(ids[at], a, ids[next], b, z, cut.shift).1);
+                    }
+                }
+            }
+            points.dedup();
+            if points.len() > 2 {
+                points.reverse();
+                laid[index].push(Polygon { points });
+            }
+        }
+    }
+    laid
+}
+
 /// Where the edge between two vertices meets the plane, with the edge's key.
 fn crossing(a: u32, pa: [f64; 3], b: u32, pb: [f64; 3], z: f64) -> (u64, [f64; 2]) {
     // Always interpolate from the lower vertex id, so the two triangles
@@ -1110,6 +1171,96 @@ mod tests {
         let mut middle = areas(&layers[1]);
         middle.sort_by(f64::total_cmp);
         assert_eq!(middle, vec![-36.0, 100.0]);
+    }
+
+    #[test]
+    fn what_faces_down_is_laid_on_the_layers_it_hangs_over() {
+        let cut = |triangles: &[edge_mesh::Triangle]| {
+            let mut cut = SlicingMesh::at([1_000_000, 0]);
+            let mesh = Mesh::from_triangle_soup(triangles.to_vec());
+            cut.append(&mesh, &edge_mesh::Transform::IDENTITY);
+            cut
+        };
+        // A square face 1 mm up, facing down; and one facing up.
+        let down: Vec<edge_mesh::Triangle> = vec![
+            [[0.0, 0.0, 1.0], [0.0, 2.0, 1.0], [2.0, 2.0, 1.0]],
+            [[0.0, 0.0, 1.0], [2.0, 2.0, 1.0], [2.0, 0.0, 1.0]],
+        ];
+        let up: Vec<edge_mesh::Triangle> = down.iter().map(|[a, b, c]| [*a, *c, *b]).collect();
+        let area = |pieces: &[Polygon]| -> f64 {
+            edge_clip::union(pieces)
+                .unwrap()
+                .iter()
+                .map(ExPolygon::area_mm2)
+                .sum()
+        };
+        let planes = [0.1, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3];
+        for (index, pieces) in facing_down(&cut(&down), &planes).iter().enumerate() {
+            let expected = if index == 5 { 4.0 } else { 0.0 };
+            assert!((area(pieces) - expected).abs() < 1e-6, "{index}");
+        }
+        assert!(facing_down(&cut(&up), &planes).iter().all(Vec::is_empty));
+        // On a plane it goes with the one over it, where the part begins.
+        let laid = facing_down(&cut(&down), &[0.5, 1.0, 1.5]);
+        assert_eq!(laid.iter().map(Vec::len).collect::<Vec<_>>(), [0, 0, 2]);
+        // A face leaning out as it goes down is laid out in strips, one
+        // a layer, each as wide as the face is in the layer's slab.
+        let leaning: Vec<edge_mesh::Triangle> = vec![
+            [[0.0, 0.0, 0.0], [1.0, 2.0, 1.0], [1.0, 0.0, 1.0]],
+            [[0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 2.0, 1.0]],
+        ];
+        let laid = facing_down(&cut(&leaning), &planes);
+        assert!((area(&laid[1]) - 0.4).abs() < 1e-6);
+        let all: f64 = laid.iter().map(|pieces| area(pieces)).sum();
+        assert!((all - 2.0).abs() < 1e-6, "{all}");
+    }
+
+    /// What is painted under a part ends on the corners of its layers, to
+    /// the last unit: tips are set from there.
+    #[test]
+    fn painted_faces_end_on_the_corners_of_the_layers() {
+        // A cone standing on its tip, its corners no whole numbers.
+        let ring = |at: usize, r: f32, z: f32| {
+            let turn = (at % 24) as f32 * std::f32::consts::TAU / 24.0;
+            [r * turn.cos(), r * turn.sin(), z]
+        };
+        let side: Vec<edge_mesh::Triangle> = (0..24)
+            .flat_map(|at| {
+                let (low, high) = (|at| ring(at, 3.1, 0.0), |at| ring(at, 14.3, 9.7));
+                [
+                    [low(at), low(at + 1), high(at + 1)],
+                    [low(at), high(at + 1), high(at)],
+                ]
+            })
+            .collect();
+        let mut solid = side.clone();
+        for at in 0..24 {
+            solid.push([[0.0, 0.0, 0.0], ring(at + 1, 3.1, 0.0), ring(at, 3.1, 0.0)]);
+            solid.push([
+                [0.0, 0.0, 9.7],
+                ring(at, 14.3, 9.7),
+                ring(at + 1, 14.3, 9.7),
+            ]);
+        }
+        let cut = |triangles: Vec<edge_mesh::Triangle>| {
+            let mut cut = SlicingMesh::at([125_000_000, 117_300_001]);
+            cut.append(
+                &Mesh::from_triangle_soup(triangles),
+                &edge_mesh::Transform::IDENTITY,
+            );
+            cut
+        };
+        let planes: Vec<f64> = (0..48).map(|at| 0.1 + 0.2 * f64::from(at)).collect();
+        let painted = facing_down(&cut(side), &planes);
+        for (layer, pieces) in slice_cut(&cut(solid), &planes).iter().zip(&painted).skip(1) {
+            let corners: std::collections::HashSet<Point2> = pieces
+                .iter()
+                .flat_map(|piece| piece.points.iter().copied())
+                .collect();
+            for corner in layer.polygons.iter().flat_map(|ring| &ring.points) {
+                assert!(corners.contains(corner), "{corner:?} at {}", layer.z);
+            }
+        }
     }
 
     #[test]

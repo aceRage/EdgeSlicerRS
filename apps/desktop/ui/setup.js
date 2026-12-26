@@ -129,8 +129,8 @@ const Setup = (() => {
     }
     // Every preset of each filament ticked, shown or not (22.js `ResponseFilamentResult`).
     const names = fs.rows.filter((row) => fs.ticked.has(row.key)).flatMap((row) => row.members);
-    const answer = await call('printers_save', { project: activeId(), models: fs.models });
-    await call('filament_selection_save', { names });
+    // Both at once: a project put on a new printer takes one of the filaments ticked.
+    const answer = await call('printers_save', { project: activeId(), models: fs.models, filaments: names });
     $('fs-dialog').close();
     presetsByMachine.clear();
     await printersChanged(answer);

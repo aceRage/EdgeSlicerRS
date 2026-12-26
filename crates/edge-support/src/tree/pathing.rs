@@ -5,7 +5,7 @@
 //! wherever it could not get down from; two branches whose areas meet
 //! become one, whose area is where both could be.
 
-use edge_geom::{Coord, ExPolygon, Point2};
+use edge_geom::{Coord, Point2};
 use rayon::prelude::*;
 
 use super::config::TreeConfig;
@@ -509,14 +509,7 @@ fn increase_one(
         let result = if !settings.no_error {
             // Keeping the branch at all costs: from its area, grown a hair
             // so a line has room, moving half as fast again as allowed.
-            let lines: Vec<Vec<Point2>> = parent
-                .area
-                .iter()
-                .flat_map(ExPolygon::rings)
-                .map(super::geometry::closed_line)
-                .collect();
-            let thin =
-                edge_clip::thicken(lines.iter().map(Vec::as_slice), edge_geom::scaled(0.005))?;
+            let thin = super::geometry::outlines(&parent.area, 0.005)?;
             let base = union2(&parent.area, &thin)?;
             let mut grown = increase_single_area(
                 volumes,
@@ -1055,6 +1048,7 @@ mod tests {
     use super::*;
     use crate::tree::geometry::rectangle;
     use crate::{Job, SupportSettings};
+    use edge_geom::ExPolygon;
     use edge_geom::scaled;
 
     fn at(x: f64, y: f64, name: u32) -> Merging {

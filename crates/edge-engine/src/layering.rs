@@ -1606,6 +1606,7 @@ mod tests {
             volumes: Vec::new(),
             ranges,
             support_paint: Vec::new(),
+            support_paint_cut: Vec::new(),
             layer_height_profile: None,
             solid: Mesh::default(),
         }

@@ -20,6 +20,97 @@ use crate::rectilinear::{Sweep, fill_lines, rotate};
 
 type Line = Vec<Point2>;
 
+/// How far within an area straight lines run and turn, in line spacings.
+const LINES_INSET: f64 = 0.05;
+const TURNS_INSET: f64 = 0.5;
+
+/// Plain straight lines across `area` for a support, joined end to end
+/// (FillRectilinear.cpp `fill_surface_by_lines`): `spacing` mm wide,
+/// covering `density` of it, at `angle` (radians counter-clockwise from
+/// +x), laid out from `through` or the middle of the area.
+pub fn swept_lines(
+    area: &ExPolygon,
+    spacing: f64,
+    density: f64,
+    angle: f64,
+    through: Option<Point2>,
+) -> Result<Vec<Line>, edge_clip::ClipError> {
+    let width = spacing * UNITS_PER_MM;
+    let line_spacing = (width / f64::from(density as f32)) as Coord;
+    if area.contour.points.len() < 3 || line_spacing < 1 {
+        return Ok(Vec::new());
+    }
+    let through = through.unwrap_or_else(|| middle(area));
+    // The areas are turned and only then drawn in, so that the rows stand
+    // upright, and the lines turned back.
+    let turn = f64::from(angle as f32 + std::f32::consts::FRAC_PI_2);
+    let turned = |points: &[Point2], (sin, cos): (f64, f64)| -> Vec<Point2> {
+        points.iter().map(|&p| rotate(p, cos, sin)).collect()
+    };
+    let (there, back) = ((-turn).sin_cos(), turn.sin_cos());
+    // Rows lie on a grid from here.
+    let from = turned(&[through], there)[0].x;
+    let upright = |ring: &Polygon| Polygon {
+        points: (turned(&ring.points, there).into_iter())
+            .map(|p| Point2 {
+                x: p.x - from,
+                y: p.y,
+            })
+            .collect(),
+    };
+    let source = ExPolygon {
+        contour: upright(&area.contour),
+        holes: area.holes.iter().map(upright).collect(),
+    };
+    let (lines, turns) = (
+        (LINES_INSET * width) as Coord,
+        (TURNS_INSET * width) as Coord,
+    );
+    let outer = edge_clip::offset(std::slice::from_ref(&source), -lines, Join::MITER)?;
+    let inner = edge_clip::offset(&outer, lines - turns, Join::MITER)?;
+    // Solid lines lie half a line beside that grid, and a hair more.
+    let first = if density as f32 > 0.9999 {
+        (line_spacing + SCALED_EPSILON as Coord) / 2
+    } else {
+        0
+    };
+    // Where the first row lies has been through a float there, which has no
+    // room for the last unit of more than 16.8 mm.
+    let low = source.contour.points.iter().map(|p| p.x).min().unwrap_or(0);
+    let row = from + low.div_euclid(line_spacing) * line_spacing + first;
+    let first = first + (row as f32 as Coord - row);
+    let rows = crate::lines::paths_turned(
+        &outer,
+        &inner,
+        line_spacing as f64,
+        first as f64,
+        -std::f64::consts::FRAC_PI_2,
+        i64::MAX / 4,
+        crate::lines::Order::Sweep,
+    );
+    Ok((rows.into_iter())
+        .map(|row| {
+            let row: Vec<Point2> = (row.into_iter())
+                .map(|p| Point2 {
+                    x: p.x + from,
+                    y: p.y,
+                })
+                .collect();
+            turned(&row, back)
+        })
+        .collect())
+}
+
+/// The middle of the box round `area`.
+fn middle(area: &ExPolygon) -> Point2 {
+    let points = &area.contour.points;
+    let (x, y) = (points.iter().map(|p| p.x), points.iter().map(|p| p.y));
+    Point2 {
+        x: (x.clone().min().unwrap_or(0) + x.max().unwrap_or(0)) / 2,
+        y: (y.clone().min().unwrap_or(0) + y.max().unwrap_or(0)) / 2,
+    }
+}
+
 /// Support lines across `area`: `spacing` mm wide, covering `density` of
 /// it, at `angle` (radians counter-clockwise from +x), one of them
 /// through `through` were it long enough (the middle of the area, when
@@ -37,23 +128,19 @@ pub fn support_lines(
     if area.contour.points.len() < 3 || width < 1.0 || !line_spacing.is_finite() {
         return Ok(Some(Vec::new()));
     }
-    let through = through.unwrap_or_else(|| {
-        let points = &area.contour.points;
-        let (x, y) = (points.iter().map(|p| p.x), points.iter().map(|p| p.y));
-        Point2 {
-            x: (x.clone().min().unwrap_or(0) + x.max().unwrap_or(0)) / 2,
-            y: (y.clone().min().unwrap_or(0) + y.max().unwrap_or(0)) / 2,
-        }
-    });
+    let through = through.unwrap_or_else(|| middle(area));
     // `_infill_direction` adds a right angle; the frame is turned back by
     // it, so that the rows stand upright.
-    let turn = f64::from(angle as f32 + std::f32::consts::FRAC_PI_2);
-    let turned = |points: &[Point2], angle: f64| -> Vec<Point2> {
-        let (sin, cos) = angle.sin_cos();
+    let turn = angle as f32 + std::f32::consts::FRAC_PI_2;
+    let turned = |points: &[Point2], (sin, cos): (f64, f64)| -> Vec<Point2> {
         points.iter().map(|&p| rotate(p, cos, sin)).collect()
     };
+    // Turned there as a double and back as a float, which is up to a unit
+    // off: where an organic tree's tips go hangs on it.
+    let there = (-f64::from(turn)).sin_cos();
+    let back = (f64::from(turn.sin()), f64::from(turn.cos()));
     let upright = |ring: &Polygon| Polygon {
-        points: turned(&ring.points, -turn),
+        points: turned(&ring.points, there),
     };
     let source = ExPolygon {
         contour: upright(&area.contour),
@@ -75,7 +162,7 @@ pub fn support_lines(
     let Some(rows) = fill_lines(
         &source,
         &rings,
-        turned(&[through], -turn)[0],
+        turned(&[through], there)[0],
         line_spacing as Coord,
         0,
         &[still],
@@ -84,7 +171,7 @@ pub fn support_lines(
     };
     let mut lines = connect_base_support(rows, &rings, width, line_spacing);
     lines.retain(|line| line.len() >= 2);
-    Ok(Some(lines.iter().map(|line| turned(line, turn)).collect()))
+    Ok(Some(lines.iter().map(|line| turned(line, back)).collect()))
 }
 
 /// Which way an end's neighbour along the ring lies
@@ -115,7 +202,7 @@ fn length_of(line: &[Point2]) -> f64 {
         .sum()
 }
 
-/// `MultiPoint::clip_end`: `distance` taken off the end of a line.
+/// Polyline.cpp `clip_end`: `distance` taken off the end of a line.
 fn clip_end(line: &mut Line, mut distance: f64) {
     while distance > 0.0 {
         let Some(last) = line.pop() else { return };
@@ -123,7 +210,11 @@ fn clip_end(line: &mut Line, mut distance: f64) {
         let (a, b) = (as_f(last), as_f(before));
         let length = (b.0 - a.0).hypot(b.1 - a.1);
         if length > distance {
-            line.push(lerp(last, before, distance / length));
+            let t = distance / length;
+            line.push(Point2 {
+                x: (a.0 + (b.0 - a.0) * t) as Coord,
+                y: (a.1 + (b.1 - a.1) * t) as Coord,
+            });
             return;
         }
         distance -= length;
@@ -909,6 +1000,48 @@ mod tests {
         length_of(line) / UNITS_PER_MM
     }
 
+    /// The reference's own line, to the last unit: for that the area is
+    /// turned before it is drawn in, the pitch cut to whole units and the
+    /// first row's place put through a float.
+    #[test]
+    fn solid_lines_lie_where_the_reference_lays_them() {
+        let at = |x, y| Point2 { x, y };
+        let one = ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    at(8_385_001, 8_385_001),
+                    at(-8_385_001, 8_385_001),
+                    at(-8_385_001, -12_000_000),
+                    at(8_385_001, -12_000_000),
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let angle = 2.879_793_167_114_258;
+        let lines = swept_lines(&one, 0.377_079_64, 1.0, angle, None).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0][..8],
+            [
+                at(6_467_342, 8_366_149),
+                at(8_196_463, 7_902_832),
+                at(8_196_463, 7_512_451),
+                at(5_643_697, 8_196_463),
+                at(4_186_776, 8_196_462),
+                at(8_196_463, 7_122_070),
+                at(8_196_463, 6_731_690),
+                at(2_729_855, 8_196_462),
+            ]
+        );
+        // Farther out than a float has units for: the row before the first
+        // that fits would lie at -20 173 677.
+        let far = area(&[(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)]);
+        let down = -std::f64::consts::FRAC_PI_2;
+        let rows = swept_lines(&far, 0.377_079_64, 1.0, down, Some(at(0, 0))).unwrap();
+        let first = (rows[0].iter().map(|p| p.x)).min().unwrap();
+        assert_eq!(first, -20_173_676 + 377_079);
+    }
+
     #[test]
     fn the_edge_a_row_does_not_lie_on_is_held_up_too() {
         // 0.4 mm lines covering a quarter of 10 x 6 mm: upright rows
@@ -940,6 +1073,84 @@ mod tests {
             "{}",
             mm(&lines[0])
         );
+    }
+
+    /// The reference's own line for the shelf of the test parts, to the
+    /// unit: it turns an area upright as a double and its lines back as a
+    /// float (FillRectilinear.cpp `FillSupportBase::fill_surface`). Organic
+    /// trees set their tips along these lines, and which of the branches
+    /// join hangs on such a unit.
+    #[test]
+    fn lines_are_turned_back_as_a_float() {
+        let area = area(&[
+            (15.0, 5.0),
+            (-3.785_001, 5.0),
+            (-3.785_001, -5.0),
+            (15.0, -5.0),
+        ]);
+        let expected = [
+            (-3_596_462, 4_628_724),
+            (-3_596_462, 4_811_461),
+            (-3_225_186, 4_811_461),
+            (-3_596_462, 4_440_185),
+            (-3_596_462, 3_199_808),
+            (-1_984_809, 4_811_461),
+            (-744_432, 4_811_461),
+            (-3_596_462, 1_959_431),
+            (-3_596_462, 719_054),
+            (495_945, 4_811_461),
+            (1_736_322, 4_811_461),
+            (-3_596_462, -521_323),
+            (-3_596_462, -1_761_700),
+            (2_976_699, 4_811_461),
+            (4_217_076, 4_811_461),
+            (-3_596_462, -3_002_077),
+            (-3_596_462, -4_242_454),
+            (5_457_453, 4_811_461),
+            (6_697_830, 4_811_461),
+            (-2_925_093, -4_811_461),
+            (-1_684_716, -4_811_461),
+            (7_938_207, 4_811_461),
+            (9_178_584, 4_811_461),
+            (-444_339, -4_811_461),
+            (796_038, -4_811_461),
+            (10_418_961, 4_811_461),
+            (11_659_338, 4_811_461),
+            (2_036_415, -4_811_461),
+            (3_276_792, -4_811_461),
+            (12_899_715, 4_811_461),
+            (14_140_092, 4_811_461),
+            (4_517_169, -4_811_461),
+            (5_757_546, -4_811_461),
+            (14_811_461, 4_242_454),
+            (14_811_461, 3_002_077),
+            (6_997_923, -4_811_461),
+            (8_238_300, -4_811_461),
+            (14_811_461, 1_761_700),
+            (14_811_461, 521_323),
+            (9_478_677, -4_811_461),
+            (10_719_054, -4_811_461),
+            (14_811_461, -719_054),
+            (14_811_461, -1_959_431),
+            (11_959_431, -4_811_461),
+            (13_199_808, -4_811_461),
+            (14_811_461, -3_199_808),
+            (14_811_461, -4_440_185),
+            (14_440_185, -4_811_461),
+            (14_811_461, -4_811_461),
+            (14_811_461, -4_628_724),
+        ]
+        .map(|(x, y)| Point2 { x, y });
+        let lines = support_lines(
+            &area,
+            0.377_079_64,
+            0.429_926_306_009_292_6,
+            std::f64::consts::FRAC_PI_4,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(lines, [expected.to_vec()]);
     }
 
     #[test]
