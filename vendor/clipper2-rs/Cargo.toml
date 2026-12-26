@@ -1,0 +1,16 @@
+[package]
+name = "clipper2-rs"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Pure Rust port of Clipper2: polygon clipping, offsetting and triangulation, tested bit-for-bit against the C++ library"
+license = "BSL-1.0"
+repository = "https://github.com/serdarvaran/clipper2-rs"
+publish = false
+
+[features]
+usingz = []
+
+[lib]
+name = "clipper2_rs"
+path = "src/lib.rs"

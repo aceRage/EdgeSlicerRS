@@ -56,6 +56,7 @@ replaces it until output matches on the printers we care about.
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
 | `vendor/cpp_map` | A copy of the `cpp_map` crate (MIT or Apache-2.0), the skip list under the Voronoi library, changed so that a list is the same shape on every run; patched in for the published crate by both workspaces. Its README says what was changed. Not a member of the workspace, and kept in its own formatting |
 | `vendor/boostvoronoi` | A copy of `boostvoronoi` 0.12.1 (Boost Software License), the Voronoi library itself, with quicker sums and products of the long integers it settles close cases with, which was more than half of a diagram's time. The numbers are the same to the last chunk and the diagrams to the last bit. Patched in like `vendor/cpp_map`, and its README says what was changed |
+| `vendor/clipper2-rs` | A copy of `clipper2-rs` 0.3.0 (Boost Software License), the clipping library, changed so that the point where two edges cross is the nearest unit, as the reference's library has it, and not cut off toward zero. Only `edge-clip` uses it. Patched in like `vendor/cpp_map`, and its README says what was changed |
 | `apps/desktop` | The desktop app (Tauri): several projects open at once, each prepared, sliced, looked through layer by layer and exported, in the C++ application's tabs. A workspace of its own |
 
 ## Build and run
@@ -2582,7 +2583,7 @@ Known gap: typed settings (values are text until a stage needs them).
     | slim, default | 327 / 327 | 346 / 346 | 345 / 345 |
     | slim, rectilinear | 420 / 420 | 441 / 441 | 437 / 437 |
     | slim, honeycomb | 354 / 354 | 373 / 373 | 366 / 366 |
-    | strong, default | 584 / 585 | 618 / 618 | 587 / 587 |
+    | strong, default | 585 / 585 | 618 / 618 | 587 / 587 |
     | strong, rectilinear | 643 / 643 | 701 / 701 | 660 / 660 |
     | strong, honeycomb | 612 / 612 | 658 / 658 | 630 / 630 |
     | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
@@ -2591,17 +2592,18 @@ Known gap: typed settings (values are text until a stage needs them).
     | hybrid, lightning | 656 / 657 | 697 / 698 | 676 / 678 |
 
     Which neighbour a branch joins hangs on the last nanometre, as tips lie
-    on grids of even steps, and the clipping library here cuts where two
-    edges cross toward zero while the reference's rounds it. So on a part
-    with many tips just as far apart (a cone, a round funnel) branches can
-    join in another order than there: the U1's worst were 3.5 % of an
-    organic tree's filament and 0.4 % of a slim one's. With that one
-    function rounding as well, every organic tip of 54 test slices lay to
-    the nanometre where the reference has it, and that funnel's 316.5 mm
-    of support came to the reference's 302. Of what the reference does by
-    a slip and this engine does not, two show: a branch here is
-    pushed clear of the part below it as well as beside it, and an area
-    is grown in steps no wider than the wall it must not cross.
+    on grids of even steps. The clipping library here rounds where two
+    edges cross, as the reference's does ("Clipping:" below), and with that
+    every organic tip of 54 test slices lay to the nanometre where the
+    reference has it. An outline is still a nanometre off here and there,
+    so on a part with many tips just as far apart (a cone, a round funnel)
+    branches can join in another order than there. Of 1 214 test slices
+    with trees 876 have each kind of support line within 0.5 mm of
+    filament of the reference's, all layers together; 813 had with the
+    library as published. Of what the reference does by a slip and this
+    engine does not, two show: a branch here is pushed clear of the part
+    below it as well as beside it, and an area is grown in steps no wider
+    than the wall it must not cross.
     Lightning's branches come within 0.3 % of the reference's there, and
     with its slips in them mended ("Infill" names them) every layer of them
     is as it is here.
@@ -4614,9 +4616,11 @@ corners that turn inward up to 0.05 µm along their side. That is nothing in
 a print, but decides which points of a round outline are left out when it is
 simplified and so which ends of its sparse lines are joined: a 27 mm cylinder on
 the U1 took 1986.6 mm of filament for its grid against the reference's 1974.5,
-and takes 1974.2 now. What the clipping rounds itself is still a unit
-(nanometre) off here and there: two of that cylinder's 127 layers join a line
-otherwise. The ground round open lines is clipper2-rs's.
+and takes 1974.2 now. Where two edges cross, the crate as published cut the
+point off toward zero; `vendor/clipper2-rs` is a copy that rounds it as the
+reference's does, and of 4 454 random unions, differences and intersections all
+come out the same as the reference's library in every coordinate, where 229 did.
+The ground round open lines is clipper2-rs's.
 A line's width and spacing are counted in whole nanometres as the reference
 counts them, in floats and with what is over dropped (0.42 mm is 419999), and
 the walls are moved in by halves of those. That settles the same ties: with

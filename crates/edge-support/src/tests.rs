@@ -2234,15 +2234,19 @@ fn a_trees_dense_layers_in_a_raft_turn_the_ones_over_them() {
 /// joined end to end, whatever the pattern of the body over it
 /// (SupportCommon.cpp `tree_supports_generate_paths`, `ipRectilinear`).
 #[test]
-fn an_organic_trees_first_layer_is_one_run_of_straight_lines() {
+fn an_organic_trees_first_layer_is_a_few_long_runs_of_straight_lines() {
     let found = supports(&tall_mushroom(), &tree());
     let fill: Vec<f64> = (found[0].iter())
         .filter(|path| !is_loop(path))
         .map(length)
         .collect();
-    let longest = fill.iter().copied().fold(0.0, f64::max);
-    let whole: f64 = fill.iter().sum();
-    assert!(longest > 0.5 * whole, "{longest} of {whole}");
+    // The outline breaks it into a few, in the reference too (under a cone
+    // into eight, of 1354, 766, 87 mm and less).
+    let mut runs = fill.clone();
+    runs.sort_by(|a, b| b.total_cmp(a));
+    let whole: f64 = runs.iter().sum();
+    let three: f64 = runs.iter().take(3).sum();
+    assert!(runs.len() < 10 && three > 0.8 * whole, "{runs:?}");
 }
 
 /// How much dense line each layer has of filament `part`, in x from `low`

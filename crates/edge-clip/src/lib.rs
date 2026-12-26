@@ -1578,6 +1578,45 @@ mod tests {
         assert!((empty[0].signed_area_mm2() + 100.0).abs() < 0.1);
     }
 
+    /// Worked out with the reference's own Clipper2 3.0.0. The crate as
+    /// published cuts a crossing off toward zero (`vendor/clipper2-rs`).
+    #[test]
+    fn a_crossing_goes_to_the_nearest_unit() {
+        let region = |points: [(Coord, Coord); 4]| ExPolygon {
+            contour: Polygon {
+                points: points.map(|(x, y)| Point2 { x, y }).to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        let flat = region([
+            (0, 0),
+            (9_999_999, 3_333_334),
+            (9_000_001, 6_333_337),
+            (-1_000_001, 3_000_002),
+        ]);
+        let steep = region([
+            (3_000_000, -2_000_000),
+            (5_000_001, -1_999_999),
+            (4_333_334, 8_000_001),
+            (2_333_333, 7_999_998),
+        ]);
+        let both = intersection(&[flat], &[steep]).unwrap();
+        assert_eq!(both.len(), 1);
+        let mut points: Vec<(Coord, Coord)> = (both[0].contour.points.iter())
+            .map(|p| (p.x, p.y))
+            .collect();
+        points.sort_unstable();
+        assert_eq!(
+            points,
+            [
+                (2_586_956, 4_195_655),
+                (2_804_348, 934_783),
+                (4_543_479, 4_847_829),
+                (4_760_870, 1_586_957),
+            ]
+        );
+    }
+
     #[test]
     fn a_stray_hole_goes_to_the_smallest_outline_round_it() {
         let region = |contour: Polygon| ExPolygon {
