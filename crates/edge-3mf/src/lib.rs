@@ -896,6 +896,12 @@ impl Project {
                     negative: (!negative.triangles.is_empty()).then_some(negative),
                     facets,
                     parts,
+                    painted_parts: (object.parts.iter())
+                        .filter(|part| {
+                            part.kind == PartKind::Normal && !part.mesh.triangles.is_empty()
+                        })
+                        .map(&is_painted)
+                        .collect(),
                     negative_cut: placement.cut_all(object, PartKind::Negative),
                     part_cuts,
                 }
@@ -1146,6 +1152,10 @@ pub struct Painted {
     /// filament: the parts are cut one by one, as the reference cuts
     /// them, for the outline colour is shared out over.
     pub parts: Vec<Mesh>,
+    /// Whether each of its printed parts that has a mesh is painted, in the
+    /// order of the instance's bodies ([`Project::bodies`]); empty where
+    /// that is not known.
+    pub painted_parts: Vec<bool>,
     /// The same parts and negative volume as the reference cuts them, in
     /// the object's frame ([`edge_mesh::slicing`]); cut instead when
     /// given, one for each of `parts`.

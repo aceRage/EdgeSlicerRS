@@ -4,7 +4,7 @@ use edge_clip::{ClipError, Join};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 use edge_mesh::{Mesh, SlicingMesh};
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod circle_compensation;
@@ -180,7 +180,7 @@ fn cut_at(
     };
     let planes_given = planes;
     let planes = cut_at.as_slice();
-    let flat = match exact {
+    let edges = match exact {
         Some(exact) if exact.len() == mesh.vertices.len() => {
             flat::flat_edges_by(mesh, |vertex| exact[vertex as usize])
         }
@@ -231,7 +231,7 @@ fn cut_at(
                 mesh,
                 z,
                 &buckets[offsets[plane]..offsets[plane + 1]],
-                &flat,
+                &edges,
                 frame,
             );
             if !closed {
@@ -782,27 +782,30 @@ struct Segment {
 const NONE: u32 = u32::MAX;
 
 /// Every triangle in `triangles` must cross the plane at `z`. A point cut
-/// on an edge in `flat` is left out of its contour. Also whether every
+/// on a flat edge of `edges` is left out of its contour. Also whether every
 /// contour closed by itself.
 fn slice_layer(
     mesh: &Mesh,
     z: f64,
     triangles: &[u32],
-    flat: &FxHashSet<u64>,
+    edges: &flat::Edges,
     frame: Option<[i64; 2]>,
 ) -> (Layer, bool) {
-    let kept = |edge: u64| !flat.contains(&edge);
+    let kept = |edge: u64| !edges.is_flat(edge);
     // Each triangle contributes one segment between two mesh edges, and
     // segments chain by edge identity, so contours close exactly with no
     // distance tolerance. A watertight mesh has one segment leaving each edge.
-    // Where shells touch along an edge several leave it and as many arrive,
-    // so taking any unused one still closes every contour.
+    // Where shells touch along an edge several leave it and as many arrive;
+    // there each goes on in the one it is paired with (`flat::Edges::name`),
+    // and where they could not be paired, taking any unused one still
+    // closes every contour.
     let mut segments: Vec<Segment> = Vec::with_capacity(triangles.len());
     let mut unused: FxHashMap<u64, u32> =
         FxHashMap::with_capacity_and_hasher(triangles.len(), Default::default());
 
     for &triangle in triangles {
         let [(from, point), (to, _)] = cross(mesh, z, triangle, frame);
+        let [from, to] = [from, to].map(|key| edges.name(key, triangle));
         let sibling = unused.insert(from, segments.len() as u32).unwrap_or(NONE);
         segments.push(Segment {
             from,
@@ -863,8 +866,8 @@ fn slice_layer(
                 let [_, (_, end)] = cross(mesh, z, triangles[last], frame);
                 points.push(end);
                 pieces.push(open::Piece {
-                    start: corner_or_edge(mesh, z, first.from),
-                    end: corner_or_edge(mesh, z, to),
+                    start: corner_or_edge(mesh, z, first.from, edges),
+                    end: corner_or_edge(mesh, z, to, edges),
                     points,
                 });
                 continue;
@@ -881,7 +884,7 @@ fn slice_layer(
     let whole = pieces.is_empty();
     let open_chains = match whole {
         true => 0,
-        false => open::join(pieces, flat, &mut polygons),
+        false => open::join(pieces, edges.flat(), &mut polygons),
     };
     let layer = Layer {
         z,
@@ -933,8 +936,9 @@ fn cross(mesh: &Mesh, z: f64, triangle: u32, frame: Option<[i64; 2]>) -> [(u64, 
 /// What a piece ends on: the edge whose key it is, or the corner of it
 /// that lies on the plane, which all edges that meet there share
 /// (`IntersectionReference`).
-fn corner_or_edge(mesh: &Mesh, z: f64, edge: u64) -> u64 {
-    let corners = [(edge >> 32) as u32, edge as u32];
+fn corner_or_edge(mesh: &Mesh, z: f64, edge: u64, edges: &flat::Edges) -> u64 {
+    let key = edges.key(edge);
+    let corners = [(key >> 32) as u32, key as u32];
     (corners.into_iter())
         .find(|&corner| f64::from(mesh.vertices[corner as usize][2]) == z)
         .map_or(edge, |corner| flat::edge_key(corner, corner))

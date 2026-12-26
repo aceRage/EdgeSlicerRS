@@ -31,6 +31,7 @@
 mod dense;
 mod grid;
 mod groups;
+mod hanging;
 mod interlock;
 mod loops;
 mod need;
@@ -54,6 +55,7 @@ use rayon::prelude::*;
 
 pub use dense::{InterfacePattern, SupportIroning};
 pub use groups::PartGroup;
+pub use hanging::Hanging;
 pub use interlock::Interlock;
 pub use need::{Need, needed};
 pub use nozzles::{Nozzle, Nozzles};
@@ -424,6 +426,9 @@ pub struct Supports {
     /// `generate_support_toolpaths`). None on the layers of a raft under
     /// its contact layer, as there.
     pub islands: Vec<Vec<ExPolygon>>,
+    /// What of each layer hangs over the one below, held up or not, whether
+    /// there are supports or none.
+    pub hanging: Vec<Hanging>,
 }
 
 /// The support for every layer of a part. `slices` are the part's layers
@@ -599,12 +604,12 @@ pub fn generate_with(
     // Areas are made for the lines of the filament chosen for them.
     let widened = nozzles.and_then(|nozzles| nozzles.widened(settings));
     let settings = widened.as_ref().unwrap_or(settings);
-    let supported = settings.enabled && slices.len() >= 2;
     let under = raft.map_or(0, Raft::count);
-    if !supported && raft.is_none() || slices.is_empty() {
+    if slices.is_empty() {
         return Ok(Supports {
-            lines: vec![Vec::new(); under + slices.len()],
-            islands: vec![Vec::new(); under + slices.len()],
+            lines: vec![Vec::new(); under],
+            islands: vec![Vec::new(); under],
+            hanging: vec![Hanging::default(); under],
         });
     }
     let moved = |polygon: &Polygon| Polygon {
@@ -721,7 +726,9 @@ pub fn generate_with(
         }
     }
     let lines = (supports.lines.iter_mut().flatten()).flat_map(|path| &mut path.points);
-    let islands = (supports.islands.iter_mut().flatten())
+    let hanging =
+        (supports.hanging.iter_mut()).flat_map(|of| of.held.iter_mut().chain(&mut of.loose));
+    let islands = (supports.islands.iter_mut().flatten().chain(hanging))
         .flat_map(|island| std::iter::once(&mut island.contour).chain(&mut island.holes))
         .flat_map(|ring| &mut ring.points);
     for point in lines.chain(islands) {
@@ -918,7 +925,10 @@ fn about_origin(
         match settings.style {
             Style::Normal => {
                 let (overhangs, tails) = overhangs(&job)?;
-                normal(&job, overhangs, &tails, &claims)?
+                let made_for = overhangs.clone();
+                let (lines, mut reaching) = normal(&job, overhangs, &tails, &claims)?;
+                reaching.made_for = made_for;
+                (lines, reaching)
             }
             Style::Tree => tree::build(&job, &claims)?,
             Style::OlderTree(style) => tree::older::build(&job, &claims, style)?,
@@ -941,7 +951,16 @@ fn about_origin(
             *layer = paths;
         }
     }
-    Ok(Supports { lines, islands })
+    let covers = match reaching.covers.is_empty() {
+        true => &islands,
+        false => &reaching.covers,
+    };
+    let hanging = hanging::of(&job, &reaching.made_for, covers)?;
+    Ok(Supports {
+        lines,
+        islands,
+        hanging,
+    })
 }
 
 /// Some areas on each layer.
@@ -1390,11 +1409,8 @@ fn normal(
                 .flatten()
                 .cloned()
                 .collect(),
-            beside: Vec::new(),
-            dense_on: Vec::new(),
             bodies: columns[..in_raft].to_vec(),
-            trees: false,
-            islands: Vec::new(),
+            ..Reaching::default()
         },
     };
 

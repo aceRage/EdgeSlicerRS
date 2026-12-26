@@ -730,6 +730,13 @@ Working:
   one of the two hole options on.) Where the plane passes through a
   corner of the mesh the corner is kept, whichever triangle the contour
   starts on.
+  Where blocks of one mesh touch along a face or an edge, one edge
+  belongs to four triangles or more: they are taken two by two, as the
+  reference numbers edges (TriangleMesh.cpp `its_face_edge_ids`), and each
+  two are flat or not by themselves. (Until 2026-12-25 such an edge was
+  taken for flat by its first and last triangle, and by their order in
+  the file a block could lose a corner, and up to half of a part was
+  missing.)
 - Thin walls (`detect_thin_wall`, classic walls): a part too thin for a
   wall down each side gets one line down its middle, as wide as the
   part, laid as an outer wall; a fuzzy skin on the outer wall is on it
@@ -1204,10 +1211,11 @@ Working:
   beside a mix. Over a raft the reference lays the thinner layers as high again
   as the raft over where they belong; here they lie on it. The mixed slots of a
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
-  nozzles of two sizes. Not done yet, and said in a note: thinner layers of
-  either kind object by object, on printers with several nozzles for a filament
-  or with contoured surfaces, component bias, surface indentation, and
-  supports in turns. The desktop app lists them under the loaded filaments,
+  nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
+  height goes nozzle by nozzle. Not done yet, and said in a note: thinner layers
+  of either kind object by object, beside nozzles of two sizes, on printers with
+  a rack of nozzles or with contoured surfaces, component bias, surface
+  indentation, and supports in turns. The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
@@ -1222,7 +1230,9 @@ Working:
   from where its seam would be, the first wall inside backs the outer one, and
   what the picture leaves bare is in the part's own filament. The pieces count
   as lines of their filaments from there on: the order of tools, the prime
-  tower, flushing, amounts and time follow. A picture is a PNG file of 8 bits
+  tower, flushing, amounts and time follow. In each filament they go down as
+  `wall_sequence` has the walls, and before the fill (the reference means to,
+  but takes the nearest piece first). A picture is a PNG file of 8 bits
   a channel, at most 64 MB and 50 million pixels; what is wrong with one is
   said in a note and the part printed without. Not as the reference: a line
   keeps to the picture however often it changes (there each run is measured
@@ -1611,10 +1621,11 @@ Known gap: typed settings (values are text until a stage needs them).
   it, at whatever height; `topmost` the last layer of each object;
   `solid` every layer that is solid right through, walls and all, and
   on any other layer what faces up, what lies on the bed and whatever
-  of its fill is solid (never a bridge). The ironed area is kept
-  `ironing_inset` from the edge of the layer, half a nozzle when that
-  is left at zero, and from nothing else: a top surface is ironed right
-  up to what stands on it, and over its own walls. Lines are
+  of its fill is solid (never a bridge). A layer whose sparse fill is
+  laid with another (`infill_combination`) is no more solid for it. The
+  ironed area is kept `ironing_inset` from the edge of the layer, half a
+  nozzle when that is left at zero, and from nothing else: a top surface
+  is ironed right up to what stands on it, and over its own walls. Lines are
   `ironing_spacing` apart (never under 0.05 mm) and carry
   `ironing_flow` percent of a layer's plastic shared out over that
   spacing: with the U1's presets a line 0.0075 mm tall and 0.402 mm
@@ -2266,6 +2277,13 @@ Known gap: typed settings (values are text until a stage needs them).
   laid at the start of the first filament that prints any of their objects
   there, like the brims, where the reference lays each just before its
   object.
+- What hangs over, for the Preview (`crates/edge-support/src/hanging.rs`,
+  `Sliced::hanging`; SupportOverhangHighlight.cpp `support_overhang_overlay`):
+  on each layer what the supports hold up and what nothing does, with supports
+  or without. Under a tree that is held which lies on it. Other than there a
+  tree's top is found over the gap also where another beside it goes on higher,
+  and nothing reaches past the layer's own edge. The desktop app does not draw
+  it yet.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -2733,7 +2751,10 @@ Known gap: typed settings (values are text until a stage needs them).
     an object that is there for it (`flush_into_objects`), then the sparse
     infill of any whose walls are down by then (`flush_into_infill`;
     `edge-engine` `flush_into_objects.rs`, ToolOrdering.cpp
-    `WipingExtrusions`). What may take one asks for no filament: a layer
+    `WipingExtrusions`). Those of every copy are laid right after the
+    change, before anything else in the new filament. In a mix the walls
+    that are to be down are looked for in the layer's own filament. What
+    may take a flush asks for no filament: a layer
     that needs only one is printed in it without a change, and with
     `flush_into_objects` on every object the print has one filament and no
     prime tower. Beside a tower, what no change was flushed into is laid in
@@ -4075,9 +4096,11 @@ through the reference's graph (`MMU_Graph`, `extract_colored_segments`).
 Colour prints with the settings of what it is painted on: its object's,
 its part's, and those of a modifier or a height range it runs through,
 each of which gives the paint a region of its own (PrintApply.cpp, "add
-painting regions"). A modifier with "Override paint" (`override_paint`)
-that names a filament keeps the paint off all it covers; without one it
-changes nothing. Where paint in small pieces lies beside paint in large
+painting regions"). It takes from painted parts alone: a plain part beside
+or inside a painted one, in a filament or with settings of its own, keeps
+all it has (`mm_paint_applies_to_parent_region`). A modifier with
+"Override paint" (`override_paint`) that names a filament keeps the paint
+off all it covers; without one it changes nothing. Where paint in small pieces lies beside paint in large
 ones, the large are split at the small ones' corners first, as in the
 reference (`get_facets_strict`), so that no hair is left between them to
 be widened into a slot. What is painted on a top or bottom

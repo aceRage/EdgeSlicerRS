@@ -144,6 +144,7 @@ pub use edge_mesh::covering::Covering;
 /// meets, for the painting tools of whoever shows a model.
 pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify};
 pub use edge_slice::layering::EditAction;
+pub use edge_support::Hanging;
 pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use gcode_pictures::{Drawing, PictureFormat, PictureWanted, pictures_wanted, with_pictures};
