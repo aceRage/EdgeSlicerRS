@@ -58,6 +58,25 @@ fn two_caps() -> Vec<Vec<ExPolygon>> {
     layers
 }
 
+/// A plate on a foot one layer high: with a gap of a layer asked for there is
+/// no room for a support under it, so there is none. The reference, with
+/// `independent_support_layer_height` off, lays one on the bed that touches
+/// the plate (SupportMaterial.cpp `sync_gap_with_object_layer` stops at the
+/// lowest layer, whatever the gap). A layer higher it fits.
+#[test]
+fn no_support_goes_where_its_gap_leaves_no_room_over_the_bed() {
+    let plate = |feet: usize| -> Vec<usize> {
+        let mut layers = vec![vec![rect(8.0, 8.0, 16.0, 16.0)]; feet];
+        layers.extend(vec![vec![rect(0.0, 0.0, 24.0, 24.0)]; 5]);
+        let found = supports(&layers, &on());
+        (0..found.len())
+            .filter(|&at| !found[at].is_empty())
+            .collect()
+    };
+    assert_eq!(plate(1), [0usize; 0]);
+    assert_eq!(plate(2), [0]);
+}
+
 /// The dense layers under a cap near the bed go down to the bed itself, as
 /// far apart and as wide there as above it, and only the body beside them
 /// spreads out, not over them.

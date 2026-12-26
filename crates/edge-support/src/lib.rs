@@ -1443,7 +1443,10 @@ fn normal(
     }
     // An overhang too near the bed for a support to fit under is left. Over
     // a raft one too near it is held up by its contact layer
-    // (SupportMaterial.cpp `new_contact_layer`).
+    // (SupportMaterial.cpp `new_contact_layer`). The reference leaves it
+    // too, but with `independent_support_layer_height` off lays a support
+    // that touches it: its search for the layer a gap below stops at the
+    // lowest (`sync_gap_with_object_layer`).
     let under = |layer: usize| match (layer.checked_sub(1 + gap_above), job.raft_layers()) {
         (at, 0) => at,
         (at, raft) => Some(at.unwrap_or(0).max(raft - 1)),

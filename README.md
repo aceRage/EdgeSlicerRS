@@ -4884,6 +4884,12 @@ Normal support lines come as close to the part as the reference's
 with the same layers of air above and below. Tree supports are compared
 below.
 
+What hangs so low that the gap set leaves no room under it is not
+supported. The reference leaves it too, but with
+`independent_support_layer_height` off it lays a support on the bed that
+touches it: 11.7 mm of filament on a Centauri Carbon under a plate of 24 by
+24 mm on a foot one layer high, none here.
+
 Under what hangs near the bed the dense layers go down to the bed itself
 (2026-12-24; before, all of the first layer was body). They are as wide
 and as far apart there as above it, and the body beside them spreads out,
