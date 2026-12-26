@@ -1733,6 +1733,9 @@ fn model_settings(
             let read = now.kept.as_ref().and_then(|kept| kept.read.as_ref());
             let read = read.and_then(|read| read.svg.as_ref());
             crate::svg::describe(entries, read, now.svg.as_ref(), name, &now.mesh);
+            if let Some(text) = drawn.texts.get(&(index, part)) {
+                crate::svg::rename(entries, text);
+            }
             if let Some((name, _)) = sprayed.get(&(index, part)) {
                 crate::airbrush::name_in(entries, crate::airbrush::KEY, name);
             }

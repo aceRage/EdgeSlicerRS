@@ -3007,7 +3007,9 @@ a project `crates/edge-3mf/src/text.rs`; the fonts and calls the session's
 | "Operation": "Join", "Cut" (context "EmbossOperation"), "Modifier"; not for the object's last printed part ("You can't change a type of the last solid part of the object.") | `draw_model_type` | **added** |
 | Every change remakes the part in the session (jobs; "Emboss attribute change"), the add is "Add Emboss text Volume" / "Add Emboss text object" | `process`, `UpdateJob`, `create_volume` | **added**: the changes made while the tool stays open on one text are one step of the history; the reference takes one for each change |
 | A font a project names that is not installed: "Can't load exactly same font ...", only the font can be chosen, then "Apply" | `create_notification_not_valid_font`, `m_is_unknown_font` | **added** |
-| What a project says of a text part: `slic3rpe:shape` (scale, unhealed, depth, use surface, the bend, the fix transform, an SVG's paths) and `slic3rpe:text` (the text, inline shapes, style name, font descriptor and its type, char gap, line gap, line height, boldness, skew, per glyph, alignment, collection, family, face name, style, weight); the fix is the move to the middle of the mesh's box, which the reference reads back after it centres the mesh | `TextConfigurationSerialization`, `to_xml(EmbossShape)`, `read_emboss_shape`, `read_old`, `create_fix` | **added** (section 15): read, written as the reference writes it (its escapes, numbers to seventeen significant digits, its stream's `max_digits10`), written back as read while the text is unchanged; the text's frame is the part's matrix times the fix's undoing, as `update_volume` makes it |
+| "Insert...": "Shapes" (the 25 of `resources/shapes/inline`, by category), "Symbols" (122 characters in eight groups, drawn by the bundled symbol font where the text's font lacks them, which the tip says) and "My SVGs" ("From SVG file...", the SVGs of the project's texts and those chosen since the start). Put where the caret is, in place of what is selected; Shift keeps the list open. At most 200 in a text and 32 different ones. An SVG becomes one solid outline as high as a capital. In the text's box they show as they are | EmbossInsert.cpp | **added**. **differs**: why a file is not taken is said in the list, not in a message box |
+| Shapes among the letters: their height against a capital, on the base line or in the middle, with their own room at the sides; bold and slanted as the letters are, laid out, bent, set "Per glyph" and cut from a surface with them. The part's name has them as "[star]". A character no shape stands for shows nothing, and the panel says how many do | InlineShapes.cpp `place_inline_shape`, `load_inline_svg`, `text_volume_name`; `GlyphSourcesState` | **added**; that some are missing is this app's own note |
+| What a project says of a text part: `slic3rpe:shape` (scale, unhealed, depth, use surface, the bend, the fix transform, an SVG's paths) and `slic3rpe:text` (the text, its table of shapes, whose SVGs travel as `3D/inline_<hash>.svg`, one for each content, style name, font descriptor and its type, char gap, line gap, line height, boldness, skew, per glyph, alignment, collection, family, face name, style, weight); the fix is the move to the middle of the mesh's box, which the reference reads back after it centres the mesh | `TextConfigurationSerialization`, `to_xml(EmbossShape)`, `read_emboss_shape`, `read_old`, `create_fix` | **added** (section 15): read, written as the reference writes it (its escapes, numbers to seventeen significant digits, its stream's `max_digits10`), written back as read while the text is unchanged; the text's frame is the part's matrix times the fix's undoing, as `update_volume` makes it |
 
 **Fonts.** The system's, from the platform's standard folders only
 (macOS: `/System/Library/Fonts` with `Supplemental`, `/Library/Fonts`,
@@ -3107,13 +3109,9 @@ value the reference divides by the size before growing the outline in font
 units (`apply_font_prop`), which `TextConfiguration.hpp` calls mm; it is
 taken as the reference takes it.
 
-**Not yet**, each refused in words where a text asks for it:
-inline shapes and the "Insert" popup,
-the style list (saving, renaming, other styles, kept in the app's
-settings), dragging the text over the surface and the
-3D move and rotate handles, the QR code / barcode
-part. A text read with inline shapes keeps its mesh and
-description as read.
+**Not yet**: the style list (saving, renaming, other styles, kept in the
+app's settings), dragging the text over the surface and the 3D move and
+rotate handles, the QR code / barcode part.
 
 ### SVG
 

@@ -32,8 +32,13 @@
 // while the tool is open (GLGizmoEmboss.cpp `draw_curve`,
 // `render_bend_overlay`).
 //
-// Not here yet, and so not offered: the style list, inline shapes,
-// dragging the text over the surface and the 3D handles.
+// "Insert" puts shapes, symbols and SVGs among the letters
+// (EmbossInsert.cpp). A drawing stands for a character of the text that no
+// font has; the box the text is typed in gets a font of the text's own
+// drawings, so that they stand there as in the reference's box.
+//
+// Not here yet, and so not offered: the style list, dragging the text over
+// the surface and the 3D handles.
 (function (GL) {
   const M = GL.math;
 
@@ -188,7 +193,7 @@
         // A font not found here: only the font can be chosen, then "Apply"
         // (`m_is_unknown_font`).
         unknown: info.face === null ? (info.face_name || '') : null,
-        notYet: info.not_yet,
+        lost: info.lost,
         // The first change made after opening is a step of its own; the
         // rest join it.
         merge: fresh,
@@ -197,6 +202,180 @@
       this.editor.refresh();
       this.panel();
       this.askLines();
+      this.askBoxFont();
+    },
+
+    // ---- drawings among the letters ----
+
+    // The font of the text's drawings, for its box (`create_text_box_glyphs`).
+    async askBoxFont() {
+      const o = this.open;
+      if (!o) return;
+      const { face, inline } = o.style;
+      const key = inline && inline.length ? JSON.stringify([face, inline]) : '';
+      if (key === this.boxKey) return;
+      this.boxKey = key;
+      let made = null;
+      if (key) {
+        try {
+          const { font } = await this.call('text_box_font', { face, inline });
+          const bytes = new Uint8Array(font.length / 2).map((_, at) => parseInt(font.substr(2 * at, 2), 16));
+          made = await new FontFace('text-drawings', bytes.buffer).load();
+        } catch {
+          // The box shows a mark for a character without a font; the part
+          // itself is not touched by it.
+        }
+      }
+      if (this.boxKey !== key) return;
+      if (this.boxFont) document.fonts.delete(this.boxFont);
+      this.boxFont = made;
+      if (made) document.fonts.add(made);
+    },
+
+    toggleInsert(anchor) {
+      const { el } = this.host;
+      if (!this.insertNode) {
+        this.insertNode = el('div', { className: 'overlay text-insert', hidden: true });
+        this.insertNode.setAttribute('role', 'dialog');
+        this.insertNode.setAttribute('aria-label', t('Insert'));
+        this.insertNode.addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape') return;
+          this.closeInsert();
+          event.stopPropagation();
+        });
+        this.host.stageNode.append(this.insertNode);
+      }
+      const node = this.insertNode;
+      if (!node.hidden) { this.closeInsert(); return; }
+      if (this.listNode) this.listNode.hidden = true;
+      this.insertNote = '';
+      this.offered = null;
+      const box = anchor.getBoundingClientRect();
+      const stage = this.host.stageNode.getBoundingClientRect();
+      node.style.left = `${box.left - stage.left}px`;
+      node.style.top = `${box.bottom - stage.top + 4}px`;
+      node.hidden = false;
+      this.offer();
+    },
+
+    closeInsert() {
+      if (this.insertNode) this.insertNode.hidden = true;
+    },
+
+    // Asks what there is to insert and shows it: the shapes and symbols, and
+    // the drawings of the project's texts.
+    async offer() {
+      this.insertPanel();
+      try {
+        this.offered = await this.call('text_shapes', { face: this.open.style.face });
+      } catch (error) {
+        this.insertNote = error.message;
+      }
+      if (this.open) this.insertPanel();
+    },
+
+    insertPanel() {
+      const { el } = this.host;
+      const node = this.insertNode;
+      const all = this.offered;
+      const focused = document.activeElement && document.activeElement.id;
+      const tabs = el('div', { className: 'joined segmented' });
+      tabs.setAttribute('role', 'tablist');
+      const tab = this.insertTab || 'shapes';
+      for (const [value, label] of [['shapes', t('Shapes')], ['symbols', t('Symbols')], ['own', t('My SVGs')]]) {
+        const button = el('button', { type: 'button', textContent: label, id: `text-insert-${value}` });
+        button.setAttribute('role', 'tab');
+        button.setAttribute('aria-selected', String(tab === value));
+        button.setAttribute('aria-pressed', String(tab === value));
+        button.addEventListener('click', () => { this.insertTab = value; this.insertPanel(); });
+        tabs.append(button);
+      }
+      const rows = [tabs];
+      const body = el('div', { className: 'text-insert-body' });
+      const group = (title, buttons) => {
+        const grid = el('div', { className: 'text-insert-grid' }, ...buttons);
+        grid.setAttribute('role', 'group');
+        grid.setAttribute('aria-label', title);
+        body.append(el('p', { className: 'quiet', textContent: title }), grid);
+      };
+      const button = (shape, label, run, scale) => {
+        const one = el('button', { type: 'button', className: 'icon tool', title: label, disabled: !shape.d });
+        one.setAttribute('aria-label', label.split('\n')[0]);
+        if (shape.d) one.append(sample(shape, scale));
+        one.addEventListener('click', run);
+        return one;
+      };
+      const note = (text, warn = false) => el('p', { className: warn ? 'quiet text-held' : 'quiet', textContent: text });
+      if (all && tab === 'shapes') {
+        if (!all.shapes.length) body.append(note(t('The shape library is missing from the installation.'), true));
+        const groups = new Map();
+        for (const shape of all.shapes) groups.set(shape.category, [...(groups.get(shape.category) || []), shape]);
+        for (const [title, shapes] of groups) group(title, shapes.map((shape) => button(shape, shape.name, (event) => this.insertDrawing({ id: shape.id }, event.shiftKey))));
+      } else if (all && tab === 'symbols') {
+        if (!all.symbols.length) body.append(note(t('The symbol font is missing from the installation.'), true));
+        for (const { title, marks } of all.symbols) {
+          group(title, marks.map((mark) => {
+            const tip = mark.lacking ? `${mark.code}\n${t('The selected font lacks it: drawn with the bundled symbol font.')}` : mark.code;
+            return button(mark, tip, (event) => this.insertText(mark.ch, event.shiftKey), 100);
+          }));
+        }
+      } else if (all) {
+        const from = el('button', { type: 'button', textContent: `${t('From SVG file')}...` });
+        from.title = t('The SVG is embedded into the project (not its location on disk). Colours are ignored: the drawing becomes one solid silhouette.');
+        from.addEventListener('click', () => this.insertFile());
+        body.append(from);
+        if (all.own.length) group(t('Used in this project'), all.own.map((own) => button(own, own.name, (event) => this.insertDrawing({ key: own.key }, event.shiftKey))));
+        else body.append(note(t('SVGs used in this project are listed here.')));
+      }
+      rows.push(body);
+      rows.push(this.insertNote ? note(this.insertNote, true) : note(t('Shift + click inserts more than one.')));
+      node.replaceChildren(...rows);
+      const again = focused && document.getElementById(focused);
+      if (again && node.contains(again)) again.focus();
+    },
+
+    async insertFile() {
+      const path = await this.host.pick('svg', this.host.remembered.get('svg') || '');
+      if (!path || !this.open) return;
+      this.host.remembered.set('svg', path);
+      await this.insertDrawing({ path }, false);
+    },
+
+    // A drawing gets its place in the text's table, then its character goes
+    // where the caret is (`insert_shape`).
+    async insertDrawing(what, more) {
+      const o = this.open;
+      if (!o) return;
+      let made;
+      try {
+        made = await this.call('text_insert', { face: o.style.face, inline: o.style.inline || [], text: o.style.text, what });
+      } catch (error) {
+        this.insertNote = error.message;
+        this.insertPanel();
+        return;
+      }
+      if (this.open !== o) return;
+      this.insertNote = '';
+      o.style.inline = made.inline;
+      this.askBoxFont();
+      this.insertText(made.ch, more);
+    },
+
+    insertText(ch, more) {
+      const o = this.open;
+      const input = document.getElementById('text-input');
+      if (!o || !input) return;
+      const [from, to] = o.caret || [input.value.length, input.value.length];
+      input.setRangeText(ch, from, to, 'end');
+      o.caret = [from + ch.length, from + ch.length];
+      o.style.text = input.value;
+      if (!more) this.closeInsert();
+      this.changed(true);
+      if (!more) {
+        const box = document.getElementById('text-input');
+        box.focus();
+        box.setSelectionRange(...o.caret);
+      }
     },
 
     // ---- the outlines the lines of the text are laid along ----
@@ -242,6 +421,7 @@
       this.open = null;
       this.dropLines();
       if (this.listNode) this.listNode.hidden = true;
+      this.closeInsert();
       if (this.panelNode) this.panelNode.hidden = true;
     },
 
@@ -360,6 +540,7 @@
       }
       const node = this.listNode;
       if (!node.hidden) { node.hidden = true; return; }
+      this.closeInsert();
       const filter = el('input', { type: 'search', className: 'text-filter' });
       filter.setAttribute('aria-label', t('Font'));
       const list = el('div', { className: 'text-font-list' });
@@ -411,6 +592,7 @@
       const o = this.open;
       if (!o) return;
       o.style.face = id;
+      this.askBoxFont();
       if (o.unknown !== null) { this.panel(); return; }
       this.changed(true);
     },
@@ -456,7 +638,7 @@
     // turn is read again, as a mirrored text is turned the other way.
     async mirror(axis) {
       const o = this.open;
-      if (!o || o.unknown !== null || o.notYet) return;
+      if (!o || o.unknown !== null) return;
       // Its own step of the history.
       o.merge = false;
       await this.flush({ mirror: axis });
@@ -502,13 +684,21 @@
       if (!input) {
         input = el('textarea', { id: 'text-input', className: 'text-input', rows: 3, value: s.text, disabled: locked });
         input.setAttribute('aria-label', t('Text'));
-        input.addEventListener('input', () => { s.text = input.value; this.changed(); });
+        if (o.caret) input.setSelectionRange(...o.caret);
+        const caret = () => { o.caret = [input.selectionStart, input.selectionEnd]; };
+        input.addEventListener('input', () => { s.text = input.value; caret(); this.changed(); });
+        for (const event of ['keyup', 'pointerup', 'select', 'blur']) input.addEventListener(event, caret);
       }
       rows.push(input);
+      const insert = el('button', { type: 'button', className: 'text-insert-button', textContent: `${t('Insert')}...`, disabled: locked });
+      insert.title = t('Insert a shape, a symbol or an SVG at the cursor of the text.');
+      insert.setAttribute('aria-haspopup', 'dialog');
+      insert.addEventListener('click', () => this.toggleInsert(insert));
+      rows.push(insert);
       const warnings = [];
       if (!/[^ \n\t\r]/.test(s.text)) warnings.push(t('Embossed text cannot contain only white spaces.'));
       if (o.error) warnings.push(o.error);
-      if (o.notYet) warnings.push(o.notYet);
+      if (o.lost) warnings.push(fmt(t('%d drawings of this text are missing here and leave a gap in it.'), o.lost));
       if (locked) warnings.push(fmt(t("Can't load exactly same font (\"%1%\"). Application selected a similar one (\"%2%\"). You have to specify font for enable edit text."), o.unknown, face ? face.family.name : ''));
       for (const text of warnings) rows.push(el('p', { className: 'cut-note', textContent: text }));
       // "Font", the family list, italic and bold (or "Apply" for a font
@@ -608,7 +798,7 @@
       advanced.append(this.slider(s, 'angle', t('Rotation'), LIMITS.angle, 0.01, '°', t('Rotate text Clock-wise.'), locked));
       // "Mirror", the SVG tool's.
       const flip = (axis, label, path) => {
-        const button = el('button', { type: 'button', className: 'icon tool', title: label, disabled: locked || Boolean(o.notYet) });
+        const button = el('button', { type: 'button', className: 'icon tool', title: label, disabled: locked });
         button.setAttribute('aria-label', label);
         button.append(icon(path));
         button.addEventListener('click', () => this.mirror(axis));
@@ -669,7 +859,7 @@
       const node = el('details', { className: 'text-advanced', open: Boolean(this.curveOpen) && !locked });
       node.addEventListener('toggle', () => { this.curveOpen = node.open; });
       node.append(el('summary', { textContent: t('Curve') }));
-      const on = el('input', { type: 'checkbox', checked: Boolean(s.curve), disabled: locked || Boolean(o.notYet) });
+      const on = el('input', { type: 'checkbox', checked: Boolean(s.curve), disabled: locked });
       on.addEventListener('change', () => this.setCurve(on.checked));
       node.append(el('label', { className: 'edit-check', title: t('Bend the text along a circular arc. With "Use surface" the letters follow the arc on the surface.') }, on, ` ${t('Curve text')}`));
       this.arcNode = null;
@@ -744,7 +934,8 @@
         if (arc.too_long) say(fmt(t('Text is too long for this radius; the minimum is %1% mm.'), round(arc.radius, 1)), true);
         if (arc.too_tall) say(t('The text is too tall for a tighter curve; the curve was limited.'), true);
         if (arc.surface) {
-          say(fmt(t('On the surface: radius %1% mm, span %2% °'), round(arc.surface.radius, 1), Math.round(arc.surface.span)));
+          // A text no arc there is long enough for has no span on it.
+          if (arc.surface.span) say(fmt(t('On the surface: radius %1% mm, span %2% °'), round(arc.surface.radius, 1), Math.round(arc.surface.span)));
           if (arc.surface.limited) say(t('The surface has no arc of that size; the curve was limited.'), true);
         }
       }
@@ -820,6 +1011,22 @@
     const power = 10 ** digits;
     const rounded = Math.round((Number(value) || 0) * power) / power;
     return Object.is(rounded, -0) ? 0 : rounded;
+  };
+
+  // An outline in a square, as large as it fits; with `most`, one of that
+  // many units is as large as that, and a smaller one smaller.
+  const sample = (shape, most = 0) => {
+    const [x, y, w, h] = shape.box;
+    const side = Math.max(w, h, most);
+    const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    node.setAttribute('viewBox', `${x + (w - side) / 2} ${y + (h - side) / 2} ${side} ${side}`);
+    node.setAttribute('aria-hidden', 'true');
+    node.setAttribute('class', 'text-shape');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', shape.d);
+    path.setAttribute('fill-rule', 'evenodd');
+    node.append(path);
+    return node;
   };
 
   const icon = (path) => {

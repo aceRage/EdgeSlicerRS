@@ -161,6 +161,7 @@ pub fn fonts(font: &Font) -> TextFonts<'_> {
     TextFonts {
         font,
         fallback: None,
+        drawings: None,
     }
 }
 

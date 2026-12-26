@@ -68,6 +68,7 @@ fn the_solid_is_the_shape_raised_by_its_depth_off_the_surface() {
     let fonts = TextFonts {
         font: &font,
         fallback: None,
+        drawings: None,
     };
     let text = config("Embossed text");
     let (shape, scale, healed) = emboss::text_shape(fonts, &text).unwrap();
@@ -107,6 +108,7 @@ fn options_change_the_letters_as_the_reference_does() {
     let fonts = TextFonts {
         font: &font,
         fallback: None,
+        drawings: None,
     };
     let width = |text: &TextConfiguration| {
         let made = emboss::emboss(fonts, text, 1.0, PartKind::Normal).unwrap();
@@ -149,6 +151,7 @@ fn text_added_on_a_face_stands_on_it_and_is_made_again_in_place() {
     let fonts = TextFonts {
         font: &font,
         fallback: None,
+        drawings: None,
     };
     let made = emboss::emboss(fonts, &config("Hi"), 1.0, PartKind::Normal).unwrap();
     // The front face of the cube, where it stands in the scene.
@@ -212,6 +215,7 @@ fn a_text_with_no_object_is_an_object_of_its_own_on_the_bed() {
     let fonts = TextFonts {
         font: &font,
         fallback: None,
+        drawings: None,
     };
     let made = emboss::emboss(fonts, &config("Tag"), 2.0, PartKind::Normal).unwrap();
     model.add_plate(Some(&BED)).ok();
@@ -250,6 +254,7 @@ fn text_is_saved_read_back_and_made_again_where_it_was() {
     let fonts = TextFonts {
         font: &font,
         fallback: None,
+        drawings: None,
     };
     let (scene, reach) = model.in_scene(Some(&BED), copy).unwrap();
     let [low, high] = reach.unwrap();
@@ -334,6 +339,7 @@ fn a_text_the_reference_centred_is_made_again_in_its_frame() {
     let fonts = TextFonts {
         font: &font,
         fallback: None,
+        drawings: None,
     };
     let made = emboss::emboss(fonts, &config("Ref"), 1.0, PartKind::Normal).unwrap();
     let part = model
@@ -392,6 +398,7 @@ fn the_distance_from_the_surface_and_facing_the_camera() {
     let fonts = TextFonts {
         font: &font,
         fallback: None,
+        drawings: None,
     };
     let (_, reach) = model.in_scene(Some(&BED), copy).unwrap();
     let [low, high] = reach.unwrap();

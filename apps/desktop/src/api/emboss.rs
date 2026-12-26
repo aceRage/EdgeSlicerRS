@@ -61,13 +61,18 @@ use serde_json::{Value, json};
 
 use super::{File, Session, edit::push_step, i18n::tr, lock, needed, scene::Stage, text, whole};
 
+mod inline;
+
 /// The calls answered here.
-pub(super) const JSON: [&str; 5] = [
+pub(super) const JSON: [&str; 8] = [
     "text_fonts",
     "text_font_preview",
     "text_part",
     "text_lines",
     "text_edit",
+    "text_shapes",
+    "text_insert",
+    "text_box_font",
 ];
 
 /// The default text (GLGizmoEmboss.cpp `init_create`).
@@ -135,6 +140,11 @@ pub(super) struct Fonts {
     /// Fonts read whole, by their place in the list.
     read: HashMap<usize, Arc<Font>>,
     fallback: Option<Option<Arc<Font>>>,
+    /// The library of drawings to put into texts.
+    drawings: Option<Arc<emboss::DrawingLibrary>>,
+    /// The SVGs the person chose for texts since the program was started
+    /// (`m_session_svgs`).
+    own: Vec<inline::Own>,
     /// The surface the last text that follows it was cut from, and what it
     /// was made of: made again only when the other parts or the text's
     /// frame change, not on each keystroke.
@@ -505,6 +515,7 @@ fn style_of(volume: &TextVolume) -> Value {
             edge_engine::VerticalAlign::Center => "middle",
             edge_engine::VerticalAlign::Bottom => "bottom",
         },
+        "inline": inline::shown(config),
         "per_glyph": config.per_glyph,
         "use_surface": shape.use_surface,
         "curve": shape.bend.as_ref().map(curve_shown),
@@ -597,17 +608,23 @@ impl Session {
             "text_part" => self.text_part(args),
             "text_lines" => self.text_lines(args),
             "text_edit" => self.text_edit(args),
+            "text_shapes" => self.text_shapes(args),
+            "text_insert" => self.text_insert(args),
+            "text_box_font" => self.text_box_font(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
 
     /// The reference's `resources/fonts`, beside the profiles.
     fn fonts_dir(&self) -> Option<PathBuf> {
+        self.resources_dir().map(|dir| dir.join("fonts"))
+    }
+
+    /// The reference's resources, which the profiles are read from.
+    fn resources_dir(&self) -> Option<PathBuf> {
         let state = lock(&self.state);
-        state
-            .library
-            .as_ref()
-            .and_then(|library| library.dir().parent().map(|dir| dir.join("fonts")))
+        let library = state.library.as_ref()?;
+        library.dir().parent().map(Path::to_owned)
     }
 
     /// The fonts, found once a run (the reference enumerates the system's
@@ -738,7 +755,7 @@ impl Session {
                 "depth": 1.0,
                 "char_gap": 0, "line_gap": 0, "boldness": 0.0, "skew": 0.0,
                 "horizontal": "center", "vertical": "middle",
-                "per_glyph": false, "use_surface": false,
+                "per_glyph": false, "use_surface": false, "inline": [],
             },
         }))
     }
@@ -818,7 +835,8 @@ impl Session {
             "only_part": only_part,
             "angle": -angle.to_degrees(),
             "distance": distance,
-            "not_yet": emboss::not_yet(&volume.text).map(tr),
+            // Drawings among the letters that nothing is shown for.
+            "lost": inline::lost(&volume.text, &self.drawings()),
         }))
     }
 
@@ -848,9 +866,11 @@ impl Session {
         };
         let font = self.font(at)?;
         let fallback = self.fallback();
+        let drawings = self.drawings();
         let fonts = TextFonts {
             font: &font,
             fallback: fallback.as_deref(),
+            drawings: Some(&drawings),
         };
         let frame = model.emboss_frame(object, part).map_err(fail)?;
         let (scene, _) = model
@@ -1031,9 +1051,11 @@ impl Session {
         let face = list.faces.get(at).ok_or("there is no such font")?.clone();
         let font = self.font(at)?;
         let fallback = self.fallback();
+        let drawings = self.drawings();
         let fonts = TextFonts {
             font: &font,
             fallback: fallback.as_deref(),
+            drawings: Some(&drawings),
         };
         let depth = style
             .get("depth")
@@ -1050,7 +1072,10 @@ impl Session {
         let fail = |error: edge_engine::Failure| tr(&error.to_string());
         let (name, part, made) = match op {
             "add" => {
-                let config = configuration(style, &face, None)?;
+                let mut config = configuration(style, &face, None)?;
+                if let Some(table) = style.get("inline") {
+                    config.inline_shapes = self.table_of(&stage, table, &[]);
+                }
                 let mut text = emboss::emboss(fonts, &config, depth, kind).map_err(fail)?;
                 let angle = style
                     .get("angle")
@@ -1126,8 +1151,9 @@ impl Session {
                 let mut config = configuration(style, &face, Some(&was.text))?;
                 // A style name the page did not change stays.
                 config.style_name = was.text.style_name.clone();
-                if let Some(why) = emboss::not_yet(&config) {
-                    return Err(tr(why));
+                // Nor does the table of drawings a style says nothing of.
+                if let Some(table) = style.get("inline") {
+                    config.inline_shapes = self.table_of(&stage, table, &was.text.inline_shapes);
                 }
                 // "Use surface" is not for the object's only printed part
                 // (`start_update_volume`, `is_the_only_one_part`).

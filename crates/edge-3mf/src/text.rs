@@ -12,7 +12,11 @@ use std::fmt::Write as _;
 use edge_mesh::Transform;
 use quick_xml::{Reader, events::Event};
 
-use crate::{kept::Entry, xml::attributes};
+use crate::{
+    inline::{InlineShape, InlineSource, inline_from_json, inline_to_json},
+    kept::Entry,
+    xml::attributes,
+};
 
 /// Text of a part: what it says and how it was made.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,9 +85,9 @@ impl DescriptorType {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextConfiguration {
     pub text: String,
-    /// The text's inline shapes, as the JSON the file holds
-    /// (`inline_shapes`), kept to be written back; none drawn here.
-    pub inline_shapes: Option<String>,
+    /// The drawings among its letters, by the characters that stand for
+    /// them in `text` (`inline_shapes`).
+    pub inline_shapes: Vec<InlineShape>,
     /// `EmbossStyle::name`.
     pub style_name: String,
     /// `EmbossStyle::path`: how the font is found, which `descriptor_type`
@@ -117,7 +121,7 @@ impl Default for TextConfiguration {
         Self {
             // TextConfiguration.hpp: `text = "None"`.
             text: "None".into(),
-            inline_shapes: None,
+            inline_shapes: Vec::new(),
             style_name: String::new(),
             font_descriptor: String::new(),
             descriptor_type: DescriptorType::Undefined,
@@ -330,7 +334,7 @@ impl TextConfiguration {
         };
         TextConfiguration {
             text: get(a, "text").unwrap_or_default().to_owned(),
-            inline_shapes: text_of("inline_shapes"),
+            inline_shapes: inline_from_json(get(a, "inline_shapes").unwrap_or_default()),
             style_name: get(a, "style_name").unwrap_or_default().to_owned(),
             font_descriptor: get(a, "font_descriptor").unwrap_or_default().to_owned(),
             descriptor_type: DescriptorType::from_name(
@@ -352,13 +356,17 @@ impl TextConfiguration {
         }
     }
 
-    /// `TextConfigurationSerialization::to_xml`, inline shapes written back
-    /// as they were read.
-    fn written(&self) -> String {
+    /// `TextConfigurationSerialization::to_xml`. A drawing whose file the
+    /// project had missing is left out of the table, as there.
+    pub(crate) fn written(&self) -> String {
         let mut s = String::from("<slic3rpe:text ");
         let _ = write!(s, "text=\"{}\" ", escape(&self.text));
-        if let Some(json) = &self.inline_shapes {
-            let _ = write!(s, "inline_shapes=\"{}\" ", escape(json));
+        let known =
+            |shape: &&InlineShape| !matches!(shape.source, InlineSource::Svg { data: None, .. });
+        let shapes: Vec<InlineShape> = self.inline_shapes.iter().filter(known).cloned().collect();
+        if !shapes.is_empty() {
+            let json = inline_to_json(&shapes);
+            let _ = write!(s, "inline_shapes=\"{}\" ", escape(&json));
         }
         let _ = write!(s, "style_name=\"{}\" ", escape(&self.style_name));
         let _ = write!(s, "font_descriptor=\"{}\" ", escape(&self.font_descriptor));
