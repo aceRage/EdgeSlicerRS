@@ -49,7 +49,7 @@ impl Outline {
             Self::Snug { closing, corner } => {
                 let wider = edge_clip::offset(area, closing, Join::Square)?;
                 let evened = edge_clip::offset(&wider, -closing, Join::Square)?;
-                let evened = crate::smooth::outward(&evened, corner)?;
+                let evened = edge_clip::union_ex(&crate::smooth::outward(&evened, corner))?;
                 if part.is_empty() {
                     return Ok(Squared {
                         laid: evened.clone(),

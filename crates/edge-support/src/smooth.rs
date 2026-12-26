@@ -6,8 +6,7 @@
 
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 
-use crate::SupportError;
-use crate::tree::geometry::{Polys, union};
+use crate::tree::geometry::Polys;
 
 /// The reference's `SCALED_EPSILON`.
 const EPS: i64 = 100;
@@ -323,9 +322,11 @@ fn outline(ring: &Ring) -> Option<Polygon> {
 }
 
 /// Fills the concave corners sharper than 135 degrees, and the notches
-/// behind them, with a cut `reach` long.
-pub(crate) fn outward(polys: &[ExPolygon], reach: Coord) -> Result<Polys, SupportError> {
-    let polys: Vec<ExPolygon> = polys
+/// behind them, with a cut `reach` long. The outlines are left as that makes
+/// them, as in the reference, and not united: they begin where they began,
+/// which is where [`crate::tree::geometry::simplify`] thins them from.
+pub(crate) fn outward(polys: &[ExPolygon], reach: Coord) -> Polys {
+    polys
         .iter()
         .filter_map(|poly| {
             Some(ExPolygon {
@@ -335,8 +336,7 @@ pub(crate) fn outward(polys: &[ExPolygon], reach: Coord) -> Result<Polys, Suppor
                     .collect(),
             })
         })
-        .collect();
-    union(&polys)
+        .collect()
 }
 
 #[cfg(test)]
@@ -375,7 +375,7 @@ mod tests {
             (2.0, 4.0),
             (0.0, 4.0),
         ]);
-        let out = outward(&alone(l), scaled(0.4)).unwrap();
+        let out = outward(&alone(l), scaled(0.4));
         assert!((area(&out) - 12.04).abs() < 1e-3, "{}", area(&out));
         assert_eq!(out[0].contour.points.len(), 7);
     }
@@ -393,11 +393,11 @@ mod tests {
                 (0.0, 4.0),
             ]))
         };
-        let out = outward(&slit(0.3), scaled(0.4)).unwrap();
+        let out = outward(&slit(0.3), scaled(0.4));
         assert!((area(&out) - 16.0).abs() < 1e-3, "{}", area(&out));
         // 1 mm wide at the top: filled to where it is 0.4 mm wide, 1.2 of
         // its 3 mm up.
-        let out = outward(&slit(1.0), scaled(0.4)).unwrap();
+        let out = outward(&slit(1.0), scaled(0.4));
         let left = 16.0 - 1.5 + 0.24;
         assert!((area(&out) - left).abs() < 1e-3, "{}", area(&out));
     }
@@ -407,8 +407,18 @@ mod tests {
         let square = shape(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]);
         let mut poly = alone(square);
         poly[0].holes = vec![shape(&[(1.0, 1.0), (1.0, 1.2), (3.0, 1.0)])];
-        let out = outward(&poly, scaled(0.4)).unwrap();
+        let out = outward(&poly, scaled(0.4));
         assert!((area(&out) - 16.0).abs() < 1e-6);
         assert!(out[0].holes.is_empty());
+    }
+
+    #[test]
+    fn an_outline_begins_where_it_began() {
+        // Nothing to fill, and the corner in the middle of a side stays too:
+        // the outlines are not united, which would begin them elsewhere and
+        // drop it.
+        let square = shape(&[(3.0, 0.0), (3.0, 3.0), (0.0, 3.0), (0.0, 0.0), (1.5, 0.0)]);
+        let out = outward(&alone(square.clone()), scaled(0.4));
+        assert_eq!(out, alone(square));
     }
 }

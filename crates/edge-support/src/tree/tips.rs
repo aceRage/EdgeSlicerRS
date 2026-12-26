@@ -763,10 +763,13 @@ pub(crate) fn place(
             // Where the overhang is out of reach, tips are pulled in from
             // it, a little at a time, so that a wide tip still holds up
             // its edge.
+            // Half a line is no whole number of units (0.42 mm is 419999),
+            // and the reference does not cut it to one.
+            let half_line = f64::from((config.line_width as f64 * 0.5) as f32);
             let mut remaining = intersection(
                 &diff(
                     overhang_raw,
-                    &offset(&regular, config.line_width / 2, MITER)?,
+                    &edge_clip::offset_by(&regular, half_line, MITER)?,
                 )?,
                 &forbidden,
             )?;

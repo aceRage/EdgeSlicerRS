@@ -269,7 +269,7 @@ fn finish(
             // Both come united from the drawing. The notches between branches
             // that run into each other are filled, so that their walls are
             // one outline.
-            let mut base = crate::smooth::outward(&at(&drawn.base, layer), config.line_width)?;
+            let mut base = crate::smooth::outward(&at(&drawn.base, layer), config.line_width);
             base = simplify(&base, simplify_to)?;
             let mut feet = at(&drawn.bottom_contacts, layer);
             if !contacts[layer].is_empty() && !base.is_empty() {
@@ -279,7 +279,7 @@ fn finish(
             if !feet.is_empty() {
                 base = diff(&base, &feet)?;
             }
-            Ok((base, feet))
+            Ok((union(&base)?, feet))
         })
         .collect::<Result<_, _>>()?;
     let (mut base, feet): (Vec<Polys>, Vec<Polys>) = pieces.into_iter().unzip();
@@ -390,7 +390,7 @@ fn finish(
 /// `generate_interface_layers`, `regularize`).
 fn regularize(polys: &[ExPolygon], spacing: i64, radius: i64) -> Result<Polys, SupportError> {
     let (closed, smoothing) = closed_up(polys, spacing, radius)?;
-    crate::smooth::outward(&closed, smoothing)
+    Ok(crate::smooth::outward(&closed, smoothing))
 }
 
 /// [`regularize`] before its corners are rounded, and how far they are to be.

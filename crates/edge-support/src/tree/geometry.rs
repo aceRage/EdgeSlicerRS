@@ -300,7 +300,8 @@ pub(crate) fn rectangle(x0: Coord, y0: Coord, x1: Coord, y1: Coord) -> ExPolygon
     }
 }
 
-/// Whether a point lies inside regions.
+/// Whether `regions` hold a point. One on an outline is in them
+/// (Polygon.cpp `contains`).
 pub(crate) fn contains(regions: &[ExPolygon], point: Point2) -> bool {
     regions.iter().any(|region| {
         let mut within = false;
@@ -308,12 +309,16 @@ pub(crate) fn contains(regions: &[ExPolygon], point: Point2) -> bool {
             let points = &ring.points;
             for index in 0..points.len() {
                 let (a, b) = (points[index], points[(index + 1) % points.len()]);
-                if (a.y > point.y) != (b.y > point.y) {
-                    let side = i128::from(b.x - a.x) * i128::from(point.y - a.y)
-                        - i128::from(point.x - a.x) * i128::from(b.y - a.y);
-                    if (side > 0) == (b.y > a.y) {
-                        within = !within;
-                    }
+                if point.y < a.y.min(b.y) || point.y > a.y.max(b.y) {
+                    continue;
+                }
+                let side = i128::from(b.x - a.x) * i128::from(point.y - a.y)
+                    - i128::from(point.x - a.x) * i128::from(b.y - a.y);
+                if side == 0 && point.x >= a.x.min(b.x) && point.x <= a.x.max(b.x) {
+                    return true;
+                }
+                if (a.y > point.y) != (b.y > point.y) && (side > 0) == (b.y > a.y) {
+                    within = !within;
                 }
             }
         }
@@ -390,7 +395,10 @@ pub(crate) fn closed_line(ring: &Polygon) -> Vec<Point2> {
 }
 
 pub(crate) fn distance(a: Point2, b: Point2) -> f64 {
-    ((b.x - a.x) as f64).hypot((b.y - a.y) as f64)
+    // Not `hypot`, whose last bit can be another: points laid this far
+    // along a line are cut off to whole units.
+    let (x, y) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    (x * x + y * y).sqrt()
 }
 
 pub(crate) fn polyline_length(points: &[Point2]) -> f64 {
@@ -406,6 +414,45 @@ mod tests {
 
     fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> ExPolygon {
         rectangle(scaled(x0), scaled(y0), scaled(x1), scaled(y1))
+    }
+
+    /// `Polygon::contains`: a point on a side or a corner is inside, so a
+    /// tip that lies there is not moved off it by a unit.
+    #[test]
+    fn a_point_on_an_outline_is_inside() {
+        let area = [ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2 { x: 0, y: 0 },
+                    Point2 { x: 30, y: 10 },
+                    Point2 { x: 30, y: 40 },
+                    Point2 { x: 0, y: 40 },
+                ],
+            },
+            holes: vec![Polygon {
+                points: vec![
+                    Point2 { x: 10, y: 20 },
+                    Point2 { x: 10, y: 30 },
+                    Point2 { x: 20, y: 30 },
+                    Point2 { x: 20, y: 20 },
+                ],
+            }],
+        }];
+        let at = |x, y| contains(&area, Point2 { x, y });
+        for (x, y) in [
+            (0, 0),
+            (0, 17),
+            (30, 40),
+            (12, 40),
+            (15, 5),
+            (10, 25),
+            (15, 20),
+        ] {
+            assert!(at(x, y), "{x} {y}");
+        }
+        for (x, y) in [(-1, 40), (31, 40), (15, 4), (12, 25), (-5, 20)] {
+            assert!(!at(x, y), "{x} {y}");
+        }
     }
 
     /// The offset of an open line with mitred corners, not a square brush,

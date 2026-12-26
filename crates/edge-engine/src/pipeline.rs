@@ -2958,6 +2958,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
 
+        // Which of the objects are in several regions.
+        let in_several: Vec<bool> = (0..middles.len().max(1))
+            .map(|at| {
+                (bodies.iter())
+                    .find(|body| middles.len() < 2 || body.object.as_ref() == places.get(at))
+                    .is_some_and(|body| regions.several(Whose::of(body)))
+            })
+            .collect();
+
         // The first layers are printed slightly smaller than modelled, tapering
         // to nothing over `elefant_foot_compensation_layers`. The modelled
         // outlines are kept: neighbouring layers are still compared with them.
@@ -2999,9 +3008,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // an order worked out from it. The reference unites what was
             // shrunk again, which here would only shuffle regions that
             // cannot have come to overlap. What the layer was comes back.
-            let foot = |regions: &mut Vec<ExPolygon>, several: bool| {
+            // Several are closed from what each of them has (`Layer::merged`).
+            let foot = |regions: &mut Vec<ExPolygon>,
+                        shares: &[(usize, Vec<ExPolygon>)],
+                        several: bool| {
                 let (whole, shrunk) = if several {
-                    let whole = edge_clip::closing(regions, closed, edge_clip::Join::MITER)?;
+                    let shares: Vec<ExPolygon> = shares
+                        .iter()
+                        .flat_map(|(_, own)| own.iter().cloned())
+                        .collect();
+                    let parts = if shares.is_empty() {
+                        &*regions
+                    } else {
+                        &shares
+                    };
+                    let whole = edge_clip::closing(parts, closed, edge_clip::Join::MITER)?;
                     let shrunk = kept_inside(regions, &compensate(&whole)?)?;
                     (whole, shrunk)
                 } else {
@@ -3013,15 +3034,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             };
             let fuzzy = fuzzy_regions && fuzzy_paint.get(index).is_some_and(|own| !own.is_empty());
             let Some(owners) = crowded else {
-                let several = layer.by_filament.len() > 1 || fuzzy;
-                modelled.push(foot(&mut layer.regions, several)?);
+                let several = match in_several.as_slice() {
+                    [only] => *only || fuzzy,
+                    _ => layer.by_filament.len() > 1 || fuzzy,
+                };
+                modelled.push(foot(&mut layer.regions, &layer.by_filament, several)?);
                 continue;
             };
             let mut own = owners.split(layer, index)?;
             let mut wholes = Vec::new();
-            for (own, place) in own.iter_mut().zip(places) {
-                let several = own.by_filament.len() > 1 || fuzzy && as_cut.contains(place);
-                wholes.extend(foot(&mut own.regions, several)?);
+            for ((own, place), several) in own.iter_mut().zip(places).zip(&in_several) {
+                let several = *several || fuzzy && as_cut.contains(place);
+                wholes.extend(foot(&mut own.regions, &own.by_filament, several)?);
                 for (_, share) in &mut own.by_filament {
                     *share = edge_clip::intersection(share, &own.regions)?;
                 }
@@ -3304,6 +3328,44 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             };
             Ok(nested.unwrap_or_else(|| crate::resin_wells::plate::owner_of(&middles, piece)))
         };
+        // The outline of an object in several regions is what they are united
+        // to with a safety offset, which is not taken back (Layer.cpp
+        // `Layer::make_slices`, `union_safety_offset_ex`): it lies ten units
+        // outside its walls' own, on every layer but those shrunk for the
+        // elephant's foot, whose outline is the one they had before. Hardly
+        // any thickness, but the layers of a part are compared by it and the
+        // branches of tree supports stand by it.
+        if in_several.contains(&true) && !shares.is_empty() {
+            (layers.par_iter_mut().enumerate())
+                .skip(elephant_layers)
+                .try_for_each(|(index, layer)| {
+                    let mut own = vec![Vec::new(); in_several.len()];
+                    for piece in shares.iter().flat_map(|share| &share[index]) {
+                        let at = owner_on(piece, index)?;
+                        if in_several[at] {
+                            own[at].push(piece.clone());
+                        }
+                    }
+                    if own.iter().all(Vec::is_empty) {
+                        return Ok(());
+                    }
+                    let mut whole = Vec::new();
+                    for piece in std::mem::take(&mut layer.regions) {
+                        if !in_several[owner_on(&piece, index)?] {
+                            whole.push(piece);
+                        }
+                    }
+                    for own in own.iter().filter(|own| !own.is_empty()) {
+                        whole.extend(edge_clip::offset(
+                            own,
+                            crate::neighbours::SAFETY,
+                            edge_clip::Join::MITER,
+                        )?);
+                    }
+                    layer.regions = whole;
+                    Ok::<_, edge_clip::ClipError>(())
+                })?;
+        }
         let mut wells = crate::resin_wells::plate::make(
             &crate::resin_wells::plate::Group {
                 plate: plate_settings,

@@ -586,7 +586,8 @@ const PARTS_MERGE: Coord = 100;
 /// What the reference unites a layer's regions with for its outline: a
 /// grow and shrink by `ClipperSafetyOffset` (10 units; Layer.cpp
 /// `Layer::make_slices`, `union_safety_offset_ex`), so regions that touch
-/// are one.
+/// are one. The reference does not shrink it again, and does it when the
+/// regions have their size: so does `edge-engine`, from these.
 const SAFETY_OFFSET: Coord = 10;
 
 /// One part's cut at one layer as the reference makes a volume's slice
