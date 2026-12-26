@@ -509,6 +509,34 @@ Working:
   done: on a part with colour painted on it, what is added is printed
   in the filament the part is made of. Not read: the option set for one
   part or modifier, as with every setting.
+- Hollow parts (`hollow_interior`, `hollow_shell_thickness`): a part is
+  printed as a shell of even thickness round a cavity that is filled as
+  any inside is (`crates/edge-mesh/src/hollow.rs`,
+  `crates/edge-engine/src/hollow.rs`; in the reference FDMHollowing.cpp
+  and SLA/Hollowing.cpp). The cavity is every point within 2 mm of a
+  point that lies the thickness and 2 mm deep, so its corners are round
+  and what is less deep stays solid. A part that has no such point, or a
+  body of one, is said in the reference's words, with the thickness that
+  would do. The cavity comes out of the part's own outlines before these
+  are shared out among the regions, so its walls, top and bottom layers
+  and supports are made as for any other hole. Whether a part is hollow
+  goes by its own settings, its object's, its lowest height range's or
+  its nozzle's; a modifier's say nothing, as in the reference. The
+  reference finds the cavity with OpenVDB; here it is the exact distance
+  to the triangles, on the same grid of 5.75 points a millimetre (the
+  whole slice of the bunny takes 49 s of processor time with a dev build,
+  155 s in the reference). Against the C++ slicer on the U1, X1 Carbon and
+  Centauri Carbon, plastic C++ / ours in mm³: a 30 mm block with 2 mm
+  3078.7 / 3078.7, a ball with 1.5 mm 933.5 / 933.5, bunny with 2 mm
+  within 0.17%, Voron cube with 2 mm within 0.12%, 3DBenchy with 1.2 mm
+  1.05 to 1.41% more here. In 72 random settings with shells of 0.5 to
+  4 mm the mean is 0.27% more here, 61 are within 1% and the farthest is
+  3.8%. Not as the reference, whose shell is thinner than asked in two
+  places: up to 0.3 mm where a leaning wall meets the floor (measured on
+  the printed walls of the Voron cube with 2 mm asked: 1.81 mm at least,
+  1.99 mm here), and 0.01 to 0.03 mm in shells under about 1 mm, which
+  is enough to turn one wall into two. A layer cut at just the height of
+  the cavity's floor may have it in one and not in the other.
 - Every preset the reference ships resolves. `slice` takes layer heights and
   the closing radius from the command line, a process preset, or where none
   is named the 3MF's own settings. A preset named over a project takes the
@@ -1152,6 +1180,7 @@ Working:
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
+  | hollow parts | yes | yes | ignored (as the reference) | yes (the lowest range a part is in) |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
   | dense layers of supports: how many, spacing, pattern, loop, filament, ironing with its flow, spacing and pattern | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |

@@ -1150,6 +1150,7 @@ mod tests {
         let cut = SlicingMesh {
             mesh,
             shift: [100, -50],
+            cavity: None,
             exact: Vec::new(),
             ends_at: None,
         };
