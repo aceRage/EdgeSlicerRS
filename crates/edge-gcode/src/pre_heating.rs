@@ -373,10 +373,20 @@ struct Usage {
     /// The copies' blocks, which the printer drops whole where it skips a
     /// copy: the lines of `M624` and `M625`, and the `M624`'s label.
     copies: Vec<(usize, usize, String)>,
+    /// Where a copy printed by itself changes a filament's temperature
+    /// ([`temperature_mark`]): the line, the filament and what it is from
+    /// there on.
+    temperatures: Vec<(usize, i32, i32)>,
     start_end: usize,
     end_start: usize,
     pending: ExtruderBlock,
     layer: usize,
+}
+
+/// Tells the pre-heating what `filament`, from 0, prints at from here on
+/// (ObjectFilamentOverrides.hpp `NOZZLE_TEMPERATURE_TAG`).
+pub(crate) fn temperature_mark(filament: usize, temperature: f64) -> String {
+    format!("; OBJ_NOZZLE_TEMPERATURE F{filament} S{temperature:.0}\n")
 }
 
 impl Usage {
@@ -418,6 +428,12 @@ impl Usage {
             return;
         }
         if let Some(tag) = text.strip_prefix(';') {
+            if let Some((filament, temperature)) = (tag.strip_prefix(" OBJ_NOZZLE_TEMPERATURE F"))
+                .and_then(|rest| rest.split_once(" S"))
+                && let (Ok(filament), Ok(temperature)) = (filament.parse(), temperature.parse())
+            {
+                self.temperatures.push((line, filament, temperature));
+            }
             match tag {
                 " MACHINE_START_GCODE_END" => self.start_end = line,
                 " MACHINE_END_GCODE_START" => self.end_start = line,
@@ -703,6 +719,7 @@ pub(crate) fn plan(
         moves: &moves,
         params,
         skippable: &usage.skippable,
+        temperatures: &usage.temperatures,
         group: &group,
     };
     injector.process(&free, &mut out);
@@ -757,19 +774,25 @@ struct Injector<'a> {
     moves: &'a [(usize, f64)],
     params: &'a PreHeating,
     skippable: &'a [(usize, usize)],
+    temperatures: &'a [(usize, i32, i32)],
     group: &'a Group<'a>,
 }
 
 const ROOM_TEMPERATURE: f64 = 25.0;
 
 impl Injector<'_> {
-    /// The filament's temperature, less its pre-heat delta where asked;
-    /// 140 or 0 for none (`get_nozzle_temp`).
-    fn temperature(&self, filament: i32, from: bool, delta: bool) -> i32 {
+    /// The filament's temperature at a line, less its pre-heat delta where
+    /// asked; 140 or 0 for none (`get_nozzle_temp`).
+    fn temperature(&self, filament: i32, line: usize, from: bool, delta: bool) -> i32 {
         let p = self.params;
+        let changed = (self.temperatures.iter())
+            .take_while(|(at, _, _)| *at <= line)
+            .filter(|(_, whose, _)| *whose == filament)
+            .last();
         match usize::try_from(filament)
             .ok()
             .and_then(|f| p.temperatures.get(f).map(|t| (f, *t)))
+            .map(|(f, t)| (f, changed.map_or(t, |(_, _, own)| *own)))
         {
             None => {
                 if from {
@@ -813,15 +836,19 @@ impl Injector<'_> {
                 let pre_heating = !is_end && !(p.hotends && ahead);
                 let current = match p.hotends && block.last_filament == -1 {
                     true => 0.0,
-                    false => f64::from(self.temperature(block.last_filament, true, false)),
+                    false => {
+                        f64::from(self.temperature(block.last_filament, block.lower, true, false))
+                    }
                 };
                 let mut target = f64::from(self.temperature(
                     block.next_filament,
+                    block.upper,
                     false,
                     !block.ignore_cooling_before_tower,
                 ));
                 if p.switcher && mixed && pre_heating {
-                    let print = f64::from(self.temperature(block.next_filament, false, false));
+                    let print =
+                        f64::from(self.temperature(block.next_filament, block.upper, false, false));
                     target = target.min(print - offset);
                 }
                 let inject = match p.hotends {

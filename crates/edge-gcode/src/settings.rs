@@ -263,6 +263,13 @@ pub struct PrintSettings {
     pub object_travels: bool,
     /// The pressure advance the object sets, for a filament that has one.
     pub object_advance: Option<f64>,
+    /// What an object that changes its nozzle's temperature inside every
+    /// layer (`obj_temperature_change_in_layers`) is laid at: on the first
+    /// layer and on the others.
+    pub object_nozzle: Option<[f64; 2]>,
+    /// How fast each nozzle cools and heats (`hotend_cooling_rate`,
+    /// `hotend_heating_rate`), in degrees a second.
+    pub nozzle_rates: [Vec<f64>; 2],
     /// The cooling the object sets.
     pub object_cooling: Option<ObjectCooling>,
     /// Whose brims are laid with these, where they are for what lies round
@@ -953,6 +960,8 @@ impl Default for PrintSettings {
             object_own: false,
             object_travels: false,
             object_advance: None,
+            object_nozzle: None,
+            nozzle_rates: Default::default(),
             object_cooling: None,
             object_round: None,
             volumetric_fit: None,
@@ -1955,6 +1964,15 @@ impl PrintSettings {
             object_own: false,
             object_travels: false,
             object_advance: None,
+            object_nozzle: None,
+            nozzle_rates: {
+                let rates = |key: &str| -> Result<Vec<f64>, ConfigError> {
+                    Ok((settings.floats(key)?.unwrap_or_default().into_iter())
+                        .map(|rate| rate.unwrap_or(0.0))
+                        .collect())
+                };
+                [rates("hotend_cooling_rate")?, rates("hotend_heating_rate")?]
+            },
             object_cooling: None,
             object_round: None,
             filament_max_volumetric_speed: number(
@@ -3347,6 +3365,25 @@ pub struct ObjectRun {
     pub entries: std::ops::Range<usize>,
     /// Its own prime tower, which its changes of filament are made on.
     pub tower: Option<OwnTower>,
+    /// The filaments, from 0, whose nozzle has another temperature for
+    /// another copy (`obj_nozzle_temperature_delta`), with this one's on the
+    /// first layer and on the others. The same filaments in every run.
+    pub nozzles: Vec<(usize, [f64; 2])>,
+}
+
+impl ObjectRun {
+    /// `all`, the plate's settings by filament, at this copy's temperatures;
+    /// none where no copy has its own.
+    pub(crate) fn heated(&self, all: &[PrintSettings]) -> Option<Vec<PrintSettings>> {
+        (!self.nozzles.is_empty()).then(|| {
+            let mut all = all.to_vec();
+            for (filament, [first, other]) in &self.nozzles {
+                all[*filament].nozzle_temperature_initial_layer = *first;
+                all[*filament].nozzle_temperature = *other;
+            }
+            all
+        })
+    }
 }
 
 /// How the prime tower of one copy stands (`prime_tower_per_object`), as

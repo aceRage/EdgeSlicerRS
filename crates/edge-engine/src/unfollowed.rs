@@ -100,12 +100,6 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    // Print.cpp `resolve_object_temperature_deltas`: an object's own change of
-    // its filament's temperature.
-    Silent {
-        covers: &["obj_temperature_change_in_layers"],
-        ..silent("obj_nozzle_temperature_delta", Is("0"))
-    },
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.
@@ -827,15 +821,9 @@ mod tests {
     /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 6] = [
+    const PARTLY: [&str; 4] = [
         // Said on a printer whose filaments are not grouped onto nozzles.
-        RACKS[0],
-        RACKS[1],
-        RACKS[2],
-        RACKS[3],
-        // Named with an object's other values, but not followed yet.
-        "obj_nozzle_temperature_delta",
-        "obj_temperature_change_in_layers",
+        RACKS[0], RACKS[1], RACKS[2], RACKS[3],
     ];
 
     /// The workspace's crates.

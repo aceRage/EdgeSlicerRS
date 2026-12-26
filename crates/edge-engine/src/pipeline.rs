@@ -298,6 +298,8 @@ pub struct Sliced {
     /// The filaments' own temperatures, where supports print at another
     /// ([`crate::interface_temperature`]): what the file's settings name.
     pub(crate) own_temperatures: std::collections::BTreeMap<String, String>,
+    /// What objects change the nozzle's temperature by.
+    pub(crate) object_temperature: crate::object_temperature::Applied,
     /// One tool for everything, or a copy (`crate::print_mode`).
     pub(crate) in_mode: Option<crate::print_mode::InMode>,
     /// The slabs a larger nozzle lays on the bed.
@@ -1610,6 +1612,33 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // plate's, and the file's settings say so; those of the copies' own are
     // told apart from here on.
     if sequence.is_some() && crate::sequential::tower_off(&mut settings)? {
+        print = read(&settings)?;
+    }
+    // What its objects change the nozzle's temperature by
+    // (`crate::object_temperature`), told now that it is known how the
+    // copies are printed. Calibration plates take none.
+    let valued = match calibration.is_some() {
+        true => Vec::new(),
+        false => {
+            let places: Vec<usize> = (0..supported.len()).collect();
+            crate::object_values::valued(&settings, &supported, |at| {
+                filaments_of_one(&settings, &own, (&places, at), &bodies, &painted)
+            })?
+        }
+    };
+    let turns = (
+        sequence.is_some(),
+        settings.flag("consistent_layer_time")? == Some(true),
+    );
+    let mut object_temperature = crate::object_temperature::apply(
+        &mut settings,
+        &mut own_temperatures,
+        &valued,
+        turns,
+        &interface.filaments,
+        names,
+    )?;
+    if object_temperature.changes_the_plate() {
         print = read(&settings)?;
     }
     // Every filament loaded at the start goes through the prime tower, and
@@ -7824,6 +7853,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             remarks.extend(notes);
             own_temperatures =
                 crate::interface_temperature::apply(&mut own, &supported, &model, names)?.own;
+            let notes = std::mem::take(&mut object_temperature.notes);
+            object_temperature = crate::object_temperature::apply(
+                &mut own,
+                &mut own_temperatures,
+                &valued,
+                turns,
+                &interface.filaments,
+                names,
+            )?;
+            object_temperature.notes = notes;
             for key in own_temperatures.keys() {
                 if let Some(value) = own.get(key) {
                     changed.insert(key.as_str(), value.clone());
@@ -7862,17 +7901,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
-    if calibration.is_none() {
-        let places: Vec<usize> = (0..supported.len()).collect();
-        let valued = crate::object_values::valued(&settings, &supported, |at| {
-            filaments_of_one(&settings, &own, (&places, at), &bodies, &painted)
-        })?;
-        order_notes.extend(crate::object_values::notes(
-            &valued,
-            print.even.is_some(),
-            names,
-        )?);
-    }
+    order_notes.extend(crate::object_values::notes(
+        &valued,
+        print.even.is_some(),
+        names,
+    )?);
+    order_notes.append(&mut object_temperature.notes);
     // The plate's own word counts where an object sets nothing itself.
     let plain = (own.len() < objects.len().max(1)).then_some(&[][..]);
     order_notes.extend(crate::unfollowed::stabilizer_notes(
@@ -9767,6 +9801,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_moved_to,
         flushes_zeroed,
         own_temperatures,
+        object_temperature,
         in_mode,
         beds,
         map_mode: None,
@@ -10991,10 +11026,13 @@ impl Sliced {
                     print.object_advance = print.pressure_advance;
                     print.adaptive_advance = None;
                 }
+                print.object_nozzle = self.object_temperature.inside(settings, filament);
+                print.object_own |= print.object_nozzle.is_some();
             }
             Ok(print)
         };
-        let plate_sets = !edge_config::object_own::chosen(&self.settings).is_empty();
+        let plate_sets = !edge_config::object_own::chosen(&self.settings).is_empty()
+            || edge_config::object_own::degrees(&self.settings) != 0;
         // A region with settings of its own lays its walls and fill by
         // them; each such region's place among these, by region.
         let mut region_prints: Vec<PrintSettings> = Vec::new();
@@ -11353,8 +11391,18 @@ impl Sliced {
             None => base.clone(),
         };
         if let Some(split) = &split {
+            let mut runs = split.runs.clone();
+            for run in &mut runs {
+                let own = self
+                    .objects_own
+                    .get(run.copy)
+                    .map_or(&[][..], |own| &own[..]);
+                let settings =
+                    crate::regions::laid_over(&self.settings, own.iter().map(|(k, v)| (k, v)));
+                run.nozzles = self.object_temperature.of_copy(&settings);
+            }
             for print in &mut prints {
-                print.plate.by_object = split.runs.clone();
+                print.plate.by_object = runs.clone();
                 print.plate.own_towers = self.own_towers;
             }
         }

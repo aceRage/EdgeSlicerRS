@@ -1783,14 +1783,7 @@ fn on_an_object(key: &str) -> bool {
             || OBJECT_WRITTEN.contains(&key)
             || OBJECT_TOWER.contains(&key)
             || support_keys().contains(key)
-            || own_followed(key))
-}
-
-/// Whether `key` is what an object sets in its filament's place, and
-/// followed: all but the change of temperature.
-fn own_followed(key: &str) -> bool {
-    use edge_config::object_own::{IN_LAYERS, TEMPERATURE, is_one};
-    is_one(key) && key != TEMPERATURE && key != IN_LAYERS
+            || edge_config::object_own::is_one(key))
 }
 
 /// The object-level settings supports are made by, which an object may

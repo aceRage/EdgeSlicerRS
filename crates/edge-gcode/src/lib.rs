@@ -1280,9 +1280,16 @@ fn pass(
     let paths =
         (plate.nozzles.as_ref()).and_then(|map| two_nozzles::Paths::new(settings, map, &used));
     let shelves = (paths.as_ref()).map_or(settings.len(), two_nozzles::Paths::count);
-    // What a copy with a prime tower of its own is written by.
-    let beside: Vec<Option<Vec<PrintSettings>>> = (plate.by_object.iter())
-        .map(|run| run.tower.as_ref().map(|tower| tower.settings(settings)))
+    // What a copy that is printed at temperatures of its own is written by,
+    // and one with a prime tower of its own.
+    let heated: Vec<Option<Vec<PrintSettings>>> = (plate.by_object.iter())
+        .map(|run| run.heated(settings))
+        .collect();
+    let beside: Vec<Option<Vec<PrintSettings>>> = (plate.by_object.iter().zip(&heated))
+        .map(|(run, heated)| {
+            let all = heated.as_deref().unwrap_or(settings);
+            run.tower.as_ref().map(|tower| tower.settings(all))
+        })
         .collect();
     let mut writer = Writer {
         out: Vec::new(),
@@ -1555,9 +1562,12 @@ fn pass(
                     output.layer(layer, smoother.rest());
                 }
                 output.flush();
-                writer.of_plate(settings);
                 writer.beside_tower(plate.own_towers, runs[run].tower.as_ref());
+                writer.of_plate(settings);
+                writer.tell_nozzles(&runs[run].nozzles);
+                writer.of_plate(heated[run].as_deref().unwrap_or(settings));
                 writer.next_object(run, &layers[group.start])?;
+                writer.wait_for_copy(&runs[run], Some(&runs[run - 1]), settings)?;
                 if let Some(smoother) = &mut writer.smoother {
                     smoother.pass(&writer.out);
                 }
@@ -1568,8 +1578,10 @@ fn pass(
             if number == 0 {
                 if index == 0 {
                     writer.beside_tower(plate.own_towers, runs[run].tower.as_ref());
+                    writer.tell_nozzles(&runs[run].nozzles);
+                    writer.wait_for_copy(&runs[run], None, settings)?;
                 }
-                if let Some(own) = &beside[run] {
+                if let Some(own) = beside[run].as_ref().or(heated[run].as_ref()) {
                     writer.of_plate(own);
                 }
             }
@@ -1698,6 +1710,16 @@ fn pass(
     }
     // The end G-code sees the plate as the start G-code did.
     writer.of_plate(settings);
+    if let Some(run) = runs.first() {
+        let plate: Vec<(usize, [f64; 2])> = (run.nozzles.iter())
+            .map(|(filament, _)| {
+                let own = &settings[*filament];
+                let first = own.nozzle_temperature_initial_layer;
+                (*filament, [first, own.nozzle_temperature])
+            })
+            .collect();
+        writer.tell_nozzles(&plate);
+    }
     writer.beside_tower(plate.own_towers, None);
     if writer
         .even
@@ -2982,6 +3004,11 @@ struct State {
     /// The pressure advance in force where it is an object's own, and the
     /// tool it was set for.
     object_advance: Option<(usize, f64)>,
+    /// The nozzle temperature an object has set of its own inside a layer,
+    /// with the tool it is for.
+    object_heat: Option<(usize, f64)>,
+    /// Whether the layer being written is its object's first.
+    on_bed: bool,
     /// Whose cooling is in force where it is an object's own.
     object_cooling: Option<fans::Cooling>,
     /// The pass being printed, where the layer is one (`shared_pass.rs`).
@@ -3084,7 +3111,7 @@ impl<'a> Writer<'a> {
     /// there, and `T1` may be the other one (GCode.cpp
     /// `temperature_tool_for_filament`).
     fn heater(&self, filament: usize) -> usize {
-        let Some(map) = &self.settings.plate.nozzles else {
+        let Some(map) = &self.all[0].plate.nozzles else {
             return filament;
         };
         let extruder = map.extruder(filament);
@@ -3266,6 +3293,8 @@ impl<'a> Writer<'a> {
             if self.labelling() == Some(Labelling::Bambu)
                 && ((self.state.object_advance.is_some()
                     && self.state.object_advance != self.wanted_advance())
+                    || (self.state.object_heat.is_some()
+                        && self.state.object_heat != self.wanted_heat())
                     || (self.state.object_cooling.is_some()
                         && self.state.object_cooling != self.wanted_cooling()))
             {
@@ -3274,6 +3303,84 @@ impl<'a> Writer<'a> {
             self.start_neutral_block()?;
             self.out.extend_from_slice(start.as_bytes());
         }
+        Ok(())
+    }
+
+    /// Tells the G-code to come of a copy's own nozzle temperatures, and the
+    /// pre-heating of nozzles that wait (GCode.cpp
+    /// `publish_nozzle_temperatures`, `object_temperature_tags`).
+    fn tell_nozzles(&mut self, nozzles: &[(usize, [f64; 2])]) {
+        for (at, names) in [
+            [
+                "nozzle_temperature_initial_layer",
+                "first_layer_temperature",
+            ],
+            ["nozzle_temperature", "temperature"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for name in names {
+                let Some(mut list) = self.variables.list(name).map(<[Value]>::to_vec) else {
+                    continue;
+                };
+                for (filament, own) in nozzles {
+                    if let Some(slot) = list.get_mut(*filament) {
+                        *slot = Value::Int(own[at].round() as i64);
+                    }
+                }
+                self.variables.set_list(name, list);
+            }
+        }
+        if self.all[0].pre_heating.is_some() {
+            for (filament, [_, other]) in nozzles {
+                let mark = pre_heating::temperature_mark(*filament, *other);
+                self.out.extend_from_slice(mark.as_bytes());
+            }
+        }
+    }
+
+    /// Has the printer wait for the nozzle where a copy prints at another
+    /// temperature than the one before it, `last`, or the first copy at
+    /// another than the print started with (GCode.cpp
+    /// `begin_object_temperature_block`).
+    fn wait_for_copy(
+        &mut self,
+        run: &ObjectRun,
+        last: Option<&ObjectRun>,
+        plate: &[PrintSettings],
+    ) -> Result<(), GcodeError> {
+        let tool = self.state.tool;
+        let of = |run: &ObjectRun| (run.nozzles.iter()).find(|(own, _)| *own == tool).copied();
+        let started = plate[tool].nozzle_temperature_initial_layer;
+        let Some((_, [first, _])) = of(run) else {
+            return Ok(());
+        };
+        let (was, left) = match last.and_then(of) {
+            Some((_, [first, other])) => (first, if other > 0.0 { other } else { first }),
+            None => (started, started),
+        };
+        if first == was || first <= 0.0 {
+            return Ok(());
+        }
+        let own = &plate[tool];
+        let extruder = match &own.plate.nozzles {
+            Some(map) => map.extruder(tool),
+            None if own.single_nozzle => 0,
+            None => tool,
+        };
+        let rates = &own.nozzle_rates[usize::from(first >= left)];
+        let rate = (rates.get(extruder).or(rates.last()).copied())
+            .filter(|rate| *rate > 0.0)
+            .unwrap_or(2.0);
+        let seconds = match left > 0.0 {
+            true => ((first - left).abs() / rate).round(),
+            false => 0.0,
+        };
+        writeln!(self.out, "{}{seconds:.0}", edge_time::OBJECT_WAIT)?;
+        let line = self.heat(first, tool, true, "");
+        self.out.extend_from_slice(line.as_bytes());
+        self.spend(seconds);
         Ok(())
     }
 
@@ -3898,21 +4005,58 @@ impl<'a> Writer<'a> {
         (self.settings.object_advance).map(|advance| (self.state.tool, advance))
     }
 
+    /// The nozzle temperature the object being laid has inside the layer
+    /// where it is not the filament's, with the tool it is for (GCode.cpp
+    /// `object_override_wanted_temperature`).
+    fn wanted_heat(&self) -> Option<(usize, f64)> {
+        let [first, other] = self.settings.object_nozzle?;
+        let tool = self.state.tool;
+        let own = match self.state.on_bed || other <= 0.0 || self.in_first_phase(tool) {
+            true => first,
+            false => other,
+        };
+        (own > 0.0 && own != self.temperature(tool, self.state.on_bed)).then_some((tool, own))
+    }
+
+    /// Sets the nozzle back to the filament's temperature after an object's.
+    fn filament_heat(&mut self) {
+        if let Some((tool, _)) = self.state.object_heat.take() {
+            let own = self.temperature(tool, self.state.on_bed);
+            if own > 0.0 {
+                let line = self.heat(own, tool, false, "");
+                self.out.extend_from_slice(line.as_bytes());
+            }
+        }
+    }
+
     /// Sets the pressure advance to the object's own for its next line, or
     /// back to the filament's after it (GCode.cpp
     /// `object_override_visit_state`).
     fn object_state(&mut self) -> io::Result<()> {
         self.object_cooling();
         let wanted = self.wanted_advance();
-        if wanted == self.state.object_advance {
-            return Ok(());
+        if wanted != self.state.object_advance {
+            match wanted {
+                Some((_, advance)) => {
+                    let firmware = self.settings.advance_firmware();
+                    let line = calib::pressure_advance_line(advance, firmware);
+                    self.out.extend_from_slice(line.as_bytes());
+                    self.state.object_advance = wanted;
+                }
+                None => self.filament_advance()?,
+            }
         }
-        let Some((_, advance)) = wanted else {
-            return self.filament_advance();
-        };
-        let line = calib::pressure_advance_line(advance, self.settings.advance_firmware());
-        self.out.extend_from_slice(line.as_bytes());
-        self.state.object_advance = wanted;
+        let wanted = self.wanted_heat();
+        if wanted != self.state.object_heat {
+            match wanted {
+                Some((tool, heat)) => {
+                    let line = self.heat(heat, tool, false, "");
+                    self.out.extend_from_slice(line.as_bytes());
+                    self.state.object_heat = wanted;
+                }
+                None => self.filament_heat(),
+            }
+        }
         Ok(())
     }
 
@@ -3924,6 +4068,7 @@ impl<'a> Writer<'a> {
             let mark = fans::Cooling::of(self.state.tool).mark();
             self.out.extend_from_slice(mark.as_bytes());
         }
+        self.filament_heat();
         self.filament_advance()
     }
 
@@ -4511,6 +4656,18 @@ impl<'a> Writer<'a> {
         self.state.feedrate = 0.0;
         self.state.acceleration = 0.0;
         self.state.travel_acceleration = 0.0;
+        // A Bambu Lab printer of two nozzles is told a copy's own
+        // temperature once more (GCode.cpp `object_temperature_after_change`).
+        let runs = &self.settings.plate.by_object;
+        if self.settings.bambu
+            && self.settings.plate.nozzles.is_some()
+            && self
+                .current_run
+                .is_some_and(|run| !runs[run].nozzles.is_empty())
+        {
+            let line = self.heat(self.temperature(to, self.state.on_bed), to, false, "");
+            self.out.extend_from_slice(line.as_bytes());
+        }
         Ok(swapped)
     }
 
@@ -5084,6 +5241,7 @@ impl<'a> Writer<'a> {
         // object, for everything that goes by the first layers; the
         // print's own count otherwise.
         let own = self.object_layer.map_or(index, |(number, _)| number);
+        self.state.on_bed = own == 0;
         if s.bambu {
             // GCode.cpp `process_layer`: "; Z_HEIGHT: %g" and the height
             // as `%g`, in Bambu Studio's tags.
@@ -5264,6 +5422,7 @@ impl<'a> Writer<'a> {
             && !s.bambu
             && !grid;
         if own == 1 {
+            self.filament_heat();
             for (tool, filament) in self.all.iter().enumerate().filter(|_| kept_hot) {
                 let used = (self.variables.list("is_extruder_used"))
                     .is_some_and(|used| used.get(tool) == Some(&Value::Bool(true)));
@@ -10473,6 +10632,9 @@ impl<'a> Writer<'a> {
                 continue;
             }
             ended = true;
+            if (self.state.object_heat).is_some_and(|(tool, _)| tool == filament) {
+                self.filament_heat();
+            }
             let to = own.nozzle_temperature;
             if (kept_hot || filament == self.state.tool)
                 && to > 0.0

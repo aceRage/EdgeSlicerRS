@@ -9,7 +9,7 @@ use edge_config::{ConfigError, Settings};
 
 use crate::Names;
 
-/// An object with values of its own.
+/// An object of a plate where one at least has values of its own.
 pub(crate) struct Valued {
     pub(crate) name: String,
     /// Its settings over the plate's.
@@ -20,8 +20,8 @@ pub(crate) struct Valued {
     pub(crate) filaments: BTreeSet<usize>,
 }
 
-/// Those of the plate's objects that set something of the kind, or have it
-/// from the plate. `parts` gives the filaments the object at a place prints
+/// The plate's objects where one of them sets something of the kind, or has
+/// it from the plate; none otherwise. `parts` gives the filaments the object at a place prints
 /// in, without its supports.
 pub(crate) fn valued(
     plate: &Settings,
@@ -31,16 +31,14 @@ pub(crate) fn valued(
     let asks = |settings: &Settings| {
         !chosen(settings).is_empty() || edge_config::object_own::degrees(settings) != 0
     };
+    let sets = |own: &crate::OwnObject| own.settings.iter().any(|(key, _)| is_one(key));
+    if !asks(plate) && !objects.iter().any(|(_, own)| own.is_some_and(sets)) {
+        return Ok(Vec::new());
+    }
     let mut all = Vec::new();
     for (at, (name, own)) in objects.iter().enumerate() {
         let theirs = own.map_or(&[][..], |own| &own.settings[..]);
-        if !asks(plate) && !theirs.iter().any(|(key, _)| is_one(key)) {
-            continue;
-        }
         let settings = crate::regions::laid_over(plate, theirs.iter().map(|(k, v)| (k, v)));
-        if !asks(&settings) {
-            continue;
-        }
         let mut filaments: BTreeSet<usize> = parts(at).into_iter().collect();
         let mut named = |key: &str| -> Result<(), ConfigError> {
             let filament = settings.integer(key)?.unwrap_or(0);

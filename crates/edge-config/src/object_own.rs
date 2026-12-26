@@ -89,8 +89,10 @@ pub fn alike(a: &Settings, b: &Settings) -> bool {
             .then_some("0")
             .or(settings.text(FILAMENT));
         let own = chosen(settings);
-        let filament = filament.filter(|_| !own.is_empty() || degrees(settings) != 0);
-        (own, degrees(settings), filament.map(str::trim))
+        let degrees = degrees(settings);
+        let filament = filament.filter(|_| !own.is_empty() || degrees != 0);
+        let inside = (degrees != 0).then(|| settings.text(IN_LAYERS).map(str::trim));
+        (own, degrees, inside, filament.map(str::trim))
     };
     of(a) == of(b)
 }

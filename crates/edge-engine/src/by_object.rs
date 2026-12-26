@@ -425,6 +425,7 @@ impl Split {
                 copy,
                 entries: start..kept.len(),
                 tower: own_tower.map(|at| towers[at].stands()),
+                nozzles: Vec::new(),
             });
         }
         Ok(Self {
