@@ -1554,6 +1554,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         object_filaments,
         quality_notes,
         curved_blocks,
+        contoured: stages.iter().any(|stage| stage.contoured),
         warnings,
         size_notes,
         laying_remarks,

@@ -306,9 +306,9 @@ fn a_file_the_head_would_not_clear_is_refused() {
     let mut warned = steep.to_vec();
     warned.push(("curved_tops_dev_contact_warning_only", "1"));
     let gcode = written(&sliced(&mesh, developer, &warned)).unwrap();
-    let told = gcode.warnings.iter().any(|warning| {
-        matches!(warning, Warning::CurvedTops(said) if said.starts_with("EXPECTED CONTACT"))
-    });
+    let told = gcode.warnings.iter().any(
+        |warning| matches!(warning, Warning::Head(said) if said.starts_with("EXPECTED CONTACT")),
+    );
     assert!(told, "{:?}", gcode.warnings);
 }
 

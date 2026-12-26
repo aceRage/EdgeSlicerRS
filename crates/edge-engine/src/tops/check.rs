@@ -1,8 +1,10 @@
-//! The print head against the finished file, where it has curved layers
-//! (GCode.cpp `check_head_clearance`). A file in which the head would meet
-//! plastic already laid is never given out, unless a developer asked for
-//! just that.
+//! The print head against the finished file, where it has curved layers or
+//! some laid with Z contouring (GCode.cpp `check_head_clearance`). A file
+//! with curved layers in which the head would meet plastic already laid is
+//! never given out, unless a developer asked for just that; of a contoured
+//! one it is said.
 
+use edge_config::Settings;
 use edge_head::Head;
 use edge_head::clearance::OwnValues;
 use edge_head::collision::{Allowed, Curved, Hit, Kind, Move, Report, check as meets};
@@ -22,13 +24,17 @@ const CHORD: f64 = 0.2;
 /// What is said of a file that may be given out, or why it may not be.
 pub(crate) fn check(
     text: &[u8],
+    plate: &Settings,
     blocks: &[Block],
     accepted: &Accepted,
     contoured: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<Warning>, Failure> {
     let Some(first) = blocks.first() else {
-        return Ok(None);
+        return match contoured {
+            true => over_contours(text, plate, cancelled),
+            false => Ok(None),
+        };
     };
     let settings = &first.settings;
     let model = settings.text("printer_model").unwrap_or_default();
@@ -42,7 +48,7 @@ pub(crate) fn check(
     let every = |of: &dyn Fn(&Dev) -> bool| devs.iter().all(|dev| dev.active && of(dev));
     let Some(head) = Head::of(model, OwnValues::read(settings)?) else {
         if every(&|dev| dev.unverified_head) {
-            return Ok(Some(Warning::CurvedTops(format!(
+            return Ok(Some(Warning::Head(format!(
                 "Curved tops (developer override): {names} has a curved top that was NOT checked \
                  for head contacts: there is no print head data for \"{model}\". Do not print it \
                  unattended."
@@ -112,12 +118,64 @@ pub(crate) fn check(
         if let Some(nearest) = said.nearest() {
             out = format!("{out} {nearest}");
         }
-        return Ok(Some(Warning::CurvedTops(out)));
+        return Ok(Some(Warning::Head(out)));
     }
     if every(&|dev| dev.contact_warning_only) {
-        return Ok(Some(Warning::CurvedTops(said.expected())));
+        return Ok(Some(Warning::Head(said.expected())));
     }
     Err(said.refusal().into())
+}
+
+/// Contacts in a file with Z contouring and no curved top.
+fn over_contours(
+    text: &[u8],
+    plate: &Settings,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Warning>, Failure> {
+    let model = plate.text("printer_model").unwrap_or_default();
+    // No printer the head of which is not known is warned of.
+    let Some(head) = Head::of(model, OwnValues::read(plate)?) else {
+        return Ok(None);
+    };
+    let Some(report) = meets(&moves(text), &head, &Allowed::default(), cancelled) else {
+        return match cancelled() {
+            true => Err(Box::new(crate::Cancelled)),
+            false => Ok(None),
+        };
+    };
+    if report.hits == 0 {
+        return Ok(None);
+    }
+    let mut out = format!(
+        "Z contouring: {} moves would bring the print head into material that is already printed, \
+         up to {} mm deep (head model: {}).",
+        report.hits,
+        mm(report.deepest),
+        head.name
+    );
+    if !head.calibrated {
+        out += " The head model is an estimate, not a measurement.";
+    }
+    out += &hits(&report, 3);
+    out += "\nCheck the preview at these positions, raise Z hop, or lower the Z contouring range.";
+    Ok(Some(Warning::Head(out)))
+}
+
+/// The first `most` contacts, a line each.
+fn hits(report: &Report, most: usize) -> String {
+    let line = |hit: &Hit| {
+        format!(
+            "\nLayer {}, X {} Y {} Z {}: {} during {}, {} mm.",
+            hit.layer + 1,
+            mm(hit.at[0]),
+            mm(hit.at[1]),
+            mm(hit.at[2]),
+            hit.part,
+            if hit.extrudes { "extrusion" } else { "travel" },
+            mm(hit.depth)
+        )
+    };
+    report.first.iter().take(most).map(line).collect()
 }
 
 struct Said<'a> {
@@ -174,22 +232,6 @@ impl Said<'_> {
         })
     }
 
-    fn hits(&self, most: usize) -> String {
-        let line = |hit: &Hit| {
-            format!(
-                "\nLayer {}, X {} Y {} Z {}: {} during {}, {} mm.",
-                hit.layer + 1,
-                mm(hit.at[0]),
-                mm(hit.at[1]),
-                mm(hit.at[2]),
-                hit.part,
-                if hit.extrudes { "extrusion" } else { "travel" },
-                mm(hit.depth)
-            )
-        };
-        self.report.first.iter().take(most).map(line).collect()
-    }
-
     /// Why the file is not given out.
     fn refusal(&self) -> String {
         let mut out = format!(
@@ -213,7 +255,7 @@ impl Said<'_> {
         if let Some(within) = self.tolerated() {
             out += &format!(" Besides those: {within}");
         }
-        out += &self.hits(3);
+        out += &hits(self.report, 3);
         out + "\nThe G-code was not exported. Turn curved tops off for this object, or lower its \
                maximum angle or its number of curved layers."
     }
@@ -258,7 +300,7 @@ impl Said<'_> {
         if let Some(within) = self.tolerated() {
             out += &format!("\nBesides those: {within}");
         }
-        out += &self.hits(5);
+        out += &hits(self.report, 5);
         if let Some(nearest) = self.nearest() {
             out += &format!("\n{nearest}");
         }

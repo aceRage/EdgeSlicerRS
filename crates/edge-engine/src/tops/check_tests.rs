@@ -70,6 +70,43 @@ fn an_arc_is_followed_round() {
     assert!(whole.len() > 150, "{}", whole.len());
 }
 
+/// A file with Z contouring is gone over as well, and nothing is let
+/// through; contacts there are told, and the file is given out.
+#[test]
+fn contacts_in_a_contoured_file_are_told() {
+    let file = |over: &str| {
+        format!(
+            "M83\nG1 X100 Y100 Z.6\n;LAYER_CHANGE\n;TYPE:Top surface\n;WIDTH:.42\n\
+             G1 X120 Y100 E1\n;LAYER_CHANGE\nG1 X110 Y104 Z{over}\nG1 X110 Y96\n"
+        )
+    };
+    let said = |over: &str, printer: &str, contoured: bool| {
+        let plate = format!(r#"{{"printer_model": "{printer}"}}"#);
+        let plate = Settings::from_json(&plate).unwrap();
+        let file = file(over);
+        let accepted = Accepted::default();
+        let said = check(file.as_bytes(), &plate, &[], &accepted, contoured, &|| {
+            false
+        });
+        said.unwrap().map(|warning| warning.to_string())
+    };
+    let x1c = "Bambu Lab X1 Carbon";
+    let told = said(".3", x1c, true).unwrap();
+    assert!(
+        told.starts_with(
+            "Z contouring: 1 moves would bring the print head into material that is already \
+             printed, up to 0.30 mm deep (head model: Bambu Lab X1 series toolhead). The head \
+             model is an estimate, not a measurement.\nLayer 2, X "
+        ),
+        "{told}"
+    );
+    assert!(told.contains(": nozzle during travel, 0.30 mm.\nCheck the preview at these"));
+    // Clear of it, without Z contouring, or with a head no one knows.
+    assert_eq!(said(".6", x1c, true), None);
+    assert_eq!(said(".3", x1c, false), None);
+    assert_eq!(said(".3", "Some printer", true), None);
+}
+
 /// `FILE=… MODEL=… SLOPE=… cargo test -p edge-engine --lib a_file_by_hand -- --ignored --nocapture`
 #[test]
 #[ignore = "for looking at a file by hand"]

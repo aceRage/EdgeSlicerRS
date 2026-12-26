@@ -363,6 +363,8 @@ pub struct Sliced {
     /// The curved tops among them, and what was accepted of the head they
     /// are laid with (`crate::tops`).
     curved_blocks: Vec<crate::tops::apply::Block>,
+    /// Whether an object is laid with Z contouring.
+    contoured: bool,
     accepted: crate::tops::limits::Accepted,
     pub supports: Vec<Vec<ExtrusionPath>>,
     /// Where on each layer a move to a line of a support's body needs no
@@ -5609,6 +5611,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ),
             None => Vec::new(),
         };
+        let contoured = zaa.zaa.is_some() && bodies.iter().any(|body| !wells.has(at_of(body)));
         // Curved tops: last of all, over what is then there, supports too
         // (Print.cpp `process` runs the step after them).
         let mut contours = contours;
@@ -5824,6 +5827,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let ground = slabs.ground(&outlines)?;
         let stage = ObjectStage {
             curved_blocks: curved_block.into_iter().collect(),
+            contoured,
             found,
             open: open_in,
             planes,
@@ -5913,6 +5917,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         mut contours,
         curved_blocks,
+        contoured,
         supports,
         support_islands,
         hanging,
@@ -9304,6 +9309,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         shelter,
         contours,
         curved_blocks,
+        contoured,
         accepted,
         supports,
         support_islands,
@@ -9448,6 +9454,8 @@ pub(crate) struct ObjectStage {
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
     /// The curved tops laid, for the check of the finished file.
     pub(crate) curved_blocks: Vec<crate::tops::apply::Block>,
+    /// Whether an object is laid with Z contouring.
+    pub(crate) contoured: bool,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
     pub(crate) support_islands: Vec<Vec<ExPolygon>>,
     pub(crate) hanging: Vec<edge_support::Hanging>,
@@ -10311,11 +10319,14 @@ impl Sliced {
         let softened = crate::plate_warnings::softened(&self.settings, &self.used, &text, names);
         let vibrates = summary.vibrates.patterns().next().is_some();
         // Never a file in which the head would meet what is printed.
-        let zaa = edge_contour::ZaaSettings::read(&self.settings)?
-            .zaa
-            .is_some();
-        let headroom =
-            crate::tops::check::check(&text, &self.curved_blocks, &self.accepted, zaa, &|| false)?;
+        let headroom = crate::tops::check::check(
+            &text,
+            &self.settings,
+            &self.curved_blocks,
+            &self.accepted,
+            self.contoured,
+            &|| false,
+        )?;
         Ok(Gcode {
             warnings: (softened.into_iter())
                 .chain(headroom)
