@@ -1416,7 +1416,16 @@ fn normal(
     claims: &Claims,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let (slices, settings, layer_height) = (job.slices, job.settings, job.layer_height);
-    let (gap_above, gap_below) = (job.gap_above, job.gap_below);
+    // Where air was asked for a whole layer of it is left at least, however thin
+    // a part of a layer it is: a support that touches the part doesn't come
+    // off (SupportMaterial.cpp `sync_gap_with_object_layer`, which ends one
+    // layer under what is held up at the nearest). What is trimmed around the
+    // part goes by the gap in the nearest whole layers, as there.
+    let gap_above = match settings.top_z_distance > 0.0 {
+        true => job.gap_above.max(1),
+        false => job.gap_above,
+    };
+    let gap_below = job.gap_below;
     let count = slices.len();
     let height_of = |index: usize| job.height_of(index);
     let flow = settings.flow(layer_height, false)?;

@@ -2570,7 +2570,8 @@ Known gap: typed settings (values are text until a stage needs them).
     layers over and under them, walls and, in the wide columns
     `tree_hybrid` puts under big overhangs, a fill. A hole in them goes on
     down so that its walls stand on walls; what of it lies in a notch of the
-    outline is left empty (2026-12-25). The gap over them is
+    outline is left empty (2026-12-25). A dense layer made as large as the
+    hole it lies in stays clear of what else stands in there (2026-12-26). The gap over them is
     as many whole layers as `support_top_z_distance` takes: two at 0.12 mm
     layers and three at 0.08 for the 0.2 mm of the presets. The one under
     them, over what of the part they stand on, is the nearest number of
@@ -4305,7 +4306,9 @@ The filaments of a copy's layers go in the order the reference works out for
 that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
 first copy begins with the one whose smallest piece of that copy is largest,
 each after it with the one in hand, and above the first layer they go in the
-order that costs least.
+order that costs least. Not as there where the first copy ends in the other
+of two filaments than planned, or stands on a raft whose filament is open: the
+reference then changes once for nothing (2026-12-26).
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode
@@ -4678,7 +4681,10 @@ on 11 now (102 and 7 on the U1).
 Normal supports are laid as the reference lays them but for some of its
 slips (body stops a layer low beside a contact with no dense part, layers
 are left out under a part that starts in mid-air, and what hangs one layer
-over the bed gets its support beside it instead of under it). Tree supports
+over the bed gets its support beside it instead of under it). The air over
+them is the nearest number of whole layers, and one where
+`support_top_z_distance` is less than half a layer but not 0, as 0.2 mm in
+0.5 mm layers (2026-12-26). Tree supports
 are a port of the reference's organic trees and of its older styles, read
 against them line by line on 2026-12-25.
 What still differs in the older ones: on a raft the body under their
