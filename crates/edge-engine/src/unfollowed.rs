@@ -253,6 +253,47 @@ fn leveling_note(settings: &Settings) -> Option<String> {
     ))
 }
 
+/// The patterns the reference offers for what is inside a wide stabilizer
+/// (PrintConfig.cpp `stabilizer_infill_pattern`), which are those laid.
+const STABILIZER_FILLS: [&str; 4] = ["rectilinear", "grid", "honeycomb", "gyroid"];
+
+/// Side stabilizers of an object of the plate (each given by the settings it
+/// has of its own) that are to be filled with another pattern than the
+/// reference offers for them. A file may name any (the reference reads this
+/// setting by the names of all its patterns, and lays some of them).
+pub(crate) fn stabilizer_notes<'a>(
+    settings: &Settings,
+    objects: impl Iterator<Item = &'a [(String, String)]>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for own in objects {
+        let text = |key: &str| {
+            let own = own.iter().rfind(|(name, _)| name == key);
+            own.map(|(_, value)| value.as_str())
+                .or_else(|| match settings.unnoted(key)? {
+                    Value::One(text) => Some(text.as_str()),
+                    Value::Many(entries) => entries.first().map(String::as_str),
+                })
+        };
+        let filled = text("stabilizer_supports").is_some_and(|on| !matches!(on, "off" | "0"))
+            && text("stabilizer_column_shape") != Some("rib")
+            && text("stabilizer_wall_loops").is_some_and(|walls| !alike(walls, "0"))
+            && !(text("stabilizer_infill_density"))
+                .is_some_and(|share| alike(share, "0") || alike(share, "100"));
+        let Some(pattern) = text("stabilizer_infill_pattern").filter(|_| filled) else {
+            continue;
+        };
+        let note = format!(
+            "stabilizer_infill_pattern \"{pattern}\": not a pattern stabilizers are filled with; \
+             straight lines are laid"
+        );
+        if !STABILIZER_FILLS.contains(&pattern) && !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
+}
+
 /// What `consistent_layer_time` does not do on this print (Print.cpp
 /// `validate`).
 fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
@@ -478,6 +519,46 @@ mod tests {
         let fast = r#"{"prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
             "nozzle_diameter": ["0.4", "0.4"]}"#;
         assert!(notes(&Settings::from_json(fast).unwrap(), 2).is_empty());
+    }
+
+    #[test]
+    fn a_pattern_stabilizers_are_not_filled_with_is_said() {
+        let said = |plate: &str, own: &[(&str, &str)]| {
+            let own: Vec<(String, String)> = (own.iter())
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            let settings = Settings::from_json(plate).unwrap();
+            // Two objects alike: said once.
+            stabilizer_notes(&settings, [&own[..], &own[..]].into_iter())
+        };
+        let on = r#"{"stabilizer_supports": "auto", "stabilizer_wall_loops": "1",
+            "stabilizer_infill_pattern": "cubic"}"#;
+        let note = "stabilizer_infill_pattern \"cubic\": not a pattern stabilizers are filled \
+                    with; straight lines are laid";
+        assert_eq!(said(on, &[]), [note]);
+        for quiet in [
+            ("stabilizer_infill_pattern", "gyroid"),
+            ("stabilizer_supports", "off"),
+            // Nothing between the walls, or walls all through.
+            ("stabilizer_infill_density", "0%"),
+            ("stabilizer_infill_density", "100%"),
+            ("stabilizer_wall_loops", "0"),
+            ("stabilizer_column_shape", "rib"),
+        ] {
+            assert!(said(on, &[quiet]).is_empty(), "{quiet:?}");
+        }
+        // Set on the object alone.
+        let own = [
+            ("stabilizer_supports", "manual"),
+            ("stabilizer_wall_loops", "2"),
+            ("stabilizer_infill_pattern", "cubic"),
+        ];
+        assert_eq!(said("{}", &own), [note]);
+        assert!(said("{}", &own[1..]).is_empty());
+        // Every one the reference offers is laid.
+        for pattern in STABILIZER_FILLS {
+            assert!(said(on, &[("stabilizer_infill_pattern", pattern)]).is_empty());
+        }
     }
 
     /// A tool to level the bed with that the printer has not, or that its

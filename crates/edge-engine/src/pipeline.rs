@@ -7839,6 +7839,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    // The plate's own word counts where an object sets nothing itself.
+    let plain = (own.len() < objects.len().max(1)).then_some(&[][..]);
+    order_notes.extend(crate::unfollowed::stabilizer_notes(
+        &settings,
+        (plain.into_iter()).chain(own.iter().map(|object| &object.settings[..])),
+    ));
     order_notes.extend(edge_config::bambu::without_counterpart(
         &settings,
         tools.len(),
