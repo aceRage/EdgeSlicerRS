@@ -79,12 +79,11 @@ struct Walls<'l> {
 }
 
 impl<'l> Share<'l> {
-    fn take(&mut self, path: &'l ExtrusionPath) {
+    /// Puts `path` where its kind is laid; `curved` where it is of a curved
+    /// top, whose walls stay among their fill.
+    fn take(&mut self, path: &'l ExtrusionPath, curved: bool) {
         match path.role {
-            // But for a curved top's, which stay among their fill.
-            Role::OverhangPerimeter | Role::ExternalPerimeter | Role::Perimeter
-                if !path.keeps_way() =>
-            {
+            Role::OverhangPerimeter | Role::ExternalPerimeter | Role::Perimeter if !curved => {
                 if self.walls.is_empty() {
                     self.walls.push(Walls::default());
                 }
@@ -141,8 +140,9 @@ fn share_of<'f, 'l>(
     &mut shares[last].1
 }
 
-/// Shares `entries` out among the islands of the layer's outline.
-fn shared_out<'l>(entries: &[Entry<'l>]) -> Found<'l> {
+/// Shares `entries` out among the islands of the layer's outline; `curved`
+/// says which paths are of a curved top.
+fn shared_out<'l>(entries: &[Entry<'l>], curved: impl Fn(&ExtrusionPath) -> bool) -> Found<'l> {
     let mut found = Found::new();
     for (at, entry) in entries.iter().enumerate() {
         let layer = entry.layer;
@@ -161,7 +161,7 @@ fn shared_out<'l>(entries: &[Entry<'l>]) -> Found<'l> {
                 ..Walls::default()
             });
             for (path, _) in (layer.paths.iter().zip(entry.homes)).filter(|own| *own.1 == island) {
-                share.take(path);
+                share.take(path, curved(path));
             }
         }
         let mut last = None;
@@ -175,7 +175,7 @@ fn shared_out<'l>(entries: &[Entry<'l>]) -> Found<'l> {
             if !path.in_turn {
                 last = path.points.iter().find_map(|point| place(*point));
             }
-            share_of(&mut found, last, at, layer).take(path);
+            share_of(&mut found, last, at, layer).take(path, curved(path));
         }
     }
     found
@@ -191,7 +191,7 @@ impl<'a> Writer<'a> {
         picture: bool,
     ) -> Result<(), GcodeError> {
         let own = self.settings;
-        let mut found = shared_out(entries);
+        let mut found = shared_out(entries, |path| self.is_curved(path));
         let mut laid = Ok(());
         while !found.is_empty() && laid.is_ok() {
             let nearest = self.nearest(
@@ -399,11 +399,16 @@ mod tests {
             holes: Vec::new(),
         }];
         let deep = [wall(2.0, 2.0, 16.0, 2)];
-        // As the pieces come: after the fill, the outer wall's first.
+        // As the pieces come: after the fill, the outer wall's first, each
+        // to be laid the way round its wall goes.
+        let piece = |y: f64, role| ExtrusionPath {
+            part: ExtrusionPath::KEPT_WAY,
+            ..line((y, y), (20.0 - y, y), role)
+        };
         let paths = [
             line((4.0, 10.0), (16.0, 10.0), Role::SparseInfill),
-            line((0.5, 0.5), (19.5, 0.5), Role::ExternalPerimeter),
-            line((1.0, 1.0), (19.0, 1.0), Role::Perimeter),
+            piece(0.5, Role::ExternalPerimeter),
+            piece(1.0, Role::Perimeter),
         ];
         let layer = |z: f64| Layer {
             z,
