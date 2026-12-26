@@ -7074,12 +7074,19 @@ impl<'a> Writer<'a> {
 
     /// What is left of a skirt cut to the reach of the nozzle that lays it:
     /// open lines among the layer's supports, laid as the skirt's loops are
-    /// and in their order (GCode.cpp `generate_skirt`, `skirt_cut`).
+    /// and in their order, those of an object with its own values
+    /// (GCode.cpp `generate_skirt`, `skirt_cut`).
     fn cut_skirt(&mut self, layer: &Layer<'_>) -> io::Result<()> {
         let mut laid = false;
         for line in (layer.support.iter()).filter(|line| line.role == Role::Skirt) {
             self.state.routing.kind = Kind::Outside;
-            self.path(&line.points, line.role, &line.flow, false, false)?;
+            let plate = self.all.first().map(|first| &first.plate);
+            let own = self.round_of(|| Some((plate?.brim_at(line)?, true)));
+            let tool = self.settings;
+            self.settings = own.unwrap_or(tool);
+            let done = self.path(&line.points, line.role, &line.flow, false, false);
+            self.settings = tool;
+            done?;
             laid = true;
         }
         self.state.routing.straight_once |= laid && self.state.first_layer;
