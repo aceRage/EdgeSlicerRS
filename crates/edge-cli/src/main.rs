@@ -943,7 +943,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         paths().map(ExtrusionPath::length_mm).sum::<f64>() / 1e3,
         paths().map(ExtrusionPath::volume_mm3).sum::<f64>() / 1e3,
     );
-    if support.enabled {
+    if support.lays() {
         let lines = || sliced.supports.iter().flatten();
         let dense = lines().filter(|line| line.role == Role::SupportInterface);
         println!(
