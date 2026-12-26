@@ -691,6 +691,31 @@ fn a_value_typed_for_a_size_or_a_flow_reaches_the_print_on_such_a_nozzle() {
     assert!(gcode(&session, id, "opened").contains(" S251 T1"));
 }
 
+/// An excluded bed area that says nothing is refused, and the old one kept.
+#[test]
+fn an_excluded_bed_area_that_crosses_itself_is_not_taken() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let call = |value: &str| {
+        let args = json!({ "project": id, "kind": "printer", "key": "bed_exclude_area",
+            "value": value });
+        session.call("settings_set", &args)
+    };
+    let strip = "0x0,6x0,6x100,0x100";
+    assert_eq!(call(strip).unwrap()["set"]["bed_exclude_area"], strip);
+    let refused = call("0x0,6x0,1x100,6x100").unwrap_err();
+    assert!(
+        refused.starts_with("The excluded bed area is invalid"),
+        "{refused}"
+    );
+    let now = ask(
+        &session,
+        "settings",
+        json!({ "project": id, "kind": "printer" }),
+    );
+    assert_eq!(now["set"]["bed_exclude_area"], strip);
+}
+
 /// The lines that lay plastic or travel.
 fn moves(gcode: &str) -> Vec<String> {
     (gcode.lines())

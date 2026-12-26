@@ -2644,7 +2644,7 @@ impl Session {
                     let outcome = match outcome {
                         Ok(done) => Ok(Arc::new(done)),
                         Err(error) => {
-                            let error = refused(&error);
+                            let error = with_a_way_out(refused(&error));
                             errors.push(match (plate, plates.len()) {
                                 (Some(plate), 2..) => format!("Plate {plate}: {error}"),
                                 _ => error.clone(),
@@ -2702,6 +2702,22 @@ impl Session {
             })
         });
         Ok(json!({ "project": id, "run": run }))
+    }
+}
+
+/// Why a plate was not sliced, with what helps where objects printed one
+/// after the other stand in one another's way (Plater.cpp l.31095, which
+/// says it of every plate printed by object).
+fn with_a_way_out(why: String) -> String {
+    let near = "is too close to others, and collisions may be caused.";
+    match why.contains(near) {
+        true => {
+            let tip = i18n::tr(
+                "Print By Object: \nSuggest to use auto-arrange to avoid collisions when printing.",
+            );
+            format!("{why}\n{}", tip.replace(" \n", " "))
+        }
+        false => why,
     }
 }
 

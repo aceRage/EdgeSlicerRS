@@ -1104,6 +1104,15 @@ impl Session {
                 }
                 Some(value) => {
                     let value = checked(option, value)?;
+                    // Field.cpp, `bed_exclude_area`: one that crosses itself
+                    // or takes no ground would exclude nothing.
+                    if name == "bed_exclude_area"
+                        && !edge_engine::is_valid_excluded(std::slice::from_ref(&value))
+                    {
+                        return Err(tr(
+                            "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon.",
+                        ));
+                    }
                     // The settings that need one another: what the
                     // reference changes with this one, by itself or once
                     // the person has answered (`needs`). A question goes

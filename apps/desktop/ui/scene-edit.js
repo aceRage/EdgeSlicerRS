@@ -663,13 +663,31 @@
     },
 
     // `name` is the step's when it is not its own ("Cut").
-    remove(name) {
+    async remove(name) {
+      const data = this.data();
       if (this.partMode()) {
         const items = this.partItems();
+        // A part of a cut's piece (GUI_ObjectList.cpp `del_from_cut_object`,
+        // which leaves the deleting to a second click).
+        if (items.length && data.objects[items[0].copy.object].cut) {
+          const text = t("This action will break a cut correspondence.\nAfter that model consistency can't be guaranteed.\n\nTo manipulate with solid parts or negative volumes you have to invalidate cut information first.");
+          if (!await confirmBox(t('Delete solid part from object which is a part of cut'), text, t('Delete'), t('Cancel'))) return;
+        }
         if (items.length) this.commit({ op: 'part_delete', object: items[0].objectId, parts: items.map((item) => item.id), name });
         return;
       }
       const ids = [...this.stage.selection()];
+      // A piece of a cut going while another stays (Plater.cpp
+      // `delete_object_from_model`; there also when all of them go).
+      const pieces = (placings) => new Set(placings.map((placing) => data.objects[placing.object].cut_of).filter(Boolean));
+      const stays = data ? data.placings.filter((placing) => !ids.includes(placing.id)) : [];
+      const left = new Set(stays.map((placing) => placing.object));
+      const goes = data ? data.placings.filter((placing) => ids.includes(placing.id) && !left.has(placing.object)) : [];
+      const kept = pieces(stays);
+      if ([...pieces(goes)].some((cut) => kept.has(cut))) {
+        const text = t("You try to delete an object which is a part of a cut object.\nThis action will break a cut correspondence.\nAfter that model consistency can't be guaranteed.");
+        if (!await confirmBox(t('Delete object which is a part of cut object'), text, t('Delete'), t('Cancel'))) return;
+      }
       if (ids.length) this.commit({ op: 'delete', copies: ids, name });
     },
 
@@ -1174,6 +1192,10 @@
       // Delete is not in every system's menu bar (menu.rs).
       if (GL.ears && GL.ears.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.ears.removeChosen()); return; }
       if (GL.measurer && GL.measurer.active() && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) { take(() => GL.measurer.reset()); return; }
+      if (!command && !event.shiftKey && !event.defaultPrevented && (key === 'Delete' || key === 'Backspace')) {
+        if (this.stage.selection().size) take(() => this.remove());
+        return;
+      }
       if (command) {
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
         return;

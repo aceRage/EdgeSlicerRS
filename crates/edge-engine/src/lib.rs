@@ -65,6 +65,7 @@ mod missing_filaments;
 mod mixed;
 mod older_project;
 mod open_outlines;
+pub use excluded::is_valid_excluded;
 pub use mixed::kinds as filament_kinds;
 mod amf;
 mod gltf;

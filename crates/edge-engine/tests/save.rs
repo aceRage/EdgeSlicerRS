@@ -303,6 +303,8 @@ fn what_goes_by_an_objects_place_follows_it_when_one_before_it_is_deleted() {
     let first: Vec<u64> = model.objects()[0].copies().iter().map(|c| c.id()).collect();
     let losses_before = model.save_losses(&Saving::Own);
     model.remove(None, &first).unwrap();
+    // Their cut's number is 0: they are no pieces of one cut.
+    assert!(model.objects().iter().all(|object| !object.is_cut()));
     let file = dir.path().join("fewer.3mf");
     model.save(&file, &Saving::Own, None).unwrap();
     let cut = entry(&file, "Metadata/cut_information.xml");

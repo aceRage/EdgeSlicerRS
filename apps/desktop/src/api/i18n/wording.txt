@@ -14,6 +14,8 @@
 # language until a pin bump brings catalogs that have them.
 # The switch over a filament's pages (settings.js).
 Nozzle size	GUI/Tab.cpp:1806
+# A printer's excluded bed area as it is typed (settings.rs).
+The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon.	GUI/Field.cpp:786
 # What hangs over, in Preview's legend (gl/toolpath.js).
 Supported overhangs	GUI/GCodeViewer.cpp:4802
 Each layer's overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.	GUI/GCodeViewer.cpp:4804
