@@ -307,7 +307,8 @@ fn what_no_wall_gets_to_is_said_without_supports() {
         panic!("{said:?}");
     };
     assert!((440.0..460.0).contains(&area) && !full, "{area}");
-    assert!((from - 12.0).abs() < 0.01, "{from}");
+    // The top of the layer that hangs over.
+    assert!((from - 12.2).abs() < 0.01, "{from}");
     // On the part they get there, and supports do too.
     let on_part = laid(&model, 1, r#""support_fin_walls": "full""#);
     assert!(on_part.said.is_empty(), "{:?}", on_part.said);
