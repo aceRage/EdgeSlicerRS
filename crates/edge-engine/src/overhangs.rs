@@ -89,9 +89,9 @@ fn places(path: &Toolpath) -> Places {
         };
         place.top = place.top.max(step.to[2]);
         for point in [path.moves[at.saturating_sub(1)].to, step.to] {
-            for axis in 0..2 {
-                place.reach[0][axis] = place.reach[0][axis].min(point[axis]);
-                place.reach[1][axis] = place.reach[1][axis].max(point[axis]);
+            let [low, high] = &mut place.reach;
+            for ((low, high), at) in low.iter_mut().zip(high).zip(point) {
+                (*low, *high) = (low.min(at), high.max(at));
             }
         }
     }
