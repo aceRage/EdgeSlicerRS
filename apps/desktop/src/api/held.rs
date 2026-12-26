@@ -203,6 +203,7 @@ impl Session {
         let bed = printer
             .and_then(|printer| bed_of(printer))
             .map(edge_engine::Bed::of);
+        let edge = printer.and_then(|printer| edge_engine::BedEdge::in_settings(printer));
         let height = printer.and_then(|printer| height_of(printer));
         // A preset that is not found is said when slicing.
         let mut held = match self.fitted(id, choices, Some(&file)) {
@@ -210,7 +211,7 @@ impl Session {
             Err(_) => Held::default(),
         };
         for plate in &file.plates {
-            if edit::over_the_edge(&file, bed.as_ref(), height, Some(plate.id)) {
+            if edit::over_the_edge(&file, bed.as_ref(), edge.as_ref(), height, Some(plate.id)) {
                 held.plates.insert(plate.id, tr(edit::OVER_THE_EDGE));
             }
             let strays = file.model.strays(bed.as_ref(), plate.id);

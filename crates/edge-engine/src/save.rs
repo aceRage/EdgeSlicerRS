@@ -62,7 +62,19 @@ const NAMES: [&str; 9] = [
 /// Which nozzle a filament was put on by hand, saved where one was: a
 /// toolchanger's tool, or the side of a printer with two nozzles
 /// (PartPlate.cpp and PresetBundle.cpp keep them with the project).
-const PLACED: [&str; 2] = ["filament_nozzle_assignment", "filament_side_pin"];
+const PLACED: [&str; 4] = [
+    "filament_nozzle_assignment",
+    "filament_side_pin",
+    "filament_rack_nozzle_diameter",
+    "filament_rack_nozzle_slot",
+];
+
+/// The nozzles in each extruder's rack, the project's and the printer's
+/// own, saved where they say something.
+const RACKS: [&str; 2] = [
+    "extruder_rack_nozzle_override",
+    "extruder_rack_nozzle_diameter",
+];
 
 /// The process chosen for each nozzle and what is changed of single
 /// nozzles' processes, saved where there is any (PresetBundle.cpp
@@ -70,16 +82,17 @@ const PLACED: [&str; 2] = ["filament_nozzle_assignment", "filament_side_pin"];
 /// project).
 const PROCESSES: [&str; 2] = ["nozzle_process_presets", crate::nozzle_edits::KEY];
 
-/// Whether `key` is one of [`PLACED`] or [`PROCESSES`] and says something.
+/// Whether `key` is one of [`PLACED`], [`RACKS`] or [`PROCESSES`] and says
+/// something.
 fn is_placed(key: &str, value: &Value) -> bool {
     let Value::Many(items) = value else {
         return false;
     };
-    if PROCESSES.contains(&key) {
+    if PROCESSES.contains(&key) || RACKS.contains(&key) {
         return items.iter().any(|name| !name.trim().is_empty());
     }
     PLACED.contains(&key)
-        && (items.iter()).any(|item| item.trim().parse::<i64>().is_ok_and(|n| n > 0))
+        && (items.iter()).any(|item| item.trim().parse::<f64>().is_ok_and(|n| n > 0.0))
 }
 
 /// Settings settled here, as a project's file holds them: only the

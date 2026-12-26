@@ -36,6 +36,15 @@
 //! only the file's name (`file_name`). A project's text is matched to a
 //! font here by that descriptor's PostScript name, then the face name
 //! with its weight and style, then the file's name.
+//!
+//! A file with several fonts (a collection, `.ttc`). The reference finds
+//! the file by the descriptor and then draws with the font of it that
+//! `collection` numbers, the first without one, whatever face the
+//! descriptor names (`WxFontUtils::create_font_file`, Emboss.cpp's
+//! `font_index`); there the person picks the number by hand
+//! ("Collection"). Here a face is picked by its name, and its number is
+//! written with it, so that the reference draws the same face; and a text
+//! read is drawn with the font its number names, as it was made.
 
 use std::{
     collections::HashMap,
@@ -44,7 +53,7 @@ use std::{
 };
 
 use edge_engine::{
-    PartKind, TextConfiguration, Transform,
+    EmbossBend, PartKind, TextConfiguration, TextVolume, Transform,
     emboss::{self, TextFonts},
 };
 use edge_text::{FaceInfo, Font};
@@ -52,8 +61,19 @@ use serde_json::{Value, json};
 
 use super::{File, Session, edit::push_step, i18n::tr, lock, needed, scene::Stage, text, whole};
 
+mod inline;
+
 /// The calls answered here.
-pub(super) const JSON: [&str; 4] = ["text_fonts", "text_font_preview", "text_part", "text_edit"];
+pub(super) const JSON: [&str; 8] = [
+    "text_fonts",
+    "text_font_preview",
+    "text_part",
+    "text_lines",
+    "text_edit",
+    "text_shapes",
+    "text_insert",
+    "text_box_font",
+];
 
 /// The default text (GLGizmoEmboss.cpp `init_create`).
 const DEFAULT_TEXT: &str = "Embossed text";
@@ -120,6 +140,11 @@ pub(super) struct Fonts {
     /// Fonts read whole, by their place in the list.
     read: HashMap<usize, Arc<Font>>,
     fallback: Option<Option<Arc<Font>>>,
+    /// The library of drawings to put into texts.
+    drawings: Option<Arc<emboss::DrawingLibrary>>,
+    /// The SVGs the person chose for texts since the program was started
+    /// (`m_session_svgs`).
+    own: Vec<inline::Own>,
     /// The surface the last text that follows it was cut from, and what it
     /// was made of: made again only when the other parts or the text's
     /// frame change, not on each keystroke.
@@ -319,8 +344,32 @@ fn descriptor_postscript(descriptor: &str) -> Option<String> {
 
 impl FontList {
     /// The font a project's text was written with, when it is here
-    /// (`get_installed_face_name`, `load_wxFont`).
+    /// (`get_installed_face_name`, `load_wxFont`): the file by its
+    /// descriptor, then the font of it the text's `collection` numbers.
     fn find(&self, config: &TextConfiguration) -> Option<usize> {
+        let at = self.find_described(config)?;
+        let index = config.collection.unwrap_or(0);
+        let path = &self.faces[at].path;
+        let numbered =
+            (self.faces.iter()).position(|face| face.index == index && face.path == *path);
+        // A number the file has no font for, or one that is not listed:
+        // the font the descriptor names.
+        Some(numbered.unwrap_or(at))
+    }
+
+    /// The numbers that tell the faces' files apart, for each face.
+    fn files(&self) -> Vec<usize> {
+        let mut seen: HashMap<&Path, usize> = HashMap::new();
+        (self.faces.iter())
+            .map(|face| {
+                let next = seen.len();
+                *seen.entry(&face.path).or_insert(next)
+            })
+            .collect()
+    }
+
+    /// The face a project's text describes.
+    fn find_described(&self, config: &TextConfiguration) -> Option<usize> {
         if config.descriptor_type == edge_engine::DescriptorType::Mac
             && let Some(postscript) = descriptor_postscript(&config.font_descriptor)
             && let Some(at) = self
@@ -427,7 +476,8 @@ fn configuration(
         _ => edge_engine::VerticalAlign::Center,
     };
     config.per_glyph = style.get("per_glyph").and_then(Value::as_bool) == Some(true);
-    config.collection = None;
+    // The first is written as none (`draw_advanced`).
+    config.collection = (face.index > 0).then_some(face.index);
     config.face_name = Some(face.info.family.clone());
     config.style = face.info.italic.then(|| "italic".to_owned());
     config.weight = wx_weight(face.info.weight).map(str::to_owned);
@@ -445,11 +495,12 @@ fn configuration(
 }
 
 /// A style of the page made from a description, for the panel.
-fn style_of(config: &TextConfiguration, depth: f64, use_surface: bool) -> Value {
+fn style_of(volume: &TextVolume) -> Value {
+    let (config, shape) = (&volume.text, &volume.shape);
     json!({
         "text": config.text,
         "size": config.size_in_mm,
-        "depth": depth,
+        "depth": shape.depth,
         "char_gap": config.char_gap.unwrap_or(0),
         "line_gap": config.line_gap.unwrap_or(0),
         "boldness": config.boldness.unwrap_or(0.0),
@@ -464,10 +515,50 @@ fn style_of(config: &TextConfiguration, depth: f64, use_surface: bool) -> Value 
             edge_engine::VerticalAlign::Center => "middle",
             edge_engine::VerticalAlign::Bottom => "bottom",
         },
+        "inline": inline::shown(config),
         "per_glyph": config.per_glyph,
-        "use_surface": use_surface,
+        "use_surface": shape.use_surface,
+        "curve": shape.bend.as_ref().map(curve_shown),
     })
 }
+
+/// A curve as the page has it: by its angle or its radius, that figure,
+/// "Smile" for "Arch", and "Rigid" for "Bent".
+fn curve_shown(bend: &EmbossBend) -> Value {
+    let (by, amount) = match (bend.radius, bend.angle) {
+        (Some(radius), _) => ("radius", radius),
+        (None, angle) => ("angle", angle.unwrap_or(0.0)),
+    };
+    json!({ "by": by, "amount": amount, "inside": bend.inside, "rigid": bend.rigid })
+}
+
+/// The curve of a style, in the limits of the reference's fields; none for
+/// straight text.
+fn curve_of(style: &Value) -> Result<Option<EmbossBend>, String> {
+    let Some(curve) = style.get("curve").filter(|curve| !curve.is_null()) else {
+        return Ok(None);
+    };
+    let amount = curve
+        .get("amount")
+        .and_then(Value::as_f64)
+        .ok_or("a curve needs its amount")? as f32;
+    let is = |key: &str| curve.get(key).and_then(Value::as_bool) == Some(true);
+    let (angle, radius) = match text(curve, "by") {
+        Some("angle") => (Some(amount.clamp(0.0, 359.0)), None),
+        Some("radius") => (None, Some(amount.clamp(0.1, 10_000.0))),
+        _ => return Err("a curve is by its angle or its radius".to_owned()),
+    };
+    Ok(Some(EmbossBend {
+        angle,
+        radius,
+        inside: is("inside"),
+        rigid: is("rigid"),
+    }))
+}
+
+/// The angle a curve starts with where nothing round is under the text
+/// (`CURVE_DEFAULT_ANGLE`).
+const CURVE_ANGLE: f32 = 120.0;
 
 pub(super) fn kind_of(name: Option<&str>) -> Result<PartKind, String> {
     Ok(match name {
@@ -515,18 +606,25 @@ impl Session {
             "text_fonts" => self.text_fonts(),
             "text_font_preview" => self.text_font_preview(args),
             "text_part" => self.text_part(args),
+            "text_lines" => self.text_lines(args),
             "text_edit" => self.text_edit(args),
+            "text_shapes" => self.text_shapes(args),
+            "text_insert" => self.text_insert(args),
+            "text_box_font" => self.text_box_font(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
 
     /// The reference's `resources/fonts`, beside the profiles.
     fn fonts_dir(&self) -> Option<PathBuf> {
+        self.resources_dir().map(|dir| dir.join("fonts"))
+    }
+
+    /// The reference's resources, which the profiles are read from.
+    fn resources_dir(&self) -> Option<PathBuf> {
         let state = lock(&self.state);
-        state
-            .library
-            .as_ref()
-            .and_then(|library| library.dir().parent().map(|dir| dir.join("fonts")))
+        let library = state.library.as_ref()?;
+        library.dir().parent().map(Path::to_owned)
     }
 
     /// The fonts, found once a run (the reference enumerates the system's
@@ -619,6 +717,7 @@ impl Session {
     /// fonts were left out.
     fn text_fonts(&self) -> Result<Value, String> {
         let list = self.font_list();
+        let files = list.files();
         let mut families: Vec<Value> = Vec::new();
         let mut current: Option<(String, bool)> = None;
         for (at, face) in list.faces.iter().enumerate() {
@@ -635,6 +734,9 @@ impl Session {
             {
                 faces.push(json!({
                     "id": at,
+                    "file": files[at],
+                    "number": face.index,
+                    "full": face.info.full,
                     "style": face.info.style,
                     "weight": face.info.weight,
                     "italic": face.info.italic,
@@ -653,7 +755,7 @@ impl Session {
                 "depth": 1.0,
                 "char_gap": 0, "line_gap": 0, "boldness": 0.0, "skew": 0.0,
                 "horizontal": "center", "vertical": "middle",
-                "per_glyph": false, "use_surface": false,
+                "per_glyph": false, "use_surface": false, "inline": [],
             },
         }))
     }
@@ -726,15 +828,213 @@ impl Session {
         Ok(json!({
             "object": object,
             "part": part,
-            "style": style_of(&volume.text, volume.shape.depth, volume.shape.use_surface),
+            "style": style_of(&volume),
             "face": face,
             "face_name": volume.text.face_name,
             "kind": kind_name(kind),
             "only_part": only_part,
             "angle": -angle.to_degrees(),
             "distance": distance,
-            "not_yet": emboss::not_yet(&volume.text, &volume.shape).map(tr),
+            // Drawings among the letters that nothing is shown for.
+            "lost": inline::lost(&volume.text, &self.drawings()),
         }))
+    }
+
+    /// `text_lines`: what is drawn of a text while the tool is open, as
+    /// lines in the scene, each its two ends in one list of numbers, and
+    /// what is said of its curve. For a text placed letter by letter the
+    /// outlines its lines are laid along (`TextLinesModel`); for a curved
+    /// one its circle and the middle of it (`render_bend_overlay`): in the
+    /// text's plane, with "Use surface" set on the object, or as the letters
+    /// were set out on it.
+    fn text_lines(&self, args: &Value) -> Result<Value, String> {
+        let fail = |error: edge_engine::Failure| error.to_string();
+        let stage = self.stage_of(args)?;
+        let bed = stage.bed();
+        let file = stage.file.as_ref().ok_or("the project has no model")?;
+        let model = &file.model;
+        let (object, part) = (whole(args, "object")?, whole(args, "part")?);
+        let volume = model
+            .text_of(object, part)
+            .map_err(|e| e.to_string())?
+            .ok_or("that part is not text")?;
+        let curve = volume.shape.bend;
+        let at = self.font_list().find(&volume.text);
+        let mut answer = json!({ "lines": [], "curve": null });
+        let (true, Some(at)) = (volume.text.per_glyph || curve.is_some(), at) else {
+            return Ok(answer);
+        };
+        let font = self.font(at)?;
+        let fallback = self.fallback();
+        let drawings = self.drawings();
+        let fonts = TextFonts {
+            font: &font,
+            fallback: fallback.as_deref(),
+            drawings: Some(&drawings),
+        };
+        let frame = model.emboss_frame(object, part).map_err(fail)?;
+        let (scene, _) = model
+            .in_scene(bed.as_ref(), whole(args, "copy")?)
+            .ok_or("there is no such copy")?;
+        let place = frame.then(&scene);
+        let mut ends: Vec<f64> = Vec::new();
+        let mut line = |a: [f64; 3], b: [f64; 3]| {
+            ends.extend(place.apply(a));
+            ends.extend(place.apply(b));
+        };
+        let Some(curve) = curve else {
+            let centers = emboss::line_centers(&font, &volume.text);
+            let lines = model
+                .emboss_lines(object, Some(part), &frame, &centers)
+                .map_err(fail)?;
+            for points in lines.iter().map(|line| line.points().collect::<Vec<_>>()) {
+                for at in 0..points.len() {
+                    line(points[at], points[(at + 1) % points.len()]);
+                }
+            }
+            answer["lines"] = json!(ends);
+            return Ok(answer);
+        };
+        let Some(arc) = emboss::text_arc(fonts, &volume.text, &curve).map_err(fail)? else {
+            return Ok(answer);
+        };
+        let mut said = json!({
+            "radius": arc.radius_mm,
+            "span": arc.angle_deg,
+            "too_long": arc.limited_by_length,
+            "too_tall": arc.limited_by_height,
+        });
+        // Off the surface, so that it is not drawn in it.
+        const LIFT: f64 = 0.1;
+        let lifted = |(p, n): ([f64; 3], [f64; 3])| std::array::from_fn(|i| p[i] + LIFT * n[i]);
+        let only = model.is_only_printed_part(object, part).map_err(fail)?;
+        let radius = arc.radius_mm;
+        let center = [0.0, if arc.inside { radius } else { -radius }];
+        let cross = |radius: f64| (0.08 * radius).clamp(1.0, 5.0);
+        let around = |count: u32| {
+            (0..count).map(move |i| {
+                let (sin, cos) =
+                    (std::f64::consts::TAU * f64::from(i) / f64::from(count)).sin_cos();
+                [center[0] + radius * cos, center[1] + radius * sin]
+            })
+        };
+        if !volume.shape.use_surface || only {
+            let flat = |p: [f64; 2]| [p[0], p[1], LIFT / 2.0];
+            let ring: Vec<_> = around(180).map(flat).collect();
+            for at in 0..ring.len() {
+                line(ring[at], ring[(at + 1) % ring.len()]);
+            }
+            let far = cross(radius);
+            let [x, y] = center;
+            line(flat([x - far, y]), flat([x + far, y]));
+            line(flat([x, y - far]), flat([x, y + far]));
+        } else if volume.text.per_glyph {
+            let surface = self
+                .text_surface(model, object, Some(part), &frame)?
+                .ok_or(emboss::NO_SURFACE)?;
+            let set = emboss::surface_arc(fonts, &volume.text, &curve, &surface).map_err(fail)?;
+            said["surface"] = json!({
+                "radius": set.radius_mm,
+                "span": set.span_deg,
+                "limited": set.limited,
+            });
+            for at in 0..set.circle.len() {
+                let next = set.circle[(at + 1) % set.circle.len()];
+                if let (Some(a), Some(b)) = (set.circle[at], next) {
+                    line(lifted(a), lifted(b));
+                }
+            }
+            let c: [f64; 3] = lifted((set.center, set.normal));
+            let far = cross(set.radius_mm);
+            for way in set.axes() {
+                line(
+                    std::array::from_fn(|i| c[i] - far * way[i]),
+                    std::array::from_fn(|i| c[i] + far * way[i]),
+                );
+            }
+        } else {
+            let mut points: Vec<[f64; 2]> = around(360).collect();
+            points.push(center);
+            let mut on = model
+                .emboss_projected(object, Some(part), &frame, &points)
+                .map_err(fail)?;
+            let middle = on.pop().flatten();
+            // Not where it jumps to another layer of the object.
+            let most = 4.0 * std::f64::consts::TAU * radius / 360.0 + 1.0;
+            for at in 0..on.len() {
+                if let (Some(a), Some(b)) = (on[at], on[(at + 1) % on.len()]) {
+                    let (a, b): ([f64; 3], [f64; 3]) = (lifted(a), lifted(b));
+                    let far: f64 = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum();
+                    if far.sqrt() <= most {
+                        line(a, b);
+                    }
+                }
+            }
+            if let Some(middle) = middle {
+                let ([x, y, z], far): ([f64; 3], f64) = (lifted(middle), cross(radius));
+                line([x - far, y, z], [x + far, y, z]);
+                line([x, y - far, z], [x, y + far, z]);
+            }
+        }
+        answer["lines"] = json!(ends);
+        answer["curve"] = said;
+        Ok(answer)
+    }
+
+    /// The text of `config` made for where it stands: on `frame` in
+    /// `object` (`part` once it is there), `off` mm off the object
+    /// (`create_mesh`, `cut_surface`). Flat, letter by letter, or either cut
+    /// from the surface there.
+    #[allow(clippy::too_many_arguments)]
+    fn text_made(
+        &self,
+        model: &edge_engine::Model,
+        fonts: TextFonts<'_>,
+        config: &TextConfiguration,
+        curve: Option<&EmbossBend>,
+        (depth, kind, use_surface): (f64, PartKind, bool),
+        (object, part): (u64, Option<u64>),
+        frame: &Transform,
+        off: f64,
+    ) -> Result<emboss::NewEmboss, String> {
+        let fail = |error: edge_engine::Failure| tr(&error.to_string());
+        let surface = if use_surface {
+            Some(
+                self.text_surface(model, object, part, frame)?
+                    .ok_or_else(|| tr(emboss::NO_SURFACE))?,
+            )
+        } else {
+            None
+        };
+        let surface = surface.as_deref();
+        // Curved text goes letter by letter only on the surface, never
+        // along an outline of the object.
+        if let Some(curve) = curve {
+            if let (true, Some(surface)) = (config.per_glyph, surface)
+                && emboss::text_arc(fonts, config, curve)
+                    .map_err(fail)?
+                    .is_some()
+            {
+                return emboss::emboss_on_arc(fonts, config, curve, depth, kind, surface)
+                    .map(|(made, _)| made)
+                    .map_err(fail);
+            }
+            return emboss::emboss_bent(fonts, config, Some(curve), depth, kind, surface)
+                .map_err(fail);
+        }
+        if config.per_glyph {
+            let centers = emboss::line_centers(fonts.font, config);
+            let lines = model
+                .emboss_lines(object, part, frame, &centers)
+                .map_err(fail)?;
+            return emboss::emboss_per_glyph(fonts, config, depth, kind, &lines, off, surface)
+                .map_err(fail);
+        }
+        match surface {
+            Some(surface) => emboss::emboss_on_surface(fonts, config, depth, kind, surface),
+            None => emboss::emboss(fonts, config, depth, kind),
+        }
+        .map_err(fail)
     }
 
     /// `text_edit`: adds a text (`op` "add") or makes one again (`op`
@@ -751,9 +1051,11 @@ impl Session {
         let face = list.faces.get(at).ok_or("there is no such font")?.clone();
         let font = self.font(at)?;
         let fallback = self.fallback();
+        let drawings = self.drawings();
         let fonts = TextFonts {
             font: &font,
             fallback: fallback.as_deref(),
+            drawings: Some(&drawings),
         };
         let depth = style
             .get("depth")
@@ -770,7 +1072,10 @@ impl Session {
         let fail = |error: edge_engine::Failure| tr(&error.to_string());
         let (name, part, made) = match op {
             "add" => {
-                let config = configuration(style, &face, None)?;
+                let mut config = configuration(style, &face, None)?;
+                if let Some(table) = style.get("inline") {
+                    config.inline_shapes = self.table_of(&stage, table, &[]);
+                }
                 let mut text = emboss::emboss(fonts, &config, depth, kind).map_err(fail)?;
                 let angle = style
                     .get("angle")
@@ -791,18 +1096,20 @@ impl Session {
                             }
                             _ => None,
                         };
-                        // "Use surface" in the style: cut from the object
-                        // where the text lands; where it lands nowhere or
-                        // the cut gives nothing, flat
+                        // "Use surface" or "Per glyph" in the style: made
+                        // for where the text lands; where it lands nowhere
+                        // or the cut gives nothing, flat
                         // (`CreateVolumesJob::process`).
-                        if use_surface && let Some(hit) = hit {
+                        if (use_surface || config.per_glyph)
+                            && let Some(hit) = hit
+                        {
                             let frame = model
                                 .emboss_frame_on(bed.as_ref(), copy, hit, angle, None)
                                 .map_err(fail)?;
-                            if let Some(surface) =
-                                self.text_surface(&model, object, None, &frame)?
-                                && let Ok(on) =
-                                    emboss::emboss_on_surface(fonts, &config, depth, kind, &surface)
+                            let how = (depth, kind, use_surface);
+                            let at = (object, None);
+                            if let Ok(on) =
+                                self.text_made(&model, fonts, &config, None, how, at, &frame, 0.0)
                             {
                                 text = on;
                             }
@@ -844,14 +1151,113 @@ impl Session {
                 let mut config = configuration(style, &face, Some(&was.text))?;
                 // A style name the page did not change stays.
                 config.style_name = was.text.style_name.clone();
-                if let Some(why) = emboss::not_yet(&config, &was.shape) {
-                    return Err(tr(why));
+                // Nor does the table of drawings a style says nothing of.
+                if let Some(table) = style.get("inline") {
+                    config.inline_shapes = self.table_of(&stage, table, &was.text.inline_shapes);
                 }
                 // "Use surface" is not for the object's only printed part
                 // (`start_update_volume`, `is_the_only_one_part`).
-                let use_surface =
-                    use_surface && !model.is_only_printed_part(object, part).map_err(fail)?;
+                let only = model.is_only_printed_part(object, part).map_err(fail)?;
+                let use_surface = use_surface && !only;
+                // Nor is "Per glyph" (`can_use_per_glyph`).
+                config.per_glyph &= !only;
                 let mut frame = model.emboss_frame(object, part).map_err(fail)?;
+                // A style that says nothing of a curve keeps it.
+                let mut curve = match style.get("curve") {
+                    Some(_) => curve_of(style)?,
+                    None => was.shape.bend,
+                };
+                let standing = args.get("copy").and_then(Value::as_u64);
+                if args.get("curve_on").and_then(Value::as_bool) == Some(true) {
+                    // "Curve" ticked: along the edge of a round face under
+                    // the text, else by an angle (`draw_curve`).
+                    let inside = curve.is_some_and(|curve| curve.inside);
+                    let off = match standing {
+                        Some(copy) => model
+                            .emboss_distance_at(bed.as_ref(), object, part, copy, &frame)
+                            .map_err(fail)?
+                            .unwrap_or(0.0),
+                        None => 0.0,
+                    };
+                    let ground = if only {
+                        emboss::Ground::default()
+                    } else {
+                        (model.emboss_ground(object, Some(part), &frame, off, use_surface))
+                            .map_err(fail)?
+                    };
+                    let tall = emboss::text_reach(fonts, &config).map_err(fail)?;
+                    let radius = ground.circle.zip(tall).map(|((_, radius), [low, high])| {
+                        // Inside the face with a margin.
+                        let out = if inside { -low } else { high };
+                        let margin = (0.05 * radius).clamp(0.5, 2.0);
+                        (radius - out.max(0.0) - margin).max(1.0) as f32
+                    });
+                    let angle = (curve.and_then(|curve| curve.angle))
+                        .filter(|angle| *angle > 0.0)
+                        .unwrap_or(CURVE_ANGLE);
+                    curve = Some(EmbossBend {
+                        angle: radius.is_none().then_some(angle),
+                        radius,
+                        inside,
+                        rigid: curve.is_some_and(|curve| curve.rigid),
+                    });
+                    config.per_glyph = use_surface;
+                }
+                config.per_glyph &= curve.is_none() || use_surface;
+                // "Centre arc on object".
+                let centred = args.get("curve_center").and_then(Value::as_bool) == Some(true);
+                if let (true, false, Some(curve)) = (centred, only, &curve) {
+                    let off = match standing {
+                        Some(copy) => model
+                            .emboss_distance_at(bed.as_ref(), object, part, copy, &frame)
+                            .map_err(fail)?
+                            .unwrap_or(0.0),
+                        None => 0.0,
+                    };
+                    let ground = model
+                        .emboss_ground(object, Some(part), &frame, off, use_surface)
+                        .map_err(fail)?;
+                    let arc = emboss::text_arc(fonts, &config, curve).map_err(fail)?;
+                    let to = ground.circle.map(|(center, _)| center).or(ground.center);
+                    if let (Some(to), Some(arc)) = (to, arc) {
+                        let radius = arc.radius_mm;
+                        let mut from = [0.0, if arc.inside { radius } else { -radius }];
+                        if config.per_glyph
+                            && let Some(surface) =
+                                self.text_surface(&model, object, Some(part), &frame)?
+                        {
+                            let set = emboss::surface_arc(fonts, &config, curve, &surface)
+                                .map_err(fail)?;
+                            from = [set.center[0], set.center[1]];
+                        }
+                        let by = [to[0] - from[0], to[1] - from[1]];
+                        // On a curved surface back onto it along the
+                        // text's Z, which stays as it is.
+                        let up = if use_surface {
+                            (model.emboss_projected(object, Some(part), &frame, &[by]))
+                                .map_err(fail)?[0]
+                                .map_or(0.0, |(point, _)| point[2])
+                        } else {
+                            0.0
+                        };
+                        frame = emboss::moved_in_frame(&frame, [by[0], by[1], up]);
+                    }
+                }
+                // "Mirror", about the text's own middle: what the
+                // reference's `GLGizmoEmboss::do_mirror` is for, which
+                // nothing there calls (its part menu mirrors the solid as
+                // it is, also here).
+                let flip = match text(args, "mirror") {
+                    Some("x") => Some([-1.0, 1.0]),
+                    Some("y") => Some([1.0, -1.0]),
+                    Some(other) => return Err(format!("there is no mirroring {other}")),
+                    None => None,
+                };
+                if let Some([x, y]) = flip {
+                    let mut mirror = Transform::IDENTITY;
+                    (mirror.rows[0][0], mirror.rows[1][1]) = (x, y);
+                    frame = mirror.then(&frame);
+                }
                 // "Rotation" and "From surface": the part turned about and
                 // moved along its own Z (`do_local_z_rotate`,
                 // `do_local_z_move`).
@@ -879,7 +1285,7 @@ impl Session {
                     && let Some(copy) = args.get("copy").and_then(Value::as_u64)
                 {
                     let now = model
-                        .emboss_distance(bed.as_ref(), object, part, copy)
+                        .emboss_distance_at(bed.as_ref(), object, part, copy, &frame)
                         .map_err(fail)?
                         .unwrap_or(0.0);
                     if (wanted - now).abs() > 1e-9 {
@@ -905,7 +1311,7 @@ impl Session {
                         )
                         .map_err(fail)?;
                 }
-                let text = if use_surface {
+                if use_surface {
                     // Turned on now: the text's origin moved onto the
                     // surface first (`calc_surface_offset`).
                     if !was.shape.use_surface
@@ -915,21 +1321,32 @@ impl Session {
                     {
                         frame = emboss::moved_in_frame(&frame, offset);
                     }
-                    let surface = self
-                        .text_surface(&model, object, Some(part), &frame)?
-                        .ok_or_else(|| tr(emboss::NO_SURFACE))?;
-                    emboss::emboss_on_surface(fonts, &config, depth, kind, &surface)
+                }
+                // Letters set out on the object stand off it by what the
+                // panel shows.
+                let off = match args.get("copy").and_then(Value::as_u64) {
+                    Some(copy) if config.per_glyph && !use_surface => model
+                        .emboss_distance_at(bed.as_ref(), object, part, copy, &frame)
                         .map_err(fail)?
-                } else {
-                    let mut text = emboss::emboss(fonts, &config, depth, kind).map_err(fail)?;
-                    text.volume.shape_mut().bend = None;
-                    text
+                        .unwrap_or(0.0),
+                    _ => 0.0,
                 };
+                let how = (depth, kind, use_surface);
+                let at = (object, Some(part));
+                let text =
+                    self.text_made(&model, fonts, &config, curve.as_ref(), how, at, &frame, off)?;
                 let kind = args.get("kind").map(|_| kind);
                 model
                     .set_emboss(bed.as_ref(), object, part, text, Some(frame), kind)
                     .map_err(fail)?;
-                ("Emboss attribute change", Some(part), None)
+                let name = if flip.is_some() {
+                    "Set Mirror"
+                } else if centred {
+                    "Centre arc on object"
+                } else {
+                    "Emboss attribute change"
+                };
+                (name, Some(part), None)
             }
             other => return Err(format!("there is no text edit {other}")),
         };

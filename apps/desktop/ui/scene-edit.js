@@ -1643,6 +1643,7 @@
         grab.said = `${round(ratio * 100, 1)}%`;
       }
       this.showMoving(grab.starts.map((start) => start.copy));
+      if (GL.clearances && !this.partMode()) GL.clearances.drag(grab.starts.map((start) => start.copy));
       this.showFields(true);
     },
 
@@ -1673,6 +1674,7 @@
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
       if (grab.kind === 'shape') { GL.shaper.drop(grab, done); this.stage.frame(); return; }
+      if (GL.clearances) GL.clearances.still();
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
       if (!done) {
         this.revert(grab);

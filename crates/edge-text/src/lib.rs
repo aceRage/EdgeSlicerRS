@@ -37,11 +37,15 @@ use std::sync::Arc;
 
 use edge_geom::{Coord, ExPolygon, Point2, Polygon};
 
+pub mod bend;
 mod flatten;
 mod heal;
+pub mod inline;
 mod pairs;
 mod scan;
+pub mod shown;
 
+pub use bend::Laid;
 pub use heal::{heal, heal_polygons};
 pub use pairs::{crossings_within, near_within};
 pub use scan::{ScannedFace, scan_file};
@@ -406,20 +410,25 @@ impl<'a> Typesetter<'a> {
             glyph.advance += Coord::from(gap);
         }
         glyph.advance = to_shape_units(glyph.advance as f64);
-        if glyph.shape.is_empty() {
+        self.styled(&mut glyph.shape)
+    }
+
+    /// An outline grown by the boldness and skewed.
+    fn styled(&self, shape: &mut Vec<ExPolygon>) -> Result<(), TextError> {
+        let prop = &self.prop;
+        if shape.is_empty() {
             return Ok(());
         }
         if let Some(boldness) = prop.boldness {
             // A float in the reference, handed to Clipper as a double;
             // here a whole shape unit (a millionth of the em).
             let delta = (f64::from(boldness) / SHAPE_SCALE / f64::from(prop.size_in_mm)) as f32;
-            let grown =
-                edge_clip::offset(&glyph.shape, delta.round() as Coord, edge_clip::Join::MITER)?;
-            glyph.shape = edge_clip::union_ex(&grown)?;
+            let grown = edge_clip::offset(shape, delta.round() as Coord, edge_clip::Join::MITER)?;
+            *shape = edge_clip::union_ex(&grown)?;
         }
         if let Some(skew) = prop.skew {
             let ratio = f64::from(skew);
-            for region in &mut glyph.shape {
+            for region in shape.iter_mut() {
                 for ring in std::iter::once(&mut region.contour).chain(&mut region.holes) {
                     for p in &mut ring.points {
                         p.x += (p.y as f64 * ratio).round() as Coord;
@@ -430,11 +439,8 @@ impl<'a> Typesetter<'a> {
         Ok(())
     }
 
-    /// The line height in shape units (`get_line_height`).
     fn line_height(&self) -> Coord {
-        let f = self.font;
-        let gap = self.prop.line_gap.unwrap_or(0);
-        to_shape_units(f64::from(f.ascent - f.descent + f.line_gap + gap))
+        line_height(self.font, &self.prop)
     }
 
     /// `text` as shapes in shape units (Emboss.cpp `text2shapes`): its
@@ -442,49 +448,54 @@ impl<'a> Typesetter<'a> {
     /// and shrunk back, and healed.
     pub fn shapes(&mut self, text: &str) -> Result<Vec<ExPolygon>, TextError> {
         let letters = self.letters(text)?;
+        let letters: Vec<Vec<ExPolygon>> = letters.into_iter().map(|one| one.shape).collect();
         Ok(union_with_delta(&letters, to_shape_units(1.0), 10)?.0)
     }
 
     /// Each character's shapes, laid out and aligned (`text2vshapes`): one
     /// entry for every character, a new line or a character no font has
-    /// an empty one.
-    pub fn letters(&mut self, text: &str) -> Result<Vec<Vec<ExPolygon>>, TextError> {
+    /// an empty one; with it the room it takes along its line.
+    pub fn letters(&mut self, text: &str) -> Result<Vec<Laid>, TextError> {
         let chars: Vec<char> = text.chars().collect();
         let mut cursor = Point2::default();
         let mut result = Vec::with_capacity(chars.len());
         for &ch in &chars {
+            let from = cursor.x;
+            let mut shape = Vec::new();
             match ch {
                 '\n' => {
                     cursor.x = 0;
                     cursor.y -= self.line_height();
-                    result.push(Vec::new());
                 }
                 '\t' => {
                     // "'\t' = 4*space => same as imgui"
                     if let Some(space) = self.glyph(' ')? {
                         cursor.x += 4 * space.advance;
                     }
-                    result.push(Vec::new());
                 }
-                '\r' => result.push(Vec::new()),
-                _ => match self.glyph(ch)? {
-                    Some(glyph) => {
-                        let shift = cursor;
-                        let mut shape = glyph.shape.clone();
-                        cursor.x += glyph.advance;
-                        translate(&mut shape, shift);
-                        result.push(shape);
+                '\r' => {}
+                _ => {
+                    if let Some(glyph) = self.glyph(ch)? {
+                        shape = glyph.shape.clone();
+                        let advance = glyph.advance;
+                        translate(&mut shape, cursor);
+                        cursor.x += advance;
                     }
-                    None => result.push(Vec::new()),
-                },
+                }
             }
+            let ends_line = ch == '\n';
+            result.push(Laid {
+                shape,
+                advance: (!ends_line && cursor.x > from).then_some([from as f64, cursor.x as f64]),
+                ends_line,
+            });
         }
         self.align(&mut result, &chars);
         Ok(result)
     }
 
     /// Emboss.cpp `align_shape`.
-    fn align(&self, shapes: &mut [Vec<ExPolygon>], chars: &[char]) {
+    fn align(&self, letters: &mut [Laid], chars: &[char]) {
         let lines = if chars.is_empty() {
             0
         } else {
@@ -493,32 +504,21 @@ impl<'a> Typesetter<'a> {
         if lines == 0 {
             return;
         }
-        // `get_align_y_offset`: into a float, then an int.
-        let line_height = self.line_height();
-        let ascent = to_shape_units(f64::from(self.font.ascent));
-        // `ASCENT_CENTER`, a third of the ascent.
-        let line_center = (ascent as f64 * (1.0 / 3.0)).round() as f32;
-        let y = match self.prop.vertical {
-            VerticalAlign::Bottom => (line_height * (lines as Coord - 1)) as f32,
-            VerticalAlign::Top => -ascent as f32,
-            VerticalAlign::Center => {
-                (f64::from(-line_center) + (line_height * (lines as Coord - 1)) as f64 / 2.0) as f32
-            }
-        } as Coord;
+        let y = align_y(self.font, &self.prop, lines) as Coord;
         if self.prop.horizontal == HorizontalAlign::Left {
-            for shape in shapes.iter_mut() {
-                translate(shape, Point2 { x: 0, y });
+            for letter in letters.iter_mut() {
+                translate(&mut letter.shape, Point2 { x: 0, y });
             }
             return;
         }
         // An empty box is the reference's default one, at the origin.
         let empty = (Point2::default(), Point2::default());
-        let (lo, hi) = extents(shapes.iter().flatten()).unwrap_or(empty);
+        let (lo, hi) = extents(letters.iter().flat_map(|letter| &letter.shape)).unwrap_or(empty);
         let line_box = |from: usize| {
             extents(
                 (from..chars.len())
                     .take_while(|at| chars[*at] != '\n')
-                    .flat_map(|at| &shapes[at]),
+                    .flat_map(|at| &letters[at].shape),
             )
             .unwrap_or(empty)
         };
@@ -542,12 +542,45 @@ impl<'a> Typesetter<'a> {
                 }
             })
             .collect();
-        for (shape, x) in shapes.iter_mut().zip(offsets) {
+        for (letter, x) in letters.iter_mut().zip(offsets) {
             if let Some(x) = x {
-                translate(shape, Point2 { x, y });
+                translate(&mut letter.shape, Point2 { x, y });
+                for end in letter.advance.iter_mut().flatten() {
+                    *end += x as f64;
+                }
             }
         }
     }
+}
+
+/// The line height in shape units (`get_line_height`).
+fn line_height(font: &Font, prop: &FontProp) -> Coord {
+    let gap = prop.line_gap.unwrap_or(0);
+    to_shape_units(f64::from(font.ascent - font.descent + font.line_gap + gap))
+}
+
+/// How far the first of `lines` base lines is over the text's origin, in
+/// shape units (`get_align_y_offset`).
+fn align_y(font: &Font, prop: &FontProp, lines: usize) -> f32 {
+    let down = (line_height(font, prop) * (lines as Coord - 1)) as f64;
+    let ascent = to_shape_units(f64::from(font.ascent));
+    // `ASCENT_CENTER`, a third of the ascent.
+    let line_center = (ascent as f64 * (1.0 / 3.0)).round() as f32;
+    match prop.vertical {
+        VerticalAlign::Bottom => down as f32,
+        VerticalAlign::Top => -ascent as f32,
+        VerticalAlign::Center => (f64::from(-line_center) + down / 2.0) as f32,
+    }
+}
+
+/// Where the middle of each of `lines` lines of letters is along the
+/// text's Y, in mm: a third of the size over its base line (TextLines.cpp
+/// `TextLinesModel::init`).
+pub fn line_centers(font: &Font, prop: &FontProp, lines: usize) -> Vec<f64> {
+    let scale = shape_scale(font, prop);
+    let first = f64::from(prop.size_in_mm) / 3.0 + scale * f64::from(align_y(font, prop, lines));
+    let down = line_height(font, prop) as f64 * scale;
+    (0..lines).map(|at| first - at as f64 * down).collect()
 }
 
 /// Letters united into one shape (Emboss.cpp `union_with_delta`): each

@@ -129,6 +129,91 @@ function showPrinterBlock() {
   $('nozzle-tiles').hidden = !several;
   $('nozzle-tiles').replaceChildren(...(several ? fitted.tiles : []).map((tile, index) => nozzleTile(fitted, tile, index)));
   $('nozzles').hidden = !(printer && (variants.length || several));
+  // One nozzle's flow; off where the printer takes no High Flow nozzle.
+  const flow = printer && state.settled.nozzle_flow;
+  $('nozzle-flow-row').hidden = !flow;
+  if (flow) {
+    fill($('nozzle-flow'), flow.flows, flow.flow, flow.flows.map(flowName));
+    $('nozzle-flow').disabled = flow.flows.length < 2;
+  }
+  const racks = several ? fitted.tiles.flatMap((tile, index) => (tile.rack ? [rackRow(fitted, tile, index)] : [])) : [];
+  $('nozzle-racks').hidden = !racks.length;
+  $('nozzle-racks').replaceChildren(...racks);
+}
+
+// What a nozzle's rack holds, "5 x 0.4, 1 x 0.6 mm" (Plater.cpp
+// `update_nozzle_settings`, ToolSlots.cpp `rack_summary`).
+function rackRow(fitted, tile, index) {
+  const counts = new Map();
+  for (const size of tile.rack.sizes) counts.set(size, (counts.get(size) || 0) + 1);
+  const held = [...counts].map(([size, count]) => `${count} x ${size}`).join(', ');
+  const several = fitted.tiles.filter((other) => other.rack).length > 1;
+  const name = several ? `${t('Rack')} ${tile.label}` : t('Rack');
+  const button = el('button', { type: 'button', textContent: held ? t('Edit') : t('Add'),
+    title: t('The nozzle in each rack slot (Printer settings > Extruder: Rack nozzles in this project).') });
+  button.dataset.nozzle = index + 1;
+  button.setAttribute('aria-label', `${button.textContent}: ${name}`);
+  button.addEventListener('click', () => attempt(() => editRack(fitted, tile, index)));
+  return el('div', { className: 'card-row nozzle-rack' },
+    el('span', { textContent: name }),
+    el('span', { className: 'held', textContent: held ? `${held} mm` : t('not set up') }),
+    button);
+}
+
+// The nozzle in each slot of a rack (ExtruderSettingsDialog.cpp). The slots
+// are filled in order: one left empty closes up.
+async function editRack(fitted, tile, index) {
+  const lists = [];
+  const rows = Array.from({ length: Math.max(tile.rack.holds, tile.rack.sizes.length) }, (_, slot) => {
+    const list = el('select', { id: `rack-slot-${slot + 1}` },
+      new Option(t('Empty'), ''), ...fitted.sizes.map((size) => new Option(`${size} mm`, size)));
+    list.value = tile.rack.sizes[slot] || '';
+    lists.push(list);
+    return el('div', { className: 'card-row' }, el('label', { htmlFor: list.id, textContent: fmt(t('Nozzle %d'), slot + 1) }), list);
+  });
+  let side = fmt(t('Toolhead T%d'), index + 1);
+  if (fitted.sides) side = index ? t('Right extruder') : t('Left extruder');
+  const dialog = el('dialog', { id: 'rack-dialog', className: 'rack-dialog' },
+    el('form', { method: 'dialog' },
+      el('h2', { textContent: t('Extruder settings') }),
+      el('h3', { textContent: `${side} (${t('nozzle rack')})` }),
+      ...rows,
+      el('p', { className: 'np-note', textContent: 'Every nozzle of the rack has the flow of its extruder.' }),
+      el('div', { className: 'row end' },
+        el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') }),
+        el('button', { type: 'submit', value: 'cancel', textContent: t('Cancel') }))));
+  document.body.append(dialog);
+  for (const list of lists) listbox(list);
+  try {
+    for (;;) {
+      dialog.returnValue = 'cancel';
+      const answered = new Promise((resolve) => { dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true }); });
+      dialog.showModal();
+      if (!(await answered)) return;
+      const sizes = lists.map((list) => list.value).filter(Boolean);
+      if (!sizes.length) {
+        await confirmBox(t('Extruder settings'), `${tile.name}: an extruder needs a nozzle`, t('OK'), '');
+        continue;
+      }
+      // Filaments pinned to a size or a slot that goes.
+      const gone = fitted.pins.map((pin, at) => at + 1).filter((filament) => {
+        const pin = fitted.pins[filament - 1];
+        return fitted.by_hand[filament - 1] === index + 1
+          && ((pin.slot && pin.slot > sizes.length) || (pin.size && !sizes.includes(pin.size)));
+      });
+      if (gone.length && !(await confirmBox(t('Extruder settings'),
+        fmt(t("Filament %s is pinned to a rack nozzle size or slot that is no longer there. It will print on its side's own nozzle instead."), gone.join(', ')),
+        t('Apply'), t('Keep editing')))) continue;
+      await setNozzle({ nozzle: index + 1, rack: sizes });
+      // Last, as the sidebar is drawn again after each without a wait.
+      for (const filament of gone) await Filaments.edit({ op: 'nozzle', filament, nozzle: index + 1 });
+      const again = $('nozzle-racks').querySelector(`[data-nozzle="${index + 1}"]`);
+      if (again) again.focus();
+      return;
+    }
+  } finally {
+    dialog.remove();
+  }
 }
 
 // What a nozzle's flow is called (ExtruderSettingsDialog.cpp
@@ -707,6 +792,8 @@ function initPrinters() {
   });
   listbox($('nozzle-diameter'), { bare: true });
   $('printer').addEventListener('change', () => attempt(printerPicked));
+  listbox($('nozzle-flow'), { bare: true });
+  $('nozzle-flow').addEventListener('change', () => attempt(() => nozzlesChanged(call('nozzle_set', { project: activeId(), nozzle: 1, flow: $('nozzle-flow').value }))));
   $('nozzle-diameter').addEventListener('change', () => attempt(() => selectPrinter({ variant: $('nozzle-diameter').value })));
   $('printer-settings').addEventListener('click', () => attempt(openPrinterSelection));
   $('pt-search').addEventListener('input', () => { pt.search = $('pt-search').value; ptRender(); });

@@ -46,6 +46,13 @@
    the width of the card, and the diameter. */
 .nozzle-row { flex-wrap: wrap; row-gap: 0; min-height: 0; padding-top: 9px; }
 #nozzle-tiles { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); gap: var(--space-1); padding: 6px 7px 2px 0; }
+.nozzle-rack > :first-child { color: var(--text-2); font-size: var(--size-label); }
+.nozzle-rack .held { flex: 1; min-width: 0; overflow: hidden; color: var(--text-2); font: 600 var(--size-label) var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.nozzle-rack button { flex: none; padding: 3px 10px; font-size: var(--size-label); }
+dialog.rack-dialog { width: 340px; }
+dialog.rack-dialog .card-row { padding-left: 0; }
+dialog.rack-dialog .card-row > label { flex: 1; color: var(--text-2); font-size: var(--size-label); }
+dialog.rack-dialog .card-row > .lb { flex: 0 0 150px; }
 .nozzle-tile {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

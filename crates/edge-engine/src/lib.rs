@@ -26,6 +26,7 @@ mod by_colour;
 mod by_flow;
 mod by_object;
 pub mod calib;
+mod clearances;
 mod clock;
 pub mod compare;
 mod conflicts;
@@ -131,19 +132,25 @@ use std::{error::Error, fmt};
 
 pub use amf::is_amf;
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
+pub use bed_edge::Edge as BedEdge;
 pub use bed_marks::{BedMarks, bed_marks};
 pub use beside::{BesideNotice, Reached};
+pub use clearances::{Clearance, Clearances};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::plate_gcodes;
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
-    CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
-    LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, PreciseSeam, RecipeDrawn,
-    RecipeGroove, RecipeKind, RecipeSheet, TextConfiguration, TextVolume, TextureLayer, Textures,
-    gcode_md5,
+    CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, EmbossBend, InsidePreset,
+    InsideUnread, LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, PreciseSeam,
+    RecipeDrawn, RecipeGroove, RecipeKind, RecipeSheet, TextConfiguration, TextVolume,
+    TextureLayer, Textures, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
+pub use edge_3mf::{
+    InlineAnchor, InlineShape, InlineSource, MAX_INLINE_SHAPES, MAX_INLINE_USES, add_inline,
+    inline_entry_name, inline_from_json, inline_to_json, is_inline_code,
+};
 pub use edge_gcode::{PlannedSeam, Seam};
 pub use edge_mesh::Transform;
 /// Stops a mesh boolean under way (a curved cut's preview).
@@ -175,7 +182,7 @@ pub use model::SettingChange;
 pub use model::clipboard::Copied;
 pub use model::edited;
 pub use model::emboss;
-pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
+pub use model::filament_nozzles::{NozzleChoice, rack_pins, set_nozzles};
 pub use model::file_colours::{ColourGroups, Decoded, Looks, colours_of, covered, coverings_of};
 pub use model::image_fill::{
     ImageFill, ImageFillNow, ImageFillPreview, ImageFilled, Picture, Projecting,
@@ -214,6 +221,7 @@ pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
+pub use rack::{RackPlace, rack_places, rack_text};
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
