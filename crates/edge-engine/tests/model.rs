@@ -64,9 +64,11 @@ fn same(a: &Loaded, b: &Loaded) {
     for (one, other) in a.objects.iter().zip(&b.objects) {
         assert_eq!(bits(one), bits(other));
     }
-    assert_eq!(a.negatives.len(), b.negatives.len());
-    for (one, other) in a.negatives.iter().zip(&b.negatives) {
-        assert_eq!(bits(one), bits(other));
+    assert_eq!(a.parts.len(), b.parts.len());
+    for (one, other) in a.parts.iter().zip(&b.parts) {
+        assert_eq!(bits(&one.surface.parts), bits(&other.surface.parts));
+        assert_eq!(bits(&one.surface.cut), bits(&other.surface.cut));
+        assert_eq!(one.surface.to_cutting, other.surface.to_cutting);
     }
     assert_eq!(a.settings.is_some(), b.settings.is_some());
     assert_eq!(a.plate, b.plate);
@@ -167,7 +169,7 @@ fn a_copy_that_is_moved_slices_where_it_stands_and_only_its_plate_changes() {
     assert_eq!(file.bodies.len(), edited.bodies.len());
     assert_eq!(file.objects.len(), edited.objects.len());
     // What seams are placed by has an entry for each object still.
-    assert_eq!(edited.negatives.len(), edited.objects.len());
+    assert_eq!(edited.parts.len(), edited.objects.len());
     let shifts: Vec<f32> = file
         .objects
         .iter()
