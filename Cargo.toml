@@ -27,6 +27,7 @@ edge-extrusion = { path = "crates/edge-extrusion" }
 edge-fuzzy = { path = "crates/edge-fuzzy" }
 edge-gcode = { path = "crates/edge-gcode" }
 edge-group = { path = "crates/edge-group" }
+edge-head = { path = "crates/edge-head" }
 edge-geom = { path = "crates/edge-geom" }
 edge-mesh = { path = "crates/edge-mesh" }
 edge-infill = { path = "crates/edge-infill" }
@@ -111,6 +112,10 @@ cpp_map = { path = "vendor/cpp_map" }
 # The library itself with quicker long integers, which half of its time goes
 # into (the README in `vendor/boostvoronoi` says what was changed).
 boostvoronoi = { path = "vendor/boostvoronoi" }
+# The clipping library as published cuts the point where two edges cross
+# off toward zero; the reference's Clipper2 rounds it (the README in
+# `vendor/clipper2-rs` says what was changed).
+clipper2-rs = { path = "vendor/clipper2-rs" }
 
 # Light optimisation for this workspace's own code as well: the tests that
 # run whole projects spend their time in it.

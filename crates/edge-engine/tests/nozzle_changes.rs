@@ -372,29 +372,52 @@ fn supports_are_as_wide_as_their_filaments_nozzle_asks() {
     assert!(moves(&kept) == moves(&none));
 }
 
-/// What nothing follows for the plate is not followed for a nozzle either,
-/// and is said of the nozzle; nothing is of one no part prints from, nor of
-/// what is followed.
+/// The parts one nozzle prints are hollow by that nozzle's own settings
+/// (NozzleProcess.cpp `nozzle_region_option_keys` has both), and the others
+/// are not.
 #[test]
-fn what_is_not_followed_for_a_nozzle_is_said() {
+fn a_nozzles_own_settings_make_its_parts_hollow() {
     let dir = tempfile::tempdir().unwrap();
-    let model = two_blocks(dir.path());
-    let (_, notes) = slice(
-        &model,
-        "{}",
-        &[
-            "T2\nhollow_interior = 1\nhollow_shell_thickness = 2\nwall_loops = 4\n\
-             top_color_penetration_layers = 2",
-            "T3\nhollow_interior = 1",
-        ],
-    );
-    assert_eq!(
-        notes,
-        [
-            "hollow_interior: set on nozzle T2, not followed; the print is made as if it were \
-             \"0\""
-        ]
-    );
+    let model = in_two_filaments(dir.path(), |left| {
+        cuboid([left, 120.0, 0.0], [left + 12.0, 132.0, 12.0])
+    });
+    // Lines laid at 6 mm up in the middle 5 mm of a block: nothing but
+    // sparse infill is there, and in a cavity not that.
+    let within = |gcode: &str, left: f64| {
+        let (mut at, mut inside, mut z) = ([0.0f64; 2], 0, 0.0);
+        for line in gcode.lines() {
+            if let Some(height) = line.strip_prefix(";Z:") {
+                z = height.parse().unwrap();
+            }
+            if !(line.starts_with("G1 ") || line.starts_with("G0 ")) {
+                continue;
+            }
+            let word = |axis: char| -> Option<f64> {
+                (line.split_whitespace()).find_map(|word| word.strip_prefix(axis)?.parse().ok())
+            };
+            let to = [word('X').unwrap_or(at[0]), word('Y').unwrap_or(at[1])];
+            let middle = [(at[0] + to[0]) / 2.0, (at[1] + to[1]) / 2.0];
+            if word('E').is_some_and(|e| e > 0.0)
+                && (5.9..6.3).contains(&z)
+                && (middle[0] - left - 6.0).abs() < 2.5
+                && (middle[1] - 126.0).abs() < 2.5
+            {
+                inside += 1;
+            }
+            at = to;
+        }
+        inside
+    };
+    let plain = r#"{"enable_prime_tower": "0"}"#;
+    let hollow = ["T2\nhollow_interior = 1\nhollow_shell_thickness = 2"];
+    let (gcode, notes) = slice(&model, plain, &hollow);
+    assert_eq!(notes, Vec::<String>::new());
+    let (whole, _) = slice(&model, plain, &[]);
+    // Placed on the bed's middle as one, 20 mm apart.
+    let [left, right] = [120.0, 140.0].map(|at| at - 136.0 + 135.0);
+    assert!(within(&whole, left) > 0 && within(&whole, right) > 0);
+    assert_eq!(within(&gcode, left), within(&whole, left));
+    assert_eq!(within(&gcode, right), 0);
 }
 
 /// Changes that say what the plate says already change nothing.
@@ -574,4 +597,91 @@ fn paint_is_as_fast_as_its_own_nozzle_is_told() {
     assert_eq!(fastest(&slow, "T1"), 420.0);
     assert!(fastest(&slow, "T0") > 420.0);
     assert!(fastest(&plain, "T1") > 420.0);
+}
+
+/// Line widths set for one nozzle (`process_nozzle_line_widths`, as older
+/// projects have them) are laid as the same widths changed in its process,
+/// on nozzles of one size and of two.
+#[test]
+fn line_widths_set_for_a_nozzle_are_laid_by_it_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let plain = r#""brim_type": "no_brim", "skirt_loops": "0", "enable_prime_tower": "0""#;
+    let (none, _) = slice(&model, &format!("{{{plain}}}"), &[]);
+    let table = r#""process_nozzle_line_widths":
+        "T2: outer_wall_line_width=0.5 | 0.8: outer_wall_line_width=0.9""#;
+    let (set, notes) = slice(&model, &format!("{{{plain}, {table}}}"), &[]);
+    let (changed, _) = slice(
+        &model,
+        &format!("{{{plain}}}"),
+        &["T2\nouter_wall_line_width = 0.5"],
+    );
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(moves(&set), moves(&changed));
+    assert_ne!(moves(&set), moves(&none));
+    // Listed as the reference lists it, only where it is used.
+    let said = "; process_nozzle_line_widths = ";
+    assert!(set.lines().any(|line| line.starts_with(said)));
+    assert!(!none.contains(said));
+}
+
+/// What a filament is given for a nozzle is printed as if the filament had
+/// it, on that nozzle alone.
+#[test]
+fn a_filament_has_the_values_of_the_nozzle_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let filament = u1().filaments.remove(0).1;
+    let own = |key: &str| filament.texts(key).unwrap()[0].clone();
+    let (heat, flow) = (own("nozzle_temperature"), own("filament_flow_ratio"));
+    let plain = format!(
+        r#"{{"nozzle_temperature": ["{heat}", "231"], "filament_flow_ratio": ["{flow}", "0.8"]}}"#
+    );
+    let (same, _) = slice(&model, &plain, &[]);
+    let (none, _) = slice(&model, "{}", &[]);
+    let of = |own: &str| {
+        let settings = format!(r#"{{"filament_nozzle_variants": ["{own}", "{own}"]}}"#);
+        slice(&model, &settings, &[]).0
+    };
+    let second = of("T2: nozzle_temperature=231, filament_flow_ratio=0.8");
+    assert_eq!(moves(&second), moves(&same));
+    assert_ne!(moves(&second), moves(&none));
+    let third = of("T3: nozzle_temperature=231 | 0.6: filament_flow_ratio=0.8");
+    assert_eq!(moves(&third), moves(&none), "neither is there");
+}
+
+/// Which nozzles the file is for is listed after its settings where they
+/// are of two sizes, or the printer checks them (GCode.cpp
+/// `append_full_config`).
+#[test]
+fn the_nozzles_a_file_is_for_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let listed = |plate: &str| {
+        let overrides = Overrides {
+            settings: Settings::from_json(plate).unwrap(),
+            profiles: Some(reference("resources/profiles")),
+            ..Overrides::default()
+        };
+        let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+        let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+        let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+        (String::from_utf8(gcode.text).unwrap().lines())
+            .find_map(|line| line.strip_prefix("; physical_nozzle_properties = "))
+            .map(str::to_owned)
+    };
+    assert_eq!(listed("{}"), None);
+    let all = |first: &str, second: &str| {
+        Some(format!(
+            "{first}-standard,{second}-standard,0.4-standard,0.4-standard"
+        ))
+    };
+    assert_eq!(
+        listed(r#"{"support_filament_nozzle_mapping": "1"}"#),
+        all("0.4", "0.4")
+    );
+    assert_eq!(
+        listed(r#"{"nozzle_diameter": ["0.4", "0.6", "0.4", "0.4"]}"#),
+        all("0.4", "0.6")
+    );
 }

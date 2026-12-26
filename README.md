@@ -26,6 +26,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-medial` | The centre line of a narrow region and how wide it is along it (wraps boostvoronoi), what part of the plane lies nearest each of a set of edges, the whole Voronoi diagram of a set of edges as plain data, and lines of changing width as extrusions. The same edges give the same diagram on every run and thread: the library's skip list has its levels from a generator each list owns, not from the thread's random numbers (`vendor/cpp_map`). And wherever they lie: all three are swept in coordinates of the edges' own, the whole diagram about the middle of the box round them, which is handed back with it |
 | `crates/edge-adhesion` | Skirt and brim, with the automatic brim width |
 | `crates/edge-contour` | Z contouring: a top surface, its ironing and the walls round it laid at the height of the model's surface under each point, within the layer (a port of the reference's ContourZ.cpp) |
+| `crates/edge-head` | The print head as a body: the nozzle's outline and the boxes of what is round it, by printer, and whether it meets what is already laid (PrintHeadClearance.cpp) |
 | `crates/edge-support` | Supports under overhangs, normal (grid) and tree, with dense tops and feet |
 | `crates/edge-gcode` | Print order, seams, travel, retraction, wipe and lift, cooling, overhangs, and extrusion, written as G-code |
 | `crates/edge-visibility` | How much of a part's outside can be seen from each place on its surface, which is where a seam shows least: points scattered over the mesh, rays cast from each, and the measure at any place taken from the points round it (a port of the visibility measure of the reference's SeamPlacer); and where the parts of an object meet, points on each part's surface that touch another part, which seams are moved to (its `gather_part_joints`) |
@@ -46,6 +47,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_placeholders.py` | Reads the placeholders of custom G-code, what each is, and the comments a G-code may not hold from the reference's source, for the desktop app's "Edit Custom G-code"; run again when the pin moves, after `make_settings_pages.py` and `make_preset_options.py` |
 | `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
+| `tools/make_names.py` | Reads the names every choice setting may have (`support_type`, `seam_position`...) from the reference's source and writes the table `edge-config` knows them by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_odd_plates.py` | Writes plates of odd shapes at random (open, thin, sunk, tiny, touching, mirrored, with modifiers, height ranges and settings of their own) into copies of a project, to compare with the reference on: `OUT_DIR SETTINGS_FROM.3mf FIRST_SEED COUNT`; from seed 1000 on without the kinds the reference is known to get wrong |
@@ -54,6 +56,7 @@ replaces it until output matches on the printers we care about.
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
 | `vendor/cpp_map` | A copy of the `cpp_map` crate (MIT or Apache-2.0), the skip list under the Voronoi library, changed so that a list is the same shape on every run; patched in for the published crate by both workspaces. Its README says what was changed. Not a member of the workspace, and kept in its own formatting |
 | `vendor/boostvoronoi` | A copy of `boostvoronoi` 0.12.1 (Boost Software License), the Voronoi library itself, with quicker sums and products of the long integers it settles close cases with, which was more than half of a diagram's time. The numbers are the same to the last chunk and the diagrams to the last bit. Patched in like `vendor/cpp_map`, and its README says what was changed |
+| `vendor/clipper2-rs` | A copy of `clipper2-rs` 0.3.0 (Boost Software License), the clipping library, changed so that the point where two edges cross is the nearest unit, as the reference's library has it, and not cut off toward zero. Only `edge-clip` uses it. Patched in like `vendor/cpp_map`, and its README says what was changed |
 | `apps/desktop` | The desktop app (Tauri): several projects open at once, each prepared, sliced, looked through layer by layer and exported, in the C++ application's tabs. A workspace of its own |
 
 ## Build and run
@@ -527,6 +530,39 @@ Working:
   done: on a part with colour painted on it, what is added is printed
   in the filament the part is made of. Not read: the option set for one
   part or modifier, as with every setting.
+- Hollow parts (`hollow_interior`, `hollow_shell_thickness`): a part is
+  printed as a shell of even thickness round a cavity that is filled as
+  any inside is (`crates/edge-mesh/src/hollow.rs`,
+  `crates/edge-engine/src/hollow.rs`; in the reference FDMHollowing.cpp
+  and SLA/Hollowing.cpp). The cavity is every point within 2 mm of a
+  point that lies the thickness and 2 mm deep, so its corners are round
+  and what is less deep stays solid. A part that has no such point, or a
+  body of one, is said in the reference's words, with the thickness that
+  would do. The cavity comes out of the part's own outlines before these
+  are shared out among the regions, so its walls, top and bottom layers
+  and supports are made as for any other hole. Whether a part is hollow
+  goes by its own settings, its object's, its lowest height range's or
+  its nozzle's; a modifier's say nothing, as in the reference. The
+  reference finds the cavity with OpenVDB; here it is the exact distance
+  to the triangles, on the same grid of 5.75 points a millimetre (the
+  whole slice of the bunny takes 49 s of processor time with a dev build,
+  155 s in the reference). Against the C++ slicer on the U1, X1 Carbon and
+  Centauri Carbon, plastic C++ / ours in mm³: a 30 mm block with 2 mm
+  3078.7 / 3078.7, a ball with 1.5 mm 933.5 / 933.5, bunny with 2 mm
+  within 0.17%, Voron cube with 2 mm within 0.12%, 3DBenchy with 1.2 mm
+  1.05 to 1.41% more here: its hull is hardly deeper than the 3.2 mm a
+  cavity needs, so a few hundredths in depth move the cavity's edge by
+  tenths, and the cause of those hundredths (3.17 mm there, 3.23 mm
+  here, 3.20 by the rule) is not traced. In 72 random settings with shells of 0.5 to
+  4 mm the mean is 0.27% more here, 61 are within 1% and the farthest is
+  3.8%. Not as the reference, whose shell is thinner than asked in two
+  places: up to 0.3 mm where a leaning wall meets the floor (measured on
+  the printed walls of the Voron cube with 2 mm asked: 1.81 mm at least,
+  1.99 mm here), and 0.01 to 0.03 mm in shells under about 1 mm, which
+  is enough to turn one wall into two. That is all that differs: the Voron
+  cube with 1.3, 1.4 and 1.5 mm takes 2.3, 2.9 and 1.8% more here, and
+  given to both already hollow the same to 0.02%. A layer cut at just the
+  height of the cavity's floor may have it in one and not in the other.
 - Every preset the reference ships resolves. `slice` takes layer heights and
   the closing radius from the command line, a process preset, or where none
   is named the 3MF's own settings. A preset named over a project takes the
@@ -1245,6 +1281,8 @@ Working:
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
+  | curved tops | yes | ignored | ignored | ignored (an object with ranges is refused) |
+  | hollow parts | yes | yes | ignored (as the reference) | yes (the lowest range a part is in) |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
   | dense layers of supports: how many, spacing, pattern, loop, filament, ironing with its flow, spacing and pattern | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
@@ -1806,7 +1844,53 @@ Known gap: typed settings (values are text until a stage needs them).
   is slowed to cool, a contoured move slowed for its height is held to
   the layer's cap like any other line, where the reference slows such
   moves in proportion. With `zaa_enabled` off a file is byte for byte
-  what it was.
+  what it was. The finished file is gone through with the print head's
+  own shape, and moves that would bring it into material already laid are
+  told as a warning, as in the reference; the file is written all the
+  same.
+- Curved tops (`curved_tops_enabled` and what stands under it; off by
+  default and experimental, as in the reference): gentle top surfaces
+  are laid as `curved_tops_layers` whole layers that follow the model,
+  over a body printed that much lower (`crates/edge-engine/src/tops/`; in
+  the reference CurvedTops.cpp and CurvedTopsPaths.cpp). A surface is
+  curved as far as it is no steeper than `curved_tops_max_angle` and rises
+  no more than the head allows; what is left stays flat layers, and the
+  reference's words say how much and why. Lines are concentric,
+  monotonic or one spiral. The head goes down beside plastic already
+  laid, so the feature is as much its refusals as its paths:
+  - The head's shape is known for the reference's printers. Only the
+    X1 Carbon's and the Centauri Carbon's are checked by a curved print;
+    on any other known one (the U1, H2D, X1E) nothing is curved until the
+    risk is accepted: in the app by the reference's own question, asked
+    when "Slice plate" is pressed and kept for that preset and those
+    values; on the command line by `--curved-tops-accept-unverified`. A
+    project cannot accept it. A printer whose head is not known is
+    refused until its measures are entered.
+  - Printed flat, with the reason: more than one object or copy, by
+    object, more than one filament, a raft, supports in reach, spiral
+    vase, Z contouring on the same object, a variable layer height or
+    height ranges, local Z, a skirt over one layer, a top layer under
+    which a negative part lies.
+  - The finished file is gone through move by move with the head's shape
+    against all that is laid by then. A move that would meet it stops the
+    export, with the layer, the place and the depth of the deepest.
+  - `curved_tops_dev_*` move those limits. They act only with
+    `--curved-tops-dev-overrides`; the app leaves them out and says so.
+
+  Against the C++ slicer, plastic C++ / ours in mm³: a domed puck on the
+  X1 Carbon 1410.1 / 1409.9 as a spiral, 1408.2 / 1407.9 concentric,
+  1409.1 / 1409.5 on the U1; the 3DBenchy (its roof) 3726.9 / 3725.2 on
+  the X1 Carbon and 3714.8 / 3716.6 on the Centauri Carbon, and refused by
+  both on the U1 (1229 / 1225 moves into the part). In 51 random cases
+  with curved lines in both (14 shapes, three printers) the plastic of
+  those lines is within 0.24 % and their height 0.0001 mm apart in the
+  mean, 0.0023 mm in the farthest case. Not as the reference, each a
+  mistake there: with its overrides off it lays a block that reaches below
+  the first layer, into the bed (here refused), and a point that lies just
+  on an edge of the mesh is laid at the block's lowest height, a dive of
+  up to 1.4 mm in the middle of a line (here at the surface; in 6 of 72
+  random cases its own check then refuses its file). A ridge narrower than
+  0.01 mm gets no layer of its own.
 - G-code: `slice --gcode out.gcode` orders each layer (skirt and brim,
   each part's brim whole before the next, then island by island: an
   island's walls from the inside out, each beside the last, then the
@@ -2506,7 +2590,7 @@ Known gap: typed settings (values are text until a stage needs them).
     | slim, default | 327 / 327 | 346 / 346 | 345 / 345 |
     | slim, rectilinear | 420 / 420 | 441 / 441 | 437 / 437 |
     | slim, honeycomb | 354 / 354 | 373 / 373 | 366 / 366 |
-    | strong, default | 584 / 585 | 618 / 618 | 587 / 587 |
+    | strong, default | 585 / 585 | 618 / 618 | 587 / 587 |
     | strong, rectilinear | 643 / 643 | 701 / 701 | 660 / 660 |
     | strong, honeycomb | 612 / 612 | 658 / 658 | 630 / 630 |
     | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
@@ -2515,17 +2599,18 @@ Known gap: typed settings (values are text until a stage needs them).
     | hybrid, lightning | 656 / 657 | 697 / 698 | 676 / 678 |
 
     Which neighbour a branch joins hangs on the last nanometre, as tips lie
-    on grids of even steps, and the clipping library here cuts where two
-    edges cross toward zero while the reference's rounds it. So on a part
-    with many tips just as far apart (a cone, a round funnel) branches can
-    join in another order than there: the U1's worst were 3.5 % of an
-    organic tree's filament and 0.4 % of a slim one's. With that one
-    function rounding as well, every organic tip of 54 test slices lay to
-    the nanometre where the reference has it, and that funnel's 316.5 mm
-    of support came to the reference's 302. Of what the reference does by
-    a slip and this engine does not, two show: a branch here is
-    pushed clear of the part below it as well as beside it, and an area
-    is grown in steps no wider than the wall it must not cross.
+    on grids of even steps. The clipping library here rounds where two
+    edges cross, as the reference's does ("Clipping:" below), and with that
+    every organic tip of 54 test slices lay to the nanometre where the
+    reference has it. An outline is still a nanometre off here and there,
+    so on a part with many tips just as far apart (a cone, a round funnel)
+    branches can join in another order than there. Of 1 214 test slices
+    with trees 876 have each kind of support line within 0.5 mm of
+    filament of the reference's, all layers together; 813 had with the
+    library as published. Of what the reference does by a slip and this
+    engine does not, two show: a branch here is pushed clear of the part
+    below it as well as beside it, and an area is grown in steps no wider
+    than the wall it must not cross.
     Lightning's branches come within 0.3 % of the reference's there, and
     with its slips in them mended ("Infill" names them) every layer of them
     is as it is here.
@@ -3618,7 +3703,12 @@ at once, where the reference writes no heating. 2.85 mm filament and
 several filaments printed object by object are refused there. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
-PreCoolingInjector, placed by the file's time); copies printed one after
+PreCoolingInjector, placed by the file's time: planned for the
+reference's own file, 117 of its 119 lines come out the same, one 1 °C
+off (41.9995 °C of cooling for 42) and one a move later; between the two
+files, 1 °C in 2 to 9 of 34 to 47 coolings on four plates, some of it as
+the reference lifts by `z_hop` once more after each change and so cools
+for 0.05 s longer); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
 `group_by_plate_map`), and that map, like one set by hand, is refused
 where it gives a part to a nozzle that cannot reach it (Print.cpp
@@ -3682,11 +3772,19 @@ them it is said. A layer higher than a nozzle that prints it is refused in the
 reference's words. So are, before anything is cut, a value past its
 setting's limits (of the plate, a filament or the printer, and here of an
 object, a part, a modifier or a height range too, which the reference takes
-as it is), the flow ratio 0 of a filament the plate prints, an object higher
+as it is), a kind of G-code neither program writes (`gcode_flavor`
+`smoothie`, `teacup`...), the flow ratio 0 of a filament the plate prints, an object higher
 than the printer prints with its raft and its shrinkage counted in, and a
 line no wider than its layer is thick or more than twice as wide as the
 nozzle that prints it, supports included
-(`crates/edge-engine/src/refusal.rs`). A filament put on another tool of a toolchanger ("Print on nozzle",
+(`crates/edge-engine/src/refusal.rs`). A choice by a name neither program
+knows (a `support_type` `organic(auto)`, from another slicer or a later
+version) is the setting's default, as in the reference, and a note names the
+setting, whose it is, the name and what is used
+(`crates/edge-engine/src/unknown_names.rs`); what a filament sets over its
+printer by such a name is left to the printer, where the reference has the
+default of the printer's setting. Typed on the command line (`--bed-type`,
+`--nozzle-set`) it is refused. A filament put on another tool of a toolchanger ("Print on nozzle",
 `filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
 sliced for that tool, and the G-code names it; the filaments keep the order
 they have by their own numbers, as in the reference; two filaments put on one tool
@@ -3728,7 +3826,25 @@ process for every nozzle, which shares them out, and then as if they were
 put there by hand, to the same G-code. (The reference slices once, with the
 process of the nozzle of each filament's own number, whichever prints it: a
 filament on the 0.4 mm nozzle is laid 0.62 mm wide for the 0.6 beside it.)
-With a rack of nozzles this is not done, and that is said. Two
+With a rack of nozzles this is not done, and that is said. Values for single
+nozzles go the same way (`crates/edge-engine/src/nozzle_values.rs`): a
+filament's own for a nozzle size, a flow or a tool (`filament_nozzle_variants`,
+"0.6: nozzle_temperature=230 | T2: …"; "Values per nozzle" on the filament's
+page, as text), line widths set for one (`process_nozzle_line_widths`, which
+older projects have), and a process with values for each nozzle size or read by
+tool (`print_extruder_nozzle_diameter`, `tool_slot_model`). An entry that
+cannot be used is left out and told of in the reference's words. On 72 random
+plates with two filaments or one (U1, H2D, X1C, Centauri Carbon; nozzles of one
+size and of 0.4 + 0.6) the plastic is as near the reference's as without them
+(0.10 % less on average, 1.7 % at most, all of it solid infill under bridges
+that is there without them too), and so are the speeds of each tool's kinds of
+line (0.25 % in 95 of 100) but for three things: with an automatic map the
+reference takes a filament's values by the map of the slice before, and on a
+printer that reads its process by tool a nozzle beside one with a process of
+its own falls back to the first nozzle's values there, and it holds every
+filament's flow limit against the first filament's flow ratio. A filament on a
+rack nozzle of another size than its extruder's goes by the extruder's values
+of a process split by size, with a note. Two
 flaws of the reference are left out: its window writes the right nozzle's
 speeds where its slice does not read them, and any change moves an H2D's
 right nozzle to the process's speeds for that nozzle, which it does not
@@ -4069,9 +4185,10 @@ end, before / after:
 | cube and `twotone`, H2D | refused (`min_vitrification_temperature`) / refused (two nozzles) | | |
 
 What is left: on the cubes the order of a feature's tag and its `M204`;
-around a tool change, the reference's repeated `G1 Z` lines on the move
-to the tower (its writer's, after a change G-code that leaves the head's
-place unclear; they move nothing), and its wipe before the change at its
+around a tool change, the reference's own `z_hop` on the move to the
+tower, over the 3 mm the change G-code already leaves the head at (`G1
+Z3.6`, twice, where it stands at 3.2: the same lift once more, for 0.05 s
+a change), and its wipe before the change at its
 own speed and length (`G1 E-1.853 F12232.572` there, `E-1.88 F15000`
 here); the tower's own comments on a layer with no change
 (`; CP EMPTY GRID`); on the A1 the fan speeds the cooling
@@ -4508,9 +4625,11 @@ corners that turn inward up to 0.05 µm along their side. That is nothing in
 a print, but decides which points of a round outline are left out when it is
 simplified and so which ends of its sparse lines are joined: a 27 mm cylinder on
 the U1 took 1986.6 mm of filament for its grid against the reference's 1974.5,
-and takes 1974.2 now. What the clipping rounds itself is still a unit
-(nanometre) off here and there: two of that cylinder's 127 layers join a line
-otherwise. The ground round open lines is clipper2-rs's.
+and takes 1974.2 now. Where two edges cross, the crate as published cut the
+point off toward zero; `vendor/clipper2-rs` is a copy that rounds it as the
+reference's does, and of 4 454 random unions, differences and intersections all
+come out the same as the reference's library in every coordinate, where 229 did.
+The ground round open lines is clipper2-rs's.
 A line's width and spacing are counted in whole nanometres as the reference
 counts them, in floats and with what is over dropped (0.42 mm is 419999), and
 the walls are moved in by halves of those. That settles the same ties: with
@@ -4816,6 +4935,12 @@ Normal support lines come as close to the part as the reference's
 (0.54 mm). They put support on the same layers as the reference,
 with the same layers of air above and below. Tree supports are compared
 below.
+
+What hangs so low that the gap set leaves no room under it is not
+supported. The reference leaves it too, but with
+`independent_support_layer_height` off it lays a support on the bed that
+touches it: 11.7 mm of filament on a Centauri Carbon under a plate of 24 by
+24 mm on a foot one layer high, none here.
 
 Under what hangs near the bed the dense layers go down to the bed itself
 (2026-12-24; before, all of the first layer was body). They are as wide

@@ -82,6 +82,7 @@ debug-assertions = false
 [patch.crates-io]
 cpp_map = { path = "../../vendor/cpp_map" }
 boostvoronoi = { path = "../../vendor/boostvoronoi" }
+clipper2-rs = { path = "../../vendor/clipper2-rs" }
 
 [profile.release]
 lto = "thin"

@@ -246,7 +246,9 @@ fn faces_over(
             // except that above the first layer a crack of it narrower
             // than three outer walls is a top, unless it lies within a
             // larger bottom that has room beside it
-            // (PrintObject.cpp `detect_surfaces_type`).
+            // (PrintObject.cpp `detect_surfaces_type`). Not where no tops
+            // are laid: the reference leaves it to them all the same, and
+            // makes sparse fill of them afterwards, over nothing.
             if !top.is_empty() && !bottom.is_empty() {
                 // Piece by piece where there are bottoms of two kinds: what
                 // hangs and what rests on another share meet at an edge, and
@@ -3053,6 +3055,36 @@ mod tests {
         // On the first layer it stays a bottom.
         let first = vec![block(11.0, 0.0, 12.0, 10.0)];
         assert_eq!(share_faces(&first, &first, &shells(3, 3))[0], (0.0, 10.0));
+    }
+
+    /// A slab over a gap of 12 mm with a block on it, from a 3 mm nozzle: what
+    /// of the slab is bare below and above is narrower than three walls. A
+    /// top where tops are laid, in both programs; without them it bridges the
+    /// gap here, and is 10 % fill in the air in the reference (the Ginger G1's
+    /// stock process, `top_shell_layers` 0).
+    #[test]
+    fn a_thin_roof_over_a_gap_is_bridged_where_no_tops_are_laid() {
+        let mut legs = block(0.0, 0.0, 4.0, 12.0);
+        legs.extend(block(16.0, 0.0, 20.0, 12.0));
+        let layers = [
+            legs,
+            block(0.0, 0.0, 20.0, 12.0),
+            block(7.0, 3.0, 13.0, 9.0),
+        ];
+        let laid = |top_layers: usize| {
+            let shells = Shells {
+                outer_width: scaled(3.2),
+                ..shells(top_layers, 3)
+            };
+            let [_, roof, _] = &kinds(&layers, &shells)[..] else {
+                unreachable!()
+            };
+            let of = |kind| -> f64 { roof.iter().filter(|s| s.0 == kind).map(|s| s.1).sum() };
+            (of(Bridge), of(Top))
+        };
+        assert_eq!(laid(0), (144.0, 0.0));
+        assert_eq!(laid(1).0, 0.0);
+        assert!(laid(1).1 > 200.0, "{:?}", laid(1));
     }
 
     #[test]

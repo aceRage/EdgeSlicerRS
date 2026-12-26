@@ -117,7 +117,12 @@ impl Writer<'_> {
     /// supports are.
     pub(crate) fn lies_on(&mut self, layer: &Layer<'_>) {
         (self.lain_on, self.held_by) = ((address(layer.below), None), None);
-        self.below = self.beneath(layer.below);
+        self.below = match layer.held_by {
+            // A part that starts on supports, or in the air: nothing on the
+            // layer beneath, and all of it hangs.
+            Some([]) if layer.below.is_empty() => Some(Below::nothing(self.reach_beneath())),
+            _ => self.beneath(layer.below),
+        };
         self.rests_on(layer);
         self.ground = (layer.landing)
             .filter(|_| self.below.is_some())
@@ -203,7 +208,7 @@ impl Writer<'_> {
         };
         self.retract(false)?;
         self.flush_labels()?;
-        self.pass_height(pass.safe)?;
+        self.straight_to(pass.safe)?;
         self.pass_over(pass.safe);
         Ok(())
     }
@@ -276,17 +281,17 @@ impl Writer<'_> {
         self.state.pending_lift = None;
         self.state.wipe_path.clear();
         self.state.routing.passed();
-        self.pass_height(safe)?;
+        self.straight_to(safe)?;
         let length = self.state.position.map_or(0.0, |from| distance(from, to));
         if self.state.position != Some(to) {
             self.go(to, None, self.travel_speed(), length)?;
         }
-        self.pass_height(target)?;
+        self.straight_to(target)?;
         Ok(true)
     }
 
     /// Straight up or down to `z`.
-    fn pass_height(&mut self, z: f64) -> io::Result<()> {
+    pub(crate) fn straight_to(&mut self, z: f64) -> io::Result<()> {
         if self.state.height == Some(z) {
             return Ok(());
         }

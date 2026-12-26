@@ -365,3 +365,151 @@ fn a_contoured_line_keeps_to_the_flow_fitted_to_it() {
     assert_ne!(capped, written(&settings(), true));
     assert_eq!(fitted, capped);
 }
+
+/// The second layer's line as three of a curved top's, from 1 mm under the
+/// layer's top up to it, the last two end to end.
+fn curved(settings: &PrintSettings) -> String {
+    let lines = [
+        [(0.0, 0.0), (4.0, 0.0)],
+        [(4.0, 3.0), (2.0, 3.0)],
+        [(2.0, 3.0), (0.0, 3.0)],
+    ];
+    let of = |line: &[(f64, f64); 2]| ExtrusionPath {
+        points: line.iter().map(|(x, y)| mm(*x, *y)).collect(),
+        role: Role::SolidInfill,
+        flow: Flow::new(0.42, 0.2, 0.4).unwrap(),
+        in_turn: line[0].1 > 0.0,
+        part: 1 | ExtrusionPath::KEPT_WAY,
+    };
+    let paths: Vec<ExtrusionPath> = lines.iter().map(of).collect();
+    let height = |x: f64| (0.25 * x - 1.0) as f32;
+    let profiles = LayerProfiles {
+        loops: Vec::new(),
+        paths: (paths.iter().enumerate())
+            .map(|(index, path)| {
+                let x = |p: &Point2| edge_geom::unscaled(p.x);
+                let own = edge_contour::Curved {
+                    flow: path
+                        .points
+                        .iter()
+                        .map(|p| if x(p) < 3.0 { 2.0 } else { 1.0 })
+                        .collect(),
+                    safe: 1.0,
+                    speed: 40.0,
+                    wipe_speed: 30.0,
+                    last: index + 1 == lines.len(),
+                    comment: if index == 0 {
+                        "; the block begins\n".to_owned()
+                    } else {
+                        String::new()
+                    },
+                };
+                let heights = path.points.iter().map(|p| height(x(p))).collect();
+                Some(Arc::new(Profile::curved(path.points.clone(), heights, own)))
+            })
+            .collect(),
+    };
+    let first = [of(&lines[0])];
+    let (low, high) = (
+        Layer {
+            paths: &first,
+            ..Layer::empty(0.2, 0.2)
+        },
+        Layer {
+            paths: &paths,
+            ..Layer::empty(2.0, 0.2)
+        },
+    );
+    let flat = LayerProfiles::default();
+    let mut out = Vec::new();
+    write_contoured(
+        &mut out,
+        &[low, high],
+        &[],
+        &SeamScene::default(),
+        &Contours {
+            layers: &[&flat, &profiles],
+        },
+        std::slice::from_ref(settings),
+    )
+    .unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// Over a curved top every way goes straight up, across at one height clear
+/// of it all, and straight down; and after the last line up again.
+#[test]
+fn a_curved_tops_lines_are_come_to_from_above() {
+    for hop in [Lift::Normal, Lift::Slope, Lift::Spiral] {
+        let settings = PrintSettings {
+            lift: hop,
+            z_hop: 0.4,
+            internal_solid_infill_speed: 200.0,
+            ..settings()
+        };
+        let text = curved(&settings);
+        let block = &text[text.find("; the block begins").unwrap()..];
+        let moves: Vec<&str> = (block.lines())
+            .filter(|line| {
+                line.starts_with("G1 X")
+                    || line.starts_with("G1 Z")
+                    || line.starts_with("G2")
+                    || line.starts_with("G3")
+            })
+            .collect();
+        let words = |line: &str| {
+            (
+                word(line, 'X'),
+                word(line, 'Y'),
+                word(line, 'Z'),
+                word(line, 'E').is_some_and(|e| e > 0.0),
+            )
+        };
+        let gone: Vec<_> = moves.iter().map(|line| words(line)).collect();
+        // Up, across to the first line and down to 1 mm under the top.
+        let at = gone.iter().position(|to| to.3).unwrap();
+        assert_eq!(gone[at - 3].2, Some(3.0), "{hop:?} {moves:?}");
+        assert_eq!((gone[at - 2].2, gone[at - 2].0.is_some()), (None, true));
+        assert_eq!((gone[at - 1].0, gone[at - 1].2), (None, Some(1.0)));
+        assert_eq!(gone[at].2, Some(2.0));
+        // The wipe goes back down the line at its heights, at 30 mm/s.
+        assert_eq!((gone[at + 1].0, gone[at + 1].2), (Some(3.0), Some(1.75)));
+        assert!(block.contains("G1 F1800"));
+        assert_eq!(gone[at + 2], (None, None, Some(3.0), false));
+        assert_eq!(gone[at + 3], (Some(4.0), Some(3.0), None, false));
+        assert_eq!(gone[at + 4], (None, None, Some(2.0), false));
+        // Two lines end to end are one motion.
+        assert_eq!(gone[at + 5], (Some(2.0), Some(3.0), Some(1.5), true));
+        assert_eq!(gone[at + 6], (Some(0.0), Some(3.0), Some(1.0), true));
+        // Back along the last line, and straight up off it.
+        assert_eq!(gone[at + 7], (Some(1.0), Some(3.0), Some(1.25), false));
+        assert_eq!(gone[at + 8], (None, None, Some(3.0), false));
+        // No faster than the cap, whatever the fill's speed.
+        let fastest = (block.lines())
+            .filter(|line| word(line, 'E').is_some_and(|e| e > 0.0))
+            .filter_map(|line| word(line, 'F'))
+            .fold(0.0, f64::max);
+        assert_eq!(fastest, 2400.0);
+    }
+}
+
+#[test]
+fn a_curved_tops_line_lays_the_share_it_is_given() {
+    let text = curved(&settings());
+    let block = &text[text.find("; the block begins").unwrap()..];
+    let fed: Vec<f64> = (block.lines())
+        .filter(|line| line.starts_with("G1 X"))
+        .filter_map(|line| word(line, 'E').filter(|e| *e > 0.0))
+        .collect();
+    // 4 mm at one and a half times on average, 2 mm at the same, 2 at two.
+    let whole = Flow::new(0.42, 0.2, 0.4).unwrap().mm3_per_mm()
+        / (std::f64::consts::PI * 0.25 * 1.75 * 1.75);
+    for (fed, meant) in fed.iter().zip([4.0 * 1.5, 2.0 * 1.5, 2.0 * 2.0]) {
+        assert!(
+            (fed - meant * whole).abs() < 2e-5,
+            "{fed} {}",
+            meant * whole
+        );
+    }
+    assert_eq!(fed.len(), 3);
+}

@@ -49,7 +49,6 @@
 //! Refused here (an error, no G-code): an automatic filament map with a rack
 //! (which nozzle a filament prints from is only settled after the walls are
 //! laid), except where rack pins settle it (`settled_by_pins`),
-//! line widths per nozzle set by hand (`process_nozzle_line_widths`),
 //! a nozzle no process is made for, and without the vendor profiles
 //! to pick from. A size set in the project (`nozzle_diameter_override`) is
 //! the printer's by the time this looks (`crate::nozzle_set`).
@@ -59,7 +58,9 @@
 //! What the project changes of single settings of a nozzle's process
 //! (`nozzle_process_edits`, `crate::nozzle_edits`) lies over that process,
 //! or over the plate's where the nozzle prints with it ([`of_nozzle`]).
-//! That, and a process named for a nozzle, is followed on a printer whose
+//! Line widths set for one nozzle or size (`process_nozzle_line_widths`,
+//! `crate::nozzle_values`) go before those of the process they stand in.
+//! All that, and a process named for a nozzle, is followed on a printer whose
 //! nozzles are all of one size too; with a rack only on a map set by hand:
 //! said otherwise, and every nozzle prints with the plate's process then.
 //!
@@ -431,13 +432,23 @@ fn of_unknown_size(settings: &Settings) -> Result<Option<String>, Failure> {
 }
 
 /// Whether the project names a process for one of the printer's `nozzles`
-/// or changes one's (`nozzle_process_presets`, `nozzle_process_edits`).
+/// or changes one's (`nozzle_process_presets`, `nozzle_process_edits`), or
+/// widths or a filament's values go by the nozzle that prints
+/// (`process_nozzle_line_widths`, `filament_nozzle_variants`).
 fn own_processes(settings: &Settings, nozzles: usize) -> bool {
     (settings.texts("nozzle_process_presets").unwrap_or_default())
         .iter()
         .take(nozzles)
         .any(|name| !name.trim().is_empty())
         || NozzleEdits::of(settings).on_a_nozzle(nozzles)
+        || (nozzles > 0 && width_table(settings).is_some())
+        || (extruder_sizes(settings).ok().flatten())
+            .is_some_and(|sizes| crate::nozzle_values::go_by_the_nozzle(settings, &sizes))
+}
+
+/// The widths set for single nozzles (`process_nozzle_line_widths`), if any.
+fn width_table(process: &Settings) -> Option<&str> {
+    (process.text("process_nozzle_line_widths")).filter(|table| !table.trim().is_empty())
 }
 
 /// Says that the settings are only there to share the filaments out over the
@@ -469,6 +480,7 @@ fn unsettle(settings: &mut Settings, nozzles: usize) {
         "nozzle_process_edits",
         "nozzle_diameter_override",
         "process_nozzle_line_widths",
+        "filament_nozzle_variants",
         OTHER_SIZE,
     ] {
         settings.remove(key);
@@ -511,7 +523,8 @@ fn settled_by_pins(settings: &Settings, tools: &Tools) -> Result<bool, Failure> 
             crate::rack::pin_extruders(settings, &racks, filament)
                 .is_some_and(|allowed| allowed == [tools.extruders[filament]])
         });
-    let split = settings.flag("process_extruder_values")? == Some(true);
+    let split = settings.flag("process_extruder_values")? == Some(true)
+        || edge_config::variants::reads_by_tool(settings);
     Ok(pinned && !split && !slots_differ(settings))
 }
 
@@ -559,13 +572,13 @@ pub(crate) fn extruders_of(settings: &Settings, extruders: usize) -> Vec<usize> 
 
 /// A flow mode of a process slot (`FilamentVolumeType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
+pub(crate) enum Mode {
     Standard,
     HighFlow,
 }
 
 impl Mode {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Standard => "standard",
             Self::HighFlow => "high_flow",
@@ -583,7 +596,7 @@ fn nozzle_part(variant: &str) -> &str {
 }
 
 /// PrintConfig.cpp `process_variant_flow_mode`.
-fn flow_mode(variant: &str) -> Option<Mode> {
+pub(crate) fn flow_mode(variant: &str) -> Option<Mode> {
     match nozzle_part(variant) {
         "Standard" => Some(Mode::Standard),
         "High Flow" => Some(Mode::HighFlow),
@@ -606,14 +619,14 @@ fn fill_mode(variant: &str) -> Mode {
 
 /// A process's per-extruder slot layout (NozzleProcess.cpp `SlotLayout`).
 #[derive(Clone, Debug, Default)]
-struct Layout {
-    ids: Vec<usize>,
-    variants: Vec<String>,
-    flow_support: Vec<String>,
+pub(crate) struct Layout {
+    pub ids: Vec<usize>,
+    pub variants: Vec<String>,
+    pub flow_support: Vec<String>,
 }
 
 impl Layout {
-    fn of(settings: &Settings) -> Self {
+    pub(crate) fn of(settings: &Settings) -> Self {
         let texts = |key: &str| {
             settings
                 .texts(key)
@@ -708,7 +721,7 @@ impl Layout {
 
     /// The column of `mode` (`process_flow_support`, Standard when it is
     /// not declared): what every extruder reads without per-extruder values.
-    fn column(&self, size: usize, mode: Mode) -> usize {
+    pub(crate) fn column(&self, size: usize, mode: Mode) -> usize {
         let index = (self.flow_support.iter())
             .position(|declared| declared == mode.name())
             .unwrap_or(0);
@@ -717,7 +730,7 @@ impl Layout {
 
     /// The entry of a list of `size` holding extruder `extruder`'s value
     /// for `mode`.
-    fn index(&self, size: usize, extruder: usize, mode: Mode) -> usize {
+    pub(crate) fn index(&self, size: usize, extruder: usize, mode: Mode) -> usize {
         if size == 0 {
             return 0;
         }
@@ -741,7 +754,7 @@ impl Layout {
 }
 
 /// The flow mode each filament prints at (`filament_volume_type`).
-fn filament_modes(settings: &Settings, count: usize) -> Vec<Mode> {
+pub(crate) fn filament_modes(settings: &Settings, count: usize) -> Vec<Mode> {
     let kinds = settings.texts("filament_volume_type").unwrap_or_default();
     (0..count)
         .map(
@@ -1681,22 +1694,30 @@ fn reference_diameter(settings: &Settings, diameters: &[f64]) -> f64 {
     diameters.first().copied().unwrap_or(0.0)
 }
 
-/// NozzleProcess.cpp `nozzle_width_for`, rules 3 and 4 (the per-nozzle
-/// table is refused before this): the plate's width of `key` on a nozzle of
-/// `diameter`, an absolute one scaled from the size the process is made for.
-/// Second: whether it was scaled.
+/// NozzleProcess.cpp `nozzle_width_for`: the plate's width of `key` on
+/// `tool` (from 1; 0 where it is not known) with a nozzle of `diameter`: the
+/// one set for that nozzle by hand ([`width_table`]), else the plate's, an
+/// absolute one scaled from the size the process is made for where the
+/// printer's nozzles are not all of one size. Second: whether it is not
+/// simply the plate's.
 fn plate_width_for(
     settings: &Settings,
     key: &str,
+    tool: usize,
     diameter: f64,
     diameters: &[f64],
 ) -> (String, bool) {
+    let set = width_table(settings)
+        .and_then(|table| crate::nozzle_values::width(table, key, tool, diameter));
+    if let Some(set) = set {
+        return (set, true);
+    }
     let plate = plate_width(settings, key).to_owned();
     let Some((value, percent)) = parse_width(&plate) else {
         return (plate, false);
     };
     if value == 0.0 && zero_is_line_width(key) {
-        let (line, scaled) = plate_width_for(settings, "line_width", diameter, diameters);
+        let (line, scaled) = plate_width_for(settings, "line_width", tool, diameter, diameters);
         return if scaled { (line, true) } else { (plate, false) };
     }
     if percent || value <= 0.0 || diameter <= 0.0 {
@@ -1726,7 +1747,7 @@ pub(crate) fn scale_widths(settings: &mut Settings, diameter: f64, preset: &[f64
     let scaled: Vec<(&str, String)> = (WIDTH_KEYS.iter())
         .filter(|key| settings.get(key).is_some())
         .filter_map(|key| {
-            let (width, scaled) = plate_width_for(settings, key, diameter, preset);
+            let (width, scaled) = plate_width_for(settings, key, 1, diameter, preset);
             // A 0 goes on standing for `line_width`, which is scaled itself.
             let zero = (settings.texts(key).and_then(|texts| texts.first()))
                 .and_then(|text| parse_width(text))
@@ -1738,6 +1759,24 @@ pub(crate) fn scale_widths(settings: &mut Settings, diameter: f64, preset: &[f64
         settings.insert(*key, Value::One(width.clone()));
     }
     !scaled.is_empty()
+}
+
+/// On a printer of one nozzle the widths set for it by hand
+/// ([`width_table`]) are simply the plate's.
+fn set_the_one_nozzles(settings: &mut Settings) -> Result<(), Failure> {
+    let sizes = settings.floats("nozzle_diameter")?.unwrap_or_default();
+    let (Some(Some(size)), None) = (sizes.first(), extruder_sizes(settings)?) else {
+        return Ok(());
+    };
+    let Some(table) = width_table(settings).map(str::to_owned) else {
+        return Ok(());
+    };
+    for key in WIDTH_KEYS {
+        if let Some(width) = crate::nozzle_values::width(&table, key, 1, *size) {
+            settings.insert(key, Value::One(width));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a vendor's index names `preset` at all: read as text, so the
@@ -1779,19 +1818,32 @@ pub(crate) fn fill(
         settings.remove("nozzle_filament_process_slot");
         settings.remove(OWN_LAYER_HEIGHT);
     }
+    let mut first_notes: Vec<String> = (crate::nozzle_values::racks_by_size(settings))
+        .into_iter()
+        .collect();
+    first_notes.extend(width_table(settings).and_then(|table| {
+        let problems = crate::nozzle_values::width_problems(table, &WIDTH_KEYS);
+        let first = problems.into_iter().next()?;
+        Some(format!(
+            "process_nozzle_line_widths: left out in part: {first}"
+        ))
+    }));
+    set_the_one_nozzles(settings)?;
     mark_other_size(settings, profiles)?;
     let Some(tools) = mixed(settings)? else {
         let nozzles = extruder_sizes(settings)?.map_or(0, |sizes| sizes.len());
-        let mut notes: Vec<String> = (profiles.is_none().then(|| of_unknown_size(settings)))
-            .transpose()?
-            .flatten()
-            .into_iter()
-            .collect();
+        let mut notes = first_notes;
+        notes.extend(
+            (profiles.is_none().then(|| of_unknown_size(settings)))
+                .transpose()?
+                .flatten(),
+        );
         if own_processes(settings, nozzles) && shared_out_first(settings, nozzles) {
             unsettle(settings, nozzles);
         } else if own_processes(settings, nozzles) {
             notes.push(format!(
-                "nozzle_process_presets, nozzle_process_edits: with filament_map_mode \"{}\" \
+                "nozzle_process_presets, nozzle_process_edits, process_nozzle_line_widths, \
+                 filament_nozzle_variants: with filament_map_mode \"{}\" \
                  which nozzle each filament prints from is only settled after its walls are laid, \
                  so every nozzle prints with the plate's process; set the filaments' nozzles by \
                  hand (Manual)",
@@ -1838,18 +1890,6 @@ pub(crate) fn fill(
              set the filaments' nozzles by hand (Manual)"
         )));
     }
-    let blank = |key: &str| {
-        settings.texts(key).is_none_or(|texts| {
-            texts
-                .iter()
-                .all(|text| text.trim().is_empty() || text.trim() == "0")
-        })
-    };
-    if !tools.one_size && !blank("process_nozzle_line_widths") {
-        return Err(refuse(
-            "process_nozzle_line_widths (line widths set per nozzle) is not followed yet",
-        ));
-    }
     let mut plate = match profiles {
         Some(profiles) => Some((PlateProcess::of(settings, profiles)?, profiles)),
         None if tools.one_size => None,
@@ -1860,7 +1900,8 @@ pub(crate) fn fill(
             ));
         }
     };
-    let mut notes = Vec::new();
+    crate::nozzle_values::by_size(settings)?;
+    let mut notes = first_notes;
     let edits = NozzleEdits::of(settings);
     for (id, key) in &edits.others {
         notes.push(format!(
@@ -2003,8 +2044,13 @@ pub(crate) fn fill(
             None => {
                 process.overlay(settings);
                 for key in WIDTH_KEYS {
-                    let (width, scaled) =
-                        plate_width_for(settings, key, diameter, &tools.extruder_sizes);
+                    let (width, scaled) = plate_width_for(
+                        settings,
+                        key,
+                        extruder + 1,
+                        diameter,
+                        &tools.extruder_sizes,
+                    );
                     if scaled && !same_text(plate_width(settings, key), "0") {
                         process.insert(key, Value::One(width));
                     }
@@ -2102,11 +2148,19 @@ fn width_arrays(
             let values = (filament_tools.iter().enumerate())
                 .map(|(filament, tool)| {
                     let diameter = tools.sizes[filament];
+                    let number = tools.extruders[filament] + 1;
                     let Some(source) = &sources[*tool] else {
-                        return plate_width_for(settings, key, diameter, &tools.extruder_sizes).0;
+                        let sizes = &tools.extruder_sizes;
+                        return plate_width_for(settings, key, number, diameter, sizes).0;
                     };
-                    let own =
-                        |key: &str| source.texts(key).and_then(|texts| texts.first()).cloned();
+                    // The process's own table of widths goes first.
+                    let own = |key: &str| {
+                        width_table(source)
+                            .and_then(|table| {
+                                crate::nozzle_values::width(table, key, number, diameter)
+                            })
+                            .or_else(|| source.texts(key)?.first().cloned())
+                    };
                     let plate = plate_width(settings, key).to_owned();
                     let width = own(key);
                     if !zero_is_line_width(key) {

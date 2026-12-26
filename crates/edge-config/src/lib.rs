@@ -8,6 +8,7 @@ mod defaults;
 pub mod filaments;
 mod legacy;
 pub mod mixed;
+mod names;
 mod preset_options;
 pub mod print_mode;
 mod ranges;
@@ -22,6 +23,7 @@ pub use defaults::{
     deserialized, reference_defaults, reference_knows, reference_producer, serialized, unescaped,
 };
 pub use legacy::{renamed, settle_nil, stands_for, unread};
+pub use names::{Choice, UnknownName, choice_of, unknown_name};
 pub use preset_options::preset_options;
 pub use print_mode::{PrintMode, PrintModeKind};
 pub use ranges::{OutOfRange, Range, out_of_range, range_of};

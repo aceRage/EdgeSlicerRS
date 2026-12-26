@@ -596,8 +596,6 @@ dependencies = [
 [[package]]
 name = "clipper2-rs"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcec664eb44f858cb6f8de11061eff20e50a8d2f32b0a84045c66e6c54d06e7e"
 
 [[package]]
 name = "clipper2-rust"
@@ -1244,6 +1242,7 @@ dependencies = [
  "edge-gcode",
  "edge-geom",
  "edge-group",
+ "edge-head",
  "edge-infill",
  "edge-measure",
  "edge-medial",
@@ -1311,6 +1310,14 @@ version = "0.0.0"
 [[package]]
 name = "edge-group"
 version = "0.0.0"
+
+[[package]]
+name = "edge-head"
+version = "0.0.0"
+dependencies = [
+ "edge-config",
+ "serde_json",
+]
 
 [[package]]
 name = "edge-infill"

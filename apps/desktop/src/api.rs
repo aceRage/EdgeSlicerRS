@@ -534,6 +534,7 @@ fn height_of(settings: &Settings) -> Option<f64> {
 }
 
 mod crossing;
+mod head_risk;
 mod held;
 pub mod i18n;
 mod print_host;
@@ -1579,6 +1580,8 @@ impl Session {
             "nozzle_processes_reset" => self.nozzle_processes_reset(args),
             "plate_view" => self.plate_view(args),
             "slice" => self.slice(args),
+            "curved_tops_risk" => self.curved_tops_risk(args),
+            "curved_tops_accept" => self.curved_tops_accept(args),
             "arrange_options" => self.arrange_options(args),
             "arrange_options_set" => self.arrange_options_set(args),
             "arrange_options_reset" => self.arrange_options_reset(args),
@@ -2525,7 +2528,14 @@ impl Session {
             let said = first.and_then(|first| held.get(&first).cloned());
             return Err(said.unwrap_or_default());
         }
+        // Nor is anything with curved tops on a print head no curved print
+        // has checked, until that is accepted (`head_risk.rs`).
+        let accepted = head_risk::accepted(&lock(&self.state).store.data);
+        if let Some(risk) = head_risk::outstanding(&choices, &basis, &file, &accepted) {
+            return Err(head_risk::question(&risk));
+        }
         let mut overrides = settings::overrides(&choices, &basis);
+        overrides.curved_tops = accepted;
         // The ironing flow test named after its filament (`calib.rs`).
         let file = self.name_ironing_tests(
             id,
@@ -2742,7 +2752,8 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
     let sentence = |phrase: &str| {
         let mut letters = phrase.chars();
         letters.next().map_or(String::new(), |first| {
-            format!("{}{}.", first.to_uppercase(), letters.as_str())
+            let end = if phrase.ends_with('.') { "" } else { "." };
+            format!("{}{}{end}", first.to_uppercase(), letters.as_str())
         })
     };
     let mut problems: Vec<String> = Vec::new();
@@ -2799,8 +2810,11 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
             edge_engine::Warning::Vibrates(_) if vibrates => problems.push(said),
             edge_engine::Warning::Vibrates(_) => {}
             // What the reference shows once a plate is sliced
-            // (`SlicingPreciseSeamWarning`).
-            edge_engine::Warning::PreciseSeam(_) => problems.push(said),
+            // (`SlicingPreciseSeamWarning`, `SlicingHeadCollision`,
+            // `SlicingCurvedTopsHeadCheck`).
+            edge_engine::Warning::PreciseSeam(_) | edge_engine::Warning::Head(_) => {
+                problems.push(said);
+            }
             // The reference's window finds the others out and does not show
             // them; its remote slicing tells them. It is so of most PLA on a
             // warm bed.

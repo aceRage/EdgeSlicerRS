@@ -330,3 +330,68 @@ fn shipped_presets_are_within_their_limits() {
     assert!(presets > 12_000, "{presets}");
     assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
 }
+
+/// A bed that does not read is no bed: nothing then says that a print
+/// reaches off it, and the prime tower is not moved onto it. The Creality
+/// SPARKX i7 and i8 write theirs as one text.
+#[test]
+fn every_shipped_printer_has_a_bed_of_points() {
+    let dir = profiles_dir();
+    let point = |text: &String| -> bool {
+        text.split_once('x')
+            .is_some_and(|(x, y)| [x, y].iter().all(|n| n.trim().parse::<f64>().is_ok()))
+    };
+    let (mut printers, mut without) = (0, Vec::new());
+    for name in Vendor::list(&dir).unwrap() {
+        let vendor = Vendor::open(&dir, &name).unwrap();
+        for preset in vendor.names(Kind::Machine) {
+            let settings = vendor.resolve(Kind::Machine, preset).unwrap();
+            let Some(bed) = settings.texts("printable_area") else {
+                continue;
+            };
+            printers += 1;
+            if bed.len() < 3 || !bed.iter().all(point) {
+                without.push(format!("{name} / {preset}: {bed:?}"));
+            }
+        }
+    }
+    assert!(printers > 1000, "only {printers} printers have a bed");
+    assert!(without.is_empty(), "{}", without.join("\n"));
+}
+
+/// Every choice of a shipped preset is by a name its setting has
+/// ([`edge_config::unknown_name`]).
+#[test]
+fn shipped_presets_choose_by_names_that_are_known() {
+    let dir = profiles_dir();
+    let vendors = Vendor::list(&dir).unwrap();
+    let (presets, mut found) = vendors
+        .par_iter()
+        .map(|name| {
+            let vendor = Vendor::open(&dir, name).unwrap();
+            let (mut presets, mut found) = (0usize, Vec::new());
+            for kind in [Kind::Machine, Kind::Process, Kind::Filament] {
+                for preset in vendor.names(kind) {
+                    let Ok(mut settings) = vendor.resolve(kind, preset) else {
+                        continue;
+                    };
+                    presets += 1;
+                    found.extend(
+                        (settings.settle_names(|_| false).into_iter())
+                            .map(|it| format!("{name} / {preset}: {} {:?}", it.key, it.name)),
+                    );
+                }
+            }
+            (presets, found)
+        })
+        .reduce(
+            || (0, Vec::new()),
+            |(a, mut x), (b, y)| {
+                x.extend(y);
+                (a + b, x)
+            },
+        );
+    found.sort();
+    assert!(presets > 12_000, "{presets}");
+    assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
+}

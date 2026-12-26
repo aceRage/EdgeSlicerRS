@@ -238,9 +238,14 @@ pub(crate) struct Tools {
     leans: Vec<Vec<Option<Lean>>>,
     /// Which filaments dissolve.
     soluble: Vec<bool>,
-    /// By group, the filament of its dense layers, 0 for any, and those
-    /// only some part's dense layers are laid in.
+    /// By group, the filament of its dense layers, 0 for any.
     dense: Vec<usize>,
+    /// Whose each line is, the place of an object among the plate's; none
+    /// where there is only one.
+    whose: Vec<Vec<usize>>,
+    /// By object, the filaments only some part's dense layers are laid in
+    /// (`PrintObject::support_group_interface_extruders`). Not by group:
+    /// another object in the same settings knows nothing of the part.
     a_parts: BTreeMap<usize, BTreeSet<usize>>,
     /// The filament each line is laid in ([`Self::settle`]), from 1, and
     /// whether it is among those a change is flushed into, which are laid
@@ -251,10 +256,10 @@ pub(crate) struct Tools {
 impl Tools {
     /// `group` is each line's group of objects, whose settings are
     /// `groups`' from 1 on and the plate's for 0; none where all are the
-    /// plate's.
+    /// plate's. `whose` is each line's object.
     pub(crate) fn new(
         supports: &[Vec<ExtrusionPath>],
-        group: Vec<Vec<usize>>,
+        (group, whose): (Vec<Vec<usize>>, Vec<Vec<usize>>),
         asked: Vec<Vec<usize>>,
         leans: Vec<Vec<Option<Lean>>>,
         plate: &Settings,
@@ -278,6 +283,7 @@ impl Tools {
                 .map(|all| all.iter().map(|one| one.trim() == "1").collect())
                 .unwrap_or_default(),
             dense,
+            whose,
             a_parts: BTreeMap::new(),
             laid: Vec::new(),
         };
@@ -289,7 +295,8 @@ impl Tools {
                     && tools.lean(layer, at).is_none()
                     && filament != tools.dense[own]
                 {
-                    tools.a_parts.entry(own).or_default().insert(filament);
+                    let whose = tools.object_of(layer, at);
+                    tools.a_parts.entry(whose).or_default().insert(filament);
                 }
             }
         }
@@ -298,6 +305,12 @@ impl Tools {
 
     fn group_of(&self, layer: usize, line: usize) -> usize {
         (self.group.get(layer).and_then(|lines| lines.get(line)))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn object_of(&self, layer: usize, line: usize) -> usize {
+        (self.whose.get(layer).and_then(|lines| lines.get(line)))
             .copied()
             .unwrap_or(0)
     }
@@ -322,7 +335,8 @@ impl Tools {
         }
         let own = self.group_of(layer, line);
         let soluble = (self.soluble.get(filament - 1)).is_some_and(|soluble| *soluble);
-        let a_parts = (self.a_parts.get(&own)).is_some_and(|all| all.contains(&filament));
+        let a_parts = (self.a_parts.get(&self.object_of(layer, line)))
+            .is_some_and(|all| all.contains(&filament));
         let dense = role == Role::Support && filament == self.dense[own];
         let lays = (self.lean(layer, line)).is_none_or(|own| own.may(filament));
         Some(lays && !soluble && !a_parts && !dense)
@@ -526,7 +540,7 @@ mod tests {
         let laid = |order: &[usize], flushed: Option<usize>| {
             let mut tools = Tools::new(
                 &supports,
-                Vec::new(),
+                Default::default(),
                 vec![vec![0]],
                 vec![vec![lean(2, &[3])]],
                 &plate,
@@ -573,7 +587,7 @@ mod tests {
         ]];
         let mut tools = Tools::new(
             &supports,
-            Vec::new(),
+            Default::default(),
             vec![asked.to_vec()],
             Vec::new(),
             plate,
@@ -602,6 +616,32 @@ mod tests {
     }
 
     #[test]
+    fn a_filament_of_one_objects_part_is_free_to_the_next() {
+        // Two objects in the plate's settings, a part of the second with
+        // dense layers of its own in filament 2, which comes first.
+        let plate = plate("0", "0", ["0"; 3]);
+        let (body, dense) = (line(Role::Support, 0), line(Role::SupportInterface, 0));
+        let supports = [vec![body.clone(), dense.clone(), body, dense]];
+        let whose = vec![vec![0, 0, 1, 1]];
+        let asked = vec![vec![0, 0, 0, 2]];
+        let mut tools = Tools::new(
+            &supports,
+            (Vec::new(), whose),
+            asked,
+            Vec::new(),
+            &plate,
+            &[],
+        )
+        .unwrap();
+        tools.settle(&supports, &|_| vec![2, 1], &|_, _| Taken::default());
+        let laid: Vec<usize> = tools.laid[0]
+            .iter()
+            .map(|(filament, _)| *filament)
+            .collect();
+        assert_eq!(laid, [2, 2, 1, 2]);
+    }
+
+    #[test]
     fn a_shared_pass_goes_from_layer_to_layer_and_back() {
         // Layers 1 and 2 in one pass of filament 1, then of 2.
         let plate = plate("0", "2", ["0"; 3]);
@@ -609,7 +649,15 @@ mod tests {
         let supports = [Vec::new(), lines(), lines()];
         let asked = vec![Vec::new(), vec![0, 2], vec![0, 2]];
         let entries = [(0, 1), (1, 1), (2, 1), (1, 2), (2, 2)];
-        let mut tools = Tools::new(&supports, Vec::new(), asked, Vec::new(), &plate, &[]).unwrap();
+        let mut tools = Tools::new(
+            &supports,
+            Default::default(),
+            asked,
+            Vec::new(),
+            &plate,
+            &[],
+        )
+        .unwrap();
         tools.settle(&supports, &|_| vec![1, 2], &|_, _| Taken::default());
         let turns = tools.turns(
             &supports,
@@ -664,7 +712,15 @@ mod tests {
         let supports = vec![vec![line(Role::Support, 0), line(Role::SupportInterface, 0)]; 2];
         let entries = [(0, 2), (1, 2), (0, 3), (1, 3)];
         let asked = vec![vec![3, 2]; 2];
-        let mut tools = Tools::new(&supports, Vec::new(), asked, Vec::new(), &plate, &[]).unwrap();
+        let mut tools = Tools::new(
+            &supports,
+            Default::default(),
+            asked,
+            Vec::new(),
+            &plate,
+            &[],
+        )
+        .unwrap();
         tools.settle(&supports, &|_| vec![2, 3], &|_, _| Taken::default());
         let turns = tools.turns(
             &supports,

@@ -65,6 +65,9 @@ pub struct Overrides {
     /// The calibration the project was made for, which the slice changes
     /// from layer to layer ([`crate::calib`]); none for any other print.
     pub calibration: Option<crate::calib::CalibParams>,
+    /// What the user accepted of curved tops on a head no curved print has
+    /// checked, and whether a developer's overrides act.
+    pub curved_tops: crate::tops::limits::Accepted,
     /// Where the vendor profiles are (the reference's `resources/profiles`):
     /// on a printer with nozzles of two sizes each nozzle prints with a
     /// process of its own size, picked from them (`crate::nozzle_process`).
@@ -112,6 +115,8 @@ pub struct Job {
     pub remarks: Vec<String>,
     /// [`Overrides::calibration`].
     pub calibration: Option<crate::calib::CalibParams>,
+    /// [`Overrides::curved_tops`].
+    pub(crate) curved_tops: crate::tops::limits::Accepted,
     /// Where filaments are put on other tools than their own ("Print on
     /// nozzle"), the tool of each of the project's filaments, both from 0:
     /// the job's filament numbers are then the tools' (`crate::tool_space`).
@@ -238,7 +243,13 @@ fn project_flows(
 /// `count`, which is how many there are: no other entry reads anything new.
 /// Nothing here is noted as read: the list is not asked for,
 /// only set.
-fn set_entry(settings: &mut Settings, key: &str, index: usize, count: usize, value: &Value) {
+pub(crate) fn set_entry(
+    settings: &mut Settings,
+    key: &str,
+    index: usize,
+    count: usize,
+    value: &Value,
+) {
     let own = match value {
         Value::One(text) => text.clone(),
         Value::Many(texts) => texts.first().cloned().unwrap_or_default(),
@@ -390,7 +401,28 @@ pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result
 }
 
 /// [`prepare`], once.
-fn prepare_once(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
+fn prepare_once(
+    mut loaded: Loaded,
+    chosen: &Chosen,
+    overrides: &Overrides,
+) -> Result<Job, Failure> {
+    // As they are where they are wanted to save or to show.
+    if overrides.as_set {
+        return prepare_named(loaded, chosen, overrides);
+    }
+    let (settled, mut notes) = crate::unknown_names::settle(&mut loaded, chosen, overrides);
+    let (chosen, overrides) = match &settled {
+        Some((chosen, overrides)) => (chosen, overrides),
+        None => (chosen, overrides),
+    };
+    let mut job = prepare_named(loaded, chosen, overrides)?;
+    notes.append(&mut job.remarks);
+    job.remarks = notes;
+    Ok(job)
+}
+
+/// [`prepare_once`], with every choice by a name that is known.
+fn prepare_named(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
     // The plate's process made for another nozzle size than the project
     // has: one for its size, chosen as the reference's window does.
     let replaced = match overrides.as_set {
@@ -826,6 +858,11 @@ fn prepare_at(
     // hand too, as the reference's command line normalizes the config
     // after taking its options (`crate::spiral`).
     crate::spiral::normalize(&mut settings)?;
+    // What a filament prints with on the nozzle it prints from, over what
+    // it was set to by hand too, as in the reference (`Print::apply`).
+    if !overrides.as_set {
+        remarks.extend(crate::nozzle_values::of_filaments(&mut settings));
+    }
     let wall_loops = overrides
         .wall_loops
         .filter(|_| !matches!(crate::spiral::on(&settings), Ok(true)));
@@ -847,6 +884,7 @@ fn prepare_at(
         bed_type,
         remarks,
         calibration: overrides.calibration.clone(),
+        curved_tops: overrides.curved_tops.clone(),
         tools,
         high_flow: None,
         trial: false,
@@ -1224,8 +1262,14 @@ mod tests {
             settings: Settings::from_json(r#"{"filament_volume_type": ["fast"]}"#).unwrap(),
             ..Overrides::default()
         };
-        // A flow that is not one is refused, not read as standard.
-        assert!(two_filaments_on_the_u1(&wrong).is_err());
+        // A flow that is not one is the setting's default, as in the reference,
+        // and that is said.
+        let job = two_filaments_on_the_u1(&wrong).unwrap();
+        let texts = |key: &str| job.settings.texts(key).unwrap().to_vec();
+        assert_eq!(texts("nozzle_temperature"), ["215", "255"]);
+        let said = "filament_volume_type: the value \"fast\" was not recognized, \
+                    \"standard\" is used instead";
+        assert_eq!(job.remarks, [said]);
     }
 
     /// Two cubes in two filaments on Bambu's H2D, from a project with its own

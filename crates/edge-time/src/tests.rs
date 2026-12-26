@@ -844,3 +844,28 @@ fn each_move_is_told_with_how_fast_it_is_made() {
         }
     }
 }
+
+#[test]
+fn klipper_travels_at_what_it_was_told() {
+    // The profile's limit for travel is one only Marlin 2 and RepRapFirmware
+    // can be told; Klipper has one acceleration for every move.
+    let seconds = |flavor: &str, limit: &str| {
+        let json = format!(
+            r#"{{"gcode_flavor": "{flavor}", "machine_max_acceleration_extruding": ["20000"],
+                "machine_max_acceleration_travel": ["{limit}"], "machine_max_jerk_x": ["9"],
+                "machine_max_jerk_y": ["9"]}}"#
+        );
+        let settings = edge_config::Settings::from_json(&json).unwrap();
+        let limits = Limits::from_settings(&settings).unwrap();
+        let told = match flavor {
+            "klipper" => "SET_VELOCITY_LIMIT ACCEL=10000",
+            _ => "M204 T10000",
+        };
+        let gcode = format!("{told}\nG1 X50 F30000\nG1 Y50\n");
+        estimate(&gcode, &limits, Model::Reference).seconds
+    };
+    assert_eq!(seconds("klipper", "1000"), seconds("klipper", "20000"));
+    for flavor in ["marlin2", "reprapfirmware"] {
+        assert!(seconds(flavor, "1000") > 1.5 * seconds(flavor, "20000"));
+    }
+}

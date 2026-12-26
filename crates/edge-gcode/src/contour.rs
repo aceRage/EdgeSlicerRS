@@ -10,13 +10,13 @@
 //! point: no arc can say a height on the way, and none is fitted to it;
 //! nor is it thinned, its points being where its heights were taken.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, io, sync::Arc};
 
 use edge_contour::{LayerProfiles, Profile, speed};
-use edge_extrusion::{Flow, Role};
+use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::Point2;
 
-use crate::{Layer, Writer, address};
+use crate::{Layer, Writer, address, distance};
 
 /// What the lines contoured in height are laid by: for each of the
 /// layers written, the profiles of its loops and paths (or nothing for
@@ -53,6 +53,8 @@ pub(crate) struct Contoured {
     pub(crate) flow: f64,
     /// Its speed, in mm/s, where it is slowed for its height.
     pub(crate) speed: Option<f64>,
+    /// The most it may go at, in mm/s, on a curved top.
+    pub(crate) most: Option<f64>,
 }
 
 /// Whether a line of this role is laid by its contour.
@@ -108,7 +110,7 @@ impl Writer<'_> {
     /// Readies the move about to be laid in `role`: contoured or not.
     pub(crate) fn contour_role(&mut self, role: Role) {
         if let Some(laying) = &mut self.state.contour {
-            laying.active = contoured(role);
+            laying.active = contoured(role) || laying.profile.as_curved().is_some();
         }
     }
 
@@ -185,6 +187,16 @@ impl Writer<'_> {
         let base = self.state.z;
         let laying = self.state.contour.as_mut().filter(|laying| laying.active)?;
         let (start, end) = (laying.profile.at(from), laying.profile.at(to));
+        if let Some(curved) = laying.profile.as_curved() {
+            // Where it lies says nothing of how tall it is.
+            return Some(Contoured {
+                z: base + end,
+                length: length.hypot(end - start),
+                flow: 0.5 * (laying.profile.flow_at(from) + laying.profile.flow_at(to)),
+                speed: None,
+                most: Some(curved.speed),
+            });
+        }
         // "The local layer height varies ALONG the segment. Using the end
         // point's height alone (upstream does) mis-extrudes every Z
         // transition by half the step": the trapezoid mean.
@@ -224,6 +236,96 @@ impl Writer<'_> {
             length: length.hypot(end - start),
             flow: ratio,
             speed: slowed,
+            most: None,
         })
+    }
+
+    /// Whether a line is one of a curved top's.
+    pub(crate) fn is_curved(&self, path: &ExtrusionPath) -> bool {
+        let kept = self.contoured.get(&address(path));
+        kept.is_some_and(|profile| profile.as_curved().is_some())
+    }
+
+    /// The curved top's line being laid, if it is one.
+    pub(crate) fn on_curve(&self) -> Option<Arc<Profile>> {
+        (self.contour_profile()).filter(|profile| profile.as_curved().is_some())
+    }
+
+    /// The way to a line of a curved top (`curved_tops_travel_to`); whether
+    /// it is one. The nozzle stands on lines laid moments ago: the filament
+    /// is pulled back and wiped along the last of them at its own heights;
+    /// then it goes straight up, clear of the whole surface, straight
+    /// across, and straight down onto the line. No other lift, and no way
+    /// round walls, which would go at the layer's height.
+    pub(crate) fn curved_travel(&mut self, to: Point2) -> io::Result<bool> {
+        let Some(profile) = self.on_curve() else {
+            return Ok(false);
+        };
+        let target = self.state.z + profile.at(to);
+        if self.state.position == Some(to) {
+            self.straight_to(target)?;
+            return Ok(true);
+        }
+        let s = self.settings;
+        let safe = self.state.z + profile.as_curved().map_or(0.0, |curved| curved.safe);
+        let limit = self.limit;
+        let acceleration = if s.default_acceleration > 0.0 {
+            limit.map_or(s.travel_acceleration, |limit| {
+                s.travel_acceleration.min(limit.acceleration.round())
+            })
+        } else {
+            0.0
+        };
+        let jerk = s.jerks.map_or(0.0, |jerks| {
+            let limit = limit.filter(|_| !s.bambu);
+            limit.map_or(jerks.travel, |limit| jerks.travel.min(limit.speed))
+        });
+        self.accelerate_and_jerk(true, acceleration, jerk)?;
+        self.retract(false)?;
+        self.state.pending_lift = None;
+        self.state.wipe_path.clear();
+        self.state.wipe_heights = None;
+        self.state.routing.passed();
+        self.up_to(safe)?;
+        self.flush_labels()?;
+        let length = self.state.position.map_or(0.0, |from| distance(from, to));
+        self.go(to, None, self.travel_speed(), length)?;
+        self.straight_to(target)?;
+        Ok(true)
+    }
+
+    /// Off the last line of a curved top (`curved_tops_exit_lift`): the
+    /// high part of the surface may be under the head, so whatever comes
+    /// next starts from over it, and goes straight.
+    pub(crate) fn leave_curve(&mut self) -> io::Result<()> {
+        let Some(profile) = self.on_curve() else {
+            return Ok(());
+        };
+        let Some(curved) = profile.as_curved().filter(|curved| curved.last) else {
+            return Ok(());
+        };
+        let safe = self.state.z + curved.safe;
+        self.retract(false)?;
+        self.state.pending_lift = None;
+        self.state.wipe_path.clear();
+        self.state.wipe_heights = None;
+        self.up_to(safe)?;
+        self.state.routing.straight_once = true;
+        Ok(())
+    }
+
+    /// What is written before a curved top's first line.
+    pub(crate) fn curve_comment(&mut self) {
+        if let Some(profile) = self.on_curve() {
+            let comment = profile.as_curved().map_or("", |curved| &curved.comment);
+            self.out.extend_from_slice(comment.as_bytes());
+        }
+    }
+
+    fn up_to(&mut self, z: f64) -> io::Result<()> {
+        match self.state.height {
+            Some(height) if height >= z - 1e-4 => Ok(()),
+            _ => self.straight_to(z),
+        }
     }
 }
