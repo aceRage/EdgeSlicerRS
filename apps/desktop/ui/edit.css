@@ -390,6 +390,7 @@ dialog.plate-settings .row.end .grow { flex: 1; align-self: center; }
 .text-panel .cut-note { margin: 0; }
 .text-panel .text-font-button { flex: 1 1 0; min-width: 0; max-width: 140px; height: var(--control-s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .text-panel .text-face { flex: 0 1 auto; min-width: 0; max-width: 92px; }
+.text-panel .text-face.wide { flex: 1 1 auto; max-width: none; }
 .text-panel .cut-line:has(.text-font-button) { flex-wrap: nowrap; }
 .text-panel .text-style { font: 700 var(--size-small) var(--font-ui); }
 .text-panel .text-style:not(.text-bold) { font-style: italic; font-weight: 400; }
