@@ -232,8 +232,10 @@ impl Warning {
             ),
             Self::Beside { name, what } => {
                 let (words, more) = what.text();
+                let word = what.word().map(tr);
                 let all: Vec<&str> = std::iter::once(name.as_str())
                     .chain(more.iter().map(String::as_str))
+                    .chain(word.as_deref())
                     .collect();
                 fill(&tr(words), &all)
             }

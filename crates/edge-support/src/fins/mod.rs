@@ -12,6 +12,7 @@
 //! supports of any kind, and they win the space: what supports there are is
 //! cut back from them (`beside.rs`).
 
+pub(crate) mod brim;
 pub(crate) mod paint;
 pub(crate) mod walls;
 
@@ -575,34 +576,61 @@ pub(crate) struct Slice {
     pub(crate) tine_areas: Vec<ExPolygon>,
 }
 
-/// The tine of `fin` on `layer`, where its wall is `section`: one line along
-/// the middle from within the wall over the gap and so far into the part.
-/// None where the wall is not on the middle line, the part not before it or
-/// too far off (`make_tine`).
+/// A line over the gap between something upright and the part, from the one
+/// to the other, and what it covers.
+type Bridge = ([Point2; 2], ExPolygon);
+
+/// The tine of `fin` on `layer`, where its wall is `section` (`make_tine`).
 pub(crate) fn tine(
     fin: &Fin,
     layer: &Layer<'_>,
     section: &[ExPolygon],
     settings: &FinSettings,
-) -> Result<Option<([Point2; 2], ExPolygon)>, SupportError> {
-    let half = 0.5 * settings.line_width;
+) -> Result<Option<Bridge>, SupportError> {
+    let width = settings.line_width;
+    let most = settings.gap + TINE_MAX_EXTRA_SPAN;
+    bridge(
+        fin,
+        layer,
+        section,
+        width,
+        settings.tine_depth,
+        0.5 * width,
+        most,
+    )
+}
+
+/// One line along the middle of `fin` from within its wall, which is
+/// `section`, over the gap and `sink` mm into the part. None where the wall
+/// is not on the middle line, looked at `look` to either side, the part not
+/// before it or more than `most` off.
+pub(crate) fn bridge(
+    fin: &Fin,
+    layer: &Layer<'_>,
+    section: &[ExPolygon],
+    width: f64,
+    sink: f64,
+    look: f64,
+    most: f64,
+) -> Result<Option<Bridge>, SupportError> {
     if layer.islands.is_empty() {
         return Ok(None);
     }
-    let whole = [fin.band(0.0, fin.outer_at(layer.top), half)];
+    let whole = [fin.band(0.0, fin.outer_at(layer.top), look)];
     let Some((wall, wall_end)) = fin.span(&edge_clip::intersection(section, &whole)?) else {
         return Ok(None);
     };
-    let before = [fin.band(0.0, wall, half)];
+    let before = [fin.band(0.0, wall, look)];
     let Some((_, part)) = fin.span(&edge_clip::intersection(layer.islands, &before)?) else {
         return Ok(None);
     };
     let gap = wall - part;
-    if gap <= 0.0 || gap > settings.gap + TINE_MAX_EXTRA_SPAN {
+    if gap <= 0.0 || gap > most {
         return Ok(None);
     }
+    let half = 0.5 * width;
     let from = (wall + half).min(wall_end);
-    let to = part - settings.tine_depth;
+    let to = part - sink;
     Ok(Some((
         [placed(fin.at(from)), placed(fin.at(to))],
         fin.band(to - half, from, half),
@@ -814,5 +842,7 @@ pub(crate) fn slice(
     Ok(slices)
 }
 
+#[cfg(test)]
+mod synth;
 #[cfg(test)]
 mod tests;

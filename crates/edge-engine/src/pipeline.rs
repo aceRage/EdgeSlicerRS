@@ -3929,6 +3929,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         for (at, annotations) in annotations.by_object.iter_mut().enumerate() {
             annotations.printed_in =
                 filaments_of_one(settings, &own, (places, at), bodies, painted);
+            if support.brim_fins.is_some() {
+                let object = places.get(at).copied().unwrap_or(0);
+                annotations.ears = (brim_ears.get(object).into_iter().flatten())
+                    .map(|ear| ([unscaled(ear.at.x), unscaled(ear.at.y)], ear.radius))
+                    .collect();
+            }
             if support.stands_beside() {
                 annotations.heights = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             }
@@ -4388,6 +4394,33 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &nozzles,
             &apart,
         )?;
+        let named = |at: usize| {
+            let place = places.get(at).copied().unwrap_or(0);
+            (instance_labels.get(place)).map_or((place, String::new()), |label| {
+                (label.object, label.name.clone())
+            })
+        };
+        // The ground brim fins take: what else stands there is known once
+        // the plate is whole.
+        let mut brim_feet: Vec<crate::beside::BrimFeet> = Vec::new();
+        for (at, beside) in &beside {
+            if let Some(fins) = &beside.brim_fins
+                && !fins.foot.is_empty()
+            {
+                let ground = outlines.first().copied().unwrap_or_default();
+                let own = match middles.len() < 2 {
+                    true => ground.to_vec(),
+                    false => split_by_object(&[ground], &middles, &apart)?
+                        .swap_remove(*at)
+                        .concat(),
+                };
+                brim_feet.push(crate::beside::BrimFeet {
+                    object: named(*at),
+                    foot: fins.foot.clone(),
+                    own,
+                });
+            }
+        }
         // What to look at before printing, by object, in the heights its
         // layers have over a raft.
         let warnings = {
@@ -4397,12 +4430,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 None => heights.clone(),
             };
             let top = |index: usize| over.top_of(under + index);
-            let named = |at: usize| {
-                let place = places.get(at).copied().unwrap_or(0);
-                (instance_labels.get(place)).map_or((place, String::new()), |label| {
-                    (label.object, label.name.clone())
-                })
-            };
             let mut warnings = Vec::new();
             for (index, object) in own.iter().enumerate() {
                 let Some(at) = places.iter().position(|place| *place == object.object) else {
@@ -4448,8 +4475,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
             let by_object = settings.text("print_sequence") == Some("by object");
+            let types = settings.texts("filament_type").unwrap_or_default();
+            let kind = |filament: usize| {
+                let kind = types.get(filament.checked_sub(1)?).or(types.first())?;
+                Some(kind.as_str())
+            };
             for (at, beside) in &beside {
-                for what in crate::BesideNotice::of(beside, support.enabled, by_object) {
+                // Of the support filament, where one is chosen, and of what
+                // the walls of the object's first part are printed in.
+                let part = (bodies.iter())
+                    .find(|body| places.len() < 2 || body.object == places.get(*at).copied())
+                    .map(|body| body_features(settings, &own, body).wall);
+                let types = kind(support.filament).zip(part.and_then(kind));
+                for what in crate::BesideNotice::of(beside, support.enabled, by_object, types) {
                     let (object, name) = named(*at);
                     warnings.push((object, Warning::Beside { name, what }));
                 }
@@ -5746,6 +5784,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             first_layers: vec![first_layer],
             rafts: Vec::new(),
             own_layers: Vec::new(),
+            brim_feet,
             layers,
             modelled,
             keys,
@@ -5811,6 +5850,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         first_layers,
         rafts,
         own_layers,
+        brim_feet,
         layers,
         modelled,
         mut keys,
@@ -8251,7 +8291,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // where a skirt as tall as the print would stand in its way.
     tower_corners.extend(tower.run_ins.iter().flat_map(|side| &side.points));
     // Nor on the first layer of supports and rafts, nor off the bed.
-    let mut taken = tower_ground;
+    let mut taken = tower_ground.clone();
     // The copies' own towers likewise, each by itself.
     let mut own_corners: Vec<Vec<Point2>> = Vec::new();
     for own in &object_towers {
@@ -8279,6 +8319,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_islands.first().map_or(&[], Vec::as_slice),
         )?);
         taken.extend(crate::brim_ground::off_the_bed(&settings)?);
+    }
+    if !brim_feet.is_empty() {
+        let ground = outlines.first().copied().unwrap_or_default();
+        let off = crate::brim_ground::off_the_bed(&settings)?;
+        let reached = crate::beside::brim_fins_reach(&brim_feet, ground, &off, &tower_ground)?;
+        warnings.extend(reached);
     }
     // Each object's brim goes with the first filament that prints the
     // object on the first layer (GCode.cpp `process_layer`, on the first
@@ -9246,6 +9292,8 @@ pub(crate) struct ObjectStage {
     pub(crate) rafts: Vec<OverRaft>,
     /// The layers of its objects, where they are not simply the plate's.
     pub(crate) own_layers: Vec<edge_gcode::OwnLayers>,
+    /// The ground the brim fins of its objects take.
+    pub(crate) brim_feet: Vec<crate::beside::BrimFeet>,
     pub(crate) layers: Vec<edge_slice::LayerRegions>,
     pub(crate) modelled: Vec<Vec<ExPolygon>>,
     pub(crate) keys: Vec<usize>,

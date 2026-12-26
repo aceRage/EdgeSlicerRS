@@ -1,12 +1,18 @@
-//! What is said of the things laid as support beside a part: fins, and
-//! walls under what hangs over (PrintObject.cpp `generate_support_material`).
+//! What is said of the things laid as support beside a part: fins, walls
+//! under what hangs over, and fins at the corners of the first layer
+//! (PrintObject.cpp `generate_support_material`, Print.cpp
+//! `check_brim_fin_neighbours`).
 
 use edge_config::Settings;
+use edge_geom::ExPolygon;
 use edge_support::Beside;
+
+use crate::Failure;
+use crate::warnings::Warning;
 
 /// The settings that have something stand beside a part, laid as support
 /// without any being on (`has_support_addons`), those this engine follows.
-pub(crate) const ASKED_BY: [&str; 2] = ["support_fins", "support_fin_walls"];
+pub(crate) const ASKED_BY: [&str; 3] = ["support_fins", "support_fin_walls", "brim_fins"];
 
 /// Whether anything is to stand beside an object, by its own settings over
 /// the plate's.
@@ -55,13 +61,81 @@ pub enum BesideNotice {
     /// So many branches of trees that walls left with nothing under them,
     /// the lowest at this height.
     WallsCutTree { branches: usize, from: f64 },
+    /// Brim fins, and none stand, as the object is on a raft.
+    BrimFinsOnRaft,
+    /// So many of all brim fins left out for what else takes their ground.
+    BrimFinsLost { fins: usize, of: usize },
+    /// So many lines of their webs left out.
+    BrimFinWebsLost { webs: usize },
+    /// They print in a filament of another type than the part.
+    BrimFinsOfAnother { theirs: String, part: String },
+    /// Brim fins that reach so many mm past an object printed by itself.
+    BrimFinsBeyond { by: f64 },
+    /// One stands on something else, or off the bed.
+    BrimFinsReach(Reached),
+}
+
+/// What a brim fin's foot reaches that is not to be under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reached {
+    Object,
+    BedEdge,
+    Tower,
+}
+
+/// The ground the brim fins of one object take, on the plate.
+#[derive(Clone, Debug)]
+pub(crate) struct BrimFeet {
+    /// The object's number and name.
+    pub(crate) object: (usize, String),
+    pub(crate) foot: Vec<ExPolygon>,
+    /// The object's own first layer.
+    pub(crate) own: Vec<ExPolygon>,
+}
+
+/// What the first of `feet` that stands where it is not to reaches, of the
+/// first layer of all there is, `ground`, of what is `off` the bed, and of
+/// the prime `tower`'s (`Print::check_brim_fin_neighbours`).
+pub(crate) fn brim_fins_reach(
+    feet: &[BrimFeet],
+    ground: &[ExPolygon],
+    off: &[ExPolygon],
+    tower: &[ExPolygon],
+) -> Result<Option<(usize, Warning)>, Failure> {
+    // More than what is left of an edge two outlines share.
+    let meet = |a: &[ExPolygon], b: &[ExPolygon]| -> Result<bool, Failure> {
+        let met = edge_clip::intersection(a, b)?;
+        Ok(met.iter().map(ExPolygon::area_mm2).sum::<f64>() > 1e-3)
+    };
+    for BrimFeet { object, foot, own } in feet {
+        let others = edge_clip::difference(ground, own)?;
+        let reached = [
+            (&others[..], Reached::Object),
+            (off, Reached::BedEdge),
+            (tower, Reached::Tower),
+        ];
+        for (there, what) in reached {
+            if meet(foot, there)? {
+                let (number, name) = object.clone();
+                let what = BesideNotice::BrimFinsReach(what);
+                return Ok(Some((number, Warning::Beside { name, what })));
+            }
+        }
+    }
+    Ok(None)
 }
 
 impl BesideNotice {
     /// All there is to say of `beside`; `supported` where there are supports
     /// too, and `by_object` where the objects are printed one after the
-    /// other.
-    pub(crate) fn of(beside: &Beside, supported: bool, by_object: bool) -> Vec<Self> {
+    /// other. `types` are those of the filaments supports and part are
+    /// printed in, where a filament is chosen for supports.
+    pub(crate) fn of(
+        beside: &Beside,
+        supported: bool,
+        by_object: bool,
+        types: Option<(&str, &str)>,
+    ) -> Vec<Self> {
         let mut said = Vec::new();
         if let Some(walls) = &beside.walls
             && let Some(from) = walls.floating_from
@@ -119,6 +193,33 @@ impl BesideNotice {
             }
             if by_object && walls.beyond > 1e-4 {
                 said.push(Self::WallsBeyond { by: walls.beyond });
+            }
+        }
+        if let Some(fins) = &beside.brim_fins {
+            if fins.on_raft {
+                said.push(Self::BrimFinsOnRaft);
+            }
+            if fins.lost > 0 {
+                said.push(Self::BrimFinsLost {
+                    fins: fins.lost,
+                    of: fins.planned,
+                });
+            }
+            if fins.webs_lost > 0 {
+                said.push(Self::BrimFinWebsLost {
+                    webs: fins.webs_lost,
+                });
+            }
+            if let Some((theirs, part)) = types.filter(|(theirs, part)| theirs != part)
+                && fins.standing > 0
+            {
+                said.push(Self::BrimFinsOfAnother {
+                    theirs: theirs.to_owned(),
+                    part: part.to_owned(),
+                });
+            }
+            if by_object && fins.beyond > 1e-4 {
+                said.push(Self::BrimFinsBeyond { by: fins.beyond });
             }
         }
         said
@@ -194,6 +295,49 @@ impl BesideNotice {
                  around the walls, or normal supports.",
                 vec![branches.to_string(), tenths(*from)],
             ),
+            Self::BrimFinsOnRaft => (
+                "Object %1%: brim fins can't stand on a raft, so none were generated. \
+                 Set the raft layers to 0, or turn the brim fins off.",
+                Vec::new(),
+            ),
+            Self::BrimFinsLost { fins, of } => (
+                "Object %1%: %2% of its %3% brim fin(s) were left out, because other support, a support \
+                 blocker or the part itself takes more than half of their foot.",
+                vec![fins.to_string(), of.to_string()],
+            ),
+            Self::BrimFinWebsLost { webs } => (
+                "Object %1%: %2% brim fin web section(s) were left out, where the part draws away from \
+                 its fin by more than a web bridges or other support is in the way, so those fins hold less.",
+                vec![webs.to_string()],
+            ),
+            Self::BrimFinsOfAnother { theirs, part } => (
+                "Object %1%: its brim fins print in the support filament (%2%), which is not the part's \
+                 material (%3%), so their webs may not weld to the part and hold. Set the support \
+                 filament to Default or to the part's filament.",
+                vec![theirs.clone(), part.clone()],
+            ),
+            Self::BrimFinsBeyond { by } => (
+                "Object %1%: its brim fins reach up to %2% mm beyond the object. Arrange and the print-by-object \
+                 clearance do not see them, so leave that much more room around it.",
+                vec![tenths(*by)],
+            ),
+            Self::BrimFinsReach(_) => (
+                "Object %1%: a brim fin's foot reaches %2%. Arrange does not leave room for brim fins: move the \
+                 object, or turn its brim fins off.",
+                Vec::new(),
+            ),
         }
+    }
+
+    /// What of those words is translated by itself, and comes last.
+    pub(crate) fn word(&self) -> Option<&'static str> {
+        let Self::BrimFinsReach(what) = self else {
+            return None;
+        };
+        Some(match what {
+            Reached::Object => "another object",
+            Reached::BedEdge => "the edge of the build plate",
+            Reached::Tower => "the prime tower",
+        })
     }
 }

@@ -28,6 +28,7 @@
 //!
 //! Not done: bridges left unsupported.
 
+mod along;
 mod beside;
 mod dense;
 mod fins;
@@ -58,6 +59,7 @@ use rayon::prelude::*;
 
 pub use beside::{Beside, Mark, Planned};
 pub use dense::{InterfacePattern, SupportIroning};
+pub use fins::brim::{BrimFinReport, BrimFinSettings};
 pub use fins::walls::{WallReport, WallSettings};
 pub use fins::{FinReport, FinSettings};
 pub use groups::PartGroup;
@@ -492,6 +494,9 @@ pub struct Annotations {
     /// What each printed part is painted with for the things that stand
     /// beside it, by the triangle, in mm.
     pub painted: Vec<(Mark, Vec<[[f64; 3]; 3]>)>,
+    /// The brim ears put on the part by hand, for brim fins: each a place on
+    /// the bed and a radius, in mm.
+    pub ears: Vec<([f64; 2], f64)>,
     /// How thick each of the part's layers is, where that is known better
     /// than by the first's and the others' heights.
     pub heights: Vec<f64>,
@@ -664,8 +669,12 @@ fn about_middle(
             None => layer_height,
         })
         .collect();
+    let (x, y) = (unscaled(centre.x), unscaled(centre.y));
     let own = Annotations {
         size: annotations.size,
+        ears: (annotations.ears.iter())
+            .map(|(at, radius)| ([at[0] - x, at[1] - y], *radius))
+            .collect(),
         printed_in: annotations.printed_in.clone(),
         painted: about(&annotations.painted),
         planned: annotations.planned.clone(),
@@ -730,6 +739,7 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     groups: Vec::new(),
     painted_blockers: Vec::new(),
     painted: Vec::new(),
+    ears: Vec::new(),
     heights: Vec::new(),
     size: None,
     printed_in: Vec::new(),
@@ -854,7 +864,9 @@ pub fn generate_with(
     let lines = (supports.lines.iter_mut().chain(&mut supports.added))
         .flatten()
         .flat_map(|path| &mut path.points);
+    let feet = (supports.beside.brim_fins.iter_mut()).flat_map(|fins| &mut fins.foot);
     let islands = (supports.islands.iter_mut().flatten())
+        .chain(feet)
         .flat_map(|island| std::iter::once(&mut island.contour).chain(&mut island.holes))
         .flat_map(|ring| &mut ring.points);
     for point in lines.chain(islands) {

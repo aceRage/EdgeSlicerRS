@@ -122,7 +122,7 @@ use std::{error::Error, fmt};
 pub use amf::is_amf;
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use bed_marks::{BedMarks, bed_marks};
-pub use beside::BesideNotice;
+pub use beside::{BesideNotice, Reached};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};

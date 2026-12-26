@@ -172,23 +172,6 @@ const SILENT: &[Silent] = &[
         ],
     ),
     // Brim and adhesion.
-    // BrimFins.cpp.
-    gate(
-        "brim_fins",
-        Is("off"),
-        &[
-            "brim_fin_corner_angle",
-            "brim_fin_corner_radius",
-            "brim_fin_count",
-            "brim_fin_gap",
-            "brim_fin_height",
-            "brim_fin_radius",
-            "brim_fin_web_gap",
-            "brim_fin_web_layout",
-            "brim_fin_web_offset",
-            "brim_fin_web_width",
-        ],
-    ),
     // Fill.
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
     gate(

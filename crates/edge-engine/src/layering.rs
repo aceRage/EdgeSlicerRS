@@ -1419,6 +1419,9 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     let warnings = (stages.iter())
         .flat_map(|stage| stage.warnings.iter().cloned())
         .collect();
+    let brim_feet = (stages.iter())
+        .flat_map(|stage| stage.brim_feet.iter().cloned())
+        .collect();
     let size_notes = notes(|stage| &stage.size_notes);
     let laying_remarks = notes(|stage| &stage.laying_remarks);
     let mut beds = crate::bed_slabs::Beds::default();
@@ -1507,6 +1510,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         first_layers,
         rafts,
         own_layers,
+        brim_feet,
         layers,
         modelled,
         keys,

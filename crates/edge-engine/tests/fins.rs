@@ -1,11 +1,13 @@
-//! Support fins beside a part and fin walls under one, sliced whole
-//! (test_support_fins.cpp, test_fin_walls.cpp), with figures from the
-//! reference where one is named.
+//! Support fins beside a part, fin walls under one and brim fins at its
+//! corners, sliced whole (test_support_fins.cpp, test_fin_walls.cpp,
+//! test_brim_fins.cpp), with figures from the reference where one is named.
 
 use std::path::Path;
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Bed, BesideNotice, Chosen, Model, Overrides, PaintKind, Unwatched, Warning};
+use edge_engine::{
+    Bed, BesideNotice, BrimEar, Chosen, Model, Overrides, PaintKind, Reached, Unwatched, Warning,
+};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 const BED: Bed = Bed {
@@ -136,7 +138,10 @@ fn laid(model: &Model, filaments: usize, more: &str) -> Laid {
         {
             tool = to;
         }
-        if line.starts_with("G1 ") {
+        if ["G1 ", "G2 ", "G3 "]
+            .iter()
+            .any(|word| line.starts_with(word))
+        {
             let word = |axis: char| {
                 (line.split_whitespace())
                     .find_map(|word| word.strip_prefix(axis))
@@ -317,4 +322,96 @@ fn what_no_wall_gets_to_is_said_without_supports() {
     // And on a raft there are none.
     let raft = laid(&model, 1, &format!(r#"{walls}, "raft_layers": "2""#));
     assert_eq!(raft.said, [BesideNotice::WallsOnRaft]);
+}
+
+/// Slabs of 40 x 40 x 5 mm, each an object, by their corners nearest to
+/// the bed's.
+fn slabs(at: &[[f32; 2]]) -> Model {
+    let slab = |[x, y]: &[f32; 2]| [[*x, *y, 0.0], [x + 40.0, y + 40.0, 5.0]];
+    let mut model = made_of(&at.iter().map(slab).collect::<Vec<_>>());
+    if at.len() > 1 {
+        let object = model.objects()[0].id();
+        model.split_to_objects(Some(&BED), object).unwrap();
+    }
+    model
+}
+
+const BRIM_FINS: &str = r#""brim_fins": "auto""#;
+
+#[test]
+fn brim_fins_stand_at_the_corners_as_the_references_do() {
+    let model = slabs(&[[100.0, 100.0]]);
+    let off = laid(&model, 1, "");
+    // Only at ears put by hand, and there are none: the same file.
+    let none = laid(&model, 1, r#""brim_fins": "painted""#);
+    assert_eq!((off.filament(), &off.rest), (0.0, &none.rest));
+    let on = laid(&model, 1, BRIM_FINS);
+    // The reference's file of the same slab lays 116.8 mm.
+    assert!((on.filament() - 116.8).abs() < 0.6, "{}", on.filament());
+    assert_eq!(Vec::from_iter(&on.kinds), ["Support"]);
+    assert_eq!(on.layers.len(), off.layers.len());
+    let highest = on.layers.iter().rposition(|(pushed, _)| *pushed > 0.0);
+    assert_eq!(highest, Some(9));
+    assert!(on.said.is_empty() && on.notes == off.notes);
+    // A brim stops at their feet, and with one they are the same.
+    let brim = r#""brim_type": "outer_only", "brim_width": "5""#;
+    let brimmed = laid(&model, 1, &format!("{BRIM_FINS}, {brim}"));
+    assert!((brimmed.filament() - on.filament()).abs() < 0.1);
+}
+
+#[test]
+fn a_brim_ear_makes_a_fin_of_its_size() {
+    let mut model = slabs(&[[100.0, 100.0]]);
+    let copy = model.objects()[0].copies()[0].id();
+    model.set_brim_ears(Some(&BED), copy, &[]).unwrap();
+    let [low, high] = model.in_scene(Some(&BED), copy).unwrap().1.unwrap();
+    let ear = |x: f64, y: f64, radius: f64| BrimEar { at: [x, y], radius };
+    let ears = [ear(low[0] + 20.0, low[1], 5.0), ear(high[0], high[1], 7.0)];
+    model.set_brim_ears(Some(&BED), copy, &ears).unwrap();
+    let sides =
+        r#""brim_fins": "painted", "brim_fin_web_layout": "side", "enable_arc_fitting": "0""#;
+    let on = laid(&model, 1, sides);
+    // The reference's file of them lays 55.8 mm.
+    assert!((on.filament() - 55.8).abs() < 0.3, "{}", on.filament());
+    let [from, to] = on.reach();
+    // 5 mm and 7 mm out, less half a line.
+    let reach = [from - low[0], to - high[0]];
+    assert!(
+        (15.0..16.0).contains(&reach[0]) && (6.0..7.0).contains(&reach[1]),
+        "{reach:?}"
+    );
+}
+
+#[test]
+fn what_is_in_the_way_of_brim_fins_is_said() {
+    let one = slabs(&[[100.0, 100.0]]);
+    let raft = laid(&one, 1, &format!(r#"{BRIM_FINS}, "raft_layers": "2""#));
+    assert_eq!(raft.said, [BesideNotice::BrimFinsOnRaft]);
+    // In a filament of another type than the part's.
+    let named = r##""support_filament": "2", "filament_colour": ["#FFFFFF", "#000000"]"##;
+    let more = format!(r#"{BRIM_FINS}, {named}, "filament_type": ["PLA", "PETG"]"#);
+    let said = laid(&one, 2, &more).said;
+    let [BesideNotice::BrimFinsOfAnother { theirs, part }] = &said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!((theirs.as_str(), part.as_str()), ("PETG", "PLA"));
+    // Into the corner of the bed the printer keeps clear, and onto the next
+    // object: said once, of the first.
+    let reaches = |at: &[[f32; 2]], more: &str| laid(&slabs(at), 1, more).said;
+    let what = |reached| [BesideNotice::BrimFinsReach(reached)];
+    let far = [[0.0, 0.0], [180.0, 180.0]];
+    assert_eq!(reaches(&far, BRIM_FINS), what(Reached::BedEdge));
+    let beside = [[80.0, 100.0], [123.0, 100.0]];
+    assert_eq!(reaches(&beside, BRIM_FINS), what(Reached::Object));
+    assert!(reaches(&[[80.0, 100.0], [135.0, 100.0]], BRIM_FINS).is_empty());
+    let apart = [[0.0, 100.0], [180.0, 100.0]];
+    let said = reaches(
+        &apart,
+        &format!(r#"{BRIM_FINS}, "print_sequence": "by object""#),
+    );
+    let beyond = |what: &BesideNotice| match what {
+        BesideNotice::BrimFinsBeyond { by } => (by - 6.0).abs() < 0.05,
+        _ => false,
+    };
+    assert!(said.len() == 2 && said.iter().all(beyond), "{said:?}");
 }

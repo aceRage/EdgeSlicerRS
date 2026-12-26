@@ -1078,6 +1078,16 @@ Working:
     on a face that looks down asks for one there. What they hold gets no
     other support, supports are cut back from them and trees grow round
     them, and what they do not hold is said where supports are off.
+  - Brim fins (`brim_fins` and `brim_fin_*`; `fins::brim`,
+    BrimFins.cpp): low cones on the build plate at the corners of a part's
+    first layer, sharp or rounded a little, that hold it down where it
+    lifts first, a gap off it and tied to it on every layer by lines into
+    the corner's tip, square to its sides, or both. `auto` has one at each
+    corner that is sharp enough, and at each brim ear put by hand, one of
+    that ear's size; `painted` at the ears alone. They give way to all
+    other support, a brim stops at their feet, and what a foot reaches that
+    is not to be under it, another object, the bed's edge or the prime
+    tower, is said (`beside::brim_fins_reach`).
   - Supports in the filament of what they touch
     (`support_filament_matching`, the plate's or an object's;
     `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):

@@ -1,17 +1,20 @@
 //! What is laid as support beside the supports themselves, on the part's own
-//! layers and whether or not there are supports: fins (`fins`), and walls
-//! under overhangs (`fins::walls`). A port of the end of the reference's
+//! layers and whether or not there are supports: fins (`fins`), walls under
+//! overhangs (`fins::walls`), and fins at the corners of the first layer
+//! (`fins::brim`). A port of the end of the reference's
 //! `PrintObject::generate_support_material` and of
 //! `displace_supports_for_fins` and `emit_fin_slices` (Support/Fins.cpp).
 //!
 //! It is planned before the supports are made ([`plan`]), as what the walls
 //! hold needs no other support and trees grow round them, and laid once
-//! they are ([`lay`]).
+//! they are ([`lay`]). Fins at the corners give way to all of it, and are
+//! planned then.
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, Point2, unscaled};
 
+use crate::fins::brim::{self, BrimFinReport};
 use crate::fins::walls::{self, WallReport};
 use crate::fins::{self, EPSILON, FinReport, Layer, distance, whole};
 use crate::{Annotations, SupportError, SupportSettings, Supports};
@@ -31,6 +34,8 @@ pub struct Beside {
     pub fins: Option<FinReport>,
     /// Of the walls under overhangs, likewise.
     pub walls: Option<WallReport>,
+    /// Of the fins at the corners of the first layer, likewise.
+    pub brim_fins: Option<BrimFinReport>,
 }
 
 /// The fins of a part with nothing else about them (`FinStepPlan`).
@@ -144,7 +149,9 @@ impl<'a> Stand<'a> {
             layers,
             settings,
             annotations,
-            line_width: settings.flow(heights[1], false)?.width,
+            line_width: settings
+                .flow(*heights.get(1).unwrap_or(&heights[0]), false)?
+                .width,
         })
     }
 
@@ -250,9 +257,13 @@ pub(crate) fn lay(
             on_raft: true,
             ..WallReport::default()
         });
+        report.brim_fins = settings.brim_fins.as_ref().map(|_| BrimFinReport {
+            on_raft: true,
+            ..BrimFinReport::default()
+        });
         return Ok(report);
     }
-    if slices.len() < 2 || !settings.stands_beside() {
+    if slices.is_empty() || !settings.stands_beside() {
         return Ok(report);
     }
     let stand = Stand::new(slices, heights, settings, annotations)?;
@@ -267,6 +278,10 @@ pub(crate) fn lay(
             floating_from: cut.floating_from,
             ..walls
         });
+    }
+    if let Some(own) = &settings.brim_fins {
+        let own = own.laid_with(stand.line_width);
+        report.brim_fins = Some(stand.brim_fins(&own, supports)?);
     }
     Ok(report)
 }
@@ -388,6 +403,33 @@ impl Stand<'_> {
         Ok(report)
     }
 
+    /// Lays fins at the corners of the first layer, out of the way of all
+    /// that is laid already and of what is kept off supports
+    /// (`generate_brim_fins`).
+    fn brim_fins(
+        &self,
+        settings: &brim::BrimFinSettings,
+        supports: &mut Supports,
+    ) -> Result<BrimFinReport, SupportError> {
+        let mut report = BrimFinReport::default();
+        let ground = self.layers[0].islands;
+        let sites = brim::plan(ground, settings, &self.annotations.ears);
+        if sites.is_empty() {
+            return Ok(report);
+        }
+        let mut taken = self.obstacles(self.covered(supports)?)?;
+        for (areas, painted) in taken.iter_mut().zip(&self.annotations.painted_blockers) {
+            areas.extend(painted.iter().cloned());
+        }
+        let slices = brim::slice(&self.layers, settings, &sites, &taken, &mut report)?;
+        if let Some(first) = slices.first() {
+            report.foot = whole([&first.body[..], &first.tine_areas].concat())?;
+            report.beyond = past(ground, &report.foot);
+        }
+        self.emit(slices, supports)?;
+        Ok(report)
+    }
+
     /// What is `covered` on each layer, with what is kept off supports.
     fn obstacles(
         &self,
@@ -404,12 +446,10 @@ impl Stand<'_> {
 
     /// How far `regions` reach past the part's own bounds, in mm.
     fn beyond<'b>(&self, regions: impl Iterator<Item = &'b ExPolygon>) -> f64 {
-        let part = bounds((self.layers.iter()).flat_map(|layer| layer.islands));
-        let (Some((low, high)), Some((from, to))) = (part, bounds(regions)) else {
-            return 0.0;
-        };
-        let most = [low.x - from.x, low.y - from.y, to.x - high.x, to.y - high.y];
-        unscaled(most.into_iter().fold(0, i64::max))
+        past(
+            (self.layers.iter()).flat_map(|layer| layer.islands),
+            regions,
+        )
     }
 
     /// From where to where what is laid on layer `index` reaches: down from
@@ -591,6 +631,19 @@ fn rings(island: &ExPolygon, flow: &Flow) -> Result<Vec<Vec<Point2>>, SupportErr
         ring = edge_clip::offset_by(&ring, -apart, Join::MITER)?;
     }
     Ok(found)
+}
+
+/// How far `regions` reach past the bounds of `part`, in mm.
+fn past<'a, 'b>(
+    part: impl IntoIterator<Item = &'a ExPolygon>,
+    regions: impl IntoIterator<Item = &'b ExPolygon>,
+) -> f64 {
+    let (part, regions) = (bounds(part.into_iter()), bounds(regions.into_iter()));
+    let (Some((low, high)), Some((from, to))) = (part, regions) else {
+        return 0.0;
+    };
+    let most = [low.x - from.x, low.y - from.y, to.x - high.x, to.y - high.y];
+    unscaled(most.into_iter().fold(0, i64::max))
 }
 
 /// The bounds of `regions`.

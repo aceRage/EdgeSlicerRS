@@ -99,6 +99,9 @@ pub(crate) fn refuse(settings: &Settings, copies: usize, materials: usize) -> Re
     if !matches!(settings.text("support_fin_walls"), None | Some("off" | "0")) {
         return Err("Spiral vase mode can't be used with fin walls. Turn the fin walls off or spiral vase mode off.".into());
     }
+    if !matches!(settings.text("brim_fins"), None | Some("off" | "0")) {
+        return Err("Spiral vase mode can't be used with brim fins. Turn the brim fins off or spiral vase mode off.".into());
+    }
     // "Orca #17143": refused for the filaments one object prints in.
     if materials > 1 {
         return Err(
