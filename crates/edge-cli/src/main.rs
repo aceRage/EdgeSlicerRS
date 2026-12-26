@@ -188,8 +188,9 @@ struct SliceArgs {
     #[command(flatten)]
     profiles: ProfilesArgs,
     /// Slice what is refused otherwise: a plate whose G-code paths cross, two
-    /// parts standing in one another or one in the prime tower, and an object
-    /// with empty layers between those it prints.
+    /// parts standing in one another or one in the prime tower, an object
+    /// with empty layers between those it prints, and filaments too far apart
+    /// in temperature.
     #[arg(long)]
     no_check: bool,
     /// Leave what the filament and the printer's time cost out of the G-code
@@ -835,6 +836,14 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
             return Err(empty.to_string().into());
         }
         eprintln!("warning: {empty}");
+    }
+    // Nor for filaments too far apart in temperature (`CLI_FILAMENTS_DIFFERENT_TEMP`),
+    // which it holds to even when told not to check.
+    if let Some(apart) = edge_engine::far_apart(&sliced.settings, &sliced.used) {
+        if !args.no_check {
+            return Err(apart.to_string().into());
+        }
+        eprintln!("warning: {apart}");
     }
     let combining = Instant::now();
     let (min, max) = sliced.bounds;
