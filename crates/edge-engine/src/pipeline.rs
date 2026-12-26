@@ -10565,6 +10565,20 @@ impl Sliced {
                 .collect::<Vec<_>>(),
             &self.unprintable(smallest_nozzle)?,
         )?;
+        // A layer over one with nothing on it, as where a part starts on its
+        // supports: the reference has a layer beneath there, with no outline
+        // that holds a wall up (PerimeterGenerator.cpp `lower_slices`), and
+        // lays every wall as one over air. The first layer has none beneath,
+        // on the bed or on a raft.
+        let starts_in_air = |entry: usize| {
+            let turn = &self.entries[entry];
+            turn.layer > 0
+                && beneath[entry].is_empty()
+                && self.below.is_none()
+                && self.under_touching.is_empty()
+                && (self.ground.get(turn.filament))
+                    .is_none_or(|ground| ground[turn.layer].is_none())
+        };
         let base: Vec<edge_gcode::Layer<'_>> = self
             .entries
             .iter()
@@ -10620,7 +10634,10 @@ impl Sliced {
                     },
                     shelter: &self.shelter[index],
                     below: beneath[entry],
-                    held_by: held.under(entry),
+                    held_by: match starts_in_air(entry) {
+                        true => Some(&[]),
+                        false => held.under(entry),
+                    },
                     slabs: (self.ground.get(*filament))
                         .is_some_and(|ground| ground[index].is_some()),
                     hanging: hanging.get(index).map_or(&[], Vec::as_slice),

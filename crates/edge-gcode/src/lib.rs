@@ -344,7 +344,9 @@ pub struct Layer<'a> {
     /// the parts too thin for a line to have been laid in them
     /// (PerimeterGenerator.cpp `printable_slices`). How far a wall hangs
     /// over, which its speed goes by, is still measured against the whole
-    /// (GCode.cpp, `lslices`).
+    /// (GCode.cpp, `lslices`). An empty one with an empty `below` says that
+    /// there is a layer beneath and nothing printed on it, so that all of
+    /// this one hangs; on the bed and on a raft it is none.
     pub held_by: Option<&'a [ExPolygon]>,
     /// Whether walls of it are slabs of several layers, laid as one. A wall
     /// higher than `height` says nothing by itself: where objects are of
