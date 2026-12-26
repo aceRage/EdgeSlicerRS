@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use edge_config::mixed::Mixed;
 use edge_config::{Kind, Settings, Vendor};
 use edge_engine::{Chosen, Model, Overrides, Unwatched};
 use edge_mesh::{Mesh, primitives::cuboid};
@@ -126,6 +127,50 @@ fn each_nozzle_is_ordered_from_the_filament_it_holds() {
         assert!(switches <= 1, "layer {index}: {layers:?}");
         in_hand = taken.last().copied();
     }
+}
+
+/// A mix laid as a thinner layer of each filament in every layer
+/// (`enable_mixed_color_sublayer`) is laid so on two nozzles as on one, each
+/// layer going on with the filament in hand (MixedSublayer.cpp knows no
+/// difference; ours laid whole layers in turns here).
+#[test]
+fn a_mix_is_laid_in_thinner_layers_on_two_nozzles() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = three_blocks(dir.path());
+    let mix = Mixed::parse("1,2,1,50", 3);
+    model.set_mixed(None, mix.rows().to_vec()).unwrap();
+    let object = model.objects()[0].id();
+    let parts = model.objects()[0].shape().part_ids().to_vec();
+    for part in parts {
+        model
+            .set_part_filament(None, object, &[part], Some(4))
+            .unwrap();
+    }
+    let set = |thinner: &str| {
+        format!(
+            r##"{{
+        "filament_colour": ["#FF0000", "#00FF00", "#0000FF"],
+        "filament_map": ["1", "2", "2"],
+        "filament_map_mode": "Manual",
+        "dithering_local_z_whole_objects": "1",
+        "enable_mixed_color_sublayer": "{thinner}"
+    }}"##
+        )
+    };
+    // One change in every layer over the first: the lower half in the filament
+    // in hand, the upper one in the other. What is seen from above always ends
+    // with the same one.
+    let own: [&[u32]; 5] = [&[], &[1], &[0], &[1], &[0, 1]];
+    assert_eq!(layer_tools(&model, &set("1")), own);
+    // 0.1 mm each, where whole layers are 0.2 mm high.
+    let heights = |thinner: &str| -> Vec<String> {
+        (gcode(&model, &set(thinner)).lines())
+            .filter_map(|line| line.strip_prefix("; LAYER_HEIGHT: "))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert!(heights("1").iter().any(|own| own == "0.1"));
+    assert!(heights("0").iter().all(|own| own != "0.1"));
 }
 
 /// The layers of a range keep the order set for them, extruder by extruder

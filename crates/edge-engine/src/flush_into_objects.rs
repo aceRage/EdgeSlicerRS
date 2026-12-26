@@ -45,11 +45,21 @@ impl Takes {
 
 /// What the order of walls and fill goes by in a region, its filaments
 /// from 0.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Order {
     pub(crate) infill_first: bool,
     pub(crate) wall: usize,
     pub(crate) sparse: usize,
+    /// Those of each layer where one of the two is a mix
+    /// (`LayerTools::wall_filament`, `sparse_infill_filament`).
+    pub(crate) mixed: Vec<(usize, usize)>,
+}
+
+impl Order {
+    /// The filaments of the walls and the sparse infill on `layer`.
+    fn at(&self, layer: usize) -> (usize, usize) {
+        (self.mixed.get(layer).copied()).unwrap_or((self.wall, self.sparse))
+    }
 }
 
 /// Walls or fill of a layer laid as one (the reference's collection of
@@ -136,6 +146,8 @@ impl Pieces {
     /// reach keeps its own filament. (The reference flushes into it
     /// whatever nozzle the change is to.) What is `thinner` than its layer
     /// takes none either: it is one of a mix's filaments over the other.
+    /// `mixed` is what regions in a mix have their walls and sparse infill in
+    /// on each layer, from 0.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gather(
         settings: &Settings,
@@ -149,6 +161,7 @@ impl Pieces {
         soluble: &dyn Fn(usize) -> bool,
         anywhere: &Anywhere<'_>,
         thinner: &Thinner<'_>,
+        mixed: &BTreeMap<usize, Vec<(usize, usize)>>,
     ) -> Result<Option<Self>, ConfigError> {
         let takes = (0..boxes.len().max(1))
             .map(|copy| {
@@ -174,6 +187,7 @@ impl Pieces {
                     infill_first: own.unwrap_or(settings).flag("is_infill_first")? == Some(true),
                     wall: features.wall.saturating_sub(1),
                     sparse: features.sparse.saturating_sub(1),
+                    mixed: mixed.get(&key).cloned().unwrap_or_default(),
                 },
             );
         }
@@ -321,12 +335,13 @@ impl Pieces {
                 .map(|piece| piece.region)
                 .collect();
             for region in regions {
-                let at = self.orders[&region];
+                let at = &self.orders[&region];
+                let wall = at.at(*layer).0;
                 for walls in [false, true] {
                     let turn = match (walls, takes.all) {
                         (false, true) => at.infill_first != done,
                         // Fill alone waits for the walls round it.
-                        (false, false) => at.infill_first || goes_before(order, at.wall, new),
+                        (false, false) => at.infill_first || goes_before(order, wall, new),
                         (true, all) => all && at.infill_first == done,
                     };
                     if !turn {
@@ -370,15 +385,17 @@ impl Pieces {
                 if !piece.may || piece.laid.is_some() {
                     continue;
                 }
-                let at = self.orders[&piece.region];
+                let at = &self.orders[&piece.region];
+                let (wall, sparse) = at.at(*layer);
                 piece.laid = match piece.walls {
                     true => Some(if at.infill_first { last } else { first }),
                     false if at.infill_first => Some(first),
                     // The reference has the second condition within the first
                     // one's brackets, so that it asks for filament 1, or 0,
                     // whichever is last.
-                    false => (goes_before(order, at.wall, last) || !order.contains(&at.sparse))
-                        .then_some(last),
+                    false => {
+                        (goes_before(order, wall, last) || !order.contains(&sparse)).then_some(last)
+                    }
                 };
             }
         }
@@ -530,6 +547,7 @@ mod tests {
                         infill_first,
                         wall: region,
                         sparse: region,
+                        mixed: Vec::new(),
                     };
                     (region, order)
                 })
@@ -718,6 +736,67 @@ mod tests {
         let into = process.replacen('{', r#"{"flush_into_infill": "1", "#, 1);
         for (first, second, last) in said(&into) {
             assert_eq!((first, second), (vec![last], vec![last]));
+        }
+    }
+
+    /// What a change is flushed into has a turn ahead of the rest its filament
+    /// prints there, whichever cube is first on the plate (GCode.cpp
+    /// `process_layer`, `print_wipe_extrusions`).
+    #[test]
+    fn what_a_change_is_flushed_into_has_a_turn_ahead() {
+        let process = PROCESS.replace(
+            r#""enable_prime_tower": "0""#,
+            r#""enable_prime_tower": "1", "flush_into_infill": "1",
+                "wipe_tower_x": "60", "wipe_tower_y": "60""#,
+        );
+        let sliced = two_cubes(&[], &SECOND, Vec::new(), Vec::new(), &process);
+        for layer in 18..24 {
+            let turns: Vec<_> = (sliced.entries.iter())
+                .filter(|entry| entry.layer == layer)
+                .map(|entry| {
+                    let walls = sliced.walls_by[entry.filament][layer].loops.len();
+                    (sliced.slots[entry.filament], entry.ahead, walls > 0)
+                })
+                .collect();
+            let [
+                (first, false, true),
+                (second, true, false),
+                (last, false, true),
+            ] = turns[..]
+            else {
+                panic!("layer {layer}: {turns:?}");
+            };
+            assert!(first != second && second == last);
+        }
+    }
+
+    /// Infill alone waits for the walls round it: in a mix those are in the
+    /// filament whose turn the layer is.
+    #[test]
+    fn infill_in_a_mix_takes_the_flush_after_its_walls() {
+        let process = PROCESS
+            .replace(
+                r##"["#FF0000", "#00FF00"]"##,
+                r##"["#FF0000", "#00FF00", "#0000FF", "#FFFF00"], "flush_into_infill": "1",
+                "mixed_filament_definitions": "3,4,1,1,50,0,1112""##,
+            )
+            .replace(
+                r#""enable_prime_tower": "0""#,
+                r#""enable_prime_tower": "1", "wipe_tower_x": "60", "wipe_tower_y": "60""#,
+            )
+            .replace(r#"["1.75", "1.75"]"#, r#"["1.75", "1.75", "1.75", "1.75"]"#);
+        let mix = [
+            ("wall_filament", "5"),
+            ("sparse_infill_filament", "5"),
+            ("outer_wall_filament", "2"),
+        ];
+        let sliced = two_cubes(&[], &mix, Vec::new(), Vec::new(), &process);
+        for layer in 10..40 {
+            let (infill, order) = laid_by(&sliced, layer, 14.0, 26.0, true);
+            let turn = (order.iter().position(|own| *own >= 3)).expect("one of the mix");
+            // The change that follows, or none where the mix is last.
+            let next = order.get(turn + 1).unwrap_or(&order[turn]);
+            assert_eq!(infill, [*next], "layer {layer}, {order:?}");
         }
     }
 }

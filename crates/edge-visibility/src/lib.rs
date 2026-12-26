@@ -14,18 +14,21 @@
 //! its own, and they are gathered in the samples' order.
 
 mod bvh;
+mod coarse;
 mod joints;
+mod nearest;
 mod painted;
 mod random;
 mod sample;
 
 use rayon::prelude::*;
 
-pub use bvh::{Bvh, Hit};
+pub use bvh::{Bvh, Hit, partition};
+pub use coarse::collapse_short_edges;
 pub use joints::{JointBody, Joints, part_joints};
 pub use painted::Painted;
 pub use sample::{Samples, sample_uniform};
-use sample::{cross, dot, norm, normalized, sub};
+use sample::{cross, dot, face_normal, norm, normalized, sub};
 
 /// Triangles by their corners.
 #[derive(Clone, Debug, Default)]
@@ -37,6 +40,9 @@ pub struct Triangles {
 /// How many points are scattered over a part
 /// (`SeamPlacer::raycasting_visibility_samples_count`).
 pub const SAMPLES: usize = 30_000;
+/// How many triangles an object is measured by at the most
+/// (`fast_decimation_triangle_count_target`).
+const COARSE: usize = 16_000;
 /// Rays cast from each point: this many squared
 /// (`sqr_rays_per_sample_point`).
 const RAYS: usize = 5;
@@ -72,10 +78,8 @@ pub fn raycast_visibility(
         }
     }
     let has_negative = negative_from < mesh.indices.len();
-    let face_normal = |triangle: u32| {
-        let [a, b, c] =
-            mesh.indices[triangle as usize].map(|vertex| mesh.vertices[vertex as usize]);
-        normalized(cross(sub(b, a), sub(c, a)))
+    let facing = |triangle: u32| {
+        face_normal(mesh.indices[triangle as usize].map(|vertex| mesh.vertices[vertex as usize]))
     };
     let decrease = 1.0 / (RAYS * RAYS) as f32;
     (0..samples.positions.len())
@@ -107,7 +111,7 @@ pub fn raycast_visibility(
                     std::array::from_fn(|axis| f64::from(centre[axis] + normal[axis] * 0.01));
                 if !has_negative {
                     let hit = bvh.first_hit(mesh, origin, ray.map(f64::from));
-                    if hit.is_some_and(|hit| dot(face_normal(hit.triangle), ray) <= 0.0) {
+                    if hit.is_some_and(|hit| dot(facing(hit.triangle), ray) <= 0.0) {
                         visibility -= decrease;
                     }
                     continue;
@@ -128,8 +132,8 @@ pub fn raycast_visibility(
                 // and in of what is cut from it.
                 let mut inside = 0i32;
                 for hit in hits.iter().rev() {
-                    let facing = dot(face_normal(hit.triangle), ray);
-                    let sign = i32::from(facing > 0.0) - i32::from(facing < 0.0);
+                    let along = dot(facing(hit.triangle), ray);
+                    let sign = i32::from(along > 0.0) - i32::from(along < 0.0);
                     if hit.triangle as usize >= negative_from {
                         inside -= sign;
                     } else {
@@ -148,7 +152,10 @@ pub fn raycast_visibility(
 /// How visible a part's surface is, to be asked at any place near it.
 #[derive(Clone, Debug, Default)]
 pub struct Visibility {
-    samples: Samples,
+    /// Where each sample is, which way the surface faces there and how
+    /// visible it is.
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
     values: Vec<f32>,
     /// How far round a place its samples are taken from, in mm.
     radius: f32,
@@ -223,6 +230,67 @@ impl Grid {
     }
 }
 
+/// The mesh an object is measured by, as the reference makes it
+/// (`compute_global_occlusion`): its parts' triangles and those of the
+/// volumes cut out of it, both in the object's own frame, each thinned by
+/// itself where it is of more than [`COARSE`] triangles, and then moved by
+/// `place` to where it is asked about, corner by corner in double
+/// precision and rounded. `mirrored` says that `place` turns it inside
+/// out. With the number of triangles before those of what is cut out.
+pub fn measured_mesh(
+    parts: &Triangles,
+    cut: &Triangles,
+    place: impl Fn([f64; 3]) -> [f64; 3],
+    mirrored: bool,
+) -> (Triangles, usize) {
+    let mut mesh = collapse_short_edges(parts, COARSE);
+    let negative_from = mesh.indices.len();
+    let cut = collapse_short_edges(cut, COARSE);
+    let offset = mesh.vertices.len() as u32;
+    mesh.vertices.extend(cut.vertices);
+    (mesh.indices).extend(cut.indices.iter().map(|face| face.map(|v| v + offset)));
+    for vertex in &mut mesh.vertices {
+        *vertex = place(vertex.map(f64::from)).map(|c| c as f32);
+    }
+    if mirrored {
+        for face in &mut mesh.indices {
+            face.swap(0, 1);
+        }
+    }
+    (mesh, negative_from)
+}
+
+/// A sum of products as the reference's own loop adds it up, each fused
+/// with what is before it (KDTreeIndirect.hpp `visit_nearby_points`).
+fn in_order(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[2].mul_add(b[2], a[1].mul_add(b[1], a[0] * b[0]))
+}
+
+/// The samples in the order the reference's search comes upon them: a
+/// balanced tree, halved across x, y and z in turn, each place before
+/// those to either side of it (KDTreeIndirect.hpp `build_recursive`,
+/// `visit_recursive`).
+fn searched(positions: &[[f32; 3]]) -> Vec<u32> {
+    fn put(order: &mut [u32], out: &mut [u32], positions: &[[f32; 3]], axis: usize) {
+        if order.len() < 2 {
+            out.copy_from_slice(order);
+            return;
+        }
+        let middle = (order.len() - 1) / 2;
+        bvh::partition(order, middle, |at| positions[at as usize][axis]);
+        out[0] = order[middle];
+        let (first, second) = order.split_at_mut(middle);
+        let (left, right) = out[1..].split_at_mut(middle);
+        let next = (axis + 1) % 3;
+        put(first, left, positions, next);
+        put(&mut second[1..], right, positions, next);
+    }
+    let mut order: Vec<u32> = (0..positions.len() as u32).collect();
+    let mut out = vec![0; order.len()];
+    put(&mut order, &mut out, positions, 0);
+    out
+}
+
 impl Visibility {
     /// Measures a part: `mesh` is its triangles, those of volumes cut
     /// out of it last, from `negative_from` on. A port of
@@ -240,10 +308,18 @@ impl Visibility {
         let radius = (f64::from(search_area) / std::f64::consts::PI).sqrt() as f32;
         let bvh = Bvh::new(mesh);
         let values = raycast_visibility(&bvh, mesh, &samples, negative_from, lean);
-        let grid = Grid::new(&samples.positions, radius);
+        // The samples are kept in the order the reference comes upon them,
+        // so that they are added up in it.
+        let order = searched(&samples.positions);
+        let of = |values: &[[f32; 3]]| -> Vec<[f32; 3]> {
+            order.iter().map(|at| values[*at as usize]).collect()
+        };
+        let (positions, normals) = (of(&samples.positions), of(&samples.normals));
+        let grid = Grid::new(&positions, radius);
         Self {
-            samples,
-            values,
+            values: order.iter().map(|at| values[*at as usize]).collect(),
+            positions,
+            normals,
             radius,
             grid,
         }
@@ -261,32 +337,37 @@ impl Visibility {
         let low = self.grid.at(position.map(|c| c - radius));
         let high = self.grid.at(position.map(|c| c + radius));
         let size = self.grid.size;
-        // Cell by cell and in each cell in the samples' own order, so
-        // the sum is the same every time.
-        let (mut total_weight, mut total) = (0.0f32, 0.0f32);
-        let mut found = false;
+        let mut near: Vec<u32> = Vec::with_capacity(64);
         for z in low[2].max(0)..=high[2].min(size[2] as i64 - 1) {
             for y in low[1].max(0)..=high[1].min(size[1] as i64 - 1) {
                 for x in low[0].max(0)..=high[0].min(size[0] as i64 - 1) {
                     let cell = (z as usize * size[1] + y as usize) * size[0] + x as usize;
                     let (from, to) = (self.grid.starts[cell], self.grid.starts[cell + 1]);
-                    for &sample in &self.grid.items[from as usize..to as usize] {
-                        let apart = sub(position, self.samples.positions[sample as usize]);
-                        if dot(apart, apart) >= radius * radius {
-                            continue;
-                        }
-                        found = true;
-                        let off_plane = dot(apart, self.samples.normals[sample as usize]).abs();
-                        let mut weight = radius - off_plane;
-                        weight += radius - norm(apart);
-                        total += weight * self.values[sample as usize];
-                        total_weight += weight;
-                    }
+                    near.extend((self.grid.items[from as usize..to as usize].iter()).filter(
+                        |sample| {
+                            let apart = sub(position, self.positions[**sample as usize]);
+                            in_order(apart, apart) < radius * radius
+                        },
+                    ));
                 }
             }
         }
-        if !found {
+        if near.is_empty() {
             return 1.0;
+        }
+        // Added up in the samples' own order, so that the sum is the same
+        // to the last bit: of places seen alike, as the corners of a post
+        // are, that bit decides.
+        near.sort_unstable();
+        let (mut total_weight, mut total) = (0.0f32, 0.0f32);
+        for sample in near {
+            let sample = sample as usize;
+            let apart = sub(position, self.positions[sample]);
+            let off_plane = dot(apart, self.normals[sample]).abs();
+            let mut weight = radius - off_plane;
+            weight += radius - norm(apart);
+            total = weight.mul_add(self.values[sample], total);
+            total_weight += weight;
         }
         total / total_weight
     }

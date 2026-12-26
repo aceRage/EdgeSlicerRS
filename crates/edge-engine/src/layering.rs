@@ -1227,6 +1227,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     }
     let mut supports = Vec::with_capacity(count);
     let mut support_islands = Vec::with_capacity(count);
+    let mut hanging = Vec::with_capacity(count);
     let mut support_group = Vec::with_capacity(count);
     let mut support_owner = Vec::with_capacity(count);
     let mut support_filament = Vec::with_capacity(count);
@@ -1248,6 +1249,16 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
                 *lies = lies.or(mine.and_then(|(_, index)| own.get(*index).copied().flatten()));
             }
         }
+    }
+    // On a layer several groups have a region on, as the first of them has it.
+    let mut mixes: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for key in stages.iter().flat_map(|stage| stage.mixes.keys()) {
+        let on = plate.iter().map(|(_, members)| {
+            (members.iter())
+                .find_map(|(group, index)| stages[*group].mixes.get(key)?.get(*index).copied())
+                .unwrap_or_default()
+        });
+        mixes.entry(*key).or_insert_with(|| on.collect());
     }
     let mut surfaces_by: Vec<Vec<Vec<edge_infill::Surface>>> =
         vec![Vec::with_capacity(count); keys.len()];
@@ -1279,6 +1290,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         let mut on_support: Vec<ExPolygon> = Vec::new();
         let (mut support_by, mut support_of) = (Vec::new(), Vec::new());
         let mut islands_of = Vec::new();
+        let mut hangs = edge_support::Hanging::default();
         let (mut support_in, mut leans, mut woven) = (Vec::new(), Vec::new(), Vec::new());
         for &(group, index) in members {
             let stage = &stages[group];
@@ -1323,6 +1335,9 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             support_in.extend(stage.support_filament[index].iter().copied());
             leans.extend(stage.support_leans[index].iter().cloned());
             woven.extend(stage.support_woven[index].iter().copied());
+            let own = &stage.hanging[index];
+            hangs.held.extend(own.held.iter().cloned());
+            hangs.loose.extend(own.loose.iter().cloned());
             // Without them moves only retract more.
             if crate::pipeline::unite(&mut islands_of, stage.support_islands[index].clone())
                 .is_err()
@@ -1399,6 +1414,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         support_leans.push(leans);
         support_woven.push(woven);
         support_islands.push(islands_of);
+        hanging.push(hangs);
     }
     if one_region && stages.iter().all(|stage| stage.shares.is_empty()) {
         shares.clear();
@@ -1496,6 +1512,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         found: Vec::new(),
         open: Vec::new(),
         rises,
+        mixes,
         heights: shared_heights.unwrap_or_else(|| {
             crate::layer_heights::LayerHeights::tops(
                 first.heights.height_of(0),
@@ -1521,6 +1538,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         contours,
         supports,
         support_islands,
+        hanging,
         support_group,
         support_filament,
         support_leans,

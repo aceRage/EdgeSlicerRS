@@ -62,6 +62,21 @@ pub(crate) fn threshold(angle: f64) -> f64 {
     degrees.min(89.0).to_radians()
 }
 
+/// How far a layer may reach past the one below, in mm. On the first layers, as
+/// many as are held up in any case, not at all, as with normal supports. The
+/// reference takes 0.15 of a line of what does lie on the layer below too there
+/// (`tree_support_lower_layer_offset`), and sets tips against every upright wall
+/// of the part.
+pub(crate) fn reach(job: &Job<'_>, layer: usize) -> f64 {
+    match job.enforced(layer) {
+        true => 0.0,
+        false => {
+            let below = f64::from(job.height_of(layer - 1) as f32);
+            below / threshold(job.settings.threshold_angle).tan()
+        }
+    }
+}
+
 /// A group of overhangs that touch from layer to layer.
 struct Cluster {
     /// Every overhang in it, with its layer; there may be more than one on
@@ -87,9 +102,8 @@ pub(crate) struct Overhangs {
 /// The overhangs organic trees hold up, layer by layer; the sharp tails
 /// among them are grown by 0.2 mm before their tips are placed, as the
 /// reference does in `generate_support_areas`.
-pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
-    detect_typed(job)?
-        .into_iter()
+pub(crate) fn detect(held: &[Overhangs]) -> Result<Vec<Polys>, SupportError> {
+    (held.iter().cloned())
         .map(|mut held| {
             let tails = held.areas.split_off(held.tails_from);
             for tail in &tails {
@@ -109,7 +123,6 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
     let ground = job.ground();
     let width = settings.line_width.resolve(settings.nozzle_diameter);
     let width_scaled = scaled(width);
-    let threshold = threshold(settings.threshold_angle);
     let length_well_supported = scaled(6.0);
     // The heights of tails are floats, as in the reference: which layers get
     // tips goes by how their sums round.
@@ -158,16 +171,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
                 });
             }
             let lower = &printable[layer - 1];
-            // On the first layers, as many as are held up in any case, all
-            // that the layer below does not carry, as with normal supports.
-            // The reference takes 0.15 of a line of what does lie on it too
-            // (`tree_support_lower_layer_offset`), and sets tips against
-            // every upright wall of the part.
-            let reach = if enforced {
-                0.0
-            } else {
-                f64::from(job.height_of(layer - 1) as f32) / threshold.tan()
-            };
+            let reach = reach(job, layer);
             let lower_grown = grown(lower, reach, Join::Square)?;
             let overhangs = diff(current, &lower_grown)?;
             let mut sharp_tails = Vec::new();

@@ -51,7 +51,9 @@ mod print_mode;
 mod scarf;
 mod seam;
 mod seam_align;
+mod seam_pieces;
 mod seam_plan;
+mod seam_tree;
 mod settings;
 mod shared_pass;
 mod simplify;
@@ -298,6 +300,10 @@ pub struct Layer<'a> {
     pub visits: &'a [TowerVisit],
     /// Loops laid before the part on this layer, in order: skirt and brim.
     pub around: &'a [ExtrusionLoop],
+    /// Whether it is walls and infill a change is flushed into, which every
+    /// copy has laid before the rest of what the filament prints there
+    /// (GCode.cpp `process_layer`, `print_wipe_extrusions`).
+    pub ahead: bool,
     /// Support lines, printed before the part so it has them to rest on.
     pub support: &'a [ExtrusionPath],
     /// The settings each of `support`'s lines is laid with, where an
@@ -378,6 +384,7 @@ impl Layer<'static> {
             z,
             height,
             filament: 0,
+            ahead: false,
             ram: None,
             enter: &[],
             before: None,
@@ -5911,7 +5918,7 @@ impl Writer<'_> {
                 self.around(&around)?;
                 self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
-                if regions.len() > 1 {
+                if regions.len() > 1 || together::walls_are_loose(layer, &homes) {
                     let homes: Vec<Vec<usize>> = regions.iter().map(self::homes).collect();
                     let entries: Vec<together::Entry<'_>> = (regions.iter().zip(&homes))
                         .map(|(layer, homes)| together::Entry {
@@ -5999,7 +6006,9 @@ impl Writer<'_> {
                         loose: Some(loose_of.iter().map(|owner| *owner == copy).collect()),
                     })
                     .collect();
-                if let [alone] = &entries[..] {
+                if let [alone] = &entries[..]
+                    && !together::walls_are_loose(layer, &homes)
+                {
                     let loose = alone.loose.as_deref();
                     self.part_islands(layer, &homes, &alone.islands, loose, ironing_fan, picture)?;
                 } else {
@@ -6940,6 +6949,43 @@ impl Writer<'_> {
         s.infill_first && (!self.state.first_layer || s.first_layer_infill_first)
     }
 
+    /// The order walls go down in that begin at `at`: from a brim outside alone
+    /// they go on inward (PerimeterGenerator.cpp `outer_walls_first_for_brim`).
+    fn wall_order_at(&self, at: Option<&Point2>) -> WallOrder {
+        let from_brim =
+            self.state.first_layer && at.is_some_and(|at| self.settings.plate.outer_first_at(*at));
+        match from_brim {
+            true => WallOrder::OuterInner,
+            false => self.settings.wall_order,
+        }
+    }
+
+    /// The walls of an island that a picture has cut into `lines`, those that
+    /// go before and those that go after the `loops` further in, in the order
+    /// the walls are asked for. None where the outer wall is a loop. (GCode.cpp
+    /// `process_layer`: "dispatched in the ORIGINAL order of the island's
+    /// perimeters, so a layer printed inner-to-outer still is"; the reference
+    /// then takes the nearest first after all, `extrude_perimeters`.)
+    fn cut_walls<'l>(
+        &self,
+        loops: &[ExtrusionLoop],
+        lines: &[&'l ExtrusionPath],
+    ) -> Option<[Vec<&'l ExtrusionPath>; 2]> {
+        let (outer, inner): (Vec<_>, Vec<_>) =
+            (lines.iter().copied()).partition(|line| line.role == Role::ExternalPerimeter);
+        if outer.is_empty() || loops.iter().any(|wall| wall.depth == 0) {
+            return None;
+        }
+        let begins = outer.first().and_then(|line| line.points.first());
+        let outward = [&inner[..], &outer[..]].concat();
+        let inward = [&outer[..], &inner[..]].concat();
+        Some(match self.wall_order_at(begins) {
+            WallOrder::OuterInner => [inward, Vec::new()],
+            WallOrder::InnerOuterInner if !self.state.first_layer => [Vec::new(), inward],
+            WallOrder::InnerOuter | WallOrder::InnerOuterInner => [Vec::new(), outward],
+        })
+    }
+
     /// One island's walls in the configured order. With `held`, the loops
     /// over air go after the rest, innermost first, and those that wait
     /// for the fill are left out, or with `after_fill` are all that is laid.
@@ -6977,17 +7023,12 @@ impl Writer<'_> {
         } else {
             own.iter().map(first).collect()
         };
-        // From a brim outside alone the walls go on inward
-        // (PerimeterGenerator.cpp `outer_walls_first_for_brim`).
-        let from_brim = self.state.first_layer
-            && (own.iter().find_map(|wall| wall.polygon.points.first()))
-                .is_some_and(|at| s.plate.outer_first_at(*at));
         // Among raised walls there is no inner, outer, inner: the flat ones
         // go first (PerimeterGenerator.cpp, "keep the offset_layers sandwich
         // gate").
         let bricks = own.iter().any(|wall| wall.brick != Brick::FLAT);
-        let wall_order = match s.wall_order {
-            _ if from_brim => WallOrder::OuterInner,
+        let begins = own.iter().find_map(|wall| wall.polygon.points.first());
+        let wall_order = match self.wall_order_at(begins) {
             WallOrder::InnerOuterInner if bricks => WallOrder::InnerOuter,
             order => order,
         };
@@ -6996,7 +7037,7 @@ impl Writer<'_> {
             WallOrder::OuterInner => false,
             WallOrder::InnerOuterInner => self.state.first_layer,
         };
-        let mut order = nested(own, &begun, self.state.position, outward);
+        let mut order = nested(own, &begun, self.state.position, outward, false);
         match wall_order {
             WallOrder::InnerOuter => {}
             WallOrder::OuterInner => order.reverse(),
@@ -10907,12 +10948,14 @@ fn lies_against(line: &ExtrusionPath, wall: &ExtrusionLoop) -> bool {
 /// Not as the reference, on purpose: it chains them the same way from the
 /// middle of the object, wherever the nozzle is, by the first point of
 /// each loop, which is not where it is begun (`traverse_loops`,
-/// `zero_point`).
+/// `zero_point`). `anew` does as it does, and takes the walls in every wall
+/// from `nozzle` again: the seams are planned in the reference's order.
 fn nested(
     walls: &[ExtrusionLoop],
     begun: &[Point2],
     nozzle: Option<Point2>,
     outward: bool,
+    anew: bool,
 ) -> Vec<usize> {
     let deepest = walls.iter().map(|wall| wall.depth).max().unwrap_or(0);
     let holds = |outer: usize, inner: usize| {
@@ -10966,6 +11009,9 @@ fn nested(
         children: Vec<Vec<usize>>,
         outward: bool,
         at: Option<Point2>,
+        /// Where every lot of walls side by side is gone to from, if not
+        /// from the last wall laid.
+        anew: Option<Point2>,
         out: Vec<usize>,
     }
     impl Visit<'_> {
@@ -10977,7 +11023,8 @@ fn nested(
             let ends: Vec<[Point2; 2]> = (side_by_side.iter())
                 .map(|&wall| [self.begun[wall]; 2])
                 .collect();
-            let mut order = edge_extrusion::chain(&ends, &|_| true, self.at);
+            let from = self.anew.or(self.at);
+            let mut order = edge_extrusion::chain(&ends, &|_| true, from);
             if !self.outward {
                 order.reverse();
             }
@@ -11005,6 +11052,7 @@ fn nested(
         children,
         outward,
         at: nozzle,
+        anew: nozzle.filter(|_| anew),
         out: Vec::with_capacity(walls.len()),
     };
     // Outlines last among those with nothing round them, so a hole's
@@ -11440,12 +11488,17 @@ fn fit_closed(
 /// goes by this: a wall laid another way after all is fitted when it is
 /// laid.
 fn wall_turned(s: &PrintSettings, wall: &ExtrusionLoop) -> bool {
-    let clockwise = match s.wall_direction {
+    wall.is_hole != laid_clockwise(s, wall)
+}
+
+/// Whether a wall is laid clockwise, a hole's like any other
+/// (PerimeterGenerator.cpp `reorient_perimeters`).
+fn laid_clockwise(s: &PrintSettings, wall: &ExtrusionLoop) -> bool {
+    match s.wall_direction {
         WallDirection::Auto => wall.clockwise,
         WallDirection::CounterClockwise => false,
         WallDirection::Clockwise => true,
-    };
-    wall.is_hole != clockwise
+    }
 }
 
 /// How far short of its start a wall stops: not at all along a resin well,

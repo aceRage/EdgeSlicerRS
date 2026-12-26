@@ -36,6 +36,12 @@ pub use thin::{Spot, Thin};
 /// gets a thinner wall instead (PerimeterGenerator.cpp).
 const SMALLER_EXT_INSET_OVERLAP_TOLERANCE: f64 = 0.22;
 
+/// The whole units in `mm`, the rest left out, as the reference cuts how far
+/// fill reaches under the walls (`coord_t(scale_(...))`).
+fn whole(mm: f64) -> Coord {
+    (mm / 0.000_001) as Coord
+}
+
 /// Half of a distance, an odd one's half unit kept: the reference halves
 /// its widths as floats before it offsets by them.
 fn half(distance: Coord) -> f64 {
@@ -654,6 +660,22 @@ pub struct Perimeters {
 }
 
 impl Perimeters {
+    /// Moves it all across the bed.
+    fn shift(&mut self, x: Coord, y: Coord) {
+        for wall in &mut self.loops {
+            shift(&mut wall.polygon.points, x, y);
+            if let Some(start) = &mut wall.starts {
+                shift(std::slice::from_mut(&mut start.at), x, y);
+            }
+        }
+        for area in (self.infill.iter_mut()).chain(&mut self.infill_no_overlap) {
+            *area = moved(std::mem::take(area), x, y);
+        }
+        for path in (self.gap_fill.iter_mut()).chain(&mut self.over_air) {
+            shift(&mut path.points, x, y);
+        }
+    }
+
     /// Adds the walls of another area of the same layer after these.
     pub fn append(&mut self, more: Self) {
         let before = self.loops.len();
@@ -671,6 +693,87 @@ impl Perimeters {
 /// Concentric constant-width walls for one layer's regions.
 pub fn classic(regions: &[ExPolygon], params: &Params) -> Result<Perimeters, Error> {
     classic_between(regions, params, None)
+}
+
+/// How near an outline of another object must come to matter to walls, in mm.
+const BESIDE: f64 = 5.0;
+
+/// [`classic_between`] with each region worked out about the `middle` of the
+/// object it is of, as the reference does: there an object's layers are held
+/// about its middle all along. Places are rounded away from nought and toward
+/// it on the way, so elsewhere a wall comes out a nanometre off here and
+/// there, which on a round part is enough to put its seam elsewhere.
+pub fn classic_about(
+    regions: &[ExPolygon],
+    params: &Params,
+    around: Option<Around<'_>>,
+    middle: impl Fn(&ExPolygon) -> Point2,
+) -> Result<Perimeters, Error> {
+    let boxed = |areas: &[ExPolygon]| -> Vec<[Coord; 4]> {
+        (areas.iter())
+            .map(|area| bounds(std::slice::from_ref(area)))
+            .collect()
+    };
+    let near = around.map(|around| (boxed(around.upper), around.lower.map(boxed)));
+    let mut all = Perimeters::default();
+    for run in regions.chunk_by(|a, b| middle(a) == middle(b)) {
+        let about = middle(&run[0]);
+        let there = |region: &ExPolygon| moved(region.clone(), -about.x, -about.y);
+        // Of the other layers, what comes near: all of it for one object.
+        let (whole, reach) = (run.len() == regions.len(), scaled(BESIDE));
+        let [left, front, right, back] = bounds(run);
+        let beside = |areas: &[ExPolygon], boxes: &[[Coord; 4]]| -> Vec<ExPolygon> {
+            (areas.iter().zip(boxes))
+                .filter(|(_, own)| {
+                    whole
+                        || own[0] <= right + reach
+                            && left <= own[2] + reach
+                            && own[1] <= back + reach
+                            && front <= own[3] + reach
+                })
+                .map(|(area, _)| there(area))
+                .collect()
+        };
+        let own = (around.zip(near.as_ref())).map(|(around, (upper, lower))| {
+            let fuzzy: Vec<edge_fuzzy::Region> = (around.fuzzy.iter())
+                .map(|own| edge_fuzzy::Region {
+                    area: own.area.iter().map(there).collect(),
+                    ..own.clone()
+                })
+                .collect();
+            let lower = around.lower.zip(lower.as_ref());
+            (
+                beside(around.upper, upper),
+                lower.map(|(lower, boxes)| beside(lower, boxes)),
+                fuzzy,
+            )
+        });
+        let islands: Vec<ExPolygon> = run.iter().map(there).collect();
+        let around = own.as_ref().map(|(upper, lower, fuzzy)| Around {
+            upper,
+            lower: lower.as_deref(),
+            fuzzy,
+        });
+        let mut made = classic_between(&islands, params, around)?;
+        made.shift(about.x, about.y);
+        all.append(made);
+    }
+    Ok(all)
+}
+
+fn moved(mut region: ExPolygon, x: Coord, y: Coord) -> ExPolygon {
+    shift(&mut region.contour.points, x, y);
+    for hole in &mut region.holes {
+        shift(&mut hole.points, x, y);
+    }
+    region
+}
+
+fn shift(points: &mut [Point2], x: Coord, y: Coord) {
+    for point in points {
+        point.x += x;
+        point.y += y;
+    }
 }
 
 /// As [`classic`], knowing the part's outlines on the layers next to this
@@ -983,9 +1086,9 @@ pub fn classic_between(
         if inset > 0 {
             let reach = unscaled(inset + params.solid_infill_spacing / 2);
             if let Some(top) = params.one_wall_top.or(params.one_wall_bottom) {
-                top_overlap = scaled(reach * top.overlap_percent / 100.0);
+                top_overlap = whole(reach * top.overlap_percent / 100.0);
             }
-            overlap = scaled(reach * params.infill_overlap_percent / 100.0);
+            overlap = whole(reach * params.infill_overlap_percent / 100.0);
             inset -= overlap;
         }
         let min_infill_spacing =
@@ -1418,9 +1521,10 @@ pub fn arachne(
                         widths.pop();
                     }
                     // Counter-clockwise round material, clockwise round a hole.
+                    // Its first point stays its first: the wall begins there.
                     if polygon.is_ccw() == is_hole {
-                        polygon.points.reverse();
-                        widths.reverse();
+                        polygon.points[1..].reverse();
+                        widths[1..].reverse();
                     }
                     // The width the loop has on average along it.
                     let count = polygon.points.len();
@@ -1500,7 +1604,7 @@ pub fn arachne(
             1 => ext_spacing,
             _ => spacing,
         };
-        let inset = scaled(unscaled(reach) * params.infill_overlap_percent / 100.0);
+        let inset = whole(unscaled(reach) * params.infill_overlap_percent / 100.0);
         let min_infill_spacing =
             (params.solid_infill_spacing as f64 * (1.0 - INSET_OVERLAP_TOLERANCE)) as Coord;
         let not_filled = edge_clip::simplify(&infill_contour, params.infill_resolution)?;
@@ -2005,6 +2109,51 @@ mod tests {
     fn side(wall: &ExtrusionLoop) -> f64 {
         assert_eq!(wall.polygon.points.len(), 4);
         wall.length_mm() / 4.0
+    }
+
+    #[test]
+    fn fill_reaches_whole_units_under_the_walls_wherever_the_part_stands() {
+        // 15% of twice the half of 407 079, the lines' spacing, is 61 061.7
+        // units, of which the reference keeps the whole ones.
+        let reach = |percent: f64| {
+            let params = Params {
+                infill_overlap_percent: percent,
+                ..params(2)
+            };
+            let walls = classic(&[block(-10.0, -10.0, 10.0, 10.0)], &params).unwrap();
+            let points = &walls.infill[0].contour.points;
+            points.iter().map(|point| point.x).max().unwrap()
+        };
+        assert_eq!(reach(15.0) - reach(0.0), 61_061);
+        // About its own middle a part's walls are the same to the unit on
+        // any place of the bed, also a slanting part's.
+        let slanting = |x: Coord, y: Coord| ExPolygon {
+            contour: Polygon {
+                points: [
+                    (-9_123_457, -8_000_001),
+                    (7_654_321, -5_432_109),
+                    (1, 9_999_999),
+                ]
+                .map(|(a, b)| Point2 { x: a + x, y: b + y })
+                .to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        let laid = |x: Coord, y: Coord| {
+            let middle = Point2 { x, y };
+            classic_about(&[slanting(x, y)], &params(2), None, |_| middle).unwrap()
+        };
+        let (here, there) = (laid(0, 0), laid(123_456_789, 87_654_321));
+        assert_eq!(here.loops.len(), there.loops.len());
+        for (here, there) in here.loops.iter().zip(&there.loops) {
+            let back: Vec<Point2> = (there.polygon.points.iter())
+                .map(|p| Point2 {
+                    x: p.x - 123_456_789,
+                    y: p.y - 87_654_321,
+                })
+                .collect();
+            assert_eq!(here.polygon.points, back);
+        }
     }
 
     #[test]

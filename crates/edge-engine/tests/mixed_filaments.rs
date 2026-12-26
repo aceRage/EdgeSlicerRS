@@ -502,6 +502,29 @@ fn a_part_in_thinner_layers_has_each_filament_in_every_layer() {
     assert!(said[0].contains("dithering_local_z_whole_objects"));
 }
 
+/// With tools changed in a fixed order (`toolchange_ordering`) a mix is laid in
+/// thinner layers all the same, the order held among what ends at one height.
+#[test]
+fn thinner_layers_keep_a_fixed_order_of_tools() {
+    let mut model = blocks(&[2.0, 2.0], "1,2,1,50");
+    let own = ids(&model);
+    model.set_filament(None, own[0], 4).unwrap();
+    model.set_filament(None, own[1], 3).unwrap();
+    let set = WHOLE_PARTS.replace(
+        '}',
+        r#", "toolchange_ordering": "cyclic", "toolchange_cyclic_order": "3,2,1"}"#,
+    );
+    let (gcode, said) = sliced(&model, &set);
+    assert_eq!(said, Vec::<String>::new());
+    for (layer, own) in steps(&gcode).iter().enumerate().skip(1) {
+        let top = 25 + 20 * layer as i64;
+        let (low, high) = (own[0], &own[1..]);
+        assert_eq!(low.1, top - 10, "layer {layer}: {own:?}");
+        // The third filament, and then the mix's other one.
+        assert_eq!(high, [(3, top), (3 - low.0, top)], "layer {layer}: {own:?}");
+    }
+}
+
 #[test]
 fn what_is_painted_is_laid_in_thinner_layers_beside_the_rest() {
     let model = painted_block("1,2,1,50");
