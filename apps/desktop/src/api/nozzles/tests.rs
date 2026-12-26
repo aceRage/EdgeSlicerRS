@@ -1180,3 +1180,127 @@ fn a_process_of_ones_own_prints_from_the_nozzle_it_is_chosen_for() {
     );
     assert_eq!(shown(&session, id)["dropped"][0]["process"], "Mine");
 }
+
+const H2C: (&str, &str) = ("BBL", "Bambu Lab H2C");
+
+/// The rack on the main page: what it holds, set by slot, kept with the
+/// printer, saved with the project and pinned to by the filaments.
+#[test]
+fn a_racks_nozzles_are_set_and_filaments_pinned_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let models = json!([{ "vendor": H2C.0, "model": H2C.1 }, { "vendor": X1C.0, "model": X1C.1 }]);
+    ask(&session, "printers_save", json!({ "models": models }));
+    let id = new_project(&session);
+    select(&session, id, H2C);
+    let rack = |session: &Arc<Session>| shown(session, id)["tiles"][1]["rack"].clone();
+    // The left one has none; the right one's are of the printer's size.
+    assert_eq!(shown(&session, id)["tiles"][0]["rack"], Value::Null);
+    assert_eq!(
+        rack(&session),
+        json!({ "holds": 6, "sizes": vec!["0.4"; 6] })
+    );
+    let set = |args: Value| {
+        let mut args = args;
+        args["project"] = json!(id);
+        session.call("nozzle_set", &args)
+    };
+    for wrong in [
+        json!({ "nozzle": 1, "rack": [0.4] }),
+        json!({ "nozzle": 2, "rack": [] }),
+        json!({ "nozzle": 2, "rack": [0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4] }),
+        json!({ "nozzle": 2, "rack": [40] }),
+    ] {
+        assert!(set(wrong.clone()).is_err(), "{wrong}");
+    }
+    set(json!({ "nozzle": 2, "rack": ["0.4", "0.4", null, "0.6"] })).unwrap();
+    assert_eq!(rack(&session)["sizes"], json!(["0.4", "0.4", "0.6"]));
+    assert_eq!(shown(&session, id)["tiles"][1]["size"], "0.4");
+
+    // A filament goes on a size or a slot the rack has.
+    let pin = |place: Value| {
+        let mut args = json!({ "project": id, "op": "nozzle", "filament": 1, "nozzle": 2 });
+        for (key, value) in place.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        session.call("filament_edit", &args)
+    };
+    assert!(pin(json!({ "size": 0.8 })).is_err());
+    assert!(pin(json!({ "slot": 4 })).is_err());
+    pin(json!({ "size": 0.6 })).unwrap();
+    // Both go with the project.
+    let file = dir.path().join("rack.3mf");
+    let args = json!({ "project": id, "path": file, "accept": true });
+    ask(&session, "project_save", args);
+    let fresh = self::session(&dir.path().join("other"));
+    let read = ask(&fresh, "project_open", json!({ "path": file }))["id"].as_u64();
+    let read = shown(&fresh, read.unwrap());
+    let sizes = json!(["0.4", "0.4", "0.6"]);
+    assert_eq!(read["tiles"][1]["rack"]["sizes"], sizes);
+    assert_eq!(read["pins"][0], json!({ "size": "0.6", "slot": 0 }));
+    assert_eq!(
+        shown(&session, id)["pins"][0],
+        json!({ "size": "0.6", "slot": 0 })
+    );
+    pin(json!({ "slot": 2 })).unwrap();
+    assert_eq!(
+        shown(&session, id)["pins"][0],
+        json!({ "size": "", "slot": 2 })
+    );
+    pin(json!({})).unwrap();
+    assert_eq!(
+        shown(&session, id)["pins"][0],
+        json!({ "size": "", "slot": 0 })
+    );
+
+    // Without the extruder's size in it the first is the extruder's.
+    set(json!({ "nozzle": 2, "rack": [0.6, 0.8] })).unwrap();
+    assert_eq!(shown(&session, id)["tiles"][1]["size"], "0.6");
+    // Another size for the extruder: in the places of the one before.
+    set(json!({ "nozzle": 2, "size": 0.4 })).unwrap();
+    assert_eq!(rack(&session)["sizes"], json!(["0.4", "0.8"]));
+    // The printer's own is not written.
+    set(json!({ "nozzle": 2, "rack": [0.4, 0.4, 0.4, 0.4, 0.4, 0.4] })).unwrap();
+    let kept = std::fs::read_to_string(dir.path().join("settings.json")).unwrap_or_default();
+    assert!(!kept.contains("extruder_rack_nozzle_override"), "{kept}");
+
+    // Kept with the printer: there again when it is chosen again.
+    set(json!({ "nozzle": 2, "rack": [0.4, 0.6] })).unwrap();
+    select(&session, id, X1C);
+    assert_eq!(shown(&session, id), Value::Null);
+    select(&session, id, H2C);
+    assert_eq!(rack(&session)["sizes"], json!(["0.4", "0.6"]));
+}
+
+/// One nozzle's flow: chosen where the printer takes High Flow nozzles, and
+/// every filament prints at it.
+#[test]
+fn a_single_nozzles_flow_is_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let h2s = ("BBL", "Bambu Lab H2S");
+    let models = [U1, X1C, h2s].map(|(vendor, model)| json!({ "vendor": vendor, "model": model }));
+    ask(&session, "printers_save", json!({ "models": models }));
+    let id = new_project(&session);
+    select(&session, id, X1C);
+    let flow = || ask(&session, "settled", json!({ "project": id }))["nozzle_flow"].clone();
+    // One that takes Standard nozzles only.
+    assert_eq!(flow(), json!({ "flow": "Standard", "flows": ["Standard"] }));
+    select(&session, id, h2s);
+    let both = json!({ "flow": "Standard", "flows": ["Standard", "High Flow"] });
+    assert_eq!(flow(), both);
+    let set = |flow: &str| {
+        let args = json!({ "project": id, "nozzle": 1, "flow": flow });
+        session.call("nozzle_set", &args)
+    };
+    assert!(set("TPU285").is_err());
+    set("High Flow").unwrap();
+    assert_eq!(flow()["flow"], "High Flow");
+    let size = json!({ "project": id, "nozzle": 1, "size": 0.6 });
+    assert!(session.call("nozzle_set", &size).is_err());
+    // A printer with several has it on its tiles.
+    select(&session, id, U1);
+    assert_eq!(flow(), Value::Null);
+    select(&session, id, h2s);
+    assert_eq!(flow()["flow"], "High Flow");
+}
