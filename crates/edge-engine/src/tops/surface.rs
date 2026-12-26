@@ -196,20 +196,28 @@ fn up_to(corners: [Vector; 3], over: [f64; 3]) -> Vec<Vector> {
     out
 }
 
+/// How often a ray from a point crosses a ring.
+fn crossings(ring: &Polygon, p: Point2) -> usize {
+    let points = &ring.points;
+    let sides = points.iter().zip(points.iter().cycle().skip(1));
+    sides
+        .filter(|(a, b)| {
+            (a.y > p.y) != (b.y > p.y) && {
+                let along = (p.y - a.y) as f64 / (b.y - a.y) as f64;
+                (p.x as f64) < a.x as f64 + along * (b.x - a.x) as f64
+            }
+        })
+        .count()
+}
+
+/// Whether a ring, whichever way it runs, goes round a point.
+pub(super) fn rounds(ring: &Polygon, p: Point2) -> bool {
+    crossings(ring, p) % 2 == 1
+}
+
 /// Whether a point is in a region.
 pub(super) fn holds(region: &ExPolygon, p: Point2) -> bool {
-    let crosses = |ring: &Polygon| {
-        let points = &ring.points;
-        (points.iter().zip(points.iter().cycle().skip(1)))
-            .filter(|(a, b)| {
-                (a.y > p.y) != (b.y > p.y) && {
-                    let along = (p.y - a.y) as f64 / (b.y - a.y) as f64;
-                    (p.x as f64) < a.x as f64 + along * (b.x - a.x) as f64
-                }
-            })
-            .count()
-    };
-    region.rings().map(crosses).sum::<usize>() % 2 == 1
+    region.rings().map(|ring| crossings(ring, p)).sum::<usize>() % 2 == 1
 }
 
 #[cfg(test)]

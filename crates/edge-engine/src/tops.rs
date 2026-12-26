@@ -8,5 +8,7 @@
 
 pub mod guards;
 pub mod limits;
+mod paths;
 mod plan;
+mod spiral;
 mod surface;
