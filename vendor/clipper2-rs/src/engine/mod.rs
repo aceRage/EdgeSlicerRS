@@ -8,6 +8,8 @@ mod output;
 mod results;
 mod reuse;
 mod scan;
+mod sweep_owner;
+mod twist;
 pub(crate) mod types;
 
 use std::collections::BinaryHeap;
@@ -44,6 +46,7 @@ pub(crate) struct ClipperBase {
     intersect_nodes: Vec<IntersectNode>,
     horz_seg_list: Vec<HorzSegment>,
     horz_join_list: Vec<HorzJoin>,
+    sweep_bands: Vec<sweep_owner::SweepBand>,
     edges: Vec<Active>,
     links: Links,
     outpts: Vec<OutPt>,
@@ -78,6 +81,7 @@ impl Default for ClipperBase {
             intersect_nodes: Vec::new(),
             horz_seg_list: Vec::new(),
             horz_join_list: Vec::new(),
+            sweep_bands: Vec::new(),
             edges: Vec::new(),
             links: Links::default(),
             outpts: Vec::new(),
@@ -108,6 +112,7 @@ impl ClipperBase {
         self.outrecs.clear();
         self.horz_seg_list.clear();
         self.horz_join_list.clear();
+        self.sweep_bands.clear();
     }
 
     /// `Clear`: also drops the added paths.

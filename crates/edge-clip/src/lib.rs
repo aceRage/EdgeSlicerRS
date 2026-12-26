@@ -3,8 +3,10 @@
 //! This is the only crate that knows which clipping library does the work
 //! (clipper2-rs, a port of Clipper2), so replacing it touches nothing else.
 //! The reference slicer uses a later Clipper2. How it moves closed outlines
-//! is ported from it ([`grow`]); its booleans and the ground round open
-//! lines agree in area and shape, not always vertex for vertex.
+//! is ported from it ([`grow`]), and so is what differs in its booleans
+//! (`vendor/clipper2-rs`): both come out the same in every coordinate. The
+//! ground round open lines agrees in area and shape, not always vertex for
+//! vertex.
 
 use clipper2_rs::{
     ClipType, Clipper64, ClipperOffset, EndType, FillRule, JoinType, Path64, Paths64, Point64,
@@ -1576,6 +1578,81 @@ mod tests {
         let empty: Vec<&Polygon> = joined.iter().flat_map(|region| &region.holes).collect();
         assert_eq!(empty.len(), 1);
         assert!((empty[0].signed_area_mm2() + 100.0).abs() < 0.1);
+    }
+
+    fn united(outlines: &[&[(Coord, Coord)]]) -> Vec<Vec<(Coord, Coord)>> {
+        let outlines: Vec<ExPolygon> = (outlines.iter())
+            .map(|outline| ExPolygon {
+                contour: Polygon {
+                    points: outline.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+                },
+                holes: Vec::new(),
+            })
+            .collect();
+        (union_ex(&outlines).unwrap().iter())
+            .flat_map(ExPolygon::rings)
+            .map(|ring| ring.points.iter().map(|p| (p.x, p.y)).collect())
+            .collect()
+    }
+
+    /// Two lines that leave one point, so nearly alike that rounded to
+    /// whole units they lie the wrong way round. The reference's Clipper2
+    /// puts them right at that point; the crate as published crossed them
+    /// further on, and kept a corner (-5277224, 5610004) that is not one.
+    #[test]
+    fn lines_that_leave_one_point_are_put_in_order_there() {
+        let found = united(&[
+            &[
+                (-5_375_552, 5_713_403),
+                (-5_326_582, 5_643_289),
+                (-5_277_224, 5_610_004),
+            ],
+            &[
+                (-5_016_547, 5_964_263),
+                (-5_326_582, 5_643_289),
+                (-5_277_217, 5_609_999),
+            ],
+        ]);
+        assert_eq!(
+            found,
+            [[
+                (-5_016_547, 5_964_263),
+                (-5_317_660, 5_652_526),
+                (-5_375_552, 5_713_403),
+                (-5_326_582, 5_643_289),
+                (-5_277_217, 5_609_999),
+            ]]
+        );
+    }
+
+    /// Four tiles round a hole of three corners, one of them twisted over
+    /// where rounding pinches the hole's neck. The input says it is a hole,
+    /// so the reference's Clipper2 keeps it; the crate as published filled it.
+    #[test]
+    fn a_hole_twisted_over_by_rounding_stays_open() {
+        let found = united(&[
+            &[
+                (5_386_499, 2_005_803),
+                (10_772_999, 4_011_603),
+                (9_922_641, 6_295_210),
+            ],
+            &[
+                (4_536_140, 4_289_406),
+                (9_922_640, 6_295_209),
+                (9_072_281, 8_578_814),
+            ],
+            &[(-1, 1), (4_536_140, 4_289_407), (-850_360, 2_283_604)],
+            &[(0, 1), (5_386_501, 2_005_801), (4_536_142, 4_289_407)],
+        ]);
+        assert_eq!(found.len(), 3);
+        assert_eq!(
+            found[1],
+            [
+                (5_386_500, 2_005_804),
+                (4_536_142, 4_289_407),
+                (9_922_640, 6_295_209),
+            ]
+        );
     }
 
     /// Worked out with the reference's own Clipper2 3.0.0. The crate as

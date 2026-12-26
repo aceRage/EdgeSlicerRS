@@ -1,6 +1,7 @@
 //! Output records: building, joining, splitting and cleaning the result polygons.
 
 use super::ClipperBase;
+use super::twist::Region;
 use super::types::*;
 use crate::core::{
     Path64, Point64, PointInPolygonResult, Rect64, cross_product_sign_t, dot_product, get_bounds,
@@ -76,6 +77,14 @@ impl ClipperBase {
             bounds: Rect64::default(),
             path: Vec::new(),
             is_open: false,
+            is_twist: false,
+            is_pending: false,
+            is_sweep_ring: false,
+            is_sweep_outer: false,
+            nests_as_sweep: false,
+            is_joined: false,
+            is_disposed: false,
+            is_hole: false,
         });
         i as Idx
     }
@@ -108,7 +117,9 @@ impl ClipperBase {
 
     #[inline]
     pub(crate) fn dispose_out_pts(&mut self, outrec: Idx) {
-        self.orm(outrec).pts = NONE;
+        let o = self.orm(outrec);
+        o.pts = NONE;
+        o.is_disposed = true;
     }
 
     pub(crate) fn area_op(&self, op: Idx) -> f64 {
@@ -134,11 +145,13 @@ impl ClipperBase {
                 || pts_really_close(o.pt, prev.pt))
     }
 
+    /// More than two points.
+    fn is_ring(&self, op: Idx) -> bool {
+        op != NONE && self.op(op).next != op && self.op(op).next != self.op(op).prev
+    }
+
     pub(crate) fn is_valid_closed_path(&self, op: Idx) -> bool {
-        op != NONE
-            && self.op(op).next != op
-            && self.op(op).next != self.op(op).prev
-            && !self.is_very_small_triangle(op)
+        self.is_ring(op) && !self.is_very_small_triangle(op)
     }
 
     pub(crate) fn get_real_out_rec(&self, mut outrec: Idx) -> Idx {
@@ -157,7 +170,10 @@ impl ClipperBase {
 
     pub(crate) fn set_owner(&mut self, outrec: Idx, new_owner: Idx) {
         let real = self.get_real_out_rec(self.or(new_owner).owner);
-        self.orm(new_owner).owner = real;
+        if real != self.or(new_owner).owner {
+            self.orm(new_owner).owner = real;
+            self.orm(new_owner).is_sweep_ring = false;
+        }
         let mut tmp = new_owner;
         while tmp != NONE && tmp != outrec {
             tmp = self.or(tmp).owner;
@@ -165,6 +181,7 @@ impl ClipperBase {
         if tmp != NONE {
             let o = self.or(outrec).owner;
             self.orm(new_owner).owner = o;
+            self.orm(new_owner).is_sweep_ring = false;
         }
         self.orm(outrec).owner = new_owner;
     }
@@ -296,6 +313,10 @@ impl ClipperBase {
             self.orm(outrec).pts = result;
             if self.using_polytree {
                 let e = self.get_prev_hot_edge(e1);
+                let is_outer = self.is_front(e1);
+                let o = self.orm(outrec);
+                o.is_sweep_ring = true;
+                o.is_sweep_outer = is_outer;
                 if e == NONE {
                     self.orm(outrec).owner = NONE;
                 } else {
@@ -362,6 +383,8 @@ impl ClipperBase {
             self.orm(or1).pts = NONE;
         } else {
             self.set_owner(or2, or1);
+            let o2 = self.orm(or2);
+            o2.is_joined = !o2.is_open;
         }
         self.em(e1).outrec = NONE;
         self.em(e2).outrec = NONE;
@@ -409,10 +432,16 @@ impl ClipperBase {
         if outrec == NONE || self.or(outrec).is_open {
             return;
         }
-        if !self.is_valid_closed_path(self.or(outrec).pts) {
+        // EdgeSlicerRS: 3.0.0. Very small triangles are judged at the end, and loops split off as
+        // a twist when their turn comes: by then every other ring has its final shape.
+        let judged = self.or(outrec).is_pending;
+        if !self.is_ring(self.or(outrec).pts)
+            || (judged && self.is_twist_a_region(outrec) != Region::Yes)
+        {
             self.dispose_out_pts(outrec);
             return;
         }
+        self.orm(outrec).is_pending = false;
         let mut start_op = self.or(outrec).pts;
         let mut op2 = start_op;
         loop {
@@ -432,7 +461,7 @@ impl ClipperBase {
                     self.orm(outrec).pts = p;
                 }
                 op2 = self.dispose_out_pt(op2);
-                if !self.is_valid_closed_path(op2) {
+                if !self.is_ring(op2) {
                     self.dispose_out_pts(outrec);
                     return;
                 }
@@ -445,6 +474,32 @@ impl ClipperBase {
             }
         }
         self.fix_self_intersects(outrec);
+
+        let pts = self.or(outrec).pts;
+        if judged || pts == NONE || !self.is_very_small_triangle(pts) {
+            return;
+        }
+        match self.is_twist_a_region(outrec) {
+            Region::Yes => {}
+            Region::No => self.dispose_out_pts(outrec),
+            Region::WaitsFor(twist) => {
+                // It takes its turn after the twist, inside which it lies if it stays.
+                let later = self.new_out_rec();
+                let o = self.orm(later);
+                o.owner = twist;
+                o.is_pending = true;
+                o.pts = pts;
+                self.dispose_out_pts(outrec);
+                let mut op = pts;
+                loop {
+                    self.opm(op).outrec = later;
+                    op = self.op(op).next;
+                    if op == pts {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     fn do_split_op(&mut self, outrec: Idx, split_op: Idx) {
@@ -479,6 +534,7 @@ impl ClipperBase {
         }
         let area2 = area_triangle(ip, self.op(split_op).pt, self.op(split_next).pt);
         let abs_area2 = area2.abs();
+        self.orm(outrec).is_sweep_ring = false;
         if ip == self.op(prev_op).pt || ip == self.op(next_next_op).pt {
             self.opm(next_next_op).prev = prev_op;
             self.opm(prev_op).next = next_next_op;
@@ -490,10 +546,20 @@ impl ClipperBase {
             self.opm(next_next_op).prev = new_op2;
             self.opm(prev_op).next = new_op2;
         }
-        if abs_area2 >= 1.0 && (abs_area2 > abs_area1 || (area2 > 0.0) == (area1 > 0.0)) {
+        // EdgeSlicerRS: 3.0.0. A smaller loop of the other sign is a twist: a hole or island of
+        // the ring if the input shows it is one, which `clean_collinear` asks.
+        let is_twist = abs_area2 <= abs_area1 && (area2 > 0.0) != (area1 > 0.0);
+        if abs_area2 >= 1.0 {
             let new_or = self.new_out_rec();
-            let owner = self.or(outrec).owner;
-            self.orm(new_or).owner = owner;
+            let owner = if is_twist {
+                outrec
+            } else {
+                self.or(outrec).owner
+            };
+            let o = self.orm(new_or);
+            o.owner = owner;
+            o.is_twist = is_twist;
+            o.is_pending = is_twist;
             self.opm(split_op).outrec = new_or;
             self.opm(split_next).outrec = new_or;
             let new_op = self.new_op(ip, new_or);
@@ -502,7 +568,7 @@ impl ClipperBase {
             self.orm(new_or).pts = new_op;
             self.opm(split_op).prev = new_op;
             self.opm(split_next).next = new_op;
-            if self.using_polytree {
+            if self.using_polytree && !is_twist {
                 if self.path2_contains_path1_op(prev_op, new_op) {
                     self.orm(new_or).splits = Some(vec![outrec]);
                 } else {
@@ -594,6 +660,11 @@ impl ClipperBase {
         if !is_collinear(a.top, pt, p.top) {
             return;
         }
+        // EdgeSlicerRS: 3.0.0. A filled region between the edges ends at `pt`; linking their
+        // ends without it would cut the corner off.
+        if a.outrec != p.outrec && self.is_front(prev) {
+            self.add_out_pt(e, pt);
+        }
         let (i1, i2) = (self.or(a.outrec).idx, self.or(p.outrec).idx);
         if i1 == i2 {
             self.add_local_max_poly(prev, e, pt);
@@ -631,6 +702,10 @@ impl ClipperBase {
         }
         if !is_collinear(a.top, pt, n.top) {
             return;
+        }
+        // EdgeSlicerRS: as in `check_join_left`.
+        if a.outrec != n.outrec && self.is_front(e) {
+            self.add_out_pt(e, pt);
         }
         let (i1, i2) = (self.or(a.outrec).idx, self.or(n.outrec).idx);
         if i1 == i2 {
