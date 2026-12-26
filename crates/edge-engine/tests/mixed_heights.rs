@@ -585,6 +585,53 @@ fn an_object_has_no_layer_more_beside_a_taller_one() {
     }
 }
 
+/// An object's last layers may be too fine for a line. Nothing is printed
+/// there, and the prime tower has no layer for it (ToolOrdering.cpp
+/// `has_object`): it would leave the next one a thin rest, which takes as
+/// much of the tower's floor as a purge needs at that height, from the bed up.
+#[test]
+fn a_tip_too_fine_to_print_has_no_layer_of_the_tower() {
+    // A ridge 2 mm wide at the bed and 0.25 mm at its top, half way between
+    // two of the block's layers.
+    let side = [[121.0, 0.0], [123.0, 0.0], [122.125, 2.1], [121.875, 2.1]];
+    let at = |corner: usize, y: f32| [side[corner][0], y, side[corner][1]];
+    // The block is walled in one filament and filled in the other, so that
+    // it has changes above the ridge.
+    let mut soup = cuboid([152.0, 120.0, 0.0], [164.0, 135.0, 4.0]).to_vec();
+    for (a, b) in [(1, 2), (2, 3)] {
+        soup.push([at(0, 120.0), at(a, 120.0), at(b, 120.0)]);
+        soup.push([at(0, 135.0), at(b, 135.0), at(a, 135.0)]);
+    }
+    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+        soup.push([at(a, 120.0), at(b, 135.0), at(b, 120.0)]);
+        soup.push([at(a, 120.0), at(a, 135.0), at(b, 135.0)]);
+    }
+    let model = two_of(soup, "0.2", 1);
+    let more = FILLED.replacen('{', r#"{"precise_z_height": "1", "#, 1);
+    for on in std::iter::once(u1()).chain(bambus()) {
+        let (text, _) = sliced_on(&on, &model, &more);
+        // What each layer has, by its top.
+        let mut kinds: Vec<(&str, BTreeSet<&str>)> = Vec::new();
+        for line in text.lines() {
+            if let Some(top) = layer_top(line) {
+                kinds.push((top, BTreeSet::new()));
+            } else if let Some(name) =
+                (line.strip_prefix(";TYPE:")).or(line.strip_prefix("; FEATURE: "))
+                && let Some((_, on_layer)) = kinds.last_mut()
+            {
+                on_layer.insert(name);
+            }
+        }
+        // The ridge's last printed layer has one, being 0.08 mm above the
+        // block's; its tip at 2.10 has none.
+        let (tower, _) = heights_in(&text);
+        let there = tower.range(1800..=2200).copied().collect::<Vec<_>>();
+        assert_eq!(there, [1800, 1880, 2000, 2200]);
+        let bare = (kinds.iter()).find(|(_, kinds)| kinds.iter().eq(["Prime tower"].iter()));
+        assert_eq!(bare, None);
+    }
+}
+
 /// Print.cpp `object_extruders` asks the whole plate, not the objects of one
 /// layer height: with two filaments on it, a filament change set at a layer
 /// is left out for each.

@@ -8010,8 +8010,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // are made, has one.
     let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
         .map(|(index, top)| {
+            // An object is there where it has walls or fill (`has_object`):
+            // a tip too fine for a line has neither, and a layer of tower
+            // for it would only make the next one thin, and with it the
+            // whole tower deep.
+            let lays = !ground.is_empty() || (0..used.len()).any(|slot| on_layer(slot, index));
             let printed = index < under
-                || !(layers[index].regions.is_empty() || in_slabs[index])
+                || !(layers[index].regions.is_empty() || in_slabs[index]) && lays
                 || !rams[index].is_empty();
             let begins = passes.anchor(index) == index;
             (*top, Some(index) <= last && begins && printed)

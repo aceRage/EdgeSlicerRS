@@ -1389,7 +1389,9 @@ Working:
   timelapse, combined sparse layers, Local-Z or a mixed filament in use,
   by object), and only where the plate has a tower: a plate in one filament
   prints, and one whose supports are in another is refused once there are
-  supports (`wipe_tower_certain_before_slicing`). Layers of
+  supports (`wipe_tower_certain_before_slicing`). With a height range on the
+  plate, objects whose last five layers `precise_z_height` tunes to heights
+  of their own are such a plate too (since 2026-12-26). Layers of
   different objects less than the finest layer height apart print in one
   pass of each filament and share their tool changes
   (`mixed_layering_shared_pass`, with a tower or without; `edge-tower`
@@ -2924,7 +2926,9 @@ Known gap: typed settings (values are text until a stage needs them).
     purpose: a layer whose every change is to a soluble or support
     filament lays its frame and wall after its first block, where the
     reference lays them before the change with the nozzle put away.
-  - A prime tower, on every layer up to the last tool change: a wall, a
+  - A prime tower, on every layer up to the last tool change where an
+    object has walls or fill (since 2026-12-26 not for a tip too fine for a
+    line: the thin layer after it made the whole tower deep): a wall, a
     block for each change where the new nozzle lays down `prime_volume`,
     a frame and lines across the depth no change uses, a solid first
     layer and a brim. The skirt goes round it and no part's brim is laid
