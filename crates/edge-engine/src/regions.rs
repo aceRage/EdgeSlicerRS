@@ -2254,10 +2254,38 @@ pub(crate) fn wall_groups(
             && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
             && fine_detail(settings_of(a)) == fine_detail(settings_of(b))
     };
+    // First those of one object, as the reference has them. A region that
+    // went with another object's before that would leave its own object's
+    // others behind, with a wall between them right through the part.
     let mut groups: Vec<usize> = Vec::with_capacity(keys.len());
     for slot in 0..keys.len() {
-        let leader = (0..slot).find(|other| groups[*other] == *other && alike(*other, slot));
+        let leader = (0..slot).find(|other| {
+            groups[*other] == *other
+                && regions.share_a_layer(keys[*other], keys[slot])
+                && alike(*other, slot)
+        });
         groups.push(leader.unwrap_or(slot));
+    }
+    // Then whole groups that are alike throughout.
+    let of = |groups: &[usize], leader: usize| -> Vec<usize> {
+        (0..groups.len())
+            .filter(|slot| groups[*slot] == leader)
+            .collect()
+    };
+    for slot in 0..keys.len() {
+        if groups[slot] != slot {
+            continue;
+        }
+        let own = of(&groups, slot);
+        let leader = (0..slot).find(|other| {
+            groups[*other] == *other
+                && (of(&groups, *other).iter()).all(|a| own.iter().all(|b| alike(*a, *b)))
+        });
+        if let Some(leader) = leader {
+            for member in own {
+                groups[member] = leader;
+            }
+        }
     }
     groups
 }
@@ -4639,6 +4667,24 @@ pub(crate) mod tests {
         for slot in 0..2 {
             assert_eq!(sliced.walls_by[slot][20].loops.len(), 2);
         }
+    }
+
+    /// Layer.cpp `make_perimeters`: a part and its modifier have their walls
+    /// laid as one. So they do where the part's are also like another
+    /// object's and the modifier's, written differently, are not: the part
+    /// went with the other object, and a wall ran along the modifier's edge
+    /// right through it.
+    #[test]
+    fn a_modifier_stays_with_its_part_whatever_another_object_is_like() {
+        let half = modifier(
+            [14.0, -1.0, -1.0],
+            [35.0, 5.0, 11.0],
+            &[("sparse_infill_density", "60%"), ("seam_gap", "3%")],
+        );
+        let sliced = two_cubes(&[("ironing_type", "top")], &[], vec![half], vec![], "{}");
+        assert_eq!(sliced.keys.len(), 3);
+        // Two walls round each cube, and none along the modifier's edge.
+        assert_eq!(loops_within(&sliced, 20, -1.0, 40.0), 4);
     }
 
     #[test]
