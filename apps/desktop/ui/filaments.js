@@ -327,6 +327,32 @@ const Filaments = (() => {
     return node;
   }
 
+  // A side whose rack holds nozzles of several sizes: each size, and each
+  // slot of one held more than once (Plater.cpp `append_filament_side_menu`).
+  function rackItems(tile, at, index, here, pin) {
+    const slots = new Map();
+    for (const [slot, size] of ((tile.rack || {}).sizes || []).entries()) slots.set(size, [...(slots.get(size) || []), slot + 1]);
+    if (slots.size < 2) return null;
+    const set = (place) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle: at + 1, ...place }));
+    const own = pin.size || tile.size;
+    return [...slots].flatMap(([size, list]) => [
+      [`${tile.name} ${size} (${fmt(list.length === 1 ? t('slot %s') : t('slots %s'), runs(list))})`, set({ size: Number(size) }), { checked: here && !pin.slot && size === own }],
+      ...(list.length > 1 ? list.map((slot) => [`\u2003${fmt(t('slot %d'), slot)}`, set({ slot }), { checked: here && pin.slot === slot }]) : []),
+    ]);
+  }
+
+  // "1-5", "1, 3, 6": three or more in a row are shortened.
+  function runs(list) {
+    const parts = [];
+    for (let i = 0; i < list.length;) {
+      let j = i;
+      while (list[j + 1] === list[j] + 1) j += 1;
+      parts.push(...(j > i + 1 ? [`${list[i]}-${list[j]}`] : list.slice(i, j + 1)));
+      i = j + 1;
+    }
+    return parts.join(', ');
+  }
+
   // "Print on nozzle" on a toolchanger, "Print on" left or right.
   function nozzleMenu(index) {
     const nozzles = (state.settled || {}).nozzles;
@@ -335,8 +361,10 @@ const Filaments = (() => {
     const set = (nozzle) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle }));
     const size = (tile) => `${tile.size} mm`;
     if (nozzles.sides) {
+      const pin = nozzles.pins[index] || { size: '', slot: 0 };
       const items = [[t('Auto'), set(0), { checked: now === 0 }],
-        ...nozzles.tiles.map((tile, at) => [`${tile.name}  ${size(tile)}`, set(at + 1), { checked: now === at + 1 }])];
+        ...nozzles.tiles.flatMap((tile, at) => rackItems(tile, at, index, now === at + 1, pin)
+          || [[`${tile.name}  ${size(tile)}`, set(at + 1), { checked: now === at + 1 }]])];
       return [[t('Print on'), null, { items, title: t('The side (nozzle) this filament prints on.') }]];
     }
     // More filaments than tools: one without a tool is on none of its own.
@@ -549,5 +577,5 @@ const Filaments = (() => {
     });
   }
 
-  return { init, head, row, applyAll, closePicker, askRemove, presetName };
+  return { init, head, row, applyAll, closePicker, askRemove, presetName, edit };
 })();

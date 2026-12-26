@@ -179,7 +179,7 @@ pub use model::SettingChange;
 pub use model::clipboard::Copied;
 pub use model::edited;
 pub use model::emboss;
-pub use model::filament_nozzles::{NozzleChoice, set_nozzles};
+pub use model::filament_nozzles::{NozzleChoice, rack_pins, set_nozzles};
 pub use model::file_colours::{ColourGroups, Decoded, Looks, colours_of, covered, coverings_of};
 pub use model::image_fill::{
     ImageFill, ImageFillNow, ImageFillPreview, ImageFilled, Picture, Projecting,
@@ -218,6 +218,7 @@ pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
+pub use rack::{RackPlace, rack_places, rack_text};
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};

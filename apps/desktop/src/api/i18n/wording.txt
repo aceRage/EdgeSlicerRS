@@ -1745,6 +1745,20 @@ Used in this project	GUI/Gizmos/EmbossInsert.cpp:489
 SVGs used in this project are listed here.	GUI/Gizmos/EmbossInsert.cpp:472
 Shift + click inserts more than one.	GUI/Gizmos/EmbossInsert.cpp:251
 Insert a shape, a symbol or an SVG at the cursor of the text.	GUI/Gizmos/EmbossInsert.cpp:229
+Rack	GUI/Plater.cpp:12565
+not set up	GUI/Plater.cpp:12573
+The nozzle in each rack slot (Printer settings > Extruder: Rack nozzles in this project).	GUI/Plater.cpp:12583
+slot %s	GUI/Plater.cpp:5622
+slots %s	GUI/Plater.cpp:5622
+slot %d	GUI/Plater.cpp:5691
+Extruder settings	GUI/ExtruderSettingsDialog.cpp:258
+Left extruder	GUI/ExtruderSettingsDialog.cpp:295
+Right extruder	GUI/ExtruderSettingsDialog.cpp:295
+Toolhead T%d	GUI/ExtruderSettingsDialog.cpp:297
+nozzle rack	GUI/ExtruderSettingsDialog.cpp:299
+Nozzle %d	GUI/ExtruderSettingsDialog.cpp:310
+Filament %s is pinned to a rack nozzle size or slot that is no longer there. It will print on its side's own nozzle instead.	GUI/ExtruderSettingsDialog.cpp:202
+Keep editing	GUI/ExtruderSettingsDialog.cpp:207
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -2133,3 +2147,5 @@ How far each colour goes into the part. Left empty, it goes as deep as the proce
 Turn on the object's side stabilizers (Auto or Manual) before baking them.
 Turn on the object's support fins, fin walls or brim fins before baking them.
 %d drawings of this text are missing here and leave a gap in it.
+# The nozzles of a rack (printers.js).
+Every nozzle of the rack has the flow of its extruder.

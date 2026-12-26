@@ -15,6 +15,8 @@ const PINS: &str = "filament_side_pin";
 const MAP: &str = "filament_map";
 const MODE: &str = "filament_map_mode";
 const AUTOMATIC: &str = "Auto For Flush";
+const RACK_SIZE: &str = "filament_rack_nozzle_diameter";
+const RACK_SLOT: &str = "filament_rack_nozzle_slot";
 
 /// How a printer's nozzles are chosen for a filament.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,34 @@ pub fn set_nozzles(settings: &Settings, choice: NozzleChoice, filaments: usize) 
     on
 }
 
+/// The size (mm) and the slot (from 1) of its nozzle's rack each of
+/// `filaments` is pinned to; 0 for none.
+pub fn rack_pins(settings: &Settings, filaments: usize) -> Vec<(f64, usize)> {
+    let sizes = settings.floats(RACK_SIZE).ok().flatten();
+    let sizes = sizes.unwrap_or_default();
+    let slots = numbers(settings, RACK_SLOT);
+    (0..filaments)
+        .map(|filament| {
+            let size = sizes.get(filament).copied().flatten().unwrap_or(0.0);
+            (size.max(0.0), slots.get(filament).copied().unwrap_or(0))
+        })
+        .collect()
+}
+
+/// Puts the pins in the settings: a list that pins nothing is "0", as the
+/// reference stores it (ToolSlots.cpp `set_filament_rack_pin`).
+fn put_pins(settings: &mut Settings, pins: &[(f64, usize)]) {
+    let sizes: Vec<String> = pins.iter().map(|(size, _)| size.to_string()).collect();
+    let slots: Vec<String> = pins.iter().map(|(_, slot)| slot.to_string()).collect();
+    for (key, list) in [(RACK_SIZE, sizes), (RACK_SLOT, slots)] {
+        if list.iter().any(|pin| pin != "0") {
+            settings.insert(key, Value::Many(list));
+        } else if settings.get(key).is_some() {
+            settings.insert(key, Value::Many(vec!["0".into()]));
+        }
+    }
+}
+
 /// Puts them in the settings. With every filament on a side the map is one
 /// made by hand, as the reference saves it; with some, the others are
 /// shared out over both while slicing (`crate::side_pins`).
@@ -106,6 +136,13 @@ pub(crate) fn added(settings: &mut Settings, filaments: usize) {
     if on.len() == filaments && on.iter().any(|side| *side > 0) {
         on[filaments - 1] = 0;
         put(settings, NozzleChoice::Sides, &on);
+    }
+    let mut pins = rack_pins(settings, filaments);
+    if let Some(last) = pins.last_mut()
+        && *last != (0.0, 0)
+    {
+        *last = (0.0, 0);
+        put_pins(settings, &pins);
     }
 }
 
@@ -167,6 +204,32 @@ impl Model {
         Ok(())
     }
 
+    /// Pins filament `filament` (from 1) to a size of its nozzle's rack, or
+    /// to a slot of it (from 1), which decides the size; 0 and 0 for
+    /// neither (PresetBundle.cpp `set_filament_rack_slot`).
+    pub fn set_filament_rack_pin(
+        &mut self,
+        filament: usize,
+        size: f64,
+        slot: usize,
+    ) -> Result<(), Failure> {
+        let count = self.filament_count();
+        if !(1..=count).contains(&filament) {
+            return Err(format!("the project has no filament {filament}").into());
+        }
+        let mut settings = self
+            .underlying()
+            .map_or_else(Settings::default, |held| (**held).clone());
+        let mut pins = rack_pins(&settings, count);
+        let pin = if slot > 0 { (0.0, slot) } else { (size, 0) };
+        if pins[filament - 1] != pin {
+            pins[filament - 1] = pin;
+            put_pins(&mut settings, &pins);
+            self.set_underlying(settings);
+        }
+        Ok(())
+    }
+
     /// Takes every filament off the nozzle it was put on, for a printer
     /// that has others (NozzleProcess.cpp `reset_filament_routing`).
     /// Whether any was on one.
@@ -175,7 +238,8 @@ impl Model {
             return false;
         };
         let set = |key| numbers(held, key).iter().any(|nozzle| *nozzle > 0);
-        if !set(TOOLS) && !set(PINS) && !by_hand(held) {
+        let pinned = crate::rack::any_pins(held);
+        if !set(TOOLS) && !set(PINS) && !by_hand(held) && !pinned {
             return false;
         }
         let mut settings = (**held).clone();
@@ -183,6 +247,7 @@ impl Model {
         if set(PINS) || by_hand(held) {
             put(&mut settings, NozzleChoice::Sides, &[0]);
         }
+        put_pins(&mut settings, &[]);
         self.set_underlying(settings);
         true
     }
@@ -232,6 +297,31 @@ mod tests {
         // More filaments than tools: its own is said.
         let held = put_on(&mut model(5), 3, 3, choice);
         assert_eq!(held.texts(TOOLS).unwrap(), ["0", "0", "3", "0", "0"]);
+    }
+
+    #[test]
+    fn a_rack_pin_is_a_size_or_a_slot_and_goes_with_its_filament() {
+        let mut two = model(2);
+        two.set_filament_rack_pin(2, 0.6, 0).unwrap();
+        let pins = |model: &Model| {
+            let held = model.underlying().unwrap();
+            rack_pins(held, model.filament_count())
+        };
+        assert_eq!(pins(&two), [(0.0, 0), (0.6, 0)]);
+        // A slot decides the size.
+        two.set_filament_rack_pin(2, 0.6, 5).unwrap();
+        assert_eq!(pins(&two), [(0.0, 0), (0.0, 5)]);
+        let held = two.underlying().unwrap();
+        assert_eq!(held.texts(RACK_SIZE).unwrap(), ["0"]);
+        // One added has none, though made from the last.
+        let basis = crate::FlushBasis::default();
+        two.add_filament(None, "#303030", &basis).unwrap();
+        assert_eq!(pins(&two), [(0.0, 0), (0.0, 5), (0.0, 0)]);
+        two.remove_filament(None, 1, None).unwrap();
+        assert_eq!(pins(&two), [(0.0, 5), (0.0, 0)]);
+        assert!(two.clear_filament_nozzles());
+        assert_eq!(pins(&two), [(0.0, 0), (0.0, 0)]);
+        assert!(two.set_filament_rack_pin(3, 0.6, 0).is_err());
     }
 
     #[test]
