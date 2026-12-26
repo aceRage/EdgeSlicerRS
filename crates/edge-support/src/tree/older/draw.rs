@@ -496,8 +496,9 @@ impl Layer<'_> {
 /// line narrower on each layer, for no more than [`KEPT`].
 ///
 /// Then the lowest dense layer inside such a hole is made as large as it
-/// (`expand the interface`), clear of the part and of the other dense
-/// layers.
+/// (`expand the interface`), clear of the part, of the other dense layers and,
+/// not as the reference, of the bodies that stand in the hole themselves: in a
+/// hole round a whole part it lays the dense lines right through those.
 pub(super) fn hold_holes(
     layers: &mut [Drawn],
     space: &Space,
@@ -517,12 +518,14 @@ pub(super) fn hold_holes(
         let mut next: Vec<Vec<Option<Going>>> = (under.base.iter())
             .map(|body| vec![None; body.area.holes.len()])
             .collect();
+        let bodies: Polys = own.base.iter().map(|body| body.area.clone()).collect();
         for (at, body) in own.base.iter().enumerate() {
             for (index, hole) in body.area.holes.iter().enumerate() {
                 let going = made.get(at).and_then(|of| of.get(index)).copied().flatten();
                 go_on(hole, going, &mut under.base, &mut next, width)?;
                 fill(hole, &mut own.lowest_roofs, |areas| {
-                    diff(&diff(areas, &space.collision(0.0, layer)?)?, &own.roofs)
+                    let areas = diff(&diff(areas, &space.collision(0.0, layer)?)?, &own.roofs)?;
+                    diff(&areas, &bodies)
                 })?;
             }
         }

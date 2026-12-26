@@ -2559,7 +2559,8 @@ Known gap: typed settings (values are text until a stage needs them).
     layers over and under them, walls and, in the wide columns
     `tree_hybrid` puts under big overhangs, a fill. A hole in them goes on
     down so that its walls stand on walls; what of it lies in a notch of the
-    outline is left empty (2026-12-25). The gap over them is
+    outline is left empty (2026-12-25). A dense layer made as large as the
+    hole it lies in stays clear of what else stands in there (2026-12-26). The gap over them is
     as many whole layers as `support_top_z_distance` takes: two at 0.12 mm
     layers and three at 0.08 for the 0.2 mm of the presets. The one under
     them, over what of the part they stand on, is the nearest number of
