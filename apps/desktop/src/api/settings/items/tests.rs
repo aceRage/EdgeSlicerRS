@@ -841,3 +841,52 @@ fn a_height_range_has_a_filament_of_its_own() {
     let why = refused(&session, "scene_edit", none);
     assert!(why.contains("no height range 4"), "{why}");
 }
+
+#[test]
+fn an_object_says_what_it_sets_in_its_filaments_place() {
+    let session = Arc::new(Session::new(None));
+    let project = open(&session, &reference(SMALL));
+    choose_presets(&session, project);
+    let scene = ask(&session, "scene", json!({ "project": project }));
+    let object = &scene["objects"][0];
+    assert_eq!(object["overrides"], json!([]));
+    let id = object["id"].clone();
+    let set = |own: &[(&str, &str)]| {
+        let mut said = Value::Null;
+        for (key, value) in own {
+            let done = edit(
+                &session,
+                json!({ "op": "item_set", "object": id, "key": key, "value": value }),
+            );
+            said = done["scene"]["objects"][0]["overrides"].clone();
+        }
+        said
+    };
+    // By the settings' names, each as its own field shows it; what changes
+    // nothing is not among them.
+    let own = set(&[
+        ("obj_z_hop", "1.2"),
+        ("obj_wipe", "off"),
+        ("obj_retract_before_wipe", "30%"),
+        ("obj_nozzle_temperature_delta", "-5"),
+        ("obj_override_filament", "1"),
+        ("obj_fan_min_speed", "-1"),
+    ]);
+    assert_eq!(
+        own,
+        json!([
+            "Nozzle temperature change: -5 °C",
+            "Retract amount before wipe: 30%",
+            "Wipe while retracting: Off",
+            "Z-hop height: 1.2 mm",
+        ])
+    );
+    // A setting that names a filament is picked from the project's.
+    let pages = ask(&session, "settings_pages", json!({}));
+    assert_eq!(
+        pages["options"]["obj_override_filament"]["filament"],
+        "default"
+    );
+    assert_eq!(pages["options"]["ironing_filament"]["filament"], "ironed");
+    assert_eq!(pages["options"]["wall_loops"]["filament"], Value::Null);
+}

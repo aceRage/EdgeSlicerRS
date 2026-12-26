@@ -56,7 +56,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use edge_config::{Settings, Value as Setting};
+use edge_config::{Settings, Value as Setting, filaments::FILAMENT_NUMBERS, object_own};
 use edge_engine::{Chosen, Overrides};
 use flows::{Layout, View};
 use serde_json::{Value, json};
@@ -179,7 +179,21 @@ const EXTRUDER_COUNT: &str = "The printer preset's own number of extruders (one 
 const THE_PRESETS_OWN: &str = "Says which printers and processes the preset is offered with: kept with a saved preset, and presets are not saved yet.";
 
 fn read(book: Book, all: &Value) -> Pages {
-    let json = all[book.name()].clone();
+    let mut json = all[book.name()].clone();
+    // Those that name a filament are picked from the project's.
+    for key in FILAMENT_NUMBERS {
+        if let Some(option) = json["options"]
+            .get_mut(key)
+            .filter(|_| book == Book::Process)
+        {
+            // What 0 stands for (Plater.cpp, the dynamic lists).
+            option["filament"] = json!(match key {
+                "top_surface_filament" | "bottom_surface_filament" => "walls",
+                "ironing_filament" => "ironed",
+                _ => "default",
+            });
+        }
+    }
     let options = json["options"]
         .as_object()
         .expect("options")
@@ -285,6 +299,39 @@ pub(super) fn label(key: &str) -> Option<String> {
         .into_iter()
         .find_map(|book| pages(book).options.get(key))
         .map(|option| tr(&option.label))
+}
+
+/// What an object sets in its filaments' place, a line each with the
+/// setting's name, its value and its unit (GUI_ObjectList.cpp
+/// `filament_overrides_tooltip`); empty where it follows them in all.
+pub(super) fn filament_overrides(own: &[(String, String)]) -> Vec<String> {
+    let settings =
+        edge_config::bambu::object_settings(own.iter().map(|(key, value)| (&**key, &**value)));
+    let mut keys: Vec<&str> = (object_own::chosen(&settings).into_iter())
+        .map(|(key, _)| key)
+        .collect();
+    if object_own::degrees(&settings) != 0 {
+        keys.push(object_own::TEMPERATURE);
+    }
+    keys.sort_unstable();
+    let options = &pages(Book::Process).json["options"];
+    let line = |key: &str| {
+        let option = &options[key];
+        let value = settings.text(key)?.trim();
+        let label = (option["full_label"].as_str())
+            .or(option["label"].as_str())
+            .map_or_else(|| key.to_owned(), tr);
+        let listed = (option["values"].as_array())
+            .and_then(|values| values.iter().position(|each| each == value))
+            .and_then(|at| option["labels"][at].as_str());
+        let shown = match (listed, option["unit"].as_str()) {
+            (Some(listed), _) => tr(listed),
+            (None, Some(unit)) if !value.ends_with('%') => format!("{value} {}", tr(unit)),
+            _ => value.to_owned(),
+        };
+        Some(format!("{label}: {shown}"))
+    };
+    keys.into_iter().filter_map(line).collect()
 }
 
 fn pages(book: Book) -> &'static Pages {

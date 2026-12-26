@@ -224,6 +224,7 @@ fn feature(key: &str) -> &'static str {
         "support_filament" => "Support/raft base",
         "support_interface_filament" => "Support/raft interface",
         "brim_filament_id" => "Brim",
+        "obj_override_filament" => "Overrides apply to",
         _ => "Wipe tower",
     }
 }
