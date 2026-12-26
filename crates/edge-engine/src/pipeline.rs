@@ -2231,7 +2231,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect();
         for (body, key) in bodies.iter().zip(&body_keys) {
-            regions.met(*key, body.part.map(|(object, _)| object));
+            regions.met(*key, crate::regions::Whose::of(body));
         }
         // Which bodies are painted, by the painted object they are of.
         let painted_bodies: Vec<Vec<usize>> = (painted.iter())

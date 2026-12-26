@@ -876,6 +876,27 @@ pub(crate) struct OnPart {
     pub(crate) base: usize,
 }
 
+/// Which object something in a region is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Whose {
+    /// One with settings of its own, by its place among those.
+    Own(usize),
+    /// One without, by its place on the plate; none for a body that is no
+    /// object's. Two such objects are two all the same: the reference
+    /// counts the regions of each by itself.
+    Plain(Option<usize>),
+}
+
+impl Whose {
+    /// The object `body` is of.
+    pub(crate) fn of(body: &edge_3mf::Body) -> Self {
+        match body.part {
+            Some((object, _)) => Self::Own(object),
+            None => Self::Plain(body.object),
+        }
+    }
+}
+
 /// Every region of a plate with settings of its own, by key from
 /// [`BASE`]; below it a key is a filament number.
 #[derive(Clone, Debug, Default)]
@@ -889,7 +910,7 @@ pub(crate) struct Regions {
     /// values back over it (PrintObject.cpp `region_config_from_model_volume`).
     nozzle: Vec<BTreeMap<String, String>>,
     /// Which objects have something in each region.
-    homes: BTreeMap<usize, BTreeSet<Option<usize>>>,
+    homes: BTreeMap<usize, BTreeSet<Whose>>,
     /// The regions something of a painted part is in, each with the object
     /// that part is of: from those alone its paint takes
     /// ([`Self::takes_paint`]).
@@ -1389,13 +1410,12 @@ impl Regions {
     /// The regions something of `object` (its place on the plate) is in.
     pub(crate) fn met_by(&self, object: usize) -> impl Iterator<Item = usize> + '_ {
         (self.homes.iter())
-            .filter(move |(_, homes)| homes.contains(&Some(object)))
+            .filter(move |(_, homes)| homes.contains(&Whose::Own(object)))
             .map(|(key, _)| *key)
     }
 
-    /// Sets down that `object` (its place on the plate; none for what is
-    /// no object's) has something in region `key`.
-    pub(crate) fn met(&mut self, key: usize, object: Option<usize>) {
+    /// Sets down that an object has something in region `key`.
+    pub(crate) fn met(&mut self, key: usize, object: Whose) {
         self.homes.entry(key).or_default().insert(object);
     }
 
@@ -2490,7 +2510,7 @@ pub(crate) fn lay_over_parts(
             });
         }
         for key in &met {
-            regions.met(*key, Some(at));
+            regions.met(*key, Whose::Own(at));
         }
         if steps
             .iter()
@@ -2990,10 +3010,15 @@ pub(crate) mod tests {
     /// The same two cubes with nothing set for either: known by their places
     /// on the plate only.
     fn plain_two(cube: &dyn Fn(f32) -> Mesh, process: &str) -> Sliced {
+        plain_two_in([1, 1], cube, process)
+    }
+
+    /// The same, each in a filament of its own.
+    fn plain_two_in(filaments: [usize; 2], cube: &dyn Fn(f32) -> Mesh, process: &str) -> Sliced {
         let body = |x: f32, place: usize| edge_3mf::Body {
             solid: cube(x),
             negative: None,
-            filament: 1,
+            filament: filaments[place],
             given: true,
             of_object: None,
             part: None,
@@ -3042,6 +3067,53 @@ pub(crate) mod tests {
         };
         let job = crate::prepare(loaded, &chosen, &Overrides::default()).unwrap();
         crate::slice(job, &Unwatched).unwrap()
+    }
+
+    /// The reference counts the regions of each object by itself, so that a
+    /// part's shell is the same whatever its neighbour prints in: its own
+    /// walls bound it, not one set of walls about both. It shows where a top
+    /// has one wall alone (`only_one_wall_top`): on the U1 two shallow bowls
+    /// with three walls, one in each of two filaments, have 785.1 mm of solid
+    /// fill in the reference as in one filament; here it was 715.3.
+    #[test]
+    fn a_neighbour_in_another_filament_leaves_a_parts_shell_as_it_is() {
+        let mound = |x: f32| {
+            let steps = (0..10).map(|step| {
+                let (inset, low) = (1.3 * step as f32, 0.2 * step as f32);
+                let far = 30.0 - inset;
+                let low = if step == 0 { 0.0 } else { 1.0 + low };
+                primitives::cuboid(
+                    [3.0 * x + inset, inset, low],
+                    [3.0 * x + far, far, 1.2 + 0.2 * step as f32],
+                )
+            });
+            Mesh::from_triangle_soup(steps.flatten().collect::<Vec<_>>())
+        };
+        let process = r#"{"filament_diameter": ["1.75", "1.75"], "wall_loops": "3",
+            "only_one_wall_top": "1", "top_shell_layers": "4", "bottom_shell_layers": "2", "enable_prime_tower": "0",
+            "ensure_vertical_shell_thickness": "ensure_all", "sparse_infill_density": "15%",
+            "layer_height": "0.2", "initial_layer_print_height": "0.2", "skirt_loops": "0"}"#;
+        // How long the fill of each kind is over the whole plate.
+        let fill = |filaments: [usize; 2]| -> std::collections::BTreeMap<String, f64> {
+            let sliced = plain_two_in(filaments, &mound, process);
+            let mut long = std::collections::BTreeMap::new();
+            for path in sliced.fills_by.iter().flatten().flatten() {
+                *long.entry(format!("{:?}", path.role)).or_default() += path.length_mm();
+            }
+            long
+        };
+        let (alone, beside) = (fill([1, 1]), fill([1, 2]));
+        assert!(alone.len() > 2, "{alone:?}");
+        assert_eq!(
+            alone.keys().collect::<Vec<_>>(),
+            beside.keys().collect::<Vec<_>>()
+        );
+        for (role, long) in &alone {
+            assert!(
+                (beside[role] - long).abs() < 1e-3 * long,
+                "{role}: {alone:?} {beside:?}"
+            );
+        }
     }
 
     /// The walls of the layer `index` that lie in x from `low` to `high`.
