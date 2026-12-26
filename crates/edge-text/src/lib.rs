@@ -430,11 +430,8 @@ impl<'a> Typesetter<'a> {
         Ok(())
     }
 
-    /// The line height in shape units (`get_line_height`).
     fn line_height(&self) -> Coord {
-        let f = self.font;
-        let gap = self.prop.line_gap.unwrap_or(0);
-        to_shape_units(f64::from(f.ascent - f.descent + f.line_gap + gap))
+        line_height(self.font, &self.prop)
     }
 
     /// `text` as shapes in shape units (Emboss.cpp `text2shapes`): its
@@ -493,18 +490,7 @@ impl<'a> Typesetter<'a> {
         if lines == 0 {
             return;
         }
-        // `get_align_y_offset`: into a float, then an int.
-        let line_height = self.line_height();
-        let ascent = to_shape_units(f64::from(self.font.ascent));
-        // `ASCENT_CENTER`, a third of the ascent.
-        let line_center = (ascent as f64 * (1.0 / 3.0)).round() as f32;
-        let y = match self.prop.vertical {
-            VerticalAlign::Bottom => (line_height * (lines as Coord - 1)) as f32,
-            VerticalAlign::Top => -ascent as f32,
-            VerticalAlign::Center => {
-                (f64::from(-line_center) + (line_height * (lines as Coord - 1)) as f64 / 2.0) as f32
-            }
-        } as Coord;
+        let y = align_y(self.font, &self.prop, lines) as Coord;
         if self.prop.horizontal == HorizontalAlign::Left {
             for shape in shapes.iter_mut() {
                 translate(shape, Point2 { x: 0, y });
@@ -548,6 +534,36 @@ impl<'a> Typesetter<'a> {
             }
         }
     }
+}
+
+/// The line height in shape units (`get_line_height`).
+fn line_height(font: &Font, prop: &FontProp) -> Coord {
+    let gap = prop.line_gap.unwrap_or(0);
+    to_shape_units(f64::from(font.ascent - font.descent + font.line_gap + gap))
+}
+
+/// How far the first of `lines` base lines is over the text's origin, in
+/// shape units (`get_align_y_offset`).
+fn align_y(font: &Font, prop: &FontProp, lines: usize) -> f32 {
+    let down = (line_height(font, prop) * (lines as Coord - 1)) as f64;
+    let ascent = to_shape_units(f64::from(font.ascent));
+    // `ASCENT_CENTER`, a third of the ascent.
+    let line_center = (ascent as f64 * (1.0 / 3.0)).round() as f32;
+    match prop.vertical {
+        VerticalAlign::Bottom => down as f32,
+        VerticalAlign::Top => -ascent as f32,
+        VerticalAlign::Center => (f64::from(-line_center) + down / 2.0) as f32,
+    }
+}
+
+/// Where the middle of each of `lines` lines of letters is along the
+/// text's Y, in mm: a third of the size over its base line (TextLines.cpp
+/// `TextLinesModel::init`).
+pub fn line_centers(font: &Font, prop: &FontProp, lines: usize) -> Vec<f64> {
+    let scale = shape_scale(font, prop);
+    let first = f64::from(prop.size_in_mm) / 3.0 + scale * f64::from(align_y(font, prop, lines));
+    let down = line_height(font, prop) as f64 * scale;
+    (0..lines).map(|at| first - at as f64 * down).collect()
 }
 
 /// Letters united into one shape (Emboss.cpp `union_with_delta`): each

@@ -485,3 +485,111 @@ fn a_text_is_mirrored_about_its_middle_and_stays_a_text() {
         .unwrap_err();
     assert!(error.contains("mirroring z"), "{error}");
 }
+
+/// A cylinder standing on Z, `n` sides, as an STL file.
+fn cylinder(radius: f64, height: f64, n: usize) -> String {
+    use std::fmt::Write as _;
+    let rim = |at: usize, z: f64| {
+        let (sin, cos) = (std::f64::consts::TAU * (at % n) as f64 / n as f64).sin_cos();
+        [radius * cos, radius * sin, z]
+    };
+    let mut out = String::from("solid a\n");
+    for at in 0..n {
+        let [a, b, c, d] = [
+            rim(at, 0.0),
+            rim(at + 1, 0.0),
+            rim(at + 1, height),
+            rim(at, height),
+        ];
+        let (low, high) = ([0.0; 3], [0.0, 0.0, height]);
+        for corners in [[a, b, c], [a, c, d], [low, b, a], [high, d, c]] {
+            out.push_str("facet normal 0 0 0\nouter loop\n");
+            for [x, y, z] in corners {
+                let _ = writeln!(out, "vertex {x} {y} {z}");
+            }
+            out.push_str("endloop\nendfacet\n");
+        }
+    }
+    out.push_str("endsolid a\n");
+    out
+}
+
+#[test]
+fn a_text_is_set_out_letter_by_letter_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cylinder.stl");
+    std::fs::write(&path, cylinder(20.0, 30.0, 180)).unwrap();
+    let session = session();
+    ask(
+        &session,
+        "project_open",
+        json!({ "path": path.to_string_lossy() }),
+    );
+    let scene = ask(&session, "scene", json!({}));
+    let object = scene["objects"][0]["id"].clone();
+    let copy = scene["placings"][0]["id"].clone();
+    let reach = &scene["placings"][0]["box"];
+    let middle = |i: usize| (reach[0][i].as_f64().unwrap() + reach[1][i].as_f64().unwrap()) / 2.0;
+    let added = ask(
+        &session,
+        "text_edit",
+        json!({
+            "op": "add", "object": object, "copy": copy, "kind": "part",
+            "origin": [middle(0), -500.0, middle(2)], "direction": [0.0, 1.0, 0.0],
+            "style": style(&json!(0), "Hello you"),
+        }),
+    );
+    let at = json!({ "object": object, "part": added["part"], "copy": copy });
+    // How deep the text's own box is.
+    let deep = || {
+        let state = lock(&session.state);
+        let model = &state.projects[0].file.as_ref().unwrap().model;
+        let part = &model.objects()[0].shape().parts()[1];
+        let (low, high) = part.mesh.bounds().unwrap();
+        f64::from(high[2] - low[2])
+    };
+    let set = |more: Value| {
+        let mut args =
+            json!({ "op": "set", "kind": "part", "style": style(&json!(0), "Hello you") });
+        for (key, value) in at.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        for (key, value) in more.as_object().unwrap() {
+            args["style"][key] = value.clone();
+        }
+        ask(&session, "text_edit", args)
+    };
+    let lines = || ask(&session, "text_lines", at.clone())["lines"].clone();
+    assert!((deep() - 1.0).abs() < 1e-3);
+    assert_eq!(lines(), json!([]));
+
+    set(json!({ "per_glyph": true }));
+    assert!(deep() > 5.0, "{}", deep());
+    let info = ask(&session, "text_part", at.clone());
+    assert_eq!(info["style"]["per_glyph"], true);
+    assert_eq!(info["not_yet"], Value::Null);
+    let drawn = lines();
+    let line = drawn[0].as_array().unwrap();
+    assert_eq!(line.len(), 3 * 180);
+    // The outline is the cylinder's, where it stands.
+    for point in line.chunks(3) {
+        let [x, y] = [0, 1].map(|i| point[i].as_f64().unwrap() - middle(i));
+        assert!((x.hypot(y) - 20.0).abs() < 1e-3);
+    }
+    // "From surface" is what the letters stand off by, and stays.
+    let near = deep();
+    set(json!({ "per_glyph": true, "distance": 0.5 }));
+    let info = ask(&session, "text_part", at.clone());
+    let distance = info["distance"].as_f64().unwrap();
+    assert!((distance - 0.5).abs() < 1e-3, "{distance}");
+    set(json!({ "per_glyph": true, "size": 10.5 }));
+    let info = ask(&session, "text_part", at.clone());
+    assert!((info["distance"].as_f64().unwrap() - 0.5).abs() < 1e-3);
+    assert!(deep() > near);
+
+    set(json!({ "per_glyph": true, "use_surface": true }));
+    assert!(deep() > 5.0);
+    set(json!({ "per_glyph": false, "distance": 0.0 }));
+    assert!((deep() - 1.0).abs() < 1e-3);
+    assert_eq!(lines(), json!([]));
+}

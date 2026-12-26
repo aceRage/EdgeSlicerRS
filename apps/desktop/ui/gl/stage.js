@@ -1355,6 +1355,7 @@
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
         if (GL.edit) GL.edit.draw(frame);
+        if (GL.texter) GL.texter.draw(frame);
       } else {
         this.scene.drawBed(frame, { current: plate, all: false, below });
         const path = this.path();

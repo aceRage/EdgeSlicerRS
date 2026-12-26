@@ -62,7 +62,13 @@ use serde_json::{Value, json};
 use super::{File, Session, edit::push_step, i18n::tr, lock, needed, scene::Stage, text, whole};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 4] = ["text_fonts", "text_font_preview", "text_part", "text_edit"];
+pub(super) const JSON: [&str; 5] = [
+    "text_fonts",
+    "text_font_preview",
+    "text_part",
+    "text_lines",
+    "text_edit",
+];
 
 /// The default text (GLGizmoEmboss.cpp `init_create`).
 const DEFAULT_TEXT: &str = "Embossed text";
@@ -549,6 +555,7 @@ impl Session {
             "text_fonts" => self.text_fonts(),
             "text_font_preview" => self.text_font_preview(args),
             "text_part" => self.text_part(args),
+            "text_lines" => self.text_lines(args),
             "text_edit" => self.text_edit(args),
             other => Err(format!("there is no call named {other}")),
         }
@@ -775,6 +782,81 @@ impl Session {
         }))
     }
 
+    /// `text_lines`: what the lines of a text placed letter by letter are
+    /// laid along (`TextLinesModel`), each its corners in the scene, in one
+    /// list of numbers; none for any other text.
+    fn text_lines(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let bed = stage.bed();
+        let file = stage.file.as_ref().ok_or("the project has no model")?;
+        let model = &file.model;
+        let (object, part) = (whole(args, "object")?, whole(args, "part")?);
+        let volume = model
+            .text_of(object, part)
+            .map_err(|e| e.to_string())?
+            .ok_or("that part is not text")?;
+        let at = self.font_list().find(&volume.text);
+        let (true, Some(at)) = (volume.text.per_glyph, at) else {
+            return Ok(json!({ "lines": [] }));
+        };
+        let font = self.font(at)?;
+        let frame = model
+            .emboss_frame(object, part)
+            .map_err(|e| e.to_string())?;
+        let centers = emboss::line_centers(&font, &volume.text);
+        let lines = model
+            .emboss_lines(object, Some(part), &frame, &centers)
+            .map_err(|e| e.to_string())?;
+        let (scene, _) = model
+            .in_scene(bed.as_ref(), whole(args, "copy")?)
+            .ok_or("there is no such copy")?;
+        let place = frame.then(&scene);
+        let lines: Vec<Vec<f64>> = (lines.iter())
+            .map(|line| line.points().flat_map(|p| place.apply(p)).collect())
+            .collect();
+        Ok(json!({ "lines": lines }))
+    }
+
+    /// The text of `config` made for where it stands: on `frame` in
+    /// `object` (`part` once it is there), `off` mm off the object
+    /// (`create_mesh`, `cut_surface`). Flat, letter by letter, or either cut
+    /// from the surface there.
+    #[allow(clippy::too_many_arguments)]
+    fn text_made(
+        &self,
+        model: &edge_engine::Model,
+        fonts: TextFonts<'_>,
+        config: &TextConfiguration,
+        (depth, kind, use_surface): (f64, PartKind, bool),
+        (object, part): (u64, Option<u64>),
+        frame: &Transform,
+        off: f64,
+    ) -> Result<emboss::NewEmboss, String> {
+        let fail = |error: edge_engine::Failure| tr(&error.to_string());
+        let surface = if use_surface {
+            Some(
+                self.text_surface(model, object, part, frame)?
+                    .ok_or_else(|| tr(emboss::NO_SURFACE))?,
+            )
+        } else {
+            None
+        };
+        let surface = surface.as_deref();
+        if config.per_glyph {
+            let centers = emboss::line_centers(fonts.font, config);
+            let lines = model
+                .emboss_lines(object, part, frame, &centers)
+                .map_err(fail)?;
+            return emboss::emboss_per_glyph(fonts, config, depth, kind, &lines, off, surface)
+                .map_err(fail);
+        }
+        match surface {
+            Some(surface) => emboss::emboss_on_surface(fonts, config, depth, kind, surface),
+            None => emboss::emboss(fonts, config, depth, kind),
+        }
+        .map_err(fail)
+    }
+
     /// `text_edit`: adds a text (`op` "add") or makes one again (`op`
     /// "set"), one step of the history. With `merge`, a change made again
     /// while the tool stays open on the same text is one step with the
@@ -829,18 +911,20 @@ impl Session {
                             }
                             _ => None,
                         };
-                        // "Use surface" in the style: cut from the object
-                        // where the text lands; where it lands nowhere or
-                        // the cut gives nothing, flat
+                        // "Use surface" or "Per glyph" in the style: made
+                        // for where the text lands; where it lands nowhere
+                        // or the cut gives nothing, flat
                         // (`CreateVolumesJob::process`).
-                        if use_surface && let Some(hit) = hit {
+                        if (use_surface || config.per_glyph)
+                            && let Some(hit) = hit
+                        {
                             let frame = model
                                 .emboss_frame_on(bed.as_ref(), copy, hit, angle, None)
                                 .map_err(fail)?;
-                            if let Some(surface) =
-                                self.text_surface(&model, object, None, &frame)?
-                                && let Ok(on) =
-                                    emboss::emboss_on_surface(fonts, &config, depth, kind, &surface)
+                            let how = (depth, kind, use_surface);
+                            let at = (object, None);
+                            if let Ok(on) =
+                                self.text_made(&model, fonts, &config, how, at, &frame, 0.0)
                             {
                                 text = on;
                             }
@@ -887,8 +971,10 @@ impl Session {
                 }
                 // "Use surface" is not for the object's only printed part
                 // (`start_update_volume`, `is_the_only_one_part`).
-                let use_surface =
-                    use_surface && !model.is_only_printed_part(object, part).map_err(fail)?;
+                let only = model.is_only_printed_part(object, part).map_err(fail)?;
+                let use_surface = use_surface && !only;
+                // Nor is "Per glyph" (`can_use_per_glyph`).
+                config.per_glyph &= !only;
                 let mut frame = model.emboss_frame(object, part).map_err(fail)?;
                 // "Mirror", about the text's own middle: what the
                 // reference's `GLGizmoEmboss::do_mirror` is for, which
@@ -932,7 +1018,7 @@ impl Session {
                     && let Some(copy) = args.get("copy").and_then(Value::as_u64)
                 {
                     let now = model
-                        .emboss_distance(bed.as_ref(), object, part, copy)
+                        .emboss_distance_at(bed.as_ref(), object, part, copy, &frame)
                         .map_err(fail)?
                         .unwrap_or(0.0);
                     if (wanted - now).abs() > 1e-9 {
@@ -958,7 +1044,7 @@ impl Session {
                         )
                         .map_err(fail)?;
                 }
-                let text = if use_surface {
+                if use_surface {
                     // Turned on now: the text's origin moved onto the
                     // surface first (`calc_surface_offset`).
                     if !was.shape.use_surface
@@ -968,16 +1054,20 @@ impl Session {
                     {
                         frame = emboss::moved_in_frame(&frame, offset);
                     }
-                    let surface = self
-                        .text_surface(&model, object, Some(part), &frame)?
-                        .ok_or_else(|| tr(emboss::NO_SURFACE))?;
-                    emboss::emboss_on_surface(fonts, &config, depth, kind, &surface)
+                }
+                // Letters set out on the object stand off it by what the
+                // panel shows.
+                let off = match args.get("copy").and_then(Value::as_u64) {
+                    Some(copy) if config.per_glyph && !use_surface => model
+                        .emboss_distance_at(bed.as_ref(), object, part, copy, &frame)
                         .map_err(fail)?
-                } else {
-                    let mut text = emboss::emboss(fonts, &config, depth, kind).map_err(fail)?;
-                    text.volume.shape_mut().bend = None;
-                    text
+                        .unwrap_or(0.0),
+                    _ => 0.0,
                 };
+                let how = (depth, kind, use_surface);
+                let at = (object, Some(part));
+                let mut text = self.text_made(&model, fonts, &config, how, at, &frame, off)?;
+                text.volume.shape_mut().bend = None;
                 let kind = args.get("kind").map(|_| kind);
                 model
                     .set_emboss(bed.as_ref(), object, part, text, Some(frame), kind)
