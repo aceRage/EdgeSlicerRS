@@ -4759,6 +4759,37 @@ pub(crate) mod tests {
         assert_eq!(loops(45), [4, 0]);
     }
 
+    /// A modifier through a height range that is like the object in all but
+    /// its fill: beside each other there, the two have their walls laid as
+    /// one, as without the range. A block so made on a U1 has 195 mm of
+    /// outer wall in the C++ and had 218 here, the modifier's piece walled
+    /// off within the range.
+    #[test]
+    fn a_modifier_shares_its_walls_in_a_height_range_too() {
+        let range = edge_3mf::LayerRange {
+            min_z: 2.0,
+            max_z: 7.0,
+            settings: vec![("sparse_infill_density".into(), "45%".into())],
+        };
+        let shell = modifier(
+            [20.0, -1.0, -1.0],
+            [31.0, 11.0, 11.0],
+            &[("top_shell_layers", "7")],
+        );
+        let sliced = two_cubes(&[], &[], vec![shell], vec![range], "{}");
+        let loops = |index: usize| -> Vec<usize> {
+            (sliced.walls_by.iter())
+                .map(|layers| layers[index].loops.len())
+                .filter(|count| *count > 0)
+                .collect()
+        };
+        // Under it, in it and over it: the first cube's two walls and the
+        // second's two, in one or two lots.
+        for index in [5, 20, 45] {
+            assert_eq!(loops(index).iter().sum::<usize>(), 4, "{index}");
+        }
+    }
+
     #[test]
     fn walls_of_two_objects_are_of_the_kind_each_asks_for() {
         // A fin twice: how many walls go round it and how many lines down
