@@ -83,8 +83,9 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SeamScene<'a> {
     /// Each physical layer's outline, every filament's share together
-    /// (the reference's `lslices`): one for each height, or none at all,
-    /// and then no point is taken to be hidden inside the print.
+    /// (the reference's `lslices`): one for each height, those nothing is
+    /// laid at too or not, or none at all, and then no point is taken to be
+    /// hidden inside the print.
     pub outlines: &'a [&'a [ExPolygon]],
     /// The objects on the plate; with none, everything is one object
     /// measured from the bed's corner.
@@ -533,6 +534,40 @@ impl Comparator {
     }
 }
 
+/// Which of `outlines` is each group's, where there is one for every height
+/// of `layers`. The groups may leave out a height nothing is laid at, such as
+/// the tip of a point, whose outline is there all the same.
+fn outlines_of<'a>(
+    layers: &[Layer<'_>],
+    groups: &[Range<usize>],
+    outlines: &[&'a [ExPolygon]],
+) -> Vec<&'a [ExPolygon]> {
+    if outlines.len() == groups.len() {
+        return outlines.to_vec();
+    }
+    let heights = |left_out: Range<usize>| {
+        let left_out = &layers[left_out];
+        left_out.chunk_by(|a, b| a.level() == b.level()).count()
+    };
+    let (mut height, mut end) = (0, 0);
+    let mut own = Vec::new();
+    for group in groups {
+        height += heights(end..group.start);
+        own.push(height);
+        (height, end) = (height + 1, group.end);
+    }
+    height += heights(end..layers.len());
+    debug_assert!(
+        outlines.is_empty() || outlines.len() == height,
+        "{} outlines for {height} heights",
+        outlines.len()
+    );
+    match outlines.len() == height {
+        true => own.into_iter().map(|height| outlines[height]).collect(),
+        false => Vec::new(),
+    }
+}
+
 /// The setups that go by a score and line their seams up: the aligned
 /// ones, with those leant to one side of the bed, not the back
 /// (`is_aligned_setup`). Only these move seams to where parts meet.
@@ -636,11 +671,7 @@ impl Plan {
             .and_then(|layer| settings.get(layer.filament))
             .map_or(Seam::Aligned, |settings| settings.seam);
         let frames = frames_of(scene, setup);
-        let outlines = if scene.outlines.len() == groups.len() {
-            scene.outlines
-        } else {
-            &[]
-        };
+        let outlines = outlines_of(layers, groups, scene.outlines);
         // What of each object is painted to have seams or to keep them
         // off, at every position (`gather_enforcers_blockers`).
         let painted: Vec<[Option<Painted>; 2]> = (0..frames.len())

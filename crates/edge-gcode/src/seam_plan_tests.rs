@@ -621,6 +621,54 @@ fn a_point_hidden_where_two_materials_meet_takes_the_seam() {
 }
 
 #[test]
+fn a_layer_nothing_is_laid_on_keeps_its_outline_to_itself() {
+    // Two filaments side by side on two layers, and between them and above
+    // a layer that lays nothing, as at the tip of a point.
+    let left = [wall(square(0.0, 0.0, 9.8), 0, false)];
+    let right = [wall(square(10.0, 0.0, 9.8), 0, false)];
+    let on = |z: f64| {
+        let second = Layer {
+            filament: 1,
+            ..layer(z, &right, &[])
+        };
+        [layer(z, &left, &[]), second]
+    };
+    let mut parts: Vec<Layer<'_>> = on(0.2).into();
+    parts.push(layer(0.4, &[], &[]));
+    parts.extend(on(0.6));
+    parts.extend([layer(0.8, &[], &[]), layer(1.0, &[], &[])]);
+    let (groups, _) = crate::physical(&parts, &[]);
+    assert_eq!(groups, [0..2, 3..5]);
+    let block = |side: f64| {
+        [ExPolygon {
+            contour: ring(&[(0.0, 0.0), (side, 0.0), (side, 10.0), (0.0, 10.0)]),
+            holes: Vec::new(),
+        }]
+    };
+    let (whole, tip) = (block(20.0), block(1.0));
+    let every: [&[ExPolygon]; 5] = [&whole, &tip, &whole, &tip, &tip];
+    let planned = |outlines: &[&[ExPolygon]]| {
+        let scene = SeamScene {
+            outlines,
+            ..SeamScene::default()
+        };
+        let plan = Plan::new(&parts, &groups, &settings(Seam::Aligned), &scene);
+        let deep = |layer: usize| -> Vec<f32> {
+            (seams(&plan, layer).points.iter())
+                .map(|point| point.embedded)
+                .collect()
+        };
+        [deep(0), deep(1)]
+    };
+    // Measured on both alike (it is 0 where it is not), whether the empty
+    // ones' outlines are there or not.
+    let found = planned(&every);
+    assert!(found[0].iter().all(|deep| *deep != 0.0));
+    assert_eq!(found[0], found[1]);
+    assert_eq!(found, planned(&[&whole, &whole]));
+}
+
+#[test]
 fn a_random_seam_is_on_the_loop_and_moves_from_layer_to_layer() {
     let outer = [wall(square(0.0, 0.0, 20.0), 0, false)];
     let layers: Vec<Layer<'_>> = (1..=40)
