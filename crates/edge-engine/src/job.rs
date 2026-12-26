@@ -401,7 +401,28 @@ pub fn prepare(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result
 }
 
 /// [`prepare`], once.
-fn prepare_once(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
+fn prepare_once(
+    mut loaded: Loaded,
+    chosen: &Chosen,
+    overrides: &Overrides,
+) -> Result<Job, Failure> {
+    // As they are where they are wanted to save or to show.
+    if overrides.as_set {
+        return prepare_named(loaded, chosen, overrides);
+    }
+    let (settled, mut notes) = crate::unknown_names::settle(&mut loaded, chosen, overrides);
+    let (chosen, overrides) = match &settled {
+        Some((chosen, overrides)) => (chosen, overrides),
+        None => (chosen, overrides),
+    };
+    let mut job = prepare_named(loaded, chosen, overrides)?;
+    notes.append(&mut job.remarks);
+    job.remarks = notes;
+    Ok(job)
+}
+
+/// [`prepare_once`], with every choice by a name that is known.
+fn prepare_named(loaded: Loaded, chosen: &Chosen, overrides: &Overrides) -> Result<Job, Failure> {
     // The plate's process made for another nozzle size than the project
     // has: one for its size, chosen as the reference's window does.
     let replaced = match overrides.as_set {
@@ -1241,8 +1262,14 @@ mod tests {
             settings: Settings::from_json(r#"{"filament_volume_type": ["fast"]}"#).unwrap(),
             ..Overrides::default()
         };
-        // A flow that is not one is refused, not read as standard.
-        assert!(two_filaments_on_the_u1(&wrong).is_err());
+        // A flow that is not one is the setting's default, as in the reference,
+        // and that is said.
+        let job = two_filaments_on_the_u1(&wrong).unwrap();
+        let texts = |key: &str| job.settings.texts(key).unwrap().to_vec();
+        assert_eq!(texts("nozzle_temperature"), ["215", "255"]);
+        let said = "filament_volume_type: the value \"fast\" was not recognized, \
+                    \"standard\" is used instead";
+        assert_eq!(job.remarks, [said]);
     }
 
     /// Two cubes in two filaments on Bambu's H2D, from a project with its own

@@ -47,6 +47,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_placeholders.py` | Reads the placeholders of custom G-code, what each is, and the comments a G-code may not hold from the reference's source, for the desktop app's "Edit Custom G-code"; run again when the pin moves, after `make_settings_pages.py` and `make_preset_options.py` |
 | `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
+| `tools/make_names.py` | Reads the names every choice setting may have (`support_type`, `seam_position`...) from the reference's source and writes the table `edge-config` knows them by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_odd_plates.py` | Writes plates of odd shapes at random (open, thin, sunk, tiny, touching, mirrored, with modifiers, height ranges and settings of their own) into copies of a project, to compare with the reference on: `OUT_DIR SETTINGS_FROM.3mf FIRST_SEED COUNT`; from seed 1000 on without the kinds the reference is known to get wrong |
@@ -3740,7 +3741,14 @@ as it is), a kind of G-code neither program writes (`gcode_flavor`
 than the printer prints with its raft and its shrinkage counted in, and a
 line no wider than its layer is thick or more than twice as wide as the
 nozzle that prints it, supports included
-(`crates/edge-engine/src/refusal.rs`). A filament put on another tool of a toolchanger ("Print on nozzle",
+(`crates/edge-engine/src/refusal.rs`). A choice by a name neither program
+knows (a `support_type` `organic(auto)`, from another slicer or a later
+version) is the setting's default, as in the reference, and a note names the
+setting, whose it is, the name and what is used
+(`crates/edge-engine/src/unknown_names.rs`); what a filament sets over its
+printer by such a name is left to the printer, where the reference has the
+default of the printer's setting. Typed on the command line (`--bed-type`,
+`--nozzle-set`) it is refused. A filament put on another tool of a toolchanger ("Print on nozzle",
 `filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
 sliced for that tool, and the G-code names it; the filaments keep the order
 they have by their own numbers, as in the reference; two filaments put on one tool
