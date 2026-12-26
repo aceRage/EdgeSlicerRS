@@ -4295,7 +4295,9 @@ The filaments of a copy's layers go in the order the reference works out for
 that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
 first copy begins with the one whose smallest piece of that copy is largest,
 each after it with the one in hand, and above the first layer they go in the
-order that costs least.
+order that costs least. Not as there where the first copy ends in the other
+of two filaments than planned, or stands on a raft whose filament is open: the
+reference then changes once for nothing (2026-12-26).
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode
