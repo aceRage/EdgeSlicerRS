@@ -3726,8 +3726,14 @@ nozzle that does not reach something it lays, or does not print that high
 H2D's left and right edges, of one to four filaments and 322 mm high, the
 maps are the reference's and each filament's plastic, kind of line by kind
 of line, is within 0.1 mm of filament a part. On purpose not as there:
-supports count too (a support laid in any filament goes to
-one whose nozzle reaches it); nothing is flushed into what one nozzle does
+supports count too. What an object has of supports in any filament goes, on
+each layer, to the filament the layer begins with if its nozzle reaches all
+of it, else to the first that does, one that dissolves last
+(`crates/edge-engine/src/support_filaments.rs`, SupportFilament.cpp): on 26
+of 28 plates with supports and rafts at the H2D's and H2C's edges each
+filament lays what it lays there; one has another map of the same cost, and
+on one the reference lays a support where its nozzle does not go. A support
+no nozzle of a map set by hand reaches is refused, where the reference writes it; nothing is flushed into what one nozzle does
 not reach; an object wider than either nozzle's reach is printed where
 each filament's own lines fit one, where the reference goes by the whole
 object and refuses it. The finished plan is looked through once more, and

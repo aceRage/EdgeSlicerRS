@@ -7034,6 +7034,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Of two such nozzles, the filaments that lay something where one does
     // not reach, kept off it (`crate::reach`), and the supports there left
     // to those: on a map that is given, to the filaments of the other.
+    let mut support_leans_before = None;
+    // What dissolves holds up a part only where nothing else can.
+    let (last, laying): (Vec<usize>, Vec<usize>) =
+        (tools.iter().copied()).partition(|filament| dissolves(filament - 1));
     let mut barred = crate::reach::Barred::default();
     if let Some(reach) = &reach {
         let laid = (0..used.len()).flat_map(|slot| {
@@ -7064,15 +7068,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 false => own.iter().map(|filament| *filament as usize + 1).collect(),
             })
             .collect();
-        let laying: Vec<usize> = (tools.iter().copied())
-            .filter(|filament| !dissolves(filament - 1))
-            .collect();
+        // On a map still to be made each is given to one filament that then
+        // has to reach it; once it is made, any whose nozzle does will do.
+        support_leans_before = (!given).then(|| support_leans.clone());
         crate::support_filaments::settle_reach(
             &mut support_filament,
             &mut support_leans,
             &supports,
+            &support_owner,
             &mut off,
             &laying,
+            &last,
             !given,
             &|nozzle, layer, line| reach.lays(nozzle, line, heights.top_of(layer)),
             &|index| {
@@ -8119,6 +8125,32 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let group_settings: Vec<Arc<Settings>> = (layering.groups.iter())
         .map(|group| Arc::clone(&group.settings))
         .collect();
+    if let (Some(reach), Some(map), Some(mut leans)) = (&reach, &nozzles, support_leans_before) {
+        let mut off: Vec<BTreeSet<usize>> = (0..reach.nozzles())
+            .map(|nozzle| {
+                (tools.iter().copied())
+                    .filter(|filament| map.extruder(filament - 1) != nozzle)
+                    .collect()
+            })
+            .collect();
+        crate::support_filaments::settle_reach(
+            &mut support_filament.clone(),
+            &mut leans,
+            &supports,
+            &support_owner,
+            &mut off,
+            &laying,
+            &last,
+            false,
+            &|nozzle, layer, line| reach.lays(nozzle, line, heights.top_of(layer)),
+            &|index| orders[index].iter().map(|tool| tools[*tool]).collect(),
+        );
+        for (layer, asked) in support_filament.iter().enumerate() {
+            for (at, _) in asked.iter().enumerate().filter(|(_, own)| **own == 0) {
+                support_leans[layer][at] = leans[layer][at].take();
+            }
+        }
+    }
     let mut support_tools = crate::support_filaments::Tools::new(
         &supports,
         (support_group.clone(), support_owner.clone()),

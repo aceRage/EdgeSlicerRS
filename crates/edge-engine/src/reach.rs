@@ -49,8 +49,10 @@ pub(crate) struct Reach {
     heights: Vec<f64>,
 }
 
-/// How far the middle of a line of a skirt or brim may lie outside what its
-/// nozzle reaches, in mm (BrimSkirtReach.hpp `BRIM_SKIRT_REACH_TOLERANCE`).
+/// How far the middle of a line of a skirt, brim or support may lie outside
+/// what its nozzle reaches, in mm (BrimSkirtReach.hpp
+/// `BRIM_SKIRT_REACH_TOLERANCE`, SupportFilament.cpp
+/// `SUPPORT_REACH_TOLERANCE_XY`).
 const AROUND_SLACK: f64 = 0.1;
 
 /// What an automatic grouping goes by of where nozzles reach.
@@ -384,10 +386,17 @@ impl Reach {
         (self.heights.get(extruder)).is_none_or(|limit| *limit <= 0.0 || top <= limit + 0.01)
     }
 
-    /// Whether `extruder` (from 0) can lay `path`, its layer's top at `top` mm.
+    /// Whether `extruder` (from 0) can lay `path`, its layer's top at `top`
+    /// mm. A support is judged by the middle of its line, as the reference
+    /// does.
     pub(crate) fn lays(&self, extruder: usize, path: &ExtrusionPath, top: f64) -> bool {
         self.as_high(extruder, top)
-            && self.holds(extruder, path.points.iter().copied(), path.flow.width / 2.0)
+            && match path.role {
+                Role::Support | Role::SupportInterface | Role::SupportIroning => {
+                    self.comes_to(extruder, &path.points)
+                }
+                _ => self.holds(extruder, path.points.iter().copied(), path.flow.width / 2.0),
+            }
     }
 
     /// The same of a loop.
@@ -581,19 +590,15 @@ impl Reach {
         for layer in plan {
             let extruder = nozzle(layer.filament);
             let on = |points: &[Point2]| self.holds(extruder, points.iter().copied(), 0.0);
-            // Skirt and brim, and what is left of them where they were cut.
+            // Skirt, brim and supports.
             let around = |points: &[Point2]| self.comes_to(extruder, points);
-            let held = |path: &ExtrusionPath| match path.role {
-                Role::Skirt | Role::Brim => around(&path.points),
-                _ => on(&path.points),
-            };
             let what = if !self.as_high(extruder, layer.z) {
                 "what it prints on the highest layers"
             } else if !(layer.loops.iter()).all(|line| on(&line.polygon.points))
                 || !layer.paths.iter().all(|path| on(&path.points))
             {
                 "some of what it prints"
-            } else if !layer.support.iter().all(held) {
+            } else if !layer.support.iter().all(|path| around(&path.points)) {
                 "a support it prints"
             } else if !(layer.around.iter()).all(|line| around(&line.polygon.points)) {
                 "the skirt or brim it prints (which can be turned off)"
