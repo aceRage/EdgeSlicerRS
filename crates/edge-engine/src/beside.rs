@@ -6,7 +6,7 @@ use edge_support::Beside;
 
 /// The settings that have something stand beside a part, laid as support
 /// without any being on (`has_support_addons`), those this engine follows.
-const ASKED_BY: [&str; 1] = ["support_fins"];
+pub(crate) const ASKED_BY: [&str; 1] = ["support_fins"];
 
 /// Whether anything is to stand beside an object, by its own settings over
 /// the plate's.

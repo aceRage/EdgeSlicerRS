@@ -1,0 +1,241 @@
+//! Support fins beside a part, sliced whole (test_support_fins.cpp), with
+//! figures from the reference where one is named.
+
+use std::path::Path;
+
+use edge_config::{Kind, Settings, Vendor};
+use edge_engine::{Bed, BesideNotice, Chosen, Model, Overrides, PaintKind, Unwatched, Warning};
+use edge_mesh::{Mesh, primitives::cuboid};
+
+const BED: Bed = Bed {
+    min: [0.0, 0.0],
+    max: [256.0, 256.0],
+};
+
+fn x1c(filaments: usize) -> Chosen {
+    let profiles =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
+    let vendor = Vendor::open(&profiles, "BBL").unwrap();
+    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
+    let filament = preset(Kind::Filament, "Bambu PLA Basic @BBL X1C");
+    Chosen {
+        machine: Some(preset(Kind::Machine, "Bambu Lab X1 Carbon 0.4 nozzle")),
+        process: Some(preset(Kind::Process, "0.20mm Standard @BBL X1C")),
+        filaments: vec![filament; filaments],
+    }
+}
+
+/// `count` posts of 6 x 6 mm and that tall, from x = 60 on, 90 mm apart.
+fn posts(count: usize, tall: f32) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("post.stl");
+    let mut soup = Vec::new();
+    for at in 0..count {
+        let x = 60.0 + 90.0 * at as f32;
+        soup.extend(cuboid([x, 120.0, 0.0], [x + 6.0, 126.0, tall]));
+    }
+    std::fs::write(
+        &path,
+        edge_mesh::stl::to_binary(&Mesh::from_triangle_soup(soup)),
+    )
+    .unwrap();
+    let mut model = Model::open(&path).unwrap();
+    if count > 1 {
+        let object = model.objects()[0].id();
+        model.split_to_objects(Some(&BED), object).unwrap();
+    }
+    model
+}
+
+/// Paints the side of the only object furthest along x with the mark of
+/// fins.
+fn painted_far_side(model: &mut Model) {
+    let object = model.objects()[0].id();
+    let shape = model.objects()[0].shape().clone();
+    let mesh = &shape.parts()[0].mesh;
+    let far = mesh.bounds().unwrap().1[0];
+    let side: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
+        .filter(|(_, corners)| (corners.iter()).all(|at| mesh.vertices[*at as usize][0] >= far))
+        .map(|(at, _)| (at as u32, "1C".to_owned()))
+        .collect();
+    assert_eq!(side.len(), 2);
+    let part = shape.part_ids()[0];
+    model
+        .set_paint(None, object, PaintKind::Supports, &[(part, side)])
+        .unwrap();
+}
+
+/// What a plate's file lays as support.
+#[derive(Default)]
+struct Laid {
+    /// By layer: how much filament, in mm, and from where to where in x.
+    layers: Vec<(f64, [f64; 2])>,
+    /// The tools that lay it, and the kinds of line it is.
+    tools: std::collections::BTreeSet<usize>,
+    kinds: std::collections::BTreeSet<String>,
+    /// Everything else in the file but what lists the settings.
+    rest: Vec<String>,
+    said: Vec<BesideNotice>,
+    notes: Vec<String>,
+}
+
+impl Laid {
+    fn filament(&self) -> f64 {
+        self.layers.iter().map(|(pushed, _)| pushed).sum()
+    }
+
+    fn reach(&self) -> [f64; 2] {
+        let reaches = self.layers.iter().map(|(_, reach)| *reach);
+        reaches.fold([f64::MAX, f64::MIN], |a, b| {
+            [a[0].min(b[0]), a[1].max(b[1])]
+        })
+    }
+}
+
+fn laid(model: &Model, filaments: usize, more: &str) -> Laid {
+    let settings = Settings::from_json(&format!("{{{more}}}")).unwrap();
+    let overrides = Overrides {
+        settings,
+        ..Overrides::default()
+    };
+    let job =
+        edge_engine::prepare(model.place(None).unwrap(), &x1c(filaments), &overrides).unwrap();
+    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    let mut laid = Laid {
+        notes: sliced.notes().cloned().collect(),
+        said: (sliced.warnings.iter())
+            .filter_map(|warning| match warning {
+                Warning::Beside { what, .. } => Some(what.clone()),
+                _ => None,
+            })
+            .collect(),
+        ..Laid::default()
+    };
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    let text = String::from_utf8(gcode.text).unwrap();
+    let (mut tool, mut feature, mut x) = (0, "", 0.0);
+    for line in text.lines() {
+        if line.starts_with("; CHANGE_LAYER") {
+            laid.layers.push((0.0, [f64::MAX, f64::MIN]));
+        } else if let Some(name) = line.strip_prefix("; FEATURE: ") {
+            feature = name;
+        } else if let Some(to) = line.strip_prefix('T').and_then(|to| to.parse().ok())
+            && to < filaments
+        {
+            tool = to;
+        }
+        if line.starts_with("G1 ") {
+            let word = |axis: char| {
+                (line.split_whitespace())
+                    .find_map(|word| word.strip_prefix(axis))
+                    .and_then(|word| word.parse::<f64>().ok())
+            };
+            let from = x;
+            x = word('X').unwrap_or(x);
+            let pushed = word('E').unwrap_or(0.0);
+            if feature.starts_with("Support") && pushed > 0.0 && word('X').or(word('Y')).is_some() {
+                let layer = laid.layers.last_mut().unwrap();
+                layer.0 += pushed;
+                layer.1 = [layer.1[0].min(from.min(x)), layer.1[1].max(from.max(x))];
+                laid.tools.insert(tool);
+                laid.kinds.insert(feature.to_owned());
+            }
+        }
+        if !line.starts_with("; ") {
+            laid.rest.push(line.to_owned());
+        }
+    }
+    laid
+}
+
+#[test]
+fn fins_stand_at_a_post_as_the_references_do() {
+    let model = posts(1, 50.0);
+    let off = laid(&model, 1, "");
+    assert_eq!(off.filament(), 0.0);
+    // Asked for where they are painted, and nothing is: the same file.
+    let none = laid(&model, 1, r#""support_fins": "painted""#);
+    assert_eq!(off.rest, none.rest);
+    let on = laid(&model, 1, r#""support_fins": "auto""#);
+    // The reference's file of the same post lays 195.2 mm.
+    assert!((on.filament() - 195.2).abs() < 1.0, "{}", on.filament());
+    // As support, never as its interface, on the layers there are: as high
+    // as the post.
+    assert_eq!(Vec::from_iter(&on.kinds), ["Support"]);
+    assert_eq!(on.layers.len(), off.layers.len());
+    let highest = on.layers.iter().rposition(|(pushed, _)| *pushed > 0.0);
+    assert_eq!(highest, Some(120));
+    assert!(on.said.is_empty() && on.notes == off.notes);
+}
+
+#[test]
+fn a_painted_side_alone_has_its_fin() {
+    let mut model = posts(1, 50.0);
+    painted_far_side(&mut model);
+    let off = laid(&model, 1, "");
+    assert_eq!(off.filament(), 0.0);
+    let on = laid(&model, 1, r#""support_fins": "painted""#);
+    // The post ends at 66: its tines go 0.3 mm in, the fin out to 0.2 + 8.
+    let [low, high] = on.reach();
+    assert!((low - 65.7).abs() < 0.05, "{low}");
+    assert!((high - 74.2).abs() < 0.3, "{high}");
+    assert!(on.said.is_empty());
+}
+
+#[test]
+fn none_stand_on_a_raft_and_that_is_said() {
+    let model = posts(1, 50.0);
+    let off = laid(&model, 1, r#""raft_layers": "2""#);
+    let on = laid(&model, 1, r#""raft_layers": "2", "support_fins": "auto""#);
+    assert_eq!(off.rest, on.rest);
+    assert_eq!(on.said, [BesideNotice::FinsOnRaft]);
+}
+
+#[test]
+fn each_object_has_its_own() {
+    let mut model = posts(2, 20.0);
+    let second = model.objects()[1].id();
+    let own = |key: &str, value: &str| (key.to_owned(), Some(value.to_owned()));
+    model
+        .set_object_settings(Some(&BED), second, &[own("support_fins", "off")])
+        .unwrap();
+    let one = laid(&model, 1, r#""support_fins": "auto""#);
+    let [low, high] = one.reach();
+    assert!(one.filament() > 0.0 && high - low < 30.0);
+    model
+        .set_object_settings(
+            Some(&BED),
+            second,
+            &[own("support_fins", "auto"), own("support_fin_depth", "12")],
+        )
+        .unwrap();
+    let both = laid(&model, 1, r#""support_fins": "auto""#);
+    assert!(both.filament() > 2.02 * one.filament());
+    assert!(both.notes.iter().all(|note| !note.contains("support_fin")));
+    // Printed one after the other they are in the way of what goes round
+    // each, and how far is said of each: 0.2 and 8 mm out, and further.
+    let apart = laid(
+        &model,
+        1,
+        r#""support_fins": "auto", "print_sequence": "by object""#,
+    );
+    let by: Vec<f64> = (apart.said.iter())
+        .map(|what| match what {
+            BesideNotice::FinsBeyond { by } => *by,
+            _ => panic!("{what:?}"),
+        })
+        .collect();
+    assert_eq!(by.len(), 2);
+    assert!((by[0] - 8.2).abs() < 0.05 && by[1] > 9.0, "{by:?}");
+}
+
+#[test]
+fn fins_alone_are_laid_in_the_supports_filament() {
+    let model = posts(1, 50.0);
+    let named = r#""support_filament": "2", "support_interface_filament": "2", "filament_colour": ["\#FFFFFF", "\#000000"]"#
+        .replace("\\#", "#");
+    let off = laid(&model, 2, &named);
+    assert!(off.tools.is_empty());
+    let on = laid(&model, 2, &format!(r#"{named}, "support_fins": "auto""#));
+    assert_eq!(Vec::from_iter(&on.tools), [&1]);
+}

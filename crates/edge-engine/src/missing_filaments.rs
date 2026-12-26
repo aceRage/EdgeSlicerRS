@@ -384,6 +384,9 @@ pub(crate) fn said(settings: &Settings, loaded: &Loaded, count: &Has) -> Vec<Str
             "support_filament" | "support_interface_filament" => {
                 (["enable_support", "enforce_support_layers", "raft_layers"].iter())
                     .any(|key| on(key, &["0"]))
+                    // What stands beside a part is laid in their body's.
+                    || key == "support_filament"
+                        && (crate::beside::ASKED_BY.iter()).any(|key| on(key, &["", "0", "off"]))
             }
             "brim_filament_id" => on("brim_type", &["no_brim"]),
             "ironing_filament" => on("ironing_type", &["no ironing"]),

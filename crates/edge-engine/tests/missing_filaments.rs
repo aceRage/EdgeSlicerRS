@@ -210,6 +210,14 @@ fn features_go_to_the_first_or_to_what_they_follow() {
     );
     assert_eq!(nothing, Vec::<String>::new());
     assert!(lines(&missing) == lines(&had), "the files differ");
+    // What stands beside a part prints in its supports' without any.
+    let fins = r#"{"support_filament": "4", "support_fins": "painted"}"#;
+    assert_eq!(
+        sliced(&model, fins).1,
+        [
+            "support_filament is filament 4, which the project does not have (it has 2 filaments): filament 1 is used"
+        ]
+    );
 }
 
 #[test]

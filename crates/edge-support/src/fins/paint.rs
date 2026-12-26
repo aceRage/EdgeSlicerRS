@@ -115,19 +115,23 @@ pub(crate) fn patches(triangles: &[[Vec3; 3]]) -> Vec<Vec<Painted>> {
     found
 }
 
-/// The way a patch is longest: the main axis of its triangles' middles, each
-/// by its area. The reference has it from Eigen's solver; here it comes of
-/// Jacobi's turns, which end at the same.
+/// The way a patch is longest: the main axis of its area. The reference
+/// weighs each triangle at its middle alone, which for a face of two is not
+/// the way the face runs; one a brush went over, of many small triangles,
+/// comes out the same.
 fn long_axis(patch: &[Painted], middle: Vec3) -> Vec3 {
     let mut spread = [[0.0; 3]; 3];
     for triangle in patch {
-        let off = less(triangle.middle(), middle);
-        for (row, a) in spread.iter_mut().zip(off) {
-            for (cell, b) in row.iter_mut().zip(off) {
-                *cell += triangle.area * a * b;
+        let corners = triangle.corners.map(|corner| less(corner, middle));
+        let sum = corners.into_iter().fold([0.0; 3], plus);
+        for (r, row) in spread.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                let own: f64 = corners.iter().map(|corner| corner[r] * corner[c]).sum();
+                *cell += triangle.area / 12.0 * (own + sum[r] * sum[c]);
             }
         }
     }
+    // Jacobi's turns.
     let mut axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..50 {
         let most = [(0, 1), (0, 2), (1, 2)]
@@ -153,7 +157,10 @@ fn long_axis(patch: &[Painted], middle: Vec3) -> Vec3 {
             (row[p], row[q]) = (cos * row[p] - sin * row[q], sin * row[p] + cos * row[q]);
         }
     }
+    // Level where it is as long up as along: a second spot over the first
+    // would ask for the same fin.
     let longest = (0..3)
+        .rev()
         .max_by(|a, b| spread[*a][*a].total_cmp(&spread[*b][*b]))
         .unwrap_or(2);
     let axis = [axes[0][longest], axes[1][longest], axes[2][longest]];
@@ -194,52 +201,78 @@ pub(crate) fn spots_along(patches: &[Vec<Painted>], spacing: f64) -> Vec<Spot> {
         } else {
             1
         };
-        found.extend(averages(patch, stretches, |triangle| {
-            (along(triangle.middle()) - low) / (long / stretches as f64)
-        }));
+        for at in 0..stretches {
+            let bound = |of: usize| low + long * of as f64 / stretches as f64;
+            let piece = match stretches {
+                1 => patch.clone(),
+                _ => stretch(patch, along, [bound(at), bound(at + 1)]),
+            };
+            found.extend(average(&piece));
+        }
     }
     sort(&mut found);
     found
 }
 
-/// The middle and the normal of each of `count` stretches of a patch, by the
-/// area of the triangles `of` puts there; none for one that has none.
-fn averages(patch: &[Painted], count: usize, of: impl Fn(&Painted) -> f64) -> Vec<Spot> {
-    let mut sums = vec![([0.0; 3], [0.0; 3], 0.0); count];
-    for triangle in patch {
-        let at = if count == 1 {
-            0
-        } else {
-            (of(triangle).max(0.0) as usize).min(count - 1)
-        };
-        let (middle, normal, area) = &mut sums[at];
-        *middle = plus(*middle, times(triangle.middle(), triangle.area));
-        *normal = plus(*normal, times(triangle.normal, triangle.area));
-        *area += triangle.area;
-    }
-    (sums.into_iter())
-        .filter(|(_, _, area)| *area > 0.0)
-        .map(|(middle, normal, area)| {
-            let long = dot(normal, normal).sqrt();
-            Spot {
-                at: times(middle, 1.0 / area),
-                normal: match long > EPSILON {
-                    true => times(normal, 1.0 / long),
-                    false => [0.0; 3],
-                },
+/// What of a patch lies between two bounds of `along`, its triangles cut
+/// there. The reference takes each whole where its middle is, so that a long
+/// face of two triangles has two spots however long it is, or one where both
+/// middles come to the same stretch.
+fn stretch(patch: &[Painted], along: impl Fn(Vec3) -> f64, [low, high]: [f64; 2]) -> Vec<Painted> {
+    let cut = |corners: Vec<Vec3>, over: &dyn Fn(Vec3) -> f64| {
+        let mut kept = Vec::with_capacity(corners.len() + 1);
+        for (at, a) in corners.iter().enumerate() {
+            let b = corners[(at + 1) % corners.len()];
+            let (over_a, over_b) = (over(*a), over(b));
+            if over_a >= 0.0 {
+                kept.push(*a);
             }
-        })
-        .collect()
+            if (over_a >= 0.0) != (over_b >= 0.0) {
+                kept.push(plus(*a, times(less(b, *a), over_a / (over_a - over_b))));
+            }
+        }
+        kept
+    };
+    let mut pieces = Vec::new();
+    for triangle in patch {
+        let corners = cut(triangle.corners.to_vec(), &|at| along(at) - low);
+        let corners = cut(corners, &|at| high - along(at));
+        for pair in corners.get(1..).unwrap_or_default().windows(2) {
+            let corners = [corners[0], pair[0], pair[1]];
+            let over = cross(less(corners[1], corners[0]), less(corners[2], corners[0]));
+            pieces.push(Painted {
+                corners,
+                normal: triangle.normal,
+                area: 0.5 * dot(over, over).sqrt(),
+            });
+        }
+    }
+    pieces
 }
 
-/// From the bottom up, then by place.
+/// The middle and the normal of some triangles, by their area; none where
+/// they have none.
+fn average(piece: &[Painted]) -> Option<Spot> {
+    let (mut middle, mut normal, mut area) = ([0.0; 3], [0.0; 3], 0.0);
+    for triangle in piece {
+        middle = plus(middle, times(triangle.middle(), triangle.area));
+        normal = plus(normal, times(triangle.normal, triangle.area));
+        area += triangle.area;
+    }
+    let long = dot(normal, normal).sqrt();
+    (area > 0.0).then(|| Spot {
+        at: times(middle, 1.0 / area),
+        normal: match long > EPSILON {
+            true => times(normal, 1.0 / long),
+            false => [0.0; 3],
+        },
+    })
+}
+
+/// From the bottom up, then by place, a ten-thousandth of a millimetre
+/// taken for the same.
 fn sort(spots: &mut [Spot]) {
-    spots.sort_by(|a, b| {
-        let key = |spot: &Spot| [spot.at[2], spot.at[0], spot.at[1]];
-        let (a, b) = (key(a), key(b));
-        (a.iter().zip(&b))
-            .map(|(a, b)| a.total_cmp(b))
-            .find(|order| order.is_ne())
-            .unwrap_or(std::cmp::Ordering::Equal)
+    spots.sort_by_key(|spot| {
+        [spot.at[2], spot.at[0], spot.at[1]].map(|at| (at * 1e4).round() as i64)
     });
 }

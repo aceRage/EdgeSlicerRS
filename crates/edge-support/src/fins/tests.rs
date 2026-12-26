@@ -333,6 +333,25 @@ fn a_long_stroke_asks_for_fins_along_it() {
     across.sort_by(f64::total_cmp);
     assert_eq!(across.len(), 3);
     assert!(across[0] < 9.0 && (across[1] - 20.0).abs() < 1.0 && across[2] > 31.0);
+    // One face of two triangles as the same face in many, which the
+    // reference has two spots of at most.
+    let face = |long: f64, high: f64| {
+        let corner = |x: f64, z: f64| [x, 0.0, z];
+        [
+            [corner(0.0, 0.0), corner(long, 0.0), corner(long, high)],
+            [corner(0.0, 0.0), corner(long, high), corner(0.0, high)],
+        ]
+    };
+    let spots = spots_along(&patches(&face(70.0, 4.0)), 15.0);
+    let across: Vec<f64> = spots.iter().map(|spot| spot.at[0]).collect();
+    assert_eq!(across.len(), 5);
+    for (found, asked) in across.iter().zip([7.0, 21.0, 35.0, 49.0, 63.0]) {
+        assert!((found - asked).abs() < 0.2, "{across:?}");
+    }
+    // As high as it is wide: side by side, not one over the other.
+    let spots = spots_along(&patches(&face(20.0, 20.0)), 15.0);
+    assert_eq!(spots.len(), 2);
+    assert!((spots[0].at[2] - spots[1].at[2]).abs() < 1e-6);
     // A dab: one, at its middle. Two dabs apart are two patches.
     let mut dabs = strip([0.0, 5.0], 3, [1.0, 0.0]);
     let spots = spots_along(&patches(&dabs), 15.0);
