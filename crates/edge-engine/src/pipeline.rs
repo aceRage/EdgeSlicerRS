@@ -4340,12 +4340,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // not as shrunk against elephant foot (PrintObjectSlice.cpp gives
         // their `lslices` back): the layer above the shrunk ones would have a
         // solid ring over what they lost.
+        let on_bed = |index: usize| index == 0 && raft.is_none();
         let by_object = !interfaces && (used.len() > 1 || !fuzzy_objects.is_empty());
         let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
         let mut walled = Vec::new();
         if by_object {
-            let own_around: Vec<Option<edge_infill::WallsAround>> = (stages.iter())
-                .map(|own| own.infill.walls_around(layer_height))
+            let own_around: Vec<Vec<Option<edge_infill::WallsAround>>> = (stages.iter())
+                .map(|own| {
+                    (0..layers.len())
+                        .map(|index| {
+                            (own.infill).walls_around(heights.height_of(index), on_bed(index))
+                        })
+                        .collect()
+                })
                 .collect::<Result<_, _>>()?;
             let apart = regions_ref.are_apart();
             // Kept apart, each has its shares to itself on every other layer.
@@ -4365,12 +4372,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slots: Vec<usize> = (0..used.len())
                     .filter(|slot| middles.len() < 2 || regions_ref.holds(keys[*slot], object))
                     .collect();
-                let deepest = (slots.iter())
-                    .filter_map(|slot| own_around[*slot])
-                    .reduce(|a, b| edge_infill::WallsAround {
-                        depth: a.depth.max(b.depth),
-                        spacing: a.spacing.min(b.spacing),
-                    });
+                // Each layer's by its own height, as walls lie closer in a
+                // thicker one.
+                let deepest: Option<Vec<edge_infill::WallsAround>> = (0..layers.len())
+                    .map(|index| {
+                        (slots.iter())
+                            .filter_map(|slot| own_around[*slot][index])
+                            .reduce(|a, b| edge_infill::WallsAround {
+                                depth: a.depth.max(b.depth),
+                                spacing: a.spacing.min(b.spacing),
+                            })
+                    })
+                    .collect();
                 let fuzzy = (fuzzy_objects.iter())
                     .any(|of| of.is_none() || of.as_ref() == places.get(at) || places.len() < 2);
                 let Some(deepest) = deepest.filter(|_| slots.len() > 1 || fuzzy) else {
@@ -4401,10 +4414,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         _ => slots.iter().any(|slot| mates.contains(slot)),
                     })
                 })
-                .map(|(_, walls, islands)| edge_infill::Walled {
-                    walls: *walls,
-                    islands,
-                })
+                .map(|(_, walls, islands)| edge_infill::Walled { walls, islands })
                 .collect();
             edge_infill::inside_walls(inside_by, layers.len(), &round)
         };
@@ -4444,15 +4454,29 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             })
             .collect::<Result<_, _>>()?;
-        let anchoring_of: Vec<edge_infill::Anchoring> = (stages.iter())
+        // Lines lie further apart in a thin layer than in a thick one, so
+        // what is measured in them is measured layer by layer.
+        let spacings_of: Vec<Vec<edge_infill::Spacings>> = (stages.iter())
             .map(|own| {
-                let mut anchoring = own.infill.anchoring(layer_height)?;
-                // Nothing small is made solid in a vase
-                // (`process_external_surfaces`, `spiral_mode`).
-                if vase {
-                    anchoring.minimum_sparse_area = 0.0;
-                }
-                Ok(anchoring)
+                (0..layers.len())
+                    .map(|index| (own.infill).spacings(heights.height_of(index), on_bed(index)))
+                    .collect()
+            })
+            .collect::<Result<_, _>>()?;
+        let anchoring_of: Vec<Vec<edge_infill::Anchoring>> = (stages.iter())
+            .map(|own| {
+                (0..layers.len())
+                    .map(|index| {
+                        let mut anchoring =
+                            (own.infill).anchoring(heights.height_of(index), on_bed(index))?;
+                        // Nothing small is made solid in a vase
+                        // (`process_external_surfaces`, `spiral_mode`).
+                        if vase {
+                            anchoring.minimum_sparse_area = 0.0;
+                        }
+                        Ok(anchoring)
+                    })
+                    .collect()
             })
             .collect::<Result<_, Failure>>()?;
         // The faces of all regions of an object make the shells of each,
@@ -4466,7 +4490,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slices: Vec<&[ExPolygon]> =
                     (0..layers.len()).map(|index| share(slot, index)).collect();
                 let over_support = over_support_of[slot].as_ref();
-                edge_infill::shell_faces(&slices, &outlines, &shells_of[slot], over_support)
+                edge_infill::shell_faces(
+                    &slices,
+                    &outlines,
+                    &shells_of[slot],
+                    over_support,
+                    &spacings_of[slot],
+                )
             })
             .collect::<Result<_, edge_clip::ClipError>>()?;
         // Filament by filament side by side, each over its layers.
@@ -4512,6 +4542,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     over_support.as_ref(),
                     &beside,
                     (middles.len() > 1).then_some(&|at| owner_of(&middles, at)),
+                    &spacings_of[filament],
                 )
                 .map_err(|e| e.to_string())?;
                 // A vase is solid only in its bottom layers, the last of
@@ -4911,7 +4942,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect();
         // Each region by its own settings, and by the nozzle it prints from.
         let over_infill = (stages.iter())
-            .map(|stage| stage.infill.over_infill(layer_height))
+            .zip(&spacings_of)
+            .map(|(stage, spacings)| {
+                let mut over = stage.infill.over_infill(layer_height)?;
+                over.spacings = spacings.iter().map(|own| own.solid).collect();
+                Ok::<_, edge_extrusion::FlowError>(over)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         // How templates turn each region's fill from layer to layer. Objects
         // of different heights are not sliced together where a template goes
@@ -7012,7 +7048,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(obstacles)
         };
-        if let Some(moved) = edge_tower::relocate(&settings, &tower_settings, &ground, obstacles)? {
+        if let Some(moved) = edge_tower::relocate(
+            &settings,
+            &tower_settings,
+            &ground,
+            crate::model::arrange::skirt_reach(&settings),
+            obstacles,
+        )? {
             tower_moved = Some(format!(
                 "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
                  moved to {:.3} x {:.3}{}, {}",
@@ -7027,6 +7069,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 },
                 if scrape_reach > 0.0 {
                     "with room for the nozzle to scrape on its side"
+                } else if edge_tower::BedEdge::of(&settings).is_some() {
+                    "with room for the skirt on a bed that is no box"
                 } else {
                     "as the reference moves it"
                 }

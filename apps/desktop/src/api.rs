@@ -2354,6 +2354,10 @@ impl Session {
         };
         let printer = self.printer_of(&choices, file.as_deref())?;
         let bed = printer.as_ref().and_then(|(_, settings)| bed_of(settings));
+        // The corners of a bed that is no box.
+        let shape = (printer.as_ref())
+            .filter(|(_, settings)| edge_engine::BedEdge::in_settings(settings).is_some())
+            .map(|(_, settings)| scene::bed_shape(settings));
         let height = printer
             .as_ref()
             .and_then(|(_, settings)| settings.float("printable_height").ok().flatten());
@@ -2419,6 +2423,7 @@ impl Session {
             "project": id,
             "plate": plate,
             "bed": bed,
+            "shape": shape,
             "height": height,
             "objects": objects,
         }))

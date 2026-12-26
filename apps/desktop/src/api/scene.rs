@@ -470,7 +470,7 @@ fn index_of(source: &str, path: &Toolpath) -> Value {
 // ---- the bed ----
 
 /// The corners of `printable_area`, each "XxY", as they are given.
-fn bed_shape(settings: &Settings) -> Vec<[f64; 2]> {
+pub(super) fn bed_shape(settings: &Settings) -> Vec<[f64; 2]> {
     settings
         .texts("printable_area")
         .unwrap_or_default()

@@ -241,3 +241,42 @@ fn supports_and_a_kept_front_edge_leave_room() {
     };
     assert_eq!(plan(&own, ignored).copies, 20);
 }
+
+/// A round bed is filled to its edge in a grid too, and what would stand in
+/// a corner of the box round it is left out (FillBedPack.cpp
+/// `grid_for_rotation`).
+#[test]
+fn a_round_bed_is_filled_within_its_edge() {
+    let corners = (0..72).map(|k| {
+        let turn = f64::from(k) * std::f64::consts::PI / 36.0;
+        format!("{:.4}x{:.4}", 100.0 * turn.cos(), 100.0 * turn.sin())
+    });
+    let mut own = Settings::default();
+    own.insert("printable_area", Value::Many(corners.collect()));
+    let bed = Bed {
+        min: [-100.0; 2],
+        max: [100.0; 2],
+    };
+    for layout in [FillLayout::Grid, FillLayout::Compact] {
+        let (_dir, mut model, copy) = a_box();
+        let fill = FillOptions {
+            layout,
+            ..grid(2.0)
+        };
+        model
+            .fill_bed(&bed, &own, &ArrangeOptions::default(), &fill, copy, None)
+            .unwrap();
+        let boxes = boxes(&model, 1);
+        // 95 mm of radius would hold 40 with nothing left over.
+        assert!(
+            (26..=40).contains(&boxes.len()),
+            "{layout:?} {}",
+            boxes.len()
+        );
+        let far = (boxes.iter())
+            .map(|b| b[0].abs().max(b[2].abs()).hypot(b[1].abs().max(b[3].abs())))
+            .fold(0.0, f64::max);
+        assert!(far <= 95.01, "{layout:?}: {far}");
+        assert!(nearest(&boxes) > 1.99, "{layout:?}");
+    }
+}

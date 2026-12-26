@@ -6,6 +6,7 @@ use edge_clip::Join;
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 
 use crate::geom::{Bbox, rotated, translated};
+use crate::ground::Ground;
 
 /// The most copies the "Compact" layout packs, whose time grows with their
 /// square; a fill of more is laid out as a grid (`COUNT_CAP`).
@@ -56,14 +57,14 @@ pub struct FillObstacle {
     pub inflation: Coord,
 }
 
-/// The places of a grid of `outline` on a box `bed`: how far it is moved
+/// The places of a grid of `outline` on `bed`: how far it is moved
 /// after a turn of 0 or a quarter, whichever gives more places (`turning`;
-/// a tie is not turned). Places are `gap` apart, in rows from the front
+/// a tie is not turned). On a bed that is no box those off it are left out. Places are `gap` apart, in rows from the front
 /// left, the whole in the middle of the bed; one that would touch an
 /// obstacle is left out and the others stay (`grid_pack`).
 pub fn fill_grid(
     outline: &Polygon,
-    bed: [Coord; 4],
+    bed: &Ground,
     gap: Coord,
     turning: bool,
     obstacles: &[FillObstacle],
@@ -88,7 +89,8 @@ pub fn fill_grid(
 }
 
 /// The places of one turn (`grid_for_rotation`).
-fn grid(outline: &Polygon, bed: [Coord; 4], gap: Coord, obstacles: &[FillObstacle]) -> Vec<Point2> {
+fn grid(outline: &Polygon, ground: &Ground, gap: Coord, obstacles: &[FillObstacle]) -> Vec<Point2> {
+    let bed = ground.bounds;
     let own = Bbox::of(&outline.points);
     let (w, h) = (own.width(), own.height());
     let (span_x, span_y) = (bed[2] - bed[0], bed[3] - bed[1]);
@@ -133,11 +135,12 @@ fn grid(outline: &Polygon, bed: [Coord; 4], gap: Coord, obstacles: &[FillObstacl
     for row in 0..rows {
         for col in 0..cols {
             let (x, y) = (start_x + col * step_x, start_y + row * step_y);
-            if free(x, y) {
-                places.push(Point2 {
-                    x: x - own.min.x,
-                    y: y - own.min.y,
-                });
+            let place = Point2 {
+                x: x - own.min.x,
+                y: y - own.min.y,
+            };
+            if free(x, y) && ground.holds(&translated(outline, place)) {
+                places.push(place);
             }
         }
     }
@@ -200,14 +203,14 @@ mod tests {
     fn the_grid_is_in_the_middle_and_goes_round_what_is_there() {
         let bed = [0, 0, mm(100.0), mm(50.0)];
         // 30 x 20 with 5 between: 3 by 2, 1 % left at the sides.
-        let places = fill_grid(&rect(30.0, 20.0), bed, mm(5.0), false, &[]);
+        let places = fill_grid(&rect(30.0, 20.0), &bed.into(), mm(5.0), false, &[]);
         assert_eq!(places.len(), 6);
         assert_eq!(places[0].0, Point2 { x: 0, y: mm(2.5) });
         let block = FillObstacle {
             outline: fill_placed(&rect(4.0, 4.0), Point2 { x: mm(50.0), y: 0 }, 0.0),
             inflation: mm(2.5),
         };
-        let round = fill_grid(&rect(30.0, 20.0), bed, mm(5.0), false, &[block]);
+        let round = fill_grid(&rect(30.0, 20.0), &bed.into(), mm(5.0), false, &[block]);
         assert_eq!(round.len(), 5);
         assert!(!round.contains(&places[1]));
     }
@@ -215,7 +218,7 @@ mod tests {
     #[test]
     fn a_quarter_turn_is_taken_when_it_holds_more() {
         let bed = [0, 0, mm(100.0), mm(30.0)];
-        let upright = fill_grid(&rect(30.0, 9.0), bed, mm(1.0), true, &[]);
+        let upright = fill_grid(&rect(30.0, 9.0), &bed.into(), mm(1.0), true, &[]);
         assert_eq!(
             (upright.len(), upright[0].1),
             (10, std::f64::consts::FRAC_PI_2)
@@ -229,6 +232,9 @@ mod tests {
             }
         );
         // Left as it is where the turn gains nothing.
-        assert_eq!(fill_grid(&rect(10.0, 10.0), bed, 0, true, &[])[0].1, 0.0);
+        assert_eq!(
+            fill_grid(&rect(10.0, 10.0), &bed.into(), 0, true, &[])[0].1,
+            0.0
+        );
     }
 }

@@ -124,11 +124,22 @@ pub struct Shells {
     pub bottom_growth: Option<crate::Growth>,
 }
 
+/// How closely lines lie on a layer: the thinner it is, the further apart
+/// lines of one width are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spacings {
+    /// Of solid fill inside the part, for [`Ensure::All`].
+    pub solid: Coord,
+    /// Of the outer wall, for [`Shells::outer_spacing`].
+    pub outer: Coord,
+}
+
 /// The one set of walls a layer would have were it all in one filament.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WallsAround {
-    /// From the outline to where the fill would start.
-    pub depth: Coord,
+    /// From the outline to where the fill would start, in scaled units,
+    /// which may be half a one.
+    pub depth: f64,
     /// The least distance between two of its walls.
     pub spacing: Coord,
 }
@@ -137,8 +148,14 @@ pub struct WallsAround {
 /// have and its islands by layer, as printed.
 #[derive(Clone, Copy, Debug)]
 pub struct Walled<'a> {
-    pub walls: WallsAround,
+    /// By layer, the last for every layer after it.
+    pub walls: &'a [WallsAround],
     pub islands: &'a [Vec<ExPolygon>],
+}
+
+/// What `each` has for a layer: its own, or the last one.
+fn of_layer<T>(each: &[T], layer: usize) -> Option<&T> {
+    each.get(layer).or(each.last())
 }
 
 /// Each of `count` layers' area inside the walls taken over every filament:
@@ -162,12 +179,15 @@ pub fn inside_walls(
                 .flat_map(|own| own[layer].iter().cloned())
                 .collect();
             for Walled { walls, islands } in walled {
+                let Some(walls) = of_layer(walls, layer) else {
+                    continue;
+                };
                 // The layer's pieces are made to merge by growing them first.
-                let merge = (0.3 * walls.spacing as f64) as Coord;
+                let merge = 0.3 * walls.spacing as f64;
                 all.extend(edge_clip::offset2(
                     &islands[layer],
-                    merge,
-                    -walls.depth - merge,
+                    merge.round() as Coord,
+                    -(walls.depth + merge).round() as Coord,
                     Join::MITER,
                 )?);
             }
@@ -496,38 +516,47 @@ pub fn classify(
         None,
         &[],
         None,
+        &[],
     )
 }
 
 /// A region's faces as they make a shell with [`Ensure::All`], for the
 /// other regions of its object (`cache_top_botom_regions` in
 /// `discover_vertical_shells`, PrintObject.cpp, which gathers them over
-/// all regions unless each is a shell of its own).
+/// all regions unless each is a shell of its own). `spacings` are each
+/// layer's, or none where all are as `shells` has them.
 pub fn shell_faces(
     slices: &[&[ExPolygon]],
     outlines: &[&[ExPolygon]],
     shells: &Shells,
     over: Option<&OverSupport<'_>>,
+    spacings: &[Spacings],
 ) -> Result<Vec<Faces>, ClipError> {
     let spacing = match shells.ensure {
         Ensure::All(spacing) => spacing,
         _ => shells.solid_width,
     };
-    grown_for_shell(&faces_over(slices, outlines, shells, over)?.0, spacing)
+    let spacing = |layer| of_layer(spacings, layer).map_or(spacing, |own| own.solid);
+    grown_for_shell(&faces_over(slices, outlines, shells, over)?.0, &spacing)
 }
 
 /// Each layer's faces grown by a twentieth of a solid line's spacing.
-fn grown_for_shell(faces: &[Faces], spacing: Coord) -> Result<Vec<Faces>, ClipError> {
-    let by = (0.05 * spacing as f64) as Coord;
-    let grown = |face: &[ExPolygon]| {
+fn grown_for_shell(
+    faces: &[Faces],
+    spacing: &(dyn Fn(usize) -> Coord + Sync),
+) -> Result<Vec<Faces>, ClipError> {
+    let grown = |face: &[ExPolygon], by: Coord| {
         if face.is_empty() {
             Ok(Vec::new())
         } else {
             edge_clip::offset(face, by, Join::MITER)
         }
     };
-    (faces.par_iter())
-        .map(|(top, bottom)| Ok((grown(top)?, grown(bottom)?)))
+    (faces.par_iter().enumerate())
+        .map(|(layer, (top, bottom))| {
+            let by = (0.05 * spacing(layer) as f64) as Coord;
+            Ok((grown(top, by)?, grown(bottom, by)?))
+        })
         .collect()
 }
 
@@ -537,6 +566,7 @@ pub type ObjectOf<'a> = dyn Fn(Point2) -> usize + Sync + 'a;
 /// [`classify`], with what lies on support material laid as a bottom, and
 /// `beside` the faces of the object's other regions ([`shell_faces`]) and
 /// `object_of` which object a place is in, where there are several.
+/// `spacings` are each layer's, or none where all are as `shells` has them.
 #[allow(clippy::too_many_arguments)]
 pub fn classify_over(
     slices: &[&[ExPolygon]],
@@ -548,6 +578,7 @@ pub fn classify_over(
     over: Option<&OverSupport<'_>>,
     beside: &[&[Faces]],
     object_of: Option<&ObjectOf<'_>>,
+    spacings: &[Spacings],
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     assert_eq!(slices.len(), infill.len(), "one infill area per layer");
     assert_eq!(slices.len(), heights.len(), "one height per layer");
@@ -569,7 +600,10 @@ pub fn classify_over(
     // `discover_vertical_shells`, PrintObject.cpp): a shell is then
     // opened as a whole and not as so many strips each too narrow to keep.
     let grown_faces: Vec<Faces> = match ensured {
-        Some(spacing) => grown_for_shell(&faces, spacing)?,
+        Some(spacing) => {
+            let spacing = |layer| of_layer(spacings, layer).map_or(spacing, |own| own.solid);
+            grown_for_shell(&faces, &spacing)?
+        }
         None => Vec::new(),
     };
     let reach = Reach::new(
@@ -646,6 +680,9 @@ pub fn classify_over(
             // next `bottom_layers - 1` layers down, and in as many more
             // as the thickness asked of a shell takes.
             let (above, below) = (reach.above(layer), reach.below(layer));
+            let own = of_layer(spacings, layer);
+            let ensured = ensured.map(|spacing| own.map_or(spacing, |own| own.solid));
+            let outer_spacing = own.map_or(shells.outer_spacing, |own| own.outer);
             // With walls kept thick, a face with no shell layers beyond
             // itself is held at its edges: the fill an outer wall's
             // spacing round it, under the layer over a top or on the
@@ -669,7 +706,7 @@ pub fn classify_over(
                 let mut held = |face: &[ExPolygon], next: usize| -> Result<(), ClipError> {
                     if !face.is_empty() {
                         shell.extend(edge_clip::intersection(
-                            &edge_clip::offset(face, shells.outer_spacing, Join::MITER)?,
+                            &edge_clip::offset(face, outer_spacing, Join::MITER)?,
                             outlines[next],
                         )?);
                     }
@@ -1141,13 +1178,15 @@ pub fn make_solid(layer: &mut Vec<Surface>) -> Result<(), ClipError> {
 /// direction is chosen (aceRage/EdgeSlicer#1194). None at all, or an empty
 /// list, for a part of one region.
 ///
+/// `anchoring` is by layer, the last for every layer after it.
+///
 /// `turned_at` is how far the object standing at a point is turned from how
 /// it is modelled, in radians.
 pub fn anchor(
     surfaces: &[Vec<Surface>],
     inside: Option<&[&[ExPolygon]]>,
     carried: &[Vec<ExPolygon>],
-    anchoring: &Anchoring,
+    anchoring: &[Anchoring],
     turned_at: &(dyn Fn(Point2) -> f64 + Sync),
 ) -> Result<Vec<Vec<Surface>>, ClipError> {
     let join = Join::MITER;
@@ -1156,6 +1195,9 @@ pub fn anchor(
         .enumerate()
         .map(|(index, layer)| {
             let inside = inside.map(|inside| inside[index]);
+            let Some(anchoring) = of_layer(anchoring, index) else {
+                return Ok(layer.clone());
+            };
             let of = |kind: SurfaceKind| -> Vec<ExPolygon> {
                 layer
                     .iter()
@@ -1748,6 +1790,7 @@ mod tests {
                 Some(&over),
                 &[],
                 None,
+                &[],
             );
             let of = |layer: &[Surface], kind| -> f64 {
                 (layer.iter().filter(|surface| surface.kind == kind))
@@ -2115,19 +2158,33 @@ mod tests {
         // One set of walls a millimetre deep around the whole layer has
         // the band inside it.
         let walls = WallsAround {
-            depth: scaled(1.0),
+            depth: 1e6,
             spacing: scaled(0.4),
         };
         let together = inside_walls(
             &by_filament,
             1,
             &[Walled {
-                walls,
+                walls: &[walls],
                 islands: std::slice::from_ref(&whole),
             }],
         )
         .unwrap();
         assert_eq!(area(&together[0]).round(), 324.0);
+        // Each layer has walls as deep as its own height makes them, and
+        // the layers after the last named are like it.
+        let deeper = WallsAround {
+            depth: 2e6,
+            ..walls
+        };
+        let islands = vec![whole.clone(); 3];
+        let by_layer = Walled {
+            walls: &[walls, deeper],
+            islands: &islands,
+        };
+        let inside = inside_walls(&[vec![&[][..]; 3]], 3, &[by_layer]).unwrap();
+        let areas: Vec<f64> = inside.iter().map(|own| area(own).round()).collect();
+        assert_eq!(areas, [324.0, 256.0, 256.0]);
     }
 
     /// Two objects in one filament, the left only on every second layer, as
@@ -2163,6 +2220,7 @@ mod tests {
             None,
             &[],
             Some(&object_of),
+            &[],
         )
         .unwrap();
         for (layer, surfaces) in found.iter().enumerate().skip(1) {
@@ -2414,7 +2472,7 @@ mod tests {
         let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
         let surfaces =
             classify(&slices, &slices, &slices, &[], &flat(slices.len()), shells).unwrap();
-        anchor(&surfaces, None, &[], &anchoring(), &|_| 0.0).unwrap()
+        anchor(&surfaces, None, &[], &[anchoring()], &|_| 0.0).unwrap()
     }
 
     fn area_of(surfaces: &[Surface], kind: SurfaceKind) -> f64 {
@@ -2442,7 +2500,7 @@ mod tests {
                 minimum_sparse_area: least,
                 ..anchoring()
             };
-            let found = anchor(&[layer], None, &[], &anchoring, &|_| 0.0)
+            let found = anchor(&[layer], None, &[], &[anchoring], &|_| 0.0)
                 .unwrap()
                 .remove(0);
             found
@@ -2525,7 +2583,7 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(&surfaces, None, &[], &anchoring, &|_| 0.0)
+            anchor(&surfaces, None, &[], &[anchoring], &|_| 0.0)
                 .unwrap()
                 .swap_remove(3)
         };
@@ -2574,7 +2632,7 @@ mod tests {
                 ..anchoring()
             };
             area_of(
-                &anchor(&surfaces, None, &[], &anchoring, &|_| 0.0).unwrap()[3],
+                &anchor(&surfaces, None, &[], &[anchoring], &|_| 0.0).unwrap()[3],
                 Bridge,
             )
         };
@@ -2593,9 +2651,13 @@ mod tests {
                 bridge_extra: scaled(extra),
                 ..anchoring()
             };
-            anchor(std::slice::from_ref(&layer), None, &[], &anchoring, &|_| {
-                0.0
-            })
+            anchor(
+                std::slice::from_ref(&layer),
+                None,
+                &[],
+                &[anchoring],
+                &|_| 0.0,
+            )
             .unwrap()
             .remove(0)
         };
@@ -2653,7 +2715,7 @@ mod tests {
                 align_to_model,
                 ..anchoring()
             };
-            let found = anchor(&surfaces, None, &[], &how, &|_| 0.25).unwrap();
+            let found = anchor(&surfaces, None, &[], &[how], &|_| 0.25).unwrap();
             let bridge = found[3].iter().find(|s| s.kind == Bridge).unwrap();
             let angle = bridge.angle.unwrap().rem_euclid(std::f64::consts::PI);
             (angle, bridge.area.area_mm2())
@@ -2683,7 +2745,7 @@ mod tests {
             std::slice::from_ref(&layer),
             None,
             &[],
-            &anchoring(),
+            &[anchoring()],
             &|_| 0.0,
         )
         .unwrap()
@@ -2699,7 +2761,7 @@ mod tests {
             std::slice::from_ref(&layer),
             None,
             &[],
-            &anchoring(),
+            &[anchoring()],
             &|_| 0.0,
         )
         .unwrap()
@@ -2716,7 +2778,7 @@ mod tests {
             std::slice::from_ref(&layer),
             None,
             &[],
-            &anchoring(),
+            &[anchoring()],
             &|_| 0.0,
         )
         .unwrap()
@@ -2735,7 +2797,7 @@ mod tests {
                 std::slice::from_ref(&layer),
                 inside,
                 &[],
-                &anchoring(),
+                &[anchoring()],
                 &|_| 0.0,
             )
             .unwrap();
@@ -2768,7 +2830,7 @@ mod tests {
             std::slice::from_ref(&layer),
             None,
             &[],
-            &anchoring(),
+            &[anchoring()],
             &|_| 0.0,
         )
         .unwrap()
@@ -2930,6 +2992,7 @@ mod tests {
                 Some(&over),
                 &[],
                 None,
+                &[],
             )
             .unwrap();
             let of = |kind| -> f64 {
@@ -3017,7 +3080,7 @@ mod tests {
             layers.iter().map(Vec::as_slice).collect()
         }
         let (slices, outlines, over) = (borrow(&lower), borrow(&whole), borrow(&cap));
-        let cap = shell_faces(&over, &outlines, &asked, None).unwrap();
+        let cap = shell_faces(&over, &outlines, &asked, None, &[]).unwrap();
         let solid = |beside: &[&[Faces]]| -> Vec<usize> {
             let found = classify_over(
                 &slices,
@@ -3029,6 +3092,7 @@ mod tests {
                 None,
                 beside,
                 None,
+                &[],
             )
             .unwrap();
             (0..8)
@@ -3127,7 +3191,7 @@ mod tests {
             block(10.0, 0.0, 20.0, 30.0).remove(0),
         )]];
         let turned = |carried: &[Vec<ExPolygon>]| {
-            anchor(&layer, None, carried, &anchoring(), &|_| 0.0).unwrap()[0][0]
+            anchor(&layer, None, carried, &[anchoring()], &|_| 0.0).unwrap()[0][0]
                 .angle
                 .unwrap()
         };

@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use edge_arrange::{
-    Params, Piece, arrange, shrunk_bed, update_arrange_params, update_selected_items_inflation,
-    update_unselected_items_inflation,
+    Ground, Params, Piece, arrange, shrunk_bed, update_arrange_params,
+    update_selected_items_inflation, update_unselected_items_inflation,
 };
 use edge_geom::{Point2, Polygon, scaled};
 
@@ -280,4 +280,104 @@ fn fifty_parts_arrange_quickly() {
     let took = start.elapsed();
     check(&items, bed, 2.0);
     eprintln!("50 parts: {took:?}");
+}
+
+/// How far from the middle the furthest corner of what is on bed `bed` is.
+fn furthest(items: &[Piece], bed: i32) -> f64 {
+    (items.iter().filter(|item| item.bed == bed))
+        .flat_map(|item| item.transformed().points)
+        .map(|p| (p.x as f64 / 1e6).hypot(p.y as f64 / 1e6))
+        .fold(0.0, f64::max)
+}
+
+/// A bed of 100 mm round, as a printer's profile has it: 72 corners.
+fn round() -> Vec<Point2> {
+    disc_of(100.0, 72)
+}
+
+fn disc_of(r: f64, corners: u32) -> Vec<Point2> {
+    (0..corners)
+        .map(|k| {
+            let a = f64::from(k) * std::f64::consts::TAU / f64::from(corners);
+            Point2::from_mm(r * a.cos(), r * a.sin())
+        })
+        .collect()
+}
+
+fn on_a_round_bed(items: &mut [Piece], fixed: &mut [Piece], by_object: bool) {
+    let mut params = Params {
+        is_seq_print: by_object,
+        clearance_radius: 40.0,
+        clearance_height_to_rod: 100.0,
+        clearance_height_to_lid: 100.0,
+        ..Params::default()
+    };
+    // Tall enough that the head's room is kept round them.
+    params.nozzle_height = 5.0;
+    update_arrange_params(&mut params, 0.0, items);
+    let bed = shrunk_bed([-100.0, -100.0, 100.0, 100.0], &params);
+    update_selected_items_inflation(items, bed, &mut params);
+    update_unselected_items_inflation(fixed, &params);
+    let ground = Ground::with_edge(bed, &round(), scaled(params.bed_shrink_x));
+    arrange(items, fixed, ground, &params);
+}
+
+/// Eighty blocks of 20 mm on a round bed: no corner of any is off it, and
+/// it takes more than the 36 the reference puts on it.
+#[test]
+fn a_round_bed_is_filled_to_its_edge_and_no_further() {
+    let mut items: Vec<Piece> = (0..80)
+        .map(|k| piece(rect(0.0, 0.0, 20.0, 20.0), &format!("b{k}")))
+        .collect();
+    on_a_round_bed(&mut items, &mut [], false);
+    let on_first = items.iter().filter(|item| item.bed == 0).count();
+    assert!(on_first > 40, "{on_first}");
+    for bed in 0..2 {
+        let far = furthest(&items, bed);
+        assert!(far > 60.0 && far <= 100.0 - 0.9, "{far}");
+    }
+    for (k, a) in items.iter().enumerate() {
+        for b in items[k + 1..].iter().filter(|b| b.bed == a.bed) {
+            assert!(gap(&a.transformed(), &b.transformed()) > 1.99);
+        }
+    }
+}
+
+/// Round something that stays where it is, the pile is not put off the bed
+/// either (the reference leaves it where it was packed then).
+#[test]
+fn round_a_tower_nothing_goes_off_a_round_bed() {
+    let mut items: Vec<Piece> = (0..8)
+        .map(|k| piece(rect(0.0, 0.0, 40.0, 40.0), &format!("b{k}")))
+        .collect();
+    let mut tower = piece(rect(-5.0, 45.0, 60.0, 30.0), "tower");
+    tower.bed = 0;
+    tower.is_wipe_tower = true;
+    tower.is_virtual = true;
+    let mut fixed = [tower];
+    on_a_round_bed(&mut items, &mut fixed, false);
+    assert!(items.iter().filter(|item| item.bed == 0).count() >= 5);
+    assert!(furthest(&items, 0) <= 99.1, "{}", furthest(&items, 0));
+    for item in items.iter().filter(|item| item.bed == 0) {
+        assert!(gap(&item.transformed(), &fixed[0].outline) > 0.99);
+    }
+}
+
+/// Printed by object the bed is let out by half the room kept between
+/// them, for the box round it; what is printed stays on the round bed, and
+/// has all of that.
+#[test]
+fn by_object_a_round_bed_is_used_to_its_edge() {
+    let mut items: Vec<Piece> = (0..8)
+        .map(|k| piece(rect(0.0, 0.0, 20.0, 20.0), &format!("b{k}")))
+        .collect();
+    on_a_round_bed(&mut items, &mut [], true);
+    let first: Vec<&Piece> = items.iter().filter(|item| item.bed == 0).collect();
+    assert!(first.len() >= 4, "{}", first.len());
+    assert!(furthest(&items, 0) <= 100.0);
+    for (k, a) in first.iter().enumerate() {
+        for b in &first[k + 1..] {
+            assert!(gap(&a.transformed(), &b.transformed()) >= 39.99);
+        }
+    }
 }

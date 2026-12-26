@@ -5,11 +5,11 @@
 
 use edge_arrange::{self as ea, FillObstacle, Params, Piece};
 use edge_config::Settings;
-use edge_geom::{Coord, scaled};
+use edge_geom::scaled;
 
 use super::super::{Bed, Model, ModelCopy, ModelObject, fresh};
 use super::{
-    ArrangeOptions, Config, TowerFor, common_reach, kept_clear, moved, skirt_distance,
+    ArrangeOptions, Config, TowerFor, common_reach, ground_of, kept_clear, moved, skirt_distance,
     tower_ground, tower_piece, within_reach,
 };
 use crate::Failure;
@@ -64,7 +64,7 @@ struct Prepared {
     fixed: Vec<Piece>,
     params: Params,
     /// The bed the packer is given.
-    bed: [Coord; 4],
+    bed: ea::Ground,
     /// The grid's places, where it is one.
     places: Option<Vec<(edge_geom::Point2, f64)>>,
     plan: FillPlan,
@@ -324,15 +324,16 @@ impl Model {
                 fill.front,
                 [params.bed_shrink_x, params.bed_shrink_y],
             );
-            within_reach(ground, &common, params)
+            let bounds = within_reach(ground, &common, params);
+            let margin = params.bed_shrink_x.max(params.bed_shrink_y);
+            ground_of(&config, bounds, margin.max(fill.edge))
         };
         let ground = inside(&tried);
-        let across = |low: usize, high: usize| (ground[high] - ground[low]).max(0) as f64 / 1e6;
         let occupied: f64 = fixed
             .iter()
             .map(|p| p.outline.signed_area_mm2().abs())
             .sum();
-        let free = (across(0, 2) * across(1, 3) - occupied).max(0.0);
+        let free = (ground.area() / 1e12 - occupied).max(0.0);
         let outline = &pieces[0].outline;
         let round = ea::Bbox::of(&outline.points);
         let estimate = |free: f64| {
@@ -355,7 +356,7 @@ impl Model {
                 .collect();
             Some(ea::fill_grid(
                 outline,
-                ground,
+                &ground,
                 scaled(gap),
                 fill.rotate,
                 &around,

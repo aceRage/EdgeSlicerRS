@@ -2,11 +2,14 @@
 //! `_NofitPolyPlacer`): where the no-fit polygons of what is on the bed
 //! leave room, the place along their outlines the objective scores best.
 
+use std::sync::Arc;
+
 use edge_geom::{ExPolygon, Point2, Polygon, convex_hull};
 use rayon::prelude::*;
 
 use crate::edges::{EdgeCache, Walk};
 use crate::geom::{Bbox, Side, add, projection_onto, region_side, sub};
+use crate::ground::{Ground, less};
 use crate::item::Item;
 use crate::subplex;
 
@@ -92,6 +95,8 @@ impl PackResult {
 /// One bed being filled.
 #[derive(Clone, Debug)]
 pub struct Placer {
+    pub ground: Arc<Ground>,
+    /// The box of it.
     pub bin: Bbox,
     /// What is on it, as places in the arena; fixed items first.
     pub items: Vec<usize>,
@@ -115,10 +120,16 @@ pub fn overfit(bb: &Bbox, bin: &Bbox) -> f64 {
 }
 
 /// The free places on a bed for `sliding`'s reference vertex, clear of
-/// each of `stationary` (`calcnfp`).
-fn free_region(sliding: &Polygon, stationary: &[Polygon], bin: &Bbox) -> Vec<ExPolygon> {
-    let Some(inner) =
-        edge_clip::inner_fit_rectangle([bin.min.x, bin.min.y, bin.max.x, bin.max.y], sliding)
+/// each of `stationary` (`calcnfp`), with `items`, which it stands for, on
+/// the bed.
+fn free_region(
+    sliding: &Polygon,
+    items: &[&Item],
+    stationary: &[Polygon],
+    ground: &Ground,
+) -> Vec<ExPolygon> {
+    let Some(inner) = edge_clip::inner_fit_rectangle(ground.bounds, sliding)
+        .and_then(|inner| ground.hold(inner, sliding, items))
     else {
         return Vec::new();
     };
@@ -130,20 +141,14 @@ fn free_region(sliding: &Polygon, stationary: &[Polygon], bin: &Bbox) -> Vec<ExP
         })
         .filter(|nfp| nfp.contour.points.len() >= 3)
         .collect();
-    let inner = ExPolygon {
-        contour: inner,
-        holes: Vec::new(),
-    };
-    if taken.is_empty() {
-        return vec![inner];
-    }
-    edge_clip::difference(&[inner], &taken).unwrap_or_default()
+    less(inner, &taken)
 }
 
 impl Placer {
-    pub fn new(bin: Bbox, objective: Objective) -> Self {
+    pub fn new(ground: Arc<Ground>, objective: Objective) -> Self {
         Self {
-            bin,
+            bin: ground.bbox(),
+            ground,
             items: Vec::new(),
             merged_pile: Vec::new(),
             score: 0.0,
@@ -233,7 +238,7 @@ impl Placer {
 
     fn free_places(&self, item: &Item, arena: &[Item]) -> Vec<ExPolygon> {
         let stationary: Vec<Polygon> = self.items.iter().map(|&i| arena[i].transformed()).collect();
-        free_region(&item.transformed(), &stationary, &self.bin)
+        free_region(&item.transformed(), &[item], &stationary, &self.ground)
     }
 
     /// Tries an item on this bed (`_trypack`). The item is left where the
@@ -259,7 +264,8 @@ impl Placer {
             .iter()
             .all(|&i| arena[i].is_virtual && !arena[i].is_wipe_tower);
         let overlap_with_virtual = |item: &Item| -> f64 {
-            if self.items.is_empty() {
+            // On a bed that is no box the first place may be beside it.
+            if self.items.is_empty() && self.ground.is_box() {
                 return 0.0;
             }
             let v = item.reference_vertex();
@@ -483,7 +489,8 @@ impl Placer {
             .filter(|&&i| arena[i].fixed)
             .map(|&i| arena[i].transformed())
             .collect();
-        let nfps = free_region(&hull, &excludes, &bin);
+        let held: Vec<&Item> = movable.iter().map(|&i| &arena[i]).collect();
+        let nfps = free_region(&hull, &held, &excludes, &self.ground);
         if nfps.is_empty() {
             return;
         }

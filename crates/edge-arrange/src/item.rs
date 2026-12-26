@@ -116,6 +116,15 @@ impl Item {
         self.set_inflation(self.inflation + by);
     }
 
+    pub fn inflation(&self) -> Coord {
+        self.inflation
+    }
+
+    /// The outline turned and moved, not grown.
+    pub fn bare(&self) -> Polygon {
+        translated(&rotated(&self.shape, self.rotation), self.translation)
+    }
+
     pub fn rotation(&self) -> f64 {
         self.rotation
     }

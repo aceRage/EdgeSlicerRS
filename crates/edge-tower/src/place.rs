@@ -14,7 +14,7 @@ use edge_clip::ClipError;
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_geom::{ExPolygon, Point2, Polygon, convex_hull, scaled, unscaled};
 
-use crate::{TowerSettings, least_depth};
+use crate::{BedEdge, TowerSettings, least_depth};
 
 /// How far inside the bed a tower placed by hand has to stand, and one
 /// placed by the slicer (libslic3r.h `WIPE_TOWER_MARGIN`,
@@ -779,16 +779,18 @@ pub fn placement_box(settings: &Settings, bed: [f64; 4]) -> Result<[f64; 4], Cli
 }
 
 /// The place for the tower, when the one saved does not fit; none where
-/// it does (`PartPlate::estimate_wipe_tower_polygon`, on a rectangular
-/// bed). `obstacles` gives each object's outline
+/// it does (`PartPlate::estimate_wipe_tower_polygon`).
+/// `obstacles` gives each object's outline
 /// on the bed, with its brim and a millimetre round it
 /// (`PartPlate::wipe_tower_obstacles`), asked for only when the tower
-/// is to be moved. On a printer of two nozzles the bed is the part both
+/// is to be moved. `skirt` is how far out the skirt goes that is laid round
+/// it all: the reference forgets it, and puts it off a round bed. On a printer of two nozzles the bed is the part both
 /// reach ([`placement_box`]).
 pub fn relocate(
     settings: &Settings,
     tower: &TowerSettings,
     ground: &Ground,
+    skirt: f64,
     obstacles: impl FnOnce() -> Result<Vec<Polygon>, ClipError>,
 ) -> Result<Option<Moved>, PlaceError> {
     if !tower.enabled {
@@ -851,9 +853,28 @@ pub fn relocate(
     } else {
         saved_y.clamp(y_lo, y_hi)
     };
+    // The box still allows corners that a round bed does not have, nor one
+    // with corners cut off. The reference pulls the tower in from them last,
+    // onto an object where one stands in its way; here the search for free
+    // ground knows of the edge.
+    let edge = BedEdge::of(settings);
+    let margin_there = f64::from(MARGIN) + skirt;
+    let mut pulled_in = false;
+    if let Some(edge) = &edge {
+        let corner = [f64::from(x), f64::from(y)];
+        let stands = [0, 1, 2, 3].map(|side| reach[side] + corner[side % 2]);
+        let by = edge.pull_in(stands, margin_there);
+        pulled_in = by != [0.0; 2];
+        x += by[0] as f32;
+        y += by[1] as f32;
+    }
     let mut onto_objects = false;
-    if replace_x || replace_y {
-        let obstacles = obstacles()?;
+    if replace_x || replace_y || pulled_in {
+        let mut obstacles = obstacles()?;
+        if let Some(edge) = &edge {
+            // A hair less, or a place at the edge is none.
+            obstacles.extend(edge.beyond(margin_there - 1e-3));
+        }
         // Clear of every object where there is room: the place found, or
         // the clear one nearest the saved place.
         let shape = size.outline((0.0, 0.0), 0.0).points;
@@ -1053,7 +1074,7 @@ mod tests {
                 "purge_in_prime_tower": "0", "wipe_tower_wall_type": "rib"}"#,
         );
         assert_eq!(
-            relocate(&settings, &tower, &ground(), || Ok(Vec::new())).unwrap(),
+            relocate(&settings, &tower, &ground(), 0.0, || Ok(Vec::new())).unwrap(),
             None
         );
     }
@@ -1209,7 +1230,7 @@ mod tests {
         };
         let (settings, square) = read("0");
         let place = |settings: &Settings, tower: &TowerSettings| {
-            relocate(settings, tower, &ground(), || Ok(Vec::new())).unwrap()
+            relocate(settings, tower, &ground(), 0.0, || Ok(Vec::new())).unwrap()
         };
         assert_eq!(place(&settings, &square), None);
         let (settings, turned) = read("90");
@@ -1231,18 +1252,62 @@ mod tests {
             "flush_multiplier": "0.5", "filament_minimal_purge_on_wipe_tower": ["15", "15"],
             "prime_tower_brim_width": "3", "nozzle_diameter": ["0.4"], "prime_volume": "45"}"#;
         let (settings, tower) = tower(json);
-        let moved = relocate(&settings, &tower, &ground(), || Ok(Vec::new()))
+        let moved = relocate(&settings, &tower, &ground(), 0.0, || Ok(Vec::new()))
             .unwrap()
             .unwrap();
         assert_eq!(moved.x, 15.0);
         assert!((moved.y - 192.194).abs() < 1e-3, "{moved:?}");
         // An object where it would go: the nearest clear place.
-        let moved = relocate(&settings, &tower, &ground(), || {
+        let moved = relocate(&settings, &tower, &ground(), 0.0, || {
             Ok(vec![square(0.0, 150.0, 100.0)])
         })
         .unwrap()
         .unwrap();
         assert!(moved.x > 100.0 && !moved.onto_objects, "{moved:?}");
+    }
+
+    /// On a round bed the tower goes where the bed is, clear of the parts
+    /// and with room for the skirt (the reference pulls it in last, onto
+    /// whatever stands there).
+    #[test]
+    fn on_a_round_bed_a_tower_is_moved_clear_of_the_edge_and_the_parts() {
+        let corners: Vec<String> = (0..72)
+            .map(|k| {
+                let turn = f64::from(k) * std::f64::consts::PI / 36.0;
+                format!("\"{:.4}x{:.4}\"", 100.0 * turn.cos(), 100.0 * turn.sin())
+            })
+            .collect();
+        let (settings, tower) = tower(&format!(
+            r#"{{"enable_prime_tower": "1", "prime_tower_width": "35", "wipe_tower_x": ["15"],
+                "wipe_tower_y": ["220"], "prime_volume": "45", "nozzle_diameter": ["0.4"],
+                "filament_diameter": ["1.75", "1.75"], "prime_tower_brim_width": "3",
+                "printable_area": [{}]}}"#,
+            corners.join(",")
+        ));
+        let bed = Ground {
+            bed: [-100.0, -100.0, 100.0, 100.0],
+            ..ground()
+        };
+        let size = estimated_size(&settings, &tower, &bed).unwrap().unwrap();
+        let far = |moved: Moved| {
+            let [x0, y0, x1, y1] = size.bounds((moved.x, moved.y));
+            x0.abs().max(x1.abs()).hypot(y0.abs().max(y1.abs()))
+        };
+        let moved = relocate(&settings, &tower, &bed, 6.0, || Ok(Vec::new()))
+            .unwrap()
+            .unwrap();
+        assert!((80.0..=93.1).contains(&far(moved)), "{moved:?}");
+        // A part of 60 mm where it would stand.
+        let part = square(-20.0, 20.0, 60.0);
+        let moved = relocate(&settings, &tower, &bed, 6.0, || Ok(vec![part]))
+            .unwrap()
+            .unwrap();
+        assert!(!moved.onto_objects && far(moved) <= 93.1, "{moved:?}");
+        let [x0, y0, x1, y1] = size.bounds((moved.x, moved.y));
+        assert!(
+            x1 <= -19.99 || x0 >= 39.99 || y1 <= 19.99 || y0 >= 79.99,
+            "{moved:?}"
+        );
     }
 
     #[test]
@@ -1267,7 +1332,7 @@ mod tests {
         };
         let Size { depth, .. } = estimated_size(&settings, &tower, &four).unwrap().unwrap();
         assert!((depth - 45.5).abs() < 1e-4, "{depth}");
-        let moved = relocate(&settings, &tower, &four, || Ok(Vec::new()))
+        let moved = relocate(&settings, &tower, &four, 0.0, || Ok(Vec::new()))
             .unwrap()
             .unwrap();
         assert!((moved.y - 192.072).abs() < 1e-3, "{moved:?}");
@@ -1282,7 +1347,7 @@ mod tests {
                     "filament_type": ["PLA", "PLA"], "nozzle_diameter": ["0.4"],
                     "prime_tower_brim_width": "{brim}"{more}}}"#
             ));
-            relocate(&settings, &tower, &ground(), || Ok(Vec::new()))
+            relocate(&settings, &tower, &ground(), 0.0, || Ok(Vec::new()))
                 .unwrap()
                 .map(|moved| moved.x)
         };
