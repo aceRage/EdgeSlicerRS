@@ -127,6 +127,9 @@ pub struct Job {
     /// with which process, prints: what the job is made from again once it
     /// has ([`Again`]). `settings` are then the plate's process for all.
     pub(crate) again: Option<Box<Again>>,
+    /// To go no further than the supports, and there make this of them a
+    /// solid ([`crate::Model::bake`]).
+    pub(crate) bake: Option<edge_support::Bake>,
 }
 
 /// What a job was made from, to make it anew with its filaments' nozzles
@@ -848,6 +851,7 @@ fn prepare_at(
         high_flow: None,
         trial: false,
         again: None,
+        bake: None,
     })
 }
 

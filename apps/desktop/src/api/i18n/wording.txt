@@ -1523,6 +1523,95 @@ Star: size of the inner corners, ring: size of the hole, relative to the outer s
 Height above the surface, or depth of the cut for negative volume.	GUI/SimpleShapeDialog.cpp:148
 Width of the shape, the height follows its proportions. It can be changed later by the size in the SVG tool, also without keeping the ratio.	GUI/SimpleShapeDialog.cpp:143
 Change the shape, its proportions or corners.	GUI/Gizmos/GLGizmoSVG.cpp:2687
+# "Bake fins..." and "Bake stabilizers..." (bake.rs, bake.js).
+Baked %1% stabilizer ribs with %2% tines of "%3%" into %4% triangles.	GUI/Jobs/StabilizerBakeJob.cpp:111
+Baked %1% stabilizer struts of "%2%" into %3% triangles.	GUI/Jobs/StabilizerBakeJob.cpp:113
+As a separate object the rib tines only touch the part; bake as a part of the object for tines that fuse.	GUI/Jobs/StabilizerBakeJob.cpp:117
+They are the object "%1%": it does not follow moves of the part or arrange, so bake again after moving the part.	GUI/Jobs/StabilizerBakeJob.cpp:119
+The object's live side stabilizers are now off.	GUI/Jobs/StabilizerBakeJob.cpp:124
+The tips keep a %1% mm gap from the part (the slice used %2% mm).	GUI/Jobs/StabilizerBakeJob.cpp:126
+%1% painted stabilizer point(s) could not be reached.	GUI/Jobs/StabilizerBakeJob.cpp:129
+Baked %1% brim fins with %2% web beads of "%3%" into %4% triangles.	GUI/Jobs/FinBakeJob.cpp:107
+Baked %1% fins and %2% fin walls with %3% tines of "%4%" into %5% triangles.	GUI/Jobs/FinBakeJob.cpp:110
+Baked %1% fins with %2% tines of "%3%" into %4% triangles.	GUI/Jobs/FinBakeJob.cpp:112
+They are the object "%1%": its tines only catch the part, and it does not follow moves of the part or arrange, so bake again after moving the part.	GUI/Jobs/FinBakeJob.cpp:115
+They are a part of the object, so their webs fuse into it, and they are saved and exported with it.	GUI/Jobs/FinBakeJob.cpp:120
+They are a part of the object, so their tines fuse into it.	GUI/Jobs/FinBakeJob.cpp:121
+Its %1% brim fins are in them too.	GUI/Jobs/FinBakeJob.cpp:123
+The object's live brim fins are now off.	GUI/Jobs/FinBakeJob.cpp:125
+The object's live fins, fin walls and brim fins are now off.	GUI/Jobs/FinBakeJob.cpp:127
+The object's live fins and fin walls are now off.	GUI/Jobs/FinBakeJob.cpp:129
+The object's live fins are now off.	GUI/Jobs/FinBakeJob.cpp:135
+Its brim ears are off, so no ears are placed round the baked fins.	GUI/Jobs/FinBakeJob.cpp:137
+%1% brim fin(s) were left out (support blockers, or no room beside the part).	GUI/Jobs/FinBakeJob.cpp:139
+The fin walls keep a %1% mm gap from the part (the slice used %2% mm).	GUI/Jobs/FinBakeJob.cpp:141
+%1% painted fin spot(s) could not be reached.	GUI/Jobs/FinBakeJob.cpp:144
+%1% fin spot(s) painted on a downward face could not be reached by a wall.	GUI/Jobs/FinBakeJob.cpp:150
+walls Full	GUI/GUI_ObjectList.cpp:7417
+walls Auto	GUI/GUI_ObjectList.cpp:7422
+brim fins	GUI/GUI_ObjectList.cpp:7426
+Could not bake the fins of "%1%": %2%.	GUI/Jobs/FinBakeJob.cpp:56
+"%1%" was removed while its fins were being baked; nothing was changed.	GUI/Jobs/FinBakeJob.cpp:69
+Could not bake the stabilizers of "%1%": %2%.	GUI/Jobs/StabilizerBakeJob.cpp:61
+"%1%" was removed while its stabilizers were being baked; nothing was changed.	GUI/Jobs/StabilizerBakeJob.cpp:74
+Turn the side stabilizers of "%1%" (%2%) into real geometry that prints in any slicer.	GUI/StabilizerBakeDialog.cpp:44
+Turn the brim fins of "%1%" (%2%) into real geometry that ships with the model and prints in any slicer.	GUI/FinBakeDialog.cpp:123
+Turn the support fins and fin walls of "%1%" (%2%) into real geometry that prints in any slicer.	GUI/FinBakeDialog.cpp:126
+Turn the fin walls of "%1%" (%2%) into real geometry that prints in any slicer.	GUI/FinBakeDialog.cpp:127
+Turn the support fins of "%1%" (%2%) into real geometry that prints in any slicer.	GUI/FinBakeDialog.cpp:128
+Its brim fins are baked with them.	GUI/FinBakeDialog.cpp:131
+Part of this object	GUI/StabilizerBakeDialog.cpp:68
+Separate object	GUI/FinBakeDialog.cpp:170
+Separate object (recommended)	GUI/StabilizerBakeDialog.cpp:66
+Part of this object (recommended)	GUI/FinBakeDialog.cpp:169
+Part of this object: a new part that moves with the object. Parts of one object fuse where they touch, so the tines fuse into the part as the live tines do, and the walls keep their gap.\n\nSeparate object: a new object beside the part with its own settings (no supports, no brim, in the support filament). Separate objects never fuse, so the tines stop at the part and only catch it. It does not move with the part.	GUI/FinBakeDialog.cpp:160
+Separate object: a new object beside the part with its own settings (no supports, no brim, solid, in the support filament). The rib tines stop at the part's outline and only touch it. It does not move with the part.\n\nPart of this object: a new part that moves with the object and prints with its settings. Parts of one object fuse where they touch, so the rib tines fuse into the part's wall, as the live ribs do.	GUI/StabilizerBakeDialog.cpp:54
+Separate object: a new object over the part with its own settings (no supports, no brim, solid, in the support filament). The tips touch the part and snap off. It does not move with the part.\n\nPart of this object: a new part that moves with the object. Parts of one object fuse where they touch, so its tips always stop short of the wall.	GUI/StabilizerBakeDialog.cpp:58
+Wide: %1% lines wide, so any wall generator and any slicer prints them.\n\nOne line: exactly the live tine, a single bead that snaps off most easily. Only Arachne walls print a strip one line wide; the classic wall generator (Bambu Studio's default) drops it.	GUI/FinBakeDialog.cpp:178
+The brim fins' webs follow the same choice: Wide holds more and tears off harder than the live one-line web.	GUI/FinBakeDialog.cpp:183
+Tip diameter	GUI/StabilizerBakeDialog.cpp:77
+Rib gap	GUI/StabilizerBakeDialog.cpp:83
+Tip gap	GUI/StabilizerBakeDialog.cpp:83
+Fin gap	GUI/FinBakeDialog.cpp:195
+Brim fin gap	GUI/FinBakeDialog.cpp:208
+0 (attached to the part)	GUI/FinBakeDialog.cpp:370
+on the part's outline (touches)	GUI/FinBakeDialog.cpp:374
+none (the fin is attached)	GUI/FinBakeDialog.cpp:371
+%1% short of the part	GUI/FinBakeDialog.cpp:372
+%1% into the part (fuses)	GUI/FinBakeDialog.cpp:373
+Web end	GUI/FinBakeDialog.cpp:212
+Part of this object is not offered: the object's copies are rotated or scaled differently.	GUI/FinBakeDialog.cpp:249
+Only as a part of this object do the rib tines fuse into the part. As a separate object they only touch it.	GUI/StabilizerBakeDialog.cpp:100
+Other slicers can drop tips thinner than %1% mm as too thin to print.	GUI/StabilizerBakeDialog.cpp:102
+The tips will be shortened to keep a %1% mm gap from the part, which a part of the same object needs so it does not fuse to it. The slice used %2% mm.	GUI/StabilizerBakeDialog.cpp:110
+This plate prints by object: a separate stabilizer object is printed apart from the part, which defeats it. Choose "Part of this object" or print by layer.	GUI/StabilizerBakeDialog.cpp:121
+The object's live stabilizers are switched off. The baked stabilizers do not follow later moves, rotations or scaling of the part, nor arrange: bake again after changing it.	GUI/StabilizerBakeDialog.cpp:118
+This object already has a "%1%" part: baking again adds a second set of brim fins. Undo the earlier bake, or delete that part, first.	GUI/FinBakeDialog.cpp:251
+The fin walls will keep a %1% mm gap from the part, which a part of the same object needs so the walls do not fuse to it. The slice used %2% mm.	GUI/FinBakeDialog.cpp:255
+As a separate object the tines do not fuse into the part: they stop at its outline and only catch it.	GUI/FinBakeDialog.cpp:259
+One-line tines print only with Arachne walls. In Bambu Studio, or with classic walls, choose Wide.	GUI/FinBakeDialog.cpp:262
+As a part, the fins print in the object's own filament, not the support filament, so the tines bond to the part.	GUI/FinBakeDialog.cpp:265
+This plate prints by object: a separate fin object is printed apart from the part, which defeats it. Choose "Part of this object" or print by layer.	GUI/FinBakeDialog.cpp:268
+Once baked, the brim fins are part of the model: a brim goes round their feet too, auto brim and elephant foot compensation see them, and they are saved in the project and exported with it (3MF and STL).	GUI/FinBakeDialog.cpp:276
+Baked fin walls are model geometry with a gap under the overhang. Any slicer, this one included once the live walls are off, still sees that overhang and adds its own support under it while support is on: turn support off for this object here and in the other slicer.	GUI/FinBakeDialog.cpp:296
+Wide also widens the walls' one-line tops to %1% lines, so classic walls print them.	GUI/FinBakeDialog.cpp:300
+Each tine is one layer tall at the layer heights the plate was sliced with (%1%): slice the baked fins at the same layer height, here or in another slicer. The object's live fins and fin walls are switched off. The baked fins do not follow later moves, rotations or scaling of the part, nor arrange: bake again after changing it.	GUI/FinBakeDialog.cpp:313
+The object's live brim fins are switched off, so they are never printed twice. To change the fins, undo the bake, or delete the "%1%" part and turn brim fins back on. The webs are as tall as the fins, so any layer height prints them.	GUI/FinBakeDialog.cpp:309
+Baking the fins	GUI/Jobs/FinBakeJob.cpp:30
+Baking the stabilizers	GUI/Jobs/StabilizerBakeJob.cpp:37
+Bake fins	GUI/FinBakeDialog.cpp:102
+Bake stabilizers	GUI/StabilizerBakeDialog.cpp:25
+Webs	GUI/FinBakeDialog.cpp:184
+Tines and webs	GUI/FinBakeDialog.cpp:184
+Tines	GUI/FinBakeDialog.cpp:184
+Bake stabilizers...	GUI/GUI_Factories.cpp:2502
+Bake fins...	GUI/GUI_Factories.cpp:2509
+Turn this object's side stabilizers into real geometry, as a separate object or a part, so they print in any slicer	GUI/GUI_Factories.cpp:2503
+Turn this object's support fins, fin walls and brim fins into real geometry, as a part of the object or a separate object, so they print in any slicer	GUI/GUI_Factories.cpp:2510
+Wide (any slicer)	GUI/FinBakeDialog.cpp:187
+One line (Arachne walls)	GUI/FinBakeDialog.cpp:188
+Turn the brim ears off	GUI/FinBakeDialog.cpp:288
+The object's brim is mouse ears or painted ears. Baked fins are model geometry, so ears would also be placed round the fins' feet and corners. On: the object's brim type is set to No brim.	GUI/FinBakeDialog.cpp:284
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -1908,3 +1997,7 @@ Split the painted colours off as separate parts
 Splitting...
 Each painted colour becomes a part of its own, printed in its filament. The rest stays the part.
 How far each colour goes into the part. Left empty, it goes as deep as the process lets paint go.
+# "Bake fins..." and "Bake stabilizers...": what is said another way
+# (bake.rs, bake.js).
+Turn on the object's side stabilizers (Auto or Manual) before baking them.
+Turn on the object's support fins, fin walls or brim fins before baking them.

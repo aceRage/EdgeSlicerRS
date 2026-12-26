@@ -1102,6 +1102,14 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 .colour-of { display: flex; align-items: baseline; gap: var(--space-2); font-family: var(--font-mono); }
 /* "Color Mixing Match" (matching.js). */
 dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
+/* "Bake fins...": what is chosen, how wide the gaps come out, what to know. */
+#bake-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
+#bake-dialog .card-row > :first-child { color: var(--text-2); }
+#bake-dialog .card-row > :last-child { margin-left: auto; text-align: right; }
+#bake-dialog .card-row > select, #bake-dialog .card-row > .lb { flex: 0 1 310px; max-width: 60%; }
+#bake-gaps .card-row > :last-child { padding-right: 7px; }
+#bake-gaps > .card-row + .card-row { border-top: 1px solid var(--line-1); }
+.bake-notes { display: grid; gap: var(--space-2); max-height: 34vh; overflow-y: auto; color: var(--text-2); font-size: var(--size-small); }
 .match-dialog h3 { margin: 0; }
 .match-dialog [hidden] { display: none; }
 .match-dialog .segmented { display: flex; }

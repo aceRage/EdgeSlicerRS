@@ -869,7 +869,10 @@ fn feet(slices: &[Slice]) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
 
 /// Where on each layer a wall may begin on the part's top, the gap and what
 /// makes it up to whole layers over it (`part_tops`).
-fn part_tops(layers: &[Layer<'_>], gap: f64) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
+pub(crate) fn part_tops(
+    layers: &[Layer<'_>],
+    gap: f64,
+) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
     (0..layers.len())
         .into_par_iter()
         .map(|index| {

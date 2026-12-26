@@ -1275,7 +1275,7 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let Some(again) = job.again.take() else {
         return slice_once(job, watch);
     };
-    let (is_project, trial) = (job.is_project, job.trial);
+    let (is_project, trial, bake) = (job.is_project, job.trial, job.bake.take());
     let reads = job.settings.reads().cloned();
     let shared = slice_once(job, watch)?;
     let map = match &shared.plate_facts.nozzles {
@@ -1289,6 +1289,7 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let (mut job, mode) = again.on_nozzles(&map)?;
     job.is_project = is_project;
     job.trial = trial;
+    job.bake = bake;
     if let Some(reads) = &reads {
         job.settings.noted_by(reads);
     }
@@ -1315,6 +1316,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         high_flow,
         trial,
         again: _,
+        bake,
     } = job;
     let names = crate::Names::new(put_on_tools.as_deref());
     let mut in_mode = crate::print_mode::apply(&mut settings, &mut loaded, calibration.is_some())?;
@@ -1374,8 +1376,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         used
     })?;
     remarks.extend(unused);
+    let stretched_about = [0, 1].map(|c| (f64::from(min[c]) + f64::from(max[c])) / 2.0);
     if let Some(stretch) = &stretch {
-        let bare = [0, 1].map(|c| (f64::from(min[c]) + f64::from(max[c])) / 2.0);
         crate::load::Standing {
             bodies: &mut bodies,
             painted: &mut painted,
@@ -1386,7 +1388,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             parts: &mut seam_parts,
             own: &mut own,
         }
-        .stretch(stretch, bare);
+        .stretch(stretch, stretched_about);
         let all = (bodies.iter()).filter_map(|body| body.solid.bounds());
         if let Some(bounds) = all.reduce(|(lo, hi), (low, high)| {
             (
@@ -4071,6 +4073,33 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                  supports are counted in layers of its layer_height"
                     .to_owned(),
             );
+        }
+        if let Some(how) = bake {
+            let centre = middles.first().map_or(middle, |object| object.2);
+            let (made, beside) = match (&raft, annotations.by_object.first()) {
+                (None, Some(told)) => edge_support::bake(
+                    &outlines,
+                    centre,
+                    [bed_layer_height, layer_height],
+                    &support,
+                    told,
+                    how,
+                )?,
+                _ => (
+                    Err("objects printed on a raft are not supported"),
+                    edge_support::Beside::default(),
+                ),
+            };
+            return Err(Box::new(crate::model::baked::ForBake {
+                made,
+                beside,
+                middle: [centre.x, centre.y].map(edge_geom::unscaled),
+                heights: (0..layers.len())
+                    .map(|index| heights.height_of(index))
+                    .collect(),
+                stretch,
+                bare: stretched_about,
+            }));
         }
         if support.walls.is_some() && raft.is_none() {
             let apart = match &mut apart {

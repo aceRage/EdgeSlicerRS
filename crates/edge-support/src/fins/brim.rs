@@ -46,6 +46,9 @@ pub struct BrimFinSettings {
     pub(crate) gap: f64,
     /// Between a web's end and the part.
     pub(crate) web_gap: f64,
+    /// How far a web goes on into the part where that is none: for a fin
+    /// that is to be one with it (`beside::bake`).
+    pub(crate) web_into: f64,
     /// How thick a web is; 0 is one line.
     pub(crate) web_width: f64,
     /// The widest corner there is a fin at, in degrees.
@@ -81,6 +84,7 @@ impl BrimFinSettings {
             height: within("brim_fin_height", 2.0, (0.4, 10.0))?,
             gap: within("brim_fin_gap", 0.2, (0.0, 1.0))?,
             web_gap: within("brim_fin_web_gap", 0.0, (0.0, 0.3))?,
+            web_into: 0.0,
             web_width: within("brim_fin_web_width", 0.0, (0.0, 2.0))?,
             corner_angle: within("brim_fin_corner_angle", 125.0, (0.0, 180.0))?,
             corner_radius: within("brim_fin_corner_radius", 2.0, (0.0, 10.0))?,
@@ -648,7 +652,7 @@ pub(crate) fn slice(
     let sink = if settings.web_gap > EPSILON {
         -settings.web_gap
     } else {
-        0.0
+        settings.web_into
     };
     let beads = settings.beads();
     for group in together(sites) {

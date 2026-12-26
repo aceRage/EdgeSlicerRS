@@ -11,6 +11,7 @@
 //! instead of all of it ([`ribs`]).
 
 pub(crate) mod ribs;
+pub(crate) mod solid;
 
 use std::collections::HashSet;
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
@@ -73,6 +74,26 @@ pub(crate) enum Filling {
     Gyroid,
 }
 
+/// How something is to be printed within: its walls, and what they go round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Filled {
+    pub walls: usize,
+    /// In percent.
+    pub density: f64,
+    /// By the name `sparse_infill_pattern` has for it; none where nothing is
+    /// left of it.
+    pub pattern: Option<&'static str>,
+}
+
+impl Filled {
+    /// All of it.
+    pub(crate) const SOLID: Self = Self {
+        walls: 3,
+        density: 100.0,
+        pattern: None,
+    };
+}
+
 /// How stabilizers are to be (`stabilizer_...`). Lengths are in mm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StabilizerSettings {
@@ -118,6 +139,24 @@ pub struct StabilizerSettings {
 }
 
 impl StabilizerSettings {
+    /// How pillars that are geometry of the model are to be printed within
+    /// (`set_body_infill`).
+    pub(crate) fn filled(&self) -> Filled {
+        if self.walls == 0 || self.density >= 0.999 {
+            return Filled::SOLID;
+        }
+        Filled {
+            walls: self.walls,
+            density: (self.density * 100.0).round(),
+            pattern: Some(match self.filling {
+                Filling::Lines => "line",
+                Filling::Grid => "grid",
+                Filling::Honeycomb => "honeycomb",
+                Filling::Gyroid => "gyroid",
+            }),
+        }
+    }
+
     /// What `settings` ask of stabilizers, `None` where there are to be none
     /// (`StabilizerSettings::from_config`).
     pub fn from_settings(settings: &Settings) -> Result<Option<Self>, ConfigError> {
@@ -504,23 +543,25 @@ impl Frame {
         plus(plus(self.middle, times(self.way, along)), aside)
     }
 
-    /// Its outline, `grown` wider on every side (`column_outline`).
-    fn outline(&self, grown: f64) -> ExPolygon {
+    /// The corners of its outline, `grown` wider on every side
+    /// (`column_outline`).
+    fn corners(&self, grown: f64) -> impl Iterator<Item = Vec2> {
         let radius = self.corner + grown;
         let corners = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
-        let points = (corners.into_iter().enumerate())
-            .flat_map(|(corner, side)| {
-                (0..=CORNER).map(move |step| {
-                    let turn = FRAC_PI_2 * (corner as f64 + step as f64 / CORNER as f64);
-                    let (sin, cos) = turn.sin_cos();
-                    placed(self.place(
-                        side[0] * self.half[0] + radius * cos,
-                        side[1] * self.half[1] + radius * sin,
-                    ))
-                })
+        (corners.into_iter().enumerate()).flat_map(move |(corner, side)| {
+            (0..=CORNER).map(move |step| {
+                let turn = FRAC_PI_2 * (corner as f64 + step as f64 / CORNER as f64);
+                let (sin, cos) = turn.sin_cos();
+                self.place(
+                    side[0] * self.half[0] + radius * cos,
+                    side[1] * self.half[1] + radius * sin,
+                )
             })
-            .collect();
-        region(points)
+        })
+    }
+
+    fn outline(&self, grown: f64) -> ExPolygon {
+        region(self.corners(grown).map(placed).collect())
     }
 
     /// How far its rectangle is from `ground`, up to `limit`
@@ -574,7 +615,7 @@ fn ellipse(middle: Vec2, way: Vec2, long: f64, wide: f64) -> ExPolygon {
 }
 
 /// The rectangle from `from` on along `way`, `long` mm, `half` to either side.
-fn strip(from: Vec2, way: Vec2, long: f64, half: f64) -> ExPolygon {
+pub(crate) fn strip(from: Vec2, way: Vec2, long: f64, half: f64) -> ExPolygon {
     let aside = times([-way[1], way[0]], half);
     let to = plus(from, times(way, long));
     region(vec![

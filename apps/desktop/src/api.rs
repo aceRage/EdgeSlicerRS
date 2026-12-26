@@ -15,6 +15,7 @@
 //! [`Session::call_bytes`], which is `call` in every other way.
 
 mod arrange;
+mod bake;
 mod bambu_lan;
 mod bringing;
 mod calib;
@@ -111,6 +112,8 @@ pub struct Session {
     hands: sculpting::Known,
     /// The layers of texture that were laid flat last.
     flats: texture::Known,
+    /// "Bake fins..." or "Bake stabilizers..." under way, to stop it.
+    baking: Mutex<Option<Arc<Work>>>,
     /// The picture chosen last for "Apply image fill".
     image_fill: image_fill::Chosen,
     /// The pictures of the file whose colours are asked about.
@@ -1271,6 +1274,7 @@ impl Session {
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
             flats: texture::Known::default(),
+            baking: Mutex::new(None),
             image_fill: image_fill::Chosen::default(),
             seen: file_colours::Seen::default(),
             mesh_jobs: Mutex::default(),
@@ -1604,6 +1608,7 @@ impl Session {
             name if sculpting::JSON.contains(&name) => self.sculpt_json(name, args),
             name if texture::JSON.contains(&name) => self.texture_json(name, args),
             name if image_fill::JSON.contains(&name) => self.image_fill_json(name, args),
+            name if bake::JSON.contains(&name) => self.bake_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)
             }

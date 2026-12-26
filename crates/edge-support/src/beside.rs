@@ -27,6 +27,8 @@ use crate::nozzles::{Nozzles, tine_line};
 use crate::stabilizers::{self, Filling, Shape, StabilizerReport, StabilizerSettings, ribs};
 use crate::{Annotations, SupportError, SupportSettings, Supports};
 
+pub(crate) mod bake;
+
 /// What a part is painted with for the things laid beside its supports
 /// (`EnforcerBlockerType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

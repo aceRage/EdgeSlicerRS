@@ -58,6 +58,9 @@ mod item_settings;
 
 #[path = "arrange.rs"]
 pub(crate) mod arrange;
+#[path = "baked.rs"]
+pub(crate) mod baked;
+pub use baked::BakedInto;
 #[path = "brim_ears.rs"]
 mod brim_ears;
 #[path = "plate_filaments.rs"]

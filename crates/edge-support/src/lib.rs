@@ -61,6 +61,10 @@ use raft::Reaching;
 use rayon::prelude::*;
 
 pub use anchors::AnchorSettings;
+pub use beside::bake::{
+    Bake, Baked, Baking, LEAST_GAP as BAKED_GAP, Unbaked, WEB_INTO as BAKED_WEB_INTO,
+    WIDE as BAKED_WIDE,
+};
 pub use beside::{AnchorReport, Beside, Mark, Planned};
 pub use dense::{InterfacePattern, SupportIroning};
 pub use fins::brim::{BrimFinReport, BrimFinSettings};
@@ -73,7 +77,8 @@ pub use need::{Need, needed};
 pub use nozzles::{Nozzle, Nozzles};
 pub use raft::Raft;
 pub use settings::{OlderTree, Pattern, Style, SupportSettings};
-pub use stabilizers::{StabilizerReport, StabilizerSettings};
+pub use stabilizers::ribs::LEAST_GAP as RIB_GAP;
+pub use stabilizers::{Filled, StabilizerReport, StabilizerSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupportError {
@@ -748,6 +753,41 @@ pub fn plan_beside(
     );
     let slices: Vec<&[ExPolygon]> = local.slices.iter().map(Vec::as_slice).collect();
     beside::plan(&slices, &local.heights, settings, &local.annotations)
+}
+
+/// Makes what stands beside a part a solid, about the part's middle, for a
+/// model that is to have it as geometry, and says what is in it. The part is
+/// given as to [`generate_with`]; none on a raft can be made.
+pub fn bake(
+    slices: &[&[ExPolygon]],
+    centre: Point2,
+    [first_layer_height, layer_height]: [f64; 2],
+    settings: &SupportSettings,
+    annotations: &Annotations,
+    how: Bake,
+) -> Result<(Result<Baked, Unbaked>, Beside), SupportError> {
+    let mut beside = Beside::default();
+    if slices.len() < 2 {
+        return Ok((Err("the object is not sliced"), beside));
+    }
+    let local = about_middle(
+        slices,
+        centre,
+        first_layer_height,
+        layer_height,
+        annotations,
+        0,
+    );
+    let slices: Vec<&[ExPolygon]> = local.slices.iter().map(Vec::as_slice).collect();
+    let made = beside::bake::bake(
+        &slices,
+        &local.heights,
+        settings,
+        &local.annotations,
+        how,
+        &mut beside,
+    )?;
+    Ok((made, beside))
 }
 
 /// No annotations, for a [`Job`] made without any.

@@ -82,6 +82,10 @@ cargo run --release -p edge-cli -- arrange reference/EdgeSlicer/tests/mcbrim_tes
 # Every copy turned the way up the reference's "Auto orient" turns it (or one plate's, --plate N);
 # with --command-line, what the reference's --orient 1 finds for each object, in its own lines
 cargo run --release -p edge-cli -- orient reference/EdgeSlicer/resources/handy_models/3DBenchy.3mf --command-line
+# What stands beside the parts made geometry of them, for any slicer: support fins, fin walls and brim
+# fins, or with --stabilizers those; --apart makes objects of their own, --one-line tines one line wide,
+# --ears-off turns brim ears off with brim fins
+cargo run --release -p edge-cli -- bake project.3mf --out baked.3mf
 # A model or project saved as a project file the reference opens as its own: a 3MF keeps its own
 # settings, an STL is saved without any; --vendor/--machine/--process/--filament save it with presets.
 # What the file holds that would not be kept is listed and nothing is written, unless --accept-losses.

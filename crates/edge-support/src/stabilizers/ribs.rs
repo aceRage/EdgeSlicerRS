@@ -28,7 +28,7 @@ const THICKNESS: f64 = 1.2;
 const THICKER_FOR_HEIGHT: f64 = 0.004;
 const MOST_THICKNESS: f64 = 2.4;
 /// The least it is off the part, in mm (`RIB_MIN_GAP`).
-const LEAST_GAP: f64 = 0.2;
+pub const LEAST_GAP: f64 = 0.2;
 /// How far a tine reaches into the part, and how much more than the gap it
 /// bridges, in mm (`RIB_TINE_DEPTH`, `RIB_TINE_MAX_EXTRA_SPAN`).
 const TINE_DEPTH: f64 = 0.3;
