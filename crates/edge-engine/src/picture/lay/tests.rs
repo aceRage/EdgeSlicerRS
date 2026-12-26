@@ -299,3 +299,34 @@ fn a_change_does_not_come_earlier_the_more_there_are_before_it() {
     let row = in_row(1.0, (0..10).map(|at| Some([BLACK, WHITE][at / 2 % 2])));
     assert_eq!(ends(&runs(&row, &TWO, 1.0, None)), [1.5, 3.5, 5.5, 7.5]);
 }
+
+/// The outer wall of a 20 mm cube on a layer in 0.42 mm lines, with a picture
+/// on it that goes from white to black in 240 steps, as the reference's
+/// G-code has it. Its first grey is as far from the red as from the blue but
+/// for the rounding; added up unfused it starts with 1.9 mm of the blue.
+#[test]
+fn a_grey_goes_to_the_filament_the_reference_gives_it() {
+    let own: Vec<(usize, Rgb)> = [
+        (1, [255, 255, 255]),
+        (2, [224, 32, 32]),
+        (3, [32, 32, 224]),
+        (4, [240, 224, 0]),
+    ]
+    .map(|(filament, colour)| (filament, colour.map(|part: u8| f32::from(part) / 255.0)))
+    .to_vec();
+    let all = samples(
+        &line(&[(19.79, 0.0), (0.21, 0.0)]),
+        0.42,
+        |a, b| (b[0] - a[0]).hypot(b[1] - a[1]),
+        |[x, _], _| {
+            let column = (x / 20.0 * 240.0).floor();
+            Some([(255.0 - (column * 255.0 / 239.0).floor()) as f32 / 255.0; 3])
+        },
+    );
+    let runs = runs(&all, &own, 0.42, None);
+    let filaments: Vec<usize> = runs.iter().map(|run| run.filament).collect();
+    assert_eq!(filaments, [2, 3, 4, 1]);
+    for (end, theirs) in ends(&runs).into_iter().zip([3.541, 13.956, 17.705]) {
+        assert!((end - theirs).abs() < 0.001, "{end} {theirs}");
+    }
+}

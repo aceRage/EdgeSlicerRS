@@ -1393,7 +1393,8 @@ Working:
   without the gap before it, so that a long line drifts off); a hole's wall
   faces the axis of a picture wrapped round the part, and is bare; over a raft
   the picture stays where it is on the part; each part has the picture its own
-  way, not as the first in the same mix; a top that is not in the picture is
+  way, not as the first in the same mix (parts that touch are walled and filled
+  as one, as there); a top that is not in the picture is
   in the part's filament, not in whichever has the turn; and scaled parts are
   measured as they are printed. A part that is painted in bits under its
   picture is walled and filled as one. The desktop app puts a picture or a
