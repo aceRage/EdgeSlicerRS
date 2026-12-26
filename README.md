@@ -618,8 +618,12 @@ Working:
   printer's own limits, and a jerk of 1; filaments of different diameters on
   a prime tower; two walls on organic trees with a filled pattern; crossing
   infill of more than three lines; "Precise wall" with an order of walls it
-  does not work with; a filament harder than the nozzle; a support
-  interface temperature outside the range of its filament; and lines of
+  does not work with; a filament harder than the nozzle; a filament that
+  holds badly, or too well, on the smooth or the graphic effect plate
+  (FilamentHotBedNozzleRules.cpp); a Type 1 tower on a printer whose G-code
+  never asks for the flush (GCode/RequiredPlaceholders.cpp); by object, on a
+  printer with its gantry across the bed, a tall object close to one printed
+  after it; a support interface temperature outside the range of its filament; and lines of
   custom G-code that read as the slicer's own tags (`reserved.rs`). Once the
   file is written, filaments that soften at the hottest the bed is told to
   be (`Gcode::warnings`); the app has this among its notes, since it is so

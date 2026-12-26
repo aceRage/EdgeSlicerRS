@@ -130,6 +130,11 @@ impl Asked {
         self.rows.contains(&number)
     }
 
+    /// Whether mix `number` is laid by the share each filament has of it.
+    pub(crate) fn shared(&self, number: usize) -> bool {
+        self.rows.contains(&number) && !self.in_turn.contains_key(&number)
+    }
+
     fn thinnest(&self, filament: usize) -> f64 {
         (filament.checked_sub(1))
             .and_then(|at| self.thinnest.get(at))

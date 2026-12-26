@@ -814,7 +814,7 @@ impl Model {
     }
 
     /// Puts other settings in their place.
-    fn set_underlying(&mut self, settings: Settings) {
+    pub(crate) fn set_underlying(&mut self, settings: Settings) {
         if self.settings.is_some() {
             self.settings = Some(Arc::new(settings));
         } else {

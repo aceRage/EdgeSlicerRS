@@ -479,6 +479,23 @@
           }))
           : [],
       };
+      // What a vase needs of the objects on the plate is asked about
+      // first; No leaves its "Spiral vase" as it was
+      // (`set_spiral_vase_mode`).
+      if (asked.spiral_mode === true && own.spiral_mode !== true) {
+        const project = this.host.project();
+        try {
+          const question = await this.host.call('plate_vase_asks', { project: project.id, plate: id });
+          if (question) {
+            asked.vase = await confirmBox(question.title, question.text, t('Yes'), t('No'));
+            if (!asked.vase) asked.spiral_mode = own.spiral_mode ?? null;
+          }
+        } catch (error) {
+          this.host.say(error.message, true);
+          return;
+        }
+        if (this.host.project()?.id !== project.id) return;
+      }
       const name = s.name.value;
       if (!(await this.commit(asked))) return;
       if (name !== (plate.name || '')) await this.commit({ op: 'plate_rename', plate: id, name });

@@ -35,6 +35,7 @@
 //!   `TabFilament::toggle_options` in [`filament_rules`],
 //!   `TabPrinter::toggle_options` in [`printer_rules`]).
 
+mod bed_leveling;
 pub(super) mod color_pattern;
 mod filament_rules;
 pub(super) mod flow_curves;
@@ -44,10 +45,13 @@ pub(super) mod items;
 pub(super) mod kept;
 mod needs;
 mod nozzle_page;
+mod own_needs;
+pub(crate) mod plate_vase;
 mod printer_rules;
 mod rules;
 pub(super) mod support_groups;
 pub(super) mod support_sets;
+mod tower_defaults;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -938,7 +942,7 @@ impl Session {
         if let Some(nozzle) = Self::asked(args, book, usize::MAX)?.tool {
             return self.nozzle_process_set(args, nozzle);
         }
-        let (id, mut choices, file, filaments, declined) = {
+        let (id, mut choices, file, filaments, declined, plate) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             (
@@ -947,6 +951,7 @@ impl Session {
                 project.file.clone(),
                 project.filament_count(),
                 project.kept_gaps.clone(),
+                project.plate,
             )
         };
         // A No to the offer of no gap under the support's interface.
@@ -1075,6 +1080,7 @@ impl Session {
                             process_edit(name, option, &value, seen, &choices, &basis)
                         });
                         if let Some((settled, preset_style)) = edit {
+                            let prints = needs::prints(file.as_deref(), plate, &settled);
                             let edit = needs::Edit {
                                 key: name,
                                 settled,
@@ -1083,15 +1089,35 @@ impl Session {
                                 preset_style,
                                 declined: &declined,
                                 adaptive: needs::adaptive(file.as_deref()),
+                                prints,
                             };
                             match needs::settle(edit, &answers) {
                                 Ok(outcome) => {
                                     brought = outcome.changes;
                                     declines = outcome.declined;
+                                    // With the advanced settings hidden the
+                                    // style is out of sight: another type
+                                    // starts with its own (Tab.cpp
+                                    // `on_value_change`, `comSimple`).
+                                    if name == "support_type" && args["simple"] == json!(true) {
+                                        let style = ("support_style".into(), "default".into());
+                                        brought.extend([style]);
+                                    }
                                 }
                                 Err(question) => {
                                     return Ok(json!({ "question": question.json(name) }));
                                 }
+                            }
+                        }
+                    }
+                    if book != Book::Process {
+                        let answers = needs::answers(args)?;
+                        match own_edit(
+                            book, name, option, &value, &choices, &basis, asked, &answers,
+                        ) {
+                            Ok(changes) => brought = changes,
+                            Err(question) => {
+                                return Ok(json!({ "question": question.json(name) }));
                             }
                         }
                     }
@@ -1204,6 +1230,80 @@ fn process_edit(
     Some((complete, style))
 }
 
+/// What an edit of a filament's or a printer's page brings with it, by the
+/// names the page has for it, or what [`own_needs`] says first. Nothing
+/// where the value is what it was.
+#[allow(clippy::too_many_arguments)]
+fn own_edit(
+    book: Book,
+    name: &str,
+    option: &Described,
+    value: &str,
+    choices: &Choices,
+    basis: &Basis,
+    asked: Asked,
+    answers: &[bool],
+) -> Result<BTreeMap<String, String>, needs::Question> {
+    let settled = |choices: &Choices| {
+        let settled = edge_engine::settled(
+            &basis.chosen,
+            &overrides(choices, basis),
+            basis.project.as_deref(),
+        )
+        .ok()?;
+        let mut complete = edge_config::reference_defaults().clone();
+        complete.overlay(&settled);
+        Some(complete)
+    };
+    let mut next = choices.clone();
+    let own = over_mut(&mut next, book, asked.filament);
+    if own.insert(name.to_owned(), value.to_owned()).as_deref() == Some(value) {
+        return Ok(BTreeMap::new());
+    }
+    let (key, extruder) = address(name);
+    let index = match book {
+        Book::Filament => asked.filament,
+        _ => extruder.unwrap_or(0),
+    };
+    let shown_now = |settings: &Settings| {
+        settings
+            .get(key)
+            .map(|value| shown_at(option, value, index))
+    };
+    // What cannot be put together is said by the engine, further on.
+    let (Some(was), Some(now)) = (settled(choices), settled(&next)) else {
+        return Ok(BTreeMap::new());
+    };
+    if shown_now(&was) == shown_now(&now) {
+        return Ok(BTreeMap::new());
+    }
+    // The start G-code goes with the tool that levels the bed.
+    let start = |settings: &Settings| -> Option<String> {
+        let option = pages(Book::Printer).options.get("machine_start_gcode")?;
+        Some(shown_text(option, settings.text("machine_start_gcode")?))
+    };
+    let vendors_start = (key == "bed_leveling_tool")
+        .then(|| {
+            let (name, preset) = basis.chosen.machine.as_ref()?;
+            let profiles = basis.profiles.as_deref()?;
+            let kind = edge_config::Kind::Machine;
+            let (name, vendors) = edge_engine::vendors_own(name, preset, kind, profiles)?;
+            Some((name, start(&vendors)?))
+        })
+        .flatten();
+    let edit = own_needs::Edit {
+        key,
+        index,
+        settled: &now,
+        vendors_start,
+        start: start(&now).unwrap_or_default(),
+    };
+    match book {
+        Book::Filament => own_needs::filament(edit, answers),
+        _ => own_needs::printer(edit, answers),
+    }
+}
+
 /// The names the pages give a book's options: an extruder's own once for
 /// each extruder (`key#n`).
 fn names(book: Book, extruders: usize) -> Vec<(String, &'static str)> {
@@ -1238,14 +1338,27 @@ fn names(book: Book, extruders: usize) -> Vec<(String, &'static str)> {
     found
 }
 
+/// What says which of a filament's values, Standard's or High Flow's, it
+/// prints with.
+const FLOWS_OF_NOZZLES: [&str; 2] = ["nozzle_volume_type", "filament_volume_type"];
+
 /// Each option's value with nothing set by hand: the preset's, or the
 /// project's own, or the reference's default. A filament's of that
-/// filament, an extruder's of that extruder.
+/// filament, for the flow of the nozzle it prints from
+/// ([`FLOWS_OF_NOZZLES`]); an extruder's of that extruder.
 fn preset_values(asked: Asked, choices: &Choices, basis: &Basis) -> BTreeMap<String, String> {
-    let unset = Overrides {
+    let mut unset = Overrides {
         bed_type: choices.bed_type.clone(),
         ..Overrides::default()
     };
+    if asked.book == Book::Filament {
+        let set = overrides(choices, basis).settings;
+        for key in FLOWS_OF_NOZZLES {
+            if let Some(value) = set.get(key) {
+                unset.settings.insert(key, value.clone());
+            }
+        }
+    }
     let settled = edge_engine::settled(&basis.chosen, &unset, basis.project.as_deref()).ok();
     values_in(asked, settled.as_ref())
 }
@@ -1600,6 +1713,10 @@ fn worked_out(
         (Book::Filament, false) => named("filament_settings_id")
             .and_then(|names| names.get(asked.filament).or(names.last()).cloned()),
     };
+    let high = (settled.texts("filament_volume_type"))
+        .and_then(|flows| flows.get(asked.filament))
+        .is_some_and(|flow| flow.trim() == "high_flow");
+    let reads = (asked.book == Book::Filament && high).then(|| tr(flows::Flow::High.label()));
     let mut answer = json!({
         "project": id,
         "kind": asked.book.name(),
@@ -1610,6 +1727,8 @@ fn worked_out(
         "hidden": hidden,
         "off": off,
         "unread": unread,
+        // The flow a filament's values are for, where it is not Standard.
+        "reads": reads,
         "notes": notes,
         "refused": followed.refused,
         "counts": counts,
@@ -1623,6 +1742,16 @@ fn worked_out(
         && let Some(answer) = answer.as_object_mut()
     {
         answer.insert("flows".into(), flows);
+        // Where the prime tower can be put to Bambu Studio's defaults.
+        let bambu = match choices.from_presets {
+            true => choices.vendor.as_deref() == Some("BBL"),
+            false => {
+                (settled.text("printer_model")).is_some_and(|model| model.starts_with("Bambu Lab"))
+            }
+        };
+        let on = matches!(settled.text("enable_prime_tower"), Some("1" | "true"));
+        let tower = bambu && on && asked.tool.is_none();
+        answer.insert("bambu_tower".into(), tower.into());
         answer.insert("tool".into(), tool.unwrap_or_default());
     }
     if asked.book != Book::Process {
@@ -1635,6 +1764,10 @@ fn worked_out(
             "labels": labels,
             "fallback": fallback,
             "fixed": book.options.iter().filter_map(|(key, option)| Some((key.as_str(), option.fixed?))).collect::<BTreeMap<_, _>>(),
+            // The lists that hold fewer than all of an option's values.
+            "among": (asked.book == Book::Printer).then(|| json!({
+                "input_shaping_type": own_needs::shapers(flavor),
+            })),
             "gcode_flavor": flavor,
         });
         if let (Some(answer), Value::Object(extra)) = (answer.as_object_mut(), extra) {

@@ -99,6 +99,14 @@ Load Geometry With Object Settings	GUI/Preferences.cpp:2780
 Erase painting	GUI/Gizmos/GLGizmoFdmSupports.cpp:1375
 Paint fin spots	GUI/Gizmos/GLGizmoFdmSupports.cpp:142
 Paint spots on a side of the part where a support fin must stand. Left mouse button paints, right mouse button erases. Used when the object's support fins are Auto (on top of the automatic ones) or Painted (only these).	GUI/Gizmos/GLGizmoFdmSupports.cpp:356
+# A filament's or a printer's value, looked at as it is typed
+# (src/api/settings/own_needs.rs).
+Adaptive Pressure Advance model validation failed:\n	GUI/ConfigManipulation.cpp:154
+The minimal chamber temperature (%d℃) is higher than the target chamber temperature (%d℃). The minimal value is the threshold at which printing starts while the chamber keeps heating toward the target, so it should not exceed it. It will be clamped to the target.	GUI/ConfigManipulation.cpp:242
+Wipe tower type	PrintConfig.cpp:9866
+%1%: this printer's %2% does not use the %3% placeholder, so %4%.	GUI/Tab.cpp:2811
+Type 1 purges only the prime volume at a filament change and colours may bleed	GCode/RequiredPlaceholders.cpp
+Add the placeholder to that G-code, or compare it with the system printer's in Machine G-code (Compare with system, and Review update when one is offered).	GUI/Tab.cpp:2814
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
 Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707
@@ -110,6 +118,35 @@ Smooth timelapse needs a prime tower on every layer, which is not compatible wit
 The support interface uses a different filament. Set the top Z distance to 0 for a soluble/breakaway-style interface?	GUI/ConfigManipulation.cpp:1977
 The interface filament is a support material, so 0 interface spacing, the interlaced rectilinear pattern and no independent support layer height are set as well.	GUI/ConfigManipulation.cpp:1980
 Yes - Set the top Z distance to 0\nNo  - Keep the current distance (not asked again for these filaments)	GUI/ConfigManipulation.cpp:1982
+Object with floating parts was detected	GUI/Plater.cpp:17667
+Disable Auto-Drop to preserve Z positioning?\n	GUI/Plater.cpp:17666
+The project's own values are kept (on its own printer); the presets show them as changes.	GUI/Plater.cpp:13334
+Filament %1% (%2%)	GUI/Plater.cpp:13291
+and %1% more	GUI/Plater.cpp:13294
+%1% project value(s) were replaced by the system presets' values on open.	GUI/Plater.cpp:13297
+the %g mm rack nozzle of filament %u	GUI/ConfigManipulation.cpp:294
+Initial layer height is outside what %s can print, this may cause printing quality issues.	GUI/ConfigManipulation.cpp:349
+Layer height is outside what %s can print, this may cause printing quality issues.	GUI/ConfigManipulation.cpp:350
+Bed leveling tool	GUI/Tab.cpp:9621
+This printer's start G-code does not use the bed_leveling_extruder placeholder, so Bed leveling tool has no effect: the bed is leveled with the first tool. The Snapmaker U1 profiles show how a start G-code uses it.	GUI/Tab.cpp:9618
+This printer's start G-code is customised and does not use the bed leveling tool yet, so the bed would still be leveled with the first tool.\n\nEdgeSlicer can update only the bed leveling blocks (rough home, nozzle clean, Z home, bed mesh and the switch back to the first tool) from "%1%" and keep every other edit of yours.	GUI/Tab.cpp:9631
+Update the bed leveling blocks from %1%	GUI/Tab.cpp:9638
+This printer's start G-code is customised and does not use the bed leveling tool, so the bed would still be leveled with the first tool. Its leveling blocks differ from the stock ones, so EdgeSlicer cannot update them safely.\n\nYou can use the start G-code of "%1%" instead. This replaces your custom start G-code: your edits to it are lost.	GUI/Tab.cpp:9644
+Use %1%'s start G-code	GUI/Tab.cpp:9651
+Use Bambu defaults	GUI/Tab.cpp:5383
+The prime tower already uses Bambu's defaults.	GUI/Tab.cpp:5385
+Set the prime tower to Bambu Studio's defaults for this printer, taken from "%1%"?	GUI/Tab.cpp:5389
+These process settings will change:	GUI/Tab.cpp:5391
+Wall type becomes Rib, Bambu Studio's default: the tower gets four ribs and a nearly square cross-section, so its shape and its footprint on the plate change.	GUI/Tab.cpp:5401
+Filament settings (for example the tower interface temperature and the prime volume) are not changed.	GUI/Tab.cpp:5403
+There is no undo: each changed setting gets a revert arrow, and discarding the process changes goes back too.	GUI/Tab.cpp:5404
+Not available while a nozzle's own process is shown. Show the plate's process first.	GUI/Tab.cpp:5344
+No Bambu system process was found for this preset or printer, so there are no defaults to apply.	GUI/Tab.cpp:5346
+Keep my printer when opening project files	GUI/Preferences.cpp:2828
+When opening a project made for another printer, switch back to the last printer you selected or sliced with, instead of the printer embedded in the file.	GUI/Preferences.cpp:2829
+This project uses presets saved into it that %1% cannot use, so it opened on its own printer, %2%.	GUI/Plater.cpp:16315
+Keep project values	GUI/Plater.cpp:13298
+The project's values can no longer be kept here (the printer changed since it was opened). Open the project again to keep them.	GUI/Plater.cpp:13315
 Suggestion	GUI/ConfigManipulation.cpp:1984
 Interlock and support filament matching cannot run together. Turn off matching and keep interlock?	GUI/ConfigManipulation.cpp:1919
 Yes - Turn off support filament matching and keep interlock\nNo  - Keep support filament matching and turn interlock off	GUI/ConfigManipulation.cpp:1922

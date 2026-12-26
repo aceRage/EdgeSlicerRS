@@ -1335,6 +1335,7 @@ impl Session {
     }
 }
 
+pub(super) mod keeping;
 pub(super) mod taken;
 
 #[cfg(test)]

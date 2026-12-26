@@ -81,6 +81,22 @@ pub enum Warning {
     },
     /// Precise walls with an order of walls they do not work with.
     PreciseWall,
+    /// A Type 1 prime tower on a printer whose G-code for a change of
+    /// filament never asks for the flush (GCode/RequiredPlaceholders.cpp).
+    FlushNotAskedFor,
+    /// What the plate is made of and a filament do not go together
+    /// (FilamentHotBedNozzleRules.cpp).
+    Plate(Grip),
+    /// The object called `name` has layers of varying height, and a mix laid
+    /// in thinner ones.
+    UnevenMix {
+        name: String,
+    },
+    /// The object called `name` is so tall and so close to one printed
+    /// after it that the gantry may hit it.
+    BesideTheGantry {
+        name: String,
+    },
     /// Filaments, from 1, that wear out the nozzle fitted.
     SoftNozzle(Vec<usize>),
     /// A line of the custom G-code `key` that reads as one of the slicer's
@@ -132,6 +148,33 @@ pub enum Warning {
 }
 
 /// What of its motion a printer is asked too much of.
+/// How a filament holds on to a plate it is not made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grip {
+    /// Too weakly on the smooth plate.
+    Weak,
+    /// TPU, too strongly on the smooth plate.
+    Strong,
+    /// Hardly on the graphic effect plate.
+    Slips,
+}
+
+impl Grip {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Weak => {
+                "Note: Filament may not adhere well to the smooth PEI plate on the first layer. Apply glue before printing."
+            }
+            Self::Strong => {
+                "Note: Filament may stick too strongly to the smooth PEI plate. Apply glue to protect the plate and ease part removal."
+            }
+            Self::Slips => {
+                "Note: Low adhesion to the graphic effect plate may cause failure. Use a different filament instead."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
     LowJerk,
@@ -160,6 +203,7 @@ impl Warning {
             | Self::Beside { name, .. }
             | Self::IdleModifiers { name, .. }
             | Self::Crossing { name }
+            | Self::UnevenMix { name }
             | Self::OwnTower { name, .. } => *name = other,
             _ => {}
         }
@@ -301,6 +345,12 @@ impl Warning {
                 ),
                 &[name],
             ),
+            Self::UnevenMix { name } => fill(
+                &tr(
+                    "\"%1%\" uses both mixed color sublayer and variable layer height, which may affect print quality.",
+                ),
+                &[name],
+            ),
             Self::BridgedInLoops => tr(
                 "Partially bridged counterbore holes do not print well with the Contour Concentric and Spiral Inset external bridge patterns in most cases: \
                  the loops run along the open side of each strip and leave small gaps. Auto, Rectilinear or One-way Rectilinear suit them better.",
@@ -316,6 +366,20 @@ impl Warning {
             Self::PreciseWall => tr(
                 "The precise wall option will be ignored for outer-inner or inner-outer-inner wall sequences.",
             ),
+            Self::FlushNotAskedFor => {
+                let words = tr("%1%: this printer's %2% does not use the %3% placeholder, so %4%.");
+                let words = words
+                    .replacen("%1%", &tr("Wipe tower type"), 1)
+                    .replacen("%2%", &tr("Change filament G-code"), 1)
+                    .replacen("%3%", "flush_length", 1)
+                    .replacen("%4%", &tr("Type 1 purges only the prime volume at a filament change and colours may bleed"), 1);
+                format!("{words} {}", tr("Compare it with the system printer's in Printer settings > Machine G-code (Compare with system, and Review update when one is offered), or add the placeholder yourself."))
+            }
+            Self::Plate(grip) => tr(grip.text()),
+            Self::BesideTheGantry { name } => tr(
+                "%1% is tall and close to an object printed after it. The printer's gantry may hit it. Move them further apart, or print it last.",
+            )
+            .replacen("%1%", name, 1),
             Self::SoftNozzle(filaments) => of_filaments(
                 "The filament is too hard for the current nozzle. Please use a harder nozzle or a softer filament to avoid nozzle wear.",
                 filaments,

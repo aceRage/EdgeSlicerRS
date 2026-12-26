@@ -657,3 +657,126 @@ fn a_gcode_is_kept_as_it_is_typed() {
     let own = set(Value::Null);
     assert_eq!(own["set"], json!({}));
 }
+
+/// What is typed on a filament's or a printer's page is looked at before
+/// it is kept: a notice first, then the value with what it brings.
+#[test]
+fn a_filaments_value_is_looked_at_as_it_is_typed() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |key: &str, value: &str, answers: Value| {
+        let args = json!({
+            "project": id, "kind": "filament", "filament": 1, "key": key, "value": value,
+            "answers": answers,
+        });
+        ask(&session, "settings_set", args)
+    };
+    let shown = |key: &str| {
+        let args = json!({ "project": id, "kind": "filament", "filament": 1 });
+        ask(&session, "settings", args)["set"][key].clone()
+    };
+    let told = set("nozzle_temperature", "350", json!([]));
+    assert!(told["question"]["no"].is_null(), "{told}");
+    assert!(shown("nozzle_temperature").is_null(), "nothing yet");
+    set("nozzle_temperature", "350", json!(["yes"]));
+    assert_eq!(shown("nozzle_temperature"), "350");
+    // The same value once more says nothing.
+    assert!(set("nozzle_temperature", "350", json!([]))["question"].is_null());
+    set("filament_max_volumetric_speed", "0.1", json!(["yes"]));
+    assert_eq!(shown("filament_max_volumetric_speed"), "0.5");
+    let told = set(
+        "adaptive_pressure_advance_model",
+        "0.04,3,3000\n0.03,3",
+        json!([]),
+    );
+    let text = told["question"]["text"].as_str().unwrap();
+    assert!(text.contains("Line 2: must contain exactly 3"), "{text}");
+}
+
+/// Another tool to level the bed with is nothing while the start G-code
+/// levels with the first one: the person is asked, and Yes puts the
+/// vendors' in its place.
+#[test]
+fn a_tool_that_levels_the_bed_offers_the_start_gcode_it_needs() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |key: &str, value: Value, answers: Value| {
+        let args = json!({
+            "project": id, "kind": "printer", "key": key, "value": value, "answers": answers,
+        });
+        ask(&session, "settings_set", args)
+    };
+    let shown = || {
+        let args = json!({ "project": id, "kind": "printer" });
+        ask(&session, "settings", args)["set"].clone()
+    };
+    // The installed start G-code uses the tool.
+    assert!(set("bed_leveling_tool", "2".into(), json!([]))["question"].is_null());
+    set("bed_leveling_tool", Value::Null, json!([]));
+    set("machine_start_gcode", "G28 ; mine".into(), json!([]));
+    let asked = set("bed_leveling_tool", "2".into(), json!([]));
+    let text = asked["question"]["text"].as_str().unwrap();
+    assert!(text.contains(MACHINE) && text.contains("your edits to it are lost"));
+    assert!(shown()["bed_leveling_tool"].is_null(), "nothing yet");
+    set("bed_leveling_tool", "2".into(), json!(["no"]));
+    assert_eq!(shown()["machine_start_gcode"], "G28 ; mine");
+    assert_eq!(shown()["bed_leveling_tool"], "2");
+    set("bed_leveling_tool", "3".into(), json!(["yes"]));
+    assert!(shown()["machine_start_gcode"].is_null(), "the vendors'");
+    assert_eq!(shown()["bed_leveling_tool"], "3");
+}
+
+/// The prime tower of a Bambu Lab printer is put to Bambu Studio's
+/// defaults in one go, the changes named first.
+#[test]
+fn a_prime_tower_takes_bambu_studios_defaults() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let pages = || ask(&session, "process", json!({ "project": id }));
+    assert_eq!(pages()["bambu_tower"], false, "a Snapmaker");
+    let machine = "Bambu Lab P1S 0.4 nozzle";
+    let presets = ask(
+        &session,
+        "presets",
+        json!({ "vendor": "BBL", "machine": machine }),
+    );
+    let (process, filament) = (&presets["processes"][0], &presets["filaments"][0]);
+    ask(
+        &session,
+        "project_set",
+        json!({
+            "project": id, "source": "presets", "vendor": "BBL", "machine": machine,
+            "process": process, "filaments": [filament, filament], "initial": true,
+        }),
+    );
+    let set = |key: &str, value: Value| {
+        let args = json!({ "project": id, "key": key, "value": value, "answers": ["yes", "yes"] });
+        ask(&session, "process_set", args)
+    };
+    set("enable_prime_tower", true.into());
+    set("prime_tower_width", 50.into());
+    set("wipe_tower_wall_type", "rectangle".into());
+    assert_eq!(pages()["bambu_tower"], true);
+    let defaults = |answers: Value| {
+        ask(
+            &session,
+            "tower_defaults",
+            json!({ "project": id, "answers": answers }),
+        )
+    };
+    let asked = defaults(json!([]));
+    let text = asked["question"]["text"].as_str().unwrap();
+    assert!(text.contains(process.as_str().unwrap()), "{text}");
+    assert!(text.contains("- Width: 50 mm -> "), "{text}");
+    assert!(text.contains("- Wall type: Rectangle -> Rib"), "{text}");
+    assert!(text.contains("Wall type becomes Rib"), "{text}");
+    defaults(json!(["no"]));
+    assert_eq!(pages()["set"]["prime_tower_width"], "50");
+    defaults(json!(["yes"]));
+    let now = pages();
+    assert!(now["set"]["prime_tower_width"].is_null(), "the preset's");
+    assert_eq!(now["values"]["wipe_tower_wall_type"], "rib");
+    assert!(now["set"]["wipe_tower_wall_type"].is_null());
+    let said = defaults(json!([]))["told"]["text"].clone();
+    assert_eq!(said, "The prime tower already uses Bambu's defaults.");
+}

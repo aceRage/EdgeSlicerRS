@@ -1442,6 +1442,7 @@ function renderStrip(force = false) {
   const seen = JSON.stringify([listing, strip, [...state.kept].map(([id, mine]) => [id, mine.thumbKey])]);
   if (!force && seen === stripSeen) return;
   stripSeen = seen;
+  window.OlderProjects.show(listing);
   $('projects').replaceChildren(...listing.projects.map((tile) => {
     const active = tile.id === listing.active;
     const sliced = tile.plates_with_objects > 0 && tile.plates_sliced >= tile.plates_with_objects;
@@ -1624,6 +1625,8 @@ async function openProject(path = null) {
   remembered.set('model', file);
   say('');
   if (!listing.already) state.kept.delete(listing.id);
+  // "Keep my printer when opening project files".
+  if (!listing.already && !listing.preview_only) listing = { ...listing, ...await call('kept_printer', { project: listing.id }) };
   // A file opened is looked at: on Device, the window goes to it.
   if (state.tab === 'device') state.tab = 'prepare';
   state.project = null;
@@ -1633,6 +1636,7 @@ async function openProject(path = null) {
     return;
   }
   if (!listing.already) {
+    if (listing.said) say(listing.said);
     await window.ColorPattern.check();
     await FileColours.check();
   }
@@ -2583,6 +2587,8 @@ window.EdgeGL.plateTools.init({
   project: () => state.project,
   settled: () => state.settled,
   plate: (id) => attempt(() => selectPlate(id)),
+  call,
+  say,
 });
 window.EdgeGL.objectList.init({
   el,

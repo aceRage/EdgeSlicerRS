@@ -1574,6 +1574,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut no_own_towers: Option<&'static str> = None;
     // What they were planned by, to do it again beside supports.
     let mut planned_by = None;
+    let mut by_the_gantry: Vec<(usize, Warning)> = Vec::new();
     let sequence = {
         let copies = as_copies(
             &copies_at,
@@ -1608,8 +1609,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let towers =
             (own_towers.as_ref()).map_or_else(Vec::new, |plan| plan.outlines(copies.len()));
         // One copy is printed the same either way.
-        crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
-            .filter(|order| order.len() > 1)
+        let order =
+            crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
+                .filter(|order| order.len() > 1);
+        if let Some(order) = &order {
+            for copy in crate::sequential::beside_the_gantry(&settings, &copies, &towers, order)? {
+                let object = instance_labels[copies_at[copy]].object;
+                let warning = Warning::BesideTheGantry {
+                    name: copies[copy].name.to_owned(),
+                };
+                if !by_the_gantry.contains(&(object, warning.clone())) {
+                    by_the_gantry.push((object, warning));
+                }
+            }
+        }
+        order
     };
     // Several copies printed object by object have no prime tower of the
     // plate's, and the file's settings say so; those of the copies' own are
@@ -1865,6 +1879,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .filter_map(|item| usize::try_from(item.extruder).ok());
     if !trial {
         let printing = on_plate.used.iter().copied().chain(changed_to);
+        crate::refusal::check_tools(&settings, printing.clone(), names)?;
         crate::refusal::check_flow_ratios(&settings, printing, names)?;
     }
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
@@ -2056,6 +2071,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if not_thinner.is_some() {
         thinner = crate::sublayers::Asked::default();
     }
+    let uneven_mixes = with_uneven_mixes(
+        &settings,
+        &each_with_own(objects.len(), &own, &instance_labels),
+        &own,
+        &bodies,
+        &painted,
+        &thinner,
+    );
     remarks.extend(crate::mixed::notes(
         &settings,
         &mixed,
@@ -6890,6 +6913,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if !trial {
         crate::refusal::check_extrusion_reset(&settings, tower_on, print.bambu)?;
     }
+    warnings.extend(by_the_gantry);
     warnings.extend(crate::plate_warnings::of_plate(
         &settings,
         &each_with_own(objects.len(), &own, &instance_labels),
@@ -6897,6 +6921,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_on,
         names,
     ));
+    warnings.extend(uneven_mixes);
     warnings.extend(interface.warnings.into_iter().map(|warning| (0, warning)));
     warnings.extend(
         (crate::reserved::warnings(&settings, print.bambu).into_iter()).map(|warning| (0, warning)),
@@ -12301,6 +12326,42 @@ pub(crate) fn wall_filaments(
     }
     all.retain(|filament| *filament > 0);
     crate::mixed::loaded_of(plate, all)
+}
+
+/// The objects with layers of varying height that print in a mix laid as a
+/// thinner layer of each filament (Plater.cpp
+/// `update_mixed_sublayer_variable_layer_height`): each name once.
+fn with_uneven_mixes(
+    plate: &Settings,
+    objects: &[(String, Option<&crate::OwnObject>)],
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+    thinner: &crate::sublayers::Asked,
+) -> Vec<(usize, crate::warnings::Warning)> {
+    let mut found: Vec<(usize, crate::warnings::Warning)> = Vec::new();
+    for (at, (name, object)) in objects.iter().enumerate() {
+        // Two heights are one height all the way up.
+        let varies = object
+            .and_then(|own| own.layer_height_profile.as_ref())
+            .is_some_and(|profile| profile.len() > 4);
+        if thinner.is_empty() || !varies {
+            continue;
+        }
+        let its = |of: Option<usize>| of.is_none_or(|of| of == at);
+        let parts = (bodies.iter().filter(|body| its(body.object)))
+            .flat_map(|body| crate::mixed::used_in(plate, &body_features(plate, own, body)));
+        let facets = (painted.iter().filter(|painted| its(painted.object)))
+            .flat_map(|painted| &painted.facets)
+            .map(|facet| usize::from(facet.filament));
+        let warning = crate::warnings::Warning::UnevenMix { name: name.clone() };
+        if parts.chain(facets).any(|number| thinner.shared(number))
+            && !found.iter().any(|(_, other)| *other == warning)
+        {
+            found.push((at, warning));
+        }
+    }
+    found
 }
 
 /// The mixed filaments something on the plate is set to or painted in.

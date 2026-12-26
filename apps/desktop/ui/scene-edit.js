@@ -533,12 +533,23 @@
 
     // "Split to objects" or "Split to parts" (Plater.cpp `split_object`,
     // `split_volume`); what is split to objects is selected after.
-    split(toObjects) {
+    async split(toObjects) {
       const part = this.splitPart();
       if (!toObjects && part) { this.commit({ op: 'part_split', object: part.objectId, part: part.id }); return; }
       const target = this.splitTarget();
       if (!target || !(toObjects ? target.split.objects : target.split.parts)) return;
-      this.commit({ op: toObjects ? 'split_objects' : 'split_parts', object: target.id }, { select: toObjects });
+      if (!toObjects) { this.commit({ op: 'split_parts', object: target.id }); return; }
+      const project = this.host.project();
+      let keep = false;
+      try {
+        const asked = await this.host.call('split_asks', { project: project.id, object: target.id });
+        keep = !!asked && await confirmBox(asked.title, asked.text, t('Yes'), t('No'));
+      } catch (error) {
+        this.host.say(error.message, true);
+        return;
+      }
+      if (this.host.project()?.id !== project.id) return;
+      this.commit({ op: 'split_objects', object: target.id, keep_heights: keep }, { select: true });
     },
 
     // The one part selected, when it can be split ("Split" of a part:

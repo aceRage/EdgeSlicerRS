@@ -9,10 +9,11 @@
 //! here that filament's entry of each list is read, and the printer's
 //! settings as the slice would get them.
 //!
-//! Left out: the value the reference changes by itself while it toggles
+//! The value the reference changes by itself while it toggles
 //! (`initial_layer_fan_speed` set to -1 while "No cooling for the first"
-//! is on); the size view's locks (`m_size_locked`), which belong to a
-//! per-nozzle view this app has not got.
+//! is on) is in [`super::own_needs`]. Left out: the size view's locks
+//! (`m_size_locked`), which belong to a per-nozzle view this app has not
+//! got.
 
 use std::collections::BTreeMap;
 
