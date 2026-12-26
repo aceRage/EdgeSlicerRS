@@ -626,26 +626,32 @@ pub(crate) fn part_out(
             // laid as one in the first region's, of those there on the layer:
             // here what is not seen.
             let shares = &*slots.shares;
+            let keys = &*slots.keys;
             let hidden = picture.map(|picture| {
                 let first = beside
                     .iter()
                     .find(|(own, _)| !shares[*own][index].is_empty());
                 turns.at(first.map_or(picture.base, |(_, base)| *base), home, index)
             });
-            let base_at = |at: [f64; 2]| {
+            let on = |at: [f64; 2]| {
                 let at = Point2::from_mm(at[0], at[1]);
-                (beside.iter().filter(|_| beside.len() > 1))
-                    .find(|(other, _)| {
-                        (shares[*other][index].iter())
-                            .any(|region| crate::support_bridges::holds(region, at))
-                    })
+                (beside.iter().filter(|_| beside.len() > 1)).find(|(other, _)| {
+                    (shares[*other][index].iter())
+                        .any(|region| crate::support_bridges::holds(region, at))
+                })
+            };
+            let base_at = |at: [f64; 2]| {
+                on(at)
                     .map(|(_, base)| turns.at(*base, home, index))
                     .or(hidden)
                     .unwrap_or(stays)
             };
+            let picture_at =
+                |at: [f64; 2]| on(at).and_then(|(other, _)| pictures.regions.get(&keys[*other]));
             let base = hidden.map(|hidden| crate::picture::Base {
                 hidden,
                 at: &base_at,
+                on: &picture_at,
             });
             let on_layer = (index, pictures.tops.get(index).copied().unwrap_or_default());
             let seen = |at: [f64; 2]| {
@@ -749,7 +755,7 @@ pub(crate) fn part_out(
                         .filter(|_| split(line).is_none())
                         .and_then(|(by, start)| {
                             let lines = edge_gcode::opened(line, start.at);
-                            by.striped(&lines, on_layer, filament, seen)
+                            by.striped(&lines, on_layer, filament, &picture_at, seen)
                         });
                     laid_in.push(striped.is_none().then_some(filament));
                     match striped {

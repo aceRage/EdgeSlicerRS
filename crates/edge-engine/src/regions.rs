@@ -1318,27 +1318,36 @@ impl Regions {
     /// go: not those of two objects where one is in a gradient or in thinner
     /// layers, whose turns go by its own object's (`crate::mixed::Turns::over`,
     /// `crate::sublayers`), nor what is painted in one and what is not, nor
-    /// those of two parts where one has a picture, which lies on each its own
-    /// way.
+    /// those of two parts where one has a picture and the other not the same,
+    /// or is in another filament under it.
     pub(crate) fn turn_alike(&self, a: usize, b: usize) -> bool {
-        self.pictured(a) == self.pictured(b) && self.walls_turn_alike(a, b)
+        let base = |key: usize| self.pictured(key).map(|on| on.base);
+        base(a) == base(b) && self.walls_turn_alike(a, b)
     }
 
     /// The same of their walls, which one picture lies on whatever the part is
-    /// painted in under it.
+    /// painted in under it. Parts of one object in the same row are walled as
+    /// one too, as the reference has them: each place then has the picture of
+    /// the part it is on ([`crate::picture::Base`]).
     fn walls_turn_alike(&self, a: usize, b: usize) -> bool {
         let part = |key: usize| self.pictured(key).map(|on| on.part);
+        let row = |key: usize| {
+            Some(self.laid(key).outer_wall()).filter(|own| self.pictures.contains(own))
+        };
+        let one_row = (part(a).zip(part(b))).is_some_and(|(one, other)| one.0 == other.0)
+            && row(a).is_some()
+            && row(a) == row(b);
         let gradient = |key: usize| {
             (self.features(key).used().iter())
                 .any(|filament| self.mixed.is_gradient(*filament) || self.split.contains(filament))
         };
         self.is_painted(a) == self.is_painted(b)
-            && part(a) == part(b)
+            && (part(a) == part(b) || one_row)
             && (self.home(a) == self.home(b) || !(gradient(a) || gradient(b)))
     }
 
-    /// Whether one picture lies on the solid fill of both regions, which may
-    /// be painted in different filaments under it.
+    /// Whether one row lies on the solid fill of both regions, which may be
+    /// painted in different filaments under it, or two parts walled as one.
     pub(crate) fn one_picture_on_solid(&self, a: usize, b: usize) -> bool {
         let solid = self.laid(a).solid;
         self.pictures.contains(&solid)

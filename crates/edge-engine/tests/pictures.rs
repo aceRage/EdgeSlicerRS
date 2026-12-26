@@ -66,6 +66,8 @@ struct Case<'a> {
     part: &'a [(&'a str, &'a str)],
     /// Where the copies of the block stand, in the file's own way.
     items: &'a [&'a str],
+    /// How many blocks stand side by side in each, every one a part.
+    parts: usize,
     /// The mark of the paint on all of the block, or those its triangles have
     /// in turns.
     paint: &'a str,
@@ -85,6 +87,7 @@ impl Default for Case<'_> {
             line: "proj=0;axis=2;rs=1",
             part: TOPS,
             items: &[HERE],
+            parts: 1,
             paint: "",
             set: "{}",
         }
@@ -159,39 +162,57 @@ impl Case<'_> {
             [3, 0, 4],
             [3, 4, 7],
         ];
-        let mut mesh = String::from("<vertices>");
-        for [x, y, z] in corners {
-            write!(mesh, r#"<vertex x="{x}" y="{y}" z="{z}"/>"#).unwrap();
+        // Each part's mesh, its components and its settings.
+        let mut parts = [String::new(), String::new(), String::new()];
+        for nth in 0..self.parts {
+            let mut mesh = String::from("<vertices>");
+            for [x, y, z] in corners {
+                let x = x + 12 * nth;
+                write!(mesh, r#"<vertex x="{x}" y="{y}" z="{z}"/>"#).unwrap();
+            }
+            mesh += "</vertices><triangles>";
+            for ([a, b, c], mark) in sides.into_iter().zip(self.paint.split(' ').cycle()) {
+                let paint = match mark {
+                    "" => String::new(),
+                    mark => format!(r#" paint_color="{mark}""#),
+                };
+                write!(mesh, r#"<triangle v1="{a}" v2="{b}" v3="{c}"{paint}/>"#).unwrap();
+            }
+            mesh += "</triangles>";
+            let id = if nth == 0 { 1 } else { 100 + nth };
+            write!(
+                parts[0],
+                r#"<object id="{id}" type="model"><mesh>{mesh}</mesh></object>"#
+            )
+            .unwrap();
+            write!(parts[1], r#"<component objectid="{id}"/>"#).unwrap();
+            let set: String = (self.part.iter())
+                .map(|(key, value)| format!(r#"<metadata key="{key}" value="{value}"/>"#))
+                .collect();
+            write!(
+                parts[2],
+                r#"<part id="{id}" subtype="normal_part">{set}</part>"#
+            )
+            .unwrap();
         }
-        mesh += "</vertices><triangles>";
-        for ([a, b, c], mark) in sides.into_iter().zip(self.paint.split(' ').cycle()) {
-            let paint = match mark {
-                "" => String::new(),
-                mark => format!(r#" paint_color="{mark}""#),
-            };
-            write!(mesh, r#"<triangle v1="{a}" v2="{b}" v3="{c}"{paint}/>"#).unwrap();
-        }
-        mesh += "</triangles>";
+        let [meshes, components, part] = parts;
         let (mut objects, mut items, mut own) = (String::new(), String::new(), String::new());
-        let part: String = (self.part.iter())
-            .map(|(key, value)| format!(r#"<metadata key="{key}" value="{value}"/>"#))
-            .collect();
         for (at, item) in self.items.iter().enumerate() {
             let id = at + 2;
             write!(
                 objects,
-                r#"<object id="{id}" type="model"><components><component objectid="1"/></components></object>"#
+                r#"<object id="{id}" type="model"><components>{components}</components></object>"#
             )
             .unwrap();
             write!(items, r#"<item objectid="{id}" transform="{item}"/>"#).unwrap();
             write!(
                 own,
-                r#"<object id="{id}"><metadata key="extruder" value="1"/><part id="1" subtype="normal_part">{part}</part></object>"#
+                r#"<object id="{id}"><metadata key="extruder" value="1"/>{part}</object>"#
             )
             .unwrap();
         }
         let model = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh>{mesh}</mesh></object>{objects}</resources><build>{items}</build></model>"#
+            r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>{meshes}{objects}</resources><build>{items}</build></model>"#
         );
         let colours = r##"["#FFFFFF", "#E02020", "#2020E0", "#F0E000"]"##;
         let settings =
@@ -557,6 +578,51 @@ fn a_part_painted_in_bits_is_laid_as_one() {
     assert!(front(high - 1, 4) > 8.0 && front(high - 1, 2) > 0.5);
     // What is not seen is in one.
     assert_eq!(filaments(&lines, "Internal solid infill").len(), 1);
+}
+
+/// Parts of one object with the same picture are walled and filled as one where
+/// they touch, as they are without it, and each has the whole picture.
+#[test]
+fn parts_that_touch_are_laid_as_one_with_a_picture_each() {
+    for line in ["proj=0;axis=2;rs=3", "proj=0;axis=1;rs=2"] {
+        let (lines, _) = Case {
+            picture: &quarters(),
+            line,
+            parts: 2,
+            ..Case::default()
+        }
+        .sliced();
+        let between = |[x, y]: [f64; 2]| (110.5..113.5).contains(&x) && y > 101.5 && y < 110.5;
+        for line in &lines {
+            assert!(
+                !line.kind.ends_with("wall") || !between(line.middle()),
+                "{line:?}"
+            );
+        }
+        if line.contains("axis=2") {
+            let own = |[x, y]: [f64; 2]| quarter([if x > 112.0 { x - 12.0 } else { x }, y]);
+            let share = right(&lines, "Top surface", own);
+            assert!(share > 0.9, "{share}");
+        } else {
+            // On the back of each the right half, seen from there, is the left
+            // one of the other.
+            for (from, wanted) in [
+                (100.0, [1, 3]),
+                (106.0, [2, 4]),
+                (112.0, [1, 3]),
+                (118.0, [2, 4]),
+            ] {
+                let back: Vec<&Line> = (lines.iter())
+                    .filter(|line| line.kind == "Outer wall" && line.middle()[1] > 111.0)
+                    .filter(|line| (from + 1.0..from + 5.0).contains(&line.middle()[0]))
+                    .collect();
+                assert!(
+                    back.iter().all(|line| wanted.contains(&line.filament)),
+                    "{from} {back:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A part keeps the box and the turn the picture was laid on it with, told from

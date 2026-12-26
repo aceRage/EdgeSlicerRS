@@ -224,7 +224,14 @@ pub(crate) struct Base<'a> {
     pub(crate) hidden: usize,
     /// Of each place that is.
     pub(crate) at: &'a dyn Fn([f64; 2]) -> usize,
+    /// What lies on the part a place is on, where several are laid as one.
+    pub(crate) on: Whose<'a>,
 }
+
+/// What lies on the part a place is on, where that is not the first of those
+/// laid as one. The reference has the first one's picture on them all, so that
+/// the others get a corner of it or what is at its edge.
+pub(crate) type Whose<'a> = &'a dyn Fn([f64; 2]) -> Option<&'a OnRegion>;
 
 impl Base<'_> {
     /// Of a line that is laid in one, by where it begins.
@@ -256,9 +263,13 @@ impl OnRegion {
         };
         let spacing = path.flow.width as f32;
         let samples = lay::samples(&path.points, spacing, side.between(z), |[x, y], _| {
+            let laid = &(base.on)([x, y])
+                .and_then(|on| on.solid.as_ref())
+                .unwrap_or(side)
+                .laid;
             let at = [x, y, z];
-            (side.laid.lands(at, way))
-                .then(|| side.laid.colour(at, way))
+            (laid.lands(at, way))
+                .then(|| laid.colour(at, way))
                 .flatten()
         });
         // As the walls: what the picture leaves bare is a run of its own. The
@@ -325,7 +336,7 @@ impl OnRegion {
         let Some(side) = &self.walls else {
             return whole();
         };
-        let (samples, spacing) = self.along(side, lines, (layer, z), seen);
+        let (samples, spacing) = self.along(side, lines, (layer, z), base.on, seen);
         let bare = lay::Bare {
             at: base.at,
             colours: &self.colours,
@@ -349,11 +360,12 @@ impl OnRegion {
         lines: &[ExtrusionPath],
         on_layer: (usize, f64),
         filament: usize,
+        on: Whose<'_>,
         seen: impl Fn([f64; 2]) -> bool,
     ) -> Option<Vec<ExtrusionPath>> {
         let side = self.walls.as_ref()?;
         let mixes = side.mixes.as_ref()?;
-        let (samples, spacing) = self.along(side, lines, on_layer, seen);
+        let (samples, spacing) = self.along(side, lines, on_layer, on, seen);
         let steps: Vec<i32> = (samples.iter())
             .map(|sample| match sample.colour {
                 Some(colour) => mixes.step(colour, filament),
@@ -377,6 +389,7 @@ impl OnRegion {
         side: &Side,
         lines: &[ExtrusionPath],
         (layer, z): (usize, f64),
+        on: Whose<'_>,
         seen: impl Fn([f64; 2]) -> bool,
     ) -> (Vec<Sample>, f32) {
         const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -399,14 +412,18 @@ impl OnRegion {
             })
             .collect();
         let samples = lay::samples(&points, spacing, side.between(z), |[x, y], stretch| {
+            let laid = &on([x, y])
+                .and_then(|on| on.walls.as_ref())
+                .unwrap_or(side)
+                .laid;
             let at = [x, y, z];
             // The rim of a surface that has the picture goes on with it.
-            if tops && side.laid.lands(at, UP) && seen([x, y]) {
-                return side.laid.colour(at, UP);
+            if tops && laid.lands(at, UP) && seen([x, y]) {
+                return laid.colour(at, UP);
             }
             let way = *ways.get(stretch)?;
-            (walls && side.laid.lands(at, way))
-                .then(|| side.laid.colour(at, way))
+            (walls && laid.lands(at, way))
+                .then(|| laid.colour(at, way))
                 .flatten()
         });
         (samples, spacing)
@@ -498,6 +515,7 @@ mod tests {
         let base = Base {
             hidden: own.base,
             at: &|_| own.base,
+            on: &|_| None,
         };
         own.wall(&[wall], (0, 1.0), &base, |_| false)
     }
