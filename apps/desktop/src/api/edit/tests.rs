@@ -3278,6 +3278,10 @@ fn an_object_beside_a_round_bed_holds_its_plate_back() {
         ask(&session, "scene", json!({}))["bed"]["round"],
         Value::Null
     );
+    assert_eq!(
+        ask(&session, "plate_view", json!({}))["shape"],
+        Value::Null
+    );
     let machine = "FLSun QQ-S Pro 0.4 nozzle";
     let presets = ask(
         &session,
@@ -3296,6 +3300,9 @@ fn an_object_beside_a_round_bed_holds_its_plate_back() {
         (round[2].as_f64().unwrap() - 130.0).abs() < 0.01,
         "{round:?}"
     );
+    // The small picture of the plate has the bed's shape too.
+    let shape = &ask(&session, "plate_view", json!({}))["shape"];
+    assert_eq!(shape.as_array().unwrap().len(), 72);
     let copy = &scene["placings"][0];
     let to = |x: f64, y: f64| {
         let (low, high) = (&copy["box"][0], &copy["box"][1]);

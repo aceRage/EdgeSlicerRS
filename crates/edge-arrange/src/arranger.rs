@@ -2,11 +2,12 @@
 //! `arrange`) over libnest2d's first-fit selection
 //! (`selections/firstfit.hpp` `_FirstFitSelection::packItems`).
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use edge_geom::{Coord, Point2};
 
 use crate::geom::{Bbox, distance};
+use crate::ground::Ground;
 use crate::item::{Item, UNFIT, UNSET};
 use crate::params::{MAX_NUM_PLATES, Params, Piece};
 use crate::placer::{Align, Objective, PackResult, Pile, Placer, PlacerConfig, Scorer, overfit};
@@ -342,7 +343,7 @@ fn pack_items(
     shapes: &[usize],
     fixed: &[usize],
     excluded: &[usize],
-    bin: Bbox,
+    ground: &Arc<Ground>,
     arranger: &AutoArranger<'_>,
     normal: Objective,
 ) {
@@ -365,7 +366,7 @@ fn pack_items(
     // An item no empty bed holds (with the bed's excluded regions) is not
     // tried (`remove_unpackable_items`).
     {
-        let mut probe_bed = Placer::new(bin, normal);
+        let mut probe_bed = Placer::new(Arc::clone(ground), normal);
         probe_bed.preload(excluded, arena, config);
         for &i in &store {
             let mut copy = arena[i].clone();
@@ -480,7 +481,7 @@ fn pack_items(
                     arena[index].bin = UNFIT;
                     break;
                 }
-                let mut placer = Placer::new(bin, normal);
+                let mut placer = Placer::new(Arc::clone(ground), normal);
                 if let Some(group) = fixed_bins.get(placers.len()).cloned() {
                     placer.preload(&group, arena, config);
                 }
@@ -519,23 +520,18 @@ fn item_of(piece: &Piece) -> Item {
     item
 }
 
-/// Arranges `items` on a box bed `bed` (`[min_x, min_y, max_x, max_y]`,
+/// Arranges `items` on `bed` (a box is `[min_x, min_y, max_x, max_y]`,
 /// nanometres), around `fixed` (each on the bed its `bed` names, which
 /// stays where it is), as the reference's `arrangement::arrange` does on a
 /// rectangular bed (Arrange.cpp l.1134 and `_arrange`, l.979). Each item
 /// comes back with its translation, rotation, bed (-1: no bed takes it)
 /// and the order it was placed in (`item_id`).
-pub fn arrange(items: &mut [Piece], fixed: &[Piece], bed: [Coord; 4], params: &Params) {
-    let bin = Bbox::new(
-        Point2 {
-            x: bed[0],
-            y: bed[1],
-        },
-        Point2 {
-            x: bed[2],
-            y: bed[3],
-        },
-    );
+///
+/// On a bed that is no box the pile starts in the middle and every part is
+/// kept on the bed as it is placed, unlike there (`ground.rs`).
+pub fn arrange(items: &mut [Piece], fixed: &[Piece], bed: impl Into<Ground>, params: &Params) {
+    let ground = Arc::new(bed.into());
+    let bin = ground.bbox();
     let mut arena: Vec<Item> = Vec::new();
     // Outlines of fewer than three corners take no place. The reference
     // drops them from its list and then writes its results back by
@@ -596,8 +592,10 @@ pub fn arrange(items: &mut [Piece], fixed: &[Piece], bed: [Coord; 4], params: &P
     // `fill_config` and the `AutoArranger` constructor.
     let starting_point = if params.is_seq_print {
         Align::BottomLeft
-    } else {
+    } else if ground.is_box() {
         Align::TopRight
+    } else {
+        Align::Center
     };
     let mut alignment = if params.do_final_align {
         Align::Center
@@ -626,7 +624,7 @@ pub fn arrange(items: &mut [Piece], fixed: &[Piece], bed: [Coord; 4], params: &P
         best_object_pos,
         accuracy: params.accuracy,
     };
-    let bin_area = bin.area().abs();
+    let bin_area = ground.area();
     // How much is left to place is a share of what is to be placed, as in
     // the reference since aceRage/EdgeSlicer#1000 (Arrange.cpp; before it,
     // every item it was handed counted, the fixed ones twice over).
@@ -666,7 +664,7 @@ pub fn arrange(items: &mut [Piece], fixed: &[Piece], bed: [Coord; 4], params: &P
         &shapes,
         &fixed_items,
         &excluded,
-        bin,
+        &ground,
         &arranger,
         Objective::Normal { origin },
     );

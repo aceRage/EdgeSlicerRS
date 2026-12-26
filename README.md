@@ -2401,6 +2401,16 @@ Known gap: typed settings (values are text until a stage needs them).
   2 sliced by both). Not as the reference: a part whose first layer stands on
   the brim of a Bambu tower of plain rectangles is refused too, which it lets
   through, and plates with a variable layer height are checked.
+- Arranging and filling a bed that is no box (round, six corners, corners cut
+  off; `crates/edge-arrange/src/ground.rs`, for Arrange.cpp `call_with_bed`
+  and FillBedPack.cpp): every part is kept inside the bed's own edge as it is
+  placed, from the middle out. **Not as the reference**, which packs in the
+  corner of the box round the bed and moves the pile to the middle: of 80
+  blocks of 20 mm a round bed of 200 mm takes 45 here and 36 there (37 and 30
+  with a skirt), of 20 printed by object 4 and 1, and beside a prime tower it
+  leaves parts up to 3.4 mm off the bed. The tower itself is pulled onto such
+  a bed (PartPlate.cpp `fit_prime_tower_onto_bed`) with room for its skirt,
+  and clear of the parts, which the reference does not see to.
 - Arranging a project's plate before slicing it
   (`crates/edge-engine/src/arrange_to_slice.rs`, for Snapmaker_Orca.cpp
   l.5327 and l.5784): `--arrange 1` sets out the plate that is sliced, locked

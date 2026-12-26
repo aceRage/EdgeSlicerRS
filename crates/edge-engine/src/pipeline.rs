@@ -6916,7 +6916,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(obstacles)
         };
-        if let Some(moved) = edge_tower::relocate(&settings, &tower_settings, &ground, obstacles)? {
+        if let Some(moved) = edge_tower::relocate(
+            &settings,
+            &tower_settings,
+            &ground,
+            crate::model::arrange::skirt_reach(&settings),
+            obstacles,
+        )? {
             tower_moved = Some(format!(
                 "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
                  moved to {:.3} x {:.3}{}, {}",
@@ -6931,6 +6937,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 },
                 if scrape_reach > 0.0 {
                     "with room for the nozzle to scrape on its side"
+                } else if edge_tower::BedEdge::of(&settings).is_some() {
+                    "with room for the skirt on a bed that is no box"
                 } else {
                     "as the reference moves it"
                 }
