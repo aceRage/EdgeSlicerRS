@@ -1,6 +1,8 @@
-//! Support fins beside a part, fin walls under one, brim fins at its corners
-//! and anchors from its supports to it, sliced whole (test_support_fins.cpp,
-//! test_fin_walls.cpp, test_brim_fins.cpp, test_support_anchors.cpp), with
+//! Support fins beside a part, fin walls under one, brim fins at its corners,
+//! anchors from its supports to it and stabilizers round it, sliced whole
+//! (test_support_fins.cpp, test_fin_walls.cpp, test_brim_fins.cpp,
+//! test_support_anchors.cpp, test_stabilizers_v2.cpp,
+//! test_stabilizer_ribs.cpp, test_stabilizers_without_supports.cpp), with
 //! figures from the reference where one is named.
 
 use std::path::Path;
@@ -481,4 +483,64 @@ fn what_is_painted_for_anchors_has_a_support_under_it() {
     let enforced = laid(&model, 1, manual).filament();
     let more = on.filament() - enforced;
     assert!(enforced > 100.0 && (0.05..5.0).contains(&more), "{more}");
+}
+
+#[test]
+fn stabilizers_stand_round_a_thin_post_without_supports() {
+    let model = posts(1, 50.0);
+    let off = laid(&model, 1, "");
+    assert_eq!(off.filament(), 0.0);
+    // Nothing is painted, so by hand there are none: the same file.
+    let manual = laid(&model, 1, r#""stabilizer_supports": "manual""#);
+    assert_eq!(manual.rest, off.rest);
+    let struts = laid(&model, 1, r#""stabilizer_supports": "auto""#);
+    assert!(struts.notes.is_empty() && struts.said.is_empty());
+    let ribs = r#""stabilizer_supports": "auto", "stabilizer_column_shape": "rib""#;
+    let ribs = laid(&model, 1, ribs);
+    // As much as in the reference's files.
+    assert!(
+        (struts.filament() - 163.2).abs() < 1.0,
+        "{}",
+        struts.filament()
+    );
+    assert!((ribs.filament() - 447.8).abs() < 2.0, "{}", ribs.filament());
+    // Three pillars round the post, from the bed up: those behind it reach
+    // little past it, the foot of the one before it 4 mm.
+    let across = struts.reach()[1] - struts.reach()[0];
+    assert!((9.0..12.0).contains(&across), "{across}");
+    assert!(struts.layers[0].0 > 0.0);
+}
+
+#[test]
+fn a_side_painted_for_stabilizers_has_a_strut_for_every_ring_of_its_height() {
+    let mut model = posts(1, 50.0);
+    let far = model.objects()[0].shape().parts()[0]
+        .mesh
+        .bounds()
+        .unwrap()
+        .1[0];
+    painted_face(&mut model, "0C", |at| at[0] >= far);
+    let painted = laid(&model, 1, r#""stabilizer_supports": "manual""#);
+    // One pillar on the painted side, up to near the top; the reference has
+    // two, one for each triangle, that end at two thirds of the height.
+    let laid_on = painted.layers.iter().filter(|(pushed, _)| *pushed > 0.0);
+    assert!(laid_on.count() > 200);
+    assert!(painted.reach()[0] > painted.reach()[1] - 10.0);
+    // And none of it without the setting.
+    assert_eq!(laid(&model, 1, "").filament(), 0.0);
+}
+
+#[test]
+fn stabilizers_are_refused_on_a_raft_and_that_is_said() {
+    let model = posts(1, 30.0);
+    let raft = r#""enable_support": "1", "raft_layers": "2""#;
+    let bare = laid(&model, 1, raft);
+    for (shape, ribs) in [("round", false), ("rib", true)] {
+        let more = format!(
+            r#"{raft}, "stabilizer_supports": "auto", "stabilizer_column_shape": "{shape}""#
+        );
+        let on = laid(&model, 1, &more);
+        assert_eq!(on.said, [BesideNotice::StabilizersOnRaft { ribs }]);
+        assert_eq!(on.filament(), bare.filament());
+    }
 }

@@ -2753,7 +2753,7 @@ pub(crate) fn support_annotations(
             let mark = match mark {
                 edge_3mf::SupportMark::Fin => edge_support::Mark::Fin,
                 edge_3mf::SupportMark::Anchor => edge_support::Mark::Anchor,
-                edge_3mf::SupportMark::Stabilizer => continue,
+                edge_3mf::SupportMark::Stabilizer => edge_support::Mark::Stabilizer,
             };
             // Patches are one part's alone.
             let of = (mark, *part);

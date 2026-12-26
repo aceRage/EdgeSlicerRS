@@ -44,6 +44,7 @@ mod outline;
 mod raft;
 mod settings;
 mod smooth;
+mod stabilizers;
 mod tails;
 mod tree;
 
@@ -72,6 +73,7 @@ pub use need::{Need, needed};
 pub use nozzles::{Nozzle, Nozzles};
 pub use raft::Raft;
 pub use settings::{OlderTree, Pattern, Style, SupportSettings};
+pub use stabilizers::{StabilizerReport, StabilizerSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupportError {

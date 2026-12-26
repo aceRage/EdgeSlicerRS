@@ -5,6 +5,7 @@ use crate::anchors::AnchorSettings;
 use crate::fins::FinSettings;
 use crate::fins::brim::BrimFinSettings;
 use crate::fins::walls::WallSettings;
+use crate::stabilizers::StabilizerSettings;
 use crate::{InterfacePattern, Laid, SupportIroning};
 
 /// Branches whose wall's line goes round more than this, in mm², get a
@@ -73,6 +74,9 @@ pub struct SupportSettings {
     /// The fins there are to be at the corners of the first layer, likewise
     /// (`brim_fins`).
     pub brim_fins: Option<BrimFinSettings>,
+    /// The stabilizers there are to be beside the part, with supports or
+    /// without (`stabilizer_supports`).
+    pub stabilizers: Option<StabilizerSettings>,
     /// Tines from the supports to the part, where there are to be any
     /// (`support_anchors`).
     pub anchors: Option<AnchorSettings>,
@@ -203,6 +207,7 @@ impl Default for SupportSettings {
             fins: None,
             walls: None,
             brim_fins: None,
+            stabilizers: None,
             anchors: None,
             style: Style::Normal,
             snug: false,
@@ -478,6 +483,7 @@ impl SupportSettings {
             },
             walls: WallSettings::from_settings(settings)?,
             brim_fins: BrimFinSettings::from_settings(settings)?,
+            stabilizers: StabilizerSettings::from_settings(settings)?,
             anchors: match wanted {
                 true => AnchorSettings::from_settings(settings)?,
                 false => None,
@@ -680,7 +686,10 @@ impl SupportSettings {
     /// Whether anything is to stand beside the part that is laid as support
     /// but needs none (`has_support_addons`).
     pub fn stands_beside(&self) -> bool {
-        self.fins.is_some() || self.walls.is_some() || self.brim_fins.is_some()
+        self.fins.is_some()
+            || self.walls.is_some()
+            || self.brim_fins.is_some()
+            || self.stabilizers.is_some()
     }
 
     /// A support line on a layer `height` mm thick: `support_line_width`,

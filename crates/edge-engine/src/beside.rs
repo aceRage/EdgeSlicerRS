@@ -12,7 +12,12 @@ use crate::warnings::Warning;
 
 /// The settings that have something stand beside a part, laid as support
 /// without any being on (`has_support_addons`), those this engine follows.
-pub(crate) const ASKED_BY: [&str; 3] = ["support_fins", "support_fin_walls", "brim_fins"];
+pub(crate) const ASKED_BY: [&str; 4] = [
+    "stabilizer_supports",
+    "support_fins",
+    "support_fin_walls",
+    "brim_fins",
+];
 
 /// Whether anything is to stand beside an object, by its own settings over
 /// the plate's.
@@ -44,39 +49,98 @@ pub(crate) fn asked(settings: &Settings) -> bool {
 /// Something about them to look at before printing, of one object.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BesideNotice {
+    /// Stabilizers, and none stand, as the object is on a raft: ribs, or
+    /// struts and pillars.
+    StabilizersOnRaft {
+        ribs: bool,
+    },
+    /// So many of all stabilizer ribs do not stand on the bed, and so many
+    /// tines are left out.
+    RibsLost {
+        ribs: usize,
+        of: usize,
+        tines: usize,
+    },
+    /// So many painted stabilizer points no rib gets to, or no strut, the
+    /// first at this height.
+    RibsOutOfReach {
+        spots: usize,
+        from: f64,
+    },
+    StrutsOutOfReach {
+        spots: usize,
+        from: f64,
+    },
+    /// Ribs that reach so many mm past an object printed by itself.
+    RibsBeyond {
+        by: f64,
+    },
     /// Support fins, and none stand, as the object is on a raft.
     FinsOnRaft,
     /// So many painted spots no fin gets to, the first at this height.
-    FinsOutOfReach { spots: usize, from: f64 },
+    FinsOutOfReach {
+        spots: usize,
+        from: f64,
+    },
     /// So many fins and tines left out for the stabilizers.
-    FinsLost { fins: usize, tines: usize },
+    FinsLost {
+        fins: usize,
+        tines: usize,
+    },
     /// Fins that reach so many mm past an object printed by itself.
-    FinsBeyond { by: f64 },
+    FinsBeyond {
+        by: f64,
+    },
     /// Walls under overhangs, and none stand, as the object is on a raft.
     WallsOnRaft,
     /// With no supports, so many mm² hang over that no wall holds, from this
     /// height on: the walls stand on the bed alone, or in full on the part
     /// too.
-    WallsLeave { area: f64, from: f64, full: bool },
+    WallsLeave {
+        area: f64,
+        from: f64,
+        full: bool,
+    },
     /// So many walls and tines left out for the stabilizers and the fins.
-    WallsLost { walls: usize, tines: usize },
+    WallsLost {
+        walls: usize,
+        tines: usize,
+    },
     /// So many painted spots no wall gets to, the first at this height.
-    WallsOutOfReach { spots: usize, from: f64 },
+    WallsOutOfReach {
+        spots: usize,
+        from: f64,
+    },
     /// Walls that reach so many mm past an object printed by itself.
-    WallsBeyond { by: f64 },
+    WallsBeyond {
+        by: f64,
+    },
     /// So many branches of trees that walls left with nothing under them,
     /// the lowest at this height.
-    WallsCutTree { branches: usize, from: f64 },
+    WallsCutTree {
+        branches: usize,
+        from: f64,
+    },
     /// Brim fins, and none stand, as the object is on a raft.
     BrimFinsOnRaft,
     /// So many of all brim fins left out for what else takes their ground.
-    BrimFinsLost { fins: usize, of: usize },
+    BrimFinsLost {
+        fins: usize,
+        of: usize,
+    },
     /// So many lines of their webs left out.
-    BrimFinWebsLost { webs: usize },
+    BrimFinWebsLost {
+        webs: usize,
+    },
     /// They print in a filament of another type than the part.
-    BrimFinsOfAnother { theirs: String, part: String },
+    BrimFinsOfAnother {
+        theirs: String,
+        part: String,
+    },
     /// Brim fins that reach so many mm past an object printed by itself.
-    BrimFinsBeyond { by: f64 },
+    BrimFinsBeyond {
+        by: f64,
+    },
     /// One stands on something else, or off the bed.
     BrimFinsReach(Reached),
 }
@@ -150,6 +214,29 @@ impl BesideNotice {
                 branches: walls.floating,
                 from,
             });
+        }
+        if let Some(own) = &beside.stabilizers {
+            if own.on_raft {
+                said.push(Self::StabilizersOnRaft { ribs: own.ribs });
+            }
+            let lost = own.ribs_planned.saturating_sub(own.ribs_standing) + own.ribs_lost;
+            if lost > 0 || own.tines_skipped > 0 {
+                said.push(Self::RibsLost {
+                    ribs: lost,
+                    of: own.ribs_planned,
+                    tines: own.tines_skipped,
+                });
+            }
+            if let Some(first) = own.unreachable.first() {
+                let (spots, from) = (own.unreachable.len(), first[2]);
+                said.push(match own.ribs {
+                    true => Self::RibsOutOfReach { spots, from },
+                    false => Self::StrutsOutOfReach { spots, from },
+                });
+            }
+            if by_object && own.beyond > 1e-4 {
+                said.push(Self::RibsBeyond { by: own.beyond });
+            }
         }
         if let Some(fins) = &beside.fins {
             if fins.on_raft {
@@ -236,6 +323,39 @@ impl BesideNotice {
     pub(crate) fn text(&self) -> (&'static str, Vec<String>) {
         let tenths = |mm: f64| ((mm * 10.0).round() / 10.0).to_string();
         match self {
+            Self::StabilizersOnRaft { ribs: true } => (
+                "Object %1%: rib stabilizers can't stand on a raft, so none were generated. \
+                 Set the raft layers to 0, or choose another column shape.",
+                Vec::new(),
+            ),
+            // The reference lays these, in the air beside the raft.
+            Self::StabilizersOnRaft { ribs: false } => (
+                "Object %1%: side stabilizers can't stand on a raft, so none were generated. \
+                 Set the raft layers to 0, or turn the stabilizers off.",
+                Vec::new(),
+            ),
+            Self::RibsLost { ribs, of, tines } => (
+                "Object %1%: %2% of its %3% stabilizer rib(s) do not stand on the build plate (no room beside the part, \
+                 or other support prints there), and %4% rib tine(s) were left out (the part too far from the rib \
+                 for a tine to bridge, or other support printing there).",
+                vec![ribs.to_string(), of.to_string(), tines.to_string()],
+            ),
+            Self::RibsOutOfReach { spots, from } => (
+                "Object %1%: %2% painted stabilizer point(s) cannot be reached by a rib standing on the build plate \
+                 (the first at a height of %3% mm). Move the paint lower, onto a side of the part with room \
+                 beside it, or choose another column shape.",
+                vec![spots.to_string(), tenths(*from)],
+            ),
+            Self::StrutsOutOfReach { spots, from } => (
+                "Object %1%: %2% painted stabilizer point(s) cannot be reached by a printable strut (the first at a height of %3% mm). \
+                 Move the paint higher, away from the bed or out of recesses, or give the struts more room.",
+                vec![spots.to_string(), tenths(*from)],
+            ),
+            Self::RibsBeyond { by } => (
+                "Object %1%: its stabilizer ribs reach up to %2% mm beyond the object. Arrange and the print-by-object \
+                 clearance do not see them, so leave that much more room around it.",
+                vec![tenths(*by)],
+            ),
             Self::FinsOnRaft => (
                 "Object %1%: support fins can't stand on a raft, so none were generated. \
                  Set the raft layers to 0, or turn the fins off.",

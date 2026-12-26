@@ -172,6 +172,19 @@ fn long_axis(patch: &[Painted], middle: Vec3) -> Vec3 {
 }
 
 /// The spots `patches` ask for, from the bottom up: one each, and one per
+/// `spacing` of its height for one that is taller than that
+/// (`painted_spots`). The reference takes each triangle whole where its
+/// middle is, and so has two at most of a face of two triangles.
+pub(crate) fn spots_up(patches: &[Vec<Painted>], spacing: f64) -> Vec<Spot> {
+    let mut found = Vec::new();
+    for patch in patches {
+        spots_of(patch, |at| at[2], spacing, &mut found);
+    }
+    sort(&mut found);
+    found
+}
+
+/// The spots `patches` ask for, from the bottom up: one each, and one per
 /// `spacing` of its length for one that is longer than that.
 pub(crate) fn spots_along(patches: &[Vec<Painted>], spacing: f64) -> Vec<Spot> {
     let mut found = Vec::new();
@@ -185,33 +198,42 @@ pub(crate) fn spots_along(patches: &[Vec<Painted>], spacing: f64) -> Vec<Spot> {
         });
         let middle = times(sum, 1.0 / area);
         let axis = long_axis(patch, middle);
-        let along = |at: Vec3| dot(less(at, middle), axis);
-        let (mut low, mut high) = (f64::MAX, f64::MIN);
-        for at in patch
-            .iter()
-            .flat_map(|triangle| triangle.corners)
-            .map(along)
-        {
-            low = low.min(at);
-            high = high.max(at);
-        }
-        let long = high - low;
-        let stretches = if spacing > EPSILON && long > spacing + EPSILON {
-            (long / spacing - EPSILON).ceil() as usize
-        } else {
-            1
-        };
-        for at in 0..stretches {
-            let bound = |of: usize| low + long * of as f64 / stretches as f64;
-            let piece = match stretches {
-                1 => patch.clone(),
-                _ => stretch(patch, along, [bound(at), bound(at + 1)]),
-            };
-            found.extend(average(&piece));
-        }
+        spots_of(patch, |at| dot(less(at, middle), axis), spacing, &mut found);
     }
     sort(&mut found);
     found
+}
+
+/// The spots of one patch, as many as it is `spacing` long by `along`.
+fn spots_of(
+    patch: &[Painted],
+    along: impl Fn(Vec3) -> f64 + Copy,
+    spacing: f64,
+    found: &mut Vec<Spot>,
+) {
+    let (mut low, mut high) = (f64::MAX, f64::MIN);
+    for at in patch
+        .iter()
+        .flat_map(|triangle| triangle.corners)
+        .map(along)
+    {
+        low = low.min(at);
+        high = high.max(at);
+    }
+    let long = high - low;
+    let stretches = if spacing > EPSILON && long > spacing + EPSILON {
+        (long / spacing - EPSILON).ceil() as usize
+    } else {
+        1
+    };
+    for at in 0..stretches {
+        let bound = |of: usize| low + long * of as f64 / stretches as f64;
+        let piece = match stretches {
+            1 => patch.to_vec(),
+            _ => stretch(patch, along, [bound(at), bound(at + 1)]),
+        };
+        found.extend(average(&piece));
+    }
 }
 
 /// What of a patch lies between two bounds of `along`, its triangles cut

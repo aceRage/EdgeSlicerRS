@@ -132,33 +132,6 @@ const SILENT: &[Silent] = &[
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
     // Support.
-    // Stabilizers.cpp: read here only to keep vase mode and arranging
-    // right; no stabilizer is built.
-    gate(
-        "stabilizer_supports",
-        Is("off"),
-        &[
-            "stabilizer_brace_max_span",
-            "stabilizer_brace_max_unbraced",
-            "stabilizer_bracing",
-            "stabilizer_column_length",
-            "stabilizer_column_min_height",
-            "stabilizer_column_shape",
-            "stabilizer_column_width",
-            "stabilizer_infill_density",
-            "stabilizer_infill_pattern",
-            "stabilizer_max_island_width",
-            "stabilizer_pillar_base_diameter",
-            "stabilizer_pillar_diameter",
-            "stabilizer_points_per_ring",
-            "stabilizer_rib_grip_from",
-            "stabilizer_rib_tine_spacing",
-            "stabilizer_ring_spacing",
-            "stabilizer_tip_diameter",
-            "stabilizer_tip_gap",
-            "stabilizer_wall_loops",
-        ],
-    ),
     // Fill.
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
     gate(
@@ -508,7 +481,7 @@ mod tests {
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
             r#"{"hollow_interior": "1",
-                "stabilizer_supports": "auto first\nline and second"}"#,
+                "post_process": "first\nline and second"}"#,
         )
         .unwrap();
         let said = notes(&on, 2);
@@ -516,7 +489,7 @@ mod tests {
             said,
             [
                 "hollow_interior \"1\": not followed; the print is made as if it were \"0\"",
-                "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
+                "post_process \"first…\": post-processing scripts are not run; the file is as it was before them",
             ]
             .map(String::from),
         );
@@ -809,10 +782,9 @@ mod tests {
     /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 14] = [
+    const PARTLY: [&str; 13] = [
         // Read to say that resin wells turn them off (`crate::resin_wells`).
         "curved_tops_enabled",
-        "stabilizer_supports",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
         // said on a printer they are not.
         "extruder_rack_nozzle_diameter",

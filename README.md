@@ -1113,6 +1113,18 @@ Working:
     other support, a brim stops at their feet, and what a foot reaches that
     is not to be under it, another object, the bed's edge or the prime
     tower, is said (`beside::brim_fins_reach`).
+  - Side stabilizers (`stabilizer_supports` and `stabilizer_*`, the plate's
+    or an object's; `edge-support`'s `stabilizers`, Stabilizers.cpp): what
+    keeps a tall, thin part from swaying while it is printed. Rings of thin
+    struts that touch it every `stabilizer_ring_spacing` up, each from a
+    post on the build plate, round or a rounded bar that may have walls and
+    infill, and braced to its neighbours where it is long; or ribs, upright
+    walls square to the part that hold it with tines. `auto` puts them
+    round every island narrow enough, and where they are painted
+    (`paint_supports`' own state); `manual` there alone. With supports or
+    without, and out of the way of those; none on a raft, where the
+    reference lays the posts partly beside it. What no strut or rib gets to
+    is said.
   - Support anchors (`support_anchors` and `support_anchor_*`, the plate's
     or an object's; `edge-support`'s `anchors`, SupportAnchors.cpp): tines
     of the dense layers' filament over the gap between a support and the
@@ -7612,7 +7624,7 @@ not slice in the reference from the command line (`override_paint_*`,
 `post_process_project`), stop here on a printer template variable not
 yet known (`auto_pa_line_*`), or set nothing this engine follows
 (EdgeSlicer support groups in `support_corpus`, noted; `stabilizer_v1`,
-stabilizers): their output is what it was. One of them,
+stabilizers, followed since): their output is what it was. One of them,
 `support_corpus/twopart_groups_oversupport.3mf`, has a part that sets
 `over_support_*`, region-level, so the part is a region of its own: its
 walls are now the reference's on every layer (3.82% apart before, 0.00%

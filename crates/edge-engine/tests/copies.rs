@@ -149,7 +149,7 @@ const SUPPORTED: &str = r#"{"enable_support": "1", "support_type": "normal(auto)
     "brim_type": "outer_only"}"#;
 /// Lines beside it, by an object's own planning.
 const WITH_FINS: &str = r#"{"support_fins": "auto", "support_fin_walls": "auto",
-    "brim_fins": "auto"}"#;
+    "brim_fins": "auto", "stabilizer_supports": "auto"}"#;
 const ON_A_RAFT: &str = r#"{"raft_layers": "2", "wall_generator": "arachne"}"#;
 
 #[test]

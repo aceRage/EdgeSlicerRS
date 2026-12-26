@@ -690,7 +690,7 @@ pub(crate) fn grown_obstacles(
 }
 
 /// Specks smaller than this are left out of a fin, in mm².
-const SPECK: f64 = 0.3 * 0.3;
+pub(crate) const SPECK: f64 = 0.3 * 0.3;
 
 /// Without slivers thinner than half a line, and without specks.
 pub(crate) fn sturdy(

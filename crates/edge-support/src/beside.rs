@@ -1,8 +1,8 @@
 //! What is laid as support beside the supports themselves, on the part's own
 //! layers and whether or not there are supports: fins (`fins`), walls under
 //! overhangs (`fins::walls`), and fins at the corners of the first layer
-//! (`fins::brim`); and, with supports, tines from those to the part
-//! (`anchors`). A port of the end of the reference's
+//! (`fins::brim`), posts that keep a tall part from swaying (`stabilizers`);
+//! and, with supports, tines from those to the part (`anchors`). A port of the end of the reference's
 //! `PrintObject::generate_support_material` and of
 //! `displace_supports_for_fins` and `emit_fin_slices` (Support/Fins.cpp).
 //!
@@ -12,6 +12,7 @@
 //! planned then.
 
 use std::collections::BTreeMap;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4};
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
@@ -23,12 +24,15 @@ use crate::fins::walls::{self, WallReport};
 use crate::fins::{self, EPSILON, FinReport, Layer, distance, whole};
 use crate::groups::Claims;
 use crate::nozzles::{Nozzles, tine_line};
+use crate::stabilizers::{self, Filling, Shape, StabilizerReport, StabilizerSettings, ribs};
 use crate::{Annotations, SupportError, SupportSettings, Supports};
 
 /// What a part is painted with for the things laid beside its supports
 /// (`EnforcerBlockerType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
+    /// A stabilizer that touches the part here (`STABILIZER`).
+    Stabilizer,
     /// A fin here (`SUPPORT_FIN`), or a wall where that looks down.
     Fin,
     /// A tine from the supports to the part (`ANCHOR`).
@@ -52,6 +56,8 @@ pub struct Beside {
     pub walls: Option<WallReport>,
     /// Of the fins at the corners of the first layer, likewise.
     pub brim_fins: Option<BrimFinReport>,
+    /// Of the stabilizers, likewise.
+    pub stabilizers: Option<StabilizerReport>,
     /// Of the tines from the supports to the part, likewise.
     pub anchors: Option<AnchorReport>,
 }
@@ -317,6 +323,11 @@ fn add_ons(
             on_raft: true,
             ..BrimFinReport::default()
         });
+        report.stabilizers = settings.stabilizers.as_ref().map(|own| StabilizerReport {
+            on_raft: true,
+            ribs: own.shape == Shape::Rib,
+            ..StabilizerReport::default()
+        });
         return Ok(report);
     }
     if slices.is_empty() || !settings.stands_beside() {
@@ -324,6 +335,11 @@ fn add_ons(
     }
     let stand = Stand::new(slices, heights, settings, annotations)?;
     let cut = stand.make_room(planned, layer_height, supports)?;
+    // Before the fins, which keep out of their way.
+    if let Some(own) = &settings.stabilizers {
+        let own = own.laid_with(stand.line_width);
+        report.stabilizers = Some(stand.stabilizers(&own, supports)?);
+    }
     if let (Some(own), Some(fins)) = (&stand.fin_settings(), &planned.fins) {
         report.fins = Some(stand.fins(own, fins, supports)?);
     }
@@ -390,6 +406,187 @@ fn painted(annotations: &Annotations, mark: Mark) -> Vec<Vec<fins::paint::Painte
 }
 
 impl Stand<'_> {
+    /// Lays the stabilizers, out of the way of the supports
+    /// (`generate_stabilizer_supports`).
+    fn stabilizers(
+        &self,
+        settings: &StabilizerSettings,
+        supports: &mut Supports,
+    ) -> Result<StabilizerReport, SupportError> {
+        let mut report = StabilizerReport::default();
+        let patches = painted(self.annotations, Mark::Stabilizer);
+        let spots = fins::paint::spots_up(&patches, settings.spacing);
+        if settings.shape == Shape::Rib {
+            let ribs = ribs::plan(&self.layers, settings, &spots, &mut report)?;
+            if !ribs.is_empty() {
+                let covered = self.covered(supports)?;
+                let slices = ribs::slice(&self.layers, settings, &ribs, &covered, &mut report)?;
+                report.beyond = self.beyond(slices.iter().flat_map(|slice| &slice.body));
+                self.emit(slices, supports)?;
+            }
+            return Ok(report);
+        }
+        let plan = stabilizers::plan(&self.layers, settings, &spots, &mut report);
+        if plan.struts.is_empty() {
+            return Ok(report);
+        }
+        let mut slices = stabilizers::slice(&self.layers, settings, &plan)?;
+        let nominal = self.settings.flow(self.layers[1].height, false)?;
+        let sparse = stabilizers::sparse(&slices, settings, nominal.width, nominal.spacing)?;
+        // Lines of infill lie about the middle of all there is.
+        let middle = bounds(slices.iter().flatten()).map(|(low, high)| Point2 {
+            x: (low.x + high.x) / 2,
+            y: (low.y + high.y) / 2,
+        });
+        let middle = middle.unwrap_or_default();
+        // Nothing is laid twice where a support is. The reference looks at
+        // the lines of the layer of the same height alone, and at none of the
+        // older trees'.
+        let covered = self.covered(supports)?;
+        for (index, (slice, covered)) in slices.iter_mut().zip(&covered).enumerate() {
+            if slice.is_empty() || covered.is_empty() {
+                continue;
+            }
+            let line = self
+                .settings
+                .flow(self.layers[index].height, index == 0)?
+                .width;
+            let mut left = Vec::new();
+            for island in std::mem::take(slice) {
+                let own = std::slice::from_ref(&island);
+                if edge_clip::intersection(own, covered)?.is_empty() {
+                    left.push(island);
+                    continue;
+                }
+                // Nor are strips beside a support that are thinner than a
+                // line, round which the reference goes.
+                for rest in edge_clip::difference(own, covered)? {
+                    let within = [rest];
+                    if !edge_clip::offset_by(&within, -distance(0.5 * line), Join::MITER)?
+                        .is_empty()
+                    {
+                        left.extend(within);
+                    }
+                }
+            }
+            *slice = left;
+        }
+        for (index, slice) in slices.into_iter().enumerate() {
+            let flow = self.settings.flow(self.layers[index].height, index == 0)?;
+            let mut covers = Vec::new();
+            for island in slice {
+                // A speck.
+                if island.area_mm2() < 0.2 * 0.2 {
+                    continue;
+                }
+                let lines = &mut supports.added[index];
+                let ring = |points: Vec<Point2>| ExtrusionPath {
+                    points,
+                    role: Role::Support,
+                    flow,
+                    in_turn: false,
+                    part: ExtrusionPath::ROUND,
+                };
+                let filled =
+                    self.filled(&island, &sparse[index], settings, &flow, index, middle)?;
+                if let Some((rings, filling)) = filled {
+                    lines.extend(rings.into_iter().map(ring));
+                    lines.extend(filling);
+                } else {
+                    let mut rings = rings(&island, &flow)?;
+                    // The very tip is thinner than a line, and is what
+                    // touches the part: its outline is laid.
+                    if rings.is_empty() {
+                        rings = island.rings().map(closed).collect();
+                    }
+                    lines.extend(rings.into_iter().map(ring));
+                }
+                covers.push(island);
+            }
+            if !covers.is_empty() {
+                let islands = &mut supports.islands[index];
+                covers.append(islands);
+                *islands = whole(covers)?;
+            }
+        }
+        Ok(report)
+    }
+
+    /// Walls round `island` with infill in what of `sparse` is within them,
+    /// and rings in the rest; none where none of it is.
+    #[allow(clippy::type_complexity)]
+    fn filled(
+        &self,
+        island: &ExPolygon,
+        sparse: &[ExPolygon],
+        settings: &StabilizerSettings,
+        flow: &Flow,
+        index: usize,
+        middle: Point2,
+    ) -> Result<Option<(Vec<Vec<Point2>>, Vec<ExtrusionPath>)>, SupportError> {
+        if sparse.is_empty() {
+            return Ok(None);
+        }
+        let own = std::slice::from_ref(island);
+        let half = f64::from(0.5 * flow.scaled_width() as f32);
+        let apart = f64::from(flow.scaled_spacing() as f32);
+        let walls = 2.0 * half + (settings.walls - 1) as f64 * apart;
+        let inside = edge_clip::offset_by(own, -walls, Join::MITER)?;
+        let mut sparse = edge_clip::intersection(&inside, sparse)?;
+        sparse.retain(|piece| piece.area_mm2() >= 4.0 * flow.spacing * flow.spacing);
+        if sparse.is_empty() {
+            return Ok(None);
+        }
+        let mut found = rings_within(own, flow, settings.walls)?;
+        found.extend(rings_within(
+            &edge_clip::difference(&inside, &sparse)?,
+            flow,
+            usize::MAX,
+        )?);
+        let line = |points: Vec<Point2>| ExtrusionPath {
+            points,
+            role: Role::Support,
+            flow: *flow,
+            in_turn: false,
+            part: 0,
+        };
+        let by = |[x, y]: [i64; 2]| move |at: &mut Point2| (at.x, at.y) = (at.x + x, at.y + y);
+        let mut lines = Vec::new();
+        for area in &sparse {
+            let (density, turn) = (settings.density, FRAC_PI_4);
+            let laid = match settings.filling {
+                // Across one another on every other layer.
+                Filling::Lines => {
+                    let angle = if index % 2 == 1 {
+                        turn + FRAC_PI_2
+                    } else {
+                        turn
+                    };
+                    let through = Some(middle);
+                    edge_infill::swept_lines(area, flow.spacing, density, angle, through)?
+                }
+                Filling::Grid => {
+                    let mut about = area.clone();
+                    let rings = std::iter::once(&mut about.contour).chain(&mut about.holes);
+                    (rings.flat_map(|ring| &mut ring.points)).for_each(by([-middle.x, -middle.y]));
+                    let grid = edge_infill::DensePattern::Grid;
+                    let mut laid = edge_infill::support_pattern(&about, flow, density, turn, grid)?;
+                    laid.iter_mut().flatten().for_each(by([middle.x, middle.y]));
+                    laid
+                }
+                Filling::Honeycomb => {
+                    let angle = turn + (index % 3) as f64 * FRAC_PI_3;
+                    edge_infill::support_cells(area, flow.spacing, density, angle)?
+                }
+                Filling::Gyroid => {
+                    edge_infill::support_waves(area, flow, density, self.layers[index].top)?
+                }
+            };
+            lines.extend(laid.into_iter().map(line));
+        }
+        Ok(Some((found, lines)))
+    }
+
     /// Lays the fins planned, out of the way of all that is laid already
     /// (`generate_support_fins`).
     fn fins(
@@ -771,18 +968,33 @@ impl Stand<'_> {
     }
 }
 
+/// A ring as a line that ends where it begins.
+fn closed(ring: &edge_geom::Polygon) -> Vec<Point2> {
+    let mut points = ring.points.clone();
+    points.extend(ring.points.first());
+    points
+}
+
 /// `island` filled with rings, from the outside in, each closed.
 pub(crate) fn rings(island: &ExPolygon, flow: &Flow) -> Result<Vec<Vec<Point2>>, SupportError> {
+    rings_within(std::slice::from_ref(island), flow, usize::MAX)
+}
+
+/// The same of `regions`, `most` rings of them.
+fn rings_within(
+    regions: &[ExPolygon],
+    flow: &Flow,
+    most: usize,
+) -> Result<Vec<Vec<Point2>>, SupportError> {
     let half = f64::from(0.5 * flow.scaled_width() as f32);
     let apart = f64::from(flow.scaled_spacing() as f32);
     let mut found = Vec::new();
-    let mut ring = edge_clip::offset_by(std::slice::from_ref(island), -half, Join::MITER)?;
-    while !ring.is_empty() {
-        found.extend(ring.iter().flat_map(ExPolygon::rings).map(|ring| {
-            let mut points = ring.points.clone();
-            points.extend(ring.points.first());
-            points
-        }));
+    let mut ring = edge_clip::offset_by(regions, -half, Join::MITER)?;
+    for _ in 0..most {
+        if ring.is_empty() {
+            break;
+        }
+        found.extend(ring.iter().flat_map(ExPolygon::rings).map(closed));
         ring = edge_clip::offset_by(&ring, -apart, Join::MITER)?;
     }
     Ok(found)

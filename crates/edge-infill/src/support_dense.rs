@@ -130,6 +130,41 @@ pub fn support_cells(
     Ok(out)
 }
 
+/// Gyroid in `area`, `density` of it covered, on the layer that ends at `z`
+/// mm, joined along the edge at any length (FillGyroid.cpp, as
+/// Stabilizers.cpp asks for it, at 45 degrees, which are the pattern's own).
+pub fn support_waves(
+    area: &ExPolygon,
+    flow: &Flow,
+    density: f64,
+    z: f64,
+) -> Result<Vec<Vec<Point2>>, FillError> {
+    let line = flow.scaled_spacing();
+    let joined = scaled(JOINED_WITHIN);
+    let joining = lines::Joining {
+        max_link: joined,
+        anchor: joined,
+        ..lines::Joining::default()
+    };
+    let mut out = Vec::new();
+    for inside in edge_clip::offset(std::slice::from_ref(area), -line / 2, Join::MITER)? {
+        let Some(bounds) = inside.extents() else {
+            continue;
+        };
+        let waves = curves::gyroid(bounds, flow.spacing, density, z, None);
+        let inside = std::slice::from_ref(&inside);
+        let mut pieces = edge_clip::clip_lines(&waves, inside)?;
+        pieces.retain(|piece| {
+            let long: f64 = (piece.windows(2))
+                .map(|pair| ((pair[1].x - pair[0].x) as f64).hypot((pair[1].y - pair[0].y) as f64))
+                .sum();
+            long >= 0.8 * line as f64
+        });
+        out.extend(lines::connected(pieces, inside, line as f64, joining));
+    }
+    Ok(out)
+}
+
 /// The lines that iron `area`, the top of a support's dense layers:
 /// `spacing` mm apart, straight ones at `angle` radians or loops
 /// (SupportCommon.cpp `generate_ironing`).
@@ -161,6 +196,16 @@ mod tests {
             },
             holes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn waves_fill_as_much_as_they_are_asked_to_and_swing_with_the_height() {
+        let flow = Flow::new(0.42, 0.2, 0.4).unwrap();
+        let area = square(30.0);
+        let laid = |z: f64| support_waves(&area, &flow, 0.2, z).unwrap();
+        let share = length(&laid(1.0)) * flow.spacing / 900.0;
+        assert!((0.15..0.3).contains(&share), "{share}");
+        assert_ne!(laid(1.0), laid(3.0));
     }
 
     fn length(lines: &[Vec<Point2>]) -> f64 {
