@@ -180,6 +180,10 @@ pub(crate) struct Reaching {
     pub trees: bool,
     /// What the supports cover on every layer, those over the raft too.
     pub islands: Vec<Vec<ExPolygon>>,
+    /// Likewise with the dense layers, where `islands` is without them.
+    pub covers: Vec<Vec<ExPolygon>>,
+    /// The overhangs the supports were made for.
+    pub made_for: Vec<Vec<ExPolygon>>,
 }
 
 /// The lines of the raft under a part whose first layer is `stands` and

@@ -24,16 +24,17 @@ pub(crate) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// The first product of each is not rounded by itself: the reference's
+/// compiler makes one fused step of it and the difference (clang on arm64,
+/// in Eigen's `cross`).
 pub(crate) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    let less = |i: usize, j: usize| a[i].mul_add(b[j], -(a[j] * b[i]));
+    [less(1, 2), less(2, 0), less(0, 1)]
 }
 
+/// Added up as Eigen adds three up: the last two first.
 pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    a[0] * b[0] + (a[1] * b[1] + a[2] * b[2])
 }
 
 pub(crate) fn norm(a: [f32; 3]) -> f32 {
@@ -50,6 +51,12 @@ pub(crate) fn normalized(a: [f32; 3]) -> [f32; 3] {
     } else {
         a
     }
+}
+
+/// Which way a triangle faces, its corners going round it
+/// (TriangleMesh.hpp `its_face_normal`, which makes it one long twice).
+pub(crate) fn face_normal([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
+    normalized(normalized(cross(sub(b, a), sub(c, b))))
 }
 
 /// `count` points over `mesh`, each triangle getting its share by area.

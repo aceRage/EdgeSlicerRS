@@ -4,6 +4,7 @@ use edge_geom::{Point2, Polygon};
 use super::*;
 use crate::grid::Grid;
 
+mod hanging;
 mod normal;
 
 fn shape(corners: &[(f64, f64)]) -> ExPolygon {

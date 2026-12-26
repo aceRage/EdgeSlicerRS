@@ -56,7 +56,10 @@ const MITER_LIMIT: f64 = 2.0;
 /// region whose bounds are narrower than `min_contour_width` plus twice
 /// the compensation, or whose area is under five times that squared, is
 /// left alone; so is a region the shrinking would part in two. Each
-/// region is worked out by itself, regions side by side.
+/// region is worked out by itself, regions side by side, about the middle
+/// of the object it is of (`middle`) as there: the clipping library rounds
+/// toward nought, so elsewhere on the bed the outline would come out some
+/// nanometres off, which on a round object moves the seam.
 ///
 /// Both lengths arrive in whole units here, where the reference carries
 /// fractions of one (the sum of two `f32` widths; the compensation of a
@@ -65,6 +68,7 @@ pub fn compensate_elephant_foot(
     regions: &[ExPolygon],
     min_contour_width: Coord,
     compensation: Coord,
+    middle: impl Fn(&ExPolygon) -> Point2 + Sync,
 ) -> Result<Vec<ExPolygon>, ClipError> {
     if compensation <= 0 {
         return Ok(regions.to_vec());
@@ -72,9 +76,24 @@ pub fn compensate_elephant_foot(
     let (min_contour_width, compensation) = (min_contour_width as f64, compensation as f64);
     let each: Vec<Vec<ExPolygon>> = regions
         .par_iter()
-        .map(|region| compensate_region(region, min_contour_width, compensation))
+        .map(|region| {
+            let Point2 { x, y } = middle(region);
+            let own = moved(region.clone(), -x, -y);
+            let made = compensate_region(&own, min_contour_width, compensation)?;
+            Ok::<Vec<_>, ClipError>(made.into_iter().map(|region| moved(region, x, y)).collect())
+        })
         .collect::<Result<_, _>>()?;
     Ok(each.into_iter().flatten().collect())
+}
+
+fn moved(mut region: ExPolygon, x: Coord, y: Coord) -> ExPolygon {
+    for ring in std::iter::once(&mut region.contour).chain(&mut region.holes) {
+        for point in &mut ring.points {
+            point.x += x;
+            point.y += y;
+        }
+    }
+    region
 }
 
 /// One region, compensated. More than one comes back only where
@@ -609,7 +628,10 @@ mod tests {
     const COMPENSATION: f64 = 0.15;
 
     fn compensate(regions: &[ExPolygon]) -> Vec<ExPolygon> {
-        compensate_elephant_foot(regions, scaled(MIN_WIDTH), scaled(COMPENSATION)).unwrap()
+        compensate_elephant_foot(regions, scaled(MIN_WIDTH), scaled(COMPENSATION), |_| {
+            Point2 { x: 0, y: 0 }
+        })
+        .unwrap()
     }
 
     fn ring(points: &[(f64, f64)]) -> Polygon {
@@ -666,7 +688,8 @@ mod tests {
         // Nothing to do, and regions too small to spare any are left alone.
         let same = [block(0.0, 0.0, 20.0, 10.0)];
         assert_eq!(
-            compensate_elephant_foot(&same, scaled(MIN_WIDTH), 0).unwrap(),
+            compensate_elephant_foot(&same, scaled(MIN_WIDTH), 0, |_| Point2 { x: 0, y: 0 })
+                .unwrap(),
             same
         );
         let small = [block(0.0, 0.0, 2.0, 2.0)];

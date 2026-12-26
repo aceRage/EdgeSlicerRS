@@ -480,6 +480,12 @@ pub struct IronedLayer<'a> {
     pub landed: &'a [ExPolygon],
     /// What its fill is made of, as it is filled.
     pub surfaces: &'a [Surface],
+    /// The fill it carries for layers below it too, and what that is
+    /// (`infill_combination`).
+    pub thick: Option<(SurfaceKind, &'a [ExPolygon])>,
+    /// Whether some of its fill is laid with a layer above it, and is not
+    /// there yet when it is ironed (`stInternalVoid`).
+    pub laid_above: bool,
     /// The outline of everything on the layer, in whatever filament, as
     /// modelled: ironing keeps back from the edge of this.
     pub outline: &'a [ExPolygon],
@@ -546,11 +552,15 @@ pub fn ironing_areas(
             // "Check whether there is any non-solid hole in the regions."
             // An inside left empty (no density at all) is one too.
             let sparse_is_solid = ironing.sparse_density > SOLID_DENSITY;
-            let hollow = layer.surfaces.iter().any(|surface| match surface.kind {
-                SurfaceKind::Sparse => !sparse_is_solid,
-                SurfaceKind::InternalBridge => true,
-                _ => false,
-            });
+            // So is fill laid with a layer above (`stInternalVoid`).
+            let hollow = layer.laid_above
+                || (layer.surfaces.iter().map(|surface| surface.kind))
+                    .chain(layer.thick.map(|(kind, _)| kind))
+                    .any(|kind| match kind {
+                        SurfaceKind::Sparse => !sparse_is_solid,
+                        SurfaceKind::InternalBridge => true,
+                        _ => false,
+                    });
             if !hollow {
                 // "Iron everything. This is likely only good for solid
                 // transparent objects." Everything is everything: a
@@ -592,6 +602,11 @@ pub fn ironing_areas(
                         .filter(|_| irons(IronedSurface::Solid))
                         .map(|surface| surface.area.clone()),
                 );
+                if let Some((SurfaceKind::InternalSolid, areas)) = layer.thick
+                    && irons(IronedSurface::Solid)
+                {
+                    solid_fill.extend(areas.iter().cloned());
+                }
             }
         }
     }

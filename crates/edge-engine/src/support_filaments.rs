@@ -389,7 +389,7 @@ impl Tools {
     }
 
     /// The turn, an index into `entries` (each one's layer and filament, and
-    /// whether it lays what a change is flushed into), of every support
+    /// whether it lays what a change is flushed into, supports first), of every support
     /// line: the first in its filament, else the first of its layer. Empty where all of each layer's go with the
     /// turn that starts it. A layer's turns need not follow one another:
     /// between those of a shared pass lie the other layers' of the pass.

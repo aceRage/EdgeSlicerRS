@@ -21,14 +21,16 @@
 //!   layer beneath and against the whole layer's outline, where the
 //!   reference takes the object's own. The two differ only where objects
 //!   overlap or one overhangs another.
-//! - An extrusion loop of the reference's repeats its first point at its
-//!   end, and a loop cut into stretches over air and stretches that rest
-//!   repeats each point it is cut at, so its candidates do; a wall here
-//!   is one polygon and each of its points is one candidate. (The
-//!   reference counts the closing edge of such a loop, which has no
-//!   length, as 0.1 mm long when it measures angles, so that a loop of
-//!   no length at all cannot hang it; here a loop of no length has no
-//!   angles.)
+//! - A wall laid clockwise (walls laid the other way round, or every other
+//!   layer where overhangs are) has its angles turned about there, which
+//!   takes every outward corner for a nook and every nook for an outward
+//!   corner, and swaps them from layer to layer. Here a corner is the same
+//!   corner whichever way the wall is laid. (`process_perimeter_polygon`
+//!   expects holes to be clockwise, and turns theirs about; but
+//!   `traverse_loops` makes every loop counter-clockwise, holes too, so
+//!   there a hole's corners count as outward ones, and so they do here.)
+//! - A wall that parts of the object place seams on has each of its places
+//!   once; any other repeats the places it is closed and cut at, as there.
 //! - A layer of an object with no walls at all is given one candidate
 //!   at the object's middle there, which a line of seams may then be
 //!   drawn to; here it has none.
@@ -55,24 +57,35 @@
 
 use std::{
     collections::HashMap,
-    ops::{Not, Range},
+    ops::Range,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use edge_extrusion::ExtrusionLoop;
-use edge_geom::{ExPolygon, Point2};
-use edge_visibility::{JointBody, Joints, Painted, Triangles, Visibility, part_joints};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
+use edge_geom::{ExPolygon, Point2, Polygon};
+use edge_mesh::Transform;
+use edge_visibility::{
+    JointBody, Joints, Painted, Triangles, Visibility, measured_mesh, part_joints,
+};
 use rayon::prelude::*;
 
 use crate::precise_seam::{Cuts, PreciseSeam, SeamHelper, Settled, Troubles, settle, within};
-use crate::{GcodeError, Layer, PrintSettings, Seam, address, overhang::Below, seam, seam_align};
+use crate::{
+    GcodeError, Layer, PrintSettings, Seam, WallOrder, address, arc, laid_clockwise,
+    overhang::Below,
+    seam, seam_align,
+    seam_pieces::{Beneath, by_width, rests},
+    seam_tree::Tree,
+};
 
 /// What seams are placed by that the layers' own walls do not say.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SeamScene<'a> {
     /// Each physical layer's outline, every filament's share together
-    /// (the reference's `lslices`): one for each height, or none at all,
-    /// and then no point is taken to be hidden inside the print.
+    /// (the reference's `lslices`): one for each height, those nothing is
+    /// laid at too or not, or none at all, and then no point is taken to be
+    /// hidden inside the print.
     pub outlines: &'a [&'a [ExPolygon]],
     /// The objects on the plate; with none, everything is one object
     /// measured from the bed's corner.
@@ -128,22 +141,33 @@ pub struct SeamObject<'a> {
 }
 
 /// One part of an object, where it stands on the bed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct SeamPart<'a> {
     /// In mm.
     pub vertices: &'a [[f32; 3]],
     pub triangles: &'a [[u32; 3]],
 }
 
-/// An object's surface: its parts' triangles, where it stands on the bed.
+/// An object's surface, in the object's own frame.
 #[derive(Clone, Copy, Debug)]
 pub struct SeamMesh<'a> {
-    /// In mm.
-    pub vertices: &'a [[f32; 3]],
-    pub triangles: &'a [[u32; 3]],
-    /// The triangles from here on are of volumes cut out of the object
-    /// (negative parts); the number of triangles where there are none.
-    pub negative_from: usize,
+    /// The triangles of its parts, and those of the volumes cut out of it
+    /// (negative parts).
+    pub parts: SeamPart<'a>,
+    pub cut: SeamPart<'a>,
+    /// What takes them to where the object stands, from its middle across
+    /// the bed ([`SeamObject::centre`]) and from the bed.
+    pub place: Transform,
+}
+
+impl SeamMesh<'_> {
+    /// Whether another object has the same surface, seen from its middle.
+    fn same_as(&self, other: &Self) -> bool {
+        let same = |one: &SeamPart<'_>, other: &SeamPart<'_>| {
+            one.triangles == other.triangles && one.vertices == other.vertices
+        };
+        self.place == other.place && same(&self.parts, &other.parts) && same(&self.cut, &other.cut)
+    }
 }
 
 /// An object's bounds and middle.
@@ -232,7 +256,8 @@ pub(crate) struct Perimeter {
 pub struct PlannedSeam {
     /// On the middle of the wall's line: across the bed from its object's
     /// middle ([`SeamObject::centre`]), in mm, and the height its layer was
-    /// sliced at, from the bed.
+    /// sliced at, from where the object stands (on its raft, where it has
+    /// one).
     pub position: [f32; 3],
     /// Width of the wall's line, in mm.
     pub flow_width: f32,
@@ -249,7 +274,7 @@ pub(crate) struct LayerSeams {
     /// reach, in mm.
     pub(crate) bottom: f64,
     pub(crate) top: f64,
-    grid: Grid,
+    tree: Tree,
     /// What stood in the way of the object's parts that place seams.
     troubles: Troubles,
 }
@@ -357,7 +382,10 @@ const ALIGN_TOLERANCE: f32 = 0.3;
 /// falling off faster the larger `falloff` is.
 fn gauss(value: f32, mean: f32, peak: f32, falloff: f32) -> f32 {
     let shifted = value - mean;
-    let exponent = 1.0 / (falloff * shifted * shifted + 1.0);
+    // One fused step, as the reference's compiler has it (clang on arm64):
+    // the corners of a part that is the same either way round differ by the
+    // last place of their angles, and which is the better hangs by it.
+    let exponent = 1.0 / (falloff * shifted).mul_add(shifted, 1.0);
     peak * (exponent.exp() - 1.0) / (1.0f32.exp() - 1.0)
 }
 
@@ -399,7 +427,11 @@ impl Comparator {
     }
 
     fn penalty(&self, point: &Candidate) -> f32 {
-        point.overhang + point.visibility + self.angle_importance * angle_penalty(point.angle)
+        // Fused as in [`gauss`].
+        self.angle_importance.mul_add(
+            angle_penalty(point.angle),
+            point.overhang + point.visibility,
+        )
     }
 
     /// Whether `a` is the better place (`is_first_better`). `preferred`
@@ -502,6 +534,40 @@ impl Comparator {
     }
 }
 
+/// Which of `outlines` is each group's, where there is one for every height
+/// of `layers`. The groups may leave out a height nothing is laid at, such as
+/// the tip of a point, whose outline is there all the same.
+fn outlines_of<'a>(
+    layers: &[Layer<'_>],
+    groups: &[Range<usize>],
+    outlines: &[&'a [ExPolygon]],
+) -> Vec<&'a [ExPolygon]> {
+    if outlines.len() == groups.len() {
+        return outlines.to_vec();
+    }
+    let heights = |left_out: Range<usize>| {
+        let left_out = &layers[left_out];
+        left_out.chunk_by(|a, b| a.level() == b.level()).count()
+    };
+    let (mut height, mut end) = (0, 0);
+    let mut own = Vec::new();
+    for group in groups {
+        height += heights(end..group.start);
+        own.push(height);
+        (height, end) = (height + 1, group.end);
+    }
+    height += heights(end..layers.len());
+    debug_assert!(
+        outlines.is_empty() || outlines.len() == height,
+        "{} outlines for {height} heights",
+        outlines.len()
+    );
+    match outlines.len() == height {
+        true => own.into_iter().map(|height| outlines[height]).collect(),
+        false => Vec::new(),
+    }
+}
+
 /// The setups that go by a score and line their seams up: the aligned
 /// ones, with those leant to one side of the bed, not the back
 /// (`is_aligned_setup`). Only these move seams to where parts meet.
@@ -531,148 +597,10 @@ fn lean(setup: Seam) -> Option<[f32; 2]> {
     }
 }
 
-/// The candidates of a layer by where they are, for finding those near a
-/// place (the reference keeps a k-d tree of each layer's).
-#[derive(Clone, Debug, Default)]
-struct Grid {
-    min: [f32; 2],
-    columns: usize,
-    rows: usize,
-    /// Where each cell's candidates start in `items`; one more than
-    /// there are cells.
-    starts: Vec<u32>,
-    items: Vec<u32>,
-}
-
-/// The size of a grid cell, in mm.
-const CELL: f32 = 2.0;
-
-impl Grid {
-    fn new(points: &[Candidate]) -> Self {
-        if points.is_empty() {
-            return Self::default();
-        }
-        let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for point in points {
-            for axis in 0..2 {
-                min[axis] = min[axis].min(point.position[axis]);
-                max[axis] = max[axis].max(point.position[axis]);
-            }
-        }
-        let columns = ((max[0] - min[0]) / CELL) as usize + 1;
-        let rows = ((max[1] - min[1]) / CELL) as usize + 1;
-        let mut grid = Self {
-            min,
-            columns,
-            rows,
-            starts: vec![0; columns * rows + 1],
-            items: vec![0; points.len()],
-        };
-        for point in points {
-            let cell = grid.cell(point.position);
-            grid.starts[cell + 1] += 1;
-        }
-        for cell in 0..columns * rows {
-            grid.starts[cell + 1] += grid.starts[cell];
-        }
-        let mut next = grid.starts.clone();
-        for (index, point) in points.iter().enumerate() {
-            let cell = grid.cell(point.position);
-            grid.items[next[cell] as usize] = index as u32;
-            next[cell] += 1;
-        }
-        grid
-    }
-
-    fn column(&self, x: f32) -> i64 {
-        ((x - self.min[0]) / CELL).floor() as i64
-    }
-
-    fn row(&self, y: f32) -> i64 {
-        ((y - self.min[1]) / CELL).floor() as i64
-    }
-
-    fn cell(&self, position: [f32; 3]) -> usize {
-        let column = (self.column(position[0]).max(0) as usize).min(self.columns - 1);
-        let row = (self.row(position[1]).max(0) as usize).min(self.rows - 1);
-        row * self.columns + column
-    }
-
-    fn in_cell(&self, column: i64, row: i64) -> &[u32] {
-        if column < 0 || row < 0 || column >= self.columns as i64 || row >= self.rows as i64 {
-            return &[];
-        }
-        let cell = row as usize * self.columns + column as usize;
-        &self.items[self.starts[cell] as usize..self.starts[cell + 1] as usize]
-    }
-
-    /// The candidates nearer `centre` than `reach`, in their own order
-    /// (KDTreeIndirect.hpp `find_nearby_points`).
-    fn nearby(&self, points: &[Candidate], centre: [f32; 3], reach: f32) -> Vec<usize> {
-        let mut found = Vec::new();
-        if points.is_empty() {
-            return found;
-        }
-        let (left, right) = (
-            self.column(centre[0] - reach),
-            self.column(centre[0] + reach),
-        );
-        let (low, high) = (self.row(centre[1] - reach), self.row(centre[1] + reach));
-        for row in low.max(0)..=high.min(self.rows as i64 - 1) {
-            for column in left.max(0)..=right.min(self.columns as i64 - 1) {
-                for &index in self.in_cell(column, row) {
-                    if squared_distance(points[index as usize].position, centre) < reach * reach {
-                        found.push(index as usize);
-                    }
-                }
-            }
-        }
-        found.sort_unstable();
-        found
-    }
-
-    /// The candidate nearest `at`, the first of those as near
-    /// (`find_closest_point`).
-    fn closest(&self, points: &[Candidate], at: [f32; 3]) -> Option<usize> {
-        if points.is_empty() {
-            return None;
-        }
-        let (column, row) = (self.column(at[0]), self.row(at[1]));
-        let furthest = (column.abs().max((column - self.columns as i64).abs()))
-            .max(row.abs().max((row - self.rows as i64).abs()))
-            + 1;
-        let mut best: Option<(f32, usize)> = None;
-        for ring in 0..=furthest {
-            if let Some((nearest, _)) = best {
-                let clear = (ring - 1) as f32 * CELL;
-                if clear > 0.0 && clear * clear > nearest {
-                    break;
-                }
-            }
-            for at_row in row - ring..=row + ring {
-                let edge_row = (at_row - row).abs() == ring;
-                let step = if edge_row { 1 } else { (2 * ring).max(1) };
-                let mut at_column = column - ring;
-                while at_column <= column + ring {
-                    for &index in self.in_cell(at_column, at_row) {
-                        let away = squared_distance(points[index as usize].position, at);
-                        if best.is_none_or(|(nearest, first)| {
-                            away < nearest || (away == nearest && (index as usize) < first)
-                        }) {
-                            best = Some((away, index as usize));
-                        }
-                    }
-                    at_column += step;
-                }
-            }
-        }
-        best.map(|(_, index)| index)
-    }
-}
-
+/// In the order the reference's vectors of three are added up in.
 fn squared_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-    dx * dx + dy * dy + dz * dz
+    dx * dx + (dy * dy + dz * dz)
 }
 
 /// The angle a closed counter-clockwise polygon turns through at each of
@@ -710,7 +638,7 @@ fn polygon_angles(points: &[(i64, i64)], lengths: &[f32], arm: f32) -> Vec<f32> 
         let (p0, p1, p2) = (points[before], points[here], points[after]);
         let (ax, ay) = ((p1.0 - p0.0) as f64, (p1.1 - p0.1) as f64);
         let (bx, by) = ((p2.0 - p1.0) as f64, (p2.1 - p1.1) as f64);
-        result[here] = (ax * by - ay * bx).atan2(ax * bx + ay * by) as f32;
+        result[here] = ax.mul_add(by, -(ay * bx)).atan2(ax * bx + ay * by) as f32;
         to_before += lengths[here];
         to_after -= lengths[here];
     }
@@ -743,11 +671,7 @@ impl Plan {
             .and_then(|layer| settings.get(layer.filament))
             .map_or(Seam::Aligned, |settings| settings.seam);
         let frames = frames_of(scene, setup);
-        let outlines = if scene.outlines.len() == groups.len() {
-            scene.outlines
-        } else {
-            &[]
-        };
+        let outlines = outlines_of(layers, groups, scene.outlines);
         // What of each object is painted to have seams or to keep them
         // off, at every position (`gather_enforcers_blockers`).
         let painted: Vec<[Option<Painted>; 2]> = (0..frames.len())
@@ -758,7 +682,7 @@ impl Plan {
                 let middle = [
                     frames[object].centre.x as f64 * 1e-6,
                     frames[object].centre.y as f64 * 1e-6,
-                    scene.floor - own.lift,
+                    scene.floor,
                 ];
                 [own.enforcers, own.blockers].map(|triangles| {
                     Painted::new(triangles.iter().map(|corners| {
@@ -784,6 +708,9 @@ impl Plan {
         let (seen, joints) = (&measured.seen, &measured.joints);
         let (seen_time, joints_time) = (measured.visibility_time, measured.joints_time);
         let objects = &frames;
+        let lifts: Vec<f64> = (0..frames.len())
+            .map(|object| scene.objects.get(object).map_or(0.0, |own| own.lift))
+            .collect();
         // By layer, then by object.
         let gathered: Vec<Vec<(LayerSeams, Vec<usize>)>> = groups
             .par_iter()
@@ -797,6 +724,7 @@ impl Plan {
                     index == 0,
                     settings,
                     objects,
+                    &lifts,
                     outlines.get(index).copied(),
                     &Known {
                         seen,
@@ -929,7 +857,7 @@ impl Plan {
                 for step in 0..count {
                     let corner = if turned { (count - step) % count } else { step };
                     let [x, y] = centred(points[corner], centre);
-                    let nearest = seams.grid.closest(&seams.points, [x, y, z])?;
+                    let nearest = seams.tree.closest(&seams.points, [x, y, z])?;
                     let perimeter = seams.points[nearest].perimeter as usize;
                     if found == Some(perimeter) {
                         break;
@@ -1093,25 +1021,6 @@ fn object_of(objects: &[Frame], point: Point2) -> usize {
         .unwrap_or(0)
 }
 
-/// Which of a wall's points the reference's loop starts at: the one
-/// after its lowest point, going round the way the wall is held (of
-/// several as low in a row, after the last). Its walls come out of its
-/// clipping library (Clipper, `Clipper::BuildResult`), which sweeps a
-/// polygon from the top down and lists it from the right-hand side of
-/// where it closes at the bottom, so that the lowest point comes last;
-/// the library this engine clips with starts a polygon elsewhere. The
-/// first point matters wherever points are as good as each other, of
-/// which the first is taken: on a box every corner is.
-fn first_point(points: &[Point2]) -> usize {
-    let count = points.len();
-    let lowest = points.iter().map(|point| point.y).min().unwrap_or(0);
-    let last_of_run = (0..count)
-        .filter(|&at| points[at].y == lowest && points[(at + 1) % count].y != lowest)
-        // Of several such runs, the one furthest right.
-        .max_by_key(|&at| (points[at].x, std::cmp::Reverse(at)));
-    last_of_run.map_or(0, |at| (at + 1) % count)
-}
-
 /// The best of a wall's candidates, the first of those as good
 /// (`pick_seam_point`, `pick_nearest_seam_point_index`).
 fn pick(candidates: &[Candidate], comparator: &Comparator, preferred: [f32; 2]) -> usize {
@@ -1193,7 +1102,7 @@ pub(crate) fn find_next_seam_in_layer(
     reach: f32,
     comparator: &Comparator,
 ) -> Option<usize> {
-    let nearby = layer.grid.nearby(&layer.points, projected, reach);
+    let nearby = layer.tree.nearby(&layer.points, projected, reach);
     let (mut best, mut nearest) = (*nearby.first()?, *nearby.first()?);
     let settled = |index: usize| {
         layer.perimeters[layer.points[index].perimeter as usize]
@@ -1275,8 +1184,8 @@ pub struct SeamMeasures {
     /// What each object was measured for: where its seams go, and
     /// whether they are moved to where its parts meet.
     setups: Vec<(Seam, bool)>,
-    seen: Vec<Option<Visibility>>,
-    joints: Vec<Option<Joints>>,
+    seen: Vec<Option<Arc<Visibility>>>,
+    joints: Vec<Option<Arc<Joints>>>,
     visibility_time: Duration,
     joints_time: Duration,
 }
@@ -1296,42 +1205,90 @@ fn setups_of(frames: &[Frame]) -> Vec<(Seam, bool)> {
         .collect()
 }
 
+/// For each of so many objects the first that `same` says it is the same as,
+/// which may be itself.
+fn firsts(count: usize, same: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let mut own: Vec<usize> = Vec::new();
+    (0..count)
+        .map(|object| {
+            (own.iter().copied().find(|first| same(*first, object))).unwrap_or_else(|| {
+                own.push(object);
+                object
+            })
+        })
+        .collect()
+}
+
+/// Works out `of` once for objects that `first` says are the same, side by
+/// side.
+fn once<T: Send + Sync>(
+    first: &[usize],
+    of: impl Fn(usize) -> Option<T> + Sync,
+) -> Vec<Option<Arc<T>>> {
+    let own: Vec<Option<Arc<T>>> = (first.par_iter().enumerate())
+        .map(|(object, first)| {
+            (object == *first)
+                .then(|| of(object).map(Arc::new))
+                .flatten()
+        })
+        .collect();
+    first.iter().map(|first| own[*first].clone()).collect()
+}
+
 /// Measures the objects of `scene` for their seams, which go by `setup`
 /// where an object does not say: how visible
 /// each one's surface is, for the setups that go by it (the reference
 /// measures it for the aligned ones and for the nearest corner,
 /// `init_object`); and where each object's parts meet, only with
 /// `seam_prefer_part_joints` and an aligned setup. The two are worked
-/// out side by side, and each object beside the others.
+/// out side by side, and each object beside the others; copies of one, which
+/// the reference measures in the object's own frame and so all alike, once.
 pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
     let frames = frames_of(scene, setup);
     let ((seen, visibility_time), (joints, joints_time)) = rayon::join(
         || {
             let started = Instant::now();
-            let seen: Vec<Option<Visibility>> = (0..frames.len())
-                .into_par_iter()
-                .map(|object| {
-                    let own = scene.objects.get(object)?;
-                    let (mesh, lift) = (own.mesh?, own.lift);
-                    let setup = frames[object].seam;
-                    matches!(setup, Seam::Back | Seam::Random).not().then(|| {
-                        visibility(&mesh, frames[object].centre, scene.floor - lift, setup)
-                    })
-                })
-                .collect();
+            let mesh = |object: usize| {
+                let mesh = scene.objects.get(object)?.mesh?;
+                let setup = frames[object].seam;
+                (!matches!(setup, Seam::Back | Seam::Random)).then_some((mesh, setup))
+            };
+            let first = firsts(frames.len(), |a, b| match (mesh(a), mesh(b)) {
+                (Some((a, by)), Some((b, of))) => by == of && a.same_as(&b),
+                (a, b) => a.is_none() && b.is_none(),
+            });
+            let seen = once(&first, |object| {
+                let (mesh, setup) = mesh(object)?;
+                Some(visibility(&mesh, scene.floor, setup))
+            });
             (seen, started.elapsed())
         },
         || {
             let started = Instant::now();
-            let joints: Vec<Option<Joints>> = (0..frames.len())
-                .into_par_iter()
-                .map(|object| {
-                    let frame = &frames[object];
-                    (frame.part_joints && aligned(frame.seam))
-                        .then(|| part_joints_of(scene, object, frame.centre))
-                        .flatten()
+            let asked = |object: usize| frames[object].part_joints && aligned(frames[object].seam);
+            let beside: Vec<Vec<usize>> = (0..frames.len())
+                .map(|object| match asked(object) {
+                    true => beside(scene, object),
+                    false => Vec::new(),
                 })
                 .collect();
+            let first = firsts(frames.len(), |a, b| {
+                let parts = |object: usize| scene.objects.get(object).map(|own| own.parts);
+                asked(a) == asked(b)
+                    && beside[a].is_empty()
+                    && beside[b].is_empty()
+                    && match (parts(a), parts(b)) {
+                        (Some(one), Some(other)) if asked(a) => {
+                            same_parts((one, frames[a].centre), (other, frames[b].centre))
+                        }
+                        _ => !asked(a),
+                    }
+            });
+            let joints = once(&first, |object| {
+                (asked(object))
+                    .then(|| part_joints_of(scene, object, frames[object].centre, &beside[object]))
+                    .flatten()
+            });
             (joints, started.elapsed())
         },
     );
@@ -1344,10 +1301,56 @@ pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
     }
 }
 
+/// Whether two objects have the same parts, each seen from its own middle.
+/// They stand on the bed in single precision, so a corner may lie a hair off.
+fn same_parts(one: (&[SeamPart<'_>], Point2), other: (&[SeamPart<'_>], Point2)) -> bool {
+    let away = [
+        (other.1.x - one.1.x) as f64 * 1e-6,
+        (other.1.y - one.1.y) as f64 * 1e-6,
+        0.0,
+    ];
+    one.0.len() == other.0.len()
+        && (one.0.iter().zip(other.0)).all(|(one, other)| {
+            one.vertices.len() == other.vertices.len()
+                && one.triangles == other.triangles
+                && (one.vertices.iter().zip(other.vertices)).all(|(one, other)| {
+                    (0..3).all(|axis| {
+                        let off = f64::from(other[axis]) - f64::from(one[axis]) - away[axis];
+                        off.abs() < 1e-4
+                    })
+                })
+        })
+}
+
+/// The other objects whose bounds come near those of `object`, where these
+/// count for where its parts meet; the finder looks closer.
+fn beside(scene: &SeamScene<'_>, object: usize) -> Vec<usize> {
+    let Some(own) = (scene.objects.get(object)).filter(|own| own.alone) else {
+        return Vec::new();
+    };
+    let near = |other: &SeamObject<'_>| {
+        let margin = 1_000_000;
+        other.min.x <= own.max.x + margin
+            && own.min.x <= other.max.x + margin
+            && other.min.y <= own.max.y + margin
+            && own.min.y <= other.max.y + margin
+    };
+    (scene.objects.iter().enumerate())
+        .filter(|(at, other)| *at != object && near(other))
+        .map(|(at, _)| at)
+        .collect()
+}
+
 /// Where the parts of object `object` meet each other, or meet another
 /// object stood against it, in the object's own coordinates (from
-/// `centre`, and the bed): `gather_part_joints`. None where nothing meets.
-fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Option<Joints> {
+/// `centre`, and the bed): `gather_part_joints`, with the others that are
+/// `beside` it. None where nothing meets.
+fn part_joints_of(
+    scene: &SeamScene<'_>,
+    object: usize,
+    centre: Point2,
+    beside: &[usize],
+) -> Option<Joints> {
     let own = scene.objects.get(object)?;
     if own.parts.is_empty() {
         return None;
@@ -1357,7 +1360,7 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
         [
             centre.x as f64 * 1e-6,
             centre.y as f64 * 1e-6,
-            scene.floor - lift,
+            scene.floor - (lift - own.lift),
         ]
     };
     let body = |part: &SeamPart<'_>, own: bool, middle: [f64; 3]| JointBody {
@@ -1373,21 +1376,8 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
     };
     let mut parts: Vec<(&SeamPart<'_>, bool, f64)> =
         (own.parts.iter().map(|part| (part, true, own.lift))).collect();
-    if own.alone {
-        // Other objects whose bounds come near this one's; the finder
-        // looks closer.
-        let near = |other: &SeamObject<'_>| {
-            let margin = 1_000_000;
-            other.min.x <= own.max.x + margin
-                && own.min.x <= other.max.x + margin
-                && other.min.y <= own.max.y + margin
-                && own.min.y <= other.max.y + margin
-        };
-        for (_, other) in
-            (scene.objects.iter().enumerate()).filter(|(at, other)| *at != object && near(other))
-        {
-            parts.extend((other.parts.iter()).map(|part| (part, false, other.lift)));
-        }
+    for other in beside.iter().map(|at| &scene.objects[*at]) {
+        parts.extend((other.parts.iter()).map(|part| (part, false, other.lift)));
     }
     // A part alone meets nothing.
     if parts.len() < 2 {
@@ -1399,22 +1389,25 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
     part_joints(&bodies)
 }
 
-/// How visible an object's surface is: its mesh brought to the object's
-/// own coordinates, as the reference holds it, and measured
-/// (`compute_global_occlusion`).
-fn visibility(mesh: &SeamMesh<'_>, centre: Point2, floor: f64, setup: Seam) -> Visibility {
-    let middle = [centre.x as f64 * 1e-6, centre.y as f64 * 1e-6, floor];
-    let triangles = Triangles {
-        vertices: (mesh.vertices.iter())
-            .map(|vertex| {
-                std::array::from_fn(|axis| (f64::from(vertex[axis]) - middle[axis]) as f32)
-            })
-            .collect(),
-        indices: mesh.triangles.to_vec(),
+/// How visible an object's surface is, asked about from its middle and
+/// from the bed (`compute_global_occlusion`).
+fn visibility(mesh: &SeamMesh<'_>, floor: f64, setup: Seam) -> Visibility {
+    let triangles = |part: &SeamPart<'_>| Triangles {
+        vertices: part.vertices.to_vec(),
+        indices: part.triangles.to_vec(),
     };
-    let negative_from = mesh.negative_from.min(triangles.indices.len());
+    let place = |at: [f64; 3]| {
+        let [x, y, z] = mesh.place.apply(at);
+        [x, y, z - floor]
+    };
+    let (measured, negative_from) = measured_mesh(
+        &triangles(&mesh.parts),
+        &triangles(&mesh.cut),
+        place,
+        mesh.place.is_mirrored(),
+    );
     let toward = lean(setup).map(|[x, y]| [x, y, 0.0]);
-    Visibility::new(&triangles, negative_from, toward)
+    Visibility::new(&measured, negative_from, toward)
 }
 
 /// How far apart the places put along an edge near a joint are, in mm
@@ -1564,8 +1557,8 @@ fn mark_part_joint_centres(points: &mut [Candidate]) {
 /// is, and where its parts meet.
 #[derive(Clone, Copy)]
 struct Known<'a> {
-    seen: &'a [Option<Visibility>],
-    joints: &'a [Option<Joints>],
+    seen: &'a [Option<Arc<Visibility>>],
+    joints: &'a [Option<Arc<Joints>>],
     /// The triangles painted to have seams, then those painted to keep
     /// them off.
     painted: &'a [[Option<Painted>; 2]],
@@ -1603,6 +1596,117 @@ fn cuts_of(
     Ok(cuts)
 }
 
+/// The outer walls of `part` in the order the reference makes them in, each
+/// island's after another's. Of places as good as each other, on one wall or
+/// on two, the first met is taken, and on a part that is the same either way
+/// round there are such places on most layers.
+///
+/// It takes a loop for an outer wall by its kind or by its being the
+/// outermost (`extract_perimeter_polygons`).
+fn outer_walls<'a>(
+    part: &Layer<'a>,
+    first: bool,
+    settings: Option<&PrintSettings>,
+    objects: &[Frame],
+) -> Vec<Outer<'a>> {
+    let outer = |wall: &&ExtrusionLoop| wall.depth == 0 && wall.polygon.points.len() >= 3;
+    let classic = |settings: &&PrintSettings| !settings.over_air.own || settings.spiral.is_some();
+    let Some(settings) = settings.filter(classic) else {
+        let loops = part.loops.iter().filter(outer).map(Outer::Loop);
+        return loops.chain(open_walls(part.paths)).collect();
+    };
+    let order = settings.wall_order;
+    let inward = order == WallOrder::OuterInner || order == WallOrder::InnerOuterInner && !first;
+    let mut walls = Vec::new();
+    let mut from = 0;
+    for island in part.islands {
+        walls.extend(
+            part.loops[from..island.start.max(from)]
+                .iter()
+                .filter(outer),
+        );
+        from = island.end;
+        let own = &part.loops[island.clone()];
+        let begun: Vec<Point2> = (own.iter())
+            .map(|wall| {
+                let points = &wall.polygon.points;
+                (points.get(edge_clip::first_point(points)))
+                    .copied()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let Some(&at) = begun.first() else {
+            continue;
+        };
+        let middle = objects[object_of(objects, at)].centre;
+        let mut order = crate::nested(own, &begun, Some(middle), true, true);
+        if inward {
+            order.reverse();
+        }
+        walls.extend(order.into_iter().map(|at| &own[at]).filter(outer));
+    }
+    walls.extend(part.loops[from..].iter().filter(outer));
+    let loops = walls.into_iter().map(Outer::Loop);
+    loops.chain(open_walls(part.paths)).collect()
+}
+
+/// An outer wall: a loop, or a line where the part is too thin for one.
+enum Outer<'a> {
+    Loop(&'a ExtrusionLoop),
+    Line(Box<ExtrusionLoop>),
+}
+
+impl Outer<'_> {
+    fn of(&self) -> &ExtrusionLoop {
+        match self {
+            Outer::Loop(wall) => wall,
+            Outer::Line(line) => line,
+        }
+    }
+}
+
+/// The outer walls that are lines and not loops, each with its two ends. No
+/// seam is ever put on one, but the reference has places on them all the same
+/// (`extract_perimeter_polygons` asks for the role alone), and a line of
+/// seams going up the part may go over them.
+fn open_walls<'a>(paths: &[ExtrusionPath]) -> impl Iterator<Item = Outer<'a>> {
+    let mut lines: Vec<ExtrusionLoop> = Vec::new();
+    let mut before: Option<Point2> = None;
+    for path in paths {
+        let goes_on = before.is_some() && before == path.points.first().copied();
+        match lines.last_mut().filter(|_| goes_on) {
+            Some(line)
+                if matches!(path.role, Role::ExternalPerimeter | Role::OverhangPerimeter) =>
+            {
+                line.polygon.points.extend_from_slice(&path.points);
+            }
+            _ if path.role == Role::ExternalPerimeter && path.points.len() >= 2 => {
+                lines.push(ExtrusionLoop {
+                    polygon: Polygon {
+                        points: path.points.clone(),
+                    },
+                    role: path.role,
+                    is_hole: false,
+                    depth: 0,
+                    flow: path.flow,
+                    widths: Vec::new(),
+                    clockwise: false,
+                    circle_compensation: false,
+                    no_seam_gap: false,
+                    brick: Default::default(),
+                    starts: None,
+                });
+            }
+            _ => {
+                before = None;
+                continue;
+            }
+        }
+        before = path.points.last().copied();
+    }
+    (lines.into_iter()).map(|line| Outer::Line(Box::new(line)))
+}
+
 /// The candidates of one physical layer, object by object, each with
 /// the addresses of the walls its perimeters are.
 fn gather(
@@ -1610,6 +1714,7 @@ fn gather(
     first: bool,
     settings: &[PrintSettings],
     objects: &[Frame],
+    lifts: &[f64],
     outline: Option<&[ExPolygon]>,
     known: &Known<'_>,
 ) -> Result<Vec<(LayerSeams, Vec<usize>)>, GcodeError> {
@@ -1626,14 +1731,17 @@ fn gather(
     let Some(layer) = parts.first() else {
         return Ok(found);
     };
-    let outer = |wall: &&ExtrusionLoop| wall.depth == 0 && wall.polygon.points.len() >= 3;
+    let walls: Vec<Vec<Outer<'_>>> = parts
+        .iter()
+        .map(|part| outer_walls(part, first, settings.get(part.filament), objects))
+        .collect();
     // Which object each outer wall is of, and in how many materials
     // each object is walled on this layer.
-    let owners: Vec<Vec<usize>> = parts
+    let owners: Vec<Vec<usize>> = walls
         .iter()
-        .map(|part| {
-            (part.loops.iter().filter(outer))
-                .map(|wall| object_of(objects, wall.polygon.points[0]))
+        .map(|walls| {
+            (walls.iter())
+                .map(|wall| object_of(objects, wall.of().polygon.points[0]))
                 .collect()
         })
         .collect();
@@ -1645,13 +1753,14 @@ fn gather(
     }
     // Any distance will do for the grids: the distance asked for is exact.
     let below = (!first).then(|| Below::new(layer.below, 1.0)).flatten();
+    let mut beneath = Beneath::new(layer.below);
     let own = (materials.iter().any(|count| *count > 1))
         .then(|| outline.and_then(|outline| Below::new(outline, 1.0)))
         .flatten();
-    for (part, owned) in parts.iter().zip(&owners) {
-        // The reference takes a loop for an outer wall by its kind or
-        // by its being the outermost (`extract_perimeter_polygons`).
-        for (wall, &object) in part.loops.iter().filter(outer).zip(owned) {
+    for ((part, walls), owned) in parts.iter().zip(&walls).zip(&owners) {
+        for (outer, &object) in walls.iter().zip(owned) {
+            let wall = outer.of();
+            let open = matches!(outer, Outer::Line(_));
             let points = &wall.polygon.points;
             let centre = objects[object].centre;
             let (seams, addresses) = &mut found[object];
@@ -1659,8 +1768,9 @@ fn gather(
             // may be a part of it, where objects differ in layer height.
             let height = wall.flow.height;
             let bottom = part.z - height;
-            // The height the object's layer was sliced at.
-            let z = (part.z - height / 2.0) as f32;
+            // The height the object's layer was sliced at, from where the
+            // object stands (`Layer::slice_z`, which leaves its raft out).
+            let z = (part.z - lifts[object] - height / 2.0) as f32;
             if seams.perimeters.is_empty() {
                 (seams.bottom, seams.top) = (bottom, part.z);
             } else {
@@ -1669,22 +1779,96 @@ fn gather(
             let flow_width = wall.flow.width as f32;
             let start = seams.points.len();
             let count = points.len();
+            let laid = settings.get(part.filament);
             // Counter-clockwise from the loop's first point
-            // (`process_perimeter_polygon`: `make_counter_clockwise`,
-            // which turns a hole's points about).
-            let first = first_point(points);
-            let order: Vec<usize> = (0..count)
-                .map(|step| {
-                    if wall.is_hole {
-                        (first + count - step) % count
-                    } else {
-                        (first + step) % count
+            // (`process_perimeter_polygon`: `make_counter_clockwise`). Which
+            // is first matters wherever points are as good as each other, of
+            // which the first is taken: on a box every corner is.
+            // Walls of changing width begin where their generator began them
+            // (`traverse_extrusions`).
+            let varying = laid.is_some_and(|laid| laid.over_air.own && laid.spiral.is_none());
+            let first = match varying || open {
+                true => 0,
+                false => edge_clip::first_point(points),
+            };
+            let at = |corner: usize| Point2 {
+                x: points[corner].x - centre.x,
+                y: points[corner].y - centre.y,
+            };
+            let clockwise = laid.is_some_and(|laid| laid_clockwise(laid, wall));
+            let from = |step: usize| match wall.is_hole {
+                true => (first + count - step) % count,
+                false => (first + step) % count,
+            };
+            let mut around: Vec<Point2> = (0..count).map(|step| at(from(step))).collect();
+            // The loop comes with its first point again at its end, which is
+            // a place of its own there. A line is taken counter-clockwise
+            // too, and its angles are what they were before.
+            let mut turned_about = false;
+            if !open {
+                around.push(around[0]);
+            } else if wall.polygon.signed_area_mm2() < 0.0 {
+                around.reverse();
+                turned_about = true;
+            }
+            // Where it hangs out over the layer beneath it is laid in
+            // pieces, but on the layer its object starts with.
+            let by = laid.map_or(0.0, |laid| 0.5 * laid.nozzle_diameter);
+            let lowest = bottom - lifts[object] < 1e-6;
+            let mut pieces = match &below {
+                Some(below)
+                    if !open
+                        && laid.is_some_and(|laid| laid.detect_overhang_wall)
+                        && !lowest
+                        && !rests(&around, centre, below, by) =>
+                {
+                    // The generator of walls of changing width lays its
+                    // lines clockwise round material and the other way
+                    // round holes, and that is how they are cut.
+                    let mut line = around.clone();
+                    if varying && !wall.is_hole {
+                        line.reverse();
                     }
-                })
-                .collect();
-            let mut ring: Vec<(i64, i64)> = (order.iter())
-                .map(|&corner| (points[corner].x - centre.x, points[corner].y - centre.y))
-                .collect();
+                    beneath
+                        .pieces(&line, centre, (by * 1e6).round() as i64, !varying)
+                        .map_err(|error| {
+                            GcodeError::Unsupported(format!(
+                                "where a wall hangs out could not be worked out ({error})"
+                            ))
+                        })?
+                }
+                _ => vec![around.clone()],
+            };
+            // Where its width changes, too, and by the steps it changes in.
+            if wall.widths.len() == wall.polygon.points.len() {
+                let widths: Vec<i64> = (0..=count)
+                    .map(|step| wall.widths[from(step % count)])
+                    .collect();
+                pieces = by_width(pieces, &around, &widths, !wall.is_hole, wall);
+            }
+            // Where arcs are fitted, the wall was thinned as they were, the
+            // way it is laid (PrintObject.cpp `simplify_extrusion_path`).
+            // Without arcs it was thinned before it came here.
+            if let Some(laid) = laid.filter(|laid| laid.arc_fitting) {
+                for piece in &mut pieces {
+                    if clockwise {
+                        piece.reverse();
+                    }
+                    *piece = arc::Fitted::new(piece, arc::tolerance(laid.resolution)).points;
+                    if clockwise {
+                        piece.reverse();
+                    }
+                }
+            }
+            let mut around = pieces.concat();
+            // A wall that parts place seams on has each place once.
+            if cuts[object].is_some() {
+                around.dedup();
+                while around.len() > 1 && around.first() == around.last() {
+                    around.pop();
+                }
+            }
+            let mut ring: Vec<(i64, i64)> = around.iter().map(|at| (at.x, at.y)).collect();
             // Parts that place seams give the wall points of its own.
             let mut settled = Settled::default();
             if let Some(cuts) = &cuts[object] {
@@ -1697,7 +1881,12 @@ fn gather(
             let lengths: Vec<f32> = (0..count)
                 .map(|at| {
                     let (a, b) = (ring[at], ring[(at + 1) % count]);
-                    (((a.0 - b.0) as f64 * 1e-6).hypot((a.1 - b.1) as f64 * 1e-6)) as f32
+                    let across = |a: i64, b: i64| a as f64 * 1e-6 - b as f64 * 1e-6;
+                    let (x, y) = (across(a.0, b.0), across(a.1, b.1));
+                    let long = (x * x + y * y).sqrt();
+                    // The way back to the first point counts for 0.1 mm at
+                    // least, though it is no way at all.
+                    (if at + 1 == count { long.max(0.1) } else { long }) as f32
                 })
                 .collect();
             let arm = settings
@@ -1724,8 +1913,7 @@ fn gather(
             let corners: Vec<[f32; 3]> = ring.iter().map(|&at| place(at)).collect();
             let mut places: Vec<([f32; 3], usize, f32)> = Vec::with_capacity(count);
             for (at, &position) in corners.iter().enumerate() {
-                // A hole was turned about to be measured.
-                let angle = if wall.is_hole {
+                let angle = if turned_about {
                     -angles[at]
                 } else {
                     angles[at]
@@ -1869,11 +2057,12 @@ fn gather(
                 finalized: None,
                 pinned,
             });
-            addresses.push(address(wall));
+            // Nothing asks where a line starts: it is laid from an end.
+            addresses.push(if open { 0 } else { address(wall) });
         }
     }
     for (seams, _) in &mut found {
-        seams.grid = Grid::new(&seams.points);
+        seams.tree = Tree::new(&seams.points);
     }
     Ok(found)
 }
