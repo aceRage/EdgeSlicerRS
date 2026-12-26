@@ -11,7 +11,7 @@ use edge_engine::{Model, Replaced};
 use serde_json::{Value, json};
 
 use super::{
-    File, Session, edit,
+    Choices, File, Session, edit,
     i18n::{fill, tr},
     lock, settings,
 };
@@ -22,6 +22,9 @@ pub(super) struct PutBack {
     /// Its settings as its file has them.
     was: Arc<Settings>,
     replaced: Vec<Replaced>,
+    /// What the project stood on before it was put on the person's own
+    /// printer as it was opened, and that printer ([`Session::kept_printer`]).
+    pub(super) before: Option<(Choices, String)>,
 }
 
 /// How many settings of one preset are named.
@@ -69,7 +72,11 @@ impl Session {
             return (model, None);
         };
         let replaced = model.catch_up(&profiles);
-        let put_back = (!replaced.is_empty()).then_some(PutBack { was, replaced });
+        let put_back = (!replaced.is_empty()).then_some(PutBack {
+            was,
+            replaced,
+            before: None,
+        });
         (model, put_back)
     }
 
@@ -87,6 +94,14 @@ impl Session {
         };
         if args.get("keep").and_then(Value::as_bool) == Some(false) {
             return Ok(state.listing());
+        }
+        // Put on the person's own printer as it was opened, which is not a
+        // change of theirs: it goes back to its own (PresetBundle.cpp
+        // `project_values_follow_printer_switch`).
+        if let Some((before, on)) = &put_back.before
+            && project.choices.machine.as_ref() == Some(on)
+        {
+            project.choices = before.clone();
         }
         let mut model = (project.file.as_ref()).map(|file| file.model.clone());
         let kept = (model.as_mut())

@@ -130,6 +130,9 @@ Filament settings (for example the tower interface temperature and the prime vol
 There is no undo: each changed setting gets a revert arrow, and discarding the process changes goes back too.	GUI/Tab.cpp:5404
 Not available while a nozzle's own process is shown. Show the plate's process first.	GUI/Tab.cpp:5344
 No Bambu system process was found for this preset or printer, so there are no defaults to apply.	GUI/Tab.cpp:5346
+Keep my printer when opening project files	GUI/Preferences.cpp:2828
+When opening a project made for another printer, switch back to the last printer you selected or sliced with, instead of the printer embedded in the file.	GUI/Preferences.cpp:2829
+This project uses presets saved into it that %1% cannot use, so it opened on its own printer, %2%.	GUI/Plater.cpp:16315
 Keep project values	GUI/Plater.cpp:13298
 The project's values can no longer be kept here (the printer changed since it was opened). Open the project again to keep them.	GUI/Plater.cpp:13315
 Suggestion	GUI/ConfigManipulation.cpp:1984

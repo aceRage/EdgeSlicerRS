@@ -1441,6 +1441,7 @@ impl Session {
                 let answer = self.printer_select(args)?;
                 self.with_notice(args, answer)
             }
+            "kept_printer" => self.kept_printer(args),
             "machines" => {
                 let shelf = self.shelf(needed(args, "vendor")?)?;
                 Ok(json!({ "machines": shelf.machines() }))
@@ -2539,6 +2540,7 @@ impl Session {
         if plates.is_empty() {
             return Err(i18n::tr(edit::OVER_THE_EDGE));
         }
+        self.last_used(&choices, file.settings.as_deref());
         // The presets are found before anything starts, so a name that
         // is not there is said at once.
         // Nobody may have looked at the nozzles since one was changed.

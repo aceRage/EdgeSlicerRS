@@ -87,6 +87,11 @@ pub enum Warning {
     /// What the plate is made of and a filament do not go together
     /// (FilamentHotBedNozzleRules.cpp).
     Plate(Grip),
+    /// The object called `name` has layers of varying height, and a mix laid
+    /// in thinner ones.
+    UnevenMix {
+        name: String,
+    },
     /// The object called `name` is so tall and so close to one printed
     /// after it that the gantry may hit it.
     BesideTheGantry {
@@ -177,6 +182,7 @@ impl Warning {
             | Self::Beside { name, .. }
             | Self::IdleModifiers { name, .. }
             | Self::Crossing { name }
+            | Self::UnevenMix { name }
             | Self::OwnTower { name, .. } => *name = other,
             _ => {}
         }
@@ -315,6 +321,12 @@ impl Warning {
                     "The sparse infill of the object %1% uses the Crossing strategy with more than 3 lines. \
                      Its lines overlap over a large area at every crossing, which can over-extrude there \
                      and make the nozzle scrape the infill. Use the Non-crossing strategy or fewer lines.",
+                ),
+                &[name],
+            ),
+            Self::UnevenMix { name } => fill(
+                &tr(
+                    "\"%1%\" uses both mixed color sublayer and variable layer height, which may affect print quality.",
                 ),
                 &[name],
             ),

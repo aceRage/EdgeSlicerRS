@@ -1622,6 +1622,8 @@ async function openProject(path = null) {
   remembered.set('model', file);
   say('');
   if (!listing.already) state.kept.delete(listing.id);
+  // "Keep my printer when opening project files".
+  if (!listing.already && !listing.preview_only) listing = { ...listing, ...await call('kept_printer', { project: listing.id }) };
   // A file opened is looked at: on Device, the window goes to it.
   if (state.tab === 'device') state.tab = 'prepare';
   state.project = null;
@@ -1631,6 +1633,7 @@ async function openProject(path = null) {
     return;
   }
   if (!listing.already) {
+    if (listing.said) say(listing.said);
     await window.ColorPattern.check();
     await FileColours.check();
   }

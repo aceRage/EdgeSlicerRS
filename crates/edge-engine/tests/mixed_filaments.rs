@@ -73,6 +73,15 @@ fn sliced(model: &Model, set: &str) -> (String, Vec<String>) {
 }
 
 fn sliced_on(on: On, model: &Model, set: &str) -> (String, Vec<String>) {
+    let (mut said, sliced) = slice_on(on, model, set);
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    said.extend(sliced.remarks.iter().chain(sliced.notes()).cloned());
+    said.retain(|remark| remark.contains("mixed"));
+    (String::from_utf8(gcode.text).unwrap(), said)
+}
+
+/// What is said before the slice, and the slice.
+fn slice_on(on: On, model: &Model, set: &str) -> (Vec<String>, edge_engine::Sliced) {
     let profiles =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
     let [vendor, machine, process, filament] = on;
@@ -90,12 +99,8 @@ fn sliced_on(on: On, model: &Model, set: &str) -> (String, Vec<String>) {
         ..Overrides::default()
     };
     let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
-    let mut said = job.remarks.clone();
-    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
-    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
-    said.extend(sliced.remarks.iter().chain(sliced.notes()).cloned());
-    said.retain(|remark| remark.contains("mixed"));
-    (String::from_utf8(gcode.text).unwrap(), said)
+    let said = job.remarks.clone();
+    (said, edge_engine::slice(job, &Unwatched).unwrap())
 }
 
 /// The filaments of the lines of each object, layer by layer.
@@ -1221,4 +1226,34 @@ fn an_order_set_for_later_layers_is_kept_beside_thinner_ones() {
             );
         }
     }
+}
+
+/// Said of the object that has both, once, and not where the mix is laid in
+/// whole layers.
+#[test]
+fn a_mix_in_thinner_layers_is_told_of_where_the_heights_vary() {
+    let mut model = blocks(&[2.0, 2.0], "1,2,1,50");
+    let own = ids(&model);
+    model.set_filament(None, own[0], 4).unwrap();
+    let told = |model: &Model, set: &str| {
+        slice_on(U1, model, set)
+            .1
+            .warnings
+            .iter()
+            .map(ToString::to_string)
+            .filter(|said| said.contains("variable layer height"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&model, WHOLE_PARTS), Vec::<String>::new());
+    let heights = [
+        0.0, 0.25, 0.25, 0.25, 0.25, 0.2, 1.0, 0.2, 1.0, 0.1, 2.0, 0.1,
+    ];
+    for id in own {
+        model
+            .set_layer_height_profile(None, id, Some(heights.to_vec()))
+            .unwrap();
+    }
+    assert_eq!(told(&model, "{}"), Vec::<String>::new());
+    let said = told(&model, WHOLE_PARTS);
+    assert_eq!(said.len(), 1, "{said:?}");
 }

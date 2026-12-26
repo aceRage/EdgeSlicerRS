@@ -329,3 +329,31 @@ fn arranging_and_a_saved_project_keep_the_depth() {
     near(heights(&read, deep), [-4.0, 6.0]);
     assert!((read.sunk(deep) - 4.0).abs() < 1e-6);
 }
+
+/// On a smaller bed than a project was laid out for, what stands on a plate
+/// goes to the middle of it together where any of it reached over the edge.
+#[test]
+fn a_layout_too_near_the_edge_of_a_smaller_bed_goes_to_its_middle() {
+    let dir = tempfile::tempdir().unwrap();
+    let laid = [
+        ([10.0; 3], [10.0, 10.0, 0.0]),
+        ([40.0; 3], [150.0, 40.0, 0.0]),
+    ];
+    let (mut model, copies) = boxes(dir.path(), &laid);
+    let small = Bed {
+        min: [0.0, 0.0],
+        max: [180.0, 180.0],
+    };
+    let across = |model: &Model| -> Vec<[f64; 2]> {
+        (copies.iter())
+            .map(|copy| model.in_scene(Some(&small), *copy).unwrap().1.unwrap()[0])
+            .map(|low| [low[0].round(), low[1].round()])
+            .collect()
+    };
+    assert_eq!(model.centre_overflowing(&BED), 0);
+    assert_eq!(across(&model), [[10.0, 10.0], [150.0, 40.0]]);
+    // 180 mm across and 70 mm deep in all.
+    assert_eq!(model.centre_overflowing(&small), 1);
+    assert_eq!(across(&model), [[0.0, 55.0], [140.0, 85.0]]);
+    assert_eq!(model.centre_overflowing(&small), 0);
+}

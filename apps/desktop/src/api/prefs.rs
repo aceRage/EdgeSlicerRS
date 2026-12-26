@@ -312,6 +312,12 @@ pub static GENERAL: [(&str, &[Pref]); 6] = [
                 false,
             ),
             flag(
+                super::printers::keeping::KEEP_PRINTER,
+                "Keep my printer when opening project files",
+                "When opening a project made for another printer, switch back to the last printer you selected or sliced with, instead of the printer embedded in the file.",
+                true,
+            ),
+            flag(
                 super::bringing::AUTO_DROP,
                 "Auto-Drop imported models",
                 "Imported models start with Auto-Drop on, so they rest on the build plate. When off, they start with Auto-Drop off and keep the Z position stored in the file. Each object's Auto-Drop can be changed later from its right-click menu.",

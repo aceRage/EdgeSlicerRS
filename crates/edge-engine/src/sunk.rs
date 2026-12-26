@@ -126,6 +126,50 @@ impl Model {
         Ok(())
     }
 
+    /// Moves what stands on each plate, together, to the middle of its bed
+    /// where any of it reaches over the edge, and says how many plates that
+    /// was: what a smaller bed than the project was made for leaves off it
+    /// (PartPlate.cpp `center_layout_of_overflowing_plates`). What has its
+    /// middle beside the bed stays there.
+    pub fn centre_overflowing(&mut self, bed: &Bed) -> usize {
+        self.settle(Some(bed));
+        let (min, max) = (bed.min, bed.max);
+        let mut moved = 0;
+        for plate in 0..self.plates.len() {
+            let on: Vec<(u64, Reach)> = (self.plates[plate].order.iter())
+                .filter_map(|copy| {
+                    let (object, at) = self.find(*copy)?;
+                    Some((*copy, self.objects[object].copies[at].reach?))
+                })
+                .filter(|(_, [low, high])| {
+                    (0..2).all(|axis| {
+                        let middle = (low[axis] + high[axis]) / 2.0;
+                        middle >= min[axis] && middle <= max[axis]
+                    })
+                })
+                .collect();
+            let all = |axis: usize| {
+                (on.iter()).fold(
+                    (f64::INFINITY, f64::NEG_INFINITY),
+                    |(from, to), (_, own)| (from.min(own[0][axis]), to.max(own[1][axis])),
+                )
+            };
+            let reach = [all(0), all(1)];
+            if on.is_empty() || (0..2).all(|at| reach[at].0 >= min[at] && reach[at].1 <= max[at]) {
+                continue;
+            }
+            let by = [0, 1].map(|at| (min[at] + max[at] - reach[at].0 - reach[at].1) / 2.0);
+            let across = Transform::translation([by[0], by[1], 0.0]);
+            for (copy, _) in on {
+                if let Some((scene, _)) = self.in_scene(Some(bed), copy) {
+                    self.stand_sunk(Some(bed), copy, scene.then(&across));
+                }
+            }
+            moved += 1;
+        }
+        moved
+    }
+
     /// "Drop" for parts of an object, as they stand in one copy of it: they
     /// move along the scene's Z within their object until the lowest point
     /// of them touches the bed.

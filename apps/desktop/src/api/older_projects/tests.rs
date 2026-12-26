@@ -158,6 +158,28 @@ fn the_notice_is_put_aside_and_another_printer_leaves_nothing_to_keep() {
     );
 }
 
+/// "Keep my printer when opening project files" is not a change of the
+/// person's: keeping the values brings the project's own printer back.
+#[test]
+fn keeping_the_values_brings_back_the_printer_a_project_was_moved_from() {
+    let session = Arc::new(Session::new(None));
+    let (vendor, model) = ("Elegoo", "Elegoo Centauri Carbon");
+    let models = json!({ "models": [{ "vendor": vendor, "model": model }] });
+    ask(&session, "printers_save", models);
+    let first_one = json!({ "vendor": vendor, "model": model });
+    ask(&session, "printer_select", first_one);
+    open(&session, &reference(OLDER));
+    let moved = ask(&session, "kept_printer", json!({}));
+    assert_ne!(tile_of(&moved)["put_back"], Value::Null, "still said");
+    let choices = |of: &str| ask(&session, "project", json!({}))["choices"][of].clone();
+    assert_eq!(choices("machine"), "Elegoo Centauri Carbon 0.4 nozzle");
+    let kept = ask(&session, "project_keep_values", json!({}));
+    let said = kept["said"].as_str().unwrap();
+    assert!(said.contains("on its own printer"), "{said}");
+    assert_eq!(choices("source"), "project");
+    assert_eq!(first(held(&session, "retraction_length")), "1.5");
+}
+
 #[test]
 fn a_call_that_asks_nothing_opens_the_file_as_it_is() {
     let session = Arc::new(Session::new(None));
