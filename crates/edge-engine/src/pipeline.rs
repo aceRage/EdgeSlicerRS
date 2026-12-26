@@ -158,6 +158,9 @@ pub(crate) struct Entry {
     /// Whether it lays only the supports the change to it is flushed into,
     /// and a turn in the same filament the rest of the layer after it.
     pub(crate) flushes: bool,
+    /// Whether it lays the walls and infill a change is flushed into, the
+    /// rest of the filament's coming after it.
+    pub(crate) ahead: bool,
     /// What it lays on the prime tower.
     pub(crate) lines: Vec<ExtrusionPath>,
     /// What the tool before it lays there first of all.
@@ -189,6 +192,7 @@ impl Entry {
             layer,
             filament,
             flushes: false,
+            ahead: false,
             lines: Vec::new(),
             before: Vec::new(),
             first_speed: (false, false),
@@ -345,6 +349,10 @@ pub struct Sliced {
     /// Where on each layer a move to a line of a support's body needs no
     /// retraction.
     pub support_islands: Vec<Vec<ExPolygon>>,
+    /// What of each layer hangs over the one below, held up by supports or by
+    /// nothing: the "Supported overhangs" and "Unsupported overhangs" of the
+    /// reference's Preview (`support_overhang_overlay`). For looking at alone.
+    pub hanging: Vec<edge_support::Hanging>,
     /// The group of objects each support line is of, and the settings
     /// each group is sliced by where they are not the plate's
     /// (`crate::layering::Layering::groups`, from 1).
@@ -935,6 +943,7 @@ fn supports_by_object(
         lines: none(),
         islands: vec![Vec::new(); under + outlines.len()],
         added: none(),
+        hanging: vec![Default::default(); under + outlines.len()],
         ..edge_support::Supports::default()
     };
     let mut lines_of = vec![Vec::new(); supports.lines.len()];
@@ -976,6 +985,10 @@ fn supports_by_object(
         beside.push((at, made.beside));
         for (layer, islands) in supports.islands.iter_mut().zip(made.islands) {
             unite(layer, islands)?;
+        }
+        for (layer, own) in supports.hanging.iter_mut().zip(made.hanging) {
+            layer.held.extend(own.held);
+            layer.loose.extend(own.loose);
         }
     }
     Ok(ObjectSupports {
@@ -2194,6 +2207,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         for (body, key) in bodies.iter().zip(&body_keys) {
             regions.met(*key, body.part.map(|(object, _)| object));
         }
+        // Which bodies are painted, by the painted object they are of.
+        let painted_bodies: Vec<Vec<usize>> = (painted.iter())
+            .map(|object| crate::paint::painted_bodies(object, bodies))
+            .collect();
+        for &at in painted_bodies.iter().flatten() {
+            if let Some((object, _)) = bodies[at].part {
+                regions.met_painted(body_keys[at], object);
+            }
+        }
         let borrowed: Vec<edge_slice::Body<'_>> = bodies
             .iter()
             .zip(&body_keys)
@@ -2404,7 +2426,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // painting regions"). By object: the region it is cut from, and
             // where each colour goes from each region.
             let mut weighed = Vec::with_capacity(painted.len());
-            for object in painted {
+            for (object, on) in painted.iter().zip(&painted_bodies) {
                 let its = |body: &&Body| object.object.is_some() && body.object == object.object;
                 let first = bodies.iter().position(|body| its(&body)).unwrap_or(0);
                 let from = body_keys.get(first).copied().unwrap_or(base);
@@ -2499,7 +2521,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let mut same = colours.clone();
                 let mut becomes = crate::paint::Becomes::new();
                 let mut over = crate::resin_wells::PaintedOver::new();
+                let place = (bodies.get(first))
+                    .and_then(|body| body.part)
+                    .map(|(place, _)| place);
                 for (under, own_sparse) in under {
+                    // A part without paint keeps what it has.
+                    let takes = on.iter().any(|&at| body_keys[at] == under)
+                        || place.is_some_and(|place| regions.takes_paint(under, place));
+                    if !takes && !on.is_empty() {
+                        becomes.extend(colours.iter().map(|&colour| ((under, colour), under)));
+                        continue;
+                    }
                     for &colour in &colours {
                         let key = regions.painted(
                             under,
@@ -4368,6 +4400,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     lines: mut supports,
                     islands: support_islands,
                     added,
+                    hanging,
                     ..
                 },
             lines_of: mut support_lines_of,
@@ -5405,6 +5438,20 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     on_bed: index == 0,
                                     landed: &landed,
                                     surfaces: &surfaces[index],
+                                    thick: (combined_by[filament][index].as_ref()).map(|own| {
+                                        let solid = stages[filament].infill.combines_solid;
+                                        let kind = match solid {
+                                            Some(_) => edge_infill::SurfaceKind::InternalSolid,
+                                            None => edge_infill::SurfaceKind::Sparse,
+                                        };
+                                        (kind, own.areas.as_slice())
+                                    }),
+                                    laid_above: (combined_by[filament].iter().enumerate())
+                                        .skip(index + 1)
+                                        .any(|(top, own)| {
+                                            (own.as_ref())
+                                                .is_some_and(|own| index + own.layers > top)
+                                        }),
                                     // As modelled: the reference keeps a layer
                                     // shrunk against elephant foot its outline
                                     // from before (PrintObjectSlice.cpp,
@@ -5584,6 +5631,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
         }
+        // What a region in a mix has its walls and its sparse infill in, for
+        // what is flushed into it.
+        let mixes: BTreeMap<usize, Vec<(usize, usize)>> = (keys.iter().zip(&stages))
+            .filter_map(|(key, stage)| {
+                let own = regions.features(*key);
+                let innermost = stage.walls.wall_loops.saturating_sub(1);
+                let both = turns.both(own.wall, own.sparse, regions.home(*key), innermost)?;
+                Some((*key, both))
+            })
+            .collect();
         let rises = crate::features::part_out(
             &mut crate::features::Slots {
                 keys: &mut keys,
@@ -5757,6 +5814,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             surfaces_by,
             fills_by,
             rises,
+            mixes,
             shelter,
             contours,
             support_group: Vec::new(),
@@ -5767,6 +5825,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             cutting,
             matching,
             support_islands,
+            hanging,
             supports,
             support,
             infill,
@@ -5822,10 +5881,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut surfaces_by,
         mut fills_by,
         rises,
+        mixes,
         shelter,
         mut contours,
         supports,
         support_islands,
+        hanging,
         support_group,
         mut support_filament,
         mut support_leans,
@@ -6106,6 +6167,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &|slot, layer| {
                 (rises.get(&slot).and_then(|own| own.get(layer))).is_some_and(Option::is_some)
             },
+            &mixes,
         )?,
     };
     // The filaments `all` in the order the first layer takes them by their
@@ -7261,16 +7323,26 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let set = |layer: usize, tools_of: &[usize]| {
             fixed.order(layer, tools_of, |tool| tools[tool] as u32)
         };
-        let turns = crate::sublayers::turns(&first, &steps, set, |tools_of, held| {
-            let mut list = tools_of.to_vec();
-            if let Some(at) = held.and_then(|held| list.iter().position(|tool| *tool == held)) {
-                list[..=at].rotate_right(1);
-            }
-            crate::order::solve(
-                |from, to| tower_settings.change_cost(tools[from] - 1, tools[to] - 1),
-                &list,
-                held,
-            )
+        let extruders = (grouped.as_ref())
+            .and_then(|grouped| grouped.grouping.as_ref())
+            .map(|grouping| grouping.result.extruder_map(true));
+        let extruder = |tool: usize| -> usize {
+            (extruders.as_ref())
+                .and_then(|map| map.get(tools[tool] - 1))
+                .map_or(0, |own| *own as usize)
+        };
+        let turns = crate::sublayers::turns(&first, &steps, set, |tools_of, laid| {
+            crate::sublayers::by_nozzle(tools_of, laid, extruder, |tools_of, held| {
+                let mut list = tools_of.to_vec();
+                if let Some(at) = held.and_then(|held| list.iter().position(|tool| *tool == held)) {
+                    list[..=at].rotate_right(1);
+                }
+                crate::order::solve(
+                    |from, to| tower_settings.change_cost(tools[from] - 1, tools[to] - 1),
+                    &list,
+                    held,
+                )
+            })
         });
         (levels, orders) = (turns.into_iter())
             .map(|turns| turns.into_iter().unzip::<i64, usize, Vec<_>, Vec<_>>())
@@ -7942,11 +8014,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .filter(|slot| level_of(*slot, index) == level)
                         .collect();
                     mine.sort_by_key(|slot| goes[*slot]);
-                    let printing: Vec<usize> = (mine.iter().copied())
+                    let mut printing: Vec<usize> = (mine.iter().copied())
                         .filter(|filament| index < layers.len() && prints_on(*filament, index))
                         .collect();
-                    // One that lays only supports there has its turn too.
+                    // One that lays only supports there has its turn too, as
+                    // has one that lays them after what is flushed into.
                     let lays_supports = support_tools.lays(index, tools[*tool], false);
+                    if lays_supports
+                        && !printing.is_empty()
+                        && printing.iter().all(|slot| goes[*slot].is_lt())
+                    {
+                        printing.extend(mine.iter().find(|slot| goes[**slot].is_ge()));
+                    }
                     if printing.is_empty() && !alone && !lays_supports {
                         Vec::new()
                     } else if printing.is_empty() {
@@ -8830,6 +8909,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 layer: *layer,
                 filament: *filament,
                 flushes: *flushes,
+                ahead: !*flushes && goes[*filament].is_lt() && prints_on(*filament, *layer),
                 lines: part.lines,
                 before: part.before,
                 first_speed: part.first_speed,
@@ -8876,7 +8956,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let support_turn = support_tools.turns(
         &supports,
         &(entries.iter())
-            .map(|entry| (entry.layer, used[entry.filament], entry.flushes))
+            .map(|entry| {
+                let first = entry.flushes || entry.ahead;
+                (entry.layer, used[entry.filament], first)
+            })
             .collect::<Vec<_>>(),
         &(entries.iter()).map(own_height).collect::<Vec<_>>(),
     );
@@ -9123,6 +9206,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         contours,
         supports,
         support_islands,
+        hanging,
         around,
         skirt_loops,
         skirt_turn,
@@ -9238,6 +9322,9 @@ pub(crate) struct ObjectStage {
     pub(crate) open: Vec<crate::open_outlines::Found>,
     /// What is laid in thinner layers, by slot (`crate::sublayers`).
     pub(crate) rises: crate::sublayers::Rises,
+    /// The filaments, from 0, of the walls and the sparse infill of a region
+    /// in a mix on each layer.
+    pub(crate) mixes: BTreeMap<usize, Vec<(usize, usize)>>,
     pub(crate) planes: Vec<f64>,
     pub(crate) heights: crate::layer_heights::LayerHeights,
     /// How each group's first layer was made.
@@ -9260,6 +9347,7 @@ pub(crate) struct ObjectStage {
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
     pub(crate) support_islands: Vec<Vec<ExPolygon>>,
+    pub(crate) hanging: Vec<edge_support::Hanging>,
     /// The group (`crate::layering::Layering::groups`, from 1; 0 the
     /// plate's) each support line is of. Empty where there is one.
     pub(crate) support_group: Vec<Vec<usize>>,
@@ -10497,6 +10585,7 @@ impl Sliced {
                     support_own: &support_own[entry],
                     support_of: &support_of[entry],
                     support_islands: &self.support_islands[index],
+                    ahead: turn.ahead,
                     loops: if turn.flushes { &[] } else { &own.loops },
                     islands: if turn.flushes { &[] } else { &own.islands },
                     paths: match turn.flushes {

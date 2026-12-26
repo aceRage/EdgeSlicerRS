@@ -173,6 +173,7 @@ mod tests {
             support_own: &[],
             support_of: &[],
             support_islands: &[],
+            ahead: false,
             loops,
             islands: &islands,
             paths: &[],

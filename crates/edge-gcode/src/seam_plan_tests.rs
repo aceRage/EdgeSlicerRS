@@ -89,6 +89,7 @@ pub(crate) fn layer<'a>(z: f64, loops: &'a [ExtrusionLoop], below: &'a [ExPolygo
         support_own: &[],
         support_of: &[],
         support_islands: &[],
+        ahead: false,
         loops,
         islands: &[],
         paths: &[],
