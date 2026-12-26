@@ -1223,6 +1223,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut object_middles = loaded.middles;
     let object_turns = loaded.turns;
     let mut seam_parts = loaded.parts;
+    let first_alike: Vec<usize> = seam_parts.iter().map(|parts| parts.first).collect();
     let mut painted = loaded.painted;
     let mut fuzzy_painted = loaded.fuzzy_painted;
     let first_layer_sequence = loaded.first_layer_sequence;
@@ -5715,7 +5716,72 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         landings,
         mut ground,
     } = {
-        let mut stages = if layering.plain() {
+        // Copies of an object are sliced once. Not where objects have regions
+        // each of its own, nor where something is worked out for the plate's
+        // objects together.
+        let together = |key: &str| -> Result<bool, ConfigError> {
+            let set = own.iter().flat_map(|own| {
+                (own.settings.iter())
+                    .chain(own.volumes.iter().flat_map(|part| &part.settings))
+                    .chain(own.ranges.iter().flat_map(|range| &range.settings))
+            });
+            Ok(settings.flag(key)? == Some(true) || set.into_iter().any(|(own, _)| own == key))
+        };
+        let sets = match layering.plain()
+            && !regions.are_apart()
+            && middles.len() == objects.len()
+            && bodies.iter().all(|body| body.object.is_some())
+            && (painted.iter().chain(&fuzzy_painted)).all(|painted| painted.object.is_some())
+            && !together("make_overhang_printable")?
+            && !together("support_filament_matching")?
+        {
+            true => {
+                let middles: Vec<Point2> = middles.iter().map(|(_, _, middle)| *middle).collect();
+                crate::copies::sets(&first_alike, &middles, &own, &bodies)
+            }
+            false => Vec::new(),
+        };
+        let shared = sets.iter().any(|set| !set.copies.is_empty());
+        let mut stages = if shared {
+            let label = |place: usize| {
+                (instance_labels.get(place)).map_or((place, String::new()), |label| {
+                    (label.object, label.name.clone())
+                })
+            };
+            let mut stages = Vec::with_capacity(sets.len());
+            for set in &sets {
+                let mine =
+                    |object: Option<usize>| object.is_some_and(|at| set.places.contains(&at));
+                let of = |painted: &[edge_3mf::Painted]| -> Vec<edge_3mf::Painted> {
+                    (painted.iter().filter(|one| mine(one.object)).cloned()).collect()
+                };
+                let theirs: Vec<Body> =
+                    (bodies.iter().filter(|body| mine(body.object)).cloned()).collect();
+                let meshes: Vec<Mesh> = set.places.iter().map(|at| objects[*at].clone()).collect();
+                let mut stage = object_stage(
+                    &theirs,
+                    &of(&painted),
+                    &of(&fuzzy_painted),
+                    &meshes,
+                    &set.places,
+                    None,
+                    None,
+                    layer_height,
+                    &mut regions,
+                    &mut own_set,
+                )?
+                .with_copies(&set.copies, &bodies, &label);
+                if sets.len() > 1 {
+                    stage.support_group = stage
+                        .supports
+                        .iter()
+                        .map(|lines| vec![0; lines.len()])
+                        .collect();
+                }
+                stages.push(stage);
+            }
+            stages
+        } else if layering.plain() {
             vec![object_stage(
                 &bodies,
                 &painted,
@@ -5813,7 +5879,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|stage| stage.cutting.contour.max(0))
             .max()
             .map_or(0.0, |grown| edge_geom::unscaled(grown) as f32);
-        crate::layering::lay_together(stages)
+        let several = stages.len() > 1;
+        let stage = crate::layering::lay_together(stages);
+        match shared && several {
+            true => crate::copies::as_one(stage),
+            false => stage,
+        }
     };
     quality_notes.append(&mut matching_notes);
     // The objects' outlines as modelled, layer by layer.
@@ -9077,11 +9148,11 @@ pub(crate) struct OverRaft {
     /// The group, as `crate::layering::Layering::group_of` numbers it.
     pub(crate) group: usize,
     /// The regions of its objects.
-    keys: Vec<usize>,
+    pub(crate) keys: Vec<usize>,
     /// The tops of its objects' own layers, in mm over the bed.
     pub(crate) tops: Arc<[f64]>,
     /// How many layers the raft has, those in the gap over it left out.
-    layers: usize,
+    pub(crate) layers: usize,
 }
 
 /// What slicing a group of objects at their layers gives: everything

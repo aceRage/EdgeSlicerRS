@@ -1210,6 +1210,11 @@ impl Regions {
         self.apart = true;
     }
 
+    /// Whether objects are kept apart.
+    pub(crate) fn are_apart(&self) -> bool {
+        self.apart
+    }
+
     /// Whether region `key` is painted in a mix laid in thinner layers
     /// ([`Self::painted`]).
     pub(crate) fn is_painted(&self, key: usize) -> bool {

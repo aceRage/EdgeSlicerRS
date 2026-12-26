@@ -359,6 +359,19 @@ Working:
   such a part off the bed or in the air. What a 3MF holds and is not
   printed is named on opening it: the beams of a lattice, an extension the
   file says a reader has to know, objects without triangles or flat.
+- Copies of an object are sliced once (2026-12-25; `crates/edge-engine/src/copies.rs`),
+  as in the reference (Print.cpp `process`, `is_print_object_the_same`):
+  one goes through the stages, and its walls, fill, supports and ground
+  are laid down for the others where they stand, moved by a whole number
+  of nanometres; what the plate decides (seams, order, brims, tower) is
+  still worked out for each. So are two objects of the same parts, sizes,
+  turn, settings, filaments and paint. The reference does not look at
+  their variable layer heights and gives both the first's; here they are
+  sliced apart. Copies touching one another are sliced once too. Each is
+  still sliced for itself on plates with a colour gradient or a mix in
+  thinner layers, with nozzles of two sizes that merge layers or have
+  supports, with objects of layer heights of their own, and with
+  `make_overhang_printable` or `support_filament_matching` anywhere.
 - Elephant foot compensation (`elefant_foot_compensation`, over
   `elefant_foot_compensation_layers`, the amount falling off evenly
   layer by layer): the first layers are printed smaller than modelled
@@ -797,8 +810,13 @@ Working:
   squared in area, which is left out. A narrow area is filled inside
   the walls, without the fill's overlap into them, by walls of
   changing width: as many loops as fit and a line down the middle
-  where an odd number does, each loop stopped `seam_gap` short of
-  where it began and cut where its width changes; they are solid fill
+  where an odd number does, the first loop begun at its point nearest
+  the middle of the object and each other nearest where the one before
+  it ended (before 2026-12-25 the first began nearest the corner of the
+  bed: of the solid fill's lines on 40 parts and plates, 87% begin
+  where the reference's do, 65% then), each loop stopped `seam_gap`
+  short of where it began and cut where its width changes; they are
+  solid fill
   in name, speed and cooling, a part of their own, laid in the order
   made. Turned off, narrow areas are filled with the same lines as
   wide ones, as before. A port of the reference's `split_solid_surface`
@@ -4607,13 +4625,16 @@ start and end alone; other work was running):
 | The bunny, organic trees | 14.0 s | 14.6 s | 5.1 s | 2.4 s | 1048 MB | 440 MB |
 | Four colours, prime tower | 8.84 s | 7.98 s | 3.1 s | 1.3 s | 404 MB | 198 MB |
 | 3DBenchy, X1 Carbon | 2.59 s | 1.92 s | 2.1 s | 0.4 s | 183 MB | 172 MB |
-| `mcbrim_test.3mf` plate 1 | 9.73 s | 12.8 s | 4.1 s | 2.1 s | 358 MB | 528 MB |
+| `mcbrim_test.3mf` plate 1 | 9.73 s | 8.67 s | 4.1 s | 2.0 s | 358 MB | 635 MB |
+| 100 small boxes, copies of one | 0.60 s | 0.15 s | 2.1 s | 0.2 s | 219 MB | 45 MB |
 | A vase painted with an airbrush | 18.9 s | 49.9 s | 6.1 s | 7.9 s | 1126 MB | 1021 MB |
 
-More work than for the reference are paint in fragments, as from an
+Plate 1 and the hundred boxes are timed with copies sliced once: the
+boxes took 2.17 s on one thread before and 145 MB, plate 1 of
+`mcbrim_test.3mf`, where two of eight painted objects are copies, 11.6 s.
+More work than for the reference is paint in fragments, as from an
 airbrush, where this engine gives what no line fits in to a colour that
-lays it (the reference leaves a slot), and plates of copies, which the
-reference slices once and this engine one by one.
+lays it (the reference leaves a slot).
 
 By feature, in metres of extruded path, reference against this engine:
 

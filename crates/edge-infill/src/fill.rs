@@ -2305,12 +2305,18 @@ pub fn fill_within(
     if let Some(narrow) = &params.narrow {
         for (number, area) in narrow_areas.iter().enumerate() {
             let part = ExtrusionPath::LOOPED | (surfaces.len() + number + 1) as u32;
+            let frame = frame_of(&Surface {
+                kind: SurfaceKind::InternalSolid,
+                area: area.clone(),
+                angle: None,
+            });
             paths.extend(narrow::loops(
                 area,
                 no_overlap,
                 &params.solid,
                 narrow,
                 part,
+                frame.origin,
             )?);
         }
     }

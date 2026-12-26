@@ -57,7 +57,8 @@
 
 use std::{
     collections::HashMap,
-    ops::{Not, Range},
+    ops::Range,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -156,6 +157,16 @@ pub struct SeamMesh<'a> {
     /// What takes them to where the object stands, from its middle across
     /// the bed ([`SeamObject::centre`]) and from the bed.
     pub place: Transform,
+}
+
+impl SeamMesh<'_> {
+    /// Whether another object has the same surface, seen from its middle.
+    fn same_as(&self, other: &Self) -> bool {
+        let same = |one: &SeamPart<'_>, other: &SeamPart<'_>| {
+            one.triangles == other.triangles && one.vertices == other.vertices
+        };
+        self.place == other.place && same(&self.parts, &other.parts) && same(&self.cut, &other.cut)
+    }
 }
 
 /// An object's bounds and middle.
@@ -1142,8 +1153,8 @@ pub struct SeamMeasures {
     /// What each object was measured for: where its seams go, and
     /// whether they are moved to where its parts meet.
     setups: Vec<(Seam, bool)>,
-    seen: Vec<Option<Visibility>>,
-    joints: Vec<Option<Joints>>,
+    seen: Vec<Option<Arc<Visibility>>>,
+    joints: Vec<Option<Arc<Joints>>>,
     visibility_time: Duration,
     joints_time: Duration,
 }
@@ -1163,42 +1174,90 @@ fn setups_of(frames: &[Frame]) -> Vec<(Seam, bool)> {
         .collect()
 }
 
+/// For each of so many objects the first that `same` says it is the same as,
+/// which may be itself.
+fn firsts(count: usize, same: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let mut own: Vec<usize> = Vec::new();
+    (0..count)
+        .map(|object| {
+            (own.iter().copied().find(|first| same(*first, object))).unwrap_or_else(|| {
+                own.push(object);
+                object
+            })
+        })
+        .collect()
+}
+
+/// Works out `of` once for objects that `first` says are the same, side by
+/// side.
+fn once<T: Send + Sync>(
+    first: &[usize],
+    of: impl Fn(usize) -> Option<T> + Sync,
+) -> Vec<Option<Arc<T>>> {
+    let own: Vec<Option<Arc<T>>> = (first.par_iter().enumerate())
+        .map(|(object, first)| {
+            (object == *first)
+                .then(|| of(object).map(Arc::new))
+                .flatten()
+        })
+        .collect();
+    first.iter().map(|first| own[*first].clone()).collect()
+}
+
 /// Measures the objects of `scene` for their seams, which go by `setup`
 /// where an object does not say: how visible
 /// each one's surface is, for the setups that go by it (the reference
 /// measures it for the aligned ones and for the nearest corner,
 /// `init_object`); and where each object's parts meet, only with
 /// `seam_prefer_part_joints` and an aligned setup. The two are worked
-/// out side by side, and each object beside the others.
+/// out side by side, and each object beside the others; copies of one, which
+/// the reference measures in the object's own frame and so all alike, once.
 pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
     let frames = frames_of(scene, setup);
     let ((seen, visibility_time), (joints, joints_time)) = rayon::join(
         || {
             let started = Instant::now();
-            let seen: Vec<Option<Visibility>> = (0..frames.len())
-                .into_par_iter()
-                .map(|object| {
-                    let own = scene.objects.get(object)?;
-                    let mesh = own.mesh?;
-                    let setup = frames[object].seam;
-                    matches!(setup, Seam::Back | Seam::Random)
-                        .not()
-                        .then(|| visibility(&mesh, scene.floor, setup))
-                })
-                .collect();
+            let mesh = |object: usize| {
+                let mesh = scene.objects.get(object)?.mesh?;
+                let setup = frames[object].seam;
+                (!matches!(setup, Seam::Back | Seam::Random)).then_some((mesh, setup))
+            };
+            let first = firsts(frames.len(), |a, b| match (mesh(a), mesh(b)) {
+                (Some((a, by)), Some((b, of))) => by == of && a.same_as(&b),
+                (a, b) => a.is_none() && b.is_none(),
+            });
+            let seen = once(&first, |object| {
+                let (mesh, setup) = mesh(object)?;
+                Some(visibility(&mesh, scene.floor, setup))
+            });
             (seen, started.elapsed())
         },
         || {
             let started = Instant::now();
-            let joints: Vec<Option<Joints>> = (0..frames.len())
-                .into_par_iter()
-                .map(|object| {
-                    let frame = &frames[object];
-                    (frame.part_joints && aligned(frame.seam))
-                        .then(|| part_joints_of(scene, object, frame.centre))
-                        .flatten()
+            let asked = |object: usize| frames[object].part_joints && aligned(frames[object].seam);
+            let beside: Vec<Vec<usize>> = (0..frames.len())
+                .map(|object| match asked(object) {
+                    true => beside(scene, object),
+                    false => Vec::new(),
                 })
                 .collect();
+            let first = firsts(frames.len(), |a, b| {
+                let parts = |object: usize| scene.objects.get(object).map(|own| own.parts);
+                asked(a) == asked(b)
+                    && beside[a].is_empty()
+                    && beside[b].is_empty()
+                    && match (parts(a), parts(b)) {
+                        (Some(one), Some(other)) if asked(a) => {
+                            same_parts((one, frames[a].centre), (other, frames[b].centre))
+                        }
+                        _ => !asked(a),
+                    }
+            });
+            let joints = once(&first, |object| {
+                (asked(object))
+                    .then(|| part_joints_of(scene, object, frames[object].centre, &beside[object]))
+                    .flatten()
+            });
             (joints, started.elapsed())
         },
     );
@@ -1211,10 +1270,56 @@ pub fn measure_seams(scene: &SeamScene<'_>, setup: Seam) -> SeamMeasures {
     }
 }
 
+/// Whether two objects have the same parts, each seen from its own middle.
+/// They stand on the bed in single precision, so a corner may lie a hair off.
+fn same_parts(one: (&[SeamPart<'_>], Point2), other: (&[SeamPart<'_>], Point2)) -> bool {
+    let away = [
+        (other.1.x - one.1.x) as f64 * 1e-6,
+        (other.1.y - one.1.y) as f64 * 1e-6,
+        0.0,
+    ];
+    one.0.len() == other.0.len()
+        && (one.0.iter().zip(other.0)).all(|(one, other)| {
+            one.vertices.len() == other.vertices.len()
+                && one.triangles == other.triangles
+                && (one.vertices.iter().zip(other.vertices)).all(|(one, other)| {
+                    (0..3).all(|axis| {
+                        let off = f64::from(other[axis]) - f64::from(one[axis]) - away[axis];
+                        off.abs() < 1e-4
+                    })
+                })
+        })
+}
+
+/// The other objects whose bounds come near those of `object`, where these
+/// count for where its parts meet; the finder looks closer.
+fn beside(scene: &SeamScene<'_>, object: usize) -> Vec<usize> {
+    let Some(own) = (scene.objects.get(object)).filter(|own| own.alone) else {
+        return Vec::new();
+    };
+    let near = |other: &SeamObject<'_>| {
+        let margin = 1_000_000;
+        other.min.x <= own.max.x + margin
+            && own.min.x <= other.max.x + margin
+            && other.min.y <= own.max.y + margin
+            && own.min.y <= other.max.y + margin
+    };
+    (scene.objects.iter().enumerate())
+        .filter(|(at, other)| *at != object && near(other))
+        .map(|(at, _)| at)
+        .collect()
+}
+
 /// Where the parts of object `object` meet each other, or meet another
 /// object stood against it, in the object's own coordinates (from
-/// `centre`, and the bed): `gather_part_joints`. None where nothing meets.
-fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Option<Joints> {
+/// `centre`, and the bed): `gather_part_joints`, with the others that are
+/// `beside` it. None where nothing meets.
+fn part_joints_of(
+    scene: &SeamScene<'_>,
+    object: usize,
+    centre: Point2,
+    beside: &[usize],
+) -> Option<Joints> {
     let own = scene.objects.get(object)?;
     if own.parts.is_empty() {
         return None;
@@ -1240,21 +1345,8 @@ fn part_joints_of(scene: &SeamScene<'_>, object: usize, centre: Point2) -> Optio
     };
     let mut parts: Vec<(&SeamPart<'_>, bool, f64)> =
         (own.parts.iter().map(|part| (part, true, own.lift))).collect();
-    if own.alone {
-        // Other objects whose bounds come near this one's; the finder
-        // looks closer.
-        let near = |other: &SeamObject<'_>| {
-            let margin = 1_000_000;
-            other.min.x <= own.max.x + margin
-                && own.min.x <= other.max.x + margin
-                && other.min.y <= own.max.y + margin
-                && own.min.y <= other.max.y + margin
-        };
-        for (_, other) in
-            (scene.objects.iter().enumerate()).filter(|(at, other)| *at != object && near(other))
-        {
-            parts.extend((other.parts.iter()).map(|part| (part, false, other.lift)));
-        }
+    for other in beside.iter().map(|at| &scene.objects[*at]) {
+        parts.extend((other.parts.iter()).map(|part| (part, false, other.lift)));
     }
     // A part alone meets nothing.
     if parts.len() < 2 {
@@ -1434,8 +1526,8 @@ fn mark_part_joint_centres(points: &mut [Candidate]) {
 /// is, and where its parts meet.
 #[derive(Clone, Copy)]
 struct Known<'a> {
-    seen: &'a [Option<Visibility>],
-    joints: &'a [Option<Joints>],
+    seen: &'a [Option<Arc<Visibility>>],
+    joints: &'a [Option<Arc<Joints>>],
     /// The triangles painted to have seams, then those painted to keep
     /// them off.
     painted: &'a [[Option<Painted>; 2]],

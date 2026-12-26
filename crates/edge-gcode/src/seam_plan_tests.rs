@@ -1560,3 +1560,34 @@ fn a_wall_over_air_is_a_piece_of_its_own_and_starts_at_the_first_that_rests() {
 fn place_to_a_hundredth((x, y): (f32, f32)) -> (f32, f32) {
     ((x * 100.0).round() / 100.0, (y * 100.0).round() / 100.0)
 }
+
+#[test]
+fn what_seams_go_by_is_measured_once_for_copies() {
+    let corners = |x: f32, y: f32| [[x, y, 0.0], [x + 9.0, y, 0.0], [x, y + 9.0, 4.0]];
+    let (one, moved) = (corners(10.0, 20.0), corners(110.123_46, 20.0));
+    let triangles = [[0, 1, 2]];
+    let part = |vertices| {
+        [SeamPart {
+            vertices,
+            triangles: &triangles,
+        }]
+    };
+    let at = |x: f64| Point2::from_mm(x, 24.5);
+    let (first, copy) = (part(&one), part(&moved));
+    // Each seen from its own middle, to the hair its corners are rounded by.
+    let same = |far: f64| same_parts((&first, at(14.5)), (&copy, at(14.5 + far)));
+    assert!(same(100.123_456));
+    assert!(!same(100.124));
+    assert!(!same(0.0));
+    // So each kind is worked out once and all alike have it.
+    let by = firsts(5, |a, b| a % 2 == b % 2);
+    assert_eq!(by, [0, 1, 0, 1, 0]);
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let had = once(&by, |object| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (object == 0).then_some(object)
+    });
+    assert_eq!(count.into_inner(), 2);
+    let had: Vec<Option<usize>> = had.iter().map(|had| had.as_deref().copied()).collect();
+    assert_eq!(had, [Some(0), None, Some(0), None, Some(0)]);
+}
