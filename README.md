@@ -741,6 +741,11 @@ Working:
   taken for flat by its first and last triangle, and by their order in
   the file a block could lose a corner, and up to half of a part was
   missing.)
+  Where such blocks meet at their corners round an empty place, closing
+  gaps makes one outline of them and that place its hole; the clipping
+  library may put the hole beside the outline, and by the way it runs it is
+  still told for one (ClipperUtils.cpp `c2_attach_stray_holes`; until
+  2026-12-25 the empty place was printed).
 - Thin walls (`detect_thin_wall`, classic walls): a part too thin for a
   wall down each side gets one line down its middle, as wide as the
   part, laid as an outer wall; a fuzzy skin on the outer wall is on it
@@ -1260,9 +1265,12 @@ Working:
   own. A change of filament made at a layer's own top is flushed into the
   walls, fill and supports beside the thinner layers that are as thick as the
   layer (`flush_into_objects`, `flush_into_infill`, `flush_into_support`); one
-  made for a thinner layer under it goes to the prime tower whole, and thinner
+  made for a thinner layer under it is flushed whole, and thinner
   layers take none. The reference flushes into the same lines, but lays the
-  thinner layers of that print layer whole, in one filament. Objects may have
+  thinner layers of that print layer whole, in one filament. On Bambu's prime
+  tower a filament changed to for a thinner layer is not primed, as in the
+  reference: the printer's change G-code flushes it, and the layer's visit to
+  the tower comes after the thinner layers under its top. Objects may have
   layer heights of their own beside them or in them, each mix laid in its own
   object's layers; not with a prime tower, which the reference refuses too
   beside a mix. Over a raft the reference lays the thinner layers as high again

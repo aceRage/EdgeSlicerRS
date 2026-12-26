@@ -679,8 +679,8 @@ pub(crate) struct Parts<'a> {
     blocks: std::slice::Iter<'a, Block>,
     finish: bool,
     /// Bambu's: the visits that change nothing (a smooth timelapse's wall, a
-    /// layer with no change) go to the layer's first turn, each change's to
-    /// the turn it starts.
+    /// layer with no change) go to the layer's first turn that may come to
+    /// the tower, each change's to the turn it starts.
     visits: std::iter::Peekable<std::slice::Iter<'a, TowerVisit>>,
     bambu: bool,
     any_change: bool,
@@ -709,11 +709,12 @@ impl<'a> Parts<'a> {
         }
     }
 
-    /// What the next turn lays, `switched` when it starts with a change.
-    pub(crate) fn turn(&mut self, switched: bool) -> Part {
+    /// What the next turn lays, `switched` when it starts with a change made
+    /// on the tower, and `ready` when the tower may be come to.
+    pub(crate) fn turn(&mut self, switched: bool, ready: bool) -> Part {
         let laid_tower = self.layer;
         let mut part = Part::default();
-        if !std::mem::replace(&mut self.begun, true) {
+        if ready && !std::mem::replace(&mut self.begun, true) {
             while let Some(visit) = self.visits.next_if(|visit| !visit.tool_change) {
                 part.visits.push(visit.clone());
             }
@@ -746,7 +747,7 @@ impl<'a> Parts<'a> {
             }
             self.made += 1;
         }
-        let mine_to_lay = !self.any_change
+        let mine_to_lay = (!self.any_change && ready)
             || (switched
                 && laid_tower
                     .finish_after
@@ -899,6 +900,7 @@ pub(crate) fn lay(
             laying.plate,
             &settings,
             &changes,
+            &[],
             tops,
             &stands,
             start,
@@ -944,7 +946,7 @@ pub(crate) fn lay(
             !changes[*layer].is_empty(),
         );
         for &filament in order {
-            let part = parts.turn(filament != held);
+            let part = parts.turn(filament != held, true);
             held = filament;
             entries.push(Entry {
                 rise: None,

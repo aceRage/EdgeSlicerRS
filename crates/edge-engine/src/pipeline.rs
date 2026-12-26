@@ -7736,12 +7736,25 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // (`crate::sublayers`): nothing of the layer's whole height may be laid
     // then, so that nothing is flushed into it.
     let mut early: Vec<Vec<bool>> = vec![Vec::new(); layers.len()];
+    // And whether it is made for one of the thinner layers, the last of them,
+    // whose top is the layer's, too.
+    let mut for_thinner: Vec<Vec<bool>> = vec![Vec::new(); layers.len()];
+    let lays_thinner = |layer: usize, tool: usize, level: i64| {
+        rises.iter().any(|(slot, own)| {
+            tool_of[*slot] == tool
+                && asks.contains(&(*slot, layer))
+                && (own.get(layer).copied().flatten())
+                    .is_some_and(|rise| crate::sublayers::level(Some(rise)) == level)
+        })
+    };
     let mut held = orders.first().and_then(|order| order.first().copied());
     for (index, order) in orders.iter().enumerate() {
         for (turn, filament) in order.iter().enumerate() {
             if Some(*filament) != held {
                 changes[index] += 1;
-                early[index].push(level_at(index, turn) != 0);
+                let level = level_at(index, turn);
+                early[index].push(level != 0);
+                for_thinner[index].push(lays_thinner(index, *filament, level));
                 rams[index].push(edge_tower::Change {
                     ram: held.and_then(|old| {
                         tower_settings
@@ -7824,6 +7837,42 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         },
         &|layer, line| flushes.taken(passes.anchor(layer), layer, line),
     );
+    // On Bambu's tower a filament changed to for a thinner layer is not
+    // primed: the printer's change G-code flushes it (GCode.cpp
+    // `emit_local_z_unplanned_toolchange`), and the layer's visit to the tower
+    // comes after (Print.cpp `_make_wipe_tower`, `set_last_layer_start_tool`).
+    // One that is flushed into the print is made on the tower all the same:
+    // that tells the G-code what is left to flush.
+    let aside: Vec<Vec<bool>> = (for_thinner.into_iter().enumerate())
+        .map(|(layer, own)| {
+            let left = flushes.left.get(layer);
+            (own.into_iter().enumerate())
+                .map(|(nth, thinner)| {
+                    thinner
+                        && tower_settings.bambu_tower
+                        && tower_settings.enabled
+                        && left.is_none_or(|left| left.get(nth).copied().flatten().is_none())
+                })
+                .collect()
+        })
+        .collect();
+    // The changes made on the tower, and the filament in hand as it is come
+    // to where others were made before.
+    let mut in_hand: Vec<Option<usize>> = vec![None; layers.len()];
+    for (layer, own) in aside
+        .iter()
+        .enumerate()
+        .filter(|(_, own)| own.contains(&true))
+    {
+        let mut each = own.iter();
+        rams[layer].retain(|_| each.next() != Some(&true));
+        in_hand[layer] = match rams[layer].first() {
+            Some(change) => change.old,
+            None => (orders[layer].iter().enumerate())
+                .find(|(turn, _)| level_at(layer, *turn) == 0)
+                .map(|(_, tool)| tools[*tool] - 1),
+        };
+    }
     // Bambu's tower (WipeTower.cpp) is planned and laid by edge-tower's
     // `type1` and written as its visits; the other by `plan_changes`.
     let mut bambu_visits: Vec<Vec<edge_gcode::TowerVisit>> = Vec::new();
@@ -7951,6 +8000,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .unwrap_or(0.0) as f32;
             (rams.iter().enumerate())
                 .map(|(pass, changes)| {
+                    let made = |nth: &usize| {
+                        !(aside.get(pass).and_then(|own| own.get(*nth))).is_some_and(|own| *own)
+                    };
+                    let place: Vec<usize> = (0..).filter(made).take(changes.len()).collect();
                     (changes.iter())
                         .filter_map(|change| {
                             let whole = tower_settings.flushed_on(change.old?, change.filament, 0);
@@ -7959,7 +8012,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .enumerate()
                         .map(|(nth, whole)| {
                             let left = (flushes.left.get(pass))
-                                .and_then(|left| left.get(nth).copied().flatten())
+                                .and_then(|left| left.get(place[nth]).copied().flatten())
                                 .map_or(whole, |left| left as f32);
                             (left - grab * 2.4).max(0.0)
                         })
@@ -7998,6 +8051,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             plate,
             &tower_settings,
             &rams,
+            &in_hand,
             &tops,
             &stands,
             start,
@@ -8012,9 +8066,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             order_notes.extend(large_flush_tower(&laid.tower, &print.bed_outline));
         }
         bambu_visits = laid.visits;
-        for (visits, left) in bambu_visits.iter_mut().zip(&flushes.left) {
+        for ((visits, left), aside) in (bambu_visits.iter_mut().zip(&flushes.left)).zip(&aside) {
             let changing = visits.iter_mut().filter(|visit| visit.tool_change);
-            for (visit, left) in changing.zip(left) {
+            let left = (left.iter().zip(aside)).filter(|(_, aside)| !**aside);
+            for (visit, (left, _)) in changing.zip(left) {
                 visit.flush = *left;
             }
         }
@@ -9028,7 +9083,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // The supports a change is flushed into go before the rest of its
         // tool's, of every layer of the pass (GCode.cpp `process_layer`,
         // `print_wipe_extrusions`).
-        let mut turns: Vec<(usize, usize, bool)> = Vec::new();
+        let mut turns: Vec<(usize, usize, bool, i64)> = Vec::new();
         if in_slabs.get(index) == Some(&true) {
             continue;
         }
@@ -9044,7 +9099,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             turns.extend(
                 (passes.members(index))
                     .filter(|layer| flushed(*layer))
-                    .map(|layer| (layer, slot, true)),
+                    .map(|layer| (layer, slot, true, level)),
             );
             for layer in passes.members(index) {
                 turns.extend(
@@ -9057,7 +9112,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 || prints_on(**filament, layer)
                                 || support_tools.lays(layer, tools[*tool], false)
                         })
-                        .map(|filament| (layer, *filament, false)),
+                        .map(|filament| (layer, *filament, false, level)),
                 );
             }
         }
@@ -9067,10 +9122,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut parts = crate::object_towers::Parts::of(
             &tower.layers[index],
             (!bambu_visits.is_empty()).then(|| bambu_visits[index].as_slice()),
-            changes[index] > 0,
+            !rams[index].is_empty(),
         );
-        for (layer, filament, flushes) in &turns {
-            let part = parts.turn(Some(tool_of[*filament]) != held);
+        // The layer's visit to the tower that changes nothing waits for what
+        // is laid under the layer's top, and for the change it comes before.
+        let top = (turns.iter().map(|(_, _, _, level)| *level)).min();
+        let mut made = aside[index].iter();
+        for (layer, filament, flushes, level) in &turns {
+            let switched = Some(tool_of[*filament]) != held;
+            let on_tower = switched && made.next() != Some(&true);
+            let ready = on_tower || rams[index].is_empty() && Some(*level) == top;
+            let part = parts.turn(on_tower, ready);
             held = Some(tool_of[*filament]);
             entries.push(Entry {
                 // What a change is flushed into is as thick as the layer.
