@@ -390,6 +390,10 @@ impl ExtrusionPath {
     /// on to it, and at a speed of its own (`wave_bridge_speed`;
     /// ExtrusionEntityCollection.hpp `print_before_walls`).
     pub const WAVES: u32 = 1 << 29;
+    /// The part number of a further piece of the loop of a tower's brim
+    /// before it, where a gap cuts the loop ([`Self::TOWER_BRIM`]): the
+    /// gap is crossed as one in the wall is.
+    pub const TOWER_BRIM_ON: u32 = 7;
     /// All that may be set on a part number.
     pub const PART_FLAGS: u32 = Self::LOOPED | Self::KEPT_WAY | Self::WAVES;
     /// Set on the part number of a support line that goes once round and is
