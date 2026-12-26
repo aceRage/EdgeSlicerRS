@@ -3656,67 +3656,76 @@ fn the_tower_is_laid_at_its_own_acceleration_above_the_first_layer() {
 #[test]
 fn the_tower_s_own_lines_are_joined_without_pulling_the_filament_back() {
     let part = [wall(0.0, 0.0, 10.0, 0)];
-    // A frame, a line across it, and a wall cut by a gap into two pieces.
-    let frame = ExtrusionPath {
-        points: [
-            (40.0, 40.0),
-            (60.0, 40.0),
-            (60.0, 50.0),
-            (40.0, 50.0),
-            (40.0, 40.0),
-        ]
-        .map(|(x, y)| Point2::from_mm(x, y))
-        .to_vec(),
-        ..line((0.0, 0.0), (1.0, 0.0), Role::PrimeTower)
-    };
-    let across = line((45.0, 42.0), (45.0, 48.0), Role::PrimeTower);
-    let piece = |from: (f64, f64), to: (f64, f64)| ExtrusionPath {
-        part: ExtrusionPath::TOWER_WALL,
-        ..line(from, to, Role::PrimeTower)
-    };
-    let tower = [
-        frame,
-        across,
-        piece((39.0, 39.0), (61.0, 39.0)),
-        piece((61.0, 41.0), (61.0, 51.0)),
-    ];
-    let layers: Vec<Layer<'_>> = [0.2, 0.4]
-        .into_iter()
-        .map(|z| Layer {
-            z,
-            ram: None,
-            enter: &[],
-            before: None,
-            wipe: None,
-            tower: &tower,
-            ..one_layer(&part, &[0..1], &[])[0]
-        })
-        .collect();
-    let (text, _) = print(&layers, &basic());
-    let second = text.split(";LAYER_CHANGE").nth(2).unwrap();
-    let on_tower: Vec<&str> = second
-        .lines()
-        .skip_while(|line| *line != ";TYPE:Prime tower")
-        .take_while(|line| *line != ";TYPE:Outer wall")
-        .collect();
-    // Up to the last of its lines, before the travel back to the part.
-    let last = on_tower
-        .iter()
-        .rposition(|line| line.contains(" X") && line.contains(" E0."))
-        .unwrap();
-    let on_tower = &on_tower[..=last];
-    // Pulled back once only, to cross the gap in the wall, at 10 mm/s.
-    let pulls: Vec<usize> = (on_tower.iter().enumerate())
-        .filter(|(_, line)| line.starts_with("G1 E-"))
-        .map(|(at, _)| at)
-        .collect();
-    assert_eq!(pulls.len(), 1, "{on_tower:#?}");
-    assert!(on_tower[pulls[0] + 1].ends_with(" F600"), "{on_tower:#?}");
-    // Not lifted between its lines either.
-    assert!(
-        !on_tower.iter().any(|line| line.contains(" Z")),
-        "{on_tower:#?}"
-    );
+    // A frame, a line across it, and a wall, or a loop of the brim, cut by a
+    // gap into two pieces; and two lines of the brim that are not one loop.
+    for (parts, crossed) in [
+        ([ExtrusionPath::TOWER_WALL; 2], 1),
+        ([ExtrusionPath::TOWER_BRIM, ExtrusionPath::TOWER_BRIM_ON], 1),
+        ([ExtrusionPath::TOWER_BRIM; 2], 0),
+    ] {
+        let frame = ExtrusionPath {
+            points: [
+                (40.0, 40.0),
+                (60.0, 40.0),
+                (60.0, 50.0),
+                (40.0, 50.0),
+                (40.0, 40.0),
+            ]
+            .map(|(x, y)| Point2::from_mm(x, y))
+            .to_vec(),
+            ..line((0.0, 0.0), (1.0, 0.0), Role::PrimeTower)
+        };
+        let across = line((45.0, 42.0), (45.0, 48.0), Role::PrimeTower);
+        let piece = |part: u32, from: (f64, f64), to: (f64, f64)| ExtrusionPath {
+            part,
+            ..line(from, to, Role::PrimeTower)
+        };
+        let tower = [
+            frame,
+            across,
+            piece(parts[0], (39.0, 39.0), (61.0, 39.0)),
+            piece(parts[1], (61.0, 41.0), (61.0, 51.0)),
+        ];
+        let layers: Vec<Layer<'_>> = [0.2, 0.4]
+            .into_iter()
+            .map(|z| Layer {
+                z,
+                ram: None,
+                enter: &[],
+                before: None,
+                wipe: None,
+                tower: &tower,
+                ..one_layer(&part, &[0..1], &[])[0]
+            })
+            .collect();
+        let (text, _) = print(&layers, &basic());
+        let second = text.split(";LAYER_CHANGE").nth(2).unwrap();
+        let on_tower: Vec<&str> = second
+            .lines()
+            .skip_while(|line| *line != ";TYPE:Prime tower")
+            .take_while(|line| *line != ";TYPE:Outer wall")
+            .collect();
+        // Up to the last of its lines, before the travel back to the part.
+        let last = on_tower
+            .iter()
+            .rposition(|line| line.contains(" X") && line.contains(" E0."))
+            .unwrap();
+        let on_tower = &on_tower[..=last];
+        // Pulled back once only, to cross the gap, at 10 mm/s.
+        let pulls: Vec<usize> = (on_tower.iter().enumerate())
+            .filter(|(_, line)| line.starts_with("G1 E-"))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(pulls.len(), crossed, "{on_tower:#?}");
+        for pull in pulls {
+            assert!(on_tower[pull + 1].ends_with(" F600"), "{on_tower:#?}");
+        }
+        // Not lifted between its lines either.
+        assert!(
+            !on_tower.iter().any(|line| line.contains(" Z")),
+            "{on_tower:#?}"
+        );
+    }
 }
 
 #[test]

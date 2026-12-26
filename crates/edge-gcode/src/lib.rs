@@ -7609,8 +7609,9 @@ impl Writer<'_> {
     /// nozzle lifted for it ([`Self::tower_cross`]). A closed line
     /// starts at its corner nearest the nozzle and goes round the way it
     /// is drawn (`rectangle`, the brim's loops); the wall, whole or in
-    /// pieces ([`ExtrusionPath::TOWER_WALL`]), is laid as one from the
-    /// corner nearest the nozzle, and across each gap left in it the
+    /// pieces ([`ExtrusionPath::TOWER_WALL`]), and a loop of the brim in
+    /// pieces ([`ExtrusionPath::TOWER_BRIM_ON`]) are laid as one from the
+    /// corner nearest the nozzle, and across each gap left in them the
     /// filament is pulled back by its retraction length and the nozzle
     /// crosses at 10 mm/s (`generate_path`). Only the move onto the tower
     /// from the part is a travel of the print's, with its retraction.
@@ -7620,13 +7621,16 @@ impl Writer<'_> {
         low: Option<f64>,
         after_block: bool,
     ) -> io::Result<()> {
-        // The wall's pieces, in the order they go round, as one item.
+        // The wall's pieces, in the order they go round, as one item, and
+        // those of each loop of the brim.
         let mut items: Vec<Vec<&ExtrusionPath>> = Vec::new();
         for path in paths.iter().filter(|path| path.points.len() >= 2) {
             match items.last_mut() {
                 Some(item)
-                    if path.part == ExtrusionPath::TOWER_WALL
-                        && item[0].part == ExtrusionPath::TOWER_WALL =>
+                    if (path.part == ExtrusionPath::TOWER_WALL
+                        && item[0].part == ExtrusionPath::TOWER_WALL)
+                        || (path.part == ExtrusionPath::TOWER_BRIM_ON
+                            && item[0].part == ExtrusionPath::TOWER_BRIM) =>
                 {
                     item.push(path);
                 }
@@ -7713,7 +7717,7 @@ impl Writer<'_> {
             if item[0].part == ExtrusionPath::TOWER_FILL {
                 runs.push(item[0].points.clone());
             } else if item.len() == 1
-                && item[0].part != ExtrusionPath::TOWER_WALL
+                && ![ExtrusionPath::TOWER_WALL, ExtrusionPath::TOWER_BRIM].contains(&item[0].part)
                 && !closed(item[0])
             {
                 let mut points = item[0].points.clone();

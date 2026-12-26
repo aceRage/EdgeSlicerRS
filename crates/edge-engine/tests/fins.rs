@@ -497,6 +497,14 @@ fn stabilizers_stand_round_a_thin_post_without_supports() {
     assert!(struts.notes.is_empty() && struts.said.is_empty());
     let ribs = r#""stabilizer_supports": "auto", "stabilizer_column_shape": "rib""#;
     let ribs = laid(&model, 1, ribs);
+    // A fill that is not one of theirs is said, set for the plate alone.
+    let cubic = r#""stabilizer_supports": "auto", "stabilizer_wall_loops": "1",
+        "stabilizer_infill_pattern": "cubic""#;
+    let cubic = laid(&model, 1, cubic).notes;
+    assert!(
+        cubic.len() == 1 && cubic[0].starts_with("stabilizer_infill_pattern \"cubic\""),
+        "{cubic:?}"
+    );
     // As much as in the reference's files.
     assert!(
         (struts.filament() - 163.2).abs() < 1.0,

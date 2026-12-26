@@ -2406,6 +2406,10 @@ impl PrintSettings {
                     .filter(|model| !model.is_empty())
                     .or(settings.text("printer_settings_id"))
                     .is_some_and(|name| name.starts_with("Bambu Lab"));
+                // Any other name is a bed that stays under the head. (On a
+                // Bambu i3 without such G-code the reference still pulls back
+                // and lifts for the photo on every layer; nothing is done
+                // here, as on other printers there.)
                 let i3 = settings.text("printer_structure") == Some("i3");
                 let by_layer = settings.text("print_sequence") != Some("by object");
                 let nozzles = settings.texts("nozzle_diameter").map_or(1, <[String]>::len);

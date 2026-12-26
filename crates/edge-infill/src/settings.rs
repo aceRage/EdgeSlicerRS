@@ -1060,7 +1060,10 @@ impl InfillSettings {
             Some("spiralinset") => Ok(Some(AirPattern::Loops(Follow::Spiral))),
             Some("wave") => Ok(Some(AirPattern::Waves { zig_zag: false })),
             Some("wavezigzag") => Ok(Some(AirPattern::Waves { zig_zag: true })),
-            Some("auto" | "same") => Ok(None),
+            Some("auto") => Ok(None),
+            // As the other bridges: no pattern of theirs, and the reference
+            // refuses it there (PrintConfig.cpp `validate`).
+            Some("same") if key == "cantilever_bridge_pattern" => Ok(None),
             Some(other) => Err(ConfigError::BadValue {
                 key: key.into(),
                 found: other.into(),
@@ -1070,6 +1073,9 @@ impl InfillSettings {
         };
         let automatic = settings.text("bridge_pattern") == Some("auto");
         let held = named("bridge_pattern")?.unwrap_or_default();
+        // Read whatever the others are: a name it may not have is refused
+        // with `auto` for them too.
+        let alone = named("cantilever_bridge_pattern")?;
         let cantilever = match settings.text("cantilever_bridge_pattern") {
             None | Some("same") if !automatic => held,
             // Lines in the air that something else holds up need no waves.
@@ -1077,7 +1083,7 @@ impl InfillSettings {
             Some("auto") if flag("enable_support", false)? => held,
             _ if automatic => AirPattern::Waves { zig_zag: false },
             Some("auto") => AirPattern::Waves { zig_zag: false },
-            _ => named("cantilever_bridge_pattern")?.unwrap_or(held),
+            _ => alone.unwrap_or(held),
         };
         // Never the order of least travel: with it a loop might be laid in
         // the air before those that hold it.
@@ -2475,7 +2481,14 @@ mod tests {
         assert_eq!(bridge(r#"{"bridge_global_fill": "1"}"#), (None, true));
         assert_eq!(bridge(global), (Some((Follow::Contour, inward)), false));
         assert_eq!(bridge(spiral), (Some((Follow::Spiral, outward)), false));
-        assert!(read(r#"{"bridge_pattern": "gyroid"}"#).is_err());
+        for refused in [
+            r#"{"bridge_pattern": "gyroid"}"#,
+            r#"{"bridge_pattern": "same"}"#,
+            r#"{"cantilever_bridge_pattern": "gyroid"}"#,
+            r#"{"bridge_pattern": "auto", "cantilever_bridge_pattern": "gyroid"}"#,
+        ] {
+            assert!(read(refused).is_err(), "{refused}");
+        }
         // One that is held on one side alone: as the others, or in waves,
         // unless supports hold it up.
         let sides = |json: &str| {

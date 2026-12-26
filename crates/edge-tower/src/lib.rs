@@ -2373,6 +2373,26 @@ fn nearest_side(sides: &[Side], from: (f64, f64), lift: f64) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
+/// The pieces a loop is cut into, each side of them in turn round from the
+/// one whose start is nearest `from`, as the lines that makes: the piece it
+/// begins in is laid in two (WipeTower2.cpp `generate_path`).
+fn laid_round(pieces: &[Vec<(f64, f64)>], from: (f64, f64), lift: f64) -> Vec<Vec<(f64, f64)>> {
+    let mut sides: Vec<Side> = (pieces.iter())
+        .flat_map(|piece| piece.windows(2).map(|pair| (pair[0], pair[1])))
+        .collect();
+    if let Some(first) = nearest_side(&sides, from, lift) {
+        sides.rotate_left(first);
+    }
+    let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
+    for (a, b) in sides {
+        match runs.last_mut() {
+            Some(run) if run.last() == Some(&a) => run.push(b),
+            _ => runs.push(vec![a, b]),
+        }
+    }
+    runs
+}
+
 /// `outline` with each of `corners` that lies on one of its slanted sides,
 /// within a micrometre, and is not a point of it already, put in as a point.
 fn with_corners(outline: &[(f64, f64)], corners: &[(f64, f64)]) -> Vec<(f64, f64)> {
@@ -3571,29 +3591,18 @@ pub fn plan_changes(
         if first && matches!(settings.wall, Wall::Cone { .. }) {
             pieces.extend(cone_fill(&wall, (span, lift, blocks + line), flow.spacing)?);
         }
-        let mut sides: Vec<((f64, f64), (f64, f64))> = (pieces.iter())
-            .flat_map(|piece| piece.windows(2).map(|pair| (pair[0], pair[1])))
-            .collect();
-        if let Some(first) = nearest_side(&sides, writer_at, lift) {
-            sides.rotate_left(first);
-        }
-        let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
-        for (a, b) in &sides {
-            match runs.last_mut() {
-                Some(run) if run.last() == Some(a) => run.push(*b),
-                _ => runs.push(vec![*a, *b]),
-            }
-        }
+        let runs = laid_round(&pieces, writer_at, lift);
         // The writer is handed each point unscaled to single precision
         // (`generate_path`: `unscaled<float>`, the integer as a single
         // times the scaling factor as a single).
         let single = |value: f64| f64::from((scaled(value) as f32) * 1e-6f32);
+        let handed = |run: &[(f64, f64)]| -> Vec<Point2> {
+            (run.iter())
+                .map(|(x, y)| place(single(*x), single(*y - lift) + lift))
+                .collect()
+        };
         for run in &runs {
-            finish.push(wall_path(
-                run.iter()
-                    .map(|(x, y)| place(single(*x), single(*y - lift) + lift))
-                    .collect(),
-            ));
+            finish.push(wall_path(handed(run)));
         }
         if let Some(end) = runs.last().and_then(|run| run.last()) {
             writer_at = *end;
@@ -3694,8 +3703,8 @@ pub fn plan_changes(
                 .map(|p| (unscaled(p.x), unscaled(p.y)))
                 .collect();
             // A run-in crosses the brim too: open there, and laid as the
-            // wall is, from the piece whose start is nearest
-            // (`finish_layer`, `interface_gaps_of_layer`).
+            // wall is (`finish_layer`, `interface_gaps_of_layer`,
+            // `generate_path`).
             let across: Vec<f64> = (run_ins.iter())
                 .filter_map(|(left, y)| {
                     let side = if *left { 0.0 } else { span };
@@ -3703,21 +3712,19 @@ pub fn plan_changes(
                 })
                 .collect();
             if !across.is_empty() {
-                let mut pieces = opened(&outline, &across, GAP_HALF * line);
-                while !pieces.is_empty() {
-                    let away = |piece: &[(f64, f64)]| {
-                        let (x, y) = piece[0];
-                        (x - writer_at.0).hypot(y - writer_at.1)
-                    };
-                    let nearest = (0..pieces.len())
-                        .min_by(|a, b| away(&pieces[*a]).total_cmp(&away(&pieces[*b])))
-                        .unwrap_or(0);
-                    let piece = pieces.remove(nearest);
-                    writer_at = piece[piece.len() - 1];
+                let pieces = opened(&outline, &across, GAP_HALF * line);
+                let runs = laid_round(&pieces, writer_at, lift);
+                for (index, run) in runs.iter().enumerate() {
                     finish.push(ExtrusionPath {
-                        part: ExtrusionPath::TOWER_BRIM,
-                        ..path(piece.iter().map(|(x, y)| place(*x, *y)).collect())
+                        part: match index {
+                            0 => ExtrusionPath::TOWER_BRIM,
+                            _ => ExtrusionPath::TOWER_BRIM_ON,
+                        },
+                        ..path(handed(run))
                     });
+                }
+                if let Some(end) = runs.last().and_then(|run| run.last()) {
+                    writer_at = *end;
                 }
                 ring = vec![region(&outline)];
                 continue;
@@ -4763,7 +4770,12 @@ mod tests {
             for below in layer.saturating_sub(3)..=layer {
                 let crossed = (tower.layers[below].finish.iter())
                     .filter(|path| {
-                        [ExtrusionPath::TOWER_WALL, ExtrusionPath::TOWER_BRIM].contains(&path.part)
+                        [
+                            ExtrusionPath::TOWER_WALL,
+                            ExtrusionPath::TOWER_BRIM,
+                            ExtrusionPath::TOWER_BRIM_ON,
+                        ]
+                        .contains(&path.part)
                     })
                     .flat_map(|path| path.points.windows(2))
                     .any(|pair| {
@@ -4800,6 +4812,42 @@ mod tests {
         assert_eq!(open(&[5], ExtrusionPath::TOWER_BRIM), expected);
         let expected = [true, true, true, false, false, false];
         assert_eq!(open(&[2], ExtrusionPath::TOWER_BRIM)[..3], expected[..3]);
+    }
+
+    #[test]
+    fn a_loop_cut_open_is_laid_round_from_the_side_nearest_the_nozzle() {
+        // A 10 mm square open for 2 mm in the middle of its right side.
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let pieces = opened(&square, &[15.0], 1.0);
+        assert_eq!(pieces.len(), 1);
+        // Begun at the far corner, in the middle of the piece: on to the
+        // gap, and from its other side back to that corner.
+        let runs = laid_round(&pieces, (-1.0, 0.0), 0.0);
+        assert_eq!(
+            runs,
+            [
+                vec![(0.0, 0.0), (10.0, 0.0), (10.0, 4.0)],
+                vec![(10.0, 6.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)],
+            ]
+        );
+        // The pieces of a loop of the brim are known as one loop's.
+        let (_, tower) = interfaces_on(&[2], |settings| {
+            (settings.brim_chamfer, settings.brim_chamfer_max) = (true, 5.0);
+        });
+        let brim: Vec<&ExtrusionPath> = (tower.layers[1].finish.iter())
+            .filter(|path| {
+                [ExtrusionPath::TOWER_BRIM, ExtrusionPath::TOWER_BRIM_ON].contains(&path.part)
+            })
+            .collect();
+        let loops: Vec<&[&ExtrusionPath]> = brim
+            .chunk_by(|_, next| next.part == ExtrusionPath::TOWER_BRIM_ON)
+            .collect();
+        assert!(!loops.is_empty());
+        for pieces in loops {
+            assert!(pieces.len() > 1, "{pieces:?}");
+            let last = pieces[pieces.len() - 1].points.last();
+            assert_eq!(pieces[0].points.first(), last);
+        }
     }
 
     #[test]

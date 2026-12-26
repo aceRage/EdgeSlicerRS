@@ -1194,8 +1194,10 @@ Working:
     keeps a tall, thin part from swaying while it is printed. Rings of thin
     struts that touch it every `stabilizer_ring_spacing` up, each from a
     post on the build plate, round or a rounded bar that may have walls and
-    infill, and braced to its neighbours where it is long; or ribs, upright
-    walls square to the part that hold it with tines. `auto` puts them
+    infill (straight lines, a grid, honeycomb or gyroid; any other pattern a
+    file names is said, and straight lines are laid), and braced to its
+    neighbours where it is long; or ribs, upright walls square to the part
+    that hold it with tines. `auto` puts them
     round every island narrow enough, and where they are painted
     (`paint_supports`' own state); `manual` there alone. With supports or
     without, and out of the way of those; none on a raft, where the
