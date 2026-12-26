@@ -667,7 +667,9 @@ Working:
   and smaller, growing first and shrinking after, as the reference does
   it (`_shrink_contour_holes`). On a layer in several filaments the layer
   is resized as a whole and each filament keeps its share of it, the
-  object's first part what two would both grow over. Not
+  object's first part what two would both grow over. Holes made smaller
+  are so in an object of several regions too (since 2026-12-26 on all its
+  layers); the reference leaves those as they were. Not
   used on an object with colour painted on it, and a note says so, as in
   the reference; the others on its plate are resized. A brim lies against
   the outline so resized.

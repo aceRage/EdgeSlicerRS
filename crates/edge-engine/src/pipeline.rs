@@ -1159,6 +1159,7 @@ fn compensate_size(
 ) -> Result<(), edge_clip::ClipError> {
     use edge_clip::Join;
     let (grow, shrink) = (contour.max(hole), contour.min(hole));
+    let rank = |key: &usize| order.iter().position(|of| of == key).unwrap_or(usize::MAX);
     if layer.by_filament.len() <= 1 {
         if grow > 0 {
             layer.regions = shrink_contour_holes(contour.max(0), hole.max(0), &layer.regions)?;
@@ -1176,7 +1177,7 @@ fn compensate_size(
         let mut taken: Vec<ExPolygon> = Vec::new();
         let last = layer.by_filament.len() - 1;
         let mut shares: Vec<_> = layer.by_filament.iter_mut().collect();
-        shares.sort_by_key(|(key, _)| order.iter().position(|of| of == key).unwrap_or(usize::MAX));
+        shares.sort_by_key(|(key, _)| rank(key));
         for (at, (_, own)) in shares.into_iter().enumerate() {
             let mut reached = edge_clip::intersection(
                 &edge_clip::offset(own, grow, Join::MITER)?,
@@ -1192,8 +1193,25 @@ fn compensate_size(
         }
     }
     if shrink < 0 {
-        layer.regions = shrink_contour_holes(contour.min(0), hole.min(0), &layer.regions)?;
-        for (_, own) in &mut layer.by_filament {
+        let before = std::mem::take(&mut layer.regions);
+        layer.regions = shrink_contour_holes(contour.min(0), hole.min(0), &before)?;
+        // A hole made smaller is filled by the shares round it; the seams
+        // between them stay where they are beside it. The reference only
+        // trims the shares here, and so leaves the holes of an object of
+        // several regions as they were.
+        let mut free = match hole < 0 {
+            true => edge_clip::difference(&layer.regions, &before)?,
+            false => Vec::new(),
+        };
+        let mut shares: Vec<_> = layer.by_filament.iter_mut().collect();
+        shares.sort_by_key(|(key, _)| rank(key));
+        for (_, own) in shares {
+            if !free.is_empty() {
+                let reach = edge_clip::offset(own, -hole + 1, Join::MITER)?;
+                own.extend(edge_clip::intersection(&reach, &free)?);
+                *own = edge_clip::union_ex(own)?;
+                free = edge_clip::difference(&free, own)?;
+            }
             *own = edge_clip::intersection(own, &layer.regions)?;
         }
     }
@@ -12087,6 +12105,48 @@ mod tests {
 
     /// An automatic brim goes by what each object is made of where it
     /// stands on the bed, not by the first filament.
+    /// The reference leaves them as they were (PrintObjectSlice.cpp: a
+    /// negative value only trims there).
+    #[test]
+    fn a_hole_between_two_regions_is_made_smaller() {
+        let square = |left: f64, right: f64, half: f64| {
+            let corners = [(left, -half), (right, -half), (right, half), (left, half)];
+            let points = corners.map(|(x, y)| Point2::from_mm(x, y));
+            ExPolygon {
+                contour: Polygon {
+                    points: points.to_vec(),
+                },
+                holes: Vec::new(),
+            }
+        };
+        // A frame 20 mm across round a hole of 10, one region left of its
+        // middle and one right of it.
+        let hole = [square(-5.0, 5.0, 5.0)];
+        let part =
+            |left, right| edge_clip::difference(&[square(left, right, 10.0)], &hole).unwrap();
+        let resized = |contour: f64, hole: f64| {
+            let mut layer = edge_slice::LayerRegions {
+                regions: part(-10.0, 10.0),
+                by_filament: vec![(1, part(-10.0, 0.0)), (2, part(0.0, 10.0))],
+                z: 0.0,
+                cut_by_filament: Vec::new(),
+                open_chains: 0,
+            };
+            compensate_size(&mut layer, scaled(contour), scaled(hole), &[1, 2]).unwrap();
+            let area = |of: &[ExPolygon]| {
+                let of: f64 = of.iter().map(ExPolygon::area_mm2).sum();
+                (of * 100.0).round() / 100.0
+            };
+            let own = |at: usize| area(&layer.by_filament[at].1);
+            (area(&layer.regions), own(0), own(1))
+        };
+        assert_eq!(resized(0.0, 0.0), (300.0, 150.0, 150.0));
+        // The first has the two corners of 0.5 by 0.5 mm both reach.
+        assert_eq!(resized(0.0, -0.5), (319.0, 160.0, 159.0));
+        assert_eq!(resized(-0.5, -0.5), (280.0, 140.5, 139.5));
+        assert_eq!(resized(-0.5, 0.0), (261.0, 130.5, 130.5));
+    }
+
     #[test]
     fn an_object_is_made_of_what_its_parts_on_the_bed_are() {
         let plate = Settings::from_json(r#"{"filament_type": ["PLA", "PETG", "ABS"]}"#).unwrap();
