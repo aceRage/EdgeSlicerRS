@@ -1478,6 +1478,17 @@ impl Regions {
         })
     }
 
+    /// Whether `object` is in more than one region, on whichever layers
+    /// (`m_regions.size()`, which is the same on each of its layers). What of
+    /// a region prints in another filament than its walls is no other.
+    pub(crate) fn several(&self, object: Whose) -> bool {
+        (self.homes.iter())
+            .filter(|(_, homes)| homes.iter().any(|(of, _)| *of == object))
+            .filter(|(key, _)| self.own(**key).is_none_or(|own| own.part_of.is_none()))
+            .nth(1)
+            .is_some()
+    }
+
     /// Whether any region has settings of its own.
     pub(crate) fn any(&self) -> bool {
         !self.own.is_empty()

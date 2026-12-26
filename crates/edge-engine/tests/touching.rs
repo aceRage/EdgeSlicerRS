@@ -54,7 +54,7 @@ const BLOCKS: Blocks<'_> = Blocks {
     edit: |_| (),
 };
 
-fn printed(blocks: &Blocks<'_>) -> String {
+fn sliced(blocks: &Blocks<'_>) -> edge_engine::Sliced {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("blocks.stl");
     let right = 120.0 + blocks.gap;
@@ -87,7 +87,11 @@ fn printed(blocks: &Blocks<'_>) -> String {
     let job = edge_engine::prepare(place, &chosen(), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     assert_eq!(sliced.conflict, None);
-    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    sliced
+}
+
+fn printed(blocks: &Blocks<'_>) -> String {
+    let gcode = sliced(blocks).gcode("2001-01-01 at 00:00:00").unwrap();
     String::from_utf8(gcode.text.to_vec()).unwrap()
 }
 
@@ -160,28 +164,61 @@ fn a_lower_object_ends_beside_a_higher_one_it_is_grown_into() {
     assert!(same_walls(&close, &apart), "{close:?} {apart:?}");
 }
 
+/// A block over the lower half of the face between the two, in filament 2.
+fn modified(model: &mut Model) {
+    let object = &model.objects()[0];
+    let (id, mesh) = (object.id(), &object.shape().parts()[0].mesh);
+    let (low, high) = mesh.bounds().unwrap();
+    let part = NewPart {
+        name: "Modifier".into(),
+        kind: PartKind::Modifier,
+        mesh: Mesh::from_triangle_soup(cuboid(
+            [high[0] - 6.0, low[1] - 1.0, low[2]],
+            [high[0] + 1.0, low[1] + 10.0, high[2]],
+        )),
+        transform: Transform::translation([0.0; 3]),
+    };
+    let part = model.add_part(Some(&BED), id, part).unwrap();
+    (model.set_part_filament(Some(&BED), id, &[part], Some(2))).unwrap();
+}
+
+/// An object in two regions has its outline ten units outside its walls'
+/// own (Layer.cpp `Layer::make_slices`, `union_safety_offset_ex`), but on the
+/// layers shrunk for the elephant's foot; one in a single region has not.
+#[test]
+fn the_outline_of_an_object_in_several_regions_is_a_safety_offset_wider() {
+    let widths = |edit| {
+        let sliced = sliced(&Blocks {
+            gap: 5.0,
+            settings: r#"{"elefant_foot_compensation": "0.1",
+                "elefant_foot_compensation_layers": "1", "enable_prime_tower": "0"}"#,
+            edit,
+            ..BLOCKS
+        });
+        [0, 1, 5].map(|layer: usize| {
+            let mut found: Vec<[i64; 2]> = (sliced.layers[layer].regions.iter())
+                .map(|region| {
+                    let along = region.contour.points.iter().map(|p| p.x);
+                    let low = along.clone().min().unwrap();
+                    [low, along.max().unwrap() - low]
+                })
+                .collect();
+            found.sort_unstable();
+            found.iter().map(|[_, wide]| *wide).collect::<Vec<_>>()
+        })
+    };
+    let (foot, whole, grown) = (19_800_000, 20_000_000, 20_000_020);
+    let plain = [[foot; 2], [whole; 2], [whole; 2]];
+    assert_eq!(widths(|_| ()), plain);
+    let of_two = [[foot, foot], [grown, whole], [grown, whole]];
+    assert_eq!(widths(modified), of_two);
+}
+
 /// What a modifier and paint do to one object's outline leaves the one it
 /// touches alone (PrintObjectSlice.cpp `slices_to_regions`,
 /// `apply_mm_segmentation`: of one object each).
 #[test]
 fn what_is_done_to_one_object_does_not_unite_it_with_another() {
-    // Over the lower half of the face between the two, in filament 2.
-    let modifier = |model: &mut Model| {
-        let object = &model.objects()[0];
-        let (id, mesh) = (object.id(), &object.shape().parts()[0].mesh);
-        let (low, high) = mesh.bounds().unwrap();
-        let part = NewPart {
-            name: "Modifier".into(),
-            kind: PartKind::Modifier,
-            mesh: Mesh::from_triangle_soup(cuboid(
-                [high[0] - 6.0, low[1] - 1.0, low[2]],
-                [high[0] + 1.0, low[1] + 10.0, high[2]],
-            )),
-            transform: Transform::translation([0.0; 3]),
-        };
-        let part = model.add_part(Some(&BED), id, part).unwrap();
-        (model.set_part_filament(Some(&BED), id, &[part], Some(2))).unwrap();
-    };
     // Filament 2, as TriangleSelector.cpp serializes a whole triangle in it.
     let paint = |model: &mut Model| {
         for at in 0..2 {
@@ -192,7 +229,7 @@ fn what_is_done_to_one_object_does_not_unite_it_with_another() {
             (model.set_paint(Some(&BED), id, PaintKind::Color, &[(part, codes)])).unwrap();
         }
     };
-    for edit in [modifier as fn(&mut Model), paint] {
+    for edit in [modified as fn(&mut Model), paint] {
         let blocks = Blocks {
             settings: r#"{"enable_prime_tower": "0"}"#,
             edit,

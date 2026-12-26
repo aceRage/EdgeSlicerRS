@@ -4648,19 +4648,27 @@ are left out under a part that starts in mid-air, and what hangs one layer
 over the bed gets its support beside it instead of under it). Tree supports
 are a port of the reference's organic trees and of its older styles, read
 against them line by line on 2026-12-25.
-What still differs in the older ones: where two branches run into one can
-be elsewhere, by the last nanometre; they are laid on the part's
-layers alone; and points painted to be held up on a wall get no branch of
-their own. The organic ones are the reference's to the unit through the
-tips, the way down, the branches' tubes and their slices (in the
-reference's single precision, where it has that): over 63 prints of 21
-kinds the filament of the supports is within 0.17 % on average and 1.2 %
-at most. What still differs there is on purpose, three slips of the
-reference that are not copied: a smallest feature size given in per cent
-is read as so many mm; the smoothing of the branches never sees what of
-the part lies below a ball; and of a notch between branches with one
-long side it moves the wrong end of the cut. (With the three copied, for
-a trial, 0.04 % were left.)
+What still differs in the older ones: on a raft the body under their
+feet is a line wider, which the reference means and does by a nanometre
+(TreeSupport.cpp, `offset_ex(first_non_raft_base, ...)` in mm); they are
+laid on the part's layers alone; and points painted to be held up on a
+wall get no branch of their own. In all of them an enforcer over an
+upright wall holds up only what hangs over: the reference also takes
+slivers of no area there, where two layers' outlines were rounded apart,
+and lays branches to them. The outline of an object in several regions
+(a modifier, a height range, paint) lies ten nanometres outside its
+walls' own, as `Layer::make_slices` leaves it: small, but trees stand by
+it, and a plate of one with a modifier went from 1.2 % off to 0.03 %.
+The organic ones are the reference's to the unit through the tips, the
+way down, the branches' tubes and their slices (in the reference's
+single precision, where it has that): over 63 prints of 21 kinds the
+filament of the supports is within 0.17 % on average and 1.2 % at most.
+What still differs there is on purpose, three slips of the reference
+that are not copied: a smallest feature size given in per cent is read
+as so many mm; the smoothing of the branches never sees what of the part
+lies below a ball; and of a notch between branches with one long side it
+moves the wrong end of the cut. (With the three copied, for a trial,
+0.04 % were left.)
 A second overhang on a layer joining a cluster is supported, as in the
 reference since aceRage/EdgeSlicer#984 (TreeSupport.cpp
 `detect_overhangs`; before it, never). The smoothing pushes a ball clear
