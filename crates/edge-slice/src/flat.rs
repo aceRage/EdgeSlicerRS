@@ -10,6 +10,7 @@
 
 use edge_mesh::Mesh;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::hash_map::Entry;
 
 /// How far, in mm, a triangle's far corner may be from its neighbour's
 /// plane for the two to count as one face: one coordinate unit
@@ -50,39 +51,168 @@ pub fn one_face(
         && dot(normal_2, minus(off_1, second[0])).abs() <= PLANE_DISTANCE_TOLERANCE
 }
 
+/// Marks the name of a pair of triangles ([`Edges::name`]) apart from an
+/// edge's key, whose lesser corner stands here; no mesh has that many.
+const PAIR: u64 = 1 << 63;
+
+/// What the slicer has to know of a mesh's edges.
+#[derive(Default)]
+pub(crate) struct Edges {
+    /// The edges inside a flat face, by name.
+    flat: FxHashSet<u64>,
+    /// The name of an edge of more than two triangles, for each of them:
+    /// by the edge's key and the triangle.
+    paired: FxHashMap<(u64, u32), u64>,
+    /// The key of the edge each pair of `paired` is of, by its number.
+    pairs: Vec<u64>,
+}
+
+impl Edges {
+    /// What the edge `key` is called where `triangle` meets it: its key,
+    /// or where shells touch and more than two triangles share it, a name
+    /// it has for this triangle and one other alone, the one an outline
+    /// goes on in. Every pair is asked by itself whether it is flat, so a
+    /// point is left out only where the outline does go straight on.
+    #[inline]
+    pub(crate) fn name(&self, key: u64, triangle: u32) -> u64 {
+        if self.paired.is_empty() {
+            return key;
+        }
+        (self.paired.get(&(key, triangle)).copied()).unwrap_or(key)
+    }
+
+    /// The key of the edge of that name.
+    pub(crate) fn key(&self, name: u64) -> u64 {
+        match name & PAIR {
+            0 => name,
+            _ => self.pairs[(name & !PAIR) as usize],
+        }
+    }
+
+    /// The edges inside a flat face, by name.
+    pub(crate) fn flat(&self) -> &FxHashSet<u64> {
+        &self.flat
+    }
+
+    /// Whether the edge of that name lies inside a flat face.
+    #[inline]
+    pub(crate) fn is_flat(&self, name: u64) -> bool {
+        self.flat.contains(&name)
+    }
+}
+
 /// The edges whose two triangles lie in one plane, facing the same way.
-/// An edge of more than two triangles goes by its first and its last, as
-/// in the reference.
-pub(crate) fn flat_edges(mesh: &Mesh) -> FxHashSet<u64> {
+pub(crate) fn flat_edges(mesh: &Mesh) -> Edges {
     flat_edges_by(mesh, |vertex| mesh.vertices[vertex as usize].map(f64::from))
 }
 
 /// [`flat_edges`], with each corner where `corner` puts it, in mm.
-pub(crate) fn flat_edges_by(mesh: &Mesh, corner: impl Fn(u32) -> [f64; 3]) -> FxHashSet<u64> {
+pub(crate) fn flat_edges_by(mesh: &Mesh, corner: impl Fn(u32) -> [f64; 3]) -> Edges {
     let corner = &corner;
-    // The first triangle met on each edge, and its corner off the edge.
-    let mut first: FxHashMap<u64, (usize, u32)> = FxHashMap::default();
-    let mut flat = FxHashSet::default();
-    for (face, ids) in mesh.triangles.iter().enumerate() {
+    // Two triangles that share an edge, each with its corner off it.
+    let same = |one: (u32, u32), other: (u32, u32)| {
+        let [one, other] = [one, other].map(|(face, off)| {
+            let corners = mesh.triangles[face as usize].map(corner);
+            (corners, corner(off))
+        });
+        one_face(one, other)
+    };
+    // The first triangle met on each edge, with its corner off the edge,
+    // and whether a second has been met.
+    let mut first: FxHashMap<u64, ((u32, u32), bool)> = FxHashMap::default();
+    let mut edges = Edges::default();
+    let mut crowded: FxHashSet<u64> = FxHashSet::default();
+    for (face, ids) in (0u32..).zip(&mesh.triangles) {
         for side in 0..3 {
             let key = edge_key(ids[side], ids[(side + 1) % 3]);
-            let opposite = ids[(side + 2) % 3];
-            let Some(&(other, other_opposite)) = first.get(&key) else {
-                first.insert(key, (face, opposite));
-                continue;
-            };
-            let (one, two) = (mesh.triangles[other], mesh.triangles[face]);
-            if one_face(
-                (one.map(corner), corner(other_opposite)),
-                (two.map(corner), corner(opposite)),
-            ) {
-                flat.insert(key);
-            } else {
-                flat.remove(&key);
+            let this = (face, ids[(side + 2) % 3]);
+            match first.entry(key) {
+                Entry::Vacant(free) => {
+                    free.insert((this, false));
+                }
+                Entry::Occupied(mut met) => match met.get_mut() {
+                    (_, true) => {
+                        crowded.insert(key);
+                    }
+                    (other, second) => {
+                        *second = true;
+                        if same(*other, this) {
+                            edges.flat.insert(key);
+                        }
+                    }
+                },
             }
         }
     }
-    flat
+    if !crowded.is_empty() {
+        pair(mesh, &crowded, same, &mut edges);
+    }
+    edges
+}
+
+/// Shares out the triangles of each edge of `crowded`, which has more than
+/// two, in pairs that run along it opposite ways, as the reference does
+/// when it numbers the edges (TriangleMesh.cpp `its_face_edge_ids_impl`,
+/// whose number "is a unique common edge id" of two triangles and no
+/// more): the first triangle left with the first after it that runs the
+/// other way. An outline that comes in through one of them goes on in the
+/// other, and whichever they are, what the outlines enclose together is
+/// the same.
+///
+/// The reference sorts the triangles of an edge in an order of its
+/// library's own making; here they stand in the mesh's. Where as many do
+/// not run one way as the other, it pairs what is left whichever way it
+/// runs, or gives it a number to itself, and has open outlines there.
+/// Here such an edge keeps its own name for all its triangles, so any of
+/// them goes on in any other, and it is never taken for flat.
+fn pair(
+    mesh: &Mesh,
+    crowded: &FxHashSet<u64>,
+    same: impl Fn((u32, u32), (u32, u32)) -> bool,
+    edges: &mut Edges,
+) {
+    /// A triangle on an edge, with its corner off it, and which way it
+    /// runs along it.
+    type Side = ((u32, u32), bool);
+    // The edges as they are met, so that the names are the same each time.
+    let mut order: Vec<u64> = Vec::new();
+    let mut sides: FxHashMap<u64, Vec<Side>> = FxHashMap::default();
+    for (face, ids) in (0u32..).zip(&mesh.triangles) {
+        for side in 0..3 {
+            let (from, to) = (ids[side], ids[(side + 1) % 3]);
+            let key = edge_key(from, to);
+            if crowded.contains(&key) {
+                let of = sides.entry(key).or_default();
+                if of.is_empty() {
+                    order.push(key);
+                }
+                of.push(((face, ids[(side + 2) % 3]), from < to));
+            }
+        }
+    }
+    for key in order {
+        edges.flat.remove(&key);
+        let mut left = std::mem::take(sides.get_mut(&key).expect("met above"));
+        let up = left.iter().filter(|(_, up)| *up).count();
+        // A triangle of no area may run along an edge and back.
+        let twice = left.windows(2).any(|two| two[0].0.0 == two[1].0.0);
+        if twice || 2 * up != left.len() {
+            continue;
+        }
+        while !left.is_empty() {
+            let (one, up) = left.remove(0);
+            let at = (left.iter().position(|&(_, other)| other != up))
+                .expect("as many run one way as the other");
+            let (other, _) = left.remove(at);
+            let name = PAIR | edges.pairs.len() as u64;
+            edges.pairs.push(key);
+            edges.paired.insert((key, one.0), name);
+            edges.paired.insert((key, other.0), name);
+            if same(one, other) {
+                edges.flat.insert(name);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -135,9 +265,9 @@ mod tests {
         let mesh = Mesh::from_triangle_soup(cuboid([0.0; 3], [10.0, 20.0, 30.0]));
         let flat = flat_edges(&mesh);
         // Six faces, a diagonal each.
-        assert_eq!(flat.len(), 6);
+        assert_eq!(flat.flat.len(), 6);
         // Each joins two corners that differ along two axes.
-        for key in &flat {
+        for key in &flat.flat {
             let (a, b) = ((key >> 32) as usize, (key & 0xffff_ffff) as usize);
             let differing = (0..3)
                 .filter(|&axis| mesh.vertices[a][axis] != mesh.vertices[b][axis])
@@ -245,13 +375,94 @@ mod tests {
                 [[10.0, 0.0, 0.0], [10.0, 10.0, lift], [0.0, 10.0, 0.0]],
             ])
         };
-        assert_eq!(flat_edges(&fold(0.0)).len(), 1);
-        assert!(flat_edges(&fold(0.01)).is_empty());
+        assert_eq!(flat_edges(&fold(0.0)).flat.len(), 1);
+        assert!(flat_edges(&fold(0.01)).flat.is_empty());
         // Nor two triangles in one plane that face opposite ways.
         let folded_back = Mesh::from_triangle_soup([
             [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
             [[0.0, 10.0, 0.0], [10.0, 10.0, 0.0], [10.0, 0.0, 0.0]],
         ]);
-        assert!(flat_edges(&folded_back).is_empty());
+        assert!(flat_edges(&folded_back).flat.is_empty());
+    }
+
+    /// Two blocks side by side in one mesh, that touch along a whole face:
+    /// `a` from x 0 to 10, `b` from 10 to 20.
+    fn side_by_side() -> Mesh {
+        let mut soup = cuboid([0.0; 3], [10.0, 10.0, 5.0]);
+        soup.extend(cuboid([10.0, 0.0, 0.0], [20.0, 10.0, 5.0]));
+        Mesh::from_triangle_soup(soup)
+    }
+
+    #[test]
+    fn an_edge_of_four_triangles_has_a_name_for_each_two() {
+        let mesh = side_by_side();
+        let edges = flat_edges(&mesh);
+        let at = |v: u32| mesh.vertices[v as usize];
+        let mut upright = 0;
+        let mut of: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
+        for (face, ids) in (0u32..).zip(&mesh.triangles) {
+            for side in 0..3 {
+                let key = edge_key(ids[side], ids[(side + 1) % 3]);
+                let name = edges.name(key, face);
+                assert_eq!(edges.key(name), key);
+                of.entry(name).or_default().push(face);
+                let [low, high] = [at((key >> 32) as u32), at(key as u32)];
+                let shared = low[0] == 10.0 && high[0] == 10.0;
+                assert_eq!(name != key, shared, "{low:?} {high:?}");
+                upright += usize::from(shared && low[2] != high[2] && low[1] == high[1]);
+            }
+        }
+        // Two upright edges of the face they share, four triangles each.
+        assert_eq!(upright, 8);
+        // Every name is of two triangles, that run along it opposite ways,
+        // and is flat if those two are one face.
+        for (name, faces) in of {
+            let [one, other] = faces[..] else {
+                panic!("{} triangles by one name", faces.len());
+            };
+            let key = edges.key(name);
+            let runs_up = |face: u32| {
+                let ids = mesh.triangles[face as usize];
+                (0..3).any(|side| {
+                    let (from, to) = (ids[side], ids[(side + 1) % 3]);
+                    from < to && edge_key(from, to) == key
+                })
+            };
+            assert_ne!(runs_up(one), runs_up(other));
+            let normal = |face: u32| {
+                let [a, b, c] = mesh.triangle(face as usize);
+                let (u, v) = (
+                    [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                    [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+                );
+                [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ]
+                .map(|n| n.partial_cmp(&0.0))
+            };
+            assert_eq!(edges.is_flat(name), normal(one) == normal(other));
+        }
+    }
+
+    #[test]
+    fn an_edge_that_cannot_be_paired_keeps_its_points() {
+        // A wall of no thickness stands on the edge between the two halves
+        // of a face: three triangles, that do not run as many each way.
+        let mut soup = cuboid([0.0; 3], [10.0, 10.0, 5.0]);
+        soup.push([[0.0, 0.0, 0.0], [10.0, 0.0, 5.0], [5.0, -5.0, 2.0]]);
+        let mesh = Mesh::from_triangle_soup(soup);
+        let whole = flat_edges(&Mesh::from_triangle_soup(cuboid(
+            [0.0; 3],
+            [10.0, 10.0, 5.0],
+        )));
+        let edges = flat_edges(&mesh);
+        assert!(edges.paired.is_empty());
+        // One diagonal fewer is flat: the one the wall stands on.
+        assert_eq!(edges.flat.len(), whole.flat.len() - 1);
+        let layer = &crate::slice(&mesh, &[1.0])[0];
+        let area: f64 = layer.polygons.iter().map(|p| p.signed_area_mm2()).sum();
+        assert!((area - 100.0).abs() < 1e-9, "{area}");
     }
 }
