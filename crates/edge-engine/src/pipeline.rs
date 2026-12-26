@@ -11320,7 +11320,11 @@ impl Sliced {
             print.own_heights = self.states_heights();
             print.line_heights = line_heights;
             print.own_layers.clone_from(&self.own_layers);
-            print.over_raft = over_raft(&|raft| raft.group == 0);
+            // And of an object that has but its layers for itself, which is
+            // a group of its own though it is laid by the plate's settings.
+            print.over_raft = over_raft(&|raft| {
+                raft.group == 0 || (raft.keys.iter()).any(|key| self.regions.own(*key).is_none())
+            });
             for (key, value) in &mut print.config {
                 if let Some(own) = self.own_temperatures.get(key) {
                     value.clone_from(own);
