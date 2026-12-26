@@ -93,7 +93,9 @@ fn pick(
         "model" => {
             let mut dialog = dialog.add_filter(
                 "Models",
-                &["3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf"],
+                &[
+                    "3mf", "stl", "obj", "step", "stp", "glb", "gltf", "amf", "gcode",
+                ],
             );
             // Where the file was, when it is one to be read again.
             let was = suggested.map(std::path::PathBuf::from);
@@ -261,7 +263,7 @@ fn close_window(window: tauri::Window, session: tauri::State<'_, Arc<Session>>) 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let serving = args.iter().position(|arg| arg == "--serve");
-    // `edge-desktop model.3mf` opens that model.
+    // `edge-desktop model.3mf` opens that model, or a G-code file.
     let model = match serving {
         None => args.get(1).filter(|arg| !arg.starts_with('-')),
         Some(_) => None,

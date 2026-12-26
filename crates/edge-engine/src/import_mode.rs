@@ -20,7 +20,7 @@ pub struct MadeFit {
 /// Whether a setting runs a program, writes outside the folder a file is
 /// saved in or goes to another machine, which a file from elsewhere may not
 /// set (UntrustedInput.cpp `find_untrusted_settings`).
-fn untrusted(key: &str, value: &str) -> bool {
+pub(super) fn untrusted(key: &str, value: &str) -> bool {
     let empty = |c: char| c.is_whitespace() || matches!(c, '"' | ';' | ',');
     let value = value.trim_matches(empty);
     if value.is_empty() {

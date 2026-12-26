@@ -103,7 +103,7 @@ calls are listed in section 7.
 | The slice button always ends in Preview, cancelled or not | `Plater::priv::on_action_slice_plate` l.19328, `on_action_slice_all` l.19361 | **added** |
 | Tab on the canvas switches between Prepare and Preview | `GLCanvas3D::on_key` l.5729 (`EVT_GLCANVAS_TAB`), KBShortcutsDialog "Switch between Prepare/Preview" | **added**: while the stage has the keys (it was clicked); elsewhere Tab moves focus as usual |
 | Leaving Prepare disables undo and redo in the title bar | `init_tabpanel` page-changed handler | **added**: undo and redo are Prepare's (section 13); in Preview and Device their buttons are not shown and their keys do nothing |
-| In a G-code-only or exported-file session Prepare is refused with a warning | `MainFrame::preview_only_hint` | **not yet**: G-code files are not opened |
+| In a G-code-only or exported-file session Prepare is refused with a warning | `MainFrame::preview_only_hint` | **added**: the question, "Yes" closing the file for a new project (section 3, "A G-code file") |
 | Entering and leaving Device tells the device web view "active" / "inactive"; entering Home refreshes it | `init_tabpanel` page-changed handler | **differs**: the printer's page is a frame (section 4) that is first pointed at the printer when Device is looked at, and then left as it is; there is nothing to tell it |
 | Right of the tabs: the slice button with its menu, and the print button with its menu | `MainFrame::create_side_tools` l.2482 | **added**: see section 2, "Slice and export" |
 | The menu bar: on macOS the system's, at the top of the screen; on Windows and Linux a dropdown in the custom title bar ("File", "Edit", "View", "Preferences", "Help", calibration's menu) | `init_menubar_as_editor` l.3385, `BBLTopbar` | **added** (fifteenth pass): the system's own in the window, on every system; in a browser (`--serve`) a slim bar of the page's over the strip and the tab bar. Section 17 |
@@ -288,6 +288,26 @@ does with each option.
 | "Auto slice after changes", with its delay in seconds | Preferences.cpp l.2891; Plater.cpp `schedule_auto_reslice_if_needed` l.17740 | **added** (`auto-slice.js`; off until asked for): while Preview is shown, the plate shown is sliced again when something it is sliced with has changed (`changed` in the strip's lines counts that), changes within the delay making one slice; a slice still running is given up first. **better**: a pause or a filament change set on the layer slider, and Undo, count as changes too; the C++ goes by the settings alone |
 | "Dim lower layers in the G-code preview", "Dimmed layer brightness" | Preferences.cpp l.2656 | **added** in 3D (section 10) |
 | "Export Toolpaths as OBJ" | MainFrame.cpp l.4417 | **not yet** |
+
+### A G-code file
+
+Read in Plater.cpp (`load_gcode` l.25465, `load_files` l.16818 and l.26490),
+Config.cpp (`load_from_gcode_file` l.1828) and MainFrame.cpp
+(`preview_only_hint` l.2499, `get_enable_slice_status` l.3134,
+`get_enable_print_status` l.3240).
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| A `.gcode` file is opened to be looked at: by name at the start, by "Open Project", or dropped on the window (one alone: "Only one G-code file can be opened at the same time.", "G-code files cannot be loaded with models together!", titled "G-code loading") | `load_gcode`, `load_files` | **added** (`src/api/gcode_file.rs`), a project of its own. Opened again it is shown, not read twice |
+| A sliced file (`.gcode.3mf`) that holds no objects, only what was sliced: the same, on the first plate with something in it, each plate with its own G-code | `load_files`, `using_exported_file` | **added**; its pictures are not shown |
+| Its settings are read from the block at its end and stand in for the presets: bed, filaments, colours, prices. Only what a file from elsewhere may set: no scripts, no other machine | `load_from_gcode_file` (80 settings at least, and a first line of EdgeSlicer, OrcaSlicer or Snapmaker), `UntrustedInput.cpp` | **added**; the block is enough, whichever slicer wrote it. **differs**: a file without one is shown too, on the chosen printer's bed, and it is said that what it takes and costs is not worked out |
+| "The selected file:" … "does not exist." / "does not contain valid G-code." | `load_gcode` | **added**, in the status line |
+| "Preview only mode: The loaded file contains G-code only, cannot enter the Prepare page." | `show_preview_only_hint` | **added**, in the status line |
+| Prepare: "… will be closed before creating a new model. Do you want to continue?" (Yes, No) | `preview_only_hint` | **added** |
+| Preview: every view, slider, figure and the G-code window as for a slice; the times are worked out anew from the moves; what it costs by the prices in the file alone | `reload_print` | **added** |
+| Off: slicing, saving, the items added at a layer, "Supported overhangs" and "Unsupported overhangs" | l.2660, l.3134, IMSlider.cpp l.266, GCodeViewer.cpp l.97 | **added** |
+| "Export G-code file" writes it again as it is | `get_enable_print_status` | **added** |
+| "Print" / "Send": a file opened can be sent to the printer | `send_gcode` | **not yet**: export it and upload it on the printer's page |
 
 ## 4. Device
 
@@ -5000,7 +5020,7 @@ its tooltip "not yet: …" saying what it waits for.
 | | Export ▸ "Export plate sliced file..." | Ctrl+G | built (twentieth pass, section 15, "The sliced file"); on when the plate shown is sliced and its G-code written (`can_export_gcode`) |
 | | Export ▸ "Export all plate sliced file..." | | built; on when every plate that holds something is sliced (`can_export_all_gcode`) |
 | | Export ▸ "Send plate to Bambu Connect", "Send all plates to Bambu Connect" | | built: shown for a Bambu Lab printer alone (vendor "BBL", or a project's own settings naming a "Bambu Lab" model), as `show_bambu_connect_menu_items`; on when the plate (all plates) is sliced (`can_send_to_bambu_connect`). Writes exactly what "Export plate sliced file" writes (Application `BambuStudio-2.4.9.0` as for every sliced file) with `print_compatible_printers` filled (`fill_print_compatible_printers_for_export`: the printer's system preset where the list is empty), into `<system temp>/EdgeSlicerRS/bambu-connect/<name>.gcode.3mf` (files older than three days cleared), then the URL `bambu-connect://import-file?path=<encodeURIComponent(path)>&name=<encodeURIComponent(name)>&version=1.0.0`, opened by the window alone (`hand_off`). The reference's checks and words: "Slice the plate first, then send it to Bambu Connect." / "Slice all plates first, then send them to Bambu Connect.", Bambu Connect installed first ("Bambu Connect is not installed. ..." with "Open Bambu Connect page" / "Close"), "Bambu Connect could not be opened. ...", "Sent \"%1%\" to Bambu Connect. Choose the printer and start the print there.". **differs**: macOS detection reads `/Applications/Bambu Connect.app` and `~/Applications/Bambu Connect.app` `Info.plist` for the scheme rather than asking NSWorkspace (no AppKit here; found the installed one on this Mac); the folder is `EdgeSlicerRS/` not `EdgeSlicer/`; in a browser the URL and the file are shown, nothing is opened |
-| | Export ▸ "Export G-code..." | | wired: the print button's "Export G-code file" (section 2); on when the plate shown is sliced and its G-code written |
+| | Export ▸ "Export G-code..." | | wired: the print button's "Export G-code file" (section 2); on when the plate shown is sliced and its G-code written, and for a G-code file opened |
 | | Export ▸ "Export Preset Bundle..." | | wired (sixteenth pass): "Export Preset Bundle", the reference's five kinds ("Printer config bundle(.orca_printer)" and its note, "Filament bundle(.orca_filament)", "Printer presets(.zip)", "Filament presets(.zip)", "Process presets(.zip)"), the presets of the kind each ticked, "Export", then a folder; a zip already there is asked about in the reference's words; "Export successful" with the files written (`presetExport()`, `preset_export`) |
 | | "Preferences", "Themes...", "Costs..." (Windows, Linux) | Ctrl+P | as in the application menu |
 | | "Quit" (Windows, Linux) | Ctrl+Q | as above |

@@ -842,12 +842,13 @@
         });
         if (view.id === 0) {
           // Before the moves are in, the features the slice is known to have.
+          const hanging = (blank) => (summary.file ? [] : overhangs(blank));
           const features = index ? index.features.map((feature) => T.FEATURES[feature]) : summary.roles.map((name) => T.FEATURES.find(([known]) => known === name) || [name, [255, 255, 255]]);
-          if (!index || index.source !== 'gcode') return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...overhangs(), ...options()];
+          if (!index || index.source !== 'gcode') return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...hanging(), ...options()];
           const figures = this.lineFigures(index);
           const names = el('tr', {}, el('th', { textContent: t('Line Type') }), ...(index.pace ? [el('th', { textContent: t('Time') }), el('th', { textContent: '%' })] : []),
             el('th', { textContent: t('Usage'), colSpan: 2 }), el('th', { ariaLabel: t('Display'), title: t('Display') }));
-          return [names, ...index.features.map((feature) => toggle(kept.hidden, T.FEATURES[feature][0], t(T.FEATURES[feature][0]), css(T.FEATURES[feature][1]), false, figures.feature(feature))), ...overhangs(index.pace ? 4 : 2), ...options(null, figures.option)];
+          return [names, ...index.features.map((feature) => toggle(kept.hidden, T.FEATURES[feature][0], t(T.FEATURES[feature][0]), css(T.FEATURES[feature][1]), false, figures.feature(feature))), ...hanging(index.pace ? 4 : 2), ...options(null, figures.option)];
         }
         if (view.id === 1) {
           const filaments = index ? index.filaments : summary.filaments;
@@ -1350,7 +1351,7 @@
             dim: this.dimmed(range),
           });
           const overhangs = T.OVERHANGS.map((kind) => this.prefs[kind.pref]);
-          if (view.id === 0 && overhangs.includes(true)) {
+          if (view.id === 0 && overhangs.includes(true) && !this.print.path.index.file) {
             if (this.print.overhangs) this.print.overhangs.draw(M.chain(frame.projection, frame.view, M.translation(...origin)), range.low, range.high, overhangs);
             else this.loadOverhangs(this.print);
           }

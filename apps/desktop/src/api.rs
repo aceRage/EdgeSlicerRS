@@ -27,6 +27,7 @@ mod export;
 mod filaments;
 mod file_colours;
 mod flushing;
+mod gcode_file;
 mod gcode_pictures;
 mod image_fill;
 mod layout;
@@ -200,6 +201,9 @@ struct Project {
     work: Option<Arc<Work>>,
     /// The plates sliced, by number; 0 for a file without plates.
     results: BTreeMap<u32, Arc<Done>>,
+    /// Of a G-code file opened to be looked at ([`gcode_file`]): what it
+    /// holds of each plate, 0 for a bare `.gcode`; empty for any other.
+    printed: BTreeMap<u32, Arc<gcode_file::Printed>>,
     /// Why a plate's slice failed, for the plates that did.
     failures: BTreeMap<u32, String>,
     /// What stands on each plate looked at, seen from above.
@@ -674,6 +678,7 @@ impl Project {
             changed: 0,
             work: None,
             results: BTreeMap::new(),
+            printed: BTreeMap::new(),
             failures: BTreeMap::new(),
             footprints: HashMap::new(),
             remembered: None,
@@ -714,6 +719,20 @@ impl Project {
         self.file
             .as_ref()
             .is_none_or(|file| file.model.objects().is_empty() && file.plates.is_empty())
+            && !self.preview_only()
+    }
+
+    /// A G-code file, or a sliced file without objects: there is nothing
+    /// to prepare in it (Plater.hpp `only_gcode_mode`,
+    /// `using_exported_file`).
+    fn preview_only(&self) -> bool {
+        !self.printed.is_empty()
+    }
+
+    /// Whether there is something in Preview of a plate.
+    fn has_print(&self, plate: Option<u32>) -> bool {
+        let plate = slot(plate);
+        self.results.contains_key(&plate) || self.printed.contains_key(&plate)
     }
 
     fn slicing(&self) -> bool {
@@ -726,7 +745,7 @@ impl Project {
     fn sliceable(&self) -> Vec<Option<u32>> {
         match &self.file {
             None => Vec::new(),
-            Some(_) if self.empty() => Vec::new(),
+            Some(_) if self.empty() || self.preview_only() => Vec::new(),
             Some(file) if file.plates.is_empty() => vec![None],
             Some(file) => file
                 .plates
@@ -817,6 +836,7 @@ impl Project {
             "path": self.file.as_ref().and_then(|file| file.path.as_deref()).map(shown),
             "dirty": self.dirty(),
             "empty": self.empty(),
+            "preview_only": self.preview_only(),
             "plate": self.plate,
             "tab": self.tab,
             // Counts the edits to its model, for what is drawn of it.
@@ -852,7 +872,7 @@ impl Project {
                             "name": plate.name,
                             "filaments": plate.filaments,
                             "objects": plate.objects,
-                            "sliced": self.results.contains_key(&plate.id),
+                            "sliced": self.has_print(Some(plate.id)),
                             "failed": self.failures.get(&plate.id),
                             "locked": held.is_some_and(|held| held.locked()),
                             // What it sets for itself ("Customize current
@@ -874,7 +894,7 @@ impl Project {
                 .map(|name| name.to_string_lossy()),
             "plates": plates,
             // A file without plates is sliced whole, under plate 0.
-            "sliced": self.results.contains_key(&slot(self.plate)),
+            "sliced": self.has_print(self.plate),
             "failed": self.failures.get(&slot(self.plate)),
             "has_settings": settings.is_some(),
             // The filaments all of it prints in, by number from 1.
@@ -1556,7 +1576,10 @@ impl Session {
                 Ok(status_of(&state.projects[state.target(args)?]))
             }
             "summary" => {
-                let (done, plate) = self.done(args)?;
+                let (done, plate) = match self.shown(args)? {
+                    (scene::Shown::Sliced(done), plate) => (done, plate),
+                    (scene::Shown::File(printed), plate) => return Ok(printed.summary(plate)),
+                };
                 let vibrates = prefs::on(&lock(&self.state).store.data.prefs, prefs::VIBRATES);
                 Ok(summary(&done, plate, vibrates))
             }
@@ -1565,7 +1588,16 @@ impl Session {
                 layer(&self.done(args)?.0.sliced, index)
             }
             "export" => {
-                let (done, plate) = self.done(args)?;
+                let (done, plate) = match self.shown(args)? {
+                    (scene::Shown::Sliced(done), plate) => (done, plate),
+                    // A file opened is written again as it is.
+                    (scene::Shown::File(printed), _) => {
+                        let path = Path::new(needed(args, "path")?);
+                        menu::write_whole(path, &printed.text)?;
+                        let bytes = printed.text.len();
+                        return Ok(json!({ "path": shown(path), "bytes": bytes, "notes": [] }));
+                    }
+                };
                 let (text, notes) = gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
                 let path = Path::new(needed(args, "path")?);
                 // Whole or not at all.
@@ -1753,6 +1785,9 @@ impl Session {
     /// untouched project takes the file itself; otherwise it goes in a new
     /// project next to the one shown, unless the window is full.
     fn project_open(&self, path: &Path, args: &Value) -> Result<Value, String> {
+        if gcode_file::is_gcode(path) {
+            return self.gcode_open(path);
+        }
         // Before the file is read, which may take a while, and again after.
         let place = |state: &mut State| -> Option<Value> {
             if let Some(id) = state.holding(path) {
@@ -1780,6 +1815,10 @@ impl Session {
         };
         let notice = brought.notice.take();
         let (model, changed) = brought.opened()?;
+        let printed = self.gcode_within(path, &model)?;
+        if !printed.is_empty() {
+            return self.gcode_place(path, model, printed);
+        }
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
@@ -2348,6 +2387,26 @@ impl Session {
             "height": height,
             "objects": objects,
         }))
+    }
+
+    /// What Preview shows of a project's plate, the one named or the one it
+    /// is on: its slice, or what the file opened holds of it.
+    fn shown(&self, args: &Value) -> Result<(scene::Shown, Option<u32>), String> {
+        {
+            let state = lock(&self.state);
+            let project = &state.projects[state.target(args)?];
+            if project.preview_only() {
+                let plate = match args.get("plate").and_then(Value::as_u64) {
+                    Some(plate) => u32::try_from(plate).ok(),
+                    None => project.plate,
+                };
+                return (project.printed.get(&slot(plate)).cloned())
+                    .map(|printed| (scene::Shown::File(printed), plate))
+                    .ok_or_else(|| "the file holds nothing of this plate".into());
+            }
+        }
+        let (done, plate) = self.done(args)?;
+        Ok((scene::Shown::Sliced(done), plate))
     }
 
     /// The slice of a project's plate: the plate named, else the one it

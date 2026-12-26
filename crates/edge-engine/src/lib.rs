@@ -125,6 +125,7 @@ pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use bed_marks::{BedMarks, bed_marks};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
+pub use edge_3mf::plate_gcodes;
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
@@ -167,6 +168,7 @@ pub use model::image_fill::{
 };
 pub use model::import_mode::MadeFit;
 pub use model::measure;
+pub use model::printed::settings_in;
 pub use model::sculpted;
 pub use model::textured;
 pub use model::{

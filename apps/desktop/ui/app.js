@@ -1147,6 +1147,10 @@ function showTabs() {
 // as the reference does.
 async function selectTab(tab) {
   if (tab === state.tab) return;
+  if (tab === 'prepare' && state.project && state.project.preview_only) {
+    await leavePreview(state.project);
+    return;
+  }
   // A tool works on the parts, so it ends with Prepare, as the reference
   // resets its gizmos.
   const { editor } = window.EdgeGL;
@@ -1166,6 +1170,17 @@ async function selectTab(tab) {
   await showStage({ entering: true });
 }
 
+// There is nothing to prepare in a G-code file: asked for all the same, the
+// file is closed for a new project (MainFrame.cpp `preview_only_hint`).
+async function leavePreview(project) {
+  const text = `${project.file || project.name} ${t('will be closed before creating a new model. Do you want to continue?')}`;
+  if (!(await confirmBox(t('Warning'), text, t('Yes'), t('No')))) return;
+  if (!(await closeProject(project.id))) return;
+  // The last one closed leaves an empty one in its place.
+  if (state.project && !state.project.empty) await newProject();
+  if (state.tab !== 'prepare') await selectTab('prepare');
+}
+
 for (const tab of document.querySelectorAll('#tabs [role="tab"]')) {
   tab.addEventListener('click', () => attempt(() => selectTab(tab.dataset.tab)));
 }
@@ -1173,7 +1188,7 @@ for (const tab of document.querySelectorAll('#tabs [role="tab"]')) {
 // ---- slicing ----
 
 const sliceable = (project) => {
-  if (!project || project.empty) return [];
+  if (!project || project.empty || project.preview_only) return [];
   if (!project.plates.length) return [0];
   return project.plates.filter((plate) => plate.filaments.length).map((plate) => plate.id);
 };
@@ -1221,7 +1236,7 @@ function showButtons() {
   const failed = summary && 'error' in summary.summary.gcode;
   // The print button: "Print" (send to the printer's host, hosts.js) or
   // "Export G-code file", whichever was picked from its menu.
-  const action = typeof printAction === 'function' ? printAction() : 'export';
+  const action = shownAction();
   const sending = action === 'send';
   // "Export all sliced file": every plate that holds something sliced
   // (`can_export_all_gcode`).
@@ -1230,7 +1245,13 @@ function showButtons() {
   $('export').textContent = t(PRINT_ACTIONS[action] || 'Export G-code file');
   $('export').disabled = !ready;
   $('export').title = sending && hostsState.info ? `Send the plate to ${hostsState.info.printer}` : '';
-  $('export-more').disabled = !project;
+  $('export-more').disabled = !project || project.preview_only;
+}
+
+// What the print button does: a G-code file opened is only written again.
+function shownAction() {
+  if (state.project && state.project.preview_only) return 'export';
+  return typeof printAction === 'function' ? printAction() : 'export';
 }
 
 // Slices the plate shown, or every plate not sliced yet, and goes to
@@ -1264,7 +1285,7 @@ $('slice-more').addEventListener('click', (event) => {
 $('cancel').addEventListener('click', () => call('cancel', { project: activeId() }).catch(() => {}));
 
 $('export').addEventListener('click', () => attempt(async () => {
-  const action = typeof printAction === 'function' ? printAction() : 'export';
+  const action = shownAction();
   if (action === 'send') {
     await openSend();
     return;
@@ -1596,6 +1617,10 @@ async function openProject(path = null) {
   if (state.tab === 'device') state.tab = 'prepare';
   state.project = null;
   await applyListing(listing);
+  if (listing.preview_only) {
+    say(t('Preview only mode:\nThe loaded file contains G-code only, cannot enter the Prepare page.'));
+    return;
+  }
   if (!listing.already) {
     await window.ColorPattern.check();
     await FileColours.check();
@@ -2253,7 +2278,7 @@ $('vslider').addEventListener('contextmenu', (event) => {
 // offers, asked for each slice shown; the 3D view draws them on the slider.
 async function loadCodes() {
   const project = state.project;
-  if (!project || !stage3d.active) return;
+  if (!project || !stage3d.active || project.preview_only) return;
   const codes = await call('layer_codes', { project: project.id, plate: project.plate ?? undefined });
   here().codes = codes;
   stage3d.setCodes(codes);

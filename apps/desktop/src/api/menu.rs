@@ -98,6 +98,8 @@ pub enum When {
     Idle,
     /// It has unsaved changes and is not slicing (`can_save`).
     Dirty,
+    /// It is not a G-code file only looked at (`can_save_as`).
+    Savable,
     /// It has objects (`can_export_model`).
     Objects,
     /// Prepare, a project with objects (`can_select`, `can_delete_all`).
@@ -120,6 +122,8 @@ pub enum When {
     /// The plate shown is sliced and its G-code was written
     /// (`can_export_gcode`).
     Gcode,
+    /// The same, or a G-code file is looked at, which can be written again.
+    Written,
     /// Every plate that holds something is sliced and its G-code written
     /// (`can_export_all_gcode`).
     AllGcode,
@@ -390,7 +394,7 @@ static EXPORT: &[Node] = &[
         "export.gcode",
         "Export G-code",
         "Export current plate as G-code",
-        When::Gcode,
+        When::Written,
     )
     .dots()),
     I(item(
@@ -444,7 +448,7 @@ static FILE: &[Node] = &[
         "file.save_as",
         "Save Project as",
         "Save current project as",
-        When::Always,
+        When::Savable,
     )
     .dots()
     .key(command_shift("S"))),
@@ -1103,6 +1107,8 @@ pub struct SessionState {
     pub undo: Option<String>,
     pub redo: Option<String>,
     pub gcode: bool,
+    /// A G-code file is looked at.
+    pub file: bool,
     pub all_gcode: bool,
     pub recent: Vec<(String, bool)>,
     pub projects: Vec<(u32, String)>,
@@ -1124,6 +1130,7 @@ pub fn enabled(item: &Item, page: &PageState, session: &SessionState) -> bool {
         When::Always => true,
         When::Idle => !session.slicing,
         When::Dirty => session.dirty && !session.slicing,
+        When::Savable => !session.file,
         When::Objects => session.objects,
         When::PrepareObjects => prepare && session.objects,
         When::Selected => prepare && page.selected,
@@ -1135,6 +1142,7 @@ pub fn enabled(item: &Item, page: &PageState, session: &SessionState) -> bool {
         When::Prepare => prepare,
         When::Preview => page.tab == "preview",
         When::Gcode => plater && session.gcode && !session.slicing,
+        When::Written => plater && (session.gcode || session.file) && !session.slicing,
         When::AllGcode => plater && session.all_gcode && !session.slicing,
         When::BambuGcode => session.bambu && plater && session.gcode && !session.slicing,
         When::BambuAllGcode => session.bambu && plater && session.all_gcode && !session.slicing,
@@ -1695,6 +1703,7 @@ impl Session {
             undo: name("undo"),
             redo: name("redo"),
             gcode,
+            file: project.preview_only(),
             all_gcode,
             recent: state
                 .store

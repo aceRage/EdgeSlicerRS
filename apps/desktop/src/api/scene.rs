@@ -253,21 +253,50 @@ pub const GCODE_LINES_AT_ONCE: usize = 2048;
 /// cut to 52 and given "..." (GCodeViewer.cpp `GCodeWindow::render`).
 const LINE_SHOWN: usize = 55;
 
+/// What Preview is drawn from: a slice made here, or a G-code file opened.
+pub(super) enum Shown {
+    Sliced(Arc<Done>),
+    File(Arc<super::gcode_file::Printed>),
+}
+
+impl Shown {
+    fn gcode(&self) -> Result<&[u8], String> {
+        match self {
+            Shown::Sliced(done) => (done.gcode.as_ref())
+                .map(|gcode| &gcode.text[..])
+                .map_err(String::clone),
+            Shown::File(printed) => Ok(&printed.text),
+        }
+    }
+}
+
 fn paths_of(done: &Done) -> Paths {
     let (source, path) = match &done.gcode {
         Ok(gcode) => ("gcode", edge_engine::read_toolpath(&gcode.text)),
         Err(_) => ("lines", done.sliced.toolpath_of_lines()),
     };
+    // How long the layers take and how the moves are made; nothing where
+    // the printer's firmware is not known.
+    let settings = &done.sliced.settings;
+    let text = done.gcode.as_ref().ok().map(|gcode| &gcode.text[..]);
+    let pace = text.and_then(|text| edge_engine::pace(text, &path, settings));
+    paths_from(source, path, pace, text, settings)
+}
+
+/// A print's moves, made ready for the page, with the G-code they were read
+/// from.
+pub(super) fn paths_from(
+    source: &str,
+    path: Toolpath,
+    pace: Option<edge_engine::Pace>,
+    text: Option<&[u8]>,
+    settings: &Settings,
+) -> Paths {
     let mut records = Vec::with_capacity(path.moves.len() * MOVE_SIZE);
     for step in &path.moves {
         move_bytes(&mut records, step);
     }
     let mut index = index_of(source, &path);
-    // How long the layers take and how the moves are made; nothing where
-    // the printer's firmware is not known.
-    let settings = &done.sliced.settings;
-    let pace = (done.gcode.as_ref().ok())
-        .and_then(|gcode| edge_engine::pace(&gcode.text, &path, settings));
     let mut paces = Vec::new();
     if let Some(pace) = &pace {
         paces.reserve_exact(pace.made.len() * PACE_SIZE);
@@ -277,9 +306,8 @@ fn paths_of(done: &Done) -> Paths {
     }
     index["pace"] = json!(pace.map(|pace| pace_json(&pace)));
     index["fed"] = fed_json(&path.fed, settings);
-    let line_ends: Vec<usize> = match &done.gcode {
-        Ok(gcode) => {
-            let text = &gcode.text;
+    let line_ends: Vec<usize> = match text {
+        Some(text) => {
             let mut ends: Vec<usize> = text
                 .iter()
                 .enumerate()
@@ -291,7 +319,7 @@ fn paths_of(done: &Done) -> Paths {
             }
             ends
         }
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     index["gcode_lines"] = json!(line_ends.len());
     Paths {
@@ -517,7 +545,11 @@ impl Session {
     }
 
     /// A sliced plate as moves, worked out once.
-    fn paths(&self, done: &Arc<Done>) -> Arc<Paths> {
+    fn paths(&self, shown: &Shown) -> Arc<Paths> {
+        let done = match shown {
+            Shown::Sliced(done) => done,
+            Shown::File(printed) => return printed.paths.clone(),
+        };
         let key = Arc::as_ptr(done) as usize;
         if let Some((held, paths)) = lock(&self.scene.paths).get(&key)
             && held.upgrade().is_some_and(|held| Arc::ptr_eq(&held, done))
@@ -910,14 +942,16 @@ impl Session {
 
     /// What `toolpath_moves` will give for a sliced plate.
     fn toolpath(&self, args: &Value) -> Result<Value, String> {
-        let (done, plate) = self.done(args)?;
+        let (shown, plate) = self.shown(args)?;
         let run = {
             let state = lock(&self.state);
             state.projects[state.target(args)?].run
         };
-        let mut index = self.paths(&done).index.clone();
+        let mut index = self.paths(&shown).index.clone();
         index["plate"] = json!(plate);
         index["run"] = json!(run);
+        // A file opened: what hangs over in it is not known.
+        index["file"] = json!(matches!(shown, Shown::File(_)));
         Ok(index)
     }
 
@@ -925,9 +959,9 @@ impl Session {
     /// `from` (counting from 1) on, `count` of them, at most
     /// [`GCODE_LINES_AT_ONCE`], each as the window shows it.
     fn gcode_lines(&self, args: &Value) -> Result<Value, String> {
-        let (done, _) = self.done(args)?;
-        let paths = self.paths(&done);
-        let gcode = done.gcode.as_ref().map_err(String::clone)?;
+        let (shown, _) = self.shown(args)?;
+        let paths = self.paths(&shown);
+        let gcode = shown.gcode()?;
         let total = paths.line_ends.len();
         let from = (super::whole(args, "from")? as usize).max(1);
         if from > total + 1 {
@@ -943,7 +977,7 @@ impl Session {
                 } else {
                     paths.line_ends[line - 2]
                 };
-                shown_line(&gcode.text[start..paths.line_ends[line - 1]])
+                shown_line(&gcode[start..paths.line_ends[line - 1]])
             })
             .collect();
         Ok(json!({ "total": total, "from": from, "lines": lines }))
@@ -1004,8 +1038,8 @@ impl Session {
                 std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
             }
             "toolpath_moves" => {
-                let (done, _) = self.done(args)?;
-                let paths = self.paths(&done);
+                let (shown, _) = self.shown(args)?;
+                let paths = self.paths(&shown);
                 let total = paths.records.len() / MOVE_SIZE;
                 let from = super::whole(args, "from")? as usize;
                 if from > total {
@@ -1017,8 +1051,8 @@ impl Session {
                 Ok(moves_bytes(&paths.records, from, count))
             }
             "toolpath_lines" => {
-                let (done, _) = self.done(args)?;
-                let paths = self.paths(&done);
+                let (shown, _) = self.shown(args)?;
+                let paths = self.paths(&shown);
                 let total = paths.lines.len();
                 let from = super::whole(args, "from")? as usize;
                 if from > total {
@@ -1030,8 +1064,8 @@ impl Session {
                 Ok(lines_bytes(&paths.lines, from, count))
             }
             "toolpath_paces" => {
-                let (done, _) = self.done(args)?;
-                let paths = self.paths(&done);
+                let (shown, _) = self.shown(args)?;
+                let paths = self.paths(&shown);
                 let total = paths.paces.len() / PACE_SIZE;
                 let from = super::whole(args, "from")? as usize;
                 if from > total {
@@ -1045,7 +1079,7 @@ impl Session {
             }
             "toolpath_overhangs" => {
                 let (done, _) = self.done(args)?;
-                let paths = self.paths(&done);
+                let paths = self.paths(&Shown::Sliced(done.clone()));
                 Ok(overhangs_bytes(&done.sliced.overhangs(&paths.places)))
             }
             other => Err(format!("there is no call named {other}")),

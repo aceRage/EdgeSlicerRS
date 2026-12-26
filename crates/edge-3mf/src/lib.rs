@@ -63,7 +63,7 @@ pub use recipe::{
 };
 pub use sliced::{
     ObjectBox, Pictures, PlateBoxes, SliceFilament, SliceInfo, SliceNozzle, SlicedFile,
-    SlicedPlate, gcode_md5,
+    SlicedPlate, gcode_md5, plate_gcodes,
 };
 pub use svg::SvgVolume;
 pub use text::{

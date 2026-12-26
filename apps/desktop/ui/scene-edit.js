@@ -453,7 +453,9 @@
     // holds one message, and the next file's would take its place.
     async takeFiles(paths) {
       const { say } = this.host;
-      if (this.taking || !this.editing() || document.querySelector('dialog[open]')) return;
+      if (this.taking || document.querySelector('dialog[open]')) return;
+      if (await this.takeGcode(paths)) return;
+      if (!this.editing()) return;
       this.taking = true;
       try {
         const name = (path) => path.split(/[\\/]/).pop();
@@ -474,6 +476,24 @@
       } finally {
         this.taking = false;
       }
+    },
+
+    // G-code dropped, on Preview too (Plater.cpp `load_files`): one file,
+    // and nothing with it. Over a file only looked at, a project dropped is
+    // opened as well, and models have nowhere to go. Whether that was all.
+    async takeGcode(paths) {
+      const gcode = paths.filter((path) => /\.gcode$/i.test(path));
+      const looking = this.host.project()?.preview_only;
+      const projects = looking ? paths.filter((path) => /\.3mf$/i.test(path)) : [];
+      if (!gcode.length && !looking) return false;
+      const tell = async (text) => { await confirmBox(t('G-code loading'), text, t('OK'), ''); return true; };
+      if (gcode.length && gcode.length < paths.length) return tell(t('G-code files cannot be loaded with models together!'));
+      if (gcode.length > 1) return tell(t('Only one G-code file can be opened at the same time.'));
+      const [file] = [...gcode, ...projects];
+      if (!file) return tell(t('Preview only mode:\nThe loaded file contains G-code only, cannot enter the Prepare page.'));
+      this.taking = true;
+      try { await attempt(() => openProject(file)); } finally { this.taking = false; }
+      return true;
     },
 
     // A project file dropped (`open_3mf_file`, `determine_load_type`): what

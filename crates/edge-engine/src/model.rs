@@ -89,6 +89,8 @@ pub mod import_mode;
 pub mod measure;
 #[path = "other_bed.rs"]
 mod other_bed;
+#[path = "printed.rs"]
+pub mod printed;
 #[path = "reloaded.rs"]
 mod reloaded;
 #[path = "sunk.rs"]
