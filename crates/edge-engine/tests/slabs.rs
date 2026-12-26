@@ -1653,8 +1653,8 @@ fn no_change_is_made_for_a_supports_body_alone() {
     model.set_object_settings(None, second, &into).unwrap();
     for (least, lays) in [("0.16", true), ("0.24", false)] {
         let set = format!(
-            r#"{{"enable_support": "1", "support_type": "normal(auto)",
-                "min_layer_height": ["0.08", "{least}"]}}"#
+            r#"{{"enable_support": "1", "enable_prime_tower": "1",
+                "support_type": "normal(auto)", "min_layer_height": ["0.08", "{least}"]}}"#
         );
         let found = supports_of(&sliced(&model, &set).unwrap());
         let of = |tool: u32, dense: bool, thin: bool| -> f64 {
@@ -1688,7 +1688,7 @@ fn the_stripes_of_woven_layers_take_no_flush() {
     }
     let set = r#"{"enable_support": "1", "support_type": "normal(auto)",
         "support_interface_filament": "1", "support_interface_top_layers": "4",
-        "support_interface_interlock": "1"}"#;
+        "support_interface_interlock": "1", "enable_prime_tower": "1"}"#;
     let found = supports_of(&sliced(&model, set).unwrap());
     // The contact is on the layer that ends at 3.0 mm, and two are woven
     // under it.

@@ -1348,8 +1348,7 @@ Working:
   the tower comes after the thinner layers under its top. Objects may have
   layer heights of their own beside them or in them, each mix laid in its own
   object's layers; not with a prime tower, which the reference refuses too
-  beside a mix. Over a raft the reference lays the thinner layers as high again
-  as the raft over where they belong; here they lie on it. The mixed slots of a
+  beside a mix. Over a raft the thinner layers lie on it. The mixed slots of a
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
   nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
   height goes nozzle by nozzle. Not done yet, and said in a note: thinner layers
@@ -2396,11 +2395,12 @@ Known gap: typed settings (values are text until a stage needs them).
   in one and arranges the last two further apart; where both have the
   parts in one place no plate was refused here alone. Of 240 random plates
   of parts and rafts set close, all came out the same but one, a corner
-  0.08 mm over a line. Not as the reference: any line of the tower counts,
-  where it looks at the brim and a rib wall only and so passes a part that
-  stands inside a Bambu tower of plain rectangles; plates with a variable layer
-  height are checked too; and two parts that overlap with all their edges in
-  line, whose walls only lie on one another, are found.
+  0.08 mm over a line. Two parts that overlap with all their edges in line, two in
+  one place and a part inside any tower, turned or not, are found by both
+  since pin 0fc0411ac8 (32 such plates of X1C, U1 and Voron, 30 refused and
+  2 sliced by both). Not as the reference: a part whose first layer stands on
+  the brim of a Bambu tower of plain rectangles is refused too, which it lets
+  through, and plates with a variable layer height are checked.
 - Arranging a project's plate before slicing it
   (`crates/edge-engine/src/arrange_to_slice.rs`, for Snapmaker_Orca.cpp
   l.5327 and l.5784): `--arrange 1` sets out the plate that is sliced, locked
@@ -2947,13 +2947,17 @@ Known gap: typed settings (values are text until a stage needs them).
     `WipingExtrusions`). Those of every copy are laid right after the
     change, before anything else in the new filament. In a mix the walls
     that are to be down are looked for in the layer's own filament. What
-    may take a flush asks for no filament: a layer
-    that needs only one is printed in it without a change, and with
-    `flush_into_objects` on every object the print has one filament and no
-    prime tower. Beside a tower, what no change was flushed into is laid in
-    a filament that keeps walls and infill in order, on a toolchanger, which
-    flushes nothing, as well. Printing object by object neither does
-    anything. 68 plates (U1, U1 with one nozzle for all filaments, P2S, H2D;
+    may take a flush asks for no filament, beside the plate's
+    prime tower: a layer that needs only one is printed in it without a
+    change, and with `flush_into_objects` on every object the print has one
+    filament. With no prime tower nothing is flushed, and everything keeps
+    its own filament (since pin 0fc0411ac8, as in the reference: of 52
+    plates of X1C, H2D, U1 and Voron, 12 had 68 to 100 % of their plastic in
+    another filament than it has, now none). Beside a tower, what no change
+    was flushed into is laid in a filament that keeps walls and infill in
+    order, on a toolchanger, which flushes nothing, as well. Of several
+    copies printed one by one neither takes a flush. 68 plates (U1, U1 with
+    one nozzle for all filaments, P2S, H2D;
     infill first, a soluble filament, own layer heights, rafts, contoured
     tops, ironing): on 66 every filament lays the same to 0.6%, where up to
     59% was in another, with the same changes and tower. On one with three
@@ -2967,8 +2971,7 @@ Known gap: typed settings (values are text until a stage needs them).
     under it before that one's order is settled, here the one in hand lays
     it. Copies of an object that takes flushes were not compared.
     Outer walls with a filament of their own (`outer_wall_filament`) keep it
-    on a layer that takes a flush; the reference lays them with the inner
-    walls' there, from a 0.4 mm nozzle as wide as the 0.8 mm one's.
+    on a layer that takes a flush, as in the reference since pin 0fc0411ac8.
   - Which prime tower a print gets is chosen as the reference chooses it
     (Print.cpp `wipe_tower_type`): a printer whose `printer_model` (or,
     failing that, preset name) starts "Bambu Lab", or one set to
@@ -3481,9 +3484,8 @@ filaments are changed in the same order (they are but where they differ
 without the towers too). Not as the reference: a tower that would stand in its
 own object's supports or raft, or whose skirt would leave the bed, is
 placed clear of that; with `wipe_tower_no_sparse_layers` every layer is
-laid, as the head would go down beside the finished object; the check for
-crossing paths takes the towers in; and two copies of one object are each
-printed once (the reference prints both in each one's turn).
+laid, as the head would go down beside the finished object; and the check
+for crossing paths takes the towers in.
 In the app Prepare draws each tower where it is planned
 (`planned_towers.rs`, the call `object_towers`), red where one was dragged
 to and has no room; it moves along with its object. Dropped elsewhere, its
@@ -3629,8 +3631,7 @@ filament is pulled back). On the other tower a change of filament puts the
 speed override set on the printer's screen aside and takes it up again
 after (`M220 B`, `M220 S100`, `M220 R`), so that ram and purge go at their
 own speeds, on Marlin printers and Snapmaker's U1, which can. Elsewhere the
-override is left alone, where the reference sets it to 100% at the first
-change for the rest of the print. Every Marlin or RepRapFirmware printer is told
+override is left alone, on both towers. Every Marlin or RepRapFirmware printer is told
 its limits before the start G-code (`M201`, `M203`, `M204`, `M205`,
 `emit_machine_limits_to_gcode`). Accelerations are said in the firmware's
 own words (GCodeWriter.cpp `set_acceleration_internal`; 2026-11-16):

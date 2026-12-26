@@ -1648,7 +1648,9 @@ impl Layer<'_> {
         if self.settings.speed_backup {
             writer.append("M220 B\n");
         }
-        writer.append("M220 S100\n");
+        if self.settings.speed_reset {
+            writer.append("M220 S100\n");
+        }
         let mut initial = self.next_pos(&cleaning, wipe_length, new_tool, solid);
         // With Bambu's interface features a contact purge starts outside
         // the tower and runs in through the wall gap.
@@ -2699,6 +2701,18 @@ mod tests {
         let s = settings("");
         let visits = lay(&plan(&s, &layers(3), 0).unwrap(), &s).unwrap();
         assert!(visits.iter().flatten().all(|v| !v.gcode.contains("M220 B")));
+    }
+
+    /// Nothing puts the speed set on the printer's screen back but Marlin,
+    /// so nowhere else is it set to 100%.
+    #[test]
+    fn the_speed_set_on_the_printer_is_left_alone_on_klipper() {
+        for (flavor, resets) in [("marlin", true), ("marlin2", true), ("klipper", false)] {
+            let s = settings(&format!(r#", "gcode_flavor": "{flavor}""#));
+            let visits = lay(&plan(&s, &layers(3), 0).unwrap(), &s).unwrap();
+            let change = visits[1].iter().find(|v| v.is_tool_change).unwrap();
+            assert_eq!(change.gcode.contains("M220 S100\n"), resets, "{flavor}");
+        }
     }
 
     #[test]
