@@ -449,97 +449,6 @@ pub fn paths_turned(
     )
 }
 
-/// How near the outline an end of a line must lie to be joined along it,
-/// in scaled units. Lines cut to an area end on its outline to within the
-/// rounding of the cut.
-const ON_OUTLINE: f64 = 2_000.0;
-
-/// Lines of any shape that have been cut to `area`, joined end to end
-/// along its outline and anchored where they are not, as the reference's
-/// `connect_infill` does for the patterns that are not straight rows.
-/// An end that does not lie on the outline is left as it is.
-pub fn paths_joined(
-    area: &ExPolygon,
-    lines: Vec<Vec<Point2>>,
-    joining: Joining,
-) -> Vec<Vec<Point2>> {
-    let rings: Vec<&Polygon> = area.rings().collect();
-    let ring_lengths: Vec<f64> = rings
-        .iter()
-        .map(|ring| {
-            let points = &ring.points;
-            (0..points.len())
-                .map(|at| {
-                    let (a, b) = (points[at], points[(at + 1) % points.len()]);
-                    ((b.x - a.x) as f64).hypot((b.y - a.y) as f64)
-                })
-                .sum()
-        })
-        .collect();
-    // Where on the outline a point lies: (ring, edge, distance round the
-    // ring), when it is near enough to be on it at all.
-    let grid = Grid::even(&rings, ON_OUTLINE as Coord);
-    let begins = begins(&rings);
-    let mut beside = Vec::new();
-    let mut place = |point: Point2| -> Option<(usize, usize, f64)> {
-        let (px, py) = (point.x as f64, point.y as f64);
-        let mut best: Option<(f64, usize, usize, f64)> = None;
-        grid.beside(point, point, ON_OUTLINE as Coord + 1, &mut beside);
-        for &(ring, edge) in &beside {
-            let points = &rings[ring].points;
-            let (a, b) = (points[edge], points[(edge + 1) % points.len()]);
-            let (ax, ay) = (a.x as f64, a.y as f64);
-            let (dx, dy) = (b.x as f64 - ax, b.y as f64 - ay);
-            let length = dx.hypot(dy);
-            if length > 0.0 {
-                let along = (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, length);
-                let off = (px - ax - dx * along / length).hypot(py - ay - dy * along / length);
-                if off <= ON_OUTLINE && best.is_none_or(|best| off < best.0) {
-                    best = Some((off, ring, edge, begins[ring][edge] + along));
-                }
-            }
-        }
-        best.map(|(_, ring, edge, at)| (ring, edge, at))
-    };
-    let mut crossings = Vec::with_capacity(2 * lines.len());
-    let mut segments = Vec::with_capacity(lines.len());
-    let mut bends = Vec::with_capacity(lines.len());
-    for (number, line) in lines.into_iter().enumerate() {
-        if line.len() < 2 {
-            continue;
-        }
-        for (end, &point) in [line[0], line[line.len() - 1]].iter().enumerate() {
-            // An end off the outline is on no ring, and so joined to nothing.
-            let (ring, edge, at) = place(point).unwrap_or((usize::MAX, 0, 0.0));
-            crossings.push(Crossing {
-                direction: 0,
-                row: number as i64,
-                u: end as f64,
-                ring,
-                edge,
-                at,
-                point,
-                segment: None,
-                link: None,
-                loose: None,
-                hook: None,
-            });
-        }
-        segments.push([crossings.len() - 2, crossings.len() - 1]);
-        bends.push(line[1..line.len() - 1].to_vec());
-    }
-    let by_row: Vec<usize> = (0..crossings.len()).collect();
-    join(
-        &rings,
-        &ring_lengths,
-        crossings,
-        &segments,
-        &bends,
-        &by_row,
-        joining,
-    )
-}
-
 /// How far round its ring each edge begins.
 fn begins(rings: &[&Polygon]) -> Vec<Vec<f64>> {
     rings
@@ -618,29 +527,17 @@ fn lay(
             segments
         }
     };
-    join(
-        rings,
-        &ring_lengths,
-        crossings,
-        &segments,
-        &[],
-        &by_row,
-        joining,
-    )
+    join(rings, &ring_lengths, crossings, &segments, &by_row, joining)
 }
 
 /// Joins stretches end to end along the rings their ends lie on, and
-/// gives the paths that makes. `crossings` are the ends, `segments` the
-/// two ends of each stretch, and `bends` the points a stretch passes
-/// between them, from its first end to its second: none for a straight
-/// one, and none at all (an empty list) when every stretch is straight.
-/// `by_row` is the order paths are begun in.
+/// gives the paths that makes. `crossings` are the ends and `segments` the
+/// two ends of each stretch. `by_row` is the order paths are begun in.
 fn join(
     rings: &[&Polygon],
     ring_lengths: &[f64],
     mut crossings: Vec<Crossing>,
     segments: &[[usize; 2]],
-    bends: &[Vec<Point2>],
     by_row: &[usize],
     joining: Joining,
 ) -> Vec<Vec<Point2>> {
@@ -677,18 +574,8 @@ fn join(
         let as_pair = |p: Point2| (p.x as f64, p.y as f64);
         segments
             .iter()
-            .enumerate()
-            .filter_map(|(segment, ends)| {
-                let mut line = vec![as_pair(crossings[ends[0]].point)];
-                line.extend(
-                    bends
-                        .get(segment)
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                        .map(as_pair),
-                );
-                line.push(as_pair(crossings[ends[1]].point));
+            .filter_map(|ends| {
+                let line = ends.map(|end| as_pair(crossings[end].point));
                 shorten(&line, joining.beside_clip as f64)
             })
             .collect()
@@ -1061,14 +948,6 @@ fn join(
             walked[segment] = true;
             let [a, b] = segments[segment];
             let far = if a == at { b } else { a };
-            // Along the stretch, by whatever it passes on the way.
-            if let Some(bends) = bends.get(segment) {
-                if a == at {
-                    points.extend(bends.iter().copied());
-                } else {
-                    points.extend(bends.iter().rev().copied());
-                }
-            }
             let Some((next, is_forward)) = crossings[far].link else {
                 points.push(end(&crossings[far]));
                 points.extend(anchor(&crossings[far]));
@@ -2098,23 +1977,25 @@ mod tests {
             max_link: scaled(3.0),
             ..Joining::default()
         };
+        let joined_in =
+            |lines, joining| connected(lines, std::slice::from_ref(&square), 1e6, joining);
         // Three bent lines right across: one path, bends and all, with
         // the two joins running up the sides.
-        let joined = paths_joined(&square, vec![bent(2.0), bent(4.0), bent(6.0)], joining);
+        let joined = joined_in(vec![bent(2.0), bent(4.0), bent(6.0)], joining);
         assert_eq!(joined.len(), 1);
         assert_eq!(joined[0].len(), 9);
         assert!((length(&joined) - (3.0 * 2.0 * 5.0249378 + 4.0)).abs() < 1e-3);
         // Too far apart to join, they stay three.
-        let apart = paths_joined(&square, vec![bent(1.0), bent(5.0), bent(9.0)], joining);
+        let apart = joined_in(vec![bent(1.0), bent(5.0), bent(9.0)], joining);
         assert_eq!(apart.len(), 3);
         // A line that stops short of the outline keeps that end to itself.
         let short = vec![Point2::from_mm(0.0, 3.0), Point2::from_mm(5.0, 3.0)];
-        let mixed = paths_joined(&square, vec![bent(2.0), short.clone()], joining);
+        let mixed = joined_in(vec![bent(2.0), short.clone()], joining);
         assert_eq!(mixed.len(), 1);
         let ends = [mixed[0][0], mixed[0][mixed[0].len() - 1]];
         assert!(ends.contains(&Point2::from_mm(5.0, 3.0)));
         // With no joining allowed every line comes back as it went in.
-        let alone = paths_joined(&square, vec![bent(2.0), short], Joining::default());
+        let alone = joined_in(vec![bent(2.0), short], Joining::default());
         assert_eq!(alone.len(), 2);
     }
 

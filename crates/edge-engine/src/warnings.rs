@@ -119,6 +119,24 @@ pub enum Motion {
     Travel,
 }
 
+impl Warning {
+    /// The same said of another object.
+    pub(crate) fn of(mut self, other: String) -> Self {
+        match &mut self {
+            Self::Thin(notice) => notice.name = other,
+            Self::ResinWells { name, .. }
+            | Self::SupportInside { name, .. }
+            | Self::NeedsSupport { name, .. }
+            | Self::Floats { name, .. }
+            | Self::IdleModifiers { name, .. }
+            | Self::Crossing { name }
+            | Self::OwnTower { name, .. } => *name = other,
+            _ => {}
+        }
+        self
+    }
+}
+
 impl Motion {
     fn text(self) -> &'static str {
         match self {
