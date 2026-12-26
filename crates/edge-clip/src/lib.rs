@@ -274,6 +274,39 @@ fn window(regions: &[ExPolygon], margin: Coord) -> Option<Rect64> {
     ))
 }
 
+/// What of `regions` lies in the box from `low` to `high`; a region wholly
+/// inside is given as it is. For looking at a small part of a large area.
+pub fn within(
+    regions: &[ExPolygon],
+    low: Point2,
+    high: Point2,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    let window = Rect64::new(low.x, low.y, high.x, high.y);
+    let mut kept = Vec::new();
+    let mut cut = Vec::new();
+    for region in regions {
+        let Some((from, to)) = region.extents() else {
+            continue;
+        };
+        if from.x > high.x || to.x < low.x || from.y > high.y || to.y < low.y {
+            continue;
+        }
+        if from.x >= low.x && to.x <= high.x && from.y >= low.y && to.y <= high.y {
+            kept.push(region.clone());
+        } else {
+            cut.extend(rect_clip(&window, &paths(region.rings())));
+        }
+    }
+    if !cut.is_empty() {
+        let mut clipper = Clipper64::new();
+        clipper.set_preserve_collinear(false);
+        clipper.add_subject(&cut);
+        let (tree, _open) = clipper.execute_tree(ClipType::Union, FillRule::NonZero)?;
+        kept.extend(regions_of(&tree));
+    }
+    Ok(kept)
+}
+
 /// The rings of the regions that reach into `window`, cut to it; a region
 /// wholly inside is taken as it is.
 fn near(regions: &[ExPolygon], window: &Rect64) -> Paths64 {
@@ -509,17 +542,37 @@ pub fn variable_offset_inner(
     if !matched || !inward || !miter_limit.is_finite() {
         return Err(ClipError::InvalidDelta);
     }
+    /// How much finer the units are that crossings are worked out in.
+    const FINER: Coord = 1 << 10;
     // What a ring that may now cross itself encloses, counting only the
     // turns made in the given direction.
     let enclosed = |path: Path64, rule: FillRule| -> Result<Vec<ExPolygon>, ClipError> {
         if path.is_empty() {
             return Ok(Vec::new());
         }
+        // In units a good deal finer, and rounded once it is done: this
+        // clipper cuts a crossing's fractions off, where the reference's
+        // takes the nearest unit.
+        let finer = (path.iter())
+            .map(|point| Point64::new(point.x * FINER, point.y * FINER))
+            .collect();
         let mut clipper = Clipper64::new();
         clipper.set_preserve_collinear(false);
-        clipper.add_subject(&vec![path]);
+        clipper.add_subject(&vec![finer]);
         let (tree, _open) = clipper.execute_tree(ClipType::Union, rule)?;
-        Ok(regions_of(&tree))
+        let mut regions = regions_of(&tree);
+        for region in &mut regions {
+            for ring in std::iter::once(&mut region.contour).chain(&mut region.holes) {
+                for point in &mut ring.points {
+                    let rounded = |at: Coord| (at + at.signum() * FINER / 2) / FINER;
+                    (point.x, point.y) = (rounded(point.x), rounded(point.y));
+                }
+                ring.points.dedup();
+                let first = first_point(&ring.points);
+                ring.points.rotate_left(first);
+            }
+        }
+        Ok(regions)
     };
     let contours = enclosed(
         mitred_offset_path(&region.contour.points, &deltas[0], miter_limit),
@@ -988,6 +1041,25 @@ fn regions_of(tree: &PolyTree64) -> Vec<ExPolygon> {
     regions
 }
 
+/// Which of a ring's points the reference's clipping library starts it at:
+/// the one after its lowest, going round the way it is held (of several as
+/// low in a row, after the last). It sweeps a polygon from the top down and
+/// lists it from where it closes at the bottom, which is done last where it
+/// is as low in several places: the points among those are gone through from
+/// left to right, and then the flat stretches from right to left.
+pub fn first_point(points: &[Point2]) -> usize {
+    let count = points.len();
+    let lowest = points.iter().map(|point| point.y).min().unwrap_or(0);
+    let last = (0..count)
+        .filter(|&at| points[at].y == lowest && points[(at + 1) % count].y != lowest)
+        .max_by_key(|&at| {
+            let flat = points[(at + count - 1) % count].y == lowest;
+            let x = points[at].x;
+            (flat, if flat { -x } else { x }, std::cmp::Reverse(at))
+        });
+    last.map_or(0, |at| (at + 1) % count)
+}
+
 /// Whether a ring is thinner than the coordinate grid: its area is no more
 /// than its perimeter times one unit. Snapping intersections to integers
 /// leaves a few such slivers behind, a nanometre wide and of arbitrary
@@ -1046,6 +1118,30 @@ mod tests {
 
     /// What of a shape lies in or out of several, whichever of them are far
     /// off, and lines through them.
+    #[test]
+    fn a_ring_starts_after_its_lowest_point() {
+        let ring = |points: &[(i64, i64)]| {
+            first_point(
+                &points
+                    .iter()
+                    .map(|&(x, y)| Point2 { x, y })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        // One lowest corner, and a flat bottom: after its last.
+        assert_eq!(ring(&[(0, 5), (4, 0), (9, 6)]), 2);
+        assert_eq!(ring(&[(0, 0), (9, 0), (9, 9), (0, 9)]), 2);
+        assert_eq!(ring(&[(9, 9), (0, 9), (0, 0), (9, 0)]), 0);
+        // Two corners as low: the right one is come to last, and a flat
+        // stretch after any corner, the left one of two last.
+        assert_eq!(ring(&[(0, 0), (2, 5), (4, 0), (4, 9), (0, 9)]), 3);
+        assert_eq!(ring(&[(0, 0), (1, 0), (2, 5), (4, 0), (4, 9), (0, 9)]), 2);
+        assert_eq!(
+            ring(&[(0, 0), (1, 0), (2, 5), (3, 0), (4, 0), (4, 9), (0, 9)]),
+            2
+        );
+    }
+
     #[test]
     fn nearby_is_the_whole_clipped() {
         let mut shapes = solid(0.0, 0.0, 10.0, 10.0);
@@ -1562,5 +1658,36 @@ mod tests {
         assert_eq!(lengths, [4.0, 4.0, 10.0]);
         assert!(clip_lines(&lines, &[]).unwrap().is_empty());
         assert!(clip_lines(&[], &square).unwrap().is_empty());
+    }
+
+    #[test]
+    fn regions_are_cut_to_a_box() {
+        let ring = |points: &[(f64, f64)]| Polygon {
+            points: (points.iter())
+                .map(|&(x, y)| Point2::from_mm(x, y))
+                .collect(),
+        };
+        let block = |x0: f64, x1: f64| ExPolygon {
+            contour: ring(&[(x0, 0.0), (x1, 0.0), (x1, 10.0), (x0, 10.0)]),
+            holes: Vec::new(),
+        };
+        let mut holed = block(0.0, 10.0);
+        let hole = [(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)];
+        holed.holes.push(ring(&hole));
+        let cut = |regions: &[ExPolygon], (x0, y0): (f64, f64), (x1, y1): (f64, f64)| {
+            within(regions, Point2::from_mm(x0, y0), Point2::from_mm(x1, y1)).unwrap()
+        };
+        let area = |regions: &[ExPolygon]| regions.iter().map(ExPolygon::area_mm2).sum::<f64>();
+        // One wholly inside is given as it is, one outside not at all.
+        let two = [holed.clone(), block(20.0, 30.0)];
+        assert_eq!(cut(&two, (-1.0, 0.0), (15.0, 10.0)), [holed.clone()]);
+        // The hole's corner is 1 x 1 mm of these 3 x 3.
+        let corner = cut(&two, (0.0, 0.0), (3.0, 3.0));
+        assert_eq!((corner.len(), area(&corner)), (1, 8.0));
+        // All of a box a region holds, and nothing of one in its hole.
+        assert_eq!(area(&cut(&two, (22.0, 3.0), (24.0, 5.0))), 4.0);
+        assert!(cut(&two, (3.0, 3.0), (5.0, 5.0)).is_empty());
+        // Cut in two by the hole.
+        assert_eq!(cut(&[holed], (0.0, 4.0), (10.0, 6.0)).len(), 2);
     }
 }

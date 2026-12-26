@@ -680,6 +680,21 @@ impl Frame {
         (self.origin, self.bounds) == (other.origin, other.bounds)
     }
 
+    /// The same frame, measured from `middle`.
+    fn about(self, middle: Point2) -> Self {
+        let from = |at: Point2| Point2 {
+            x: at.x - middle.x,
+            y: at.y - middle.y,
+        };
+        let both = |(low, high): (Point2, Point2)| (from(low), from(high));
+        Self {
+            origin: from(self.origin),
+            bounds: self.bounds.map(both),
+            body: self.body.map(both),
+            ..self
+        }
+    }
+
     /// The frame of the body alone, where there is one.
     fn of_body(self) -> Self {
         match self.body {
@@ -817,6 +832,37 @@ fn fill_with_the_model(
         paths.append(&mut laid);
     }
     Ok(paths)
+}
+
+/// Half of `spacing`, the distance between lines in mm, in units: how far within
+/// the edge of its area the outermost lies. Not whole units, as the
+/// reference has it (FillBase.cpp `fill_surface`: a single `float`).
+fn half_a_line(spacing: f64) -> f64 {
+    f64::from((0.5 * spacing / 0.000_001) as f32)
+}
+
+/// An area measured from `middle`.
+fn moved(area: &ExPolygon, middle: Point2) -> ExPolygon {
+    let ring = |ring: &edge_geom::Polygon| edge_geom::Polygon {
+        points: (ring.points.iter())
+            .map(|p| Point2 {
+                x: p.x - middle.x,
+                y: p.y - middle.y,
+            })
+            .collect(),
+    };
+    ExPolygon {
+        contour: ring(&area.contour),
+        holes: area.holes.iter().map(ring).collect(),
+    }
+}
+
+/// Puts `paths` laid about `middle` where they belong.
+fn put_back(paths: &mut [ExtrusionPath], middle: Point2) {
+    for point in paths.iter_mut().flat_map(|path| &mut path.points) {
+        point.x += middle.x;
+        point.y += middle.y;
+    }
 }
 
 /// An area as it is in a mirror that stands at `about`, across x.
@@ -985,15 +1031,13 @@ pub fn fill_within(
         None => (surfaces, &[]),
     };
     // A sparse line's spacing as the reference has it, in `float`
-    // (`rounded_rectangle_extrusion_spacing`, `SurfaceFillParams`).
+    // (`SurfaceFillParams`).
     let float_spacing = |flow: &Flow| {
-        if (flow.spacing - params.sparse_spacing).abs() < 1e-12 {
-            f64::from(
-                flow.width as f32 - flow.height as f32 * (1.0 - 0.25 * std::f64::consts::PI) as f32,
-            )
-        } else {
-            f64::from(params.sparse_spacing as f32)
-        }
+        let sparse = Flow {
+            spacing: params.sparse_spacing,
+            ..*flow
+        };
+        f64::from(sparse.float_spacing())
     };
     // How sparse lines' ends are joined along the outline they are cut
     // to. Nothing is joined when the profile allows no join at all
@@ -1350,6 +1394,31 @@ pub fn fill_within(
             ),
         };
 
+        // An object's fill is laid about its middle, as the reference lays it
+        // in the object's own coordinates: a line turned, cut and joined is
+        // rounded to the same nanometres wherever the part stands. Which of
+        // two joins as short is made hangs on them, and with it where every
+        // line of the area starts. What is measured on the bed keeps the
+        // area there.
+        let on_bed = surface;
+        let measured = params.graded.is_some()
+            || params.octree.is_some()
+            || params.lightning.is_some()
+            || params.air.below.is_some();
+        let from = if measured {
+            Point2 { x: 0, y: 0 }
+        } else {
+            origin
+        };
+        let surface = &Surface {
+            area: moved(&surface.area, from),
+            ..surface.clone()
+        };
+        let origin = Point2 {
+            x: origin.x - from.x,
+            y: origin.y - from.y,
+        };
+        let frame = frame.about(from);
         match lay {
             Lay::Zigzag => {
                 let outer = edge_clip::offset(
@@ -1424,13 +1493,18 @@ pub fn fill_within(
                 // Laid apart as on a layer of the object's own height, also
                 // where the lines are thicker or wider.
                 let line_laid = flow;
+                // The share is in single precision there (`FillParams`).
+                let laid_density = f64::from(params.density as f32);
                 let flow = Flow {
-                    spacing: params.sparse_spacing,
+                    spacing: float_spacing(&flow),
                     ..flow
                 };
                 let line = flow.scaled_spacing();
-                let inside =
-                    edge_clip::offset(std::slice::from_ref(&surface.area), -line / 2, Join::MITER)?;
+                let inside = edge_clip::offset_by(
+                    std::slice::from_ref(&surface.area),
+                    -half_a_line(flow.spacing),
+                    Join::MITER,
+                )?;
                 // The reference turns the area so the pattern lies square
                 // to the axes, about the middle of what is printed; the
                 // gyroid a further 45° back (`CorrectionAngle`).
@@ -1451,7 +1525,9 @@ pub fn fill_within(
                     }
                     _ => angles[0],
                 };
-                let (sin, cos) = angle.sin_cos();
+                // It has the angle in single precision, a hair off, and
+                // that hair decides between joins that would be as long.
+                let (sin, cos) = f64::from(angle as f32).sin_cos();
                 let turned = |p: Point2| {
                     let (x, y) = ((p.x - origin.x) as f64, (p.y - origin.y) as f64);
                     Point2 {
@@ -1475,10 +1551,10 @@ pub fn fill_within(
                 let mut parts = Vec::with_capacity(inside.len());
                 for area in inside {
                     let Some((layer, field)) = graded.filter(|(layer, _)| layer.in_shells()) else {
-                        parts.push((area, params.density));
+                        parts.push((area, laid_density));
                         continue;
                     };
-                    let laid = (params.density, flow.spacing);
+                    let laid = (laid_density, flow.spacing);
                     parts.extend(crate::graded::shells(field, layer, &area, origin, laid)?);
                 }
                 let graded = graded.filter(|(layer, _)| !layer.in_shells());
@@ -1575,7 +1651,7 @@ pub fn fill_within(
                         );
                         let laid = crate::graded::Laid {
                             pattern: params.pattern,
-                            density: params.density,
+                            density: laid_density,
                             spacing: flow.spacing,
                             beside: params.side_by_side,
                             angle,
@@ -1591,7 +1667,7 @@ pub fn fill_within(
                             let lines = octree.lines(&frame, back(first));
                             // Side by side to one another's middle; the
                             // set they run along changes with the layer.
-                            let one = float_spacing(&flow) / 0.000_001;
+                            let one = flow.spacing / 0.000_001;
                             let apart = one * params.side_by_side as f64;
                             let past = (4.0 * apart) as Coord;
                             let cover = (
@@ -1653,7 +1729,7 @@ pub fn fill_within(
                         Pattern::Honeycomb3D => curves::honeycomb_3d(
                             bounds,
                             flow.spacing,
-                            params.density,
+                            laid_density,
                             params.z,
                             flow.height,
                             params.side_by_side,
@@ -1671,7 +1747,7 @@ pub fn fill_within(
                             curves::honeycomb(
                                 bounds,
                                 flow.spacing * count,
-                                params.density,
+                                laid_density,
                                 angles[0] + third + FRAC_PI_2,
                             )
                         }
@@ -1719,7 +1795,7 @@ pub fn fill_within(
                             let line = curves::plane_path(
                                 curve,
                                 over,
-                                (flow.spacing, params.density),
+                                (flow.spacing, laid_density),
                                 params.resolution,
                                 smoothing,
                             );
@@ -1731,7 +1807,7 @@ pub fn fill_within(
                             past,
                             flow.spacing,
                             params.side_by_side,
-                            params.density,
+                            laid_density,
                             params.z,
                         ),
                     };
@@ -1751,7 +1827,7 @@ pub fn fill_within(
                             if params.side_by_side > 1 {
                                 0.5 * line as f64 * count
                             } else {
-                                0.5 * line as f64 / params.density
+                                0.5 * line as f64 / laid_density
                             }
                         });
                         let tightest = most.map_or(0.0, |_| 0.5 * (count - 1.0) * line as f64);
@@ -1775,7 +1851,7 @@ pub fn fill_within(
                             crate::side_by_side::outlines(
                                 pattern,
                                 params.side_by_side,
-                                float_spacing(&flow) / 0.000_001,
+                                flow.spacing / 0.000_001,
                             )?
                         } else if params.octree_crossing {
                             // Wall by wall, as the reference has them there
@@ -1783,7 +1859,7 @@ pub fn fill_within(
                             crate::side_by_side::walls(
                                 &pattern,
                                 params.side_by_side,
-                                float_spacing(&flow) / 0.000_001,
+                                flow.spacing / 0.000_001,
                             )
                         } else {
                             copies(pattern)
@@ -1833,25 +1909,19 @@ pub fn fill_within(
                     // density (FillPlanePath.cpp).
                     let joining = match params.pattern {
                         Pattern::Hilbert | Pattern::Archimedean | Pattern::Octagram
-                            if params.density > 0.5 =>
+                            if laid_density > 0.5 =>
                         {
                             lines::Joining::default()
                         }
                         _ => sparse_joining(&flow),
                     };
-                    // Several lines wide, a wall has twice the ends and
-                    // which of them are joined matters more: the
-                    // reference's own way.
-                    let made = if params.side_by_side > 1 {
-                        lines::connected(
-                            pieces,
-                            std::slice::from_ref(&area),
-                            float_spacing(&flow) / 0.000_001,
-                            joining,
-                        )
-                    } else {
-                        lines::paths_joined(&area, pieces, joining)
-                    };
+                    // Joined the reference's own way.
+                    let made = lines::connected(
+                        pieces,
+                        std::slice::from_ref(&area),
+                        flow.spacing / 0.000_001,
+                        joining,
+                    );
                     for points in made {
                         paths.push(ExtrusionPath {
                             points: points.into_iter().map(back).collect(),
@@ -1888,9 +1958,11 @@ pub fn fill_within(
                 paths.extend(concentric::fill(&surface.area, &flow, &how, origin)?);
             }
             Lay::Spiral(curve, order, density) => {
-                let line = flow.scaled_spacing();
-                let inside =
-                    edge_clip::offset(std::slice::from_ref(&surface.area), -line / 2, Join::MITER)?;
+                let inside = edge_clip::offset_by(
+                    std::slice::from_ref(&surface.area),
+                    -half_a_line(f64::from(flow.float_spacing())),
+                    Join::MITER,
+                )?;
                 // A quarter turn on from the fill's direction, worked out
                 // in single precision (`_infill_direction`).
                 let angle = f64::from(angles[0] as f32 + std::f32::consts::FRAC_PI_2);
@@ -1965,6 +2037,7 @@ pub fn fill_within(
                         in_turn: false,
                         part,
                     }));
+                    put_back(&mut paths[first_path..], from);
                     continue;
                 }
                 // Each direction's lines pass through the origin. None
@@ -2178,6 +2251,22 @@ pub fn fill_within(
                 }
             }
         }
+        put_back(&mut paths[first_path..], from);
+        let surface = on_bed;
+        // The reference's collection of lines that go down in turn is taken as
+        // it is (`no_sort`): one that is a single line is not turned round
+        // either, whichever of its ends is nearer.
+        let in_turn = match lay {
+            Lay::Turned { order, .. } => order != lines::Order::Sweep,
+            Lay::Loops(..) => true,
+            Lay::Spiral(_, order, _) => order != SpiralOrder::Nearest,
+            _ => false,
+        };
+        if in_turn {
+            for path in &mut paths[first_path..] {
+                path.part |= ExtrusionPath::KEPT_WAY;
+            }
+        }
         let wanted = match (params.gap_fill, surface.kind) {
             (GapFillTarget::Nowhere, _) => false,
             // Fill laid thinner than solid has no gaps filled
@@ -2200,14 +2289,9 @@ pub fn fill_within(
             // collection is `no_sort`); otherwise the gap lines join the
             // surface's lines, to be ordered with them when the layer is
             // written.
-            let in_turn = match lay {
-                Lay::Turned { order, .. } => order != lines::Order::Sweep,
-                Lay::Loops(..) => true,
-                Lay::Spiral(_, order, _) => order != SpiralOrder::Nearest,
-                _ => false,
-            };
             if in_turn {
                 let laid = paths.split_off(first_path);
+                let part = part | ExtrusionPath::KEPT_WAY;
                 paths.extend(insert_gap_fill(laid, &gaps, &flow, part));
             } else {
                 let mut made = edge_medial::variable_width(&gaps, Role::GapFill, &flow);
@@ -2221,12 +2305,18 @@ pub fn fill_within(
     if let Some(narrow) = &params.narrow {
         for (number, area) in narrow_areas.iter().enumerate() {
             let part = ExtrusionPath::LOOPED | (surfaces.len() + number + 1) as u32;
+            let frame = frame_of(&Surface {
+                kind: SurfaceKind::InternalSolid,
+                area: area.clone(),
+                angle: None,
+            });
             paths.extend(narrow::loops(
                 area,
                 no_overlap,
                 &params.solid,
                 narrow,
                 part,
+                frame.origin,
             )?);
         }
     }
@@ -2700,7 +2790,12 @@ fn spiral_chords(
                 beside_clip: (1.7 * line as f64) as i64,
                 order: lines::Order::Nearest,
             };
-            pieces = lines::paths_joined(&area, pieces, joining);
+            pieces = lines::connected(
+                pieces,
+                std::slice::from_ref(&area),
+                f64::from(spacing as f32) / 0.000_001,
+                joining,
+            );
         } else if matches!(order, SpiralOrder::Outward | SpiralOrder::Inward) {
             along_source(&pattern[0], &mut pieces);
             if order == SpiralOrder::Inward {
@@ -3333,6 +3428,81 @@ mod tests {
         ] {
             let share = metres(pattern, 2) / metres(pattern, 1);
             assert!((0.85..=1.15).contains(&share), "{pattern:?}: {share}");
+        }
+    }
+
+    #[test]
+    fn a_crosshatch_is_laid_about_the_objects_middle_as_the_reference_lays_it() {
+        // A block of 18 by 14 on the presets of a Bambu Lab X1 Carbon, at the
+        // fourth layer. Every join from one line to the next has one as long
+        // on the other side, and a nanometre says which is made: the path is
+        // the one the reference writes at 6ebfe26d14.
+        let expected = [
+            (4.8, -6.007),
+            (6.428, -6.007),
+            (8.007, -4.428),
+            (8.007, -0.283),
+            (2.283, -6.007),
+            (-1.862, -6.007),
+            (8.007, 3.862),
+            (8.007, 6.007),
+            (6.007, 6.007),
+            (-6.007, -6.007),
+            (-8.007, -6.007),
+            (-8.007, -3.862),
+            (1.862, 6.007),
+            (-2.283, 6.007),
+            (-8.007, 0.283),
+            (-8.007, 4.428),
+            (-6.428, 6.007),
+            (-4.8, 6.007),
+        ];
+        for middle in [(128_000_000, 126_000_000), (31_234_567, 98_765_433)] {
+            let (x, y) = middle;
+            let mut hatch = params(Pattern::CrossHatch, 0.15);
+            hatch.z = 0.8;
+            hatch.sparse_anchor = 4.0 * hatch.sparse.spacing;
+            hatch.sparse_link_max = 20.0;
+            hatch.origin = Point2 { x, y };
+            let (wide, deep) = (8_210_275, 6_210_275);
+            let area = Surface {
+                kind: SurfaceKind::Sparse,
+                area: ExPolygon {
+                    contour: Polygon {
+                        points: [(wide, deep), (-wide, deep), (-wide, -deep), (wide, -deep)]
+                            .map(|(a, b)| Point2 { x: x + a, y: y + b })
+                            .to_vec(),
+                    },
+                    holes: Vec::new(),
+                },
+                angle: None,
+            };
+            let paths = fill(&[area], 3, &hatch).unwrap();
+            assert_eq!(paths.len(), 1);
+            let about = |p: &Point2| ((p.x - x) as f64 / 1e6, (p.y - y) as f64 / 1e6);
+            let laid: Vec<(f64, f64)> = paths[0].points.iter().map(about).collect();
+            assert_eq!(laid.len(), expected.len(), "{laid:?}");
+            for (at, wanted) in laid.iter().zip(expected) {
+                assert!(
+                    (at.0 - wanted.0).abs() < 0.001 && (at.1 - wanted.1).abs() < 0.001,
+                    "{at:?} for {wanted:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lines_laid_in_turn_are_not_turned_round_even_where_there_is_one() {
+        // The reference keeps lines that go down in turn in a collection of
+        // their own that is not sorted, and so neither is a lone one.
+        for ordered in [true, false] {
+            let params = FillParams {
+                bottom_ordered: ordered,
+                ..params(Pattern::Grid, 0.2)
+            };
+            let paths = fill(&[surface(SurfaceKind::Bottom, 8.0)], 0, &params).unwrap();
+            assert!(!paths.is_empty());
+            assert!(paths.iter().all(|path| path.keeps_way() == ordered));
         }
     }
 
@@ -4248,6 +4418,7 @@ mod tests {
             let own = params(pattern, 0.2);
             let mut wide = own.clone();
             wide.sparse = Flow::new(0.7, own.sparse.height, 0.4).unwrap();
+            wide.sparse_spacing = f64::from(own.sparse.float_spacing());
             let laid = |params: &FillParams| {
                 fill(&[surface(SurfaceKind::Sparse, 30.0)], 0, params).unwrap()
             };
@@ -4704,7 +4875,10 @@ mod tests {
         // laid in any order, none is tied to another.
         assert!(!top[0].in_turn && top[1..].iter().all(|line| line.in_turn));
         // And all the lines of one surface are one part.
-        assert!(top.iter().all(|line| line.part == 1));
+        assert!(
+            top.iter()
+                .all(|line| line.part == 1 | ExtrusionPath::KEPT_WAY)
+        );
         let two = fill(
             &[
                 surface(SurfaceKind::Top, 10.0),
@@ -4714,8 +4888,9 @@ mod tests {
             &base,
         )
         .unwrap();
-        assert_eq!(two.iter().filter(|line| line.part == 1).count(), top.len());
-        assert!(two[top.len()..].iter().all(|line| line.part == 2));
+        let of = |line: &ExtrusionPath| line.part & !ExtrusionPath::KEPT_WAY;
+        assert_eq!(two.iter().filter(|line| of(line) == 1).count(), top.len());
+        assert!(two[top.len()..].iter().all(|line| of(line) == 2));
         let loose = FillParams {
             top_ordered: false,
             ..base.clone()
@@ -4866,7 +5041,7 @@ mod tests {
         // In the wedge, thinner than the fill's own lines, and laid with
         // the surface they belong to, in turn with its lines.
         for line in &found {
-            assert_eq!(line.part, 1);
+            assert_eq!(line.part, 1 | ExtrusionPath::KEPT_WAY);
             assert!(line.in_turn);
             assert!(line.flow.width < 0.4, "{}", line.flow.width);
             assert!(line.points.iter().all(|point| {
@@ -5386,7 +5561,11 @@ mod tests {
         );
         assert!((last - (high / 1e6 - 1.5 * spacing)).abs() < 1e-3, "{last}");
         // The loops are a part of their own, after the lines.
-        assert!(lines.iter().all(|path| path.part == 1));
+        assert!(
+            lines
+                .iter()
+                .all(|path| path.part == 1 | ExtrusionPath::KEPT_WAY)
+        );
         assert!(
             loops
                 .iter()

@@ -1554,7 +1554,7 @@ fn walls_are_laid_from_the_inside_out_each_next_to_its_neighbour() {
     ];
     let order = |walls: &[ExtrusionLoop], nozzle: Option<Point2>, outward: bool| {
         let begun: Vec<Point2> = walls.iter().map(|wall| wall.polygon.points[0]).collect();
-        nested(walls, &begun, nozzle, outward)
+        nested(walls, &begun, nozzle, outward, false)
     };
     // The hole's inner wall and then its outer, and the same for the
     // outline: never the two inner walls one after the other.

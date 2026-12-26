@@ -499,7 +499,8 @@ pub(crate) fn clip_end(line: &mut ThickPolyline, mut distance: f64) {
 /// where its width changes.
 ///
 /// Each loop starts nearest where the one before it ended, which for a
-/// loop is where it began, and only loops lose the seam gap from their
+/// loop is where it began, the first nearest `origin`, the middle of the
+/// object, about which the reference fills; and only loops lose the seam gap from their
 /// end, as in the reference since aceRage/EdgeSlicer#977
 /// (FillConcentricInternal.cpp; before it, every loop started nearest
 /// the object's own origin, and a line that is no loop lost the seam gap
@@ -510,6 +511,7 @@ pub(crate) fn loops(
     flow: &Flow,
     narrow: &NarrowFill,
     part: u32,
+    origin: Point2,
 ) -> Result<Vec<ExtrusionPath>, crate::FillError> {
     let pieces = if inside.is_empty() {
         vec![area.clone()]
@@ -531,7 +533,7 @@ pub(crate) fn loops(
     let mut lines: Vec<ThickPolyline> = Vec::new();
     for piece in &pieces {
         let first = lines.len();
-        let mut last_end = Point2 { x: 0, y: 0 };
+        let mut last_end = origin;
         // The reference's own transition length, whatever the nozzle
         // (`WallToolPathsParams`'s default).
         for wall in walls(piece, spacing, flow.height, nozzle, 0.4)? {
@@ -567,8 +569,7 @@ impl Wall {
     /// The line it is laid as. A loop is begun at its point nearest
     /// `last_end`, where the line before it ended, and stops `gap` units
     /// short of where it began; nothing is left of one no longer than
-    /// that. The first is begun as near the origin as the reference has
-    /// every one. A bridge's is begun where `start` says.
+    /// that. A bridge's is begun where `start` says.
     pub fn laid_from(
         self,
         last_end: &mut Point2,
@@ -1027,11 +1028,22 @@ mod tests {
         // Room to spare to the left, and an island of its own to each side.
         let own = rect(-3.0, 0.1, 19.0, 1.2);
         let beside = [rect(-9.0, 0.0, -4.0, 1.2), rect(20.001, 0.0, 25.0, 1.2)];
-        let alone = loops(&strip, std::slice::from_ref(&own), &flow, &narrow, 0).unwrap();
+        let alone = loops(
+            &strip,
+            std::slice::from_ref(&own),
+            &flow,
+            &narrow,
+            0,
+            Point2 { x: 0, y: 0 },
+        )
+        .unwrap();
         assert!(!alone.is_empty());
         let mut all = vec![beside[0].clone(), own, beside[1].clone()];
         all.extend((0..30).map(|at| rect(0.0, 5.0 + f64::from(at), 9.0, 5.5 + f64::from(at))));
-        assert_eq!(loops(&strip, &all, &flow, &narrow, 0).unwrap(), alone);
+        assert_eq!(
+            loops(&strip, &all, &flow, &narrow, 0, Point2 { x: 0, y: 0 }).unwrap(),
+            alone
+        );
     }
 
     #[test]
@@ -1042,7 +1054,7 @@ mod tests {
             seam_gap: FloatOrPercent::Value(0.06),
         };
         let strip = rect(0.0, 0.0, 20.0, 1.2);
-        let paths = loops(&strip, &[], &flow, &narrow, 7).unwrap();
+        let paths = loops(&strip, &[], &flow, &narrow, 7, Point2 { x: 0, y: 0 }).unwrap();
         assert!(!paths.is_empty());
         // Solid fill, one part, laid in the order given.
         assert!(paths.iter().all(|path| path.role == Role::SolidInfill));
@@ -1078,9 +1090,20 @@ mod tests {
         let gap = ((last.x - first.x) as f64).hypot((last.y - first.y) as f64) / 1e6;
         assert!((gap - 0.06).abs() < 1e-3, "{gap}");
 
+        // It begins nearest the middle of the object, wherever that is.
+        for (at, end) in [(-5.0, 0.0), (25.0, 20.0)] {
+            let origin = Point2 {
+                x: scaled(at),
+                y: scaled(0.6),
+            };
+            let paths = loops(&strip, &[], &flow, &narrow, 7, origin).unwrap();
+            let start = paths[0].points[0].x as f64 * 1e-6;
+            assert!((start - end).abs() < 1.0, "{start} by {at}");
+        }
+
         // Kept inside what is given as inside the walls.
         let inside = [rect(0.0, 0.2, 20.0, 1.2)];
-        let within = loops(&strip, &inside, &flow, &narrow, 7).unwrap();
+        let within = loops(&strip, &inside, &flow, &narrow, 7, Point2 { x: 0, y: 0 }).unwrap();
         assert!(
             within
                 .iter()

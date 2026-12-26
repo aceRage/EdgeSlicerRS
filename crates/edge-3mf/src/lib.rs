@@ -21,7 +21,7 @@ mod package;
 mod paint;
 mod placement;
 mod resin;
-pub use placement::{Placement, lone_cut, placement};
+pub use placement::{Placement, Surface, lone_cut, placement};
 mod recipe;
 mod sliced;
 mod svg;
@@ -1037,37 +1037,30 @@ impl Project {
             .collect()
     }
 
-    /// The volumes cut out of each of those instances (its negative
-    /// parts), in the same order and coordinates: an empty mesh for an
-    /// instance with none. For what goes by an object's whole surface,
-    /// such as how visible each place on it is.
-    pub fn instance_negatives(&self, plate: Option<usize>) -> Vec<Mesh> {
-        self.printable(plate)
-            .filter_map(|(object, instance)| {
-                let mut solid = Mesh::default();
-                append_parts(&mut solid, object, instance, PartKind::Normal, None);
-                let mut negative = Mesh::default();
-                append_parts(&mut negative, object, instance, PartKind::Negative, None);
-                (!solid.triangles.is_empty()).then_some(negative)
-            })
-            .collect()
-    }
-
     /// The printed parts of each of those instances, each part a mesh of
     /// its own, in the same order and coordinates: for where parts meet,
     /// which seams are moved to. With each, whether its seams may also be
     /// moved to where other objects stand against it.
     pub fn instance_parts(&self, plate: Option<usize>) -> Vec<InstanceParts> {
-        let printable: Vec<(&Object, &Instance)> = self.printable(plate).collect();
-        printable
-            .iter()
-            // As `instance_meshes` leaves them out: those with nothing
-            // printed.
+        // As `instance_meshes` leaves them out: those with nothing printed.
+        let printable: Vec<(&Object, &Instance)> = (self.printable(plate))
             .filter(|(object, _)| {
                 (object.parts.iter())
                     .any(|part| part.kind == PartKind::Normal && !part.mesh.triangles.is_empty())
             })
-            .map(|&(object, instance)| {
+            .collect();
+        let mut firsts: Vec<usize> = Vec::new();
+        (printable.iter().enumerate())
+            .map(|(place, &(object, instance))| {
+                let first = (firsts.iter().copied()).find(|first| {
+                    let (other, copy) = printable[*first];
+                    same(other, copy, object, instance)
+                        && (std::ptr::eq(other, object) || set_alike(other, object))
+                });
+                let first = first.unwrap_or_else(|| {
+                    firsts.push(place);
+                    place
+                });
                 let parts = (object.parts.iter())
                     .filter(|part| part.kind == PartKind::Normal && !part.decoration)
                     .filter(|part| !part.mesh.triangles.is_empty())
@@ -1107,8 +1100,10 @@ impl Project {
                     }
                 }
                 InstanceParts {
+                    surface: Surface::of(object, instance),
                     parts,
                     alone: copies == 1 && !twin,
+                    first,
                     enforcers,
                     blockers,
                     helpers: (object.parts.iter())
@@ -1189,12 +1184,20 @@ pub struct Painted {
 /// One instance's printed parts, each by itself.
 #[derive(Clone, Debug)]
 pub struct InstanceParts {
+    /// The whole of its surface, for how visible each place on it is.
+    pub surface: Surface,
     /// Each normal part but embossed text and pictures, in world
     /// coordinates.
     pub parts: Vec<Mesh>,
     /// Whether the instance is the only copy of its object on the plate
     /// and no other object is the same as it.
     pub alone: bool,
+    /// The first of these instances, by its place among them, that is sliced
+    /// as this one is but for where it stands: itself where none before it
+    /// is. All the reference asks before it slices two once (Print.cpp
+    /// `is_print_object_the_same`), and the layer height profile, which it
+    /// leaves out.
+    pub first: usize,
     /// The pieces of any of its parts painted to have seams, and to keep
     /// them off, in world coordinates.
     pub enforcers: Vec<edge_mesh::Triangle>,
@@ -1219,16 +1222,28 @@ fn same(a: &Object, a_copy: &Instance, b: &Object, b_copy: &Instance) -> bool {
                 && Arc::ptr_eq(&a.mesh, &b.mesh)
                 && a.transform == b.transform
                 && a.filament == b.filament
-                && match (&a.paint, &b.paint) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                    _ => false,
-                }
-                && match (&a.seam, &b.seam) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                    _ => false,
-                }
+                // By what they hold (`FacetsAnnotation::equals`): an edit
+                // gives each object paint of its own.
+                && a.paint == b.paint
+                && a.seam == b.seam
+        })
+}
+
+/// Whether two objects that are the [`same`] are asked to be printed alike:
+/// what they and their parts set, and all that is painted on them.
+fn set_alike(a: &Object, b: &Object) -> bool {
+    a.filament == b.filament
+        && a.settings() == b.settings()
+        && a.layer_ranges() == b.layer_ranges()
+        && a.layer_height_profile() == b.layer_height_profile()
+        && a.parts.iter().zip(&b.parts).all(|(a, b)| {
+            let sprayed = |part: &Part| {
+                (part.kept.as_deref()).map(|kept| (kept.airbrush.clone(), kept.textures.clone()))
+            };
+            a.own_filament == b.own_filament
+                && a.settings() == b.settings()
+                && a.painted_as(b)
+                && sprayed(a).unwrap_or_default() == sprayed(b).unwrap_or_default()
         })
 }
 

@@ -54,6 +54,35 @@ impl Mt64 {
     pub fn unit(&mut self) -> f64 {
         self.next_u64() as f64 / 18_446_744_073_709_551_616.0
     }
+
+    /// A whole number below `count`, as likely as any other
+    /// (`std::uniform_int_distribution` by libc++: as many of the lowest
+    /// bits of a draw as `count` takes, drawn again until they are below
+    /// it).
+    fn below(&mut self, count: u64) -> u64 {
+        if count == 1 {
+            return 0;
+        }
+        let mut bits = 63 - count.leading_zeros();
+        if !count.is_power_of_two() {
+            bits += 1;
+        }
+        let mask = u64::MAX >> (64 - bits);
+        loop {
+            let drawn = self.next_u64() & mask;
+            if drawn < count {
+                return drawn;
+            }
+        }
+    }
+
+    /// Puts `items` in an order drawn at random (libc++'s `std::shuffle`).
+    pub fn shuffle<T>(&mut self, items: &mut [T]) {
+        for at in 0..items.len().saturating_sub(1) {
+            let other = at + self.below((items.len() - at) as u64) as usize;
+            items.swap(at, other);
+        }
+    }
 }
 
 #[cfg(test)]
