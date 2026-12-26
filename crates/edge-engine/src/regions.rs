@@ -888,6 +888,10 @@ pub(crate) struct Regions {
     nozzle: Vec<BTreeMap<String, String>>,
     /// Which objects have something in each region.
     homes: BTreeMap<usize, BTreeSet<Option<usize>>>,
+    /// The regions something of a painted part is in, each with the object
+    /// that part is of: from those alone its paint takes
+    /// ([`Self::takes_paint`]).
+    painted_on: BTreeSet<(usize, usize)>,
     /// Whether no two objects have a region together.
     apart: bool,
     /// The plate's mixed filaments.
@@ -1352,6 +1356,28 @@ impl Regions {
             self.homes.entry(made).or_default().extend(homes);
         }
         made
+    }
+
+    /// Sets down that a painted part of `object` (its place among those
+    /// with settings of their own) is in region `key`.
+    pub(crate) fn met_painted(&mut self, key: usize, object: usize) {
+        self.painted_on.insert((object, key));
+    }
+
+    /// Whether paint on `object` takes from region `key`: it does from what
+    /// a painted part of it is in, and from what a modifier or a height range
+    /// makes of that. A part with no paint of its own keeps all it has,
+    /// however far into it the paint on one beside it would reach
+    /// (PrintApply.cpp `mm_paint_applies_to_parent_region`).
+    pub(crate) fn takes_paint(&self, key: usize, object: usize) -> bool {
+        self.painted_on.contains(&(object, key))
+    }
+
+    /// Region `child` was made from region `key` for `object`.
+    fn takes_paint_as(&mut self, child: usize, key: usize, object: usize) {
+        if self.takes_paint(key, object) {
+            self.met_painted(child, object);
+        }
     }
 
     /// The regions something of `object` (its place on the plate) is in.
@@ -2383,6 +2409,7 @@ pub(crate) fn lay_over_parts(
                     base: features.given(),
                 });
                 let child = regions.key_for(plate, features.wall, &overrides, home, on);
+                regions.takes_paint_as(child, *key, at);
                 becomes.insert(*key, child);
                 range_children.push(child);
             }
@@ -2430,6 +2457,7 @@ pub(crate) fn lay_over_parts(
                     base: features.given(),
                 });
                 let child = regions.key_for(plate, features.wall, &overrides, home, on);
+                regions.takes_paint_as(child, *key, at);
                 becomes.insert(*key, child);
                 children.push(child);
             }

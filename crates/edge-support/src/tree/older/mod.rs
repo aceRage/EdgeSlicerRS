@@ -98,8 +98,13 @@ pub(crate) fn build(
         None => Vec::new(),
     });
     // Nothing for a part no thicker than the gap.
+    let made_for = held.iter().map(|held| held.areas.clone()).collect();
     if count <= gap_layers(job) + 2 {
-        return Ok((lines, Reaching::default()));
+        let reaching = Reaching {
+            made_for,
+            ..Reaching::default()
+        };
+        return Ok((lines, reaching));
     }
     let layout = contacts::Layout {
         apart: settings.tree_branch_distance,
@@ -146,17 +151,15 @@ pub(crate) fn build(
     if filled == Filled::Nothing && !lightning {
         draw::hold_holes(&mut drawn, &space, rules.line_width)?;
     }
-    let covers = match claims.settings.iter().any(|own| own.ironing.is_some()) {
-        true => (drawn.iter())
-            .map(|drawn| {
-                let dense = [&drawn.roofs, &drawn.lowest_roofs, &drawn.floors];
-                (drawn.base.iter().map(|body| body.area.clone()))
-                    .chain(dense.into_iter().flatten().cloned())
-                    .collect()
-            })
-            .collect(),
-        false => Vec::new(),
-    };
+    let covers: Vec<Polys> = (drawn.iter())
+        .map(|drawn| {
+            let dense = [&drawn.roofs, &drawn.lowest_roofs, &drawn.floors];
+            (drawn.base.iter().map(|body| body.area.clone()))
+                .chain(dense.into_iter().flatten().cloned())
+                .collect()
+        })
+        .collect();
+    let ironed = claims.settings.iter().any(|own| own.ironing.is_some());
     // Roofs and floors are counted by themselves (`roof_interface_id`), here
     // also where only a part asks for lines that turn, not as there.
     let mut turn = (0, 0);
@@ -170,7 +173,7 @@ pub(crate) fn build(
         .collect();
     let plan = Plan {
         filled,
-        covers: &covers,
+        covers: if ironed { &covers } else { &[] },
         turns: &turns,
         branches: &branches,
     };
@@ -194,6 +197,8 @@ pub(crate) fn build(
     // a raft (GCode.cpp `needs_retraction` asks a tree's `base_areas`).
     let mut reaching = Reaching {
         islands: vec![Vec::new(); ground],
+        covers: vec![Vec::new(); ground],
+        made_for,
         ..Reaching::default()
     };
     (reaching.islands).extend((drawn.iter().enumerate()).map(|(layer, drawn)| {
@@ -201,6 +206,7 @@ pub(crate) fn build(
         let bodies = drawn.base.iter().chain(slab);
         bodies.map(|body| body.area.clone()).collect::<Vec<_>>()
     }));
+    reaching.covers.extend(covers);
     if job.raft.is_some() {
         // The raft reaches as far as what stands on it.
         let first = &drawn[0];

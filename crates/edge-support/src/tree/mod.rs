@@ -65,10 +65,11 @@ pub(crate) fn build(
     claims: &Claims,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let count = job.slices.len();
-    let none = || (vec![Vec::new(); count], Reaching::default());
     let mut clock = Clock::new();
     let config = TreeConfig::new(job)?;
-    let overhangs = overhangs::detect(job)?;
+    let held = overhangs::detect_typed(job)?;
+    let overhangs = overhangs::detect(&held)?;
+    let made_for = held.into_iter().map(|held| held.areas).collect();
     clock.lap("overhangs");
     // The highest layer a tip can be on (`precalculate`).
     let Some(highest) = overhangs
@@ -79,11 +80,15 @@ pub(crate) fn build(
         .map(|(layer, _)| layer)
         .max()
     else {
-        return Ok(none());
+        return Ok((vec![Vec::new(); count], Reaching::default()));
     };
     let max_layer = highest.saturating_sub(config.z_distance_top_layers);
     if max_layer == 0 {
-        return Ok(none());
+        let reaching = Reaching {
+            made_for,
+            ..Reaching::default()
+        };
+        return Ok((vec![Vec::new(); count], reaching));
     }
     let mut volumes = volumes::Volumes::new(job.slices, &config)?;
     volumes.anti_overhang = (0..count)
@@ -140,6 +145,7 @@ pub(crate) fn build(
     clock.lap("toolpaths");
     out.resize(count, Vec::new());
     reaching.islands = islands;
+    reaching.made_for = made_for;
     Ok((out, reaching))
 }
 
@@ -203,7 +209,7 @@ fn in_raft(raft: &Raft, layers: &mut Layers) -> Reaching {
         beside: dense.swap_remove(count - 1),
         bodies: taken(&mut layers.base),
         trees: true,
-        islands: Vec::new(),
+        ..Reaching::default()
     }
 }
 
