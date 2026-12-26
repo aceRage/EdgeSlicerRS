@@ -1338,6 +1338,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let custom_gcode = loaded.custom_gcode;
     let picture_files = loaded.pictures;
     let mut own = loaded.own;
+    for object in &mut own {
+        object.ranges = crate::layering::clear_of_each_other(std::mem::take(&mut object.ranges));
+    }
     // "Override paint" means something over colour painted alone: on an
     // object without any it would only part the walls at a modifier's
     // outline (PrintApply.cpp `modifier_region_config`). And it is a

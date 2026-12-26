@@ -2526,7 +2526,11 @@ pub(crate) fn lay_over_parts(
                     // `alone`: nothing of another object is on the layer.
                     let lay = |layer: &mut edge_slice::LayerRegions, alone: bool| {
                         for step in &steps {
-                            let z = planes[index];
+                            // As a float, as the reference asks
+                            // (PrintObjectSlice.cpp `slices_to_regions`): a
+                            // layer cut at the very edge of a range is of
+                            // the side it is rounded to.
+                            let z = f64::from(planes[index] as f32);
                             if z < step.span.0 || z >= step.span.1 {
                                 continue;
                             }
@@ -5284,6 +5288,29 @@ pub(crate) mod tests {
                 assert!(!far || (*filament == 3) == above, "{filament} on {layer}");
             }
         }
+    }
+
+    /// A layer whose middle is the lower edge of a height range lies below
+    /// it where the middle is a hair less as a float, as the reference has it.
+    #[test]
+    fn a_layer_cut_at_the_edge_of_a_range_goes_by_the_middle_as_a_float() {
+        let range = edge_3mf::LayerRange {
+            min_z: 4.16,
+            max_z: 5.76,
+            settings: vec![("extruder".into(), "3".into())],
+        };
+        let plate = r#"{"filament_diameter": ["1.75", "1.75", "1.75"],
+            "layer_height": "0.08", "initial_layer_print_height": "0.2"}"#;
+        let sliced = two_cubes(&[], &[], Vec::new(), vec![range], plate);
+        let tops: Vec<f64> = (0..sliced.layers.len())
+            .filter(|&layer| {
+                let slot = sliced.slots.iter().position(|slot| *slot == 3).unwrap();
+                !sliced.walls_by[slot][layer].loops.is_empty()
+            })
+            .map(|layer| sliced.top_of(layer))
+            .collect();
+        assert!((tops[0] - 4.28).abs() < 1e-6, "{tops:?}");
+        assert!((tops.last().unwrap() - 5.72).abs() < 1e-6, "{tops:?}");
     }
 
     /// An enforcer is each object's own and is not cut to its part: tree
