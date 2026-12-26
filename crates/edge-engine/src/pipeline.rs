@@ -7153,16 +7153,26 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let set = |layer: usize, tools_of: &[usize]| {
             fixed.order(layer, tools_of, |tool| tools[tool] as u32)
         };
-        let turns = crate::sublayers::turns(&first, &steps, set, |tools_of, held| {
-            let mut list = tools_of.to_vec();
-            if let Some(at) = held.and_then(|held| list.iter().position(|tool| *tool == held)) {
-                list[..=at].rotate_right(1);
-            }
-            crate::order::solve(
-                |from, to| tower_settings.change_cost(tools[from] - 1, tools[to] - 1),
-                &list,
-                held,
-            )
+        let extruders = (grouped.as_ref())
+            .and_then(|grouped| grouped.grouping.as_ref())
+            .map(|grouping| grouping.result.extruder_map(true));
+        let extruder = |tool: usize| -> usize {
+            (extruders.as_ref())
+                .and_then(|map| map.get(tools[tool] - 1))
+                .map_or(0, |own| *own as usize)
+        };
+        let turns = crate::sublayers::turns(&first, &steps, set, |tools_of, laid| {
+            crate::sublayers::by_nozzle(tools_of, laid, extruder, |tools_of, held| {
+                let mut list = tools_of.to_vec();
+                if let Some(at) = held.and_then(|held| list.iter().position(|tool| *tool == held)) {
+                    list[..=at].rotate_right(1);
+                }
+                crate::order::solve(
+                    |from, to| tower_settings.change_cost(tools[from] - 1, tools[to] - 1),
+                    &list,
+                    held,
+                )
+            })
         });
         (levels, orders) = (turns.into_iter())
             .map(|turns| turns.into_iter().unzip::<i64, usize, Vec<_>, Vec<_>>())

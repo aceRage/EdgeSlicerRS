@@ -1177,10 +1177,11 @@ Working:
   beside a mix. Over a raft the reference lays the thinner layers as high again
   as the raft over where they belong; here they lie on it. The mixed slots of a
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
-  nozzles of two sizes. Not done yet, and said in a note: thinner layers of
-  either kind object by object, on printers with several nozzles for a filament
-  or with contoured surfaces, component bias, surface indentation, and
-  supports in turns. The desktop app lists them under the loaded filaments,
+  nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
+  height goes nozzle by nozzle. Not done yet, and said in a note: thinner layers
+  of either kind object by object, beside nozzles of two sizes, on printers with
+  a rack of nozzles or with contoured surfaces, component bias, surface
+  indentation, and supports in turns. The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
