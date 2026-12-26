@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="presets.css">
 <link rel="stylesheet" href="setup.css">
 <link rel="stylesheet" href="calib.css">
+<link rel="stylesheet" href="compare.css">
 <!-- The words first: it asks for the language's table, puts this page in it,
      then loads the page's scripts (i18n.js). -->
 <script src="i18n.js"></script>
@@ -647,6 +648,50 @@
     <table id="stats-table"></table>
     <dl id="stats-costs" class="figures"></dl>
     <div class="row end"><button type="submit" value="ok">Close</button></div>
+  </form>
+</dialog>
+
+<!-- "Compare Slices" (compare.js): two slices, what they come to and what of them is not the same. -->
+<dialog id="compare" aria-labelledby="compare-title">
+  <form method="dialog">
+    <h2 id="compare-title">Compare Slices</h2>
+    <div class="pickers">
+      <b id="compare-a-name">A:</b><select id="compare-a" aria-labelledby="compare-a-name"></select>
+      <button type="button" id="compare-swap" class="icon" title="Swap A and B" aria-label="Swap A and B" data-no-t>⇄</button>
+      <b id="compare-b-name">B:</b><select id="compare-b" aria-labelledby="compare-b-name"></select>
+    </div>
+    <p id="compare-hint" class="quiet" hidden>Slice something (or Browse…) to compare</p>
+    <div class="halves">
+      <div class="found">
+        <table id="compare-stats" class="data-table"></table>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="true" aria-controls="compare-by-key">Settings Changes</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="compare-by-feature">By Feature</button>
+        </div>
+        <div id="compare-by-key" class="rows" role="tabpanel">
+          <table id="compare-settings" class="data-table"><thead><tr><th>Key</th><th>A</th><th>B</th></tr></thead><tbody></tbody></table>
+        </div>
+        <div id="compare-by-feature" class="rows" role="tabpanel" hidden>
+          <table id="compare-features" class="data-table"><thead><tr><th>Feature</th><th class="num">Δ Time</th><th class="num">Δ Grams</th><th class="num">B Time</th></tr></thead><tbody></tbody></table>
+        </div>
+      </div>
+      <div class="layer">
+        <div id="compare-stage">
+          <canvas id="compare-canvas"></canvas>
+          <div class="scrub">
+            <output id="compare-z"></output>
+            <canvas id="compare-strip" role="slider" tabindex="0" aria-label="Layer" aria-orientation="vertical" title="Click or drag to scrub layers; mouse wheel steps one layer"></canvas>
+          </div>
+        </div>
+        <output id="compare-status"></output>
+        <div class="colours"><span class="of-a">Only in A</span><span class="of-b">Only in B</span><span class="of-moved">Moved a little</span><span class="of-both">In both</span></div>
+      </div>
+    </div>
+    <div class="row end">
+      <button type="button" id="compare-biggest" disabled>Show Biggest Change</button>
+      <button type="button" id="compare-split" aria-pressed="false" title="Show A and B in separate panes instead of overlaid">Side By Side</button>
+      <button type="submit" value="ok" class="primary">Close</button>
+    </div>
   </form>
 </dialog>
 

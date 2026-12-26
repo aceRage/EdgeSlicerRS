@@ -255,7 +255,6 @@ const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
 const NO_REALISTIC: &str = "not yet: the scene has one way of shading";
 const NO_MASS: &str = "not yet: centres of mass are not worked out";
-const NO_COMPARE: &str = "not yet: slices are not compared";
 const NO_MOBILE_HUB: &str = "not yet: there is no Mobile Hub";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
 const NO_COSTS: &str = "not yet: no prices or rates of your own are kept";
@@ -666,15 +665,13 @@ static VIEW: &[Node] = &[
         "Compare two sliced results visually",
         When::Always,
     )
-    .dots()
-    .waits(NO_COMPARE)),
+    .dots()),
     I(item(
         "view.compare_previous",
         "Compare with Previous Slice",
         "Compare the last two slices of this session",
         When::Always,
-    )
-    .waits(NO_COMPARE)),
+    )),
     Line,
     I(item(
         "view.mobile_hub",

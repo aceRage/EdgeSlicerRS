@@ -102,6 +102,7 @@ const asking = {
   folder: 'Path of the folder of vendor profiles',
   gcode: 'Save the G-code as (a full path)',
   gcode3mf: 'Save the sliced file as (a full path)',
+  compare: t('Select a G-code or 3MF file'),
   project: 'Save the project as (a full path)',
   csv_open: 'Path of the CSV file of points',
   csv_save: 'Export the points as (a full path)',
@@ -2332,7 +2333,8 @@ function layerMenu(x, y) {
   const at = stage3d.selectedLayer();
   const codes = here().codes;
   const jump = [t('Jump to Layer'), () => attempt(jumpToLayer)];
-  if (!at || !codes) { showMenu(x, y, [jump]); return; }
+  const compare = [t('Compare slices (A/B)'), () => attempt(() => Compare.open())];
+  if (!at || !codes) { showMenu(x, y, [jump, compare]); return; }
   const z = at.z;
   const filaments = (current) => codes.colours.map((colour, index) => [fmt(t('Filament %d'), index + 1),
     () => attempt(() => editCode('layer_code_set', { print_z: z, kind: 'filament', extruder: index + 1 })),
@@ -2350,7 +2352,7 @@ function layerMenu(x, y) {
         : [],
     }[item.kind] || [];
     // An item the reference's menu offers nothing for still has "Jump to Layer".
-    showMenu(x, y, entries.length ? entries : [jump]);
+    showMenu(x, y, entries.length ? entries : [jump, compare]);
     return;
   }
   const off = codes.sequential;
@@ -2361,7 +2363,7 @@ function layerMenu(x, y) {
   if (codes.template) {
     entries.push([t('Add Custom Template'), () => attempt(() => editCode('layer_code_set', { print_z: z, kind: 'template' })), { disabled: off, title: t('Insert template custom G-code at the beginning of this layer.') }]);
   }
-  entries.push(jump);
+  entries.push(jump, compare);
   if (codes.colours.length > 1) entries.push([t('Change Filament'), null, { items: filaments(0).map(([label, action, more]) => [label, action, { swatch: more.swatch, title: more.title }]), disabled: !codes.change_filament }]);
   showMenu(x, y, entries);
 }

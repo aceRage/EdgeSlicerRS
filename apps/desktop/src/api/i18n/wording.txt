@@ -17,6 +17,41 @@ Supported overhangs	GUI/GCodeViewer.cpp:4802
 Each layer's overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.	GUI/GCodeViewer.cpp:4804
 Unsupported overhangs	GUI/GCodeViewer.cpp:4807
 Overhang areas the support threshold flags that get no support on their layer: bridges, small overhangs removed, areas over the object with "On build plate only", blocked areas, or all of them when supports are off.	GUI/GCodeViewer.cpp:4809
+# Two slices compared (compare.js).
+A	GUI/SliceCompare/SliceCompareFrame.cpp:357
+A:	GUI/SliceCompare/SliceCompareFrame.cpp:317
+Average Layer Time	GUI/SliceCompare/SliceCompareFrame.cpp:659
+B	GUI/SliceCompare/SliceCompareFrame.cpp:358
+B Time	GUI/SliceCompare/SliceCompareFrame.cpp:368
+B:	GUI/SliceCompare/SliceCompareFrame.cpp:325
+Browse...	GUI/SliceCompare/SliceCompareFrame.cpp:459
+By Feature	GUI/SliceCompare/SliceCompareFrame.cpp:374
+Click or drag to scrub layers; mouse wheel steps one layer	GUI/SliceCompare/SliceCompareFrame.cpp:155
+Compare slices (A/B)	GUI/IMSlider.cpp:1377
+Estimated Time	GUI/SliceCompare/SliceCompareFrame.cpp:640
+Failed to load the selected file.	GUI/SliceCompare/SliceCompareFrame.cpp:505
+Feature	GUI/SliceCompare/SliceCompareFrame.cpp:365
+Key	GUI/SliceCompare/SliceCompareFrame.cpp:356
+Layer heights differ — showing coincident layers only; see Settings/Feature tabs	GUI/SliceCompare/SliceCompareFrame.cpp:783
+Layer only in A	GUI/SliceCompare/SliceCompareFrame.cpp:792
+Layer only in B	GUI/SliceCompare/SliceCompareFrame.cpp:788
+Max Speed	GUI/SliceCompare/SliceCompareFrame.cpp:652
+Select a G-code or 3MF file	GUI/SliceCompare/SliceCompareFrame.cpp:494
+Select two snapshots to compare.	GUI/SliceCompare/SliceCompareFrame.cpp:627
+Settings Changes	GUI/SliceCompare/SliceCompareFrame.cpp:373
+Show A and B in separate panes instead of overlaid	GUI/SliceCompare/SliceCompareFrame.cpp:424
+Show Biggest Change	GUI/SliceCompare/SliceCompareFrame.cpp:419
+Side By Side	GUI/SliceCompare/SliceCompareFrame.cpp:423
+Slice Compare	GUI/SliceCompare/SliceCompareFrame.cpp:506
+Slice something (or Browse…) to compare	GUI/SliceCompare/SliceCompareFrame.cpp:334
+Swap A and B	GUI/SliceCompare/SliceCompareFrame.cpp:322
+Untitled snapshot	GUI/SliceCompare/SliceCompareFrame.cpp:50
+overlap=	GUI/SliceCompare/SliceCompareFrame.cpp:811
+z=	GUI/SliceCompare/SliceCompareFrame.cpp:386
+Δ Grams	GUI/SliceCompare/SliceCompareFrame.cpp:367
+Δ Time	GUI/SliceCompare/SliceCompareFrame.cpp:366
+Δe=	GUI/SliceCompare/SliceCompareFrame.cpp:810
+Δt=	GUI/SliceCompare/SliceCompareFrame.cpp:809
 # What of a project file comes along (bringing.rs).
 Import project file	GUI/Plater.cpp:26279
 Import with object settings	GUI/Plater.cpp:26347
@@ -1528,6 +1563,10 @@ Change the shape, its proportions or corners.	GUI/Gizmos/GLGizmoSVG.cpp:2687
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
+In both
+Moved a little
+Only in A
+Only in B
 About this print
 Back to the sidebar
 Back to the sidebar [Esc]
@@ -1753,7 +1792,6 @@ not yet: models are not read from a ZIP archive
 not yet: no network test
 not yet: no prices or rates of your own are kept
 not yet: settings are not read from a G-code file
-not yet: slices are not compared
 not yet: the app follows the system's dark or light
 not yet: the app has one window
 not yet: the app keeps no logs

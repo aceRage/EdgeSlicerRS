@@ -278,7 +278,7 @@ does with each option.
 | A tick where something is set: marks across the track, the kind's label beside it ("Pause", "Custom", "Template", "Color"), its tooltip ("Pause: \"M600\"", "Custom G-code: \"…\"", "Custom Template: \"…\"", "Change Filament"), a delete icon at the selected tick; the slider's menu on a tick: "Delete Pause"; "Delete Custom Template"; "Edit Custom G-code", "Delete Custom G-code"; "Change Filament" and "Delete Filament Change" | `draw_ticks` l.703, `draw_custom_label_block`, `show_tooltip` l.817, `render_edit_menu` l.1569 | **added**: the same, with the reference's words. **differs**: a filament change's mark is in the filament's colour where the reference colours the track above it; the estimated time before a tick's tooltip is not shown (no layer times, see "Actual Speed"); a colour change or an unknown item (read from a file; the reference makes none) gets "Jump to Layer" alone where the reference's menu is empty |
 | "Custom G-code": "Enter Custom G-code used on current layer:", a box of six lines, "OK" (off while empty) and "Cancel" | `render_input_custom_gcode` l.1323 | **added**, a dialog of the page's own (`#custom-gcode`); "Edit Custom G-code" opens it with the text that is there |
 | What an edit of the ticks does: the plate's items set as a whole, the project modified, the plate's slice made invalid; not a step of the undo history (the handler takes no snapshot, and the undo stack keeps the objects, not `plates_custom_gcodes`) | Plater.cpp l.13532 (`EVT_CUSTOMEVT_TICKSCHANGED`), Model.hpp l.1727 | **added**: the same (`layer_code_set`, `layer_code_delete`); undo and redo leave the items as they are. **differs**: the plate is sliced again at once, so the change is seen; the reference waits for the slice button |
-| "Compare slices (A/B)" | IMSlider.cpp l.1300 | **not yet** |
+| "Compare slices (A/B)": a button at the slider | IMSlider.cpp l.1368 | **added** as an entry of the slider's menu, and in the View menu ("Compare Slices", below) |
 | Horizontal move slider, the tool marker, the position window with its properties | `update_moves_slider` l.2331, GCodeViewer.cpp l.393–760 | **added** in 3D: the slider, the marker (an arrow) and the window's two lines (section 10). **not yet**: the table of a move's properties, a vendor's hotend model |
 | G-code window [C]: the lines round the move the moves slider is on, that line framed, each with its number, the command, its words and the comment in colours of their own, a line over 55 characters cut to 52 and "..."; under the legend at the right; shown to start with and remembered (`show_gcode_window`); not scrolled, the wheel over the moves slider moving it | `GCodeWindow::render` l.877, `load_gcode` l.839, GUI_App.cpp l.1364, AppConfig.cpp l.297 | **added** (eleventh pass): the same lines, split and cut the same way, the line found by the move as the reference finds it (the move's own line, `gcode_id`); C and the legend's button; remembered by the page. The colours are the page's (`STYLE.md`). The wheel over the window moves the moves slider as over the slider. **differs**: where the legend leaves too little room under it (fewer than eight lines), the window stands at its left; it stops above "About this print" rather than covering it. How it stays quick: section 11 |
 | "Select Plate" bar at the top left: a tile for each plate with its state (not sliced, slicing, sliced, failed); a click selects the plate and slices it if it is not sliced | `GLCanvas3D::_render_imgui_select_plate_toolbar` l.11656 | **added**: the same column of plates as in Prepare, with a tick for sliced, "…" for slicing and "!" for failed; a click selects and, in Preview, slices |
@@ -288,6 +288,27 @@ does with each option.
 | "Auto slice after changes", with its delay in seconds | Preferences.cpp l.2891; Plater.cpp `schedule_auto_reslice_if_needed` l.17740 | **added** (`auto-slice.js`; off until asked for): while Preview is shown, the plate shown is sliced again when something it is sliced with has changed (`changed` in the strip's lines counts that), changes within the delay making one slice; a slice still running is given up first. **better**: a pause or a filament change set on the layer slider, and Undo, count as changes too; the C++ goes by the settings alone |
 | "Dim lower layers in the G-code preview", "Dimmed layer brightness" | Preferences.cpp l.2656 | **added** in 3D (section 10) |
 | "Export Toolpaths as OBJ" | MainFrame.cpp l.4417 | **not yet** |
+
+### Compare Slices
+
+Read in full: libslic3r `SliceCompare/Snapshot.cpp` and `Diff.cpp`, GUI
+`SliceCompare/SliceCompareFrame.cpp` and `CompareCanvas.cpp`; Plater.cpp
+l.20680. Here `crates/edge-engine/src/compare.rs`, `src/api/compare.rs`,
+`ui/compare.js`.
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| Every slice that ends is kept, the last eight of the session, as "P<plate> · <printer> · <time>" | `SnapshotStore`, Plater.cpp l.20680 | **added**; the project's name stands in it too once slices of more than one are kept. A slice outlives its project |
+| "A:", "B:", a button between them ("Swap A and B"), "Browse..." at the end of each list ("Select a G-code or 3MF file"); "Slice something (or Browse…) to compare" with fewer than two slices | `build_ui`, `rebuild_pickers` | **added**. Of a 3MF the first plate's G-code, as there. The last eight files stay in the lists |
+| "Compare with Previous Slice": the last two of the plate shown, else of the session, the older as A | `preselect_last_two` | **added**: of the plate of the project shown |
+| "Estimated Time", "Filament", "Layers", "Max Speed", "Average Layer Time", each "a -> b  (delta)" | `update_header` | **added** as a table: A, B and the difference |
+| "Settings Changes": "Key", "A", "B", "(none)" for one that is absent, a long value cut after 100 characters; without what only names a preset or a printer | `diff_configs` | **added**; a long value is read in full in its tooltip |
+| "By Feature": "Feature", "Δ Time", "Δ Grams", "B Time", the most time first; the time is that of the lines at the speed they are written with | `diff_features` | **added**. **differs**: each line weighs as its own filament, not as the first |
+| Layers go together up to 0.05 mm apart; one is changed when it takes 0.5 mm of filament or 0.5 s more or less, or lies over less than 85 % of the same ground; RELOCATED, GEOMETRY-CHANGED, SUPPORT-CHANGED, MATERIAL-ADDED-NEW-REGION | `diff_layers` | **added** |
+| The layer picked, from above: in both, moved by up to 0.3 mm, in A alone, in B alone; the wheel zooms at the pointer, dragging moves | `diff_segments`, `CompareCanvas` | **added**, with what the colours mean under it; a double click shows the whole layer again |
+| The strip of layers beside it, a mark for each that is not the same or has no counterpart; a slider beside that | `LayerTickStrip` | **added** as one control: click, drag, wheel, arrow keys, Page Up and Down, Home, End |
+| "z=…", "Δt=… Δe=… overlap=…" and the marks; "Layer only in A", "Layer only in B", "Layer heights differ — showing coincident layers only; see Settings/Feature tabs" | `update_status_line` | **added** |
+| "Show Biggest Change" (also where it opens), "Side By Side" | `jump_to_biggest_change`, `draw_side_by_side` | **added** |
 
 ### A G-code file
 
@@ -1469,7 +1490,7 @@ Read from `GCodeViewer.cpp/.hpp`, `LibVGCode/LibVGCodeWrapper.cpp`,
 | The objects under the print, seen through (0.2), in their filaments' colours | `load_shells` l.2752, `render_shells` l.3269 | **added**. Until a plate is sliced they are all that is shown of it |
 | Only the plate shown is drawn, where it stands among the others; the axes move to it | GLCanvas3D.cpp l.3854, 3DBed.cpp `set_axes_mode` | **added**. **differs**: the camera goes with the plate, so going to another plate in Preview shows it where the last one was |
 | The G-code window [C]; ticks on the layers slider (pause, custom G-code, template, filament change) | l.877, IMSlider.cpp l.1512 | **added** (section 3) |
-| "Compare slices (A/B)" | IMSlider.cpp l.1300 | **not yet** (section 3) |
+| "Compare slices (A/B)" | IMSlider.cpp l.1368 | **added** (section 3) |
 
 ## 11. How meshes and moves reach the page
 
@@ -5044,7 +5065,7 @@ its tooltip "not yet: …" saying what it waits for.
 | | "Show &Overhang" | | built; Prepare: what faces down enough for automatic supports turns half red on every object, by the object's own support type, threshold, layer height and outer wall (`overhang_angles`, the rule of "Support Painting"), and what lies on the bed light blue. In the scene's View menu too |
 | | "X-Ray" | | built; Prepare: every object seen through, a surface denser the more edge-on it is seen. In the scene's View menu too. Set aside while painting, cutting, Mesh Boolean, Simplify or the layer heights draw the object their own way |
 | | "Realistic View", "Show Center of Mass", "Show Surface Collision" | | off: each waits for the scene to draw it |
-| | "Compare Slices...", "Compare with Previous Slice" | | off: slices are not compared |
+| | "Compare Slices...", "Compare with Previous Slice" | | built (`compare.js`, section 3, "Compare Slices") |
 | | "Mobile Hub..." (macOS) | | off: there is no Mobile Hub |
 | Calibration | "Temperature" | | built (calibration pass, section 12, "Calibration prints"): on in Prepare; the dialog "Temperature calibration" |
 | | "Pressure advance" | | built: on in Prepare; the dialog "PA Calibration" with its three methods, "PA Tower", "PA Line" and "PA Pattern" |

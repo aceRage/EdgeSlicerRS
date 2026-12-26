@@ -25,6 +25,7 @@ mod by_flow;
 mod by_object;
 pub mod calib;
 mod clock;
+pub mod compare;
 mod conflicts;
 mod connected;
 mod contour;

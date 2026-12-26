@@ -47,6 +47,12 @@
   --danger-soft: rgba(255, 113, 104, 0.12);
   --warn: #f2b84b;
   --ok: #45d483;
+  /* Two slices compared (compare.js): what the first alone has, the
+     second alone, what moved a little, and what both have. */
+  --diff-a: #4c9dff;
+  --diff-b: #ff6b61;
+  --diff-moved: #3fae6b;
+  --diff-both: rgba(158, 164, 172, 0.42);
 
   /* G-code as the G-code window shows it: a line's command (its words
      are --text-1, its comment and number --text-3). 9.6 : 1 on the
@@ -163,6 +169,10 @@
     --danger-soft: rgba(179, 38, 30, 0.08);
     --warn: #8a5a00;
     --ok: #1a7f45;
+  --diff-a: #1565c0;
+  --diff-b: #c62828;
+  --diff-moved: #2e7d32;
+  --diff-both: rgba(90, 96, 104, 0.45);
 
     --code-command: #775400;     /* 6.9 : 1 on white */
     --code-name: #00695f;

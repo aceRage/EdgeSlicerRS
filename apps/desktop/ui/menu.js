@@ -485,6 +485,8 @@ const Menu = (() => {
         else scene.toggleOverhang();
         refresh(true);
         return true;
+      case 'view.compare': case 'view.compare_previous':
+        return go(() => Compare.open(id === 'view.compare_previous'));
       case 'window.next': case 'window.previous':
         return go(() => cycleProject(id === 'window.next' ? 1 : -1));
       case 'calibration.pressure_advance': return go(Calib.pressureAdvance);

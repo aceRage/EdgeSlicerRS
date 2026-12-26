@@ -19,6 +19,7 @@ mod bambu_lan;
 mod bringing;
 mod calib;
 mod clipboard;
+mod compare;
 mod costs;
 mod device;
 mod edit;
@@ -90,6 +91,8 @@ pub struct Session {
     traced: bool,
     /// What the 3D views' calls keep between them.
     scene: scene::Cache,
+    /// The slices that can be set against each other.
+    compared: Mutex<compare::Store>,
     /// The painting tool that is open, and what it keeps of each mesh.
     paint: paint::Cache,
     /// "Cut"'s curved previews: the copy's parts made ready for them, the
@@ -1283,6 +1286,7 @@ impl Session {
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
             scene: scene::Cache::default(),
+            compared: Mutex::default(),
             paint: paint::Cache::default(),
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
@@ -1354,6 +1358,7 @@ impl Session {
         let language = lock(&self.language).clone();
         let answer = i18n::with(language, || match name {
             name if scene::BYTES.contains(&name) => self.scene_bytes(name, args),
+            name if compare::BYTES.contains(&name) => self.compare_bytes(name, args),
             name if paint::BYTES.contains(&name) => self.paint_bytes(name, args),
             name if edit::BYTES.contains(&name) => self.edit_bytes(name, args),
             name if mesh::BYTES.contains(&name) => self.mesh_bytes(name, args),
@@ -1645,8 +1650,9 @@ impl Session {
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if device::JSON.contains(&name) => self.device_json(name, args),
             name if scene::JSON.contains(&name) => self.scene_json(name, args),
+            name if compare::JSON.contains(&name) => self.compare_json(name, args),
             name if paint::JSON.contains(&name) => self.paint_json(name, args),
-            name if scene::BYTES.contains(&name) => {
+            name if scene::BYTES.contains(&name) || compare::BYTES.contains(&name) => {
                 Err(format!("{name} answers in bytes, not in JSON"))
             }
             other => Err(format!("there is no call named {other}")),
@@ -2558,6 +2564,7 @@ impl Session {
             i18n::with(language, || {
                 let mut errors: Vec<String> = Vec::new();
                 let mut cancelled = false;
+                let mut compared = Vec::new();
                 for (at, plate) in plates.iter().enumerate() {
                     {
                         let mut progress = lock(&work.progress);
@@ -2604,6 +2611,7 @@ impl Session {
                             });
                     match (project, outcome) {
                         (Some(project), Ok(done)) => {
+                            compared.push((project.name.clone(), *plate, done.clone()));
                             project.results.insert(slot(*plate), done);
                         }
                         (Some(project), Err(error)) => {
@@ -2612,6 +2620,9 @@ impl Session {
                         (None, _) => {}
                     }
                 }
+                let compared: Vec<_> = (compared.into_iter())
+                    .filter_map(|(name, plate, done)| session.compare_keep(id, &name, plate, done))
+                    .collect();
                 let mut progress = lock(&work.progress);
                 if cancelled {
                     progress.state = "cancelled";
@@ -2622,6 +2633,9 @@ impl Session {
                     progress.state = "failed";
                     progress.error = Some(errors.join("\n"));
                 }
+                drop(progress);
+                // Nobody waits for these.
+                compared.iter().for_each(|kept| kept.ready());
             })
         });
         Ok(json!({ "project": id, "run": run }))
