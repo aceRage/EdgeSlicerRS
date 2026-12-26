@@ -24,9 +24,12 @@
 // it on every change, as `UpdateSurfaceVolumeJob` does; the session keeps
 // the surface between changes.
 //
-// Not here yet, and so not offered: "Per glyph" (shown, off), the curve,
-// the style list, inline shapes, dragging the text over the surface and
-// the 3D handles.
+// "Per glyph" sets every letter out on the object by itself; while the
+// tool is open the outlines its lines are laid along are drawn
+// (TextLines.cpp `TextLinesModel::render`).
+//
+// Not here yet, and so not offered: the curve, the style list, inline
+// shapes, dragging the text over the surface and the 3D handles.
 (function (GL) {
   const M = GL.math;
 
@@ -35,8 +38,13 @@
   // GLGizmoEmboss.cpp `limits`.
   const LIMITS = { size: [0.1, 1000], depth: [0.01, 1e4], skew: [-1, 1], boldness: [-0.5, 0.5], angle: [-180, 180] };
 
+  // The outlines a text is laid along (`TextLinesModel::init`'s grey).
+  const LINES = [0.7, 0.7, 0.7, 0.85];
+  const LINES_WIDTH = 4;
+
   const texter = {
     open: null,
+    lines: null,
     fonts: null,
     previews: new Map(),
 
@@ -177,6 +185,47 @@
       };
       this.editor.refresh();
       this.panel();
+      this.askLines();
+    },
+
+    // ---- the outlines the lines of the text are laid along ----
+
+    async askLines() {
+      const o = this.open;
+      if (!o || !o.style.per_glyph || o.unknown !== null) { this.dropLines(); return; }
+      let found;
+      try {
+        found = await this.call('text_lines', { object: o.object, part: o.part, copy: o.copy });
+      } catch {
+        // Only a drawing: the text itself says what is wrong with it.
+        found = { lines: [] };
+      }
+      if (this.open !== o) return;
+      this.dropLines();
+      const ends = [];
+      for (const line of found.lines) {
+        for (let at = 0; at < line.length; at += 3) {
+          const next = (at + 3) % line.length;
+          ends.push(line[at], line[at + 1], line[at + 2], line[next], line[next + 1], line[next + 2]);
+        }
+      }
+      if (ends.length) this.lines = this.stage.renderer.lines(ends);
+      this.stage.frame();
+    },
+
+    dropLines() {
+      if (!this.lines) return;
+      this.stage.renderer.drop(this.lines);
+      this.lines = null;
+      this.stage.frame();
+    },
+
+    draw(frame) {
+      if (!this.lines || !this.open) return;
+      const { renderer } = this.stage;
+      renderer.blend(true);
+      renderer.drawLines(this.lines, M.multiply(frame.projection, frame.view), LINES, LINES_WIDTH);
+      renderer.blend(false);
     },
 
     close() {
@@ -184,6 +233,7 @@
       if (!o) return;
       if (o.timer) this.flush();
       this.open = null;
+      this.dropLines();
       if (this.listNode) this.listNode.hidden = true;
       if (this.panelNode) this.panelNode.hidden = true;
     },
@@ -242,6 +292,7 @@
         o.merge = true;
         o.error = null;
         this.editor.take(answer);
+        this.askLines();
       } catch (error) {
         if (this.open === o && sent === o.sent) o.error = error.message;
       } finally {
@@ -501,9 +552,13 @@
         this.changed(true);
       });
       const surfaceLabel = el('label', { className: 'edit-check' }, surface, ` ${t('Use surface')}`);
-      const glyph = el('input', { type: 'checkbox', checked: Boolean(s.per_glyph), disabled: !s.per_glyph || locked });
+      // "Per glyph": every letter on the object by itself. Not for an
+      // object's only printed part, unless it is on already
+      // (`can_use_per_glyph`).
+      const glyph = el('input', { type: 'checkbox', checked: Boolean(s.per_glyph), disabled: locked || (!s.per_glyph && o.onlyPart) });
       glyph.addEventListener('change', () => { s.per_glyph = glyph.checked; this.changed(true); });
-      const glyphLabel = el('label', { className: 'edit-check', title: t('Text placed letter by letter ("Per glyph") cannot be made here yet.') }, glyph, ` ${t('Per glyph')}`);
+      const glyphTip = s.per_glyph ? t('Set global orientation for whole text.') : t('Set position and orientation per glyph.');
+      const glyphLabel = el('label', { className: 'edit-check', title: glyphTip }, glyph, ` ${t('Per glyph')}`);
       advanced.append(el('div', { className: 'text-checks' }, surfaceLabel, glyphLabel));
       // "Alignment": three across, three down.
       const align = (key, value, label, path) => {

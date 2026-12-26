@@ -31,12 +31,12 @@
 //!   (`fix_3mf_tr`) when it was read from a project.
 //!
 //! Text that follows the surface ("Use surface", CutSurface.cpp) is made
-//! in `emboss_surface.rs`; SVG drawings, raised and placed the same way,
-//! in `emboss_svg.rs`.
+//! in `emboss_surface.rs`, text placed letter by letter ("Per glyph") in
+//! `emboss_glyphs.rs`; SVG drawings, raised and placed the same way, in
+//! `emboss_svg.rs`.
 //!
-//! Not here yet, each refused in words rather than made otherwise: text
-//! placed letter by letter ("Per glyph"), curved text (EmbossBend.cpp), and
-//! inline shapes. A text read with one of them keeps its mesh and
+//! Not here yet, each refused in words rather than made otherwise: curved
+//! text (EmbossBend.cpp), and inline shapes. A text read with one of them keeps its mesh and
 //! description as the file had them, until those options are taken off.
 
 use std::sync::Arc;
@@ -51,10 +51,13 @@ use edge_text::Font;
 use super::{Bed, Model, PartKind, Shape, fresh, refused};
 use crate::Failure;
 
+#[path = "emboss_glyphs.rs"]
+mod glyphs;
 #[path = "emboss_surface.rs"]
 mod surface;
 #[path = "emboss_svg.rs"]
 pub mod svg;
+pub use glyphs::{TextLine, emboss_per_glyph, line_centers};
 pub use surface::{NO_SURFACE, Surface, SurfaceKey, emboss_on_surface, moved_in_frame};
 
 /// How far a text's solid reaches past its surface, in mm (EmbossJob.cpp
@@ -235,9 +238,7 @@ pub fn font_prop(config: &TextConfiguration) -> edge_text::FontProp {
 /// What of a description cannot be made here yet, in words; none when
 /// all of it can.
 pub fn not_yet(config: &TextConfiguration, shape: &EmbossShape) -> Option<&'static str> {
-    if config.per_glyph {
-        Some("Text placed letter by letter (\"Per glyph\") cannot be made here yet.")
-    } else if shape.bend.is_some() {
+    if shape.bend.is_some() {
         Some("Curved text cannot be made here yet.")
     } else if config.inline_shapes.is_some() {
         Some("Text with inline shapes cannot be made here yet.")
@@ -260,6 +261,20 @@ pub fn text_shape(
     Ok((shape, edge_text::shape_scale(fonts.font, &prop), healed))
 }
 
+/// Refuses a text that nothing can be made of.
+fn check_text(config: &TextConfiguration, depth: f64) -> Result<(), Failure> {
+    if is_text_empty(&config.text) {
+        return Err(refused("Embossed text cannot contain only white spaces."));
+    }
+    if !(depth.is_finite() && depth > 0.0) {
+        return Err(refused("the depth of a text has to be more than nothing"));
+    }
+    if !(config.size_in_mm.is_finite() && config.size_in_mm > 0.0) {
+        return Err(refused("the height of a text has to be more than nothing"));
+    }
+    Ok(())
+}
+
 /// The text of `config` raised `depth` mm, for a part of `kind`, in the
 /// text's own frame: what the part's mesh is (EmbossJob.cpp
 /// `try_create_mesh`). Refused for a text of white space alone or one
@@ -270,15 +285,7 @@ pub fn emboss(
     depth: f64,
     kind: PartKind,
 ) -> Result<NewEmboss, Failure> {
-    if is_text_empty(&config.text) {
-        return Err(refused("Embossed text cannot contain only white spaces."));
-    }
-    if !(depth.is_finite() && depth > 0.0) {
-        return Err(refused("the depth of a text has to be more than nothing"));
-    }
-    if !(config.size_in_mm.is_finite() && config.size_in_mm > 0.0) {
-        return Err(refused("the height of a text has to be more than nothing"));
-    }
+    check_text(config, depth)?;
     let (shape, scale, healed) = text_shape(fonts, config)?;
     if shape.is_empty() {
         return Err(refused("Font doesn't have any shape for given text."));
@@ -833,6 +840,19 @@ impl Model {
         part: u64,
         copy: u64,
     ) -> Result<Option<f64>, Failure> {
+        let frame = self.emboss_frame(object, part)?;
+        self.emboss_distance_at(bed, object, part, copy, &frame)
+    }
+
+    /// [`Model::emboss_distance`] with the part standing at `frame`.
+    pub fn emboss_distance_at(
+        &self,
+        bed: Option<&Bed>,
+        object: u64,
+        part: u64,
+        copy: u64,
+        frame: &Transform,
+    ) -> Result<Option<f64>, Failure> {
         let at = self.object_at(object)?;
         let index = self.part_at(at, part)?;
         if self.copy_at(copy)?.0 != at {
@@ -843,7 +863,7 @@ impl Model {
         };
         let shape = &self.objects[at].shape;
         let held = &shape.parts[index];
-        let world = self.emboss_frame(object, part)?.then(&scene);
+        let world = frame.then(&scene);
         let point = world.apply([0.0; 3]);
         let dir = normalized(world.rows[2]).map(|c| -c);
         let trees = shape.trees.get_or_init(|| {

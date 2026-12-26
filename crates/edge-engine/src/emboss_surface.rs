@@ -77,7 +77,7 @@ use rustc_hash::FxHashMap;
 
 use super::super::{Model, refused};
 use super::{
-    Embossed, NewEmboss, SAFE_SURFACE_OFFSET, TextFonts, is_text_empty, regions_mm, text_name,
+    Embossed, NewEmboss, SAFE_SURFACE_OFFSET, TextFonts, check_text, regions_mm, text_name,
     text_shape,
 };
 use crate::Failure;
@@ -192,6 +192,26 @@ impl Surface {
             }
             half
         });
+        self.within(half)
+    }
+
+    /// The surface within `reach` mm of the text's plane through its X and
+    /// Z either way along its Y, as a mesh: what letters that turn about
+    /// the text's Y are cut from.
+    pub(super) fn within_height(&self, reach: f64) -> Result<Mesh, Failure> {
+        let (low, high) = (self.solid.bounds()).ok_or_else(|| refused(NO_SURFACE))?;
+        let across = low[0].abs().max(high[0].abs()) + 1.0;
+        let mut half = SMALLEST;
+        while half < reach && half < 1e6 {
+            half *= 2.0;
+        }
+        (self.within([across, half]).and_then(|solid| solid.mesh()))
+            .map_err(|e| refused(format!("{NO_SURFACE} ({e})")))
+    }
+
+    /// The solid within a box about the text's origin of these half sizes
+    /// along X and Y, and through everything along Z.
+    fn within(&self, half: [f64; 2]) -> Result<Solid, edge_mesh::boolean::BooleanError> {
         let mut kept = self.near.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(at) = kept.iter().position(|(h, _)| *h == half) {
             let hit = kept.remove(at);
@@ -230,15 +250,7 @@ pub fn emboss_on_surface(
     kind: PartKind,
     surface: &Surface,
 ) -> Result<NewEmboss, Failure> {
-    if is_text_empty(&config.text) {
-        return Err(refused("Embossed text cannot contain only white spaces."));
-    }
-    if !(depth.is_finite() && depth > 0.0) {
-        return Err(refused("the depth of a text has to be more than nothing"));
-    }
-    if !(config.size_in_mm.is_finite() && config.size_in_mm > 0.0) {
-        return Err(refused("the height of a text has to be more than nothing"));
-    }
+    check_text(config, depth)?;
     let (shape, scale, healed) = text_shape(fonts, config)?;
     if shape.is_empty() {
         return Err(refused("Font doesn't have any shape for given text."));
@@ -269,6 +281,17 @@ pub(super) fn raise_on_surface(
     kind: PartKind,
     surface: &Surface,
 ) -> Result<Mesh, Failure> {
+    try_on_surface(shape, scale, depth, kind, surface)?.ok_or_else(|| refused(NO_SURFACE))
+}
+
+/// [`raise_on_surface`], none where the shape falls on no surface.
+pub(super) fn try_on_surface(
+    shape: &[ExPolygon],
+    scale: f64,
+    depth: f64,
+    kind: PartKind,
+    surface: &Surface,
+) -> Result<Option<Mesh>, Failure> {
     // `create_emboss_projection`: how far the surface is moved along the
     // text's Z for the solid's front and back.
     let (front, back) = if kind == PartKind::Normal {
@@ -314,10 +337,7 @@ pub(super) fn raise_on_surface(
     let delta = ((high[0] - low[0]) + (high[1] - low[1])) / (2.0 * 100.0);
     let chosen = nearest_layers(&within, patches, delta);
     let mesh = cut2model(&within, &chosen, front, back);
-    if mesh.triangles.is_empty() {
-        return Err(refused(NO_SURFACE));
-    }
-    Ok(mesh)
+    Ok((!mesh.triangles.is_empty()).then_some(mesh))
 }
 
 /// The cosine of the steepest a face may be to the text's Z and still be
