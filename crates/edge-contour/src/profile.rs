@@ -38,6 +38,17 @@ impl Profile {
         }
     }
 
+    /// The same line laid elsewhere.
+    pub fn moved(&self, by: Point2) -> Self {
+        let points = (self.points.iter())
+            .map(|at| Point2 {
+                x: at.x + by.x,
+                y: at.y + by.y,
+            })
+            .collect();
+        Self::new(points, self.heights.clone())
+    }
+
     pub fn points(&self) -> &[Point2] {
         &self.points
     }

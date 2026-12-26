@@ -127,12 +127,180 @@ fn all_round(facets: &[Facet], colour: usize, plane: f64) -> Result<Vec<ExPolygo
     edge_clip::union(&loops)
 }
 
+/// The outline of patches that lie beside one another: their sides less
+/// those two of them share, which go one way round the one and the other way
+/// round the other, joined into loops. Every point is wound round as often
+/// as by the patches, so what comes of uniting the loops is the same, and
+/// there is far less to unite (`make_slab_loops` joins what is left of the
+/// faces' sides so).
+fn outline(patches: &[&[Polygon]]) -> Vec<Polygon> {
+    let of = |point: &Point2| (point.x, point.y);
+    let mut sides: Vec<_> = (patches.iter().copied().flatten())
+        .flat_map(|patch| {
+            let next = patch.points.iter().cycle().skip(1);
+            patch.points.iter().zip(next)
+        })
+        .map(|(from, to)| {
+            let (from, to) = (of(from), of(to));
+            (from.min(to), from.max(to), from < to)
+        })
+        .collect();
+    sides.sort_unstable();
+    // What is left, by where it begins.
+    let mut left = Vec::new();
+    for same in sides.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        let (low, high, _) = same[0];
+        let back = same.iter().take_while(|side| !side.2).count();
+        let forth = same.len() - back;
+        let side = if forth > back {
+            (low, high)
+        } else {
+            (high, low)
+        };
+        left.extend(std::iter::repeat_n(side, forth.abs_diff(back)));
+    }
+    left.sort_unstable();
+    // From each side the next not yet taken that begins where it ends. As
+    // many end at a point as begin there, so a loop always closes.
+    let mut taken = vec![false; left.len()];
+    let mut loops = Vec::new();
+    for first in 0..left.len() {
+        if taken[first] {
+            continue;
+        }
+        let mut points = Vec::new();
+        let mut at = first;
+        loop {
+            taken[at] = true;
+            let (from, to) = left[at];
+            points.push(Point2 {
+                x: from.0,
+                y: from.1,
+            });
+            let begin = left.partition_point(|side| side.0 < to);
+            let next = (begin..left.len())
+                .take_while(|next| left[*next].0 == to)
+                .find(|next| !taken[*next]);
+            match next {
+                Some(next) if to != left[first].0 => at = next,
+                _ => break,
+            }
+        }
+        loops.push(Polygon { points });
+    }
+    loops
+}
+
+/// The parts of a layer's faces an opening leaves anything of, a little
+/// widely drawn: stretches along x, in rows one above the other.
+struct Room {
+    low: Coord,
+    row: Coord,
+    rows: Vec<Vec<(Coord, Coord)>>,
+}
+
+impl Room {
+    /// Of the faces of all colours of a layer, `patches`, less what the
+    /// layer `beyond` covers. An opening by `small` leaves what a disc that
+    /// size fits in, and where none does with the colours taken together
+    /// none does in any one of them; their outline is a plain one, whatever
+    /// the colours are like. On a steep side, whose faces are strips far
+    /// narrower than that, there is no such place, and with it none of the
+    /// thousands of shreds an airbrush leaves of the strips.
+    fn of(
+        patches: &[&[Polygon]],
+        beyond: Option<&[ExPolygon]>,
+        small: Coord,
+    ) -> Result<Self, ClipError> {
+        let mut face = edge_clip::union(&outline(patches))?;
+        if let Some(beyond) = beyond {
+            face = edge_clip::difference(&face, beyond)?;
+        }
+        // Round, and by a little less: what each colour leaves lies within,
+        // however its corners are drawn.
+        let round = Join::Round {
+            tolerance: small / 50,
+        };
+        let core = edge_clip::offset(&face, -(small - small / 20), round)?;
+        // The outline that is moved to bound what is left is no further from
+        // it than a mitred corner reaches, three times as far as a side; nor
+        // does what is left out reach it from beyond that.
+        let row = small;
+        let near = edge_clip::offset(&core, 4 * small + row, Join::Square)?;
+        let ends = near.iter().filter_map(ExPolygon::extents);
+        let Some((low, high)) = ends.fold(None, |all, (from, to)| {
+            let (low, high) = all.unwrap_or((from.y, to.y));
+            Some((low.min(from.y), high.max(to.y)))
+        }) else {
+            return Ok(Self {
+                low: 0,
+                row,
+                rows: Vec::new(),
+            });
+        };
+        let mut rows = vec![Vec::new(); usize::try_from((high - low) / row + 1).unwrap_or(0)];
+        let middle = |at: usize| low + at as Coord * row + row / 2;
+        for ring in near.iter().flat_map(ExPolygon::rings) {
+            let next = ring.points.iter().cycle().skip(1);
+            for (from, to) in ring.points.iter().zip(next) {
+                let (from, to) = if from.y <= to.y {
+                    (from, to)
+                } else {
+                    (to, from)
+                };
+                let first = usize::try_from((from.y - low - row / 2).max(0) / row).unwrap_or(0);
+                for (at, row) in rows.iter_mut().enumerate().skip(first) {
+                    let y = middle(at);
+                    if y >= to.y {
+                        break;
+                    }
+                    if y >= from.y {
+                        let part = (y - from.y) as f64 / (to.y - from.y) as f64;
+                        row.push(from.x + (part * (to.x - from.x) as f64).round() as Coord);
+                    }
+                }
+            }
+        }
+        let rows = (rows.into_iter())
+            .map(|mut met| {
+                met.sort_unstable();
+                let (pairs, _) = met.as_chunks();
+                pairs.iter().map(|&[from, to]| (from, to)).collect()
+            })
+            .collect();
+        Ok(Self { low, row, rows })
+    }
+
+    /// Whether any of `patch` may lie there.
+    fn holds(&self, patch: &Polygon) -> bool {
+        let points = || patch.points.iter();
+        let along = || points().map(|point| point.x);
+        let up = || points().map(|point| point.y);
+        let (Some(left), Some(right)) = (along().min(), along().max()) else {
+            return false;
+        };
+        let (Some(bottom), Some(top)) = (up().min(), up().max()) else {
+            return false;
+        };
+        if top < self.low {
+            return false;
+        }
+        let row = |y: Coord| usize::try_from((y - self.low).max(0) / self.row).unwrap_or(0);
+        let rows = self.rows.iter().take(row(top) + 1).skip(row(bottom));
+        rows.into_iter().any(|row| {
+            let at = row.partition_point(|(_, to)| *to < left);
+            row.get(at).is_some_and(|(from, _)| *from <= right)
+        })
+    }
+}
+
 /// What the faces looking up (or, for `up` false, down) show of each
 /// colour on each layer: `[colour][layer]`. A face belongs to the layer
 /// whose plane is the last below it (the first above it, looking down),
 /// and only what the next layer does not cover is a face at all
 /// (TriangleMeshSlicer.cpp `slice_mesh_slabs`, and the trimming in
-/// `segmentation_top_and_bottom_layers`).
+/// `segmentation_top_and_bottom_layers`). What an opening by the colour's
+/// own `small` would take away may be left out already.
 fn shown(
     outlines: &[&[ExPolygon]],
     planes: &[f64],
@@ -140,6 +308,7 @@ fn shown(
     colours: usize,
     up: bool,
     bed: Option<f64>,
+    small: &[Coord],
 ) -> Result<Vec<Vec<Vec<ExPolygon>>>, ClipError> {
     let count = planes.len();
     // The colours with faces under the bed (`is_volume_sinking`).
@@ -221,6 +390,28 @@ fn shown(
             *cut = all_round(facets, colour, *first)?;
         }
     }
+    let beyond = |layer: usize| {
+        let beyond = if up {
+            outlines.get(layer + 1)
+        } else {
+            layer.checked_sub(1).map(|below| &outlines[below])
+        };
+        beyond.copied().filter(|beyond| !beyond.is_empty())
+    };
+    // An island of a face that keeps anything is more than a small patch.
+    let least = small.iter().copied().min().unwrap_or(0);
+    let opened = least as f64 * least as f64 * 3.0 >= SMALL_PATCH * 1e12;
+    let rooms: Vec<Option<Room>> = (0..count)
+        .into_par_iter()
+        .map(|layer| {
+            let all: Vec<&[Polygon]> = patches.iter().map(|own| own[layer].as_slice()).collect();
+            let few = all.iter().map(|own| own.len()).sum::<usize>() < 100;
+            if !opened || few || (layer == 0 && cut.iter().any(|cut| !cut.is_empty())) {
+                return Ok(None);
+            }
+            Room::of(&all, beyond(layer), least).map(Some)
+        })
+        .collect::<Result<_, ClipError>>()?;
     patches
         .into_par_iter()
         .zip(cut)
@@ -228,22 +419,20 @@ fn shown(
             by_layer
                 .into_par_iter()
                 .enumerate()
-                .map(|(layer, patches)| {
+                .map(|(layer, mut patches)| {
+                    if let Some(room) = &rooms[layer] {
+                        patches.retain(|patch| room.holds(patch));
+                    }
                     let cut: &[ExPolygon] = if layer == 0 { &cut } else { &[] };
                     if patches.is_empty() && cut.is_empty() {
                         return Ok(Vec::new());
                     }
-                    let mut face = edge_clip::union(&patches)?;
+                    let mut face = edge_clip::union(&outline(&[&patches]))?;
                     if !cut.is_empty() {
                         face.extend_from_slice(cut);
                         face = edge_clip::union_ex(&face)?;
                     }
-                    let beyond = if up {
-                        outlines.get(layer + 1)
-                    } else {
-                        layer.checked_sub(1).map(|below| &outlines[below])
-                    };
-                    if let Some(beyond) = beyond.filter(|beyond| !beyond.is_empty()) {
+                    if let Some(beyond) = beyond(layer) {
                         face = edge_clip::difference(&face, beyond)?;
                     }
                     face.retain(|piece| piece.area_mm2() >= SMALL_PATCH);
@@ -404,7 +593,10 @@ pub(crate) fn faces(
         if !claims(shell) {
             continue;
         }
-        let shown = shown(outlines, planes, facets, colours, up, settings.bed)?;
+        let small: Vec<Coord> = (0..colours)
+            .map(|colour| settings.lines(colour).small)
+            .collect();
+        let shown = shown(outlines, planes, facets, colours, up, settings.bed, &small)?;
         type Claim = (usize, Kind, Vec<ExPolygon>);
         let claims: Vec<Vec<Vec<Claim>>> = shown
             .par_iter()
@@ -729,7 +921,7 @@ mod tests {
                 facet([[0.0, 0.0, 1.0], [10.0, 0.0, 1.8], [0.0, 10.0, 1.0]], 0),
                 facet([[0.0, 20.0, 0.7], [9.0, 20.0, 0.7], [0.0, 29.0, 0.7]], 1),
             ];
-            let found = super::shown(&outlines, &planes, &facets, 2, up, None).unwrap();
+            let found = super::shown(&outlines, &planes, &facets, 2, up, None, &[0, 0]).unwrap();
             (found.iter())
                 .map(|layers| {
                     let on = |at: &usize| !layers[*at].is_empty();
@@ -741,5 +933,108 @@ mod tests {
         // those from 1.2 to 1.8 above it.
         assert_eq!(shown(true), [vec![4, 5, 6, 7], vec![2]]);
         assert_eq!(shown(false), [vec![5, 6, 7, 8], vec![3]]);
+    }
+
+    fn ring(points: &[(f64, f64)]) -> Polygon {
+        Polygon {
+            points: (points.iter())
+                .map(|&(x, y)| Point2::from_mm(x, y))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn patches_side_by_side_have_one_outline() {
+        // A square of four triangles about its middle.
+        let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+        let mut patches: Vec<Polygon> = (0..4)
+            .map(|at| ring(&[corners[at], corners[(at + 1) % 4], (2.0, 2.0)]))
+            .collect();
+        let found = outline(&[&patches]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].points.len(), 4);
+        // Split over two colours it is the same.
+        let (some, others) = patches.split_at(1);
+        assert_eq!(outline(&[some, others]), found);
+        // Without one of them the way goes in to the middle and out again,
+        // and one that only meets the rest at a corner is a loop of its own
+        // or goes on from there: the area is what tells.
+        patches.remove(3);
+        assert_eq!(outline(&[&patches])[0].points.len(), 5);
+        patches.push(ring(&[(4.0, 4.0), (6.0, 4.0), (6.0, 6.0)]));
+        let area = |rings: &[Polygon]| {
+            let all = edge_clip::union(rings).unwrap();
+            all.iter().map(ExPolygon::area_mm2).sum::<f64>()
+        };
+        assert_eq!(area(&outline(&[&patches])), 14.0);
+        // Two that cover the same are not a hole.
+        let twice = [ring(&corners), ring(&corners)];
+        assert_eq!(area(&outline(&[&twice])), 16.0);
+    }
+
+    #[test]
+    fn only_what_an_opening_leaves_something_of_is_looked_at() {
+        let small = edge_geom::scaled(0.1);
+        let strip =
+            |y: f64, high: f64| ring(&[(0.0, y), (10.0, y), (10.0, y + high), (0.0, y + high)]);
+        // Two strips of 0.15 mm side by side in two colours, which only
+        // together are wider than an opening by 0.1 mm takes away; and one
+        // far from them that is as narrow by itself.
+        let (one, two, lone) = (strip(0.0, 0.15), strip(0.15, 0.15), strip(5.0, 0.15));
+        let colours = [vec![one.clone(), lone.clone()], vec![two.clone()]];
+        let all: Vec<&[Polygon]> = colours.iter().map(Vec::as_slice).collect();
+        let room = Room::of(&all, None, small).unwrap();
+        assert!(room.holds(&one) && room.holds(&two));
+        assert!(!room.holds(&lone));
+        assert!(room.holds(&strip(-5.0, 20.0)));
+        assert!(!room.holds(&ring(&[(12.0, 0.0), (13.0, 0.0), (12.0, 0.3)])));
+        // Under another layer there is no face.
+        let above = edge_clip::union(&[strip(-1.0, 1.2)]).unwrap();
+        let room = Room::of(&all, Some(&above), small).unwrap();
+        assert!(!room.holds(&one) && !room.holds(&two));
+    }
+
+    #[test]
+    fn a_side_in_shreds_shows_nothing_and_a_top_all_the_same() {
+        // A top of 10 x 10 mm at 0.7 and beside it a side that falls 10.8 mm
+        // within 0.5 mm, each in 128 triangles of two colours, one to a half.
+        // An opening by 0.1 mm leaves nothing of the 0.01 mm a layer shows of
+        // the side.
+        let planes: Vec<f64> = (1..=60).map(|layer| 0.2 * f64::from(layer)).collect();
+        let outlines = vec![&[][..]; planes.len()];
+        let mut facets = Vec::new();
+        for y in 0..64_u8 {
+            let along = |at: u8| 10.0 / 64.0 * f32::from(y + at);
+            let top = |i: u8, j: u8| [10.0 * f32::from(i), along(j), 0.7];
+            let side = |i: u8, j: u8| {
+                let i = f32::from(i);
+                [20.0 + 0.5 * i, along(j), 10.9 - 10.8 * i]
+            };
+            for corners in [
+                [top(0, 0), top(1, 0), top(1, 1)],
+                [top(0, 0), top(1, 1), top(0, 1)],
+                [side(0, 0), side(1, 0), side(1, 1)],
+                [side(0, 0), side(1, 1), side(0, 1)],
+            ] {
+                let filament = y / 32;
+                facets.push(Facet { corners, filament });
+            }
+        }
+        let shown = |small: Coord| {
+            super::shown(&outlines, &planes, &facets, 2, true, None, &[small; 2]).unwrap()
+        };
+        let small = edge_geom::scaled(0.1);
+        let (all, room) = (shown(0), shown(small));
+        let open = |face: &Vec<ExPolygon>| edge_clip::opening(face, small, Join::MITER).unwrap();
+        let mut islands = [0, 0];
+        for (all, room) in all.iter().flatten().zip(room.iter().flatten()) {
+            assert_eq!(open(all), open(room));
+            islands[0] += all.len();
+            islands[1] += room.len();
+        }
+        // The two halves of the top, and of the side on each of the layers
+        // it runs through before.
+        assert_eq!(islands[1], 2);
+        assert!(islands[0] > 2 * 50, "{islands:?}");
     }
 }

@@ -539,6 +539,38 @@ fn each_instances_parts_are_given_one_by_one_for_where_they_meet() {
     );
     // The whole project: the first object has two copies.
     let all = project.instance_parts(None);
+    let firsts =
+        |all: &[crate::InstanceParts]| all.iter().map(|copy| copy.first).collect::<Vec<_>>();
+    assert_eq!(firsts(&all), [0, 0, 2]);
+    // One more like the last, moved: sliced with it. With a setting of its
+    // own, turned, or without the paint it is not.
+    let with = |change: &dyn Fn(&mut Object)| {
+        let mut project = project.clone();
+        let mut more = project.objects.last().unwrap().clone();
+        more.instances[0].transform.rows[3][0] += 7.0;
+        change(&mut more);
+        project.objects.push(more);
+        firsts(&project.instance_parts(None))
+    };
+    assert_eq!(with(&|_| ()), [0, 0, 2, 2]);
+    // The same paint held once more, as an edit leaves it, is the same.
+    let again = |more: &mut Object| {
+        let seam = more.parts[0].seam.as_ref().unwrap();
+        more.parts[0].seam = Some(Arc::new(seam.to_vec()));
+    };
+    assert_eq!(with(&again), [0, 0, 2, 2]);
+    assert_eq!(with(&|more| more.filament = Some(3)), [0, 0, 2, 3]);
+    assert_eq!(
+        with(&|more| more.set_layer_height_profile(Some(&[0.0, 0.2, 1.0, 0.2, 2.0, 0.2]))),
+        [0, 0, 2, 3]
+    );
+    assert_eq!(with(&|more| more.parts[0].kept = None), [0, 0, 2, 3]);
+    assert_eq!(
+        with(&|more| more.instances[0].transform.rows[3][2] += 0.1),
+        [0, 0, 2, 3]
+    );
+    let turned = |more: &mut Object| more.instances[0].transform.rows.swap(0, 1);
+    assert_eq!(with(&turned), [0, 0, 2, 3]);
     assert_eq!(
         all.iter().map(|copy| copy.alone).collect::<Vec<_>>(),
         [false, false, true]
