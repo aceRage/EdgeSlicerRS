@@ -2460,7 +2460,8 @@ Known gap: typed settings (values are text until a stage needs them).
   first layer where the `skirt_start_angle` of the object it goes round
   says (of several, or of all, the first on the plate), and up to the
   top of the print as a wall against draughts with `draft_shield` (at
-  `support_speed` above the first layer where `skirt_speed` is 0); and a
+  `support_speed` above the first layer where `skirt_speed` is 0, an
+  object's own skirt at the object's); and a
   brim round
   each part, in its holes or both, of the width asked for or, with
   `brim_type` `auto_brim` (the default), round the outside as wide as the
