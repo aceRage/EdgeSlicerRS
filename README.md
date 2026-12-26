@@ -553,8 +553,10 @@ Working:
   places: up to 0.3 mm where a leaning wall meets the floor (measured on
   the printed walls of the Voron cube with 2 mm asked: 1.81 mm at least,
   1.99 mm here), and 0.01 to 0.03 mm in shells under about 1 mm, which
-  is enough to turn one wall into two. A layer cut at just the height of
-  the cavity's floor may have it in one and not in the other.
+  is enough to turn one wall into two. That is all that differs: the Voron
+  cube with 1.3, 1.4 and 1.5 mm takes 2.3, 2.9 and 1.8% more here, and
+  given to both already hollow the same to 0.02%. A layer cut at just the
+  height of the cavity's floor may have it in one and not in the other.
 - Every preset the reference ships resolves. `slice` takes layer heights and
   the closing radius from the command line, a process preset, or where none
   is named the 3MF's own settings. A preset named over a project takes the
