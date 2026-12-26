@@ -598,3 +598,54 @@ fn paint_is_as_fast_as_its_own_nozzle_is_told() {
     assert!(fastest(&slow, "T0") > 420.0);
     assert!(fastest(&plain, "T1") > 420.0);
 }
+
+/// Line widths set for one nozzle (`process_nozzle_line_widths`, as older
+/// projects have them) are laid as the same widths changed in its process,
+/// on nozzles of one size and of two.
+#[test]
+fn line_widths_set_for_a_nozzle_are_laid_by_it_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let plain = r#""brim_type": "no_brim", "skirt_loops": "0", "enable_prime_tower": "0""#;
+    let (none, _) = slice(&model, &format!("{{{plain}}}"), &[]);
+    let table = r#""process_nozzle_line_widths":
+        "T2: outer_wall_line_width=0.5 | 0.8: outer_wall_line_width=0.9""#;
+    let (set, notes) = slice(&model, &format!("{{{plain}, {table}}}"), &[]);
+    let (changed, _) = slice(
+        &model,
+        &format!("{{{plain}}}"),
+        &["T2\nouter_wall_line_width = 0.5"],
+    );
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(moves(&set), moves(&changed));
+    assert_ne!(moves(&set), moves(&none));
+    // Listed as the reference lists it, only where it is used.
+    let said = "; process_nozzle_line_widths = ";
+    assert!(set.lines().any(|line| line.starts_with(said)));
+    assert!(!none.contains(said));
+}
+
+/// What a filament is given for a nozzle is printed as if the filament had
+/// it, on that nozzle alone.
+#[test]
+fn a_filament_has_the_values_of_the_nozzle_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let filament = u1().filaments.remove(0).1;
+    let own = |key: &str| filament.texts(key).unwrap()[0].clone();
+    let (heat, flow) = (own("nozzle_temperature"), own("filament_flow_ratio"));
+    let plain = format!(
+        r#"{{"nozzle_temperature": ["{heat}", "231"], "filament_flow_ratio": ["{flow}", "0.8"]}}"#
+    );
+    let (same, _) = slice(&model, &plain, &[]);
+    let (none, _) = slice(&model, "{}", &[]);
+    let of = |own: &str| {
+        let settings = format!(r#"{{"filament_nozzle_variants": ["{own}", "{own}"]}}"#);
+        slice(&model, &settings, &[]).0
+    };
+    let second = of("T2: nozzle_temperature=231, filament_flow_ratio=0.8");
+    assert_eq!(moves(&second), moves(&same));
+    assert_ne!(moves(&second), moves(&none));
+    let third = of("T3: nozzle_temperature=231 | 0.6: filament_flow_ratio=0.8");
+    assert_eq!(moves(&third), moves(&none), "neither is there");
+}

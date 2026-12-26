@@ -4074,10 +4074,14 @@ Klipper, RepRapFirmware or Repetier printer, the flavors its
 | | All | | 122 | 20 | 96 | 6 |
 
 Groups that hold only a widget of the reference's own have no options and
-are left out: "Values per nozzle (experimental)" on the filament's first
-page, "Nozzle rack (experimental)" on an extruder's, and the
+are left out: "Nozzle rack (experimental)" on an extruder's, and the
 "Nozzles in this project" line ("Extruder settings…") of an extruder's
-"Size"; so are the price, machine-rate and makeup notes.
+"Size"; so are the price, machine-rate and makeup notes. "Values per nozzle
+(experimental)" on the filament's first page is there with its option as
+text (`filament_nozzle_variants`: "0.6: nozzle_temperature=230 | T2: …", as
+its tooltip says). **not yet**: the reference's "Nozzle size" switch over
+the filament's pages and its table (FilamentNozzleValuesDialog.cpp), which
+edit that text.
 
 ### Where they are in the page
 

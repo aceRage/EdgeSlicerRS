@@ -788,7 +788,7 @@ mod tests {
     /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 13] = [
+    const PARTLY: [&str; 5] = [
         "stabilizer_supports",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
         // said on a printer they are not.
@@ -796,17 +796,6 @@ mod tests {
         "extruder_rack_nozzle_override",
         "filament_rack_nozzle_diameter",
         "filament_rack_nozzle_slot",
-        // Followed or refused on nozzles of two sizes (`crate::nozzle_process`),
-        // said on nozzles of one; the processes of single nozzles and their
-        // changes followed there too, or said by it.
-        "line_width_nozzle_diameter",
-        "nozzle_process_edits",
-        "nozzle_process_presets",
-        "nozzle_region_values",
-        "nozzle_slot_process_presets",
-        "print_extruder_nozzle_diameter",
-        "process_extruder_values",
-        "process_nozzle_line_widths",
     ];
 
     /// The workspace's crates.
