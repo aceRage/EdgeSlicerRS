@@ -24,6 +24,13 @@ pub struct Placement {
     /// about the middle of its own box, and its map from there to the
     /// object's frame of cutting (`trafo_centered() * volume matrix`).
     pub parts: Vec<(Mesh, Transform)>,
+    /// Each part's map from there to the object's own frame
+    /// (`ModelVolume::get_matrix`), and the object's from its own frame to
+    /// that of cutting (`trafo_centered()`): the reference takes the one
+    /// step after the other, in single precision between, where it asks
+    /// how visible the object's surface is.
+    pub volumes: Vec<Transform>,
+    pub to_cutting: Transform,
 }
 
 impl Placement {
@@ -94,7 +101,13 @@ impl Placement {
 /// ([`placement`]): an STL or OBJ, or a project's object of one part,
 /// moved there.
 pub fn lone_cut(mesh: &Mesh, offset: [f64; 3]) -> SlicingMesh {
-    let object = Object {
+    let object = lone(mesh, offset);
+    placement(&object, &object.instances[0]).cut(0)
+}
+
+/// An object of one part, `mesh`, whose one copy stands at `offset`.
+fn lone(mesh: &Mesh, offset: [f64; 3]) -> Object {
+    Object {
         id: 0,
         name: None,
         filament: None,
@@ -117,8 +130,73 @@ pub fn lone_cut(mesh: &Mesh, offset: [f64; 3]) -> SlicingMesh {
             printable: true,
         }],
         kept: None,
-    };
-    placement(&object, &object.instances[0]).cut(0)
+    }
+}
+
+/// The surface of a copy as the reference holds it when it asks how visible
+/// each place on it is (SeamPlacer.cpp `compute_global_occlusion`).
+#[derive(Clone, Debug, Default)]
+pub struct Surface {
+    /// The triangles of its printed parts, and those of the volumes cut out
+    /// of it, in the object's own frame: each part's corners about the
+    /// middle of its box, moved by its own map and rounded. So two parts
+    /// that meet in the file may lie the last bit of a number apart.
+    pub parts: Mesh,
+    pub cut: Mesh,
+    /// What takes them to the frame the object is cut in, about its middle
+    /// across the bed.
+    pub to_cutting: Transform,
+}
+
+impl Surface {
+    /// That of `instance` of `object`.
+    pub fn of(object: &Object, instance: &Instance) -> Self {
+        let placement = placement(object, instance);
+        let mut surface = Self {
+            to_cutting: placement.to_cutting,
+            ..Self::default()
+        };
+        for ((part, (local, _)), volume) in
+            (object.parts.iter().zip(&placement.parts)).zip(&placement.volumes)
+        {
+            let to = match part.kind {
+                PartKind::Normal => &mut surface.parts,
+                PartKind::Negative => &mut surface.cut,
+                _ => continue,
+            };
+            let first = to.vertices.len() as u32;
+            (to.vertices).extend(
+                (local.vertices.iter())
+                    .map(|vertex| volume.apply(vertex.map(f64::from)).map(|c| c as f32)),
+            );
+            // One turned inside out has its first two corners swapped
+            // (`its_transform`): which comes first matters to where the
+            // samples fall.
+            let mirrored = volume.is_mirrored();
+            to.triangles.extend(local.triangles.iter().map(|triangle| {
+                let [a, b, c] = triangle.map(|corner| corner + first);
+                if mirrored { [b, a, c] } else { [a, b, c] }
+            }));
+        }
+        surface
+    }
+
+    /// That of a model of one part, standing `offset` from where its file
+    /// has it ([`lone_cut`]).
+    pub fn lone(mesh: &Mesh, offset: [f64; 3]) -> Self {
+        let object = lone(mesh, offset);
+        Self::of(&object, &object.instances[0])
+    }
+
+    /// Makes the copy larger, across the bed about its object's middle and
+    /// upwards about the bed.
+    pub fn stretch(&mut self, across: f64, up: f64) {
+        for row in &mut self.to_cutting.rows {
+            for (c, by) in row.iter_mut().zip([across, across, up]) {
+                *c *= by;
+            }
+        }
+    }
 }
 
 /// `instance` of `object` placed as the reference places it.
@@ -216,10 +294,13 @@ pub fn placement(object: &Object, instance: &Instance) -> Placement {
         -(middle[1] as f64 * 0.000_001),
         offset[2],
     ];
+    let volumes = (parts.iter()).map(|(_, volume)| *volume).collect();
     for (_, volume) in &mut parts {
         *volume = volume.then(&centring);
     }
     Placement {
+        volumes,
+        to_cutting: centring,
         shift: [
             new_scale(offset[0]) + middle[0],
             new_scale(offset[1]) + middle[1],

@@ -13,7 +13,11 @@
 
 use rayon::prelude::*;
 
-use crate::{Bvh, Triangles};
+use crate::{
+    Bvh, Triangles,
+    nearest::Faces,
+    sample::{cross, dot, face_normal, norm, sub},
+};
 
 /// Two surfaces closer than this, in mm, and facing each other touch
 /// (`PartJoints::contact_gap`).
@@ -81,40 +85,12 @@ fn meet(a: &Bounds, b: &Bounds) -> bool {
     (0..3).all(|axis| a.0[axis] <= b.1[axis] && b.0[axis] <= a.1[axis])
 }
 
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 fn mid(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         0.5 * (a[0] + b[0]),
         0.5 * (a[1] + b[1]),
         0.5 * (a[2] + b[2]),
     ]
-}
-
-/// The unit normal of a triangle (`its_face_normal`).
-fn face_normal(mesh: &Triangles, triangle: usize) -> [f32; 3] {
-    let [a, b, c] = mesh.indices[triangle].map(|vertex| mesh.vertices[vertex as usize]);
-    let normal = cross(sub(b, a), sub(c, a));
-    let length = dot(normal, normal).sqrt();
-    if length > 0.0 {
-        normal.map(|c| c / length)
-    } else {
-        normal
-    }
 }
 
 /// A part with its bounds, and the tree of its triangles once it is
@@ -124,15 +100,9 @@ struct Body<'a> {
     bounds: Bounds,
     own: bool,
     tree: Option<Bvh>,
-}
-
-/// The nearest place on a body to a point within `reach` of it: which
-/// triangle, and the place, in single precision as the reference has it
-/// (`PartJoints::closest_point_within`).
-fn closest_within(body: &Body<'_>, point: [f32; 3], reach: f32) -> Option<(usize, [f32; 3])> {
-    let tree = body.tree.as_ref()?;
-    tree.closest_within(body.mesh, point.map(f64::from), f64::from(reach))
-        .map(|(triangle, on, _)| (triangle as usize, on.map(|c| c as f32)))
+    /// Its triangles again, for the place nearest a point: the reference's
+    /// own tree, as points beyond an edge are as near one face as another.
+    faces: Option<Faces>,
 }
 
 /// The points where the parts of `bodies` that are `own` touch another
@@ -155,6 +125,7 @@ pub fn part_joints(bodies: &[JointBody]) -> Option<Joints> {
             bounds: bounds_of(body.mesh.vertices.iter().copied()),
             own: body.own,
             tree: None,
+            faces: None,
         })
         .filter(|body| body.own || meet(&body.bounds, &own_reach))
         .collect();
@@ -177,11 +148,11 @@ pub fn part_joints(bodies: &[JointBody]) -> Option<Joints> {
     if others_of.iter().all(Vec::is_empty) {
         return None;
     }
-    let trees: Vec<Option<Bvh>> = (bodies.par_iter().zip(&needs_tree))
-        .map(|(body, needed)| needed.then(|| Bvh::new(body.mesh)))
+    let trees: Vec<Option<(Bvh, Faces)>> = (bodies.par_iter().zip(&needs_tree))
+        .map(|(body, needed)| needed.then(|| (Bvh::new(body.mesh), Faces::new(body.mesh))))
         .collect();
-    for (body, tree) in bodies.iter_mut().zip(trees) {
-        body.tree = tree;
+    for (body, trees) in bodies.iter_mut().zip(trees) {
+        (body.tree, body.faces) = trees.unzip();
     }
 
     // The triangles of each own part that come within reach of another
@@ -201,7 +172,7 @@ pub fn part_joints(bodies: &[JointBody]) -> Option<Joints> {
                         return false;
                     }
                     let normal = cross(sub(b, a), sub(c, a));
-                    let length = dot(normal, normal).sqrt();
+                    let length = norm(normal);
                     // No area, or facing up or down.
                     if length.is_nan() || length <= 1e-9 || normal[2].abs() > MAX_NORMAL_Z * length
                     {
@@ -241,7 +212,7 @@ pub fn part_joints(bodies: &[JointBody]) -> Option<Joints> {
             let mesh = bodies[at].mesh;
             let [a, b, c] = mesh.indices[triangle].map(|vertex| mesh.vertices[vertex as usize]);
             let normal = cross(sub(b, a), sub(c, a));
-            0.5 * f64::from(dot(normal, normal).sqrt())
+            0.5 * f64::from(norm(normal))
         })
         .sum();
     // Halving the longest edge down to `spacing` leaves pieces of about
@@ -256,11 +227,13 @@ pub fn part_joints(bodies: &[JointBody]) -> Option<Joints> {
         .par_iter()
         .map(|&(at, triangle, other)| {
             let (body, them) = (&bodies[at], &bodies[other]);
-            let normal = face_normal(body.mesh, triangle);
+            let corners = |mesh: &Triangles, triangle: usize| {
+                mesh.indices[triangle].map(|vertex| mesh.vertices[vertex as usize])
+            };
+            let normal = face_normal(corners(body.mesh, triangle));
             let square = spacing * spacing;
             let mut kept = Vec::new();
-            let mut stack =
-                vec![body.mesh.indices[triangle].map(|vertex| body.mesh.vertices[vertex as usize])];
+            let mut stack = vec![corners(body.mesh, triangle)];
             while let Some([a, b, c]) = stack.pop() {
                 let (ab, bc, ca) = (
                     dot(sub(b, a), sub(b, a)),
@@ -288,10 +261,12 @@ pub fn part_joints(bodies: &[JointBody]) -> Option<Joints> {
                     (a[1] + b[1] + c[1]) / 3.0,
                     (a[2] + b[2] + c[2]) / 3.0,
                 ];
-                let Some((hit, on)) = closest_within(them, sample, REACH) else {
+                let nearest =
+                    (them.faces.as_ref()).and_then(|faces| faces.closest_within(sample, REACH));
+                let Some((hit, on)) = nearest else {
                     continue;
                 };
-                let their_normal = face_normal(them.mesh, hit);
+                let their_normal = face_normal(corners(them.mesh, hit as usize));
                 let off = sub(sample, on);
                 let touching = dot(off, off) <= CONTACT_GAP * CONTACT_GAP
                     && dot(normal, their_normal) <= FACING_COS;

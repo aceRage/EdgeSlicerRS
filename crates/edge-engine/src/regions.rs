@@ -1214,6 +1214,11 @@ impl Regions {
         self.apart = true;
     }
 
+    /// Whether objects are kept apart.
+    pub(crate) fn are_apart(&self) -> bool {
+        self.apart
+    }
+
     /// Whether region `key` is painted in a mix laid in thinner layers
     /// ([`Self::painted`]).
     pub(crate) fn is_painted(&self, key: usize) -> bool {
@@ -2971,7 +2976,6 @@ pub(crate) mod tests {
             sizes: Vec::new(),
             turns: Vec::new(),
             labels: Vec::new(),
-            negatives: vec![Mesh::default(), Mesh::default()],
             brim_ears: Vec::new(),
             parts: Vec::new(),
             plate: 0,
@@ -3013,7 +3017,6 @@ pub(crate) mod tests {
             sizes: Vec::new(),
             turns: Vec::new(),
             labels: Vec::new(),
-            negatives: vec![Mesh::default(), Mesh::default()],
             brim_ears: Vec::new(),
             parts: Vec::new(),
             plate: 0,

@@ -53,24 +53,39 @@ struct Settled {
 }
 
 /// The objects on the plate as seams are placed by them: each one's
-/// bounds across the bed and their middle; its surface, with where in it
-/// the triangles of what is cut out of it start (a bare model's surface
-/// is its one body); its printed parts by themselves, for where they
-/// meet; and the height the print stands on.
+/// bounds across the bed and their middle; its surface and its printed
+/// parts by themselves, for where they meet (a bare model's surface is its
+/// one body); and the height the print stands on.
 struct Seams {
     frames: Vec<(Point2, Point2, Point2)>,
-    meshes: Vec<(Mesh, usize)>,
     parts: Vec<edge_3mf::InstanceParts>,
     /// Where each object's seams go and whether to where its parts meet,
     /// where it sets that for itself.
     own: Vec<(Option<edge_gcode::Seam>, Option<bool>)>,
-    bare: Option<Mesh>,
+    bare: Option<edge_3mf::Surface>,
     /// How far each object's raft lifts it, in mm.
     lifts: Vec<f64>,
     floor: f64,
 }
 
 impl Seams {
+    /// The middle of the object a piece of a layer is of, which the
+    /// reference holds its coordinates about: the object it is within the
+    /// bounds of, or nearest to.
+    fn middle_of(&self, region: &ExPolygon) -> Point2 {
+        let Some(at) = region.contour.points.first() else {
+            return Point2 { x: 0, y: 0 };
+        };
+        let off = |&&(min, max, _): &&(Point2, Point2, Point2)| {
+            let across =
+                |low: i64, at: i64, high: i64| i128::from((low - at).max(at - high).max(0));
+            let (x, y) = (across(min.x, at.x, max.x), across(min.y, at.y, max.y));
+            let area = i128::from(max.x - min.x) * i128::from(max.y - min.y);
+            (x * x + y * y, area)
+        };
+        (self.frames.iter().min_by_key(off)).map_or(Point2 { x: 0, y: 0 }, |frame| frame.2)
+    }
+
     /// Hands `then` the scene the seams are placed in, with each
     /// physical layer's outline and what was measured of the objects.
     fn scene<R>(
@@ -80,21 +95,21 @@ impl Seams {
         measured: Option<&edge_gcode::SeamMeasures>,
         then: impl FnOnce(&edge_gcode::SeamScene<'_>) -> R,
     ) -> R {
-        let surface = |object: usize| -> Option<(&Mesh, usize)> {
-            match self.meshes.get(object) {
-                Some((mesh, cut_from)) => Some((mesh, *cut_from)),
-                None => self.bare.as_ref().map(|mesh| (mesh, mesh.triangles.len())),
-            }
+        let surface = |object: usize| {
+            (self.parts.get(object).map(|object| &object.surface)).or(self.bare.as_ref())
         };
+        fn triangles(mesh: &Mesh) -> edge_gcode::SeamPart<'_> {
+            edge_gcode::SeamPart {
+                vertices: &mesh.vertices,
+                triangles: &mesh.triangles,
+            }
+        }
         // Each object's parts, for where they meet.
         let parts: Vec<Vec<edge_gcode::SeamPart<'_>>> = (0..self.frames.len())
             .map(|object| {
                 (self.parts.get(object).into_iter())
                     .flat_map(|object| &object.parts)
-                    .map(|mesh| edge_gcode::SeamPart {
-                        vertices: &mesh.vertices,
-                        triangles: &mesh.triangles,
-                    })
+                    .map(triangles)
                     .collect()
             })
             .collect();
@@ -123,10 +138,10 @@ impl Seams {
                 max,
                 centre,
                 lift: self.lifts.get(object).copied().unwrap_or(0.0),
-                mesh: surface(object).map(|(mesh, negative_from)| edge_gcode::SeamMesh {
-                    vertices: &mesh.vertices,
-                    triangles: &mesh.triangles,
-                    negative_from,
+                mesh: surface(object).map(|surface| edge_gcode::SeamMesh {
+                    parts: triangles(&surface.parts),
+                    cut: triangles(&surface.cut),
+                    place: surface.to_cutting,
                 }),
                 parts: &parts[object],
                 alone: self.parts.get(object).is_some_and(|object| object.alone),
@@ -1313,8 +1328,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut object_middles = loaded.middles;
     let object_turns = loaded.turns;
     let object_sizes = loaded.sizes;
-    let mut negatives = loaded.negatives;
     let mut seam_parts = loaded.parts;
+    let first_alike: Vec<usize> = seam_parts.iter().map(|parts| parts.first).collect();
     let mut painted = loaded.painted;
     let mut fuzzy_painted = loaded.fuzzy_painted;
     let first_layer_sequence = loaded.first_layer_sequence;
@@ -1367,7 +1382,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             fuzzy_painted: &mut fuzzy_painted,
             objects: &mut objects,
             middles: &mut object_middles,
-            negatives: &mut negatives,
             brim_ears: &mut brim_ears,
             parts: &mut seam_parts,
             own: &mut own,
@@ -1577,9 +1591,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // middle, as the reference's arranger leaves a single part. One that
     // was put somewhere by hand stays there.
     let mut centred = None;
+    let mut bare_surface = None;
     if let (false, Some([min_x, min_y, max_x, max_y])) = (is_project || placed, print.bed) {
         let x = (min_x + max_x) / 2.0 - f64::from(min[0] + max[0]) / 2.0;
         let y = (min_y + max_y) / 2.0 - f64::from(min[1] + max[1]) / 2.0;
+        if let [body] = &bodies[..] {
+            bare_surface = Some(edge_3mf::Surface::lone(&body.solid, [x, y, 0.0]));
+        }
         // Cut as the reference cuts a model of one part that it moved
         // there, as a project saved from it is cut.
         let cuts: Vec<Option<edge_mesh::SlicingMesh>> = (bodies.iter())
@@ -1594,7 +1612,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             fuzzy_painted: &mut fuzzy_painted,
             objects: &mut objects,
             middles: &mut object_middles,
-            negatives: &mut negatives,
             brim_ears: &mut brim_ears,
             parts: &mut seam_parts,
             own: &mut own,
@@ -1664,27 +1681,23 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // one object.
     let seam_frames: Vec<(Point2, Point2, Point2)> = if middles.is_empty() {
         let (lo, hi) = extent.unwrap_or((min, max));
+        let cut = (bodies.first()).filter(|_| bodies.len() == 1);
         vec![(
             Point2::from_mm(lo[0].into(), lo[1].into()),
             Point2::from_mm(hi[0].into(), hi[1].into()),
-            middle,
+            (cut.and_then(|body| body.cut.as_ref())).map_or(middle, |cut| Point2 {
+                x: cut.shift[0],
+                y: cut.shift[1],
+            }),
         )]
     } else {
         middles.clone()
     };
-    // Each object's whole surface, what is cut out of it last: what its
-    // seams are hidden by; a bare model is its one body.
-    let seam_meshes: Vec<(Mesh, usize)> = (objects.iter().enumerate())
-        .map(|(object, solid)| {
-            let mut solid = solid.clone();
-            let cut_from = solid.triangles.len();
-            if let Some(negative) = negatives.get(object) {
-                solid.append(negative, &edge_mesh::Transform::IDENTITY);
-            }
-            (solid, cut_from)
-        })
-        .collect();
-    let bare = (seam_meshes.is_empty() && bodies.len() == 1).then(|| bodies[0].solid.clone());
+    // What seams are hidden by is each object's whole surface; a bare
+    // model's is its one body.
+    let bare = (objects.is_empty() && bodies.len() == 1).then(|| {
+        bare_surface.unwrap_or_else(|| edge_3mf::Surface::lone(&bodies[0].solid, [0.0; 3]))
+    });
     // An object's own seams (SeamPlacer.cpp `init` reads both from the
     // object's config).
     let mut own_seams = vec![(None, None); objects.len()];
@@ -1711,13 +1724,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     let seams = Arc::new(Seams {
         frames: seam_frames,
-        meshes: seam_meshes,
         parts: seam_parts,
         own: own_seams,
         bare,
         lifts: lifts.clone(),
         floor: min[2].into(),
     });
+    let middle_of = |region: &ExPolygon| seams.middle_of(region);
     // How visible each object's surface is and where its parts meet go
     // by the meshes alone: they are measured beside the slicing and
     // waited for at the end. On one thread there is nothing beside it,
@@ -2051,6 +2064,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let middles: Vec<(Point2, Point2, Point2)> = (places.iter())
             .filter_map(|place| middles.get(*place).copied())
+            .collect();
+        let sizes: Vec<Point2> = (places.iter())
+            .filter_map(|place| sizes.get(*place).copied())
             .collect();
         let turned_by: Vec<f64> = (places.iter())
             .filter_map(|place| turned_by.get(*place).copied())
@@ -2916,6 +2932,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     regions,
                     scaled(outer.width + outer.spacing),
                     scaled(amount),
+                    middle_of,
                 )
             };
             // Regions stay in the order they were in: islands are printed in
@@ -3593,8 +3610,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                 index,
                                 layers_for(index, last),
                             )?);
-                            let mut made = edge_perimeter::classic_between(area, &params, around)
-                                .map_err(|e| e.to_string())?;
+                            let mut made =
+                                edge_perimeter::classic_about(area, &params, around, middle_of)
+                                    .map_err(|e| e.to_string())?;
                             circle_marks
                                 .flag(filament, index, &whole, &params, &mut made)
                                 .map_err(|e| e.to_string())?;
@@ -3774,8 +3792,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         index,
                         layers_for(index, last),
                     )?);
-                    let mut own = edge_perimeter::classic_between(&walled, &params, around)
-                        .map_err(|e| e.to_string())?;
+                    let mut own =
+                        edge_perimeter::classic_about(&walled, &params, around, middle_of)
+                            .map_err(|e| e.to_string())?;
                     // The walls round a compensated circle are told apart,
                     // by the regions as they were cut.
                     for member in &group {
@@ -5966,7 +5985,72 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         landings,
         mut ground,
     } = {
-        let mut stages = if layering.plain() {
+        // Copies of an object are sliced once. Not where objects have regions
+        // each of its own, nor where something is worked out for the plate's
+        // objects together.
+        let together = |key: &str| -> Result<bool, ConfigError> {
+            let set = own.iter().flat_map(|own| {
+                (own.settings.iter())
+                    .chain(own.volumes.iter().flat_map(|part| &part.settings))
+                    .chain(own.ranges.iter().flat_map(|range| &range.settings))
+            });
+            Ok(settings.flag(key)? == Some(true) || set.into_iter().any(|(own, _)| own == key))
+        };
+        let sets = match layering.plain()
+            && !regions.are_apart()
+            && middles.len() == objects.len()
+            && bodies.iter().all(|body| body.object.is_some())
+            && (painted.iter().chain(&fuzzy_painted)).all(|painted| painted.object.is_some())
+            && !together("make_overhang_printable")?
+            && !together("support_filament_matching")?
+        {
+            true => {
+                let middles: Vec<Point2> = middles.iter().map(|(_, _, middle)| *middle).collect();
+                crate::copies::sets(&first_alike, &middles, &brim_ears, &own, &bodies)
+            }
+            false => Vec::new(),
+        };
+        let shared = sets.iter().any(|set| !set.copies.is_empty());
+        let mut stages = if shared {
+            let label = |place: usize| {
+                (instance_labels.get(place)).map_or((place, String::new()), |label| {
+                    (label.object, label.name.clone())
+                })
+            };
+            let mut stages = Vec::with_capacity(sets.len());
+            for set in &sets {
+                let mine =
+                    |object: Option<usize>| object.is_some_and(|at| set.places.contains(&at));
+                let of = |painted: &[edge_3mf::Painted]| -> Vec<edge_3mf::Painted> {
+                    (painted.iter().filter(|one| mine(one.object)).cloned()).collect()
+                };
+                let theirs: Vec<Body> =
+                    (bodies.iter().filter(|body| mine(body.object)).cloned()).collect();
+                let meshes: Vec<Mesh> = set.places.iter().map(|at| objects[*at].clone()).collect();
+                let mut stage = object_stage(
+                    &theirs,
+                    &of(&painted),
+                    &of(&fuzzy_painted),
+                    &meshes,
+                    &set.places,
+                    None,
+                    None,
+                    layer_height,
+                    &mut regions,
+                    &mut own_set,
+                )?
+                .with_copies(&set.copies, &bodies, &label);
+                if sets.len() > 1 {
+                    stage.support_group = stage
+                        .supports
+                        .iter()
+                        .map(|lines| vec![0; lines.len()])
+                        .collect();
+                }
+                stages.push(stage);
+            }
+            stages
+        } else if layering.plain() {
             vec![object_stage(
                 &bodies,
                 &painted,
@@ -6064,7 +6148,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .map(|stage| stage.cutting.contour.max(0))
             .max()
             .map_or(0.0, |grown| edge_geom::unscaled(grown) as f32);
-        crate::layering::lay_together(stages)
+        let several = stages.len() > 1;
+        let stage = crate::layering::lay_together(stages);
+        match shared && several {
+            true => crate::copies::as_one(stage),
+            false => stage,
+        }
     };
     quality_notes.append(&mut matching_notes);
     // The objects' outlines as modelled, layer by layer.
@@ -6943,9 +7032,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .efc_outline;
                 Some(first.and_then(|first| {
                     let shrunk = match made.shrunk {
-                        Some((width, amount)) if follows => {
-                            Some(edge_slice::compensate_elephant_foot(&first, width, amount)?)
-                        }
+                        Some((width, amount)) if follows => Some(
+                            edge_slice::compensate_elephant_foot(&first, width, amount, middle_of)?,
+                        ),
                         _ => None,
                     };
                     // All of it, what is sunk below the bed too, as in
@@ -9357,11 +9446,11 @@ pub(crate) struct OverRaft {
     /// The group, as `crate::layering::Layering::group_of` numbers it.
     pub(crate) group: usize,
     /// The regions of its objects.
-    keys: Vec<usize>,
+    pub(crate) keys: Vec<usize>,
     /// The tops of its objects' own layers, in mm over the bed.
     pub(crate) tops: Arc<[f64]>,
     /// How many layers the raft has, those in the gap over it left out.
-    layers: usize,
+    pub(crate) layers: usize,
 }
 
 /// What slicing a group of objects at their layers gives: everything
@@ -9849,31 +9938,39 @@ impl Sliced {
         let overlaps = |a: &[f64; 4], b: &[f64; 4]| {
             a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
         };
-        (self.seams.meshes.par_iter().enumerate())
-            .map(|(object, (mesh, cut_from))| {
-                let mut solid = mesh.clone();
-                solid.triangles.truncate(*cut_from);
-                let layer = edge_slice::slice(&solid, &[z_of(object)]).pop()?;
-                let area: f64 = layer.polygons.iter().map(Polygon::signed_area_mm2).sum();
-                let points: Vec<Point2> = (layer.polygons.iter())
-                    .flat_map(|polygon| polygon.points.iter().copied())
-                    .collect();
-                let mut bbox = box_of(&points);
-                if bbox[0] > bbox[2] {
-                    return None;
-                }
-                let own = bbox;
-                for brim in brims.iter().filter(|brim| overlaps(brim, &own)) {
-                    bbox = [
-                        bbox[0].min(brim[0]),
-                        bbox[1].min(brim[1]),
-                        bbox[2].max(brim[2]),
-                        bbox[3].max(brim[3]),
-                    ];
-                }
-                Some(FirstLayer { bbox, area })
-            })
-            .collect()
+        (self
+            .seams
+            .parts
+            .par_iter()
+            .zip(&self.seams.frames)
+            .enumerate())
+        .map(|(object, (parts, &(_, _, middle)))| {
+            let mut solid = Mesh::default();
+            let on_bed =
+                edge_mesh::Transform::translation([unscaled(middle.x), unscaled(middle.y), 0.0]);
+            let surface = &parts.surface;
+            solid.append(&surface.parts, &surface.to_cutting.then(&on_bed));
+            let layer = edge_slice::slice(&solid, &[z_of(object)]).pop()?;
+            let area: f64 = layer.polygons.iter().map(Polygon::signed_area_mm2).sum();
+            let points: Vec<Point2> = (layer.polygons.iter())
+                .flat_map(|polygon| polygon.points.iter().copied())
+                .collect();
+            let mut bbox = box_of(&points);
+            if bbox[0] > bbox[2] {
+                return None;
+            }
+            let own = bbox;
+            for brim in brims.iter().filter(|brim| overlaps(brim, &own)) {
+                bbox = [
+                    bbox[0].min(brim[0]),
+                    bbox[1].min(brim[1]),
+                    bbox[2].max(brim[2]),
+                    bbox[3].max(brim[3]),
+                ];
+            }
+            Some(FirstLayer { bbox, area })
+        })
+        .collect()
     }
 
     /// How thick layer `index` is, in mm.
@@ -11000,12 +11097,7 @@ impl Sliced {
                     )?)
                 })
         })?;
-        let lift = self.seams.lifts.get(object).copied().unwrap_or(0.0);
-        let middle = [
-            unscaled(centre.x),
-            unscaled(centre.y),
-            self.seams.floor - lift,
-        ];
+        let middle = [unscaled(centre.x), unscaled(centre.y), self.seams.floor];
         for seam in layers.iter_mut().flatten() {
             for (at, by) in seam.position.iter_mut().zip(middle) {
                 *at = (f64::from(*at) + by) as f32;

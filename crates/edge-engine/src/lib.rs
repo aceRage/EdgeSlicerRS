@@ -29,6 +29,7 @@ mod clock;
 mod conflicts;
 mod connected;
 mod contour;
+mod copies;
 pub mod curved;
 pub mod drawn;
 mod empty_layers;

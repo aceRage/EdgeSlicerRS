@@ -87,9 +87,6 @@ pub struct Loaded {
     /// printer can cancel it: its object and copy, its name and its
     /// number in a sliced file. Empty for a bare model.
     pub labels: Vec<InstanceLabel>,
-    /// What is cut out of each of those objects (its negative parts): an
-    /// empty mesh for an object with none.
-    pub negatives: Vec<Mesh>,
     /// The brim ears put on each of those objects by hand
     /// (`edge_3mf::Project::instance_brim_ears`): a place on the bed and
     /// a radius, in mm. Empty for a bare model.
@@ -1000,7 +997,6 @@ pub(crate) fn lone(path: &Path, solid: Mesh) -> Result<Loaded, Failure> {
                 .unwrap_or_default(),
             identify: 1,
         }],
-        negatives: Vec::new(),
         brim_ears: Vec::new(),
         parts: Vec::new(),
         plate: 0,
@@ -1047,7 +1043,6 @@ pub(crate) fn placed(
     let mut fuzzy_painted = project.fuzzy_painted(plate);
     let mut objects = project.instance_meshes(plate);
     let mut middles = project.instance_middles(plate);
-    let mut negatives = project.instance_negatives(plate);
     let mut parts = project.instance_parts(plate);
     // One off the bed is none: its object was turned or lifted after it
     // was put there (Brim.cpp `make_brim_ears`, which has it exactly on
@@ -1084,7 +1079,6 @@ pub(crate) fn placed(
             fuzzy_painted: &mut fuzzy_painted,
             objects: &mut objects,
             middles: &mut middles,
-            negatives: &mut negatives,
             brim_ears: &mut [],
             parts: &mut parts,
             own: &mut own,
@@ -1110,7 +1104,6 @@ pub(crate) fn placed(
         sizes: project.instance_sizes(plate),
         turns: project.instance_turns(plate),
         labels,
-        negatives,
         brim_ears,
         parts,
         plate: plate.unwrap_or(0),
@@ -1267,7 +1260,6 @@ pub(crate) struct Standing<'a> {
     pub fuzzy_painted: &'a mut [Painted],
     pub objects: &'a mut [Mesh],
     pub middles: &'a mut [[i64; 2]],
-    pub negatives: &'a mut [Mesh],
     pub brim_ears: &'a mut [Vec<edge_adhesion::Ear>],
     pub parts: &'a mut [InstanceParts],
     pub own: &'a mut [OwnObject],
@@ -1299,7 +1291,7 @@ impl Standing<'_> {
             ear.at.x += by[0];
             ear.at.y += by[1];
         }
-        shift_meshes(self.objects.iter_mut().chain(self.negatives), x, y);
+        shift_meshes(self.objects.iter_mut(), x, y);
         for object in self.parts {
             let helpers = object.helpers.iter_mut().map(|(_, mesh)| mesh);
             shift_meshes(object.parts.iter_mut().chain(helpers), x, y);
@@ -1379,9 +1371,6 @@ impl Standing<'_> {
         for (at, mesh) in self.objects.iter_mut().enumerate() {
             meshes(&mut std::iter::once(mesh), of(Some(at)));
         }
-        for (at, mesh) in self.negatives.iter_mut().enumerate() {
-            meshes(&mut std::iter::once(mesh), of(Some(at)));
-        }
         for (at, ears) in self.brim_ears.iter_mut().enumerate() {
             let middle = of(Some(at)).map(|mm| mm * 1e6);
             for ear in ears {
@@ -1393,6 +1382,7 @@ impl Standing<'_> {
         }
         for (at, object) in self.parts.iter_mut().enumerate() {
             let middle = of(Some(at));
+            object.surface.stretch(across, up);
             let helpers = object.helpers.iter_mut().map(|(_, mesh)| mesh);
             meshes(&mut object.parts.iter_mut().chain(helpers), middle);
             let seams = object.enforcers.iter_mut().chain(&mut object.blockers);
@@ -1615,16 +1605,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(loaded.objects.len(), 2);
-        assert_eq!(loaded.negatives.len(), 2);
+        assert_eq!(loaded.parts.len(), 2);
         assert_eq!(
             loaded.objects[0].bounds(),
             Some(([20.0, 10.0, 0.0], [30.0, 20.0, 10.0]))
         );
-        assert_eq!(
-            loaded.negatives[0].bounds(),
-            Some(([22.0, 12.0, 2.0], [24.0, 14.0, 4.0]))
-        );
-        assert!(loaded.negatives[1].triangles.is_empty());
+        // What is cut out of an object is with its surface, in the
+        // object's own frame.
+        let cut = &loaded.parts[0].surface.cut;
+        assert_eq!(cut.bounds(), Some(([2.0; 3], [4.0; 3])));
+        assert!(loaded.parts[1].surface.cut.triangles.is_empty());
     }
 
     #[test]
