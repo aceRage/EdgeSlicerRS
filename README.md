@@ -4664,7 +4664,10 @@ on 11 now (102 and 7 on the U1).
 Normal supports are laid as the reference lays them but for some of its
 slips (body stops a layer low beside a contact with no dense part, layers
 are left out under a part that starts in mid-air, and what hangs one layer
-over the bed gets its support beside it instead of under it). Tree supports
+over the bed gets its support beside it instead of under it). The air over
+them is the nearest number of whole layers, and one where
+`support_top_z_distance` is less than half a layer but not 0, as 0.2 mm in
+0.5 mm layers (2026-12-26). Tree supports
 are a port of the reference's organic trees and of its older styles, read
 against them line by line on 2026-12-25.
 What still differs in the older ones: where two branches run into one can
