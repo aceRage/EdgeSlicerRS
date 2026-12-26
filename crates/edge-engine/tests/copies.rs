@@ -146,7 +146,7 @@ fn whose(at: (i64, i64)) -> usize {
 const SUPPORTED: &str = r#"{"enable_support": "1", "support_type": "normal(auto)",
     "brim_type": "outer_only"}"#;
 /// Lines beside it, by an object's own planning.
-const WITH_FINS: &str = r#"{"support_fins": "auto"}"#;
+const WITH_FINS: &str = r#"{"support_fins": "auto", "support_fin_walls": "auto"}"#;
 const ON_A_RAFT: &str = r#"{"raft_layers": "2", "wall_generator": "arachne"}"#;
 
 #[test]
