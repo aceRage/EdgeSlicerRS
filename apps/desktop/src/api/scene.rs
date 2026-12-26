@@ -894,6 +894,8 @@ impl Session {
                     // every range carries (GUI_ObjectList.cpp
                     // `get_default_layer_config`).
                     "settings": own_count(&object.settings(), ItemKind::Object),
+                    // What of them stands in its filaments' place.
+                    "overrides": super::settings::filament_overrides(&object.settings()),
                     "ranges": object.layer_ranges().iter().map(|range| {
                         let besides: Vec<(String, String)> = range.settings.iter().filter(|(key, _)| key != "layer_height").cloned().collect();
                         json!({

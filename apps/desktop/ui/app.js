@@ -1918,8 +1918,6 @@ const featureColours = {
   'Bottom surface over support': '#29c2b8',
 };
 const spareColours = ['#ff7d38', '#4da3ff', '#3ddc5a', '#ffe64d', '#e06fd0', '#8fc4e8', '#f04a4a', '#b9e3a8'];
-// From least to most (libvgcode `DEFAULT_RANGES_COLORS`).
-const rangeColours = [[11, 44, 122], [19, 89, 133], [28, 136, 145], [4, 214, 15], [170, 242, 0], [252, 249, 3], [245, 206, 10], [227, 136, 32], [209, 104, 48], [194, 82, 60], [148, 38, 22]];
 
 // The views the engine has what it takes to colour, by the reference's names.
 const viewTypes = {
@@ -1930,6 +1928,8 @@ const viewTypes = {
 };
 
 function rangeColour(value, range) {
+  // From least to most, of the colour set.
+  const rangeColours = window.EdgeGL.colours().ranges;
   if (!range || range[1] - range[0] < 1e-9) return `rgb(${rangeColours[0].join(',')})`;
   const t = Math.max(0, Math.min(1, (value - range[0]) / (range[1] - range[0]))) * (rangeColours.length - 1);
   const low = Math.min(Math.floor(t), rangeColours.length - 2);

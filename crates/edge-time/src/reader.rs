@@ -486,6 +486,11 @@ pub(crate) fn read_pieces<P: Planner, T: AsRef<str>>(
                 if matches!(raw.trim_end(), ";PAUSE_PRINT" | "; PAUSE_PRINTING") {
                     planner.rest(line, 0.0);
                 }
+                if let Some(Ok(seconds)) =
+                    (raw.strip_prefix(crate::OBJECT_WAIT)).map(|rest| rest.trim().parse::<u32>())
+                {
+                    planner.rest(line, f64::from(seconds));
+                }
                 // What a Bambu Lab printer of the H2 kind (H2D, H2C, H2S, X2D,
                 // P2S, A2L) flushes by itself, which its change G-code only
                 // tells of: `;VG1 E<mm> F<mm/min>`, a push of the new filament

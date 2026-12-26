@@ -255,6 +255,31 @@ function unitFor(option, value) {
 
 // ---- one option's row ----
 
+// What 0 stands for in a setting that names a filament (Plater.cpp
+// `DynamicFilamentList`, its `default_label`).
+const NO_FILAMENT = {
+  default: t('Default'),
+  walls: t('Same as walls'),
+  ironed: t('Same as the ironed surface'),
+};
+
+// What a setting that names a filament offers: 0 where it may be, then
+// each of the project's by number and preset. A mixed one is not offered,
+// but `value` is, whatever it is. The reference offers mixed ones for the
+// walls.
+function filamentsToPick(option, value) {
+  const project = state.project || {};
+  const choices = project.choices || {};
+  const names = (choices.source === 'presets' ? choices.filaments : (project.saved || {}).filaments) || [];
+  const values = option.min >= 1 ? [] : ['0'];
+  for (let filament = 1; filament <= (project.filament_count || 1); filament += 1) values.push(String(filament));
+  if (!values.includes(value)) values.push(value);
+  return [values, values.map((each) => {
+    if (each === '0') return NO_FILAMENT[option.filament];
+    return names[each - 1] ? `${each}: ${names[each - 1]}` : each;
+  })];
+}
+
 // The control for an option, by its kind: a tick box, a number with its
 // unit, a list (the page's own), a line of text, or a box of text.
 // `commit(value)` sets the option (null gives it back to the preset). A
@@ -285,6 +310,17 @@ function settingsControl(book, option, id, commit, gcode = false) {
       input.value = value;
       // The list's closed face follows what is done to the <select>'s
       // children and attributes; a value alone it would not see.
+      input.dataset.shown = value;
+    };
+  } else if (option.filament) {
+    input = el('select', { id });
+    input.setAttribute('aria-label', option.label);
+    input.addEventListener('change', () => commit(input.value));
+    field.append(input);
+    show = (value) => {
+      const [values, labels] = filamentsToPick(option, value);
+      fill(input, values, value, labels);
+      input.value = value;
       input.dataset.shown = value;
     };
   } else if (option.multiline || option.full_width || option.code || lines) {

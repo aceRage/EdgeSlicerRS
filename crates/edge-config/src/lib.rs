@@ -9,6 +9,7 @@ pub mod filaments;
 mod legacy;
 pub mod mixed;
 mod names;
+pub mod object_own;
 mod preset_options;
 pub mod print_mode;
 mod ranges;

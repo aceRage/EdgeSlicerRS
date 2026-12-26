@@ -1793,7 +1793,8 @@ fn on_an_object(key: &str) -> bool {
             || OBJECT_WIDE.contains(&key)
             || OBJECT_WRITTEN.contains(&key)
             || OBJECT_TOWER.contains(&key)
-            || support_keys().contains(key))
+            || support_keys().contains(key)
+            || edge_config::object_own::is_one(key))
 }
 
 /// The object-level settings supports are made by, which an object may
@@ -1855,11 +1856,14 @@ fn support_keys() -> &'static BTreeSet<String> {
 }
 
 /// What `object` sets, over the plate's settings, of what is read for an
-/// object as a whole as it is sliced: [`OBJECT_WIDE`] and its supports'.
+/// object as a whole as it is sliced: [`OBJECT_WIDE`], its supports' and what
+/// it prints with in its filament's place.
 pub(crate) fn object_wide(plate: &Settings, object: &crate::OwnObject) -> BTreeMap<String, String> {
     let mut overrides = BTreeMap::new();
     lay_over(&mut overrides, plate, &object.settings, |key| {
-        OBJECT_WIDE.contains(&key) || support_keys().contains(key)
+        OBJECT_WIDE.contains(&key)
+            || support_keys().contains(key)
+            || edge_config::object_own::is_one(key)
     });
     if object.volumes.iter().any(wants_no_gap) {
         lay_over(
@@ -2088,7 +2092,8 @@ pub(crate) fn unfollowed(set: &BTreeMap<String, BTreeSet<String>>) -> Vec<String
 }
 
 /// Whether two regions' lines are written alike: the same in all the
-/// G-code writer takes from a region (speeds, accelerations, flow), as
+/// G-code writer takes from a region (speeds, accelerations, flow, what the
+/// object sets in its filament's place), as
 /// the reference fills two regions' surfaces together only where their
 /// lines go at the same speed (Fill.cpp `SurfaceFillParams::role_speed`).
 pub(crate) fn written_alike(a: &Settings, b: &Settings) -> bool {
@@ -2099,7 +2104,9 @@ pub(crate) fn written_alike(a: &Settings, b: &Settings) -> bool {
     // the top surface it shares with the part.
     let contoured = plate_text(a, "zaa_enabled").is_some_and(|on| same_value(&on, "1"));
     let contouring: &[&str] = if contoured { &CONTOURED_BY_REGION } else { &[] };
-    all_alike(&WRITTEN_BY_REGION, a, b) && all_alike(contouring, a, b)
+    all_alike(&WRITTEN_BY_REGION, a, b)
+        && all_alike(contouring, a, b)
+        && edge_config::object_own::alike(a, b)
 }
 
 /// The same of their fill of `kind` alone, whose lines are written by what is
@@ -2147,6 +2154,7 @@ pub(crate) fn fill_written_alike(
     };
     let keys: Vec<&str> = (WRITTEN_BY_REGION.into_iter()).filter(matters).collect();
     all_alike(&keys, a, b)
+        && edge_config::object_own::alike(a, b)
         && (!plate_text(a, "zaa_enabled").is_some_and(|on| same_value(&on, "1"))
             || all_alike(&CONTOURED_BY_REGION, a, b))
 }

@@ -27,10 +27,11 @@ const FIRST: [&str; 3] = [
 const TOWER: &str = "wipe_tower_filament";
 
 /// Settings beside the features' that name one filament, 0 for none.
-const OTHERS: [&str; 3] = [
+const OTHERS: [&str; 4] = [
     "support_filament",
     "support_interface_filament",
     "brim_filament_id",
+    edge_config::object_own::FILAMENT,
 ];
 
 /// Renumbers the job where a filament on the plate prints from another

@@ -655,9 +655,20 @@ Working:
   process, where the wells are off unless an object or part sets them, as
   there.
 - An object's own values in place of its filament's (the "Filament" page's
-  `obj_*`, GCode/ObjectFilamentOverrides.cpp) are read, kept, saved and on
-  the settings pages; no stage follows them yet, and a note says so of each
-  one set.
+  `obj_*`, GCode/ObjectFilamentOverrides.cpp), for one of its filaments or
+  all: retraction, lift, wipe, the volumetric speed limit, pressure advance,
+  the fans and how it is slowed down for the layer's time. They hold for the
+  object's parts, its supports, its brim and its own skirt, and for the way
+  to them; the prime tower, changes of filament and a skirt round everything
+  keep the filament's. On a Bambu Lab printer a copy that is skipped takes
+  nothing with it that the next one needs. The change of nozzle temperature
+  (`obj_nozzle_temperature_delta`) is the filament's for the plate where all
+  it prints asks for the same, a copy's own printing object by object, where
+  the printer waits for it, and otherwise only made inside the layers where
+  `obj_temperature_change_in_layers` asks for that, without waiting; a note
+  says where it is not used, and another that visits to such objects are too
+  short for the auxiliary fan to follow. The object's volumetric limit holds
+  in the smoothing of layer times too.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind

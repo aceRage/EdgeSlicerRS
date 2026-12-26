@@ -102,6 +102,9 @@ pub enum Warning {
     /// Sparse infill of many short turns laid at an acceleration that may
     /// make the printer vibrate.
     Vibrates(edge_gcode::Vibrates),
+    /// The head stays with objects that have auxiliary fan speeds of their
+    /// own for so many tenths of a second on average, too short for the fan.
+    ShortFanVisits(u32),
     /// What the check of the head over a curved top or over layers laid with
     /// Z contouring found ([`crate::tops`]).
     Head(String),
@@ -139,6 +142,13 @@ pub enum Motion {
 }
 
 impl Warning {
+    /// ObjectFilamentOverrides.cpp `object_aux_fan_visits_too_short`.
+    pub(crate) fn short_fan_visits(visits: edge_gcode::FanVisits) -> Option<Self> {
+        (visits.average())
+            .filter(|seconds| *seconds < 3.0)
+            .map(|seconds| Self::ShortFanVisits((seconds * 10.0).round() as u32))
+    }
+
     /// The same said of another object.
     pub(crate) fn of(mut self, other: String) -> Self {
         match &mut self {
@@ -340,6 +350,14 @@ impl Warning {
                 "The current hot bed temperature is relatively high. The nozzle may be clogged when printing this filament in a closed enclosure. Please open the front door and/or remove the upper glass.",
                 filaments,
                 tr,
+            ),
+            // ObjectFilamentOverrides.cpp `object_filament_override_notice_text`.
+            Self::ShortFanVisits(tenths) => fill(
+                &tr(
+                    "Auxiliary fan overrides change the fan for object visits of %1% s on average. The fan takes a \
+                     few seconds to change speed, so it may not reach the set speed. Print by object for a steady fan.",
+                ),
+                &[&format!("{:.1}", f64::from(*tenths) / 10.0)],
             ),
             // InfillVibration.cpp `InfillVibrationCheck::message`.
             Self::Head(said) => said.clone(),

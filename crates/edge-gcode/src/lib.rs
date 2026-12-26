@@ -116,9 +116,10 @@ pub use seam_plan::{
     PlannedSeam, SeamMeasures, SeamMesh, SeamObject, SeamPart, SeamScene, measure_seams,
 };
 pub use settings::{
-    AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectLabel, ObjectRun,
-    OverAirWidth, OverhangFan, OwnLayers, OwnTower, Plate, PrintSettings, PurgeDrop, Timelapse,
-    TowerInterface, WallDirection, WallOrder, gcode_template, own_speed_limit,
+    AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectCooling, ObjectLabel,
+    ObjectRound, ObjectRun, OverAirWidth, OverhangFan, OwnLayers, OwnTower, Plate, PrintSettings,
+    PurgeDrop, Timelapse, TowerInterface, WallDirection, WallOrder, gcode_template,
+    own_speed_limit,
 };
 pub use shared_pass::Pass;
 pub use small_area::ShareCurve;
@@ -518,6 +519,8 @@ pub struct Summary {
     pub tool_changes: usize,
     /// Sparse infill laid so fast that the printer may vibrate.
     pub vibrates: Vibrates,
+    /// Of the objects with auxiliary fan speeds of their own.
+    pub fan_visits: FanVisits,
     /// What stood in the way of the parts that place seams
     /// (`precise_seam.rs`).
     pub seam_troubles: SeamTroubles,
@@ -525,6 +528,7 @@ pub struct Summary {
 
 pub use cooling::AuxiliaryFan;
 pub use edge_time::Model as TimeModel;
+pub use fans::FanVisits;
 pub use height::HeightSlowdown;
 pub use vibration::{ShortTurns, VIBRATES_FROM, Vibrates};
 
@@ -1279,9 +1283,16 @@ fn pass(
     let paths =
         (plate.nozzles.as_ref()).and_then(|map| two_nozzles::Paths::new(settings, map, &used));
     let shelves = (paths.as_ref()).map_or(settings.len(), two_nozzles::Paths::count);
-    // What a copy with a prime tower of its own is written by.
-    let beside: Vec<Option<Vec<PrintSettings>>> = (plate.by_object.iter())
-        .map(|run| run.tower.as_ref().map(|tower| tower.settings(settings)))
+    // What a copy that is printed at temperatures of its own is written by,
+    // and one with a prime tower of its own.
+    let heated: Vec<Option<Vec<PrintSettings>>> = (plate.by_object.iter())
+        .map(|run| run.heated(settings))
+        .collect();
+    let beside: Vec<Option<Vec<PrintSettings>>> = (plate.by_object.iter().zip(&heated))
+        .map(|(run, heated)| {
+            let all = heated.as_deref().unwrap_or(settings);
+            run.tower.as_ref().map(|tower| tower.settings(all))
+        })
         .collect();
     let mut writer = Writer {
         out: Vec::new(),
@@ -1534,10 +1545,14 @@ fn pass(
     let towered = !layers
         .iter()
         .all(|layer| layer.visits.is_empty() && layer.tower.is_empty() && layer.wipe.is_none());
+    // Or where the way to an object may pull the filament back by a length of
+    // the object's own.
+    let both_ways = writer.regions.iter().any(|own| own.object_travels);
     let neutral = writer.labelling() == Some(Labelling::Bambu)
         && writer.copies().len() > 1
-        && (writer.file.filaments.len() > 1 || towered);
+        && (writer.file.filaments.len() > 1 || towered || both_ways);
     writer.state.blocks.on = neutral;
+    writer.state.blocks.both_ways = neutral && both_ways;
     for (index, group) in laid.iter().enumerate() {
         writer.out.clear();
         if !runs.is_empty() {
@@ -1550,9 +1565,12 @@ fn pass(
                     output.layer(layer, smoother.rest());
                 }
                 output.flush();
-                writer.of_plate(settings);
                 writer.beside_tower(plate.own_towers, runs[run].tower.as_ref());
+                writer.of_plate(settings);
+                writer.tell_nozzles(&runs[run].nozzles);
+                writer.of_plate(heated[run].as_deref().unwrap_or(settings));
                 writer.next_object(run, &layers[group.start])?;
+                writer.wait_for_copy(&runs[run], Some(&runs[run - 1]), settings)?;
                 if let Some(smoother) = &mut writer.smoother {
                     smoother.pass(&writer.out);
                 }
@@ -1563,8 +1581,10 @@ fn pass(
             if number == 0 {
                 if index == 0 {
                     writer.beside_tower(plate.own_towers, runs[run].tower.as_ref());
+                    writer.tell_nozzles(&runs[run].nozzles);
+                    writer.wait_for_copy(&runs[run], None, settings)?;
                 }
-                if let Some(own) = &beside[run] {
+                if let Some(own) = beside[run].as_ref().or(heated[run].as_ref()) {
                     writer.of_plate(own);
                 }
             }
@@ -1597,6 +1617,17 @@ fn pass(
                     ),
                 );
                 writer.state.blocks.unused = unused;
+                writer.state.blocks.both_ways = both_ways;
+                if both_ways {
+                    // The longest of the copy's own with them.
+                    let own = (laid.iter().zip(&own).skip(index))
+                        .take_while(|(_, (of, _))| *of == run)
+                        .flat_map(|(group, _)| &layers[group.clone()])
+                        .filter_map(|layer| writer.regions.get(layer.region?))
+                        .filter(|own| own.object_travels && own.firmware_retraction.is_none())
+                        .fold(0.0, |most: f64, own| most.max(own.retraction_length));
+                    writer.state.blocks.ends = writer.state.blocks.ends.max(own);
+                }
                 // A change on the tower is outside every block, on a copy's
                 // own as on the plate's.
                 if towered && (!plate.own_towers || runs[run].tower.is_some()) {
@@ -1682,6 +1713,16 @@ fn pass(
     }
     // The end G-code sees the plate as the start G-code did.
     writer.of_plate(settings);
+    if let Some(run) = runs.first() {
+        let plate: Vec<(usize, [f64; 2])> = (run.nozzles.iter())
+            .map(|(filament, _)| {
+                let own = &settings[*filament];
+                let first = own.nozzle_temperature_initial_layer;
+                (*filament, [first, own.nozzle_temperature])
+            })
+            .collect();
+        writer.tell_nozzles(&plate);
+    }
     writer.beside_tower(plate.own_towers, None);
     if writer
         .even
@@ -2106,7 +2147,7 @@ impl Output {
     /// leaves `tool` in use. What works on the layers goes by it.
     fn outside(&mut self, text: &[u8], tool: usize) {
         if let Some(timer) = &mut self.timer {
-            timer.starts_with(tool);
+            timer.starts_with(tool, text);
         }
         if let Some(advancer) = &mut self.advancer {
             advancer.pass(text);
@@ -2122,6 +2163,9 @@ impl Output {
         let out = counted.as_deref().unwrap_or(out);
         for line in out.split_inclusive(|byte| *byte == b'\n') {
             if line == absolute::TEMPLATE_START || line == absolute::TEMPLATE_END {
+                continue;
+            }
+            if line.starts_with(layer_time::OBJECT_FLOW.as_bytes()) {
                 continue;
             }
             if line == SPREAD_MARK {
@@ -2960,6 +3004,22 @@ struct State {
     primed: bool,
     /// A lift decided on at retraction, to be made by the travel that follows.
     pending_lift: Option<Lift>,
+    /// How far up that lift goes: by the settings in force where it was
+    /// asked for (GCodeWriter.cpp `lazy_lift`, `m_to_lift`).
+    pending_hop: f64,
+    /// The pressure advance in force where it is an object's own, and the
+    /// tool it was set for.
+    object_advance: Option<(usize, f64)>,
+    /// The nozzle temperature an object has set of its own inside a layer,
+    /// with the tool it is for.
+    object_heat: Option<(usize, f64)>,
+    /// The object's own volumetric limit, where the layers are to be
+    /// retimed.
+    object_flow: Option<f64>,
+    /// Whether the layer being written is its object's first.
+    on_bed: bool,
+    /// Whose cooling is in force where it is an object's own.
+    object_cooling: Option<fans::Cooling>,
     /// The pass being printed, where the layer is one (`shared_pass.rs`).
     pass: Option<shared_pass::Visiting>,
     /// Down on a prime tower that stands lower than the layer
@@ -3036,7 +3096,7 @@ impl<'a> Writer<'a> {
     }
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
     /// How the copies are labelled for cancelling, where they are and
     /// there are copies to label.
     fn labelling(&self) -> Option<Labelling> {
@@ -3060,7 +3120,7 @@ impl Writer<'_> {
     /// there, and `T1` may be the other one (GCode.cpp
     /// `temperature_tool_for_filament`).
     fn heater(&self, filament: usize) -> usize {
-        let Some(map) = &self.settings.plate.nozzles else {
+        let Some(map) = &self.all[0].plate.nozzles else {
             return filament;
         };
         let extruder = map.extruder(filament);
@@ -3223,17 +3283,113 @@ impl Writer<'_> {
                 self.state.label_start = None;
                 return Ok(());
             }
-            self.end_neutral_block()?;
+            let again = self.end_neutral_block()?;
             self.out.extend_from_slice(stop.as_bytes());
             if self.labelling() == Some(Labelling::Bambu) {
                 // The feed rate may be lost with the block: said again.
                 self.state.feedrate = -self.state.feedrate.abs();
+                // Known outside the blocks, whichever of them are dropped
+                // (GCode.cpp `object_override_label_hook`).
+                self.filament_state()?;
+            }
+            if let Some(depth) = again {
+                self.pull_back(depth - self.pulled())?;
+                self.state.retracted = true;
+                self.state.retracted_length = depth;
             }
         }
         if let Some(start) = self.state.label_start.take() {
+            if self.labelling() == Some(Labelling::Bambu)
+                && ((self.state.object_advance.is_some()
+                    && self.state.object_advance != self.wanted_advance())
+                    || (self.state.object_heat.is_some()
+                        && self.state.object_heat != self.wanted_heat())
+                    || (self.state.object_cooling.is_some()
+                        && self.state.object_cooling != self.wanted_cooling()))
+            {
+                self.filament_state()?;
+            }
             self.start_neutral_block()?;
             self.out.extend_from_slice(start.as_bytes());
         }
+        Ok(())
+    }
+
+    /// Tells the G-code to come of a copy's own nozzle temperatures, and the
+    /// pre-heating of nozzles that wait (GCode.cpp
+    /// `publish_nozzle_temperatures`, `object_temperature_tags`).
+    fn tell_nozzles(&mut self, nozzles: &[(usize, [f64; 2])]) {
+        for (at, names) in [
+            [
+                "nozzle_temperature_initial_layer",
+                "first_layer_temperature",
+            ],
+            ["nozzle_temperature", "temperature"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for name in names {
+                let Some(mut list) = self.variables.list(name).map(<[Value]>::to_vec) else {
+                    continue;
+                };
+                for (filament, own) in nozzles {
+                    if let Some(slot) = list.get_mut(*filament) {
+                        *slot = Value::Int(own[at].round() as i64);
+                    }
+                }
+                self.variables.set_list(name, list);
+            }
+        }
+        if self.all[0].pre_heating.is_some() {
+            for (filament, [_, other]) in nozzles {
+                let mark = pre_heating::temperature_mark(*filament, *other);
+                self.out.extend_from_slice(mark.as_bytes());
+            }
+        }
+    }
+
+    /// Has the printer wait for the nozzle where a copy prints at another
+    /// temperature than the one before it, `last`, or the first copy at
+    /// another than the print started with (GCode.cpp
+    /// `begin_object_temperature_block`).
+    fn wait_for_copy(
+        &mut self,
+        run: &ObjectRun,
+        last: Option<&ObjectRun>,
+        plate: &[PrintSettings],
+    ) -> Result<(), GcodeError> {
+        let tool = self.state.tool;
+        let of = |run: &ObjectRun| (run.nozzles.iter()).find(|(own, _)| *own == tool).copied();
+        let started = plate[tool].nozzle_temperature_initial_layer;
+        let Some((_, [first, _])) = of(run) else {
+            return Ok(());
+        };
+        let (was, left) = match last.and_then(of) {
+            Some((_, [first, other])) => (first, if other > 0.0 { other } else { first }),
+            None => (started, started),
+        };
+        if first == was || first <= 0.0 {
+            return Ok(());
+        }
+        let own = &plate[tool];
+        let extruder = match &own.plate.nozzles {
+            Some(map) => map.extruder(tool),
+            None if own.single_nozzle => 0,
+            None => tool,
+        };
+        let rates = &own.nozzle_rates[usize::from(first >= left)];
+        let rate = (rates.get(extruder).or(rates.last()).copied())
+            .filter(|rate| *rate > 0.0)
+            .unwrap_or(2.0);
+        let seconds = match left > 0.0 {
+            true => ((first - left).abs() / rate).round(),
+            false => 0.0,
+        };
+        writeln!(self.out, "{}{seconds:.0}", edge_time::OBJECT_WAIT)?;
+        let line = self.heat(first, tool, true, "");
+        self.out.extend_from_slice(line.as_bytes());
+        self.spend(seconds);
         Ok(())
     }
 
@@ -3271,6 +3427,8 @@ impl Writer<'_> {
     fn block_ends(&self) -> f64 {
         match self.current_run {
             Some(_) => self.state.blocks.ends,
+            // Each ends as it began, however far that is.
+            None if self.state.blocks.both_ways => 0.0,
             None => self.retraction_length(),
         }
     }
@@ -3282,23 +3440,12 @@ impl Writer<'_> {
         if !self.state.blocks.on {
             return Ok(());
         }
-        let s = self.settings;
         let least = self.block_ends();
         let (pulled, over) = (self.pulled(), self.state.blocks.give_back);
         self.state.blocks.give_back = 0.0;
         let back = over.min(pulled - least);
         if back > 1e-4 {
-            let speed = if s.deretraction_speed > 0.0 {
-                s.deretraction_speed
-            } else {
-                s.retraction_speed
-            };
-            self.feed(speed);
-            let feed_word = self.feed_word();
-            writeln!(self.out, "G1 E{back:.5}{feed_word}")?;
-            self.state.retracted_length = pulled - back;
-            self.state.retracted = self.state.retracted_length > 1e-4;
-            self.spend(back / speed);
+            self.push_back_on(back)?;
         }
         self.pull_to(least)?;
         // After a change of filament, with the extra it asks for: that is
@@ -3314,20 +3461,62 @@ impl Writer<'_> {
 
     /// Before a neutral block's stop (GCodeWriter.cpp
     /// `add_object_end_labels`): the filament pulled back as far as it was
-    /// at the block's start.
-    fn end_neutral_block(&mut self) -> io::Result<()> {
+    /// at the block's start. Where objects have retractions of their own it
+    /// may be further back, which is pushed on; how far it was then is
+    /// given, to be pulled back again after the stop.
+    fn end_neutral_block(&mut self) -> io::Result<Option<f64>> {
         if !self.state.blocks.on {
-            return Ok(());
+            return Ok(None);
         }
         self.pull_to(self.block_ends())?;
         let own = self.pulled();
+        let mut again = None;
+        let over = own - self.state.blocks.start_retracted;
+        if self.state.blocks.both_ways && over > 1e-4 && self.settings.firmware_retraction.is_none()
+        {
+            self.push_back_on(over)?;
+            again = Some(own);
+        }
         self.pull_to(self.state.blocks.start_retracted)?;
-        self.state.blocks.give_back = self.pulled() - own;
+        self.state.blocks.give_back = (self.pulled() - own).max(0.0);
         self.state.blocks.height_left = self.state.pending_lift.is_none()
             && match (self.state.blocks.start_height, self.head_height()) {
                 (Some(before), Some(after)) => (before - after).abs() > 1e-4,
                 _ => true,
             };
+        Ok(again)
+    }
+
+    /// Pushes `back` mm of what is pulled back on again, on the spot.
+    fn push_back_on(&mut self, back: f64) -> io::Result<()> {
+        let s = self.settings;
+        let speed = if s.deretraction_speed > 0.0 {
+            s.deretraction_speed
+        } else {
+            s.retraction_speed
+        };
+        self.feed(speed);
+        let feed_word = self.feed_word();
+        writeln!(self.out, "G1 E{back:.5}{feed_word}")?;
+        self.state.retracted_length = self.pulled() - back;
+        self.state.retracted = self.state.retracted_length > 1e-4;
+        self.spend(back / speed);
+        Ok(())
+    }
+
+    /// Pushes on what an object's longer retraction holds back beyond the
+    /// filament's own, before a change of filament or the prime tower, which
+    /// count on that (GCodeWriter.cpp `end_object_retraction`).
+    fn end_object_retraction(&mut self) -> io::Result<()> {
+        let s = self.settings;
+        if !self.state.blocks.both_ways || s.firmware_retraction.is_some() {
+            return Ok(());
+        }
+        let over = self.pulled() - s.retraction_length.max(s.retract_length_toolchange);
+        if over > 1e-4 {
+            self.push_back_on(over)?;
+            self.state.blocks.give_back = 0.0;
+        }
         Ok(())
     }
 
@@ -3370,7 +3559,9 @@ impl Writer<'_> {
         } else {
             self.retract_for_change(change)?;
         }
-        self.flush_labels()
+        self.flush_labels()?;
+        self.end_object_retraction()?;
+        self.filament_state()
     }
 
     /// The stringing grid being printed, if it is.
@@ -3813,6 +4004,133 @@ impl Writer<'_> {
         if let Some(advance) = s.pressure_advance {
             let line = calib::pressure_advance_line(advance, s.advance_firmware());
             self.out.extend_from_slice(line.as_bytes());
+        }
+        Ok(())
+    }
+
+    /// The pressure advance the object being laid has in place of its
+    /// filament's, with the tool it is for.
+    fn wanted_advance(&self) -> Option<(usize, f64)> {
+        (self.settings.object_advance).map(|advance| (self.state.tool, advance))
+    }
+
+    /// The nozzle temperature the object being laid has inside the layer
+    /// where it is not the filament's, with the tool it is for (GCode.cpp
+    /// `object_override_wanted_temperature`).
+    fn wanted_heat(&self) -> Option<(usize, f64)> {
+        let [first, other] = self.settings.object_nozzle?;
+        let tool = self.state.tool;
+        let own = match self.state.on_bed || other <= 0.0 || self.in_first_phase(tool) {
+            true => first,
+            false => other,
+        };
+        (own > 0.0 && own != self.temperature(tool, self.state.on_bed)).then_some((tool, own))
+    }
+
+    /// Sets the nozzle back to the filament's temperature after an object's.
+    fn filament_heat(&mut self) {
+        if let Some((tool, _)) = self.state.object_heat.take() {
+            let own = self.temperature(tool, self.state.on_bed);
+            if own > 0.0 {
+                let line = self.heat(own, tool, false, "");
+                self.out.extend_from_slice(line.as_bytes());
+            }
+        }
+    }
+
+    /// Sets the pressure advance to the object's own for its next line, or
+    /// back to the filament's after it (GCode.cpp
+    /// `object_override_visit_state`).
+    fn object_state(&mut self) -> io::Result<()> {
+        self.object_cooling();
+        let retimed = self.settings.layer_times.is_some() && self.even.is_none();
+        self.object_flow(self.settings.object_flow.filter(|_| retimed));
+        let wanted = self.wanted_advance();
+        if wanted != self.state.object_advance {
+            match wanted {
+                Some((_, advance)) => {
+                    let firmware = self.settings.advance_firmware();
+                    let line = calib::pressure_advance_line(advance, firmware);
+                    self.out.extend_from_slice(line.as_bytes());
+                    self.state.object_advance = wanted;
+                }
+                None => self.filament_advance()?,
+            }
+        }
+        let wanted = self.wanted_heat();
+        if wanted != self.state.object_heat {
+            match wanted {
+                Some((tool, heat)) => {
+                    let line = self.heat(heat, tool, false, "");
+                    self.out.extend_from_slice(line.as_bytes());
+                    self.state.object_heat = wanted;
+                }
+                None => self.filament_heat(),
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets what an object has set of its own back to the filament's: before
+    /// the prime tower, a change of filament and the printer's end G-code
+    /// (GCode.cpp `object_override_pa_baseline`).
+    fn filament_state(&mut self) -> io::Result<()> {
+        if self.state.object_cooling.take().is_some() {
+            let mark = fans::Cooling::of(self.state.tool).mark();
+            self.out.extend_from_slice(mark.as_bytes());
+        }
+        self.object_flow(None);
+        self.filament_heat();
+        self.filament_advance()
+    }
+
+    /// Whose cooling the lines to come go by, where it is not the
+    /// filament's: the first with the same of the regions, listed after the
+    /// filaments.
+    fn wanted_cooling(&self) -> Option<fans::Cooling> {
+        let own = self.settings.object_cooling.as_ref()?;
+        let place = |alike: &dyn Fn(&ObjectCooling) -> bool| {
+            let at = (self.regions.iter())
+                .position(|other| other.object_cooling.as_ref().is_some_and(alike));
+            at.map_or(self.state.tool, |at| self.all.len() + at)
+        };
+        let slows = own.slows.is_empty() || self.even.is_some();
+        Some(fans::Cooling {
+            fans: place(&|other| other == own),
+            slows: match slows {
+                true => self.state.tool,
+                false => place(&|other| other.filament == own.filament && other.slows == own.slows),
+            },
+        })
+    }
+
+    /// Notes a change of whose cooling goes on from here.
+    fn object_cooling(&mut self) {
+        let wanted = self.wanted_cooling();
+        if wanted != self.state.object_cooling {
+            let mark = wanted.unwrap_or(fans::Cooling::of(self.state.tool)).mark();
+            self.out.extend_from_slice(mark.as_bytes());
+            self.state.object_cooling = wanted;
+        }
+    }
+
+    /// Notes a change of the volumetric limit the retimed lines keep.
+    fn object_flow(&mut self, wanted: Option<f64>) {
+        if wanted != self.state.object_flow {
+            self.out
+                .extend_from_slice(layer_time::flow_mark(wanted).as_bytes());
+            self.state.object_flow = wanted;
+        }
+    }
+
+    /// Sets the pressure advance back to the filament's after an object's.
+    fn filament_advance(&mut self) -> io::Result<()> {
+        if let Some((tool, _)) = self.state.object_advance.take() {
+            let own = &self.all[tool];
+            if let Some(advance) = own.pressure_advance {
+                let line = calib::pressure_advance_line(advance, own.advance_firmware());
+                self.out.extend_from_slice(line.as_bytes());
+            }
         }
         Ok(())
     }
@@ -4359,6 +4677,18 @@ impl Writer<'_> {
         self.state.feedrate = 0.0;
         self.state.acceleration = 0.0;
         self.state.travel_acceleration = 0.0;
+        // A Bambu Lab printer of two nozzles is told a copy's own
+        // temperature once more (GCode.cpp `object_temperature_after_change`).
+        let runs = &self.settings.plate.by_object;
+        if self.settings.bambu
+            && self.settings.plate.nozzles.is_some()
+            && self
+                .current_run
+                .is_some_and(|run| !runs[run].nozzles.is_empty())
+        {
+            let line = self.heat(self.temperature(to, self.state.on_bed), to, false, "");
+            self.out.extend_from_slice(line.as_bytes());
+        }
         Ok(swapped)
     }
 
@@ -4840,12 +5170,14 @@ impl Writer<'_> {
         } else {
             self.retract(false)?;
             self.flush_labels()?;
+            self.filament_state()?;
+            self.out = fans::unmarked(&self.out);
         }
         let s = self.settings;
         // Up: the lift the retraction asked for, and never below the
         // highest layer printed so far.
         let lifted = match (self.state.pending_lift.take(), self.state.height) {
-            (Some(_), _) => self.state.z + s.z_hop,
+            (Some(_), _) => self.state.z + self.state.pending_hop,
             (None, Some(height)) => height,
             // After a change, not below where its template left the head.
             (None, None) => (self.state.changed_at.unwrap_or(0.0)).max(self.state.z + s.z_hop),
@@ -4930,6 +5262,7 @@ impl Writer<'_> {
         // object, for everything that goes by the first layers; the
         // print's own count otherwise.
         let own = self.object_layer.map_or(index, |(number, _)| number);
+        self.state.on_bed = own == 0;
         if s.bambu {
             // GCode.cpp `process_layer`: "; Z_HEIGHT: %g" and the height
             // as `%g`, in Bambu Studio's tags.
@@ -5110,6 +5443,7 @@ impl Writer<'_> {
             && !s.bambu
             && !grid;
         if own == 1 {
+            self.filament_heat();
             for (tool, filament) in self.all.iter().enumerate().filter(|_| kept_hot) {
                 let used = (self.variables.list("is_extruder_used"))
                     .is_some_and(|used| used.get(tool) == Some(&Value::Bool(true)));
@@ -5269,10 +5603,17 @@ impl Writer<'_> {
             } else {
                 "T"
             },
+            cooling: before.0.object_cooling,
         };
         // Each filament's lines are slowed by its own settings, and its fan
         // goes by the layer's time.
-        let filaments: Vec<Option<Cooled>> = (all.iter())
+        // So are those of an object with values of its own, listed after
+        // the filaments (CoolingBuffer.cpp `obj_slowdown_groups`); not where
+        // every layer takes one time.
+        let own_slows = |s: &&PrintSettings| {
+            self.even.is_none() && (s.object_cooling.as_ref()).is_some_and(|o| !o.slows.is_empty())
+        };
+        let filaments: Vec<Option<Cooled>> = (all.iter().chain(self.regions))
             .map(|s| {
                 s.slow_down_for_layer_cooling.then_some(Cooled {
                     layer_time: s.slow_down_layer_time,
@@ -5287,6 +5628,12 @@ impl Writer<'_> {
                 let layer_time = cooled.map_or(0.0, |cooled| cooled.layer_time);
                 s.fan_cooling_layer_time.max(layer_time)
             })
+            .chain(
+                (self.regions.iter())
+                    .filter(|s| s.object_cooling.is_some())
+                    .map(|s| s.fan_cooling_layer_time),
+            )
+            .chain((self.regions.iter().filter(own_slows)).map(|s| s.slow_down_layer_time))
             .fold(self.pause_target, f64::max);
         let longest = match self.even {
             // How long every layer takes is told in the end.
@@ -5417,13 +5764,40 @@ impl Writer<'_> {
         // A slab on the bed is its filament's first layer (GCode.cpp
         // `set_first_layer_phase_layer_ids`).
         let top = self.state.layer_top;
+        let (regions, even) = (self.regions, self.even.is_some());
         let speeds = |tool: usize| {
-            let number = match top <= all[tool].first_phase + 1e-4 {
+            let own = tool.checked_sub(all.len()).and_then(|at| regions.get(at));
+            let s = own.unwrap_or_else(|| &all[tool]);
+            let number = match top <= s.first_phase + 1e-4 {
                 true => 0,
                 false => number,
             };
-            fans::Speeds::of(&all[tool], number, fanned)
+            match own.and_then(|own| own.object_cooling.as_ref()) {
+                // The time to slow down to is the filament's where the
+                // object's is not gone by.
+                Some(cooling) if even && !cooling.slows.is_empty() => {
+                    let s = PrintSettings {
+                        slow_down_layer_time: all[cooling.filament].slow_down_layer_time,
+                        ..s.clone()
+                    };
+                    fans::Speeds::of(&s, number, fanned)
+                }
+                _ => fans::Speeds::of(s, number, fanned),
+            }
         };
+        // How long the auxiliary fans have to follow an object's own speeds.
+        let own_fans = |tool: usize| {
+            let own = regions.get(tool.checked_sub(all.len())?)?;
+            let set = own.object_cooling.as_ref()?.auxiliary();
+            (!own.auxiliary_fans.is_empty() && !set.is_empty()).then_some(set)
+        };
+        if (all.len()..all.len() + regions.len()).any(|at| own_fans(at).is_some()) {
+            let times = match times.is_empty() {
+                true => self.clock.lines(start, &self.out),
+                false => times.clone(),
+            };
+            (self.state.summary.fan_visits).count(&self.out, &times, tools, &own_fans);
+        }
         let mut text = std::mem::take(&mut self.out);
         if let Some(said) = said {
             text.splice(0..0, said.into_bytes());
@@ -5730,6 +6104,10 @@ impl Writer<'_> {
                     self.retract(false)?;
                 }
                 self.flush_labels()?;
+                if to_tower {
+                    self.end_object_retraction()?;
+                    self.filament_state()?;
+                }
             }
             // To a prime tower, on it and away from it are moves outside
             // the part (GCode.cpp `append_tcr`: `use_external_mp_once`
@@ -6677,7 +7055,13 @@ impl Writer<'_> {
                 .and_then(|first| first.plate.brim_flow_of(around));
             let mut path = seam::open_at(points, edge, start);
             seam::clip_end(&mut path, self.settings.seam_gap);
-            self.path(&path, around.role, &around.flow, false, true)?;
+            let tool = self.settings;
+            if let Some(own) = self.round(around) {
+                self.settings = own;
+            }
+            let laid = self.path(&path, around.role, &around.flow, false, true);
+            self.settings = tool;
+            laid?;
         }
         self.state.brim_flow = None;
         self.state.routing.straight_once |= match before {
@@ -6702,6 +7086,32 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The settings the brim or the skirt of an object with values of its
+    /// own is laid with.
+    fn round(&self, around: &ExtrusionLoop) -> Option<&'a PrintSettings> {
+        let plate = &self.all.first()?.plate;
+        self.round_of(|| match around.role {
+            Role::Skirt => labels::brim_owner(&plate.labels, around).map(|copy| (copy, true)),
+            _ => plate.brim_of(around).map(|copy| (copy, false)),
+        })
+    }
+
+    /// The same for the copy `whose` finds, and whether it is asked for a
+    /// skirt.
+    fn round_of(&self, whose: impl FnOnce() -> Option<(usize, bool)>) -> Option<&'a PrintSettings> {
+        let ours = |own: &ObjectRound| own.filament == self.state.tool;
+        let regions = self.regions;
+        if !(regions.iter()).any(|own| own.object_round.as_ref().is_some_and(ours)) {
+            return None;
+        }
+        let (copy, skirt) = whose()?;
+        regions.iter().find(|own| {
+            (own.object_round.as_ref()).is_some_and(|own| {
+                ours(own) && own.copies.contains(&copy) && (own.skirts || !skirt)
+            })
+        })
+    }
+
     /// The support lines of a layer that `chosen` picks. Supports stand outside the part, and their moves
     /// are routed by its outline wherever they go (the reference's
     /// `is_support_layer`). An object's own support speeds are its
@@ -6714,8 +7124,8 @@ impl Writer<'_> {
         chosen: impl Fn(usize) -> bool,
     ) -> io::Result<()> {
         // A stretch of brim, laid with them, is its object's own way too.
-        type Way = (Option<usize>, Option<f64>);
-        let mut by: Vec<(Way, Vec<&ExtrusionPath>)> = Vec::new();
+        type Way<'w> = (Option<&'w PrintSettings>, Option<f64>);
+        let mut by: Vec<(Way<'_>, Vec<&ExtrusionPath>)> = Vec::new();
         for (at, line) in layer
             .support
             .iter()
@@ -6725,8 +7135,23 @@ impl Writer<'_> {
             let brim_flow = (self.all.first())
                 .filter(|_| line.role == Role::Brim)
                 .and_then(|first| first.plate.brim_flow_at(line));
-            let own = (layer.support_own.get(at).copied().flatten(), brim_flow);
-            match by.iter_mut().find(|(theirs, _)| *theirs == own) {
+            let own = match line.role {
+                Role::Brim => {
+                    let plate = self.all.first().map(|first| &first.plate);
+                    self.round_of(|| Some((plate?.brim_at(line)?, false)))
+                }
+                _ => (layer.support_own.get(at).copied().flatten())
+                    .and_then(|at| self.regions.get(at)),
+            };
+            let own = (own, brim_flow);
+            let alike = |theirs: &Way<'_>| {
+                theirs.1 == own.1
+                    && match (theirs.0, own.0) {
+                        (Some(a), Some(b)) => std::ptr::eq(a, b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    }
+            };
+            match by.iter_mut().find(|(theirs, _)| alike(theirs)) {
                 Some((_, lines)) => lines.push(line),
                 None => by.push((own, vec![line])),
             }
@@ -6734,7 +7159,7 @@ impl Writer<'_> {
         self.state.routing.kind = Kind::Support;
         let tool = self.settings;
         for ((own, brim_flow), lines) in by {
-            if let Some(own) = own.and_then(|at| self.regions.get(at)) {
+            if let Some(own) = own {
                 self.settings = own;
             }
             // Ironing comes last of all (GCode.cpp `process_layer`, the
@@ -9632,7 +10057,7 @@ impl Writer<'_> {
         let z = self.state.z;
         let top = match (lift, self.state.height) {
             // A tool change may have left it higher than a lift goes.
-            (Some(_), height) => (z + s.z_hop).max(height.unwrap_or(z)),
+            (Some(_), height) => (z + self.state.pending_hop).max(height.unwrap_or(z)),
             // Already up from an earlier lift: stay there. Never down
             // on the way: a contoured line that ends lower than the next
             // starts goes up to it as it travels, and one that ends
@@ -9828,7 +10253,7 @@ impl Writer<'_> {
     /// that may be slowed.
     fn held_wall(&mut self, speed: f64) -> Option<f64> {
         self.settings.resonance_avoidance?;
-        let tool = self.state.tool;
+        let tool = self.slowed_as();
         if let Some(Some((from, held))) = self.held_walls.get(tool)
             && speed > from - 1e-4
         {
@@ -9840,9 +10265,15 @@ impl Writer<'_> {
         None
     }
 
+    /// Whose lines the ones being laid are slowed with: the filament's in
+    /// use, or their object's.
+    fn slowed_as(&self) -> usize {
+        (self.state.object_cooling).map_or(self.state.tool, |own| own.slows)
+    }
+
     /// `speed` as far as the filament in use is slowed on this layer.
     fn slowed(&self, speed: f64) -> f64 {
-        (self.slowdowns.get(self.state.tool)).map_or(speed, |slowdown| slowdown.apply(speed))
+        (self.slowdowns.get(self.slowed_as())).map_or(speed, |slowdown| slowdown.apply(speed))
     }
 
     /// Counts time that passes without extruding.
@@ -10114,13 +10545,15 @@ impl Writer<'_> {
                     .then(|| {
                         let melts = s.melted_at(flow.height);
                         let most = [melts, s.fastest];
-                        even::Reach::of(own, volume / length, most, s.slow_down_min_speed)
+                        // Whatever the object's own.
+                        let least = self.all[self.state.tool].slow_down_min_speed;
+                        even::Reach::of(own, volume / length, most, least)
                     })
                     .flatten();
                 self.reaches.push(reach);
                 reach.map_or(own, |reach| reach.at(own, factor))
             }
-            None if scaled => (self.slowdowns.get(self.state.tool))
+            None if scaled => (self.slowdowns.get(self.slowed_as()))
                 .map_or(own, |slowdown| slowdown.apply_scaled(own)),
             None => self.slowed(own),
         };
@@ -10255,6 +10688,9 @@ impl Writer<'_> {
                 continue;
             }
             ended = true;
+            if (self.state.object_heat).is_some_and(|(tool, _)| tool == filament) {
+                self.filament_heat();
+            }
             let to = own.nozzle_temperature;
             if (kept_hot || filament == self.state.tool)
                 && to > 0.0
@@ -10382,7 +10818,10 @@ impl Writer<'_> {
         let beyond = (self.pulled() - total).max(0.0);
         self.state.blocks.give_back = self.state.blocks.give_back.min(beyond);
         let path = std::mem::take(&mut self.state.wipe_path);
-        if self.state.retracted && std::mem::take(&mut self.state.retraction_set) {
+        // On the way to an object with values of its own, or from one, it may
+        // be pulled back less than is asked for now.
+        let differ = self.objects_differ();
+        if self.state.retracted && (std::mem::take(&mut self.state.retraction_set) || differ) {
             // The rest of it (Extruder.cpp `retract`).
             let more = total - self.state.retracted_length;
             if more > 1e-4 {
@@ -10396,6 +10835,15 @@ impl Writer<'_> {
             }
         }
         if self.state.retracted || !self.state.primed || total <= 0.0 {
+            let up = (self.state.height).is_none_or(|height| height > self.state.z + 1e-4);
+            if differ
+                && self.state.retracted
+                && !up
+                && self.state.pending_lift.is_none()
+                && self.lifts(layer_change)
+            {
+                self.ask_for_lift(layer_change);
+            }
             return Ok(());
         }
         // The wipe sets off from where the nozzle is and follows the path
@@ -10488,9 +10936,21 @@ impl Writer<'_> {
         self.state.summary.retractions += 1;
 
         if self.lifts(layer_change) {
-            self.state.pending_lift = Some(self.lift_kind(layer_change));
+            self.ask_for_lift(layer_change);
         }
         Ok(())
+    }
+
+    /// The next travel lifts, as the settings in force say.
+    fn ask_for_lift(&mut self, turning: bool) {
+        self.state.pending_lift = Some(self.lift_kind(turning));
+        self.state.pending_hop = self.settings.z_hop;
+    }
+
+    /// Whether objects on the plate have values of their own in their
+    /// filaments' place ([`PrintSettings::object_own`]).
+    fn objects_differ(&self) -> bool {
+        self.regions.iter().any(|own| own.object_own)
     }
 
     /// How the nozzle goes up before a travel; `turning` where one that is
@@ -10528,6 +10988,7 @@ impl Writer<'_> {
             .is_none_or(|from| distance(from, to) > s.retraction_minimum_travel);
         self.state.pending_lift = (self.state.retracted && (hops || far) && self.lifts(false))
             .then(|| self.lift_kind(hops));
+        self.state.pending_hop = s.z_hop;
         Ok(())
     }
 
@@ -10573,6 +11034,7 @@ impl Writer<'_> {
         self.flush_labels()?;
         self.lower_to_lay()?;
         self.state.pending_lift = None;
+        self.object_state()?;
         self.unretract()
     }
 
@@ -10772,6 +11234,8 @@ impl Writer<'_> {
             // last layer is finished".
             writeln!(self.out, "M981 S0 P20000 ; close spaghetti detector")?;
         }
+        self.state.object_cooling = None;
+        self.filament_state()?;
         if s.filament_end_gcode.is_some() || s.machine_end_gcode.is_some() {
             writeln!(self.out, "{}Custom", self.tags().feature)?;
         }

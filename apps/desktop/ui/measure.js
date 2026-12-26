@@ -21,8 +21,6 @@
   const SIDES = 64;
   // The colours of the first and the second pick, of what is under the
   // pointer, and of the line between the two.
-  const FIRST = [0.25, 0.75, 0.75];
-  const SECOND = [0.75, 0.25, 0.75];
   const HOVER = [0.95, 0.75, 0.2];
   const LINE = [0.9, 0.9, 0.95];
   // GLGizmoMeasure.cpp, the panel's sliders.
@@ -543,7 +541,8 @@
       const matrix = M.multiply(frame.projection, frame.view);
       const held = [open.first, open.second].filter(Boolean);
       const hot = this.hot && !held.some((pick) => same(pick, this.hot)) ? this.hot : null;
-      const shown = [['first', open.first, FIRST], ['second', open.second, SECOND], ['hot', hot, HOVER]];
+      const [first, second] = GL.colours().pair;
+      const shown = [['first', open.first, first], ['second', open.second, second], ['hot', hot, HOVER]];
       r.blend(true);
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.POLYGON_OFFSET_FILL);

@@ -17,16 +17,13 @@
 (function (GL) {
   const M = GL.math;
 
-  // GLGizmoCut.cpp: the two sides (UPPER_PART_COLOR, LOWER_PART_COLOR),
-  // the plane (CUT_PLANE_DEF_COLOR, CUT_PLANE_ERR_COLOR), the grip
-  // (GRABBER_COLOR) and the axes' cones (ColorRGBA::X, Y, as Orca has them).
-  const UPPER = [0, 1, 1];
-  const LOWER = [1, 0, 1];
+  // GLGizmoCut.cpp: the plane (CUT_PLANE_DEF_COLOR, CUT_PLANE_ERR_COLOR) and
+  // the grip (GRABBER_COLOR); the two sides and the axes' cones are the
+  // colour set's (gl/colour-sets.js).
   const PLANE = [0.9, 0.9, 0.9, 0.5];
   const PLANE_ERROR = [1, 0.8, 0.8, 0.5];
   const GRABBER = [1, 1, 0, 1];
   const GRAY = [0.5, 0.5, 0.5, 1];
-  const AXES = [[1, 60 / 255, 91 / 255, 1], [100 / 255, 200 / 255, 24 / 255, 1]];
   const SECTION = [1, 1, 1, 1];
   // GLGizmoBase.cpp FLATTEN_HOVER_COLOR: the face "Pick face" would take,
   // lifted 0.05 mm off it (FacetPicker.cpp `render`).
@@ -530,10 +527,10 @@
         copy: o.copy,
         // A dovetail tints neither side (`apply_color_clip_plane_colors`:
         // both the plane's colour); its result is shown once it is made.
-        split: this.drawing() ? null : { plane: [...n, M.dot(n, o.middle)], upper: this.dovetail() ? PLANE.slice(0, 3) : UPPER, lower: this.dovetail() ? PLANE.slice(0, 3) : LOWER, alpha: [this.sideAlpha('upper'), this.sideAlpha('lower')] },
+        split: this.drawing() ? null : { plane: [...n, M.dot(n, o.middle)], upper: this.dovetail() ? PLANE.slice(0, 3) : GL.colours().cut[0], lower: this.dovetail() ? PLANE.slice(0, 3) : GL.colours().cut[1], alpha: [this.sideAlpha('upper'), this.sideAlpha('lower')] },
         // A bent surface's halves stand in for the part once they are made.
         hidden: Boolean(this.previewing() && o.preview),
-        pieces: o.parts ? { mesh: o.parts.mesh, ranges: o.parts.ranges, sides: o.parts.sides, offset: o.parts.offset, upper: UPPER, lower: LOWER } : null,
+        pieces: o.parts ? { mesh: o.parts.mesh, ranges: o.parts.ranges, sides: o.parts.sides, offset: o.parts.offset, upper: GL.colours().cut[0], lower: GL.colours().cut[1] } : null,
         // While connectors are placed, what is over the plane is not drawn.
         clip: o.editing && !this.shaped() ? [...n, M.dot(n, o.middle)] : null,
       };
@@ -1271,7 +1268,7 @@
       gl.enable(gl.DEPTH_TEST);
       r.blend(false);
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      const gripColour = lit('cut-turn-0') ? AXES[0] : lit('cut-turn-1') ? AXES[1] : lit('cut-grip') ? GRABBER : GRAY;
+      const gripColour = lit('cut-turn-0') ? GL.colours().axes[0] : lit('cut-turn-1') ? GL.colours().axes[1] : lit('cut-grip') ? GRABBER : GRAY;
       r.drawMesh(shapes.sphere, frame, M.chain(M.translation(...at), M.scaling(size, size, size)), { tint: gripColour });
       // A dovetail's own grips: the ball to turn it about its normal in the
       // plane's colour (blue under the pointer), the cubes in the plane's
@@ -1289,7 +1286,7 @@
       for (const cone of this.cones()) {
         const id = `cut-turn-${cone.axis}`;
         if ((turning || this.held) && held !== id) continue;
-        r.drawFlat(this.editor.parts().cone, M.chain(view, this.pointing(cone.at, cone.points, [0.75 * size / 0.32, 0.75 * size / 0.32, 1.8 * size])), AXES[cone.axis]);
+        r.drawFlat(this.editor.parts().cone, M.chain(view, this.pointing(cone.at, cone.points, [0.75 * size / 0.32, 0.75 * size / 0.32, 1.8 * size])), GL.colours().axes[cone.axis]);
       }
       // The face "Pick face" would take.
       if (o.picking && o.picked) {
@@ -1469,8 +1466,8 @@
           box(t('Place on cut'), place, !p[keep] || p.to_parts, (on) => { if (on) p[flip] = false; }),
           box(t('Flip'), flip, !p[keep] || p.to_parts, (on) => { if (on) p[place] = false; }));
       };
-      rows.push(side(t('Upper part'), UPPER, 'keep_upper', 'place_on_cut_upper', 'flip_upper'));
-      rows.push(side(t('Lower part'), LOWER, 'keep_lower', 'place_on_cut_lower', 'flip_lower'));
+      rows.push(side(t('Upper part'), GL.colours().cut[0], 'keep_upper', 'place_on_cut_upper', 'flip_upper'));
+      rows.push(side(t('Lower part'), GL.colours().cut[1], 'keep_lower', 'place_on_cut_lower', 'flip_lower'));
       // Not with pieces given to sides, nor with a dovetail; shown on and
       // fixed with a Flexi joint, which keeps both halves parts of one
       // object (`flexi_placed`), the person's own choice kept.

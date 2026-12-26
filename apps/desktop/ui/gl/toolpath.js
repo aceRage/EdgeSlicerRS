@@ -48,8 +48,8 @@
     { name: 'Unsupported overhangs', pref: 'unsupportedOverhangs', key: 'unsupported_overhangs', colour: [255, 217, 0], alpha: 0.7,
       tip: 'Overhang areas the support threshold flags that get no support on their layer: bridges, small overhangs removed, areas over the object with "On build plate only", blocked areas, or all of them when supports are off.' },
   ];
-  // libvgcode include/ColorRange.hpp DEFAULT_RANGES_COLORS, least first.
-  const RANGE = [[11, 44, 122], [19, 89, 133], [28, 136, 145], [4, 214, 15], [170, 242, 0], [252, 249, 3], [245, 206, 10], [227, 136, 32], [209, 104, 48], [194, 82, 60], [148, 38, 22]];
+  // How many colours a range runs through; which they are is the colour set's.
+  const RANGE_STEPS = 11;
 
   // The views, in the order of the reference's list (GCodeViewer.cpp
   // `update_by_mode`), with the legend's title and how many decimals it
@@ -465,13 +465,14 @@
       if (count === 0) return [];
       if (count === 1) return [least];
       if (count === 2) return [least, most];
-      if (log) return RANGE.map((_, at) => least * (most / least) ** (at / (RANGE.length - 1)));
-      return RANGE.map((_, at) => least + (at * (most - least)) / (RANGE.length - 1));
+      const all = Array.from({ length: RANGE_STEPS }, (_, at) => at / (RANGE_STEPS - 1));
+      return all.map((at) => (log ? least * (most / least) ** at : least + at * (most - least)));
     }
 
     // The colour of a value in a range, as the shader works it out.
     static rangeColour(value, range, log = false) {
       const [, , count] = range;
+      const RANGE = GL.colours().ranges;
       if (!count) return RANGE[0];
       const on = (number) => (log ? Math.log(number) : number);
       const [least, most] = [on(range[0]), on(range[1])];
@@ -484,8 +485,10 @@
     }
 
     setColours(filaments) {
+      const set = GL.colours();
       const key = JSON.stringify(filaments);
-      if (key === this.paletteOf) return;
+      if (key === this.paletteOf && set === this.paletteSet) return;
+      this.paletteSet = set;
       this.paletteOf = key;
       const data = new Uint8Array(256 * 3 * 4);
       FEATURES.forEach(([, colour], at) => data.set([...colour, 255], at * 4));
@@ -493,7 +496,7 @@
         // libvgcode Types.hpp DUMMY_COLOR for a filament no colour is known for.
         data.set([...(filaments[filament] || [64, 64, 64]), 255], (256 + filament) * 4);
       }
-      RANGE.forEach((colour, at) => data.set([...colour, 255], (512 + at) * 4));
+      set.ranges.forEach((colour, at) => data.set([...colour, 255], (512 + at) * 4));
       this.renderer.setPalette(this.palette, data);
     }
 
