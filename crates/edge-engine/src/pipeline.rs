@@ -2099,6 +2099,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let ended = ended_by(bodies, layers_to, &planes);
         let bodies = ended.as_deref().unwrap_or(bodies);
+        let mut hollow = None;
         quality_notes.extend(zaa.notes);
         // Each body's region: its filament's, or one of its own where its
         // object or the part sets something (`crate::regions`).
@@ -2148,6 +2149,24 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 regions.met_painted(body_keys[at], object);
             }
         }
+        let hollowed = crate::hollow::hollow(
+            bodies,
+            |at| (regions.own(body_keys[at])).map_or(plate_settings, |region| &*region.settings),
+            &own,
+            &instance_labels,
+            &planes,
+            making,
+            &|| watch.cancelled(),
+        )?;
+        let (bodies, painted, fuzzy_painted) = match hollowed {
+            Some((bodies, notes)) => {
+                quality_notes.extend(notes);
+                let carved = [painted, fuzzy_painted].map(|all| crate::hollow::carve(all, &bodies));
+                let (bodies, [painted, fuzzy_painted]) = &*hollow.insert((bodies, carved));
+                (&**bodies, &**painted, &**fuzzy_painted)
+            }
+            None => (bodies, painted, fuzzy_painted),
+        };
         let borrowed: Vec<edge_slice::Body<'_>> = bodies
             .iter()
             .zip(&body_keys)

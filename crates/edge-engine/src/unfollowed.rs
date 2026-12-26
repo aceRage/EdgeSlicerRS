@@ -101,9 +101,6 @@ const SILENT: &[Silent] = &[
         ..silent("silent_mode", Is("0"))
     },
     // Speed and motion.
-    // Geometry.
-    // FDMHollowing.cpp.
-    gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
@@ -558,7 +555,7 @@ mod tests {
     #[test]
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
-            r#"{"hollow_interior": "1",
+            r#"{"curved_tops_enabled": "1",
                 "stabilizer_supports": "auto first\nline and second"}"#,
         )
         .unwrap();
@@ -566,8 +563,8 @@ mod tests {
         assert_eq!(
             said,
             [
-                "hollow_interior \"1\": not followed; the print is made as if it were \"0\"",
                 "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
+                "curved_tops_enabled \"1\": not followed; the print is made as if it were \"0\"",
             ]
             .map(String::from),
         );
@@ -578,7 +575,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(followed.notes_on("slow_down").count(), 0);
-        assert_eq!(followed.notes_on("hollow_interior").count(), 1);
+        assert_eq!(followed.notes_on("curved_tops_enabled").count(), 1);
         // Looking does not count as reading: what a slice reads is how the
         // desktop app tells a setting that changes nothing.
         let reads = edge_config::Reads::default();
@@ -697,14 +694,14 @@ mod tests {
 
     #[test]
     fn where_set_on_an_object_the_value_that_does_nothing_is_not_said() {
-        assert!(off_where_set("hollow_interior", "0"));
-        assert!(!off_where_set("hollow_interior", "1"));
+        assert!(off_where_set("curved_tops_enabled", "0"));
+        assert!(!off_where_set("curved_tops_enabled", "1"));
         // What is said with another setting is not the table's to weigh.
-        assert!(!off_where_set("hollow_shell_thickness", "0"));
+        assert!(!off_where_set("curved_tops_layers", "0"));
         assert_eq!(
-            note_where_set("hollow_interior", "an object").as_deref(),
+            note_where_set("curved_tops_enabled", "an object").as_deref(),
             Some(
-                "hollow_interior: set on an object, not followed; the print is made as if it were \"0\""
+                "curved_tops_enabled: set on an object, not followed; the print is made as if it were \"0\""
             )
         );
         assert_eq!(note_where_set("wall_loops", "an object"), None);

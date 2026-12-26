@@ -35,6 +35,9 @@ pub struct SlicingMesh {
     /// Where the object's last layer ends: nothing is cut from here up,
     /// though the mesh may reach a little higher. None for no such end.
     pub ends_at: Option<f64>,
+    /// What is empty inside it (`crate::hollow`), in the same frame: cut out
+    /// of its outlines.
+    pub cavity: Option<std::sync::Arc<SlicingMesh>>,
 }
 
 impl SlicingMesh {
@@ -45,6 +48,7 @@ impl SlicingMesh {
             shift,
             exact: Vec::new(),
             ends_at: None,
+            cavity: None,
         }
     }
 

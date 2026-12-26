@@ -372,29 +372,52 @@ fn supports_are_as_wide_as_their_filaments_nozzle_asks() {
     assert!(moves(&kept) == moves(&none));
 }
 
-/// What nothing follows for the plate is not followed for a nozzle either,
-/// and is said of the nozzle; nothing is of one no part prints from, nor of
-/// what is followed.
+/// The parts one nozzle prints are hollow by that nozzle's own settings
+/// (NozzleProcess.cpp `nozzle_region_option_keys` has both), and the others
+/// are not.
 #[test]
-fn what_is_not_followed_for_a_nozzle_is_said() {
+fn a_nozzles_own_settings_make_its_parts_hollow() {
     let dir = tempfile::tempdir().unwrap();
-    let model = two_blocks(dir.path());
-    let (_, notes) = slice(
-        &model,
-        "{}",
-        &[
-            "T2\nhollow_interior = 1\nhollow_shell_thickness = 2\nwall_loops = 4\n\
-             top_color_penetration_layers = 2",
-            "T3\nhollow_interior = 1",
-        ],
-    );
-    assert_eq!(
-        notes,
-        [
-            "hollow_interior: set on nozzle T2, not followed; the print is made as if it were \
-             \"0\""
-        ]
-    );
+    let model = in_two_filaments(dir.path(), |left| {
+        cuboid([left, 120.0, 0.0], [left + 12.0, 132.0, 12.0])
+    });
+    // Lines laid at 6 mm up in the middle 5 mm of a block: nothing but
+    // sparse infill is there, and in a cavity not that.
+    let within = |gcode: &str, left: f64| {
+        let (mut at, mut inside, mut z) = ([0.0f64; 2], 0, 0.0);
+        for line in gcode.lines() {
+            if let Some(height) = line.strip_prefix(";Z:") {
+                z = height.parse().unwrap();
+            }
+            if !(line.starts_with("G1 ") || line.starts_with("G0 ")) {
+                continue;
+            }
+            let word = |axis: char| -> Option<f64> {
+                (line.split_whitespace()).find_map(|word| word.strip_prefix(axis)?.parse().ok())
+            };
+            let to = [word('X').unwrap_or(at[0]), word('Y').unwrap_or(at[1])];
+            let middle = [(at[0] + to[0]) / 2.0, (at[1] + to[1]) / 2.0];
+            if word('E').is_some_and(|e| e > 0.0)
+                && (5.9..6.3).contains(&z)
+                && (middle[0] - left - 6.0).abs() < 2.5
+                && (middle[1] - 126.0).abs() < 2.5
+            {
+                inside += 1;
+            }
+            at = to;
+        }
+        inside
+    };
+    let plain = r#"{"enable_prime_tower": "0"}"#;
+    let hollow = ["T2\nhollow_interior = 1\nhollow_shell_thickness = 2"];
+    let (gcode, notes) = slice(&model, plain, &hollow);
+    assert_eq!(notes, Vec::<String>::new());
+    let (whole, _) = slice(&model, plain, &[]);
+    // Placed on the bed's middle as one, 20 mm apart.
+    let [left, right] = [120.0, 140.0].map(|at| at - 136.0 + 135.0);
+    assert!(within(&whole, left) > 0 && within(&whole, right) > 0);
+    assert_eq!(within(&gcode, left), within(&whole, left));
+    assert_eq!(within(&gcode, right), 0);
 }
 
 /// Changes that say what the plate says already change nothing.

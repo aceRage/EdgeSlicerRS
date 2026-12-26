@@ -704,14 +704,16 @@ const PLATE_WIDE: [&str; 4] = [
 /// outside the stages above: its round holes made polyholes
 /// (`crate::holes`), its overhangs made printable (`crate::printable`),
 /// how many layers colour painted on its faces goes through
-/// (`crate::paint::shells`), and whether it takes any, and its resin wells
-/// (`crate::resin_wells`).
-const SHAPED_BY_REGION: [&str; 11] = [
+/// (`crate::paint::shells`), and whether it takes any, its resin wells
+/// (`crate::resin_wells`), and its parts made hollow (`crate::hollow`).
+const SHAPED_BY_REGION: [&str; 13] = [
     "bottom_color_penetration_layers",
     "hole_to_polyhole",
     "hole_to_polyhole_max_edges",
     "hole_to_polyhole_threshold",
     "hole_to_polyhole_twisted",
+    "hollow_interior",
+    "hollow_shell_thickness",
     "make_overhang_printable",
     "override_paint",
     "resin_rim_layers",
@@ -1253,8 +1255,7 @@ impl Regions {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             let what = crate::nozzle_process::nozzle_of(plate, filament);
-            let applies = |key: &str| scope(key) == Scope::Region && !SAID_OTHERWISE.contains(&key);
-            note_set(set, plate, &own, applies, &what);
+            note_set(set, plate, &own, |key| scope(key) == Scope::Region, &what);
         }
     }
 
@@ -1479,10 +1480,6 @@ pub(crate) fn part_overrides(
     features.store(&mut overrides);
     (features.wall, overrides)
 }
-
-/// What is not said of a nozzle's own settings by itself: the shell of a
-/// hollow part, which `hollow_interior` is said for.
-const SAID_OTHERWISE: [&str; 1] = ["hollow_shell_thickness"];
 
 /// How a part is named in what is said of its settings ([`unfollowed`]).
 const PART: &str = "part ";

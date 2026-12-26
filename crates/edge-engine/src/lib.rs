@@ -45,6 +45,7 @@ mod grouping;
 mod heatless_bed;
 mod held;
 mod holes;
+mod hollow;
 mod idle_modifiers;
 mod interface_temperature;
 mod interlocking;
