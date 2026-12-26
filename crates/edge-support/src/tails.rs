@@ -93,7 +93,7 @@ pub(crate) fn find(
         if index < ground {
             return Ok(found);
         }
-        let height = job.height_of(index);
+        let height = job.thickness_of(index);
         // On a raft, whatever is narrow. What stands on the bed itself is
         // not looked at there (`layer_id_start`).
         if index == ground {
@@ -154,7 +154,7 @@ pub(crate) fn find(
                 if rests.is_empty() || large(&rests) {
                     continue;
                 }
-                let mut height = job.height_of(index);
+                let mut height = job.thickness_of(index);
                 for tail in &below {
                     if !edge_clip::intersection(one, &tail.area)?.is_empty() {
                         height += tail.height;

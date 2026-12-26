@@ -1412,6 +1412,10 @@ Working:
   (Fill.cpp `group_fills`). Refused with the reference's words
   (`Print::validate`): a prime tower with objects of different raft
   layers, and organic tree supports with a variable layer height.
+  Normal and tree supports judge what hangs over by how thick each layer
+  is, not by the plate's `layer_height`, as the reference does (since
+  2026-12-26: a height range of 0.28 mm layers had 44 % more tree support
+  than there, one of 0.12 mm a third less).
   Objects of different layer heights share one prime tower of the
   reference's Type 2 (`edge-tower` `ladder.rs`, from
   MixedLayeringTower.cpp): it follows the finest object, and a layer that

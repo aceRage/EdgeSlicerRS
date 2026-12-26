@@ -65,7 +65,7 @@ pub(crate) fn build(
     let mut lines = vec![Vec::new(); job.slices.len()];
     let raised: f64 = (0..ground).map(|layer| job.height_of(layer)).sum();
     let (heights, tops) = thicknesses(
-        (ground..job.slices.len()).map(|layer| job.height_of(layer)),
+        (ground..job.slices.len()).map(|layer| job.thickness_of(layer)),
         raised,
     );
     let base_radius = (settings.tree_branch_diameter / 2.0).max(nodes::MIN_RADIUS);
