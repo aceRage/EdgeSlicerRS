@@ -33,19 +33,34 @@ fn add(a: V3, b: V3) -> V3 {
 fn mul(a: V3, k: f64) -> V3 {
     [a[0] * k, a[1] * k, a[2] * k]
 }
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+/// A point or direction of a branch's mesh, in floats as the reference has
+/// them (`Vec3f`): which triangle a point of a slice comes from, and so the
+/// corners of the slice, go by their rounding.
+type F3 = [f32; 3];
+
+fn floats(a: V3) -> F3 {
+    a.map(|x| x as f32)
 }
-fn cross(a: V3, b: V3) -> V3 {
+/// Eigen's sum of three, unrolled as `x0 + (x1 + x2)`.
+fn square(a: F3) -> f32 {
+    a[0] * a[0] + (a[1] * a[1] + a[2] * a[2])
+}
+/// Eigen's `cross` as the reference is built: the first product of each
+/// is fused into the subtraction.
+fn cross(a: F3, b: F3) -> F3 {
     [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+        a[1].mul_add(b[2], -(a[2] * b[1])),
+        a[2].mul_add(b[0], -(a[0] * b[2])),
+        a[0].mul_add(b[1], -(a[1] * b[0])),
     ]
 }
 fn normalized(a: V3) -> V3 {
-    let n = dot(a, a).sqrt();
-    if n > 0.0 { mul(a, 1.0 / n) } else { a }
+    let n = (a[0] * a[0] + (a[1] * a[1] + a[2] * a[2])).sqrt();
+    if n > 0.0 { a.map(|x| x / n) } else { a }
+}
+fn unit(a: F3) -> F3 {
+    let n = square(a).sqrt();
+    if n > 0.0 { a.map(|x| x / n) } else { a }
 }
 
 /// Heights of the layers, in mm: the top of each and the bottom of the
@@ -208,8 +223,9 @@ impl Lines {
             } else {
                 0.0
             };
-            let q = [a[0] + vx * t, a[1] + vy * t];
-            let d2 = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+            let q = [a[0] + t * vx, a[1] + t * vy];
+            let (dx, dy) = (t * vx - (p[0] - a[0]), t * vy - (p[1] - a[1]));
+            let d2 = dx * dx + dy * dy;
             // Lowest index on ties, as ids are in order.
             if d2 < limit2 && best.is_none_or(|(least, _)| d2 < least) {
                 best = Some((d2, q));
@@ -219,17 +235,25 @@ impl Lines {
     }
 }
 
-/// A branch centre as a ball, for smoothing.
+/// The length of a vector, as the reference takes it (`hypot` can differ in
+/// the last bit).
+fn length(v: [f64; 2]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1]).sqrt()
+}
+
+/// A branch centre as a ball, for smoothing. Its place is held in floats, as
+/// in the reference (`Vec3f`): over a hundred rounds the rounding of it moves
+/// a branch by microns.
 struct Sphere {
     layer: usize,
     index: usize,
     below: Option<usize>,
     parents: Vec<usize>,
     locked: bool,
-    radius: f64,
+    radius: f32,
     radius_scaled: Coord,
-    position: [f64; 3],
-    previous: [f64; 3],
+    position: [f32; 3],
+    previous: [f32; 3],
     layer_begin: usize,
     layer_end: usize,
 }
@@ -254,12 +278,18 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
         }
     }
     let mut spheres: Vec<Sphere> = Vec::with_capacity(*offsets.last().unwrap());
-    let mut min_z: Vec<f64> = Vec::new();
+    let mut min_z: Vec<f32> = Vec::new();
+    // `scaled` and `unscaled` of the reference, in floats.
+    const UNIT: f32 = 0.000_001;
     for (layer, elements) in layers.iter().enumerate() {
         for (index, element) in elements.iter().enumerate() {
             let at = element.state.result.unwrap_or_default();
             let below = below_of[layer][index];
-            let position = [unscaled(at.x), unscaled(at.y), heights.top(layer)];
+            let position = [
+                at.x as f32 * UNIT,
+                at.y as f32 * UNIT,
+                heights.top(layer) as f32,
+            ];
             let radius_scaled = element.state.radius(config);
             spheres.push(Sphere {
                 layer,
@@ -271,7 +301,7 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                     .map(|p| offsets[layer + 1] + *p as usize)
                     .collect(),
                 locked: element.parents.is_empty() || (below.is_none() && layer > 0),
-                radius: unscaled(radius_scaled),
+                radius: radius_scaled as f32 * UNIT,
                 radius_scaled,
                 position,
                 previous: position,
@@ -284,7 +314,7 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
             });
         }
     }
-    let mut max_z = vec![f64::MAX; spheres.len()];
+    let mut max_z = vec![f32::MAX; spheres.len()];
     for id in (0..spheres.len()).rev() {
         if spheres[id].parents.is_empty() {
             max_z[id] = spheres[id].position[2];
@@ -299,8 +329,8 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
     for (id, sphere) in spheres.iter_mut().enumerate() {
         let lo = min_z[id].max(sphere.position[2] - sphere.radius);
         let hi = max_z[id].min(sphere.position[2] + sphere.radius);
-        sphere.layer_begin = sphere.layer.min(heights.ceil(lo));
-        sphere.layer_end = count.min(sphere.layer.max(heights.floor(hi)) + 1);
+        sphere.layer_begin = sphere.layer.min(heights.ceil(f64::from(lo)));
+        sphere.layer_end = count.min(sphere.layer.max(heights.floor(f64::from(hi))) + 1);
         collision_layers[sphere.layer] = true;
     }
     let lines: Vec<Option<Lines>> = (0..count)
@@ -318,17 +348,17 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
         layers: Vec<Vec<u32>>,
     }
     const CACHE_MARGIN: f64 = 1.0;
+    let wide = |p: [f32; 3]| [f64::from(p[0]), f64::from(p[1])];
+    let narrow = |p: [f64; 2]| [f64::from(p[0] as f32), f64::from(p[1] as f32)];
     let mut caches: Vec<Cache> = spheres.iter().map(|_| Cache::default()).collect();
-    // Moves smaller than this count as none.
-    const STILL: f64 = 1e-9;
     let mut active = vec![true; spheres.len()];
     for _ in 0..100 {
         for sphere in &mut spheres {
             sphere.previous = sphere.position;
         }
-        let snapshot: Vec<([f64; 3], Coord)> = spheres
+        let snapshot: Vec<([f64; 2], Coord)> = spheres
             .iter()
-            .map(|s| (s.previous, s.radius_scaled))
+            .map(|s| (wide(s.previous), s.radius_scaled))
             .collect();
         let moved: Vec<(Option<[f64; 2]>, bool)> = spheres
             .par_iter()
@@ -343,33 +373,28 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                 let limit = |mut candidate: [f64; 2], current: [f64; 2]| {
                     let mut constrain = |anchor: [f64; 2], allowed: f64| {
                         let delta = [candidate[0] - anchor[0], candidate[1] - anchor[1]];
-                        let dist = delta[0].hypot(delta[1]);
-                        let now = (current[0] - anchor[0]).hypot(current[1] - anchor[1]);
+                        let dist = length(delta);
+                        let now = length([current[0] - anchor[0], current[1] - anchor[1]]);
                         let allowed = allowed.max(now);
                         if dist > allowed && dist > EPSILON {
                             candidate = [
-                                anchor[0] + delta[0] * allowed / dist,
-                                anchor[1] + delta[1] * allowed / dist,
+                                anchor[0] + delta[0] * (allowed / dist),
+                                anchor[1] + delta[1] * (allowed / dist),
                             ];
                         }
                     };
                     if let Some(below) = sphere.below {
                         let (p, r) = snapshot[below];
-                        constrain(
-                            [p[0], p[1]],
-                            unscaled((r - sphere.radius_scaled).max(0)) + slow,
-                        );
+                        constrain(p, unscaled((r - sphere.radius_scaled).max(0)) + slow);
                     }
                     for &parent in &sphere.parents {
                         let (p, r) = snapshot[parent];
-                        constrain(
-                            [p[0], p[1]],
-                            unscaled((sphere.radius_scaled - r).max(0)) + slow,
-                        );
+                        constrain(p, unscaled((sphere.radius_scaled - r).max(0)) + slow);
                     }
                     candidate
                 };
-                let mut position = [sphere.position[0], sphere.position[1]];
+                let mut position = wide(sphere.position);
+                let radius = f64::from(sphere.radius);
                 let mut depth = f64::MIN;
                 let mut hit = [0.0, 0.0];
                 // The segments near the ball, gathered again once it has
@@ -381,16 +406,14 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                     cache.anchor = Some(position);
                     cache.layers = (sphere.layer_begin..sphere.layer_end)
                         .map(|layer| match lines.get(layer) {
-                            Some(Some(lines)) => {
-                                lines.candidates(position, sphere.radius + CACHE_MARGIN)
-                            }
+                            Some(Some(lines)) => lines.candidates(position, radius + CACHE_MARGIN),
                             _ => Vec::new(),
                         })
                         .collect();
                 }
                 for layer in sphere.layer_begin..sphere.layer_end {
                     let dz = heights.between(sphere.layer, layer);
-                    let r2 = sphere.radius * sphere.radius - dz * dz;
+                    let r2 = f64::from(sphere.radius * sphere.radius) - dz * dz;
                     if r2 <= 0.0 {
                         continue;
                     }
@@ -405,7 +428,7 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                         let collision_depth = r2.sqrt() - d2.sqrt();
                         if collision_depth > depth {
                             depth = collision_depth;
-                            hit = q;
+                            hit = narrow(q);
                         }
                     }
                 }
@@ -414,9 +437,9 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                     colliding = depth > EPSILON;
                     let nudge =
                         (depth + COLLISION_EXTRA_GAP).clamp(0.0, MAX_NUDGE_COLLISION_AVOIDANCE);
-                    let away = [position[0] - hit[0], position[1] - hit[1]];
-                    let length = away[0].hypot(away[1]);
-                    if length > 0.0 {
+                    let away = narrow([position[0] - hit[0], position[1] - hit[1]]);
+                    let far = length(away);
+                    if far > 0.0 {
                         // As the reference (TreeSupport3D.cpp
                         // `organic_smooth_branches_avoid_collisions`):
                         // `nudge_vector * nudge_dist` of a vector already
@@ -438,18 +461,17 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                         // reference's own 254 and 5143). The C++ fix to a
                         // single step was closed for the same (EdgeSlicer
                         // PR #985).
-                        let step = nudge * nudge;
                         let candidate = [
-                            position[0] + away[0] / length * step,
-                            position[1] + away[1] / length * step,
+                            position[0] + away[0] / far * nudge * nudge,
+                            position[1] + away[1] / far * nudge * nudge,
                         ];
-                        position = limit(candidate, position);
+                        position = narrow(limit(candidate, position));
                     }
                 }
                 // Drawn towards its neighbours.
                 let (mut avg, mut weight) = ([0.0, 0.0], 0.0);
                 for &parent in &sphere.parents {
-                    let w = sphere.radius;
+                    let w = radius;
                     avg[0] += w * snapshot[parent].0[0];
                     avg[1] += w * snapshot[parent].0[1];
                     weight += w;
@@ -462,18 +484,18 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
                 }
                 if weight > 0.0 {
                     let target = [
-                        0.5 * position[0] + 0.5 * avg[0] / weight,
-                        0.5 * position[1] + 0.5 * avg[1] / weight,
+                        0.5 * position[0] + 0.5 * (avg[0] / weight),
+                        0.5 * position[1] + 0.5 * (avg[1] / weight),
                     ];
                     let shift = [target[0] - position[0], target[1] - position[1]];
-                    let length = shift[0].hypot(shift[1]);
-                    let nudge = length.min(MAX_NUDGE_SMOOTHING);
+                    let far = length(shift);
+                    let nudge = far.min(MAX_NUDGE_SMOOTHING);
                     if nudge > 0.0 {
                         let candidate = [
-                            position[0] + shift[0] * nudge / length,
-                            position[1] + shift[1] * nudge / length,
+                            position[0] + shift[0] * (nudge / far),
+                            position[1] + shift[1] * (nudge / far),
                         ];
-                        position = limit(candidate, position);
+                        position = narrow(limit(candidate, position));
                     }
                 }
                 (Some(position), colliding)
@@ -483,8 +505,8 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
         let mut stirred = vec![false; spheres.len()];
         for (id, (sphere, (position, colliding))) in spheres.iter_mut().zip(moved).enumerate() {
             if let Some(p) = position {
-                let step = (p[0] - sphere.position[0]).hypot(p[1] - sphere.position[1]);
-                stirred[id] = step > STILL;
+                let p = [p[0] as f32, p[1] as f32];
+                stirred[id] = p != [sphere.position[0], sphere.position[1]];
                 sphere.position[0] = p[0];
                 sphere.position[1] = p[1];
             }
@@ -505,8 +527,10 @@ fn smooth(volumes: &Volumes, config: &TreeConfig, heights: &Heights, layers: &mu
         }
     }
     for sphere in &spheres {
-        layers[sphere.layer][sphere.index].state.result =
-            Some(Point2::from_mm(sphere.position[0], sphere.position[1]));
+        layers[sphere.layer][sphere.index].state.result = Some(Point2 {
+            x: (sphere.position[0] / UNIT) as Coord,
+            y: (sphere.position[1] / UNIT) as Coord,
+        });
     }
 }
 
@@ -568,26 +592,30 @@ fn trees(layers: &[Vec<Element>]) -> Vec<Vec<Branch>> {
     trees
 }
 
-/// Circle of `radius` round `centre` in the plane square to `normal`,
-/// within `eps` of round (`discretize_circle`).
-fn discretize_circle(
-    centre: V3,
-    normal: V3,
-    radius: f64,
-    eps: f64,
-    out: &mut Vec<[f32; 3]>,
-) -> (u32, u32) {
-    let step = 2.0 * (1.0 - eps / radius).clamp(-1.0, 1.0).acos();
-    let steps = ((2.0 * PI / step.max(1e-3)).ceil() as usize).max(3);
-    let step = 2.0 * PI / steps as f64;
-    let x = normalized(cross(normal, [0.0, -1.0, 0.0]));
-    let y = normalized(cross(normal, x));
-    let (x, y) = (mul(x, radius), mul(y, radius));
+/// How far from round a circle of a branch may be, in mm.
+const EPS: f32 = 0.015;
+
+/// The angle between two corners of a circle of `radius`, within [`EPS`] of
+/// round.
+fn corner_angle(radius: f32) -> f64 {
+    let angle = 2.0 * (1.0 - f64::from(EPS / radius)).clamp(-1.0, 1.0).acos();
+    f64::from(angle as f32).max(1e-3)
+}
+
+/// Circle of `radius` round `centre` in the plane square to `normal`
+/// (`discretize_circle`).
+fn discretize_circle(centre: F3, normal: F3, radius: f32, out: &mut Vec<F3>) -> (u32, u32) {
+    let steps = ((2.0 * PI / corner_angle(radius)).ceil() as usize).max(3);
+    let step = (2.0 * PI / steps as f64) as f32;
+    let x = unit(cross(normal, [0.0, -1.0, 0.0]));
+    let y = unit(cross(normal, x)).map(|y| y * radius);
+    let x = x.map(|x| x * radius);
     let begin = out.len() as u32;
-    for i in 0..steps {
-        let angle = i as f64 * step;
-        let p = add(centre, add(mul(x, angle.cos()), mul(y, angle.sin())));
-        out.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+    let mut angle = 0.0f32;
+    for _ in 0..steps {
+        let (sin, cos) = (angle.sin(), angle.cos());
+        out.push([0, 1, 2].map(|i| centre[i] + x[i] * cos + y[i] * sin));
+        angle += step;
     }
     (begin, out.len() as u32)
 }
@@ -604,17 +632,15 @@ fn fan(mesh: &mut Mesh, centre: u32, (begin, end): (u32, u32), flip: bool) {
 /// `triangulate_strip`: two rings joined zig-zag, the shorter diagonal
 /// first.
 fn strip(mesh: &mut Mesh, (b1, e1): (u32, u32), (b2, e2): (u32, u32)) {
-    let vertex = |i: u32, m: &Mesh| {
-        let p = m.vertices[i as usize];
-        [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]
+    let apart = |i: u32, j: u32, m: &Mesh| {
+        let (p, q) = (m.vertices[i as usize], m.vertices[j as usize]);
+        square([q[0] - p[0], q[1] - p[1], q[2] - p[2]])
     };
     let (mut n1, mut n2) = (e1 - b1, e2 - b2);
-    let p1 = vertex(b1, mesh);
     let mut start2 = b2;
-    let mut least = f64::MAX;
+    let mut least = f32::MAX;
     for i in b2..e2 {
-        let d = sub(vertex(i, mesh), p1);
-        let d2 = dot(d, d);
+        let d2 = apart(b1, i, mesh);
         if d2 < least {
             (least, start2) = (d2, i);
         }
@@ -628,9 +654,7 @@ fn strip(mesh: &mut Mesh, (b1, e1): (u32, u32), (b2, e2): (u32, u32)) {
             true
         } else {
             let (u2, v2) = (next(u, b1, e1), next(v, b2, e2));
-            let l1 = sub(vertex(u2, mesh), vertex(v, mesh));
-            let l2 = sub(vertex(v2, mesh), vertex(u, mesh));
-            dot(l1, l1) < dot(l2, l2)
+            apart(v, u2, mesh) < apart(u, v2, mesh)
         };
         if take_first {
             let u2 = next(u, b1, e1);
@@ -648,62 +672,48 @@ fn strip(mesh: &mut Mesh, (b1, e1): (u32, u32), (b2, e2): (u32, u32)) {
 
 /// A branch as a closed tube (`extrude_branch`): a half ball at its lower
 /// end (a flat foot on the bed), a circle square to the branch at every
-/// centre, and a half ball at its upper end. Returns the mesh and the
-/// heights it spans.
-fn extrude_branch(
-    path: &[(usize, usize)],
-    layers: &[Vec<Element>],
-    config: &TreeConfig,
-    heights: &Heights,
-    has_root: bool,
-) -> (Mesh, f64, f64) {
-    const EPS: f64 = 0.015;
+/// centre, and a half ball at its upper end. `path` is the centres, in mm,
+/// with the radius at each. Returns the mesh and the heights it spans.
+fn extrude_branch(path: &[(V3, f32)], on_bed: bool) -> (Mesh, f64, f64) {
     let mut mesh = Mesh {
         vertices: Vec::new(),
         triangles: Vec::new(),
     };
-    let point = |(l, i): (usize, usize)| {
-        let at = layers[l][i].state.result.unwrap_or_default();
-        [unscaled(at.x), unscaled(at.y), heights.top(l)]
-    };
-    let radius = |(l, i): (usize, usize)| unscaled(layers[l][i].state.radius(config));
     let mut previous_strip = (0, 0);
-    let (mut zmin, mut zmax) = (0.0, 0.0);
+    let (mut zmin, mut zmax) = (0.0f32, 0.0f32);
     for ipath in 1..path.len() {
         let (prev, current) = (path[ipath - 1], path[ipath]);
-        let (p1, p2) = (point(prev), point(current));
+        let (p1, p2) = (prev.0, current.0);
         let v1 = normalized(sub(p2, p1));
         if ipath == 1 {
-            let r = radius(prev);
-            if has_root && prev.0 == 0 {
+            let r = prev.1;
+            if on_bed {
                 // A trunk on the bed gets a flat foot: a rounded one would
                 // reach below the bed (Orca).
                 let normal = [0.0, 0.0, 1.0];
-                let bottom = [p1[0], p1[1], 0.0];
+                let bottom = floats([p1[0], p1[1], 0.0]);
                 let centre = mesh.vertices.len() as u32;
-                mesh.vertices
-                    .push([bottom[0] as f32, bottom[1] as f32, 0.0]);
-                let ring = discretize_circle(bottom, normal, r, EPS, &mut mesh.vertices);
+                mesh.vertices.push(bottom);
+                let ring = discretize_circle(bottom, normal, r, &mut mesh.vertices);
                 fan(&mut mesh, centre, ring, false);
-                previous_strip = discretize_circle(p1, normal, r, EPS, &mut mesh.vertices);
+                previous_strip = discretize_circle(floats(p1), normal, r, &mut mesh.vertices);
                 strip(&mut mesh, ring, previous_strip);
                 zmin = 0.0;
             } else {
-                let step = 2.0 * (1.0 - EPS / r).clamp(-1.0, 1.0).acos();
-                let steps = ((PI / (2.0 * step.max(1e-3))).ceil() as usize).max(1);
-                let step = PI / (2.0 * steps as f64);
+                let step = corner_angle(r);
+                let steps = ((PI / (2.0 * step)).ceil() as usize).max(1);
+                let step = (PI / (2.0 * steps as f64)) as f32;
                 let centre = mesh.vertices.len() as u32;
-                let tip = sub(p1, mul(v1, r));
-                mesh.vertices
-                    .push([tip[0] as f32, tip[1] as f32, tip[2] as f32]);
+                let tip = floats(sub(p1, mul(v1, f64::from(r))));
+                mesh.vertices.push(tip);
                 zmin = tip[2];
+                let along = |angle: f32| mul(mul(v1, f64::from(r)), f64::from(angle.cos()));
                 let mut angle = step;
                 for i in 1..steps {
                     let ring = discretize_circle(
-                        sub(p1, mul(v1, r * angle.cos())),
-                        v1,
+                        floats(sub(p1, along(angle))),
+                        floats(v1),
                         r * angle.sin(),
-                        EPS,
                         &mut mesh.vertices,
                     );
                     if i == 1 {
@@ -723,17 +733,17 @@ fn extrude_branch(
         }
         if ipath + 1 == path.len() {
             // The upper end.
-            let r = radius(current);
-            let step = 2.0 * (1.0 - EPS / r).clamp(-1.0, 1.0).acos();
-            let steps = ((PI / (2.0 * step.max(1e-3))).ceil() as usize).max(1);
-            let step = PI / (2.0 * steps as f64);
-            let mut angle = PI / 2.0;
+            let r = current.1;
+            let step = corner_angle(r);
+            let steps = ((PI / (2.0 * step)).ceil() as usize).max(1);
+            let step = (PI / (2.0 * steps as f64)) as f32;
+            let along = |angle: f32| mul(mul(v1, f64::from(r)), f64::from(angle.cos()));
+            let mut angle = (PI / 2.0) as f32;
             for _ in 0..steps {
                 let ring = discretize_circle(
-                    add(p2, mul(v1, r * angle.cos())),
-                    v1,
+                    floats(add(p2, along(angle))),
+                    floats(v1),
                     r * angle.sin(),
-                    EPS,
                     &mut mesh.vertices,
                 );
                 connect(&mut mesh, previous_strip, ring);
@@ -741,21 +751,20 @@ fn extrude_branch(
                 angle -= step;
             }
             let centre = mesh.vertices.len() as u32;
-            let top = add(p2, mul(v1, r));
-            mesh.vertices
-                .push([top[0] as f32, top[1] as f32, top[2] as f32]);
+            let top = floats(add(p2, mul(v1, f64::from(r))));
+            mesh.vertices.push(top);
             zmax = top[2];
             fan(&mut mesh, centre, previous_strip, true);
         } else {
-            let p3 = point(path[ipath + 1]);
+            let p3 = path[ipath + 1].0;
             let v2 = normalized(sub(p3, p2));
-            let normal = normalized(add(v1, v2));
-            let ring = discretize_circle(p2, normal, radius(current), EPS, &mut mesh.vertices);
+            let normal = floats(normalized(add(v1, v2)));
+            let ring = discretize_circle(floats(p2), normal, current.1, &mut mesh.vertices);
             connect(&mut mesh, previous_strip, ring);
             previous_strip = ring;
         }
     }
-    (mesh, zmin, zmax)
+    (mesh, f64::from(zmin), f64::from(zmax))
 }
 
 /// A strip, or a fan when the first "ring" is a single pole.
@@ -796,18 +805,28 @@ struct DrawnBranch {
 /// circles reach through one another. A lean version of
 /// `edge_slice::slice` for these small meshes, which have no flat faces at
 /// a plane.
-fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Result<Vec<Polys>, SupportError> {
+///
+/// The loops are left as they are, not united: they are cut clear of the part
+/// that way.
+fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Vec<Polys> {
     let vertex = |i: u32| {
         let p = mesh.vertices[i as usize];
         [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]
     };
+    // Whole units across in floats, as `transform_mesh_vertices_for_slicing`
+    // leaves them, and a point between two of them as `slice_facet` puts it.
+    let scaled_up = |i: u32| {
+        let p = mesh.vertices[i as usize];
+        [p[0] * 1_000_000.0f32, p[1] * 1_000_000.0f32, p[2]].map(f64::from)
+    };
     let crossing = |a: u32, b: u32, z: f64| {
         let (low, high) = if a < b { (a, b) } else { (b, a) };
-        let (pl, ph) = (vertex(low), vertex(high));
-        let t = (z - pl[2]) / (ph[2] - pl[2]);
+        let (pl, ph) = (scaled_up(low), scaled_up(high));
+        let t = (z - ph[2]) / (pl[2] - ph[2]);
+        let at = |c: usize| (ph[c] + (pl[c] - ph[c]) * t + 0.5).floor() as Coord;
         (
             u64::from(low) << 32 | u64::from(high),
-            Point2::from_mm(pl[0] + t * (ph[0] - pl[0]), pl[1] + t * (ph[1] - pl[1])),
+            Point2 { x: at(0), y: at(1) },
         )
     };
     // Triangles by the planes they cross.
@@ -826,12 +845,12 @@ fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Result<Vec<Polys>, SupportError> {
     for (plane, triangles) in by_plane.iter().enumerate() {
         let z = planes[plane];
         next.clear();
-        // From edge, to edge, point at the from edge.
-        let mut segments: Vec<(u64, u64, Point2)> = Vec::with_capacity(triangles.len());
+        // From edge, to edge, point at the from edge, triangle.
+        let mut segments: Vec<(u64, u64, Point2, u32)> = Vec::with_capacity(triangles.len());
         // Whether the edge between two segments' triangles is in a flat side.
-        let flat = |edge: u64, one: usize, two: usize| {
-            let side = |segment: usize| {
-                let ids = mesh.triangles[triangles[segment] as usize];
+        let flat = |edge: u64, one: u32, two: u32| {
+            let side = |triangle: u32| {
+                let ids = mesh.triangles[triangle as usize];
                 let off = (ids.into_iter())
                     .find(|&id| u64::from(id) != edge >> 32 && u64::from(id) != edge & 0xffff_ffff)
                     .unwrap_or(ids[0]);
@@ -857,11 +876,17 @@ fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Result<Vec<Polys>, SupportError> {
             } else {
                 (entering, leaving)
             };
-            next.insert(from, segments.len());
-            segments.push((from, to, point));
+            segments.push((from, to, point, triangle));
+        }
+        // By their edges, as `slice_make_lines` sorts them and
+        // `its_face_edge_ids_impl` numbers those: which corner a loop begins
+        // at goes by it, and by that how the loops are united.
+        segments.sort_unstable_by_key(|&(from, to, ..)| (from, to));
+        for (index, segment) in segments.iter().enumerate() {
+            next.insert(segment.0, index);
         }
         let mut used = vec![false; segments.len()];
-        let mut polygons = Vec::new();
+        let mut loops = Polys::new();
         for start in 0..segments.len() {
             if used[start] {
                 continue;
@@ -874,7 +899,7 @@ fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Result<Vec<Polys>, SupportError> {
                 let Some(&following) = next.get(&to) else {
                     break;
                 };
-                let corner = !flat(to, at, following);
+                let corner = !flat(to, segments[at].3, segments[following].3);
                 if used[following] {
                     // Round once: whether it began at a corner is known now.
                     if following == start && !corner {
@@ -892,12 +917,15 @@ fn slice_tube(mesh: &Mesh, planes: &[f64]) -> Result<Vec<Polys>, SupportError> {
                 if outline.signed_area_mm2() < 0.0 {
                     outline.points.reverse();
                 }
-                polygons.push(outline);
+                loops.push(ExPolygon {
+                    contour: outline,
+                    holes: Vec::new(),
+                });
             }
         }
-        out.push(edge_clip::union(&polygons)?);
+        out.push(loops);
     }
-    Ok(out)
+    out
 }
 
 /// Whether a box lies wholly inside a convex outline (and so needs no
@@ -981,7 +1009,11 @@ pub(crate) fn draw(
                 .collect(),
             None => volumes.collision(0, l, true).to_vec(),
         };
-        let mut polys = diff_safe(&polys, &near)?;
+        let mut polys = if near.is_empty() {
+            union(&polys)?
+        } else {
+            diff_safe(&polys, &near)?
+        };
         if let Some(bed) = bed
             && !inside_convex(bed, [x0, y0, x1, y1])
         {
@@ -992,13 +1024,25 @@ pub(crate) fn draw(
     // Every branch on its own, in parallel; the reference goes tree by
     // tree, which leaves a few large trees to a few threads.
     let all: Vec<&Branch> = trees.iter().flatten().collect();
+    let tree_of = (trees.iter().enumerate())
+        .flat_map(|(tree, branches)| std::iter::repeat_n(tree, branches.len()));
     let drawn_branches: Vec<Option<DrawnBranch>> = all
         .par_iter()
         .map(|branch| -> Result<Option<DrawnBranch>, SupportError> {
             {
-                let (mesh, zmin, zmax) =
-                    extrude_branch(&branch.path, layers, config, &heights, branch.has_root);
                 let (front, back) = (branch.path[0].0, branch.path[branch.path.len() - 1].0);
+                let path: Vec<(V3, f32)> = (branch.path.iter())
+                    .map(|&(l, i)| {
+                        let state = &layers[l][i].state;
+                        let at = state.result.unwrap_or_default();
+                        let units = |c: Coord| c as f64 * 0.000_001;
+                        (
+                            [units(at.x), units(at.y), heights.top(l)],
+                            state.radius(config) as f32 * 0.000_001,
+                        )
+                    })
+                    .collect();
+                let (mesh, zmin, zmax) = extrude_branch(&path, branch.has_root && front == 0);
                 let mut layer_begin = if branch.has_root {
                     front
                 } else {
@@ -1010,9 +1054,9 @@ pub(crate) fn draw(
                     back.max(heights.floor(zmax))
                 } + 1;
                 let planes: Vec<f64> = (layer_begin..layer_end)
-                    .map(|l| 0.5 * (heights.bottom(l) + heights.top(l)))
+                    .map(|l| f64::from((0.5 * (heights.bottom(l) + heights.top(l))) as f32))
                     .collect();
-                let cut = slice_tube(&mesh, &planes)?;
+                let cut = slice_tube(&mesh, &planes);
                 let mut slices: Vec<Polys> = Vec::with_capacity(cut.len());
                 for (i, polys) in cut.into_iter().enumerate() {
                     let mut polys = cut_clear(polys, layer_begin + i)?;
@@ -1167,25 +1211,49 @@ pub(crate) fn draw(
         .map(|branch| branch.first + branch.slices.len())
         .max()
         .unwrap_or(0);
-    let mut base: Vec<Polys> = vec![Vec::new(); count];
-    let mut bottom_contacts: Vec<Polys> = vec![Vec::new(); count];
+    // What each tree has on a layer is united, and then the trees: where
+    // outlines cross, the corners go by what they were united with.
+    type ByTree = Vec<(usize, Vec<Polys>)>;
+    let add = |to: &mut ByTree, tree: usize, polys: Polys| match to.last_mut() {
+        Some((last, all)) if *last == tree => all.push(polys),
+        _ => to.push((tree, vec![polys])),
+    };
+    let mut base: Vec<ByTree> = vec![Vec::new(); count];
+    let mut bottom_contacts: Vec<ByTree> = vec![Vec::new(); count];
     let mut roofs = Vec::new();
-    for branch in drawn_branches.into_iter().flatten() {
+    for (tree, branch) in tree_of.zip(drawn_branches) {
+        let Some(branch) = branch else {
+            continue;
+        };
         if !branch.foot.is_empty() {
-            bottom_contacts[branch.first].extend(branch.foot);
+            add(&mut bottom_contacts[branch.first], tree, branch.foot);
         }
         for (j, polys) in branch.slices.into_iter().enumerate() {
-            base[branch.first + j].extend(polys);
+            if !polys.is_empty() {
+                add(&mut base[branch.first + j], tree, polys);
+            }
         }
         roofs.extend(branch.roofs);
     }
+    let united = |mut parts: Vec<Polys>| match parts.len() {
+        0 | 1 => Ok(parts.pop().unwrap_or_default()),
+        _ => union(&parts.concat()),
+    };
+    let united_by_tree = |layer: ByTree| -> Result<Polys, SupportError> {
+        united(
+            (layer.into_iter())
+                .map(|(_, branches)| united(branches))
+                .collect::<Result<_, _>>()?,
+        )
+    };
+    // The body once more, before the notches in it are filled.
     let base = base
         .into_par_iter()
-        .map(|polys| union(&polys))
+        .map(|layer| union(&united_by_tree(layer)?))
         .collect::<Result<Vec<_>, _>>()?;
     let bottom_contacts = bottom_contacts
         .into_par_iter()
-        .map(|polys| union(&polys))
+        .map(united_by_tree)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Drawn {
         base,
@@ -1232,20 +1300,8 @@ mod tests {
             vertices: Vec::new(),
             triangles: Vec::new(),
         };
-        let a = discretize_circle(
-            [0.0, 0.0, 1.2],
-            [0.0, 0.0, 1.0],
-            1.0,
-            0.015,
-            &mut mesh.vertices,
-        );
-        let b = discretize_circle(
-            [0.0, 0.0, 3.2],
-            [0.0, 0.0, 1.0],
-            1.0,
-            0.015,
-            &mut mesh.vertices,
-        );
+        let a = discretize_circle([0.0, 0.0, 1.2], [0.0, 0.0, 1.0], 1.0, &mut mesh.vertices);
+        let b = discretize_circle([0.0, 0.0, 3.2], [0.0, 0.0, 1.0], 1.0, &mut mesh.vertices);
         let c0 = mesh.vertices.len() as u32;
         mesh.vertices.push([0.0, 0.0, 0.2]);
         fan(&mut mesh, c0, a, false);
@@ -1257,7 +1313,6 @@ mod tests {
             .map(|l| 0.5 * (config_heights.bottom(l) + config_heights.top(l)))
             .collect();
         for (polys, theirs) in slice_tube(&mesh, &planes)
-            .unwrap()
             .iter()
             .zip(edge_slice::slice(&mesh, &planes))
         {
@@ -1290,11 +1345,10 @@ mod tests {
         // through the foot.
         let up = [0.0, 0.0, 1.0];
         let along = normalized([0.5, 0.0, 0.2]);
-        let mut ring =
-            |at: V3, normal: V3| discretize_circle(at, normal, 2.0, 0.015, &mut mesh.vertices);
+        let mut ring = |at: F3, normal: F3| discretize_circle(at, normal, 2.0, &mut mesh.vertices);
         let foot = ring([0.0; 3], up);
         let over = ring([0.0, 0.0, 0.2], up);
-        let next = ring([0.5, 0.0, 0.4], along);
+        let next = ring([0.5, 0.0, 0.4], floats(along));
         let end = mesh.vertices.len() as u32;
         mesh.vertices
             .push(add([0.5, 0.0, 0.4], mul(along, 2.0)).map(|v| v as f32));
@@ -1302,7 +1356,7 @@ mod tests {
         strip(&mut mesh, foot, over);
         strip(&mut mesh, over, next);
         fan(&mut mesh, end, next, true);
-        let cut = slice_tube(&mesh, &[0.1]).unwrap().remove(0);
+        let cut = union(&slice_tube(&mesh, &[0.1]).remove(0)).unwrap();
         assert_eq!(cut.len(), 1);
         assert_eq!(cut[0].holes.len(), 0);
         // The whole foot is there, and what reaches out of it.
@@ -1315,5 +1369,143 @@ mod tests {
         let missing = edge_clip::difference(&circle, &cut).unwrap();
         let missing: f64 = missing.iter().map(ExPolygon::area_mm2).sum();
         assert!(missing < 1e-4, "{missing}");
+    }
+
+    /// A tree of a cone's support on the U1, three layers high, as the
+    /// reference's slicer cuts it through its first and second layer: every
+    /// corner where it is there, to the unit, and from the same one on.
+    #[test]
+    fn a_short_tree_has_the_corners_of_the_references() {
+        let path = [
+            (
+                [9.972_529_999_999_999, -16.848_357_999_999_998, 0.25],
+                3.695_323_f32,
+            ),
+            ([9.972_403, -16.848_741_999_999_998, 0.45], 3.526_866),
+            ([9.972_021_999_999_999, -16.849_866, 0.65], 3.358_408),
+        ];
+        let (mesh, _, _) = extrude_branch(&path, true);
+        let cut = slice_tube(&mesh, &[0.125, 0.35]);
+        let corners = |polys: &Polys| -> Vec<(i64, i64)> {
+            assert_eq!((polys.len(), polys[0].holes.len()), (1, 0));
+            (polys[0].contour.points.iter())
+                .map(|p| (p.x, p.y))
+                .collect()
+        };
+        assert_eq!(
+            corners(&cut[0]),
+            [
+                (13667853, -16848358),
+                (13608468, -16188532),
+                (13432220, -15549914),
+                (13144775, -14953030),
+                (12755373, -14417062),
+                (12276526, -13959238),
+                (11723628, -13594274),
+                (11114449, -13333898),
+                (10468566, -13186479),
+                (9806741, -13156755),
+                (9150245, -13245685),
+                (8520177, -13450405),
+                (7936789, -13764339),
+                (7418832, -14177397),
+                (6982952, -14676302),
+                (6643160, -15245017),
+                (6410377, -15865266),
+                (6292084, -16517113),
+                (6292084, -17179606),
+                (6410377, -17831452),
+                (6643160, -18451700),
+                (6982952, -19020416),
+                (7418832, -19519320),
+                (7936789, -19932376),
+                (8520177, -20246312),
+                (9150245, -20451032),
+                (9806742, -20539960),
+                (10468568, -20510236),
+                (11114450, -20362818),
+                (11723630, -20102442),
+                (12276529, -19737476),
+                (12755375, -19279652),
+                (13144777, -18743682),
+                (13432222, -18146800),
+                (13608469, -17508180),
+            ]
+        );
+        assert_eq!(
+            corners(&cut[1]),
+            [
+                (13585406, -16848546),
+                (13558913, -16543999),
+                (13528246, -16203266),
+                (13448509, -15911304),
+                (13356645, -15578441),
+                (13227063, -15307782),
+                (13076064, -14994232),
+                (12901327, -14752798),
+                (12695501, -14469501),
+                (12442396, -14227508),
+                (12227192, -14021206),
+                (11933642, -13827436),
+                (11686229, -13663837),
+                (11361938, -13525228),
+                (11090059, -13408943),
+                (10745949, -13330402),
+                (10457920, -13264757),
+                (10105682, -13248937),
+                (9810220, -13235925),
+                (9461820, -13283120),
+                (9167861, -13323358),
+                (8835043, -13431497),
+                (8551567, -13524198),
+                (8245368, -13688970),
+                (7981203, -13831921),
+                (7711513, -14046992),
+                (7475135, -14236551),
+                (7250320, -14493873),
+                (7049629, -14724989),
+                (6876245, -15015183),
+                (6718329, -15281444),
+                (6600937, -15594233),
+                (6491823, -15887958),
+                (6432908, -16212604),
+                (6377303, -16524984),
+                (6377303, -16850726),
+                (6378349, -17172032),
+                (6435775, -17488475),
+                (6494826, -17808324),
+                (6606460, -18105770),
+                (6722897, -18413466),
+                (6884035, -18683165),
+                (7055167, -18968100),
+                (7259886, -19202419),
+                (7480927, -19454504),
+                (7722337, -19647022),
+                (7986506, -19857161),
+                (8256978, -20002709),
+                (8555710, -20163231),
+                (8847056, -20257894),
+                (9170334, -20362947),
+                (9473953, -20404075),
+                (9810735, -20449926),
+                (10117725, -20436138),
+                (10456444, -20421362),
+                (10757718, -20352598),
+                (11086810, -20278122),
+                (11392392, -20148360),
+                (11681648, -20024726),
+                (11956352, -19844482),
+                (12221878, -19669210),
+                (12457321, -19445484),
+                (12690132, -19222894),
+                (12879557, -18963958),
+                (13071318, -18700019),
+                (13209735, -18415046),
+                (13353113, -18117320),
+                (13437355, -17816003),
+                (13526365, -17493479),
+                (13555064, -17185683),
+            ]
+        );
     }
 }

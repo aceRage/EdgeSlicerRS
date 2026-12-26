@@ -1643,7 +1643,7 @@ fn normal(
             return joined(&areas);
         }
         let (closed, smoothing) = tree::closed_up(&areas, line, line + scaled(open.max(0.0)))?;
-        smooth::outward(&closed, smoothing)
+        Ok(edge_clip::union_ex(&smooth::outward(&closed, smoothing))?)
     };
     // What of each layer is dense, by the parts whose settings it goes by,
     // and what is body.
