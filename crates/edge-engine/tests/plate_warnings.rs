@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use edge_3mf::PartKind;
 use edge_config::{Kind, Settings, Vendor};
 use edge_engine::{
-    BadReset, Bed, Chosen, Failure, Model, Motion, NewPart, Overrides, Refusal, Sliced, Unwatched,
-    Warning,
+    BadReset, Bed, Chosen, Failure, Grip, Model, Motion, NewPart, Overrides, Refusal, Sliced,
+    Unwatched, Warning,
 };
 use edge_mesh::{Mesh, Transform, primitives::cuboid};
 
@@ -341,4 +341,42 @@ fn an_object_that_needs_supports_and_has_none_is_said() {
     assert_eq!(warned(&far, r#"{"enable_support": "1"}"#), []);
     let floating = model(&[post, [[150.0, 130.0, 2.0], [155.0, 135.0, 4.0]]]);
     assert_eq!(warned(&floating, "{}"), needs(edge_support::Need::Floating));
+}
+
+/// The words of a warning, not translated.
+fn words(warning: &Warning) -> String {
+    warning.said_in(&str::to_owned)
+}
+
+#[test]
+fn a_plate_a_filament_does_not_hold_on_to_is_told_of() {
+    let said = |plate: &str, kinds: [&str; 2]| {
+        let [one, two] = kinds;
+        let set = format!(r#"{{"curr_bed_type": "{plate}", "filament_type": ["{one}", "{two}"]}}"#);
+        let mut said = warned(&blocks(true), &set);
+        said.retain(|warning| matches!(warning, Warning::Plate(_)));
+        said
+    };
+    let smooth = "High Temp Plate";
+    assert_eq!(said(smooth, ["PLA", "PLA-CF"]), []);
+    assert_eq!(said(smooth, ["PLA", "PETG"]), [Warning::Plate(Grip::Weak)]);
+    assert_eq!(
+        said(smooth, ["PETG", "TPU"]),
+        [Warning::Plate(Grip::Strong)]
+    );
+    assert!(words(&said(smooth, ["PETG", "PLA"])[0]).ends_with("Apply glue before printing."));
+    let graphic = "Graphic Effect Plate";
+    assert_eq!(said(graphic, ["PLA", "TPU"]), []);
+    assert_eq!(
+        said(graphic, ["PLA", "PETG"]),
+        [Warning::Plate(Grip::Slips)]
+    );
+    assert_eq!(said("Textured PEI Plate", ["PETG", "TPU"]), []);
+}
+
+#[test]
+fn a_type_1_tower_without_a_flush_says_what_to_do() {
+    let words = words(&Warning::FlushNotAskedFor);
+    assert!(words.starts_with("Wipe tower type: this printer's Change filament G-code does not use the flush_length placeholder, so Type 1 purges only the prime volume"), "{words}");
+    assert!(!words.contains('%'), "{words}");
 }

@@ -227,7 +227,7 @@ pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
 pub use toolpath::{Feature, Fed, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
-pub use warnings::{Motion, ThinKind, ThinNotice, Warning};
+pub use warnings::{Grip, Motion, ThinKind, ThinNotice, Warning};
 
 /// Anything that stops the work, said in words fit to show a person.
 pub type Failure = Box<dyn Error + Send + Sync>;
