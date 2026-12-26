@@ -3278,10 +3278,7 @@ fn an_object_beside_a_round_bed_holds_its_plate_back() {
         ask(&session, "scene", json!({}))["bed"]["round"],
         Value::Null
     );
-    assert_eq!(
-        ask(&session, "plate_view", json!({}))["shape"],
-        Value::Null
-    );
+    assert_eq!(ask(&session, "plate_view", json!({}))["shape"], Value::Null);
     let machine = "FLSun QQ-S Pro 0.4 nozzle";
     let presets = ask(
         &session,
