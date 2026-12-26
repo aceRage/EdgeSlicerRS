@@ -102,6 +102,10 @@ pub struct LayerIn {
     pub z: f32,
     pub height: f32,
     pub changes: Vec<ChangeIn>,
+    /// The filament in hand as the tower is come to, where it was changed
+    /// since its last change away from the tower
+    /// (`set_last_layer_start_tool`).
+    pub in_hand: Option<usize>,
 }
 
 /// A tool change as planned (`WipeTowerInfo::ToolChange`).
@@ -146,8 +150,24 @@ pub struct Layer {
     /// How far apart its rows are, as a share of the block gap.
     pub extra_spacing: f32,
     pub changes: Vec<Change>,
+    /// The filament in hand as the tower is come to, where it was changed
+    /// since its last change away from the tower (`local_z_start_tool`).
+    pub in_hand: Option<usize>,
     /// It is laid with a layer above it, as one (`combined_away`).
     pub combined_away: bool,
+}
+
+impl Layer {
+    /// The filament in hand as the tower is come to on the layer, where the
+    /// layer says (`layer_start_tool`).
+    pub(super) fn begins_with(&self) -> Option<usize> {
+        (self.changes.first().map(|change| change.old)).or(self.in_hand)
+    }
+
+    /// The one in hand as the tower is left (`layer_end_tool`).
+    pub(super) fn ends_with(&self) -> Option<usize> {
+        (self.changes.last().map(|change| change.new)).or(self.in_hand)
+    }
 }
 
 /// How a block is laid on a layer (`WipeTowerLayerType`).
@@ -742,14 +762,10 @@ impl Planner<'_> {
         let Some(first) = self.first_layer else {
             return;
         };
-        let mut in_hand = (self.plan.iter())
-            .find_map(|layer| layer.changes.first())
-            .map_or(self.current_tool, |change| change.old);
+        let mut in_hand = self.current_tool;
         let mut pending = 0.0f32;
         for index in 0..self.plan.len() {
-            if let Some(change) = self.plan[index].changes.last() {
-                in_hand = change.new;
-            }
+            in_hand = self.plan[index].ends_with().unwrap_or(in_hand);
             if !self.plan[index].changes.is_empty() || index <= first {
                 pending = 0.0;
                 continue;
@@ -974,19 +990,13 @@ impl Planner<'_> {
         if types {
             // 4. The categories each layer purges: a layer without changes
             // is laid by the filament in hand.
-            let mut loaded = self
-                .plan
-                .iter()
-                .find_map(|layer| layer.changes.first().map(|change| change.old))
-                .unwrap_or(self.current_tool);
+            let mut loaded = self.current_tool;
             let used: Vec<Vec<i32>> = self
                 .plan
                 .iter()
                 .map(|layer| {
                     let mut used = Vec::new();
-                    if let Some(first) = layer.changes.first() {
-                        loaded = first.old;
-                    }
+                    loaded = layer.begins_with().unwrap_or(loaded);
                     if layer.changes.is_empty() {
                         used.push(self.category(loaded));
                     }
@@ -994,9 +1004,7 @@ impl Planner<'_> {
                         used.push(self.category(change.old));
                         used.push(self.category(change.new));
                     }
-                    if let Some(last) = layer.changes.last() {
-                        loaded = last.new;
-                    }
+                    loaded = layer.ends_with().unwrap_or(loaded);
                     used
                 })
                 .collect();
@@ -1425,6 +1433,7 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                 depth: 0.0,
                 extra_spacing: 1.0,
                 changes: Vec::new(),
+                in_hand: layer.in_hand,
                 combined_away: false,
             });
         }
@@ -1496,15 +1505,19 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
             wall_widths: Vec::new(),
         });
     }
+    // `generate`: the filament in hand is the first change's old one, unless
+    // one was changed to away from the tower before it.
+    let begins = (planner.plan.iter())
+        .find(|layer| layer.in_hand.is_some() || !layer.changes.is_empty())
+        .filter(|layer| layer.in_hand.is_none());
+    if let Some(first) = begins.and_then(|layer| layer.changes.first()) {
+        planner.current_tool = first.old;
+    }
     // In slabs the ladder has the layers with no change laid together.
     if settings.combine_sparse && settings.merging().is_none() {
         planner.combine_sparse();
     }
-    // `generate`: the filament in hand is the first change's old one, and
-    // the tower is as tall as its last layer.
-    if let Some(first) = planner.plan.iter().find_map(|layer| layer.changes.first()) {
-        planner.current_tool = first.old;
-    }
+    // The tower is as tall as its last layer.
     planner.height = planner.plan.last().map_or(0.0, |layer| layer.z);
 
     // `plan_tower_new`.
@@ -1641,8 +1654,9 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
                         planner.valid_last_layer(&last_layers, filament, at, layer.z)
                     };
                     let own = wall_filament_on(settings, merged, layer, at, wall, &last);
-                    let width = settings.tool_line_width(own.unwrap_or(in_hand));
-                    in_hand = layer.changes.last().map_or(in_hand, |change| change.new);
+                    let width =
+                        settings.tool_line_width(own.or(layer.begins_with()).unwrap_or(in_hand));
+                    in_hand = layer.ends_with().unwrap_or(in_hand);
                     width
                 })
                 .collect()
@@ -1750,9 +1764,7 @@ pub(super) fn wall_filament(
     let mut filaments: BTreeMap<usize, i32> = BTreeMap::new();
     let mut tool = start_tool;
     for layer in layers {
-        if let Some(first) = layer.changes.first() {
-            tool = first.old;
-        }
+        tool = layer.begins_with().unwrap_or(tool);
         if layer.changes.is_empty() {
             *filaments.entry(tool).or_default() += 1;
             *categories.entry(settings.category(tool)).or_default() += 1;
@@ -2453,6 +2465,7 @@ pub(crate) mod tests {
                     z: 0.2 * (index + 1) as f32,
                     height: 0.2,
                     changes,
+                    in_hand: None,
                 }
             })
             .collect()
@@ -2572,6 +2585,7 @@ pub(crate) mod tests {
                     })
                     .into_iter()
                     .collect(),
+                in_hand: None,
             })
             .collect()
     }
@@ -2705,6 +2719,7 @@ pub(crate) mod tests {
             } else {
                 Vec::new()
             },
+            in_hand: None,
         }));
         let plan = super::plan(&s, &input, 0).unwrap();
         assert!(plan.layers.iter().all(|l| (l.depth - 11.25).abs() < 1e-4));
@@ -2728,6 +2743,7 @@ pub(crate) mod tests {
                 } else {
                     vec![change(0, 1), change(1, 0)][..1].to_vec()
                 },
+                in_hand: None,
             })
             .collect();
         let plan = super::plan(&s, &input, 0).unwrap();

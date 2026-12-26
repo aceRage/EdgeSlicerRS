@@ -31,6 +31,7 @@ fn layers_of(text: &str) -> (Vec<type1::LayerIn>, Option<usize>) {
                 z: 0.0,
                 height: 0.0,
                 changes: Vec::new(),
+                in_hand: None,
             });
             continue;
         }

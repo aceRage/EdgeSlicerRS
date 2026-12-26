@@ -144,7 +144,8 @@ fn lines_of(gcode: &str, origin: [f64; 2], flow: Flow, by_tags: bool) -> Vec<Ext
 /// Plans and lays Bambu's tower for the print's tool changes, `changes`
 /// on each layer (the pipeline's), whose tops are `tops`; `stands` says
 /// which of them the tower has layers of its own for, and which join the
-/// one below ([`Stand`]). `start_tool` is the filament the print starts with.
+/// one below ([`Stand`]). `in_hand` is the filament in hand as the tower is
+/// come to on each layer, where it was changed since away from the tower. `start_tool` is the filament the print starts with.
 /// `nozzles` is the plate's filament grouping on a printer of two nozzles
 /// (the H2D): which nozzle each filament prints from, so that a change
 /// onto the other one rams the outgoing filament on the tower first.
@@ -158,6 +159,7 @@ pub(crate) fn plan(
     plate: usize,
     tower_settings: &TowerSettings,
     changes: &[Vec<Change>],
+    in_hand: &[Option<usize>],
     tops: &[f64],
     stands: &[Stand],
     start_tool: usize,
@@ -251,6 +253,7 @@ pub(crate) fn plan(
         .map(|(on, height)| type1::LayerIn {
             z: tops[on[0]] as f32,
             height: *height as f32,
+            in_hand: in_hand.get(on[0]).copied().flatten(),
             changes: (on.iter())
                 .flat_map(|index| {
                     (changes[*index].iter())
