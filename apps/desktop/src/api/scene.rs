@@ -721,6 +721,7 @@ impl Session {
         // fifth of a bed apart, the bed taken in whole millimetres.
         let grid = bed.map(Bed::of);
         let height = printer.and_then(height_of);
+        let edge = printer.and_then(edge_engine::BedEdge::in_settings);
         let origin = |index: usize| match &grid {
             Some(grid) => grid.origin(index, plates.len()),
             None => (0.0, 0.0),
@@ -774,6 +775,9 @@ impl Session {
                     // wholly on the plate or off it.
                     "over": !off && model.is_some_and(|model| {
                         model.overhangs(grid.as_ref(), copy.id())
+                            || (edge.as_ref()).is_some_and(|edge| {
+                                model.over_the_curve(grid.as_ref(), edge, copy.id())
+                            })
                             || model.rises_over(height, copy.id())
                     }),
                 }));
@@ -946,6 +950,13 @@ impl Session {
             "bed": {
                 "box": bed,
                 "shape": printer.map(bed_shape).unwrap_or_default(),
+                // Of a round one its middle and its radius.
+                "round": match &edge {
+                    Some(edge_engine::BedEdge::Round { middle: [x, y], radius }) => {
+                        Some([*x, *y, *radius])
+                    }
+                    _ => None,
+                },
                 // What is kept clear, and what one nozzle alone reaches, in
                 // convex pieces.
                 "excluded": marks.excluded,

@@ -19,6 +19,7 @@ mod bake;
 mod bambu_lan;
 mod bringing;
 mod calib;
+mod clearances;
 mod clipboard;
 mod compare;
 mod costs;
@@ -923,7 +924,10 @@ impl Project {
             // The nozzle each was put on by hand, and the map made of it: when
             // it changes, the nozzles' tiles do.
             "placed": file.and_then(|file| file.model.underlying()).map(|held| {
-                ["filament_nozzle_assignment", "filament_side_pin", "filament_map_mode", "filament_map"]
+                [
+                    "filament_nozzle_assignment", "filament_side_pin", "filament_map_mode",
+                    "filament_map", "filament_rack_nozzle_diameter", "filament_rack_nozzle_slot",
+                ]
                     .map(|key| held.get(key).map(|value| edge_config::serialized(key, value)))
             }),
             // The presets the file names itself as saved with.
@@ -1632,6 +1636,7 @@ impl Session {
             name if reopening::JSON.contains(&name) => self.reopening_json(name),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
             name if towers::JSON.contains(&name) => self.object_towers(args),
+            name if clearances::JSON.contains(&name) => self.clearances(args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)
@@ -2322,7 +2327,10 @@ impl Session {
             nozzles["dropped"] = project.map_or(json!([]), nozzles::dropped_json);
             nozzles["replaced"] = project.map_or(Value::Null, nozzles::replaced_json);
         }
-        Ok(json!({ "printer": printer, "process": process, "nozzles": nozzles }))
+        let flow = (basis.as_ref()).map_or(Value::Null, |basis| Self::flow_json(&choices, basis));
+        Ok(
+            json!({ "printer": printer, "process": process, "nozzles": nozzles, "nozzle_flow": flow }),
+        )
     }
 
     /// A plate seen from above, for Prepare: the bed of the printer chosen
@@ -2503,10 +2511,13 @@ impl Session {
         let bed = printer
             .and_then(|printer| bed_of(printer))
             .map(edge_engine::Bed::of);
+        let edge = printer.and_then(|printer| edge_engine::BedEdge::in_settings(printer));
         let height = printer.and_then(|printer| height_of(printer));
         let plates: Vec<Option<u32>> = plates
             .into_iter()
-            .filter(|plate| !edit::over_the_edge(&file, bed.as_ref(), height, *plate))
+            .filter(|plate| {
+                !edit::over_the_edge(&file, bed.as_ref(), edge.as_ref(), height, *plate)
+            })
             .collect();
         if plates.is_empty() {
             return Err(i18n::tr(edit::OVER_THE_EDGE));
@@ -3735,7 +3746,7 @@ mod tests {
         let nothing = ask(&session, "settled", json!({}));
         assert_eq!(
             nothing,
-            json!({ "printer": null, "process": null, "nozzles": null })
+            json!({ "printer": null, "process": null, "nozzles": null, "nozzle_flow": null })
         );
         assert_eq!(ask(&session, "plate_view", json!({}))["bed"], Value::Null);
 

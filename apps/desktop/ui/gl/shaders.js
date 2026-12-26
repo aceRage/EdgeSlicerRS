@@ -106,10 +106,13 @@ void main() {
     fragment: `${head}${shadowed}
 uniform float u_emission;
 // The print volume the object belongs in: least and greatest corners.
-// Fragments outside it are darker (gouraud.fs, print_volume, rectangle).
+// Fragments outside it are darker (gouraud.fs, print_volume, rectangle
+// and circle); over a round bed u_volume_round is its middle and radius,
+// else 0.
 uniform bool u_volume;
 uniform vec3 u_volume_min;
 uniform vec3 u_volume_max;
+uniform vec3 u_volume_round;
 // A section view (the painting tools' "Section view"): what has
 // dot(normal, p) > offset in the world is cut away (u_clip: normal, offset).
 uniform bool u_clipped;
@@ -176,7 +179,8 @@ void main() {
     if (v_world.z < 0.1 && v_world.z > -0.1) color = vec3(0.73, 1.0, 1.0);
     else if (v_world_nz < u_slope - 0.0001) color = color * 0.5 + vec3(0.78, 0.0, 0.0) * 0.5;
   }
-  if (u_volume && (any(lessThan(v_world, u_volume_min)) || any(greaterThan(v_world, u_volume_max))))
+  if (u_volume && (any(lessThan(v_world, u_volume_min)) || any(greaterThan(v_world, u_volume_max)) ||
+      (u_volume_round.z > 0.0 && distance(v_world.xy, u_volume_round.xy) > u_volume_round.z)))
     color = mix(color, vec3(0.0), 0.3333);
   // An emission under 0 draws the colour as it is, unlit (the sliced
   // file's picture without light, Plater.cpp generate_thumbnail with

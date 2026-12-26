@@ -12,6 +12,7 @@ mod amf;
 mod bambu;
 mod custom_gcode;
 mod height_pattern;
+mod inline;
 mod inside;
 mod kept;
 mod model;
@@ -48,6 +49,11 @@ pub use amf::{Amf, AmfError, load as load_amf};
 pub use bambu::write_bambu;
 pub use custom_gcode::{CustomGcode, CustomItem, CustomKind, CustomMode};
 pub use height_pattern::{Band, Gap, GapUse, HeightPattern};
+pub use inline::{
+    INLINE_CODES, InlineAnchor, InlineShape, InlineSource, MAX_INLINE_SHAPES, MAX_INLINE_USES,
+    add_inline, inline_entry_name, inline_from_json, inline_text_name, inline_to_json,
+    is_inline_code,
+};
 pub use inside::{InsidePreset, InsideUnread, inside_entries};
 pub use kept::{
     Converted, CutConnectorInfo, CutId, Entry, Extras, Kept, LayerRange, Left, MeshStat,

@@ -391,7 +391,13 @@
       const height = this.data && this.data.bed.height;
       // Just under the bed still counts as on it (3DBed.cpp, the build
       // volume's own allowance).
-      return box ? [[box[0][0], box[0][1], -1], [box[1][0], box[1][1], height || 1e9]] : null;
+      if (!box) return null;
+      const volume = [[box[0][0], box[0][1], -1], [box[1][0], box[1][1], height || 1e9]];
+      // A round bed is no box: its middle and its radius.
+      const { round } = this.data ? this.data.bed : {};
+      const { origin } = this.plate(id);
+      if (round) volume.push([round[0] + origin[0], round[1] + origin[1], round[2]]);
+      return volume;
     }
 
     // The box round some of the copies: those on a plate, those selected.

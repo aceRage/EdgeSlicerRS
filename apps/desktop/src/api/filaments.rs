@@ -972,6 +972,13 @@ impl Session {
                 model
                     .set_filament_nozzle(bed.as_ref(), filament()?, nozzle, choice)
                     .map_err(|e| e.to_string())?;
+                // Of a nozzle with a rack: a size in it, or a slot.
+                let size = args.get("size").and_then(Value::as_f64).unwrap_or(0.0);
+                let slot = args.get("slot").and_then(Value::as_u64).unwrap_or(0);
+                super::nozzles::in_rack(&choices, &basis, nozzle, size, slot as usize)?;
+                model
+                    .set_filament_rack_pin(filament()?, size, slot as usize)
+                    .map_err(|e| e.to_string())?;
                 match choice {
                     edge_engine::NozzleChoice::Tools(_) => "Print on nozzle",
                     edge_engine::NozzleChoice::Sides => "Print on",

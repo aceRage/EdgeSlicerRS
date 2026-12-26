@@ -22,13 +22,19 @@ impl Shape {
     /// under the bed.
     pub(super) fn reach_over_bed(&self, transform: &Transform) -> Option<Reach> {
         let mut reach: Option<Reach> = None;
-        let mut add = |point: [f64; 3]| {
+        self.over_bed(transform, |point| {
             let [low, high] = reach.get_or_insert([point, point]);
             for axis in 0..3 {
                 low[axis] = low[axis].min(point[axis]);
                 high[axis] = high[axis].max(point[axis]);
             }
-        };
+        });
+        reach
+    }
+
+    /// The corners of its printed material over the bed where `transform`
+    /// puts it, and where its edges go through the bed.
+    pub(super) fn over_bed(&self, transform: &Transform, mut add: impl FnMut([f64; 3])) {
         for part in self.printed() {
             let placed = part.transform.then(transform);
             let points: Vec<[f64; 3]> = (part.mesh.vertices.iter())
@@ -48,7 +54,6 @@ impl Shape {
                 }
             }
         }
-        reach
     }
 }
 

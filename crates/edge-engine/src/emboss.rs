@@ -31,18 +31,21 @@
 //!   (`fix_3mf_tr`) when it was read from a project.
 //!
 //! Text that follows the surface ("Use surface", CutSurface.cpp) is made
-//! in `emboss_surface.rs`; SVG drawings, raised and placed the same way,
-//! in `emboss_svg.rs`.
+//! in `emboss_surface.rs`, text placed letter by letter ("Per glyph") in
+//! `emboss_glyphs.rs`, curved text letter by letter on a surface in
+//! `emboss_bend.rs` (curved text otherwise is the flat text with its
+//! outlines bent, `edge_text::bend`); SVG drawings, raised and placed the
+//! same way, in `emboss_svg.rs`.
 //!
-//! Not here yet, each refused in words rather than made otherwise: text
-//! placed letter by letter ("Per glyph"), curved text (EmbossBend.cpp), and
-//! inline shapes. A text read with one of them keeps its mesh and
-//! description as the file had them, until those options are taken off.
+//! A text may have drawings among its letters, each standing for a
+//! character of it (InlineShapes.cpp): one of the reference's library or
+//! an SVG of the person's own, set as a letter is (`edge_text::inline`).
 
 use std::sync::Arc;
 
 use edge_3mf::{
-    EmbossShape, HorizontalAlign, Part, SvgVolume, TextConfiguration, TextVolume, VerticalAlign,
+    EmbossBend, EmbossShape, HorizontalAlign, InlineAnchor, InlineSource, Part, SvgVolume,
+    TextConfiguration, TextVolume, VerticalAlign,
 };
 use edge_geom::Coord;
 use edge_mesh::{Mesh, Transform, primitives::FlatRegion};
@@ -51,10 +54,23 @@ use edge_text::Font;
 use super::{Bed, Model, PartKind, Shape, fresh, refused};
 use crate::Failure;
 
+/// The drawings that may stand among a text's letters.
+pub use edge_svg::{Library as DrawingLibrary, SvgError, UnitBox, unit as drawing_unit};
+pub use edge_text::inline::{Anchor as DrawingAnchor, Unit as DrawingUnit};
+
+#[path = "emboss_bend.rs"]
+mod bend;
+#[path = "emboss_glyphs.rs"]
+mod glyphs;
+#[path = "emboss_round.rs"]
+mod round;
 #[path = "emboss_surface.rs"]
 mod surface;
 #[path = "emboss_svg.rs"]
 pub mod svg;
+pub use bend::{SurfaceArc, emboss_on_arc, surface_arc};
+pub use glyphs::{TextLine, emboss_per_glyph, line_centers};
+pub use round::Ground;
 pub use surface::{NO_SURFACE, Surface, SurfaceKey, emboss_on_surface, moved_in_frame};
 
 /// How far a text's solid reaches past its surface, in mm (EmbossJob.cpp
@@ -78,6 +94,84 @@ const UNION_MAX_HEAL: u32 = 10;
 pub struct TextFonts<'a> {
     pub font: &'a Font,
     pub fallback: Option<&'a Font>,
+    /// The drawings a text may have among its letters; without it, only the
+    /// person's own are drawn.
+    pub drawings: Option<&'a edge_svg::Library>,
+}
+
+/// What sets the letters of `config` out: its fonts, and for the characters
+/// that stand for drawings (`GlyphSourcesState`) the drawings. One that is
+/// missing or cannot be used shows nothing.
+pub(crate) fn typesetter<'a>(
+    fonts: TextFonts<'a>,
+    config: &TextConfiguration,
+) -> Result<edge_text::Typesetter<'a>, Failure> {
+    let prop = font_prop(config);
+    let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
+    for shape in &config.inline_shapes {
+        let Some(ch) = shape.character().filter(|ch| config.text.contains(*ch)) else {
+            continue;
+        };
+        let place = edge_text::inline::Place {
+            scale: shape.scale,
+            dy: shape.dy,
+            gap_l: shape.gap_l,
+            gap_r: shape.gap_r,
+            flip_x: shape.flip_x,
+            anchor: match shape.anchor {
+                InlineAnchor::Baseline => edge_text::inline::Anchor::Baseline,
+                InlineAnchor::XHeightCenter => edge_text::inline::Anchor::XHeightCenter,
+                InlineAnchor::CapCenter => edge_text::inline::Anchor::CapCenter,
+            },
+        };
+        let unit = match &shape.source {
+            InlineSource::Builtin => fonts.drawings.and_then(|all| all.unit(&shape.id)),
+            InlineSource::Svg { data: None, .. } => None,
+            InlineSource::Svg {
+                data: Some(data), ..
+            } => match fonts.drawings {
+                Some(all) => all.own(data),
+                None => edge_svg::unit(data, edge_svg::UnitBox::Ink)
+                    .ok()
+                    .map(Arc::new),
+            },
+        };
+        setter
+            .draw(ch, unit.as_deref().map(|unit| (unit, &place)))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(setter)
+}
+
+/// The drawings of `config`'s table as a font of their own, for the box the
+/// text is typed in, which shows neither its boldness nor its skew.
+pub fn drawings_font(fonts: TextFonts<'_>, config: &TextConfiguration) -> Result<Vec<u8>, Failure> {
+    let chars = || (config.inline_shapes.iter()).filter_map(|shape| shape.character());
+    let plain = TextConfiguration {
+        text: chars().collect(),
+        boldness: None,
+        skew: None,
+        ..config.clone()
+    };
+    let glyphs = typesetter(fonts, &plain)?.drawings(chars());
+    let font = fonts.font;
+    Ok(edge_text::shown::font(
+        font.units_per_em,
+        font.ascent,
+        font.descent,
+        &glyphs,
+    ))
+}
+
+/// The description a text is kept with: its table without the drawings it
+/// does not use (`purge_unused_inline_shapes`).
+pub(crate) fn described(config: &TextConfiguration) -> TextConfiguration {
+    let mut config = config.clone();
+    let text = &config.text;
+    config
+        .inline_shapes
+        .retain(|shape| shape.character().is_some_and(|ch| text.contains(ch)));
+    config
 }
 
 /// What a part raised from a flat shape is made of: a text, or an SVG
@@ -207,9 +301,10 @@ pub fn is_text_empty(text: &str) -> bool {
 }
 
 /// The name a part of this text goes by (InlineShapes.cpp
-/// `text_volume_name`): new lines as spaces.
-pub fn text_name(text: &str) -> String {
-    text.replace(['\n', '\r'], " ")
+/// `text_volume_name`): new lines as spaces, each drawing by its name in
+/// brackets.
+pub fn text_name(config: &TextConfiguration) -> String {
+    edge_3mf::inline_text_name(&config.text, &config.inline_shapes)
 }
 
 /// The layout options of a description, as `edge_text` takes them.
@@ -232,32 +327,94 @@ pub fn font_prop(config: &TextConfiguration) -> edge_text::FontProp {
     prop
 }
 
-/// What of a description cannot be made here yet, in words; none when
-/// all of it can.
-pub fn not_yet(config: &TextConfiguration, shape: &EmbossShape) -> Option<&'static str> {
-    if config.per_glyph {
-        Some("Text placed letter by letter (\"Per glyph\") cannot be made here yet.")
-    } else if shape.bend.is_some() {
-        Some("Curved text cannot be made here yet.")
-    } else if config.inline_shapes.is_some() {
-        Some("Text with inline shapes cannot be made here yet.")
-    } else {
-        None
-    }
-}
-
 /// The text's united shape, in shape units, how many mm one is, and
 /// whether it healed clean (EmbossJob.cpp `create_shape`).
 pub fn text_shape(
     fonts: TextFonts<'_>,
     config: &TextConfiguration,
 ) -> Result<(Vec<edge_geom::ExPolygon>, f64, bool), Failure> {
+    bent_shape(fonts, config, None, false)
+}
+
+/// [`text_shape`] bent by `curve` first (`apply_bend`), on a surface with
+/// the coarser tolerance the reference takes there.
+fn bent_shape(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+    curve: Option<&EmbossBend>,
+    on_surface: bool,
+) -> Result<(Vec<edge_geom::ExPolygon>, f64, bool), Failure> {
     let prop = font_prop(config);
-    let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
-    let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
-    let (shape, healed) = edge_text::union_with_delta(&letters, UNION_DELTA, UNION_MAX_HEAL)
+    let mut setter = typesetter(fonts, config)?;
+    let mut letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
+    let scale = edge_text::shape_scale(fonts.font, &prop);
+    if let Some(bend) = bend::asked(curve)
+        && let Some(arc) = resolved(&letters, &bend, scale, on_surface)
+    {
+        bend.apply(&mut letters, &arc);
+    }
+    let shapes: Vec<_> = letters.into_iter().map(|letter| letter.shape).collect();
+    let (shape, healed) = edge_text::union_with_delta(&shapes, UNION_DELTA, UNION_MAX_HEAL)
         .map_err(|e| e.to_string())?;
-    Ok((shape, edge_text::shape_scale(fonts.font, &prop), healed))
+    Ok((shape, scale, healed))
+}
+
+fn resolved(
+    letters: &[edge_text::Laid],
+    bend: &edge_text::bend::Bend,
+    scale: f64,
+    on_surface: bool,
+) -> Option<edge_text::bend::Arc> {
+    let tolerance = if on_surface {
+        edge_text::bend::SURFACE_TOLERANCE_MM
+    } else {
+        edge_text::bend::TOLERANCE_MM
+    };
+    bend.resolve(&edge_text::bend::measure(letters)?, scale, tolerance)
+}
+
+/// The arc `curve` comes to for this text in its own plane, none for one
+/// that bends nothing (`calc_bend_result`).
+pub fn text_arc(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+    curve: &EmbossBend,
+) -> Result<Option<edge_text::bend::Arc>, Failure> {
+    let Some(bend) = bend::asked(Some(curve)) else {
+        return Ok(None);
+    };
+    let prop = font_prop(config);
+    let mut setter = typesetter(fonts, config)?;
+    let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
+    let scale = edge_text::shape_scale(fonts.font, &prop);
+    Ok(resolved(&letters, &bend, scale, false))
+}
+
+/// How far the letters of a text reach over and under the line through its
+/// origin, lowest first, in mm; none for one that shows nothing.
+pub fn text_reach(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+) -> Result<Option<[f64; 2]>, Failure> {
+    let prop = font_prop(config);
+    let mut setter = typesetter(fonts, config)?;
+    let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
+    let scale = edge_text::shape_scale(fonts.font, &prop);
+    Ok(edge_text::bend::measure(&letters).map(|text| [text.low * scale, text.high * scale]))
+}
+
+/// Refuses a text that nothing can be made of.
+fn check_text(config: &TextConfiguration, depth: f64) -> Result<(), Failure> {
+    if is_text_empty(&config.text) {
+        return Err(refused("Embossed text cannot contain only white spaces."));
+    }
+    if !(depth.is_finite() && depth > 0.0) {
+        return Err(refused("the depth of a text has to be more than nothing"));
+    }
+    if !(config.size_in_mm.is_finite() && config.size_in_mm > 0.0) {
+        return Err(refused("the height of a text has to be more than nothing"));
+    }
+    Ok(())
 }
 
 /// The text of `config` raised `depth` mm, for a part of `kind`, in the
@@ -270,31 +427,42 @@ pub fn emboss(
     depth: f64,
     kind: PartKind,
 ) -> Result<NewEmboss, Failure> {
-    if is_text_empty(&config.text) {
-        return Err(refused("Embossed text cannot contain only white spaces."));
-    }
-    if !(depth.is_finite() && depth > 0.0) {
-        return Err(refused("the depth of a text has to be more than nothing"));
-    }
-    if !(config.size_in_mm.is_finite() && config.size_in_mm > 0.0) {
-        return Err(refused("the height of a text has to be more than nothing"));
-    }
-    let (shape, scale, healed) = text_shape(fonts, config)?;
+    emboss_bent(fonts, config, None, depth, kind, None)
+}
+
+/// [`emboss`] and [`emboss_on_surface`] with the text bent by `curve`: the
+/// outlines are bent in the text's plane and then raised, or projected onto
+/// the surface along the text's own Z ("Parallel").
+pub fn emboss_bent(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+    curve: Option<&EmbossBend>,
+    depth: f64,
+    kind: PartKind,
+    surface: Option<&Surface>,
+) -> Result<NewEmboss, Failure> {
+    check_text(config, depth)?;
+    let (shape, scale, healed) = bent_shape(fonts, config, curve, surface.is_some())?;
     if shape.is_empty() {
         return Err(refused("Font doesn't have any shape for given text."));
     }
-    let mesh = raise(&shape, scale, depth, kind)?;
+    let mesh = match surface {
+        Some(surface) => surface::raise_on_surface(&shape, scale, depth, kind, surface)?,
+        None => raise(&shape, scale, depth, kind)?,
+    };
     let volume = TextVolume {
-        text: config.clone(),
+        text: described(config),
         shape: EmbossShape {
             scale,
             unhealed: !healed,
             depth,
+            use_surface: surface.is_some(),
+            bend: curve.copied(),
             ..EmbossShape::default()
         },
     };
     Ok(NewEmboss {
-        name: text_name(&config.text),
+        name: text_name(config),
         volume: Embossed::Text(Arc::new(volume)),
         mesh,
     })
@@ -833,6 +1001,19 @@ impl Model {
         part: u64,
         copy: u64,
     ) -> Result<Option<f64>, Failure> {
+        let frame = self.emboss_frame(object, part)?;
+        self.emboss_distance_at(bed, object, part, copy, &frame)
+    }
+
+    /// [`Model::emboss_distance`] with the part standing at `frame`.
+    pub fn emboss_distance_at(
+        &self,
+        bed: Option<&Bed>,
+        object: u64,
+        part: u64,
+        copy: u64,
+        frame: &Transform,
+    ) -> Result<Option<f64>, Failure> {
         let at = self.object_at(object)?;
         let index = self.part_at(at, part)?;
         if self.copy_at(copy)?.0 != at {
@@ -843,7 +1024,7 @@ impl Model {
         };
         let shape = &self.objects[at].shape;
         let held = &shape.parts[index];
-        let world = self.emboss_frame(object, part)?.then(&scene);
+        let world = frame.then(&scene);
         let point = world.apply([0.0; 3]);
         let dir = normalized(world.rows[2]).map(|c| -c);
         let trees = shape.trees.get_or_init(|| {

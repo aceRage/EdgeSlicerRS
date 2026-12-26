@@ -833,6 +833,8 @@ impl Session {
                 kept.nozzle_diameter_override
                     .clone_from(&old.nozzle_diameter_override);
                 kept.nozzle_volume_type.clone_from(&old.nozzle_volume_type);
+                kept.extruder_rack_nozzle_override
+                    .clone_from(&old.extruder_rack_nozzle_override);
                 kept.nozzle_process_presets
                     .clone_from(&old.nozzle_process_presets);
             }

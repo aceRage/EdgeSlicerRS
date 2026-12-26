@@ -689,14 +689,19 @@ mod tests {
     fn an_object_that_takes_flushes_asks_for_no_filament() {
         let plain = two_cubes(&[], &SECOND, Vec::new(), Vec::new(), PROCESS);
         assert_eq!(laid_by(&plain, 20, 14.0, 26.0, false).0, [2]);
-        // Without a tower too: nothing else needs the second filament.
-        let into = two_cubes(
-            &[("flush_into_objects", "1")],
-            &SECOND,
-            Vec::new(),
-            Vec::new(),
-            PROCESS,
-        );
+        let into = |process: &str| {
+            let takes = [("flush_into_objects", "1")];
+            two_cubes(&takes, &SECOND, Vec::new(), Vec::new(), process)
+        };
+        // Without a tower nothing is flushed, and each keeps its own.
+        let without = into(PROCESS);
+        assert_eq!(laid_by(&without, 20, 14.0, 26.0, false).0, [2]);
+        assert_eq!(laid_by(&without, 20, -1.0, 11.0, false).0, [1]);
+        // With one: nothing else needs the second filament.
+        let into = into(&PROCESS.replace(
+            r#""enable_prime_tower": "0""#,
+            r#""enable_prime_tower": "1", "wipe_tower_x": "60", "wipe_tower_y": "60""#,
+        ));
         for layer in 0..into.layers.len() {
             assert_eq!(laid_by(&into, layer, 14.0, 26.0, false), (vec![1], vec![1]));
             assert_eq!(laid_by(&into, layer, -1.0, 11.0, false).0, [1]);

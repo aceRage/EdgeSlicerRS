@@ -539,6 +539,7 @@
       if (volume) {
         gl.uniform3fv(u.u_volume_min, volume[0]);
         gl.uniform3fv(u.u_volume_max, volume[1]);
+        gl.uniform3fv(u.u_volume_round, volume[2] || [0, 0, 0]);
       }
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, palette ? palette.texture : null);

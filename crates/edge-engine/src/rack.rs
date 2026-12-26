@@ -263,6 +263,39 @@ pub(crate) fn racks(settings: &Settings) -> Vec<Vec<RackNozzle>> {
         .collect()
 }
 
+/// A nozzle in a rack: its size in mm and its kind by the setting's name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RackPlace {
+    pub size: f64,
+    pub kind: &'static str,
+}
+
+/// What each extruder's rack holds, in the order of its slots, under a
+/// project's settings; empty for an extruder that holds one nozzle.
+pub fn rack_places(settings: &Settings) -> Vec<Vec<RackPlace>> {
+    let counts = counts(settings);
+    (racks(settings).into_iter().enumerate())
+        .map(|(extruder, rack)| {
+            if counts.get(extruder).is_none_or(|count| *count < 2) {
+                return Vec::new();
+            }
+            (rack.iter())
+                .map(|nozzle| RackPlace {
+                    size: nozzle.diameter,
+                    kind: nozzle.kind.name(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The text of a rack of these sizes, all of the extruder's own kind
+/// (ToolSlots.cpp `format_rack_nozzles`).
+pub fn rack_text(sizes: &[f64]) -> String {
+    let sizes: Vec<String> = sizes.iter().map(|size| size_text(*size)).collect();
+    sizes.join(",")
+}
+
 /// Whether some rack holds nozzles of more than one size
 /// (`has_mixed_rack_diameters`).
 pub(crate) fn mixed_sizes(racks: &[Vec<RackNozzle>]) -> bool {

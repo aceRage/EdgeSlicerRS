@@ -6539,13 +6539,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         false => None,
     };
     // Walls and fill that changes may be flushed into, printing layer by
-    // layer; they ask for no filament themselves.
+    // layer beside the plate's tower; they ask for no filament themselves.
+    // With no tower nothing is flushed, so everything keeps its own
+    // (ToolOrdering.cpp `m_flush_into_extrusions`).
     let dissolves = |filament: usize| {
         (settings.texts("filament_soluble"))
             .and_then(|own| own.get(filament))
             .is_some_and(|own| own.trim() == "1")
     };
-    let mut pieces = match sequence.is_none() {
+    let mut pieces = match sequence.is_none() && crate::layering::has_tower(&settings)? {
         false => None,
         true => crate::flush_into_objects::Pieces::gather(
             &settings,
