@@ -59,6 +59,9 @@ fn shell(
     Ok(Some(thickness))
 }
 
+/// The bodies with their cavities, and what is said of them.
+type Hollowed = (Vec<Body>, Vec<String>);
+
 /// `bodies` with the cavity of each that is to be hollowed, where any is,
 /// and what is said of those that could not be. `settings_of` gives a
 /// body's region's settings, by its place.
@@ -70,7 +73,7 @@ pub(crate) fn hollow<'s>(
     planes: &[f64],
     making: edge_slice::Making,
     cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<Option<(Vec<Body>, Vec<String>)>, Failure> {
+) -> Result<Option<Hollowed>, Failure> {
     let shells = (bodies.iter().enumerate())
         .map(|(at, body)| {
             let Some((low, high)) = body.solid.bounds() else {

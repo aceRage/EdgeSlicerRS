@@ -492,8 +492,8 @@ fn surface(bricks: &[Brick]) -> Mesh {
             let mut made = Vec::new();
             for (index, p) in points(key).enumerate() {
                 let here = own[index];
-                // NaN too: no value, no surface near.
-                if !(here.abs() <= 1.0) {
+                // No value, no surface near.
+                if here.is_nan() || here.abs() > 1.0 {
                     continue;
                 }
                 for axis in 0..3 {
