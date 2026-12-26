@@ -28,7 +28,9 @@
 //!
 //! Not done: bridges left unsupported.
 
+mod beside;
 mod dense;
+mod fins;
 mod grid;
 mod groups;
 mod interlock;
@@ -52,7 +54,9 @@ use outline::Outline;
 use raft::Reaching;
 use rayon::prelude::*;
 
+pub use beside::{Beside, Mark};
 pub use dense::{InterfacePattern, SupportIroning};
+pub use fins::{FinReport, FinSettings};
 pub use groups::PartGroup;
 pub use interlock::Interlock;
 pub use need::{Need, needed};
@@ -424,6 +428,10 @@ pub struct Supports {
     /// `generate_support_toolpaths`). None on the layers of a raft under
     /// its contact layer, as there.
     pub islands: Vec<Vec<ExPolygon>>,
+    /// What is laid as support beside the supports themselves, by layer:
+    /// fins. The islands cover it too.
+    pub added: Vec<Vec<ExtrusionPath>>,
+    pub beside: Beside,
 }
 
 /// The support for every layer of a part. `slices` are the part's layers
@@ -475,6 +483,15 @@ pub struct Annotations {
     /// The parts whose dense layers have settings of their own, first those
     /// that go by the object's; none where all do.
     pub groups: Vec<PartGroup>,
+    /// Of the blockers, what is painted alone, without the volumes: it
+    /// takes away whole fins (`fin_blockers`).
+    pub painted_blockers: Vec<Vec<ExPolygon>>,
+    /// What each printed part is painted with for the things that stand
+    /// beside it, by the triangle, in mm.
+    pub painted: Vec<(Mark, Vec<[[f64; 3]; 3]>)>,
+    /// How thick each of the part's layers is, where that is known better
+    /// than by the first's and the others' heights.
+    pub heights: Vec<f64>,
     /// How far the part's model reaches along the bed, which may be further
     /// than any of its layers does (`PrintObject::size`), where known.
     pub size: Option<Point2>,
@@ -512,6 +529,7 @@ impl Annotations {
             .chain(&self.blockers)
             .chain(&self.bridges)
             .chain(&self.blocking_volumes)
+            .chain(&self.painted_blockers)
             .all(Vec::is_empty)
             && self.groups.len() < 2
     }
@@ -571,6 +589,9 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     blocking_volumes: Vec::new(),
     bridges: Vec::new(),
     groups: Vec::new(),
+    painted_blockers: Vec::new(),
+    painted: Vec::new(),
+    heights: Vec::new(),
     size: None,
     printed_in: Vec::new(),
 };
@@ -601,10 +622,12 @@ pub fn generate_with(
     let settings = widened.as_ref().unwrap_or(settings);
     let supported = settings.enabled && slices.len() >= 2;
     let under = raft.map_or(0, Raft::count);
-    if !supported && raft.is_none() || slices.is_empty() {
+    if !supported && !settings.stands_beside() && raft.is_none() || slices.is_empty() {
         return Ok(Supports {
             lines: vec![Vec::new(); under + slices.len()],
             islands: vec![Vec::new(); under + slices.len()],
+            added: vec![Vec::new(); under + slices.len()],
+            beside: Beside::default(),
         });
     }
     let moved = |polygon: &Polygon| Polygon {
@@ -649,10 +672,29 @@ pub fn generate_with(
             })
             .collect()
     };
+    let about = |painted: &Vec<(Mark, Vec<[[f64; 3]; 3]>)>| {
+        let (x, y) = (unscaled(centre.x), unscaled(centre.y));
+        let moved = |corner: [f64; 3]| [corner[0] - x, corner[1] - y, corner[2]];
+        (painted.iter())
+            .map(|(mark, triangles)| {
+                let triangles = triangles.iter().map(|corners| corners.map(moved));
+                (*mark, triangles.collect())
+            })
+            .collect::<Vec<_>>()
+    };
+    // As thick as they are on the plate, not as supports are laid out for.
+    let heights: Vec<f64> = (0..local.len())
+        .map(|index| match annotations.heights.get(index) {
+            Some(height) => *height,
+            None if index == 0 => first_layer_height,
+            None => layer_height,
+        })
+        .collect();
     let annotations = if annotations.is_empty() {
         Annotations {
             size: annotations.size,
             printed_in: annotations.printed_in.clone(),
+            painted: about(&annotations.painted),
             ..Annotations::default()
         }
     } else {
@@ -662,6 +704,9 @@ pub fn generate_with(
             enforcers: shift(&annotations.enforcers),
             blockers: shift(&annotations.blockers),
             blocking_volumes: shift(&annotations.blocking_volumes),
+            painted_blockers: shift(&annotations.painted_blockers),
+            painted: about(&annotations.painted),
+            heights: Vec::new(),
             bridges: shift(&annotations.bridges),
             groups: (annotations.groups.iter())
                 .map(|group| PartGroup {
@@ -704,7 +749,16 @@ pub fn generate_with(
         raft,
         moved_nozzles.as_ref(),
     )?;
-    for path in supports.lines.iter_mut().flatten() {
+    supports.beside = beside::lay(
+        &local,
+        &heights,
+        settings,
+        &annotations,
+        under > 0,
+        &mut supports,
+    )?;
+    let lines = supports.lines.iter_mut().chain(&mut supports.added);
+    for path in lines.flatten() {
         let round = round(path.part);
         if path.part == round {
             path.part |= match path.role {
@@ -720,7 +774,9 @@ pub fn generate_with(
             path.part = settings.filament as u32;
         }
     }
-    let lines = (supports.lines.iter_mut().flatten()).flat_map(|path| &mut path.points);
+    let lines = (supports.lines.iter_mut().chain(&mut supports.added))
+        .flatten()
+        .flat_map(|path| &mut path.points);
     let islands = (supports.islands.iter_mut().flatten())
         .flat_map(|island| std::iter::once(&mut island.contour).chain(&mut island.holes))
         .flat_map(|ring| &mut ring.points);
@@ -941,7 +997,11 @@ fn about_origin(
             *layer = paths;
         }
     }
-    Ok(Supports { lines, islands })
+    Ok(Supports {
+        lines,
+        islands,
+        ..Supports::default()
+    })
 }
 
 /// Some areas on each layer.

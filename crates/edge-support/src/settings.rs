@@ -1,6 +1,7 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 
+use crate::fins::FinSettings;
 use crate::{InterfacePattern, Laid, SupportIroning};
 
 /// Branches whose wall's line goes round more than this, in mm², get a
@@ -60,6 +61,9 @@ pub enum Pattern {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SupportSettings {
     pub enabled: bool,
+    /// The fins there are to be beside the part, with supports or without
+    /// (`support_fins`).
+    pub fins: Option<FinSettings>,
     pub style: Style,
     /// Normal supports keep to the outline of what they hold up instead of
     /// being squared off to a grid (`support_style` "snug").
@@ -184,6 +188,7 @@ impl Default for SupportSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            fins: None,
             style: Style::Normal,
             snug: false,
             interface_pattern: InterfacePattern::Auto,
@@ -452,6 +457,10 @@ impl SupportSettings {
         let interlock = crate::Interlock::from_settings(settings, top_layers, &mut unsupported)?;
         Ok(Self {
             enabled,
+            fins: match settings.text("support_fins") {
+                None | Some("off" | "0" | "") => None,
+                Some(_) => Some(FinSettings::from_settings(settings)?),
+            },
             style,
             snug: style == Style::Normal && settings.text("support_style") == Some("snug"),
             interface_pattern,
@@ -638,6 +647,19 @@ impl SupportSettings {
             initial_layer_line_width: self.initial_layer_line_width,
             nozzle_diameter: self.nozzle_diameter,
         }
+    }
+
+    /// Whether anything is laid as support but for a raft: supports, or what
+    /// stands beside the part without them (`has_support`,
+    /// `has_support_addons`).
+    pub fn lays(&self) -> bool {
+        self.enabled || self.stands_beside()
+    }
+
+    /// Whether anything is to stand beside the part that is laid as support
+    /// but needs none (`has_support_addons`).
+    pub fn stands_beside(&self) -> bool {
+        self.fins.is_some()
     }
 
     /// A support line on a layer `height` mm thick: `support_line_width`,

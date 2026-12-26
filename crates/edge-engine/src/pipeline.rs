@@ -853,6 +853,17 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
         .max(0.0))
 }
 
+/// The supports of a plate, each object's made by itself.
+struct ObjectSupports {
+    made: edge_support::Supports,
+    /// The object each line of the supports is of, and each of what is laid
+    /// beside them.
+    lines_of: Vec<Vec<usize>>,
+    added_of: Vec<Vec<usize>>,
+    /// What came of what is laid beside each object's.
+    beside: Vec<(usize, edge_support::Beside)>,
+}
+
 /// Supports for each object by itself, laid about its own middle, as the
 /// reference makes them for each object alone (PrintObject.cpp
 /// `generate_support_material`, with the object's layers about its
@@ -862,8 +873,7 @@ fn bridges_left_out(settings: &Settings, support: &SupportSettings) -> Result<f6
 /// one another's bounds and by [`owner_of`] elsewhere. With one object or none,
 /// the plate is one, about `middle` when there is no object. On a raft the
 /// layers under the objects come first (`edge_support::generate_with`).
-/// `nozzles` are each object's, where the plate is printed from two sizes. With
-/// them, the object each line holds up.
+/// `nozzles` are each object's, where the plate is printed from two sizes.
 #[allow(clippy::too_many_arguments)]
 fn supports_by_object(
     outlines: &[&[ExPolygon]],
@@ -879,7 +889,7 @@ fn supports_by_object(
     raft: Option<&edge_support::Raft>,
     nozzles: &[edge_support::Nozzles],
     apart: &crate::conflicts::Apart,
-) -> Result<(edge_support::Supports, Vec<Vec<usize>>), edge_support::SupportError> {
+) -> Result<ObjectSupports, edge_support::SupportError> {
     // By its bounds where it is not known.
     let size = |at: usize| {
         let bounds = |(low, high, _): &(Point2, Point2, Point2)| Point2 {
@@ -888,7 +898,7 @@ fn supports_by_object(
         };
         (sizes.get(at).copied()).or_else(|| objects.get(at).map(bounds))
     };
-    if objects.len() < 2 || (!support.enabled && raft.is_none()) {
+    if objects.len() < 2 || (!support.lays() && raft.is_none()) {
         let centre = objects.first().map_or(middle, |object| object.2);
         let annotations = &edge_support::Annotations {
             bridges: bridges.to_vec(),
@@ -906,9 +916,15 @@ fn supports_by_object(
             raft,
             nozzles.first(),
         )?;
-        let lines_of = made.lines.iter().map(|lines| vec![0; lines.len()]);
-        let lines_of = lines_of.collect();
-        return Ok((made, lines_of));
+        let all_the_first = |layers: &[Vec<ExtrusionPath>]| {
+            (layers.iter().map(|lines| vec![0; lines.len()])).collect::<Vec<Vec<usize>>>()
+        };
+        return Ok(ObjectSupports {
+            lines_of: all_the_first(&made.lines),
+            added_of: all_the_first(&made.added),
+            beside: vec![(0, made.beside.clone())],
+            made,
+        });
     }
     let split =
         |layers: &[&[ExPolygon]]| -> Result<Vec<Vec<Vec<ExPolygon>>>, edge_clip::ClipError> {
@@ -931,11 +947,16 @@ fn supports_by_object(
     let own_outlines = split(outlines)?;
     let own_bridges = split(&as_slices(bridges))?;
     let under = raft.map_or(0, edge_support::Raft::count);
+    let none = || vec![Vec::new(); under + outlines.len()];
     let mut supports = edge_support::Supports {
-        lines: vec![Vec::new(); under + outlines.len()],
+        lines: none(),
         islands: vec![Vec::new(); under + outlines.len()],
+        added: none(),
+        ..edge_support::Supports::default()
     };
     let mut lines_of = vec![Vec::new(); supports.lines.len()];
+    let mut added_of = lines_of.clone();
+    let mut beside = Vec::new();
     let mut groups = groups.into_iter();
     for (at, object) in objects.iter().enumerate() {
         let groups = groups.next().unwrap_or_default();
@@ -964,11 +985,22 @@ fn supports_by_object(
             of.extend(std::iter::repeat_n(at, paths.len()));
             layer.extend(paths);
         }
+        let layers = supports.added.iter_mut().zip(&mut added_of);
+        for ((layer, of), paths) in layers.zip(made.added) {
+            of.extend(std::iter::repeat_n(at, paths.len()));
+            layer.extend(paths);
+        }
+        beside.push((at, made.beside));
         for (layer, islands) in supports.islands.iter_mut().zip(made.islands) {
             unite(layer, islands)?;
         }
     }
-    Ok((supports, lines_of))
+    Ok(ObjectSupports {
+        made: supports,
+        lines_of,
+        added_of,
+        beside,
+    })
 }
 
 /// Adds one object's support islands to a layer's. Where those of two
@@ -3823,9 +3855,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
         let started = Instant::now();
         // Support enforcers and blockers, and supports painted on.
-        let mut annotations = if support.enabled
+        let mut annotations = if support.lays()
             && own.iter().any(|object| {
                 !object.support_paint.is_empty()
+                    || !object.support_marks.is_empty()
                     || (object.volumes.iter()).any(|volume| {
                         matches!(
                             volume.kind,
@@ -3844,6 +3877,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         for (at, annotations) in annotations.by_object.iter_mut().enumerate() {
             annotations.printed_in =
                 filaments_of_one(settings, &own, (places, at), bodies, painted);
+            if support.stands_beside() {
+                annotations.heights = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            }
         }
         if support.enabled
             && support.style.is_tree()
@@ -4251,18 +4287,23 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         let apart = match apart {
             Some(apart) => apart,
-            None if support.enabled || raft.is_some() => {
+            None if support.lays() || raft.is_some() => {
                 crate::conflicts::Apart::new(&cutting, bodies, &middles, grown)?
             }
             None => Default::default(),
         };
-        let (
-            edge_support::Supports {
-                lines: mut supports,
-                islands: support_islands,
-            },
-            support_lines_of,
-        ) = supports_by_object(
+        let ObjectSupports {
+            made:
+                edge_support::Supports {
+                    lines: mut supports,
+                    islands: support_islands,
+                    added,
+                    ..
+                },
+            lines_of: mut support_lines_of,
+            added_of,
+            beside,
+        } = supports_by_object(
             &outlines,
             &middles,
             &sizes,
@@ -4336,6 +4377,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     warnings.push((number, Warning::Floats { name, gap }));
                 }
             }
+            let by_object = settings.text("print_sequence") == Some("by object");
+            for (at, beside) in &beside {
+                for what in crate::BesideNotice::of(beside, by_object) {
+                    let (object, name) = named(*at);
+                    warnings.push((object, Warning::Beside { name, what }));
+                }
+            }
             for (at, summary) in wells.summaries() {
                 let (object, name) = named(at);
                 let wells = *summary;
@@ -4386,6 +4434,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             warnings
         };
+        // What stands beside the supports meets the part on purpose, and is
+        // one with them from here on.
+        for ((layer, of), (lines, theirs)) in
+            (supports.iter_mut().zip(&mut support_lines_of)).zip(added.into_iter().zip(added_of))
+        {
+            layer.extend(lines);
+            of.extend(theirs);
+        }
         let support_owner: Vec<Vec<usize>> = (support_lines_of.iter())
             .map(|lines| {
                 let place = |at: &usize| places.get(*at).copied().unwrap_or(0);
@@ -11230,10 +11286,16 @@ pub(crate) fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>
             .or_else(|| plate.text(key).map(read))
             .unwrap_or(0)
     };
+    let laid = |filament: usize| if filament > count { 1 } else { filament };
     if (["enable_support", "enforce_support_layers", "raft_layers"].iter())
         .all(|key| number(key) == 0)
     {
-        return Vec::new();
+        // What stands beside a part with no supports is laid in their body's.
+        return Some(number("support_filament"))
+            .filter(|filament| *filament > 0 && crate::beside::any(plate, own))
+            .map(laid)
+            .into_iter()
+            .collect();
     }
     let parts = (own.into_iter().flat_map(|own| &own.volumes))
         .filter(|part| part.kind == edge_3mf::PartKind::Normal)
@@ -11243,7 +11305,7 @@ pub(crate) fn support_filaments(plate: &Settings, own: Option<&crate::OwnObject>
         .into_iter()
         .chain(parts)
         .filter(|filament| *filament > 0)
-        .map(|filament| if filament > count { 1 } else { filament })
+        .map(laid)
         .collect()
 }
 
@@ -11278,6 +11340,7 @@ fn has_supports(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
     on("enable_support")
         || on("enforce_support_layers")
         || on("raft_layers")
+        || crate::beside::any(plate, own)
         || own.is_some_and(|own| !own.support_paint.is_empty())
 }
 
@@ -11623,6 +11686,7 @@ mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             support_paint_cut: Vec::new(),
+            support_marks: Vec::new(),
             layer_height_profile: None,
             solid: Mesh::default(),
         };
@@ -11943,7 +12007,7 @@ mod tests {
             &Default::default(),
         )
         .unwrap()
-        .0
+        .made
         .lines;
         // Each shelf's supports are the same, moved with it.
         let (dx, dy) = (

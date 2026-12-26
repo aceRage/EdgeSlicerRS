@@ -39,6 +39,29 @@ pub enum SeamPaint {
     Blocker,
 }
 
+/// What a painted patch asks to stand beside the part there: the states of
+/// `paint_supports` past the enforcer's and the blocker's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupportMark {
+    /// A stabilizer (`EnforcerBlockerType::STABILIZER`, 3).
+    Stabilizer,
+    /// A support fin, or a fin wall (`SUPPORT_FIN`, 4).
+    Fin,
+    /// A support anchor or a brim fin (`ANCHOR`, 5).
+    Anchor,
+}
+
+impl SupportMark {
+    pub(crate) fn of(state: u32) -> Option<Self> {
+        Some(match state {
+            3 => Self::Stabilizer,
+            4 => Self::Fin,
+            5 => Self::Anchor,
+            _ => return None,
+        })
+    }
+}
+
 /// Adds to `out` the painted pieces of a triangle whose `paint_seam` is
 /// `code`; a code that cannot be read adds nothing, as in the reference.
 pub(crate) fn decode_seam(code: &str, corners: Triangle, out: &mut Vec<SeamFacet>) {

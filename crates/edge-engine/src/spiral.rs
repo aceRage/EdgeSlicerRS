@@ -90,6 +90,12 @@ pub(crate) fn refuse(settings: &Settings, copies: usize, materials: usize) -> Re
     ) {
         return Err("Spiral vase mode can't be used with side stabilizers. Turn the stabilizers off or spiral vase mode off.".into());
     }
+    if !matches!(settings.text("support_fins"), None | Some("off" | "0")) {
+        return Err(
+            "Spiral vase mode can't be used with support fins. Turn the fins off or spiral vase mode off."
+                .into(),
+        );
+    }
     // "Orca #17143": refused for the filaments one object prints in.
     if materials > 1 {
         return Err(

@@ -176,6 +176,9 @@ pub struct OwnObject {
     pub support_paint: Vec<(edge_mesh::Triangle, edge_3mf::SeamPaint)>,
     /// The same as the reference cuts it with the layers, by kind.
     pub support_paint_cut: Vec<(edge_3mf::SeamPaint, edge_mesh::SlicingMesh)>,
+    /// The pieces painted to have something stand beside the part there, as
+    /// `support_paint`, each with which of the printed parts it is of.
+    pub support_marks: Vec<(edge_mesh::Triangle, edge_3mf::SupportMark, usize)>,
 }
 
 /// The corners of a part's mesh by itself, and what takes it to the plate: the
@@ -260,7 +263,11 @@ fn has_picture_row(project: &Project) -> bool {
 fn sets_own(object: &edge_3mf::Object) -> bool {
     !object.settings().is_empty()
         || (object.parts.iter()).any(|part| match part.kind {
-            PartKind::Normal => !part.settings().is_empty() || !part.support_paint().is_empty(),
+            PartKind::Normal => {
+                !part.settings().is_empty()
+                    || !part.support_paint().is_empty()
+                    || !part.support_marks().is_empty()
+            }
             PartKind::Modifier | PartKind::SupportBlocker | PartKind::SupportEnforcer => true,
             PartKind::Negative | PartKind::PreciseSeam => false,
         })
@@ -342,19 +349,26 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
         let negative_cut = placement.cut_all(object, PartKind::Negative);
         let mut volumes = Vec::new();
         let mut support_paint = Vec::new();
-        for part in object
+        let mut support_marks = Vec::new();
+        for (of, part) in object
             .parts
             .iter()
             .filter(|part| part.kind == PartKind::Normal)
+            .enumerate()
         {
             let placed = part.transform.then(&instance.transform);
             let mirrored = placed.is_mirrored();
-            for facet in part.support_paint() {
-                let [a, b, c] = facet
-                    .corners
-                    .map(|corner| placed.apply(corner.map(f64::from)).map(|c| c as f32));
+            let on_plate = |corners: edge_mesh::Triangle| {
+                let [a, b, c] =
+                    corners.map(|corner| placed.apply(corner.map(f64::from)).map(|c| c as f32));
                 // Mirrored, a triangle faces the other way round.
-                support_paint.push((if mirrored { [a, c, b] } else { [a, b, c] }, facet.kind));
+                if mirrored { [a, c, b] } else { [a, b, c] }
+            };
+            for facet in part.support_paint() {
+                support_paint.push((on_plate(facet.corners), facet.kind));
+            }
+            for (corners, mark) in part.support_marks() {
+                support_marks.push((on_plate(corners), mark, of));
             }
         }
         for (index, part) in object.parts.iter().enumerate() {
@@ -415,6 +429,7 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
                 .into_iter()
                 .filter_map(|kind| Some((kind, placement.cut_support_paint(object, kind)?)))
                 .collect(),
+            support_marks,
             layer_height_profile: object.layer_height_profile(),
             solid,
             // From the bed, wherever the object's own bottom is.
@@ -1298,6 +1313,7 @@ impl Standing<'_> {
             let volumes = object.volumes.iter_mut().map(|volume| &mut volume.mesh);
             shift_meshes(volumes.chain([&mut object.solid]), x, y);
             shift_triangles(object.support_paint.iter_mut().map(|(at, _)| at), x, y);
+            shift_triangles(object.support_marks.iter_mut().map(|(at, ..)| at), x, y);
         }
         for object in self.painted.iter_mut().chain(self.fuzzy_painted) {
             shift_meshes(object.parts.iter_mut().chain(&mut object.negative), x, y);
@@ -1392,6 +1408,10 @@ impl Standing<'_> {
             }
             triangles(
                 &mut object.support_paint.iter_mut().map(|(at, _)| at),
+                middle,
+            );
+            triangles(
+                &mut object.support_marks.iter_mut().map(|(at, ..)| at),
                 middle,
             );
             // Heights are the model's (Slicing.cpp `generate_object_layers`,
