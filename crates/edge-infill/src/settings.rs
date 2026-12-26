@@ -6,7 +6,7 @@ use edge_geom::{Coord, scaled};
 
 use crate::{
     AirBridges, AirPattern, Anchoring, BridgeDirection, Curve, Ensure, FillParams, Follow,
-    InternalBridgeFilter, LoopOrder, Loops, NarrowFill, OverInfill, Shells, WallsAround,
+    InternalBridgeFilter, LoopOrder, Loops, NarrowFill, OverInfill, Shells, Spacings, WallsAround,
 };
 
 /// Sparse fill patterns this engine can lay.
@@ -1669,50 +1669,66 @@ impl InfillSettings {
         Ok(2 * self.wall_loops as Coord * inner.scaled_spacing())
     }
 
-    /// The one set of walls a layer of this height would have were it
-    /// all in one filament, or none with no walls
-    /// (`PrintObject::discover_vertical_shells`).
-    pub fn walls_around(&self, layer_height: f64) -> Result<Option<WallsAround>, FlowError> {
+    /// The one set of walls a layer of this height, on the bed (`first`) or
+    /// above it, would have were it all in one filament, or none with no
+    /// walls (`PrintObject::discover_vertical_shells`).
+    pub fn walls_around(
+        &self,
+        layer_height: f64,
+        first: bool,
+    ) -> Result<Option<WallsAround>, FlowError> {
         if self.wall_loops == 0 {
             return Ok(None);
         }
         let (outer, inner) = (
-            self.line(Feature::OuterWall, layer_height)?,
-            self.line(Feature::InnerWall, layer_height)?,
+            self.laid(Feature::OuterWall, layer_height, first)?,
+            self.laid(Feature::InnerWall, layer_height, first)?,
         );
         Ok(Some(WallsAround {
-            depth: scaled(
-                0.5 * (outer.width + outer.spacing) + inner.spacing * (self.wall_loops - 1) as f64,
-            ),
-            spacing: scaled(outer.spacing.min(inner.spacing)),
+            depth: 0.5 * (outer.scaled_width() + outer.scaled_spacing()) as f64
+                + (inner.scaled_spacing() * (self.wall_loops - 1) as Coord) as f64,
+            spacing: outer.scaled_spacing().min(inner.scaled_spacing()),
         }))
     }
 
-    /// How far outward-facing surfaces reach into the fill beside them
-    /// on layers of this height (`LayerRegion::process_external_surfaces`).
-    pub fn anchoring(&self, layer_height: f64) -> Result<Anchoring, FlowError> {
+    /// How closely the lines a shell is measured by lie on a layer of this
+    /// height, on the bed (`first`) or above it (`LayerRegion::flow`).
+    pub fn spacings(&self, layer_height: f64, first: bool) -> Result<Spacings, FlowError> {
+        Ok(Spacings {
+            solid: (self.filled(Feature::SolidInfill, layer_height, first)?).scaled_spacing(),
+            outer: (self.laid(Feature::OuterWall, layer_height, first)?).scaled_spacing(),
+        })
+    }
+
+    /// How far outward-facing surfaces reach into the fill beside them on a
+    /// layer of this height, on the bed (`first`) or above it
+    /// (`LayerRegion::process_external_surfaces`).
+    pub fn anchoring(&self, layer_height: f64, first: bool) -> Result<Anchoring, FlowError> {
         let (outer, inner) = (
-            self.line(Feature::OuterWall, layer_height)?,
-            self.line(Feature::InnerWall, layer_height)?,
+            self.laid(Feature::OuterWall, layer_height, first)?,
+            self.laid(Feature::InnerWall, layer_height, first)?,
         );
-        let solid = self.line(Feature::SolidInfill, layer_height)?;
+        let solid = self.filled(Feature::SolidInfill, layer_height, first)?;
         // With no walls there is nothing to reach past.
         let (shell, least) = if self.wall_loops > 0 {
             (
-                0.5 * outer.width + outer.spacing + inner.spacing * (self.wall_loops - 1) as f64,
-                inner.spacing,
+                0.5 * outer.scaled_width() as f64
+                    + (outer.scaled_spacing()
+                        + inner.scaled_spacing() * (self.wall_loops - 1) as Coord)
+                        as f64,
+                inner.scaled_spacing(),
             )
         } else {
-            (1e-4, 1e-4)
+            (100.0, 100)
         };
         Ok(Anchoring {
-            into_sparse: scaled(least),
-            into_solid: scaled(shell * std::f64::consts::SQRT_2),
+            into_sparse: least,
+            into_solid: (shell * std::f64::consts::SQRT_2) as Coord,
             bridge_extra: scaled(self.bridge_expansion_extra),
             bridge_angle: (self.bridge_angle > 0.0)
                 .then(|| (self.bridge_angle.to_radians(), self.relative_bridge_angle)),
             align_to_model: self.align_to_model,
-            closing: scaled(0.55 * 0.65 * 1.05 * solid.spacing),
+            closing: (0.55 * 0.65 * 1.05 * solid.scaled_spacing() as f64) as Coord,
             // An empty inside is not filled however small it is
             // (LayerRegion.cpp `process_external_surfaces`).
             minimum_sparse_area: if self.sparse_infill_density_percent > 0.0 {
@@ -1734,6 +1750,7 @@ impl InfillSettings {
             .bridging_sized(self.bridge_flow, true, self.bridge_line_width)?;
         Ok(OverInfill {
             spacing: params.solid.scaled_spacing(),
+            spacings: Vec::new(),
             filter: self.internal_bridge_filter,
             thread_spacing: thread.scaled_spacing(),
             thread_width: thread.scaled_width(),
@@ -2274,7 +2291,10 @@ mod tests {
         }
         let plain = InfillSettings::from_settings(&plain).unwrap();
         assert_eq!(own.shells(0.2).unwrap(), plain.shells(0.2).unwrap());
-        assert_eq!(own.anchoring(0.2).unwrap(), plain.anchoring(0.2).unwrap());
+        assert_eq!(
+            own.anchoring(0.2, false).unwrap(),
+            plain.anchoring(0.2, false).unwrap()
+        );
     }
 
     #[test]
@@ -3011,12 +3031,12 @@ mod tests {
     #[test]
     fn a_direction_set_for_bridges_is_read() {
         let read = |json: &str| InfillSettings::from_settings(&Settings::from_json(json).unwrap());
-        let of = |json: &str| read(json).unwrap().anchoring(0.2).unwrap();
+        let of = |json: &str| read(json).unwrap().anchoring(0.2, false).unwrap();
         assert_eq!(of(r#"{"bridge_angle": "0"}"#).bridge_angle, None);
         let set = read(r#"{"bridge_angle": "30", "internal_bridge_angle": "45"}"#).unwrap();
         assert!(set.unsupported.is_empty(), "{:?}", set.unsupported);
         assert_eq!(
-            set.anchoring(0.2).unwrap().bridge_angle,
+            set.anchoring(0.2, false).unwrap().bridge_angle,
             Some((30f64.to_radians(), false))
         );
         let added = of(r#"{"bridge_angle": "30", "relative_bridge_angle": "1"}"#);
@@ -3215,17 +3235,17 @@ mod tests {
         // None unless asked for, and then nothing changes.
         let unset = read("{}").unwrap();
         assert_eq!(unset.bridge_expansion_extra, 0.0);
-        assert_eq!(unset.anchoring(0.2).unwrap().bridge_extra, 0);
+        assert_eq!(unset.anchoring(0.2, false).unwrap().bridge_extra, 0);
         let zero = read(r#"{"bridge_expansion_extra": "0"}"#).unwrap();
-        assert_eq!(zero.anchoring(0.2), unset.anchoring(0.2));
+        assert_eq!(zero.anchoring(0.2, false), unset.anchoring(0.2, false));
         // Set, it is added to a bridge's reach and to nothing else.
         let set = read(r#"{"bridge_expansion_extra": "2.5"}"#).unwrap();
         assert!(set.unsupported.is_empty());
         assert_eq!(
-            set.anchoring(0.2).unwrap(),
+            set.anchoring(0.2, false).unwrap(),
             Anchoring {
                 bridge_extra: 2_500_000,
-                ..unset.anchoring(0.2).unwrap()
+                ..unset.anchoring(0.2, false).unwrap()
             }
         );
         // Outside what the reference allows, or not a number.
@@ -3474,5 +3494,38 @@ mod tests {
         assert_eq!(widths(own, false), [0.45, 0.42, 0.4]);
         let nozzles = format!(r#"{own}, "nozzle_initial_layer_line_width": ["0.5", "0.62"]"#);
         assert_eq!(widths(&nozzles, true), [0.5; 3]);
+    }
+
+    /// Lines of one width lie further apart in a thin layer, and walls are
+    /// as much deeper; on the bed they have the first layer's width
+    /// (`LayerRegion::flow`).
+    #[test]
+    fn what_is_measured_in_lines_goes_by_the_layer() {
+        let set = InfillSettings::from_settings(
+            &edge_config::Settings::from_json(
+                r#"{"wall_loops": "5", "outer_wall_line_width": "0.42",
+                "inner_wall_line_width": "0.45", "internal_solid_infill_line_width": "0.42",
+                "initial_layer_line_width": "0.5"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        // What a line is wider than its place, by the height.
+        let less = |height: f64| height * (1.0 - std::f64::consts::FRAC_PI_4);
+        let near = |is: f64, mm: f64| (is * 1e-6 - mm).abs() < 2e-5;
+        for height in [0.12, 0.2, 0.28] {
+            let walls = set.walls_around(height, false).unwrap().unwrap();
+            let depth = 0.42 - 0.5 * less(height) + 4.0 * (0.45 - less(height));
+            assert!(near(walls.depth, depth), "{height}: {walls:?}");
+            let spacings = set.spacings(height, false).unwrap();
+            assert!(near(spacings.solid as f64, 0.42 - less(height)));
+            let anchoring = set.anchoring(height, false).unwrap();
+            assert!(near(anchoring.into_sparse as f64, 0.45 - less(height)));
+        }
+        let bed = set.walls_around(0.2, true).unwrap().unwrap();
+        assert!(near(
+            bed.depth,
+            0.5 - 0.5 * less(0.2) + 4.0 * (0.5 - less(0.2))
+        ));
     }
 }

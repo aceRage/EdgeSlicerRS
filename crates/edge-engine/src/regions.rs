@@ -857,7 +857,7 @@ impl StageSettings {
             let _ = infill.params(0.2, first);
         }
         let _ = infill.shells(0.2);
-        let _ = infill.anchoring(0.2);
+        let _ = infill.anchoring(0.2, false);
         let _ = ironing.for_filament(filament, 0.2);
         Ok(Self {
             walls,
@@ -2426,6 +2426,12 @@ struct Step {
 /// region among them, so that a later modifier is laid over an earlier.
 /// What a modifier sets that changes nothing leaves its parent's region
 /// as it is, as the reference gives such a modifier its parent's region.
+///
+/// The object's parts come before its modifiers here, as the reference's
+/// window sorts them (`ModelObject::sort_volumes`). Its command line leaves
+/// a project's parts as they are listed, and there lays a modifier listed
+/// before a part not over that part (PrintApply.cpp,
+/// `generate_print_object_regions`).
 ///
 /// A range's `layer_height` is followed where the object is cut
 /// (`crate::layering`), not here.

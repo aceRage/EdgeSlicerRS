@@ -1192,7 +1192,10 @@ Working:
     that ear's size; `painted` at the ears alone. They give way to all
     other support, a brim stops at their feet, and what a foot reaches that
     is not to be under it, another object, the bed's edge or the prime
-    tower, is said (`beside::brim_fins_reach`).
+    tower, is said (`beside::brim_fins_reach`). What touches is laid as one
+    piece, where the reference lists each web and wedge by itself and pulls
+    back on the way from one to the other: 116 pull-backs here on a plate
+    that has 151 there, with the same plastic.
   - Side stabilizers (`stabilizer_supports` and `stabilizer_*`, the plate's
     or an object's; `edge-support`'s `stabilizers`, Stabilizers.cpp): what
     keeps a tall, thin part from swaying while it is printed. Rings of thin
@@ -1428,6 +1431,10 @@ Working:
   is, not by the plate's `layer_height`, as the reference does (since
   2026-12-26: a height range of 0.28 mm layers had 44 % more tree support
   than there, one of 0.12 mm a third less).
+  So does what is measured in lines, as the shells under and over a slope,
+  the reach of top and bottom surfaces and internal bridges
+  (`LayerRegion::flow`; since 2026-12-26: under a height range of 0.12 mm
+  layers with more walls the solid ring was 1 to 4 % too narrow).
   Objects of different layer heights share one prime tower of the
   reference's Type 2 (`edge-tower` `ladder.rs`, from
   MixedLayeringTower.cpp): it follows the finest object, and a layer that
