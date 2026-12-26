@@ -49,19 +49,39 @@ fn ids(model: &Model) -> Vec<u64> {
     model.objects().iter().map(|object| object.id()).collect()
 }
 
+/// A vendor's machine, process and filament.
+type On = [&'static str; 4];
+
+const U1: On = [
+    "Snapmaker",
+    "Snapmaker U1 (0.4 nozzle)",
+    "0.20 Standard @Snapmaker U1 (0.4 nozzle)",
+    "Snapmaker PLA SnapSpeed @U1",
+];
+
+/// One nozzle, and Bambu's prime tower.
+const X1C: On = [
+    "BBL",
+    "Bambu Lab X1 Carbon 0.4 nozzle",
+    "0.20mm Standard @BBL X1C",
+    "Bambu PLA Basic @BBL X1C",
+];
+
 /// The file and what is said of it.
 fn sliced(model: &Model, set: &str) -> (String, Vec<String>) {
+    sliced_on(U1, model, set)
+}
+
+fn sliced_on(on: On, model: &Model, set: &str) -> (String, Vec<String>) {
     let profiles =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
-    let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
+    let [vendor, machine, process, filament] = on;
+    let vendor = Vendor::open(&profiles, vendor).unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
-    let filament = preset(Kind::Filament, "Snapmaker PLA SnapSpeed @U1");
+    let filament = preset(Kind::Filament, filament);
     let chosen = Chosen {
-        machine: Some(preset(Kind::Machine, "Snapmaker U1 (0.4 nozzle)")),
-        process: Some(preset(
-            Kind::Process,
-            "0.20 Standard @Snapmaker U1 (0.4 nozzle)",
-        )),
+        machine: Some(preset(Kind::Machine, machine)),
+        process: Some(preset(Kind::Process, process)),
         filaments: vec![filament; 3],
     };
     let overrides = Overrides {
@@ -523,6 +543,120 @@ fn thinner_layers_keep_a_fixed_order_of_tools() {
         // The third filament, and then the mix's other one.
         assert_eq!(high, [(3, top), (3 - low.0, top)], "layer {layer}: {own:?}");
     }
+}
+
+/// What is done on each layer in turn: a filament changed to, on the prime
+/// tower or away from it, the tower laid, and lines of the part with their
+/// top in hundredths of a millimetre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Did {
+    OnTower(usize),
+    Aside(usize),
+    Tower,
+    Lines(i64),
+}
+
+fn done(gcode: &str) -> Vec<Vec<Did>> {
+    let mut layers: Vec<Vec<Did>> = vec![Vec::new()];
+    let (mut on_tower, mut tower, mut z) = (false, false, 0);
+    for line in gcode.lines() {
+        let own = layers.last_mut().unwrap();
+        if line == "; CHANGE_LAYER" {
+            layers.push(Vec::new());
+        } else if line.starts_with("; CP TOOLCHANGE ") {
+            on_tower = line.ends_with("START") || line.ends_with("WIPE");
+        } else if let Some(kind) = line.strip_prefix("; FEATURE: ") {
+            tower = kind == "Prime tower";
+        } else if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            if number < 3 {
+                own.push(match on_tower {
+                    true => Did::OnTower(number + 1),
+                    false => Did::Aside(number + 1),
+                });
+            }
+        } else if line.starts_with("G1 ") {
+            for word in line.split(';').next().unwrap().split(' ') {
+                if let Some(Ok(at)) = word.strip_prefix('Z').map(str::parse::<f64>) {
+                    z = (at * 100.0).round() as i64;
+                }
+            }
+            if line.contains(" X") && line.contains(" E") && !line.contains(" E-") {
+                let did = if tower { Did::Tower } else { Did::Lines(z) };
+                if own.last() != Some(&did) {
+                    own.push(did);
+                }
+            }
+        }
+    }
+    layers.remove(0);
+    layers
+}
+
+/// On Bambu's tower a change to a filament for a thinner layer is not primed,
+/// and the layer's own visit to the tower comes after the lower of them
+/// (Print.cpp `_make_wipe_tower`, GCode.cpp `emit_local_z_unplanned_toolchange`;
+/// every change was made on the tower here, which took twice the plastic).
+#[test]
+fn a_thinner_layer_is_not_primed_on_bambus_tower() {
+    let mut model = blocks(&[2.0], "1,2,1,50");
+    // Beside the mix one in the third filament, with nothing of it in between.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.stl");
+    let low = cuboid([140.0, 100.0, 0.0], [152.0, 112.0, 0.6]);
+    let high = cuboid([140.0, 100.0, 1.4], [152.0, 112.0, 2.0]);
+    let mesh = Mesh::from_triangle_soup(low.into_iter().chain(high));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    (model.import(Some(&BED), &Model::open(&path).unwrap(), None)).unwrap();
+    let own = ids(&model);
+    model.set_filament(None, own[0], 4).unwrap();
+    model.set_filament(None, own[1], 3).unwrap();
+    let set = WHOLE_PARTS.replace('}', r#", "enable_prime_tower": "1"}"#);
+    let (gcode, _) = sliced_on(X1C, &model, &set);
+    let laid = done(&gcode);
+    // Three layers with the block beside, four without, three with it again;
+    // each filament of the mix begins where the layer before it ended.
+    use Did::{Aside, Lines, OnTower, Tower};
+    let third = |to: Did, z: i64| vec![Lines(z - 10), OnTower(3), Tower, Lines(z), to, Lines(z)];
+    let alone = |to: Did, z: i64| vec![Lines(z - 10), to, Tower, Lines(z)];
+    let (one, two) = (Aside(1), Aside(2));
+    assert_eq!(laid[0], [Lines(20), OnTower(3), Tower, Lines(20)]);
+    assert_eq!(
+        laid[1][..],
+        [
+            &[one][..],
+            &[Lines(30), OnTower(3), Tower, Lines(40), two, Lines(40)]
+        ]
+        .concat()
+    );
+    assert_eq!(laid[2], third(one, 60));
+    assert_eq!(
+        laid[3..7],
+        [
+            alone(two, 80),
+            alone(one, 100),
+            alone(two, 120),
+            alone(one, 140)
+        ]
+    );
+    assert_eq!(laid[7..9], [third(two, 160), third(one, 180)]);
+    // What is seen from above ends with the same filament.
+    let last = [Lines(190), two, Lines(200), OnTower(3), Tower, Lines(200)];
+    assert_eq!(laid[9], last);
+    // Off the tower no higher than off any other part, though the change
+    // before it left the head 3 mm up.
+    let mut left = 0;
+    for layer in gcode.split("; CHANGE_LAYER\n; Z_HEIGHT: ").skip(1) {
+        let top: f64 = layer.lines().next().unwrap().parse().unwrap();
+        for after in layer.split("; WIPE_TOWER_END\n").skip(1) {
+            let mut moves = after.lines().filter_map(|line| line.strip_prefix("G1 Z"));
+            let Some(up) = moves.next().and_then(|to| to.split(' ').next()) else {
+                continue;
+            };
+            assert!(up.parse::<f64>().unwrap() < top + 0.41, "{up} at {top}");
+            left += 1;
+        }
+    }
+    assert!(left >= 9, "{left}");
 }
 
 #[test]

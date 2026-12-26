@@ -1011,6 +1011,15 @@ fn boolean<'a>(
 /// Flattens the clipper's containment tree: every polygon at an even depth
 /// is a region and its children are that region's holes. Islands inside
 /// holes are regions of their own.
+///
+/// The library now and then puts a ring at the wrong depth: where a hole
+/// touches the outline round it at every corner (the empty square among
+/// four that meet at theirs) and rounding has put two of them a unit
+/// outside, the hole stands beside its outline and not in it. Taken for a
+/// region it would be filled. So the way a ring runs says what it is, and a
+/// hole found where a region belongs is given to the outline round it, as
+/// the reference does it (ClipperUtils.cpp `c2_append_expolygons`,
+/// `c2_attach_stray_holes`).
 fn regions_of(tree: &PolyTree64) -> Vec<ExPolygon> {
     let polygon = |id: usize| Polygon {
         points: tree
@@ -1021,22 +1030,38 @@ fn regions_of(tree: &PolyTree64) -> Vec<ExPolygon> {
             .collect(),
     };
     let mut regions = Vec::new();
+    let mut stray = Vec::new();
     let mut outers: Vec<usize> = tree.roots().iter().rev().copied().collect();
     while let Some(outer) = outers.pop() {
         let contour = polygon(outer);
-        if is_dust(&contour) {
-            continue;
-        }
-        let mut holes = Vec::new();
-        for &id in tree.node(outer).children.iter().rev() {
-            let hole = polygon(id);
-            if !is_dust(&hole) {
-                holes.push(hole);
-                outers.extend(tree.node(id).children.iter().rev());
+        // What is a region of its own further in, in the tree's order.
+        let mut within = Vec::new();
+        match lie(&contour) {
+            Lie::Dust => {}
+            Lie::Hole => {
+                stray.push(contour);
+                within.extend(&tree.node(outer).children);
+            }
+            Lie::Outline => {
+                let mut holes = Vec::new();
+                for &id in &tree.node(outer).children {
+                    let hole = polygon(id);
+                    match lie(&hole) {
+                        Lie::Dust => {}
+                        Lie::Hole => {
+                            holes.push(hole);
+                            within.extend(&tree.node(id).children);
+                        }
+                        Lie::Outline => within.push(id),
+                    }
+                }
+                regions.push(ExPolygon { contour, holes });
             }
         }
-        holes.reverse();
-        regions.push(ExPolygon { contour, holes });
+        outers.extend(within.iter().rev());
+    }
+    if !stray.is_empty() {
+        attach(stray, &mut regions);
     }
     regions
 }
@@ -1060,20 +1085,99 @@ pub fn first_point(points: &[Point2]) -> usize {
     last.map_or(0, |at| (at + 1) % count)
 }
 
-/// Whether a ring is thinner than the coordinate grid: its area is no more
-/// than its perimeter times one unit. Snapping intersections to integers
-/// leaves a few such slivers behind, a nanometre wide and of arbitrary
-/// orientation; they are rounding residue, not shape, and whatever lies
-/// inside one is smaller still.
-fn is_dust(ring: &Polygon) -> bool {
-    let points = &ring.points;
-    let (mut doubled_area, mut perimeter) = (0i128, 0.0f64);
-    for (i, a) in points.iter().enumerate() {
-        let b = points[(i + 1) % points.len()];
-        doubled_area += i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y);
-        perimeter += ((b.x - a.x) as f64).hypot((b.y - a.y) as f64);
+/// Gives each of `holes` to the smallest outline round it. One with none
+/// round it is a hole in nothing, and left out (the reference keeps it, as a
+/// region that runs the wrong way).
+fn attach(holes: Vec<Polygon>, regions: &mut [ExPolygon]) {
+    let sizes: Vec<i128> = (regions.iter())
+        .map(|region| doubled_area(&region.contour))
+        .collect();
+    for hole in holes {
+        let Some(within) = point_within(&hole) else {
+            continue;
+        };
+        let size = -doubled_area(&hole);
+        // An outline inside the hole is smaller than it.
+        let round_it = (0..regions.len())
+            .filter(|&at| sizes[at] > size && encloses(&regions[at].contour, within))
+            .min_by_key(|&at| sizes[at]);
+        if let Some(at) = round_it {
+            regions[at].holes.push(hole);
+        }
     }
-    doubled_area.unsigned_abs() as f64 <= 2.0 * perimeter
+}
+
+/// Where the level `y` crosses a ring, from left to right. No corner may lie
+/// on it, or it has to be one that a corner on it counts as above.
+fn crossings(ring: &Polygon, y: f64) -> Vec<f64> {
+    let points = &ring.points;
+    let mut at: Vec<f64> = (0..points.len())
+        .filter_map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            let (ya, yb) = (a.y as f64, b.y as f64);
+            ((ya >= y) != (yb >= y)).then(|| a.x as f64 + (y - ya) / (yb - ya) * (b.x - a.x) as f64)
+        })
+        .collect();
+    at.sort_by(f64::total_cmp);
+    at
+}
+
+/// A point well inside a ring: in the middle of the widest place on the
+/// level halfway between the two neighbouring heights of its corners that
+/// are furthest apart.
+fn point_within(ring: &Polygon) -> Option<[f64; 2]> {
+    let mut heights: Vec<Coord> = ring.points.iter().map(|p| p.y).collect();
+    heights.sort_unstable();
+    let gap = (heights.windows(2)).max_by_key(|pair| pair[1] - pair[0])?;
+    let y = (gap[0] as f64 + gap[1] as f64) / 2.0;
+    let at = crossings(ring, y);
+    (at.as_chunks::<2>().0.iter())
+        .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+        .map(|span| [(span[0] + span[1]) / 2.0, y])
+}
+
+/// Whether a point lies inside a ring.
+fn encloses(ring: &Polygon, [x, y]: [f64; 2]) -> bool {
+    crossings(ring, y).iter().filter(|&&at| at < x).count() % 2 == 1
+}
+
+/// What a ring of the clipper's is.
+enum Lie {
+    /// Runs counter-clockwise, with material inside.
+    Outline,
+    /// Runs clockwise, with none.
+    Hole,
+    /// Thinner than the coordinate grid: its area is no more than its
+    /// perimeter times one unit. Snapping intersections to integers leaves a
+    /// few such slivers behind, a nanometre wide and of arbitrary
+    /// orientation; they are rounding residue, not shape, and whatever lies
+    /// inside one is smaller still.
+    Dust,
+}
+
+fn lie(ring: &Polygon) -> Lie {
+    let points = &ring.points;
+    let perimeter: f64 = (0..points.len())
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            ((b.x - a.x) as f64).hypot((b.y - a.y) as f64)
+        })
+        .sum();
+    match doubled_area(ring) {
+        area if area.unsigned_abs() as f64 <= 2.0 * perimeter => Lie::Dust,
+        area if area < 0 => Lie::Hole,
+        _ => Lie::Outline,
+    }
+}
+
+fn doubled_area(ring: &Polygon) -> i128 {
+    let points = &ring.points;
+    (0..points.len())
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y)
+        })
+        .sum()
 }
 
 impl From<clipper2_rs::ClipperError> for ClipError {
@@ -1438,11 +1542,69 @@ mod tests {
             .map(|(x, y)| Point2 { x, y })
             .to_vec(),
         };
-        assert!(is_dust(&sliver));
-        assert!(is_dust(&Polygon::default()));
+        assert!(matches!(lie(&sliver), Lie::Dust));
+        assert!(matches!(lie(&Polygon::default()), Lie::Dust));
         // One micrometre square, far below anything printable, is still shape.
-        assert!(!is_dust(&rect(0.0, 0.0, 0.001, 0.001)));
-        assert!(!is_dust(&hole(0.0, 0.0, 0.001, 0.001)));
+        assert!(matches!(lie(&rect(0.0, 0.0, 0.001, 0.001)), Lie::Outline));
+        assert!(matches!(lie(&hole(0.0, 0.0, 0.001, 0.001)), Lie::Hole));
+    }
+
+    /// The black squares of a chessboard of four by four, 10 mm each: around
+    /// the empty square in the middle four of them meet at their corners.
+    #[test]
+    fn a_hole_that_touches_its_outline_at_every_corner_is_no_region() {
+        let black: Vec<Polygon> = (0..16)
+            .map(|k| (k / 4, k % 4))
+            .filter(|(i, j)| (i + j) % 2 == 0)
+            .map(|(i, j)| (10.0 * f64::from(i), 10.0 * f64::from(j)))
+            .map(|(x, y)| rect(x, y, x + 10.0, y + 10.0))
+            .collect();
+        let apart = union(&black).unwrap();
+        assert_eq!(apart.len(), 8);
+        // Closing gaps joins the squares over their corners.
+        let joined = closing(&apart, scaled(0.049), Join::Miter { limit: 3.0 }).unwrap();
+        // Seven in a ring round an empty one, and one by itself.
+        assert_eq!(joined.len(), 2);
+        for region in &joined {
+            assert!(region.contour.signed_area_mm2() > 0.0);
+            assert!((region.holes.iter()).all(|hole| hole.signed_area_mm2() < 0.0));
+        }
+        let mut areas: Vec<f64> = joined.iter().map(ExPolygon::area_mm2).collect();
+        areas.sort_by(f64::total_cmp);
+        assert!((areas[0] - 100.0).abs() < 1e-3, "{areas:?}");
+        assert!((areas[1] - 700.0).abs() < 0.1, "{areas:?}");
+        let empty: Vec<&Polygon> = joined.iter().flat_map(|region| &region.holes).collect();
+        assert_eq!(empty.len(), 1);
+        assert!((empty[0].signed_area_mm2() + 100.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_stray_hole_goes_to_the_smallest_outline_round_it() {
+        let region = |contour: Polygon| ExPolygon {
+            contour,
+            holes: Vec::new(),
+        };
+        // A frame's outline, an island in its hole, a part beside them.
+        let mut regions = vec![
+            region(rect(10.0, 10.0, 20.0, 20.0)),
+            region(rect(31.0, 0.0, 40.0, 9.0)),
+            region(rect(0.0, 0.0, 30.0, 30.0)),
+        ];
+        let stray = vec![
+            // In nothing; in the island; round the island, in the frame.
+            hole(45.0, 5.0, 55.0, 15.0),
+            hole(12.0, 12.0, 18.0, 18.0),
+            hole(5.0, 5.0, 25.0, 25.0),
+        ];
+        attach(stray, &mut regions);
+        let holes: Vec<Vec<f64>> = (regions.iter())
+            .map(|region| {
+                (region.holes.iter())
+                    .map(|hole| hole.signed_area_mm2().round())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(holes, [vec![-36.0], vec![], vec![-400.0]]);
     }
 
     /// One delta per point of every ring of `region`, all the same.

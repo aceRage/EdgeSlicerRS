@@ -2394,6 +2394,8 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         }
         state.index = index;
         state.z = layer.z;
+        // Changed since the tower's last change, away from the tower.
+        state.current_tool = layer.begins_with().unwrap_or(state.current_tool);
         state.height = plan.merged.layer_height(index, layer.height);
         state.flow = state.flow_at(state.height);
         state.layer_changes += 1;
@@ -2471,6 +2473,8 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
                     .is_some_and(|b| plan.blocks[b].layer_types[index] == LayerType::Contact)
             };
             let (solid, solid_nozzle_change) = (contact(change.new), contact(change.old));
+            // Changed between two of them, away from the tower.
+            state.current_tool = change.old;
             visits.push(state.tool_change(i, solid, solid_nozzle_change)?);
             if !wall_by_first && Some(change.new) == wall_idx {
                 finish = Some(state.finish_layer(walled, false, false)?);
@@ -2602,6 +2606,7 @@ mod tests {
                     tower_flush: 0.0,
                     nozzle_change: None,
                 }],
+                in_hand: None,
             })
             .collect()
     }
@@ -2803,6 +2808,7 @@ mod tests {
                 } else {
                     vec![change(index % 2, 2), change(2, 1 - index % 2)]
                 },
+                in_hand: None,
             })
             .collect();
         let planned = plan(&s, &input, 0).unwrap();
@@ -2822,6 +2828,59 @@ mod tests {
                 .iter()
                 .any(|v| v.gcode.contains("CP EMPTY GRID START"))
         );
+    }
+
+    #[test]
+    fn a_filament_changed_away_from_the_tower_lays_what_the_tower_has_on_the_layer() {
+        // Three filaments; one change on the tower, onto the second, and the
+        // third come to away from it on the layers above.
+        let s = Settings::from_settings(
+            &Config::from_json(
+                r#"{"printer_model": "Bambu Lab A1", "prime_tower_width": "35",
+                    "filament_type": ["PLA", "PLA", "PLA"],
+                    "filament_diameter": ["1.75", "1.75", "1.75"]}"#,
+            )
+            .unwrap(),
+            0,
+        )
+        .unwrap();
+        let mut input: Vec<LayerIn> = (0..12)
+            .map(|index| LayerIn {
+                z: 0.2 * (index + 1) as f32,
+                height: 0.2,
+                changes: Vec::new(),
+                in_hand: (index > 0).then_some(2),
+            })
+            .collect();
+        let change = |old, new| ChangeIn {
+            old,
+            new,
+            purge_volume: 0.0,
+            tower_flush: 0.0,
+            nozzle_change: None,
+        };
+        input[0].changes = vec![change(0, 1)];
+        // One more, which starts from what is in hand.
+        input[11].changes = vec![change(2, 0)];
+        let planned = plan(&s, &input, 0).unwrap();
+        // It is there on the most layers, so the wall is its.
+        assert_eq!(
+            wall_filament(&s, &planned.layers, planned.start_tool, &planned.merged),
+            Some(2)
+        );
+        let tools: Vec<Vec<(usize, usize)>> = (lay(&planned, &s).unwrap().iter())
+            .map(|visits| {
+                visits
+                    .iter()
+                    .map(|v| (v.initial_tool, v.new_tool))
+                    .collect()
+            })
+            .collect();
+        assert!(tools[0].contains(&(0, 1)), "{tools:?}");
+        for layer in &tools[1..11] {
+            assert!(!layer.is_empty() && layer.iter().all(|of| *of == (2, 2)));
+        }
+        assert!(tools[11].contains(&(2, 0)), "{tools:?}");
     }
 
     #[test]
@@ -3170,6 +3229,7 @@ mod tests {
                 } else {
                     vec![change(index % 2, 2), change(2, 1 - index % 2)]
                 },
+                in_hand: None,
             })
             .collect();
         let start = |features: &str| {
@@ -3221,6 +3281,7 @@ mod tests {
             z: 0.2 * (index + 1) as f32,
             height: 0.2,
             changes: Vec::new(),
+            in_hand: None,
         }));
         let planned = plan(&s, &input, 0).unwrap();
         let visits = lay(&planned, &s).unwrap();
