@@ -210,7 +210,10 @@ fn supports_painted_go_into_the_model() {
             .map(|(_, code)| code)
             .collect()
     };
-    assert!(!painted.is_empty() && painted.iter().all(|code| code == "1C"), "{painted:?}");
+    assert!(
+        !painted.is_empty() && painted.iter().all(|code| code == "1C"),
+        "{painted:?}"
+    );
     // A state the tool does not paint is refused.
     assert!(
         session
