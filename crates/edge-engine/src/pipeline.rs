@@ -7692,7 +7692,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut settled = settle(&on_bed, &later, None)?;
     // The filament the tower is of prints on every layer up to the last with
     // a change, and the layers are put in order again with it
-    // (ToolOrdering.cpp `insert_wipe_tower_extruder`).
+    // (ToolOrdering.cpp `insert_wipe_tower_extruder`). The first keeps its
+    // order by the size of its pieces and has the filament last; the
+    // reference loses that order there and goes by the numbers.
     if let Some(tool) = tower_filament.and_then(|filament| tools.binary_search(&filament).ok()) {
         let mut held = None;
         let mut last = None;

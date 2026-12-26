@@ -603,11 +603,17 @@ impl Tower<'_> {
                         }
                     }
                 }
-                let free = |merge: usize| lanes.iter().position(|lane| fits(lane, step, merge));
+                let free = |lanes: &[Vec<Cell>], merge: usize| {
+                    lanes.iter().position(|lane| fits(lane, step, merge))
+                };
                 let mut found = in_use.and_then(|own| Some((own.lane?, own.merge)));
                 if found.is_none() {
-                    let merge = fresh.map(|own| own.merge).or(nearest.map(|own| own.0));
-                    found = (merge.and_then(|merge| Some((free(merge)?, merge)))).or_else(|| {
+                    // Where the nozzle lays no height that ends here, the
+                    // layer's own, in a lane that is there.
+                    let merge = (fresh.map(|own| own.merge))
+                        .or(nearest.map(|own| own.0))
+                        .unwrap_or(1);
+                    found = (free(&lanes, merge).map(|lane| (lane, merge))).or_else(|| {
                         // As thick as a lane still takes.
                         (lanes.iter().enumerate()).find_map(|(at, lane)| {
                             let most = (1..=available)
@@ -625,8 +631,15 @@ impl Tower<'_> {
                         found = Some((lanes.len() - 1, fresh.merge));
                     }
                 }
+                // The last resort is still a height the nozzle lays.
+                let found = found
+                    .or_else(|| nearest.and_then(|(merge, _)| Some((free(&lanes, merge)?, merge))))
+                    .or_else(|| {
+                        let whole = |lane: &Vec<Cell>| lane[step] != Cell::Reserved;
+                        (laid(1).then(|| lanes.iter().position(whole)).flatten())
+                            .map(|lane| (lane, 1))
+                    });
                 let (lane, merge) = found.unwrap_or_else(|| {
-                    // The last resort is still a height the nozzle lays.
                     let merge = nearest.map_or(1, |own| own.0);
                     if lanes.len() < KEYS {
                         lanes.push(vec![Cell::Free; printed.len()]);
