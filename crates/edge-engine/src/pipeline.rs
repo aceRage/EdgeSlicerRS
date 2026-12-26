@@ -7579,7 +7579,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     let mut support_tools = crate::support_filaments::Tools::new(
         &supports,
-        support_group.clone(),
+        (support_group.clone(), support_owner.clone()),
         support_filament.clone(),
         support_leans.clone(),
         &settings,
