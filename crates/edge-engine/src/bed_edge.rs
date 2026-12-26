@@ -13,7 +13,7 @@ const NEAR: f64 = 3e-4;
 
 /// The edge of a bed that is no box, in mm.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Edge {
+pub enum Edge {
     Round {
         middle: [f64; 2],
         radius: f64,
@@ -26,7 +26,7 @@ pub(crate) enum Edge {
 impl Edge {
     /// From `printable_area`; none for a box, or where the settings do not
     /// say how large the bed is.
-    pub(crate) fn in_settings(settings: &Settings) -> Option<Self> {
+    pub fn in_settings(settings: &Settings) -> Option<Self> {
         let corners = (settings.texts("printable_area")?.iter())
             .map(|corner| {
                 let (x, y) = corner.split_once('x')?;
@@ -82,6 +82,11 @@ impl Edge {
                 })
                 .fold(f64::NEG_INFINITY, f64::max),
         }
+    }
+
+    /// Whether a point is off the bed.
+    pub(crate) fn off(&self, at: [f64; 2]) -> bool {
+        self.beyond(at) > NEAR
     }
 
     /// What to say of a print that goes `over` the edge in mm, the furthest

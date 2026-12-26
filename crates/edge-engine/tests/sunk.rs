@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use edge_config::{Settings, Value};
-use edge_engine::{Bed, Model, OrientScope, Saving, Transform};
+use edge_engine::{Bed, BedEdge, Model, OrientScope, Saving, Transform};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 const BED: Bed = Bed {
@@ -235,6 +235,65 @@ fn only_what_is_over_the_bed_has_to_be_on_the_plate() {
     // plate is over it again.
     moved(&mut model, copy, 2.0);
     assert!(model.overhangs(Some(&BED), copy));
+}
+
+/// A round bed has no corners: what stands in one of the box round it is
+/// off the bed, also when that box is not left.
+#[test]
+fn over_a_round_beds_edge() {
+    let corners: Vec<String> = (0..72)
+        .map(|at| f64::from(at) * std::f64::consts::TAU / 72.0)
+        .map(|at| {
+            format!(
+                "\"{:.3}x{:.3}\"",
+                100.0 + 100.0 * at.cos(),
+                100.0 + 100.0 * at.sin()
+            )
+        })
+        .collect();
+    let settings = Settings::from_json(&format!(
+        r#"{{"printable_area": [{}]}}"#,
+        corners.join(", ")
+    ))
+    .unwrap();
+    let edge = BedEdge::in_settings(&settings).unwrap();
+    assert!(matches!(edge, BedEdge::Round { .. }));
+    let dir = tempfile::tempdir().unwrap();
+    let (mut model, copies) = boxes(
+        dir.path(),
+        &[
+            ([20.0, 20.0, 10.0], [90.0, 90.0, 0.0]),
+            ([20.0, 20.0, 10.0], [30.0, 30.0, 0.0]),
+            ([20.0, 20.0, 10.0], [28.0, 28.0, 0.0]),
+            ([20.0, 20.0, 10.0], [2.0, 2.0, 0.0]),
+        ],
+    );
+    let over: Vec<bool> = (copies.iter())
+        .map(|copy| model.over_the_curve(Some(&BED), &edge, *copy))
+        .collect();
+    // The third one's corner is 102 mm from the middle.
+    assert_eq!(over, [false, false, true, true]);
+    assert!(!model.overhangs(Some(&BED), copies[3]));
+    // Turned an eighth its side faces the edge and it fits.
+    let (scene, _) = model.in_scene(Some(&BED), copies[2]).unwrap();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let turned = Transform::translation([-38.0, -38.0, 0.0])
+        .then(&Transform {
+            rows: [
+                [half, half, 0.0],
+                [-half, half, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0; 3],
+            ],
+        })
+        .then(&Transform::translation([38.0, 38.0, 0.0]));
+    put(&mut model, copies[2], scene.then(&turned));
+    assert!(!model.over_the_curve(Some(&BED), &edge, copies[2]));
+    // Beside the bed's box it is on no plate and in nobody's way.
+    let (scene, _) = model.in_scene(Some(&BED), copies[3]).unwrap();
+    let away = Transform::translation([-60.0, 0.0, 0.0]);
+    put(&mut model, copies[3], scene.then(&away));
+    assert!(!model.over_the_curve(Some(&BED), &edge, copies[3]));
 }
 
 #[test]
