@@ -5459,6 +5459,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 }
             }
         }
+        // What a region in a mix has its walls and its sparse infill in, for
+        // what is flushed into it.
+        let mixes: BTreeMap<usize, Vec<(usize, usize)>> = (keys.iter().zip(&stages))
+            .filter_map(|(key, stage)| {
+                let own = regions.features(*key);
+                let innermost = stage.walls.wall_loops.saturating_sub(1);
+                let both = turns.both(own.wall, own.sparse, regions.home(*key), innermost)?;
+                Some((*key, both))
+            })
+            .collect();
         let rises = crate::features::part_out(
             &mut crate::features::Slots {
                 keys: &mut keys,
@@ -5632,6 +5642,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             surfaces_by,
             fills_by,
             rises,
+            mixes,
             shelter,
             contours,
             support_group: Vec::new(),
@@ -5697,6 +5708,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut surfaces_by,
         mut fills_by,
         rises,
+        mixes,
         shelter,
         mut contours,
         supports,
@@ -5981,6 +5993,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             &|slot, layer| {
                 (rises.get(&slot).and_then(|own| own.get(layer))).is_some_and(Option::is_some)
             },
+            &mixes,
         )?,
     };
     // The filaments `all` in the order the first layer takes them by their
@@ -9113,6 +9126,9 @@ pub(crate) struct ObjectStage {
     pub(crate) open: Vec<crate::open_outlines::Found>,
     /// What is laid in thinner layers, by slot (`crate::sublayers`).
     pub(crate) rises: crate::sublayers::Rises,
+    /// The filaments, from 0, of the walls and the sparse infill of a region
+    /// in a mix on each layer.
+    pub(crate) mixes: BTreeMap<usize, Vec<(usize, usize)>>,
     pub(crate) planes: Vec<f64>,
     pub(crate) heights: crate::layer_heights::LayerHeights,
     /// How each group's first layer was made.

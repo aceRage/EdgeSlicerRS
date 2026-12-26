@@ -209,6 +209,28 @@ impl<'a> Turns<'a> {
             .unwrap_or_else(|| self.mixed.at(filament, self.places[layer]))
     }
 
+    /// The filaments, from 0, that `wall` and `sparse` stand for on each layer
+    /// for what goes by the turns of a layer's filaments: both go with the
+    /// `innermost` wall (`resolve_grouped_or_mixed_1based`). None where neither
+    /// is a mix.
+    pub(crate) fn both(
+        &self,
+        wall: usize,
+        sparse: usize,
+        object: Option<usize>,
+        innermost: usize,
+    ) -> Option<Vec<(usize, usize)>> {
+        let at = |filament: usize, layer: usize| {
+            self.at_wall(filament, object, layer, innermost)
+                .saturating_sub(1)
+        };
+        (self.mixes(wall) || self.mixes(sparse)).then(|| {
+            (0..self.places.len())
+                .map(|layer| (at(wall, layer), at(sparse, layer)))
+                .collect()
+        })
+    }
+
     /// The filament of the wall `depth` walls in, or of a fill, which goes with
     /// the innermost wall.
     pub(crate) fn at_wall(

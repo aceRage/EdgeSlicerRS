@@ -1249,6 +1249,16 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             }
         }
     }
+    // On a layer several groups have a region on, as the first of them has it.
+    let mut mixes: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for key in stages.iter().flat_map(|stage| stage.mixes.keys()) {
+        let on = plate.iter().map(|(_, members)| {
+            (members.iter())
+                .find_map(|(group, index)| stages[*group].mixes.get(key)?.get(*index).copied())
+                .unwrap_or_default()
+        });
+        mixes.entry(*key).or_insert_with(|| on.collect());
+    }
     let mut surfaces_by: Vec<Vec<Vec<edge_infill::Surface>>> =
         vec![Vec::with_capacity(count); keys.len()];
     let mut fills_by: Vec<Vec<Vec<edge_extrusion::ExtrusionPath>>> =
@@ -1496,6 +1506,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         found: Vec::new(),
         open: Vec::new(),
         rises,
+        mixes,
         heights: shared_heights.unwrap_or_else(|| {
             crate::layer_heights::LayerHeights::tops(
                 first.heights.height_of(0),
