@@ -5753,6 +5753,26 @@ impl Writer<'_> {
                 && layer.filament != self.state.tool
                 && layer.wipe.is_some();
             if !layer.visits.is_empty() {
+                // Changed away from the tower, for a thinner layer, before a
+                // visit that changes nothing.
+                if layer.filament != self.state.tool
+                    && !layer.visits.iter().any(|visit| visit.tool_change)
+                {
+                    self.interface_fan(None)?;
+                    self.state.waits_at_tower = false;
+                    self.change_tool(
+                        layer.filament,
+                        index,
+                        layer.level(),
+                        cursor + offset,
+                        None,
+                        &[],
+                        None,
+                        low,
+                        None,
+                        offset == 0,
+                    )?;
+                }
                 for visit in layer.visits {
                     if visit.tool_change && layer.filament != self.state.tool {
                         self.interface_fan(None)?;

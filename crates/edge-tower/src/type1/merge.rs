@@ -217,12 +217,11 @@ impl Tower<'_> {
         (self.layers.get(self.first)).map_or(0.0, |layer| layer.z - layer.height)
     }
 
-    /// The filament in hand as a layer starts, once some change was made
-    /// (`loaded_filament`).
+    /// The filament in hand as the tower is come to on a layer, once some
+    /// change was made (`loaded_filament`).
     fn loaded(&self, layer: usize) -> Option<usize> {
-        (self.layers[..layer].iter().rev())
-            .find_map(|below| below.changes.last())
-            .map(|change| change.new)
+        let below = || (self.layers[..layer].iter().rev()).find_map(Layer::ends_with);
+        (self.layers.get(layer).and_then(|own| own.in_hand)).or_else(below)
     }
 
     /// The layers something is laid on (`collect_printed_steps`).
@@ -270,7 +269,7 @@ impl Tower<'_> {
         let mut in_hand = self.start_tool;
         let loaded: Vec<usize> = (self.layers.iter())
             .map(|layer| {
-                in_hand = layer.changes.last().map_or(in_hand, |change| change.new);
+                in_hand = layer.ends_with().unwrap_or(in_hand);
                 in_hand
             })
             .collect();
@@ -1026,9 +1025,7 @@ impl Tower<'_> {
         if printed.len() < 2 {
             return;
         }
-        let initial = (self.layers.iter())
-            .find_map(|layer| layer.changes.first())
-            .map(|change| change.old);
+        let initial = (self.layers.iter()).find_map(Layer::begins_with);
         let visitors: Vec<Vec<usize>> = (printed.iter())
             .map(|layer| {
                 let mut come = self.arrivals(*layer);
