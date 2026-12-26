@@ -966,6 +966,16 @@ pub(crate) struct Job<'a> {
 }
 
 impl Job<'_> {
+    /// Layers of air between a support's top and what it holds up: those of
+    /// `gap_above`, and one where a distance is asked for that is less than
+    /// half a layer (SupportMaterial.cpp `sync_gap_with_object_layer`), so
+    /// that nothing is welded on. With no distance asked for there is none;
+    /// the reference leaves a layer there too unless the top is dense.
+    pub fn air_above(&self) -> usize {
+        let least = usize::from(self.settings.top_z_distance > 0.0);
+        self.gap_above.max(least)
+    }
+
     pub fn height_of(&self, index: usize) -> f64 {
         if let Some(raft) = self.raft {
             raft.heights().nth(index).unwrap_or(self.layer_height)
@@ -1416,7 +1426,7 @@ fn normal(
     claims: &Claims,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let (slices, settings, layer_height) = (job.slices, job.settings, job.layer_height);
-    let (gap_above, gap_below) = (job.gap_above, job.gap_below);
+    let (gap_above, gap_below) = (job.air_above(), job.gap_below);
     let count = slices.len();
     let height_of = |index: usize| job.height_of(index);
     let flow = settings.flow(layer_height, false)?;

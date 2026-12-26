@@ -91,7 +91,7 @@ pub(crate) fn of(
                 // left as air. The reference looks at the topmost layer that any
                 // support has under it, which has none here where one beside it
                 // goes on higher.
-                let lowest = index.saturating_sub(job.gap_above + 1);
+                let lowest = index.saturating_sub(job.air_above() + 1);
                 let under = (covers.iter().take(index).skip(lowest))
                     .flatten()
                     .cloned()

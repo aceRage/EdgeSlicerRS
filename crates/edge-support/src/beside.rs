@@ -961,6 +961,10 @@ impl Stand<'_> {
             lines.extend((slice.lines.into_iter()).map(|points| line(points, 0)));
             covers.extend(slice.covers);
             if !covers.is_empty() {
+                // One with what they touch. The reference lists each by
+                // itself (Fins.cpp `emit_fin_slices`), and so pulls back on
+                // the way from a web to the wedge it is laid onto, though
+                // it never leaves the support.
                 let islands = &mut supports.islands[index];
                 covers.append(islands);
                 *islands = whole(covers)?;
