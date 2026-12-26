@@ -167,7 +167,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   yet. A G-code file, or a sliced file without a model in it, is opened
   there to be looked at the same way. "Compare Slices" sets two of the
   last slices, or files, against each other: settings, features, and each
-  layer line by line. "Slice plate" or "Slice all", or by itself a while after each
+  layer line by line. "Show Center of Mass" marks where each plate,
+  object and piece balances, of the model and of the print as far as it
+  has got. "Slice plate" or "Slice all", or by itself a while after each
   change ("Auto slice after changes"); and the print button: "Export
   G-code file", which writes the file the command line writes, or
   "Print", which sends those same bytes to the printer ("Upload" or

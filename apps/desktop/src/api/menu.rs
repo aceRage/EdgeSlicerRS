@@ -153,6 +153,7 @@ pub enum Check {
     Labels,
     Overhang,
     XRay,
+    CenterOfMass,
 }
 
 /// One entry.
@@ -254,7 +255,6 @@ const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has no
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
 const NO_REALISTIC: &str = "not yet: the scene has one way of shading";
-const NO_MASS: &str = "not yet: centres of mass are not worked out";
 const NO_MOBILE_HUB: &str = "not yet: there is no Mobile Hub";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
 const NO_COSTS: &str = "not yet: no prices or rates of your own are kept";
@@ -657,7 +657,7 @@ static VIEW: &[Node] = &[
         "Show the center of mass of each plate, object, separate part and support in Prepare and Preview. Click a marker for its weight, volume and moment of inertia.",
         When::Plater,
     )
-    .waits(NO_MASS)),
+    .check(Check::CenterOfMass)),
     Line,
     I(item(
         "view.compare",
@@ -1067,6 +1067,7 @@ pub struct PageState {
     pub labels: bool,
     pub overhang: bool,
     pub xray: bool,
+    pub center_of_mass: bool,
 }
 
 impl PageState {
@@ -1091,6 +1092,7 @@ impl PageState {
             labels: flag("labels"),
             overhang: flag("overhang"),
             xray: flag("xray"),
+            center_of_mass: flag("center_of_mass"),
         }
     }
 }
@@ -1159,6 +1161,7 @@ fn checked(check: Check, page: &PageState) -> bool {
         Check::Labels => page.labels,
         Check::Overhang => page.overhang,
         Check::XRay => page.xray,
+        Check::CenterOfMass => page.center_of_mass,
     }
 }
 

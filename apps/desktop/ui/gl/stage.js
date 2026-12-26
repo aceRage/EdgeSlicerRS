@@ -71,6 +71,7 @@
         autoPerspective: host.remembered.get('gl.auto_perspective') === '1',
         navigator: host.remembered.get('gl.navigator') !== '0',
         labels: host.remembered.get('gl.labels') === '1',
+        masses: host.remembered.get('gl.masses') === '1',
         // The G-code window, shown unless it was hidden (the reference
         // starts with it on, `show_gcode_window`).
         gcodeWindow: host.remembered.get('gl.gcode_window') !== '0',
@@ -104,6 +105,7 @@
       parent.append(this.tools);
       this.labels = el('div', { className: 'gl-labels' });
       parent.append(this.labels);
+      this.masses = new GL.Masses(this, parent);
       this.readout = el('div', { className: 'gl-readout overlay', hidden: true });
       parent.append(this.readout);
       this.loading = el('div', { className: 'gl-loading overlay', hidden: true });
@@ -163,6 +165,7 @@
         ...(this.model && this.model.tab === 'prepare' ? [
           [t('Show &Overhang').replace('&', ''), () => this.toggleOverhang(), { checked: this.overhang }],
           [t('X-Ray'), () => this.toggleXray(), { checked: this.xray }],
+          [t('Show Center of Mass'), () => this.setPref('masses', 'masses', !p.masses), { checked: p.masses }],
         ] : []),
       ];
     },
@@ -185,8 +188,13 @@
     // Not while a tool draws the objects its own way: painting, cutting,
     // the layer heights (GLCanvas3D.cpp `_is_xray_view_active`).
     xrayShown() {
+      return Boolean(this.xray) && this.surfaceFree();
+    },
+
+    // Whether no tool works on the objects' surface or draws them its own way.
+    surfaceFree() {
       const scene = this.scene;
-      return Boolean(this.xray) && !scene.painting && !scene.cutting && !scene.isolated && !scene.replacing && !(GL.vlh && GL.vlh.open);
+      return !scene.painting && !scene.cutting && !scene.isolated && !scene.replacing && !(GL.vlh && GL.vlh.open);
     },
 
     // Asked again after every edit and setting.
@@ -337,6 +345,7 @@
       mine.parts = new Set([...(mine.parts || [])].filter((id) => kept.has(id)));
       if (GL.edit) GL.edit.sceneChanged();
       this.wantOverhangs();
+      this.masses.changed();
       this.frame();
       await Promise.all([this.wantBed(data, turn), this.wantMeshes(data, turn, since, sent)]);
     },
@@ -1366,6 +1375,7 @@
       }
       this.navigator.update(this.camera);
       this.showLabels(frame);
+      this.masses.show(frame);
       mine.camera = this.camera.save();
       this.drawn = (this.drawn || 0) + 1;
     },

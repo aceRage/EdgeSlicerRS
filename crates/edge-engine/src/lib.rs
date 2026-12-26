@@ -55,6 +55,7 @@ mod layer_codes;
 mod layer_heights;
 mod layering;
 mod load;
+pub mod mass;
 mod missing_filaments;
 mod mixed;
 mod open_outlines;

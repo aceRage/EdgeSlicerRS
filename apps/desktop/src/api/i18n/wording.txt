@@ -17,6 +17,18 @@ Supported overhangs	GUI/GCodeViewer.cpp:4802
 Each layer's overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.	GUI/GCodeViewer.cpp:4804
 Unsupported overhangs	GUI/GCodeViewer.cpp:4807
 Overhang areas the support threshold flags that get no support on their layer: bridges, small overhangs removed, areas over the object with "On build plate only", blocked areas, or all of them when supports are off.	GUI/GCodeViewer.cpp:4809
+# Where the centres of mass are (gl/masses.js).
+Assembly center of mass	GUI/GLCanvas3D.cpp:1587
+Bounding box size	GUI/GLCanvas3D.cpp:1613
+Center in bounding box	GUI/GLCanvas3D.cpp:1612
+Finished print	GUI/GLCanvas3D.cpp:1595
+Moment of inertia	GUI/GLCanvas3D.cpp:1615
+Object center of mass	GUI/GLCanvas3D.cpp:1588
+Part center of mass	GUI/GLCanvas3D.cpp:1585
+Plate center of mass	GUI/GLCanvas3D.cpp:1584
+Printed up to layer %1%	GUI/GLCanvas3D.cpp:1595
+Support center of mass	GUI/GLCanvas3D.cpp:1586
+Weight	GUI/GLCanvas3D.cpp:1609
 # Two slices compared (compare.js).
 A	GUI/SliceCompare/SliceCompareFrame.cpp:357
 A:	GUI/SliceCompare/SliceCompareFrame.cpp:317
@@ -1786,7 +1798,6 @@ In use in this project
 not yet: 3D mice are not read
 not yet: Bambu Lab printers are not sent to
 not yet: STEP needs a CAD kernel, which the engine has not
-not yet: centres of mass are not worked out
 not yet: folders are not shown in the system's file manager
 not yet: models are not read from a ZIP archive
 not yet: no network test

@@ -215,7 +215,7 @@ does with each option.
 | Main toolbar: "Add" [Ctrl+I], "Add plate", "Auto orient all/selected objects" [Q], "Arrange all objects" [A] with its options, "Split to objects", "Split to parts", "Variable layer height", "Assembly View" | `GLCanvas3D::_init_main_toolbar` l.9274 | **added**: "Add", "Add plate", "Auto orient all/selected objects" [Q] and Shift+Q (section 13, "Auto orient": the reference's orienter, ported), "Arrange all objects" with its options (section 13, "Arrange": the reference's arranger, ported), "Split to objects", "Split to parts" and "Variable layer height" (section 13). **not yet**: the assembly view |
 | Gizmos: "Move" [M], "Rotate" [R], "Scale" [S], "Lay on face" [F], "Cut" [C], "Mesh Boolean" [B], "Support Painting" [L], "Seam painting" [P], "Paint-on fuzzy skin" [H], "Color Painting" [N], "Texture displacement", "Emboss" [T], "SVG", "Measure" [U], "Assemble" [Y], "Simplify", "Brim Ears" [E], "Sculpt", "Edit", "Fillet / chamfer (CAD)" | `Gizmos/GLGizmosManager.cpp::init` l.224 | **added**: "Move", "Rotate" and "Scale" with their number fields, and "Lay on face" [F] (section 13); "Support Painting" [L], "Seam painting" [P], "Paint-on fuzzy skin" [H] and "Color Painting" [N] (section 13, "The painting tools"); "Cut" [C]: "Planar" on a flat surface, "Pick face", a part given to the other side, "Dovetail", "Keep cut editable" / "Edit cut..." / "Copy cut to..." (section 13, "Cut"); "Mesh Boolean" [B] (section 13, "Mesh Boolean"); "Simplify", opened from the menus as the reference's is (section 13, "Simplify"). "Emboss" [T] (section 13, "Emboss (the Text tool)"). "Brim Ears" [E] (section 13, "Brim Ears"). "SVG", opened from the menus as the reference's is (section 13, "SVG"). "Measure" [U] and "Assemble" [Y] (section 13, "Measure and Assemble"); "Texture displacement" (section 13, the same name), "Edit" and "Sculpt" (section 13, the same names). **not yet**: "Cut"'s curved and drawn surfaces and connectors (section 13, "Cut"): each waits for the engine to do what it does. "Fillet / chamfer (CAD)" works on an exact CAD body with OpenCASCADE's own fillets; the engine has triangles only, whose edges "Edit" cuts and rounds |
 | Object list: plates, objects, parts, instances, layer ranges; columns "Name", printable, "Fila.", paint marks; the object, part and plate menus | `GUI_ObjectList.cpp`, `GUI_Factories.cpp` | **added**: plates, objects, parts and instances with "Name", printable and "Fila.", and the object's, the part's and the plate's menus (section 13); the mark of an item with settings of its own, "Layers" and its height ranges (eighteenth pass, section 13). **not yet**: the paint marks |
-| View options: "Realistic View", "X-Ray", "Center of Mass", "Show 3D Navigator", Ctrl+0..6 views | `GLCanvas3D.cpp` l.8297, View menu | **added**: the navigator and the views (section 9), "X-Ray" and "Show Overhang" (section 17, the View menu). **not yet**: "Realistic View", "Center of Mass", "Surface Collision" |
+| View options: "Realistic View", "X-Ray", "Center of Mass", "Show 3D Navigator", Ctrl+0..6 views | `GLCanvas3D.cpp` l.8297, View menu | **added**: the navigator and the views (section 9), "X-Ray" and "Show Overhang" (section 17, the View menu), "Center of Mass" (below). **not yet**: "Realistic View", "Surface Collision" |
 
 ### Plates
 
@@ -309,6 +309,24 @@ l.20680. Here `crates/edge-engine/src/compare.rs`, `src/api/compare.rs`,
 | The strip of layers beside it, a mark for each that is not the same or has no counterpart; a slider beside that | `LayerTickStrip` | **added** as one control: click, drag, wheel, arrow keys, Page Up and Down, Home, End |
 | "z=…", "Δt=… Δe=… overlap=…" and the marks; "Layer only in A", "Layer only in B", "Layer heights differ — showing coincident layers only; see Settings/Feature tabs" | `update_status_line` | **added** |
 | "Show Biggest Change" (also where it opens), "Side By Side" | `jump_to_biggest_change`, `draw_side_by_side` | **added** |
+
+### Center of Mass
+
+Read in full: GLCanvas3D.cpp l.1290–1650 (`CenterOfMass`), libslic3r
+`ConnectedBodies.cpp` (`solid_bodies`), GCodeProcessor.cpp l.6032–6100
+(`add_object_mass`) and GCode.cpp l.3400–3560 (which object a line is of);
+MainFrame.cpp l.4410. Here `crates/edge-engine/src/mass.rs`,
+`src/api/masses.rs`, `ui/gl/masses.js`.
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| "Show Center of Mass" in the View menu, for Prepare and Preview, off until turned on and remembered (`show_center_of_mass`) | MainFrame.cpp l.4413 | **added**, in the scene's View menu too; the page remembers it |
+| Prepare: a ball in quarters at the centre of mass of each plate, each copy, and each piece of an assembly that nothing joins to the rest; always seen, through what it lies in, each kind of its own size and colours | `model_markers`, `render` | **added** |
+| Each part weighs by its filament's density, 1.245 g/cm³ where it has none. An object of several parts, or with some cut out, is cut into 500 slabs: where parts overlap the later one prints | `model_markers`, `solid_bodies` | **added**. **differs**: while something is dragged the markers stay, and follow when it is let go; the C++ works them out on 100 slabs meanwhile |
+| Not shown while a tool works on the surface: painting, cutting and the like | `render` | **added** |
+| Preview: of the plate, with brim, raft and supports; of each copy's own lines; of what holds it up; of its pieces. The finished print faint, and full what is printed up to the top layer shown | `add_object_mass`, `render` | **added**. Of a G-code file opened, the plate alone |
+| Skirt, prime tower and custom G-code count for nothing, the brim for the plate alone | `add_object_mass` | **added** |
+| A marker pressed: "Plate center of mass", "Object …", "Assembly …", "Part …", "Support …", then "Finished print" or "Printed up to layer %1%", "Weight", "Volume", "Center in bounding box", "Bounding box size", "Moment of inertia" about the axes through the centre | `render_details` | **added**, on a card beside the marker |
 
 ### A G-code file
 
@@ -1414,7 +1432,7 @@ reference's own numbers; each is named in `scene.js` with where it is from.
 | "Show Labels" (Ctrl+E): each object's name over it, a thicker border when selected | GLCanvas3D.cpp l.1120 | **added**, as the page's own text. **differs**: placed by the object's top as it is seen. The C++ placed a label without dividing by depth, so it drifted (listed with the errors found); it divides since aceRage/EdgeSlicer#954. **not yet**: "Sequence#" |
 | "Show 3D Navigator": a cube that turns with the camera, "Front", "Back", "Top", "Bottom", "Left", "Right"; a click on a face goes to that view | `_render_3d_navigator` l.8189 (ImGuizmo) | **added**: a cube of the page's own with the six faces. **not yet**: its edges and corners, the axes' letters |
 | A round "Fit in all view" button beside it | l.8300 | **added** |
-| "View options": "X-Ray", "Realistic View", "Center of Mass"; wireframe; ambient occlusion and FXAA; shadows | l.8300–8445 | **not yet** |
+| "View options": "X-Ray", "Realistic View", "Center of Mass"; wireframe; ambient occlusion and FXAA; shadows | l.8300–8445 | "Center of Mass" **added** (section 3, "Center of Mass"); the rest **not yet** |
 | Contours where an object sinks under the bed: a white band of 0.5 mm on the bed round what is printed of it, drawn over everything while it is dragged | 3DScene.cpp `SinkingContours` l.156 | **added** (`scene.js` `drawSunk`), worked out in the page as the object goes down. **differs**: round each part's own triangles, so parts of one mesh that run into each other show their lines inside too |
 
 ## 10. Preview: the 3D view
@@ -5064,7 +5082,8 @@ its tooltip "not yet: …" saying what it waits for.
 | | "Show &Labels" | Ctrl+E | wired |
 | | "Show &Overhang" | | built; Prepare: what faces down enough for automatic supports turns half red on every object, by the object's own support type, threshold, layer height and outer wall (`overhang_angles`, the rule of "Support Painting"), and what lies on the bed light blue. In the scene's View menu too |
 | | "X-Ray" | | built; Prepare: every object seen through, a surface denser the more edge-on it is seen. In the scene's View menu too. Set aside while painting, cutting, Mesh Boolean, Simplify or the layer heights draw the object their own way |
-| | "Realistic View", "Show Center of Mass", "Show Surface Collision" | | off: each waits for the scene to draw it |
+| | "Show Center of Mass" | | built (`gl/masses.js`, section 3, "Center of Mass") |
+| | "Realistic View", "Show Surface Collision" | | off: each waits for the scene to draw it |
 | | "Compare Slices...", "Compare with Previous Slice" | | built (`compare.js`, section 3, "Compare Slices") |
 | | "Mobile Hub..." (macOS) | | off: there is no Mobile Hub |
 | Calibration | "Temperature" | | built (calibration pass, section 12, "Calibration prints"): on in Prepare; the dialog "Temperature calibration" |

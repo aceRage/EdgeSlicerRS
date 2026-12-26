@@ -63,6 +63,7 @@ const Menu = (() => {
       labels: Boolean(prefs.labels),
       overhang: Boolean(scene && scene.overhang),
       xray: Boolean(scene && scene.xray),
+      center_of_mass: Boolean(prefs.masses),
     };
   }
 
@@ -476,6 +477,11 @@ const Menu = (() => {
       case 'view.labels':
         if (!scene || !onPlater()) return false;
         scene.setPref('labels', 'labels', !scene.prefs.labels);
+        refresh(true);
+        return true;
+      case 'view.center_of_mass':
+        if (!scene || !onPlater()) return false;
+        scene.setPref('masses', 'masses', !scene.prefs.masses);
         refresh(true);
         return true;
       case 'view.overhang':

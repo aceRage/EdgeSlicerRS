@@ -19,11 +19,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use edge_config::Settings;
-use edge_engine::{Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Toolpath};
+use edge_engine::{
+    Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Toolpath, mass::Laid,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -217,6 +219,25 @@ pub(super) struct Paths {
     line_ends: Vec<usize>,
     /// Where the layers are, for what hangs over on them.
     places: edge_engine::Places,
+    /// What it weighs, once asked for.
+    masses: OnceLock<Result<Arc<Vec<Laid>>, String>>,
+}
+
+impl Paths {
+    /// What the print weighs, layer by layer, for its plate and all on it.
+    pub(super) fn masses(&self, shown: &Shown) -> Result<Arc<Vec<Laid>>, String> {
+        let made = || {
+            let (sliced, settings) = match shown {
+                Shown::Sliced(done) => (Some(&done.sliced), &done.sliced.settings),
+                Shown::File(printed) => (None, &printed.settings),
+            };
+            let path = edge_engine::read_toolpath(shown.gcode()?);
+            edge_engine::mass::of_print(sliced, &path, settings)
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        };
+        self.masses.get_or_init(made).clone()
+    }
 }
 
 /// The first four bytes of a stretch of moves' paces, and the size of one.
@@ -324,6 +345,7 @@ pub(super) fn paths_from(
     index["gcode_lines"] = json!(line_ends.len());
     Paths {
         places: path.places(),
+        masses: OnceLock::new(),
         index,
         records,
         paces,
@@ -545,7 +567,7 @@ impl Session {
     }
 
     /// A sliced plate as moves, worked out once.
-    fn paths(&self, shown: &Shown) -> Arc<Paths> {
+    pub(super) fn paths(&self, shown: &Shown) -> Arc<Paths> {
         let done = match shown {
             Shown::Sliced(done) => done,
             Shown::File(printed) => return printed.paths.clone(),
@@ -665,6 +687,26 @@ impl Session {
         Ok(self.scene_for(&stage))
     }
 
+    /// How far a bare model is moved in the scene, which has no place of its
+    /// own: to the middle of the bed, standing on it, where slicing puts it.
+    pub(super) fn settle(&self, stage: &Stage) -> [f64; 3] {
+        let bare = (stage.file.as_ref().map(|file| &file.model)).filter(|model| model.bare());
+        let bounds = (bare.and_then(|model| model.objects().first()))
+            .and_then(|object| self.mesh_of(object.shape()).bounds);
+        let Some((low, high)) = bounds else {
+            return [0.0; 3];
+        };
+        let middle = |axis: usize| f64::from(low[axis] + high[axis]) / 2.0;
+        match stage.printer.as_deref().and_then(bed_of) {
+            Some([x0, y0, x1, y1]) => [
+                (x0 + x1) / 2.0 - middle(0),
+                (y0 + y1) / 2.0 - middle(1),
+                -f64::from(low[2]),
+            ],
+            None => [0.0, 0.0, -f64::from(low[2])],
+        }
+    }
+
     /// The scene of a project as it stands.
     pub(super) fn scene_for(&self, stage: &Stage) -> Value {
         let printer = stage.printer.as_deref();
@@ -689,23 +731,7 @@ impl Session {
             .map(|object| self.mesh_of(object.shape()))
             .collect();
 
-        // A bare model has no place of its own: the middle of the bed,
-        // standing on it, which is where slicing puts it.
-        let bare = model.is_some_and(|model| model.bare());
-        let lone = meshes
-            .first()
-            .and_then(|object| object.bounds)
-            .filter(|_| bare);
-        let settle = match (lone, bed) {
-            (Some((low, high)), Some([x0, y0, x1, y1])) => [
-                (x0 + x1) / 2.0 - f64::from(low[0] + high[0]) / 2.0,
-                (y0 + y1) / 2.0 - f64::from(low[1] + high[1]) / 2.0,
-                -f64::from(low[2]),
-            ],
-            (Some((low, _)), None) => [0.0, 0.0, -f64::from(low[2])],
-            _ => [0.0; 3],
-        };
-
+        let settle = self.settle(stage);
         let mut placings: Vec<Value> = Vec::new();
         for (index, object) in objects.iter().enumerate() {
             for copy in object.copies() {
@@ -916,7 +942,7 @@ impl Session {
             // The project's own: an object's mesh is kept by the page under
             // this and the mesh's number.
             "key": format!("{}:m", stage.id),
-            "bare": bare,
+            "bare": model.is_some_and(|model| model.bare()),
             "bed": {
                 "box": bed,
                 "shape": printer.map(bed_shape).unwrap_or_default(),

@@ -32,6 +32,7 @@ mod gcode_file;
 mod gcode_pictures;
 mod image_fill;
 mod layout;
+mod masses;
 mod matching;
 mod max_flow;
 mod measure;
@@ -93,6 +94,8 @@ pub struct Session {
     scene: scene::Cache,
     /// The slices that can be set against each other.
     compared: Mutex<compare::Store>,
+    /// What the objects weigh, as it was last summed.
+    masses: Mutex<masses::Store>,
     /// The painting tool that is open, and what it keeps of each mesh.
     paint: paint::Cache,
     /// "Cut"'s curved previews: the copy's parts made ready for them, the
@@ -1287,6 +1290,7 @@ impl Session {
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
             scene: scene::Cache::default(),
             compared: Mutex::default(),
+            masses: Mutex::default(),
             paint: paint::Cache::default(),
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
@@ -1651,6 +1655,7 @@ impl Session {
             name if device::JSON.contains(&name) => self.device_json(name, args),
             name if scene::JSON.contains(&name) => self.scene_json(name, args),
             name if compare::JSON.contains(&name) => self.compare_json(name, args),
+            name if masses::JSON.contains(&name) => self.masses_call(name, args),
             name if paint::JSON.contains(&name) => self.paint_json(name, args),
             name if scene::BYTES.contains(&name) || compare::BYTES.contains(&name) => {
                 Err(format!("{name} answers in bytes, not in JSON"))

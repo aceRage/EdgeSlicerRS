@@ -224,3 +224,23 @@
   .gl-moves { left: 112px; right: 76px; }
   .gl-readout { right: 76px; }
 }
+
+/* "Show Center of Mass" (masses.js): a ball in quarters where each centre
+   is, seen through what it lies in, and a card with its figures. */
+.gl-masses { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.gl-masses button { position: absolute; width: var(--ball); height: var(--ball); padding: 0; border: 0; border-radius: 50%; background: none; transform: translate(-50%, -50%); pointer-events: auto; cursor: pointer; --ball: 18px; --one: var(--mass-plate); --other: var(--mass-light); }
+.gl-masses .object { --ball: 15px; --one: var(--mass-object); }
+.gl-masses .support { --ball: 13px; --one: var(--mass-support); --other: var(--mass-dark); }
+.gl-masses .piece { --ball: 12px; --one: var(--mass-piece); --other: var(--mass-yellow); }
+.gl-masses .finished { opacity: 0.45; }
+.gl-masses svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.gl-masses circle { fill: var(--other); }
+.gl-masses path { fill: var(--one); }
+.gl-masses .ring { fill: none; stroke: var(--mass-dark); stroke-width: 1.2; }
+.gl-masses [aria-expanded="true"] .ring { stroke: var(--accent); stroke-width: 3; }
+.gl-mass-card { position: absolute; z-index: 3; padding: var(--space-3); background: var(--surface-overlay); backdrop-filter: var(--overlay-blur); border: 1px solid var(--line-1); border-radius: var(--radius-m); font-size: var(--size-small); }
+.gl-mass-card header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.gl-mass-card p { margin: 0 0 var(--space-2); }
+.gl-mass-card dl { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); margin: 0; }
+.gl-mass-card dt { color: var(--text-2); }
+.gl-mass-card dd { margin: 0; font-family: var(--font-mono); white-space: nowrap; }

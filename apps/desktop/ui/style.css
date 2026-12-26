@@ -53,6 +53,15 @@
   --diff-b: #ff6b61;
   --diff-moved: #3fae6b;
   --diff-both: rgba(158, 164, 172, 0.42);
+  /* The markers of centres of mass (gl/masses.js), as the reference
+     colours them, in either theme. */
+  --mass-dark: #1a1a1a;
+  --mass-light: #fff;
+  --mass-plate: #1a1a1a;
+  --mass-object: #5a9bd4;
+  --mass-support: #009900;
+  --mass-piece: #b30000;
+  --mass-yellow: #ffff00;
 
   /* G-code as the G-code window shows it: a line's command (its words
      are --text-1, its comment and number --text-3). 9.6 : 1 on the

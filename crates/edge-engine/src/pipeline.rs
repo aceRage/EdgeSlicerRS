@@ -9852,6 +9852,11 @@ impl Sliced {
         self.heights.height_of(index)
     }
 
+    /// Each copy on the plate from above: its bounds and its middle.
+    pub(crate) fn copies_from_above(&self) -> &[(Point2, Point2, Point2)] {
+        &self.seams.frames
+    }
+
     /// The top of layer `index` above the bed, in mm.
     pub fn top_of(&self, index: usize) -> f64 {
         self.heights.top_of(index)
