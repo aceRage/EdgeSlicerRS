@@ -9,7 +9,7 @@ use std::sync::Arc;
 use edge_mesh::Mesh;
 use edge_mesh::selector::code;
 
-use super::lay::Laid;
+use super::lay::{Laid, apart};
 use super::params::{Faces, Params, Projection, Rgb};
 use super::png::Pixels;
 
@@ -185,7 +185,7 @@ pub(crate) fn solved(colours: &[Rgb], filaments: &[(usize, Rgb)]) -> Vec<usize> 
             *known.entry(colour.map(f32::to_bits)).or_insert_with(|| {
                 let mut best = (0, f32::INFINITY);
                 for (own, filament) in &palette {
-                    let off = less(*own, *colour).iter().map(|by| by * by).sum::<f32>();
+                    let off = apart(*colour, *own);
                     if off < best.1 {
                         best = (*filament, off);
                     }
