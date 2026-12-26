@@ -115,6 +115,17 @@ pub enum Warning {
     },
     /// The plate has no prime tower for each object, for what it is set to.
     NoOwnTowers(&'static str),
+    /// The brims of the objects `names` end where `nozzles`, from 0, reach.
+    BrimCut {
+        names: Vec<String>,
+        nozzles: Vec<usize>,
+    },
+    /// The skirt ends where `nozzles`, from 0, reach.
+    SkirtCut {
+        nozzles: Vec<usize>,
+    },
+    /// One skirt round everything is out of every nozzle's reach.
+    SkirtPerObject,
 }
 
 /// What of its motion a printer is asked too much of.
@@ -351,6 +362,28 @@ impl Warning {
             }
             Self::OwnTower { name, why } => why.said_in(name, tr),
             Self::NoOwnTowers(why) => tr(why),
+            // GCode.cpp `warn_cut_to_reach`: at most three names.
+            Self::BrimCut { names, nozzles } => {
+                let mut all = names[..names.len().min(3)].join(", ");
+                if names.len() > 3 {
+                    let more = (names.len() - 3).to_string();
+                    all += &fill(&tr(" and %1% more"), &[&more]);
+                }
+                let words = match nozzles[..] {
+                    [0] => "Brim of %1% shortened at the edge of the left nozzle's reach.",
+                    [_] => "Brim of %1% shortened at the edge of the right nozzle's reach.",
+                    _ => "Brim of %1% shortened at the edge of each nozzle's reach.",
+                };
+                fill(&tr(words), &[&all])
+            }
+            Self::SkirtCut { nozzles } => tr(match nozzles[..] {
+                [0] => "Skirt shortened at the edge of the left nozzle's reach.",
+                [_] => "Skirt shortened at the edge of the right nozzle's reach.",
+                _ => "Skirt shortened at the edge of each nozzle's reach.",
+            }),
+            Self::SkirtPerObject => {
+                tr("Skirt laid per object: no nozzle reaches around the whole plate.")
+            }
             // SeamPlacer.cpp `precise_seam_warning_message`.
             Self::PreciseSeam(found) => {
                 let said: Vec<String> = [

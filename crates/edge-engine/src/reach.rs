@@ -7,10 +7,9 @@
 //!
 //! On purpose not as the reference:
 //!
-//! - A filament is kept off a nozzle by the lines it lays, supports and
-//!   brims among them. The reference goes by the regions' outlines and by
-//!   all filaments a region names, laid there or not, and leaves supports,
-//!   brims and skirts out: it writes those where the nozzle cannot go.
+//! - A filament is kept off a nozzle by the lines it lays, supports among
+//!   them. The reference goes by the regions' outlines and by all filaments
+//!   a region names, laid there or not.
 //! - It refuses a plate where every nozzle is kept from some object of a
 //!   filament's by the object's whole outline; here by the filament's own
 //!   lines, so that a wide object whose left is in one filament and whose
@@ -18,10 +17,17 @@
 //! - The finished print is looked through once more
 //!   ([`Reach::check_plan`]), and refused where a line lies out of reach.
 
+//!
+//! Brims and skirts are held to a nozzle's reach as the reference has them
+//! since aceRage/EdgeSlicer#1665 (BrimSkirtReach.cpp): the filaments are
+//! grouped again for a brim no filament that may lay it reaches
+//! ([`Demand`]), a skirt is laid by a filament that reaches it
+//! (`crate::reach_skirts`), and what still sticks out is cut.
+
 use std::collections::BTreeSet;
 
 use edge_config::Settings;
-use edge_extrusion::{ExtrusionLoop, ExtrusionPath};
+use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_geom::{Point2, unscaled};
 
 use crate::Failure;
@@ -43,30 +49,77 @@ pub(crate) struct Reach {
     heights: Vec<f64>,
 }
 
-/// For each extruder the filaments (from 0) kept off it.
+/// How far the middle of a line of a skirt or brim may lie outside what its
+/// nozzle reaches, in mm (BrimSkirtReach.hpp `BRIM_SKIRT_REACH_TOLERANCE`).
+const AROUND_SLACK: f64 = 0.1;
+
+/// What an automatic grouping goes by of where nozzles reach.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Barred {
-    /// Those that print there what cannot be laid otherwise.
+    /// For each extruder the filaments (from 0) kept off it: those that
+    /// print there what cannot be laid otherwise.
     pub lines: Vec<BTreeSet<i32>>,
-    /// Those that would lay a brim there: kept off where that leaves the
-    /// filament a nozzle.
-    pub brims: Vec<BTreeSet<i32>>,
+    /// The brims not every nozzle reaches.
+    pub demands: Vec<Demand>,
 }
 
-impl Barred {
-    /// Adds the brims' to `sets`, but for a filament another nozzle does
-    /// not take: its brim is no reason to refuse it.
-    pub(crate) fn with_brims(&self, sets: &mut [BTreeSet<i32>]) {
-        for (extruder, own) in self.brims.iter().enumerate() {
-            for filament in own {
-                let elsewhere = (sets.iter().enumerate())
-                    .any(|(other, set)| other != extruder && set.contains(filament));
-                if !elsewhere && let Some(set) = sets.get_mut(extruder) {
-                    set.insert(*filament);
-                }
-            }
-        }
+/// What one copy's brim asks of the grouping: a filament that may lay it on
+/// a nozzle that reaches all of it (BrimSkirtReach.hpp `ReachDemand`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Demand {
+    /// Per nozzle: whether it reaches all of it.
+    pub reached_by: Vec<bool>,
+    /// The filaments (from 0) the object itself prints on the first layer,
+    /// or the one chosen for its brim.
+    pub own: BTreeSet<i32>,
+    /// Every filament that may turn out to lay it. Never too few: the brim
+    /// counts as out of reach only when none of these is on a nozzle that
+    /// reaches it.
+    pub may_lay: BTreeSet<i32>,
+}
+
+impl Demand {
+    /// Whether the grouping `map`, each filament's extruder from 1, has one
+    /// of them where the brim is reached (`ReachDemand::met`).
+    pub(crate) fn met(&self, map: &[i32]) -> bool {
+        self.may_lay.iter().any(|filament| {
+            let on = map.get(*filament as usize).map_or(-1, |on| on - 1);
+            (usize::try_from(on).ok())
+                .and_then(|on| self.reached_by.get(on).copied())
+                .unwrap_or(true)
+        })
     }
+}
+
+/// For each of two nozzles the filaments (from 0) to keep off it, over
+/// `hard`, those that cannot be there at all, for the brims in `demands`
+/// (ToolOrdering.cpp `steer_grouping_to_reach`): a brim's own filaments are
+/// wished off the nozzle that does not reach it. A filament wished off both
+/// stays free: of its brims one is cut whichever nozzle it is on.
+pub(crate) fn kept_off_for(
+    demands: &[Demand],
+    hard: &[BTreeSet<i32>],
+) -> Option<Vec<BTreeSet<i32>>> {
+    let mut limits = hard.to_vec();
+    let mut wishes = vec![BTreeSet::new(); 2];
+    if limits.len() != 2 {
+        return None;
+    }
+    for demand in demands {
+        let [left, right] = demand.reached_by[..] else {
+            continue;
+        };
+        if left == right {
+            continue;
+        }
+        let off = usize::from(left);
+        let free = |filament: &&i32| !hard[1 - off].contains(*filament);
+        wishes[off].extend(demand.own.iter().filter(free));
+    }
+    for off in 0..2 {
+        limits[off].extend(wishes[off].difference(&wishes[1 - off]));
+    }
+    Some(limits)
 }
 
 /// Some lines of one filament on one layer.
@@ -260,6 +313,70 @@ impl Reach {
         (self.areas.get(extruder)).is_none_or(|area| {
             points.all(|p| inside(area, [unscaled(p.x), unscaled(p.y)], ROUNDING - half))
         })
+    }
+
+    /// Whether the middle of a line of a skirt or brim through `points`
+    /// stays where `extruder` (from 0) reaches (BrimSkirtReach.cpp
+    /// `NozzleReach::reaches`).
+    pub(crate) fn comes_to(&self, extruder: usize, points: &[Point2]) -> bool {
+        self.holds(extruder, points.iter().copied(), -AROUND_SLACK)
+    }
+
+    /// How many nozzles there are to tell apart.
+    pub(crate) fn nozzles(&self) -> usize {
+        self.areas.len()
+    }
+
+    /// Whether every nozzle does.
+    pub(crate) fn all_come_to(&self, points: &[Point2]) -> bool {
+        (0..self.areas.len()).all(|extruder| self.comes_to(extruder, points))
+    }
+
+    /// What of a region 1 m round the origin `extruder` does not reach.
+    pub(crate) fn beyond(&self, extruder: usize) -> Result<Vec<edge_geom::ExPolygon>, Failure> {
+        let own = self.area(extruder)?;
+        let far = whole([-1000.0, -1000.0, 1000.0, 1000.0]);
+        Ok(edge_clip::difference(&far, &own)?)
+    }
+
+    /// `line` as far as `extruder` reaches it with its edge, `width` mm
+    /// wide: what is left of it, piece by piece the way it goes
+    /// (BrimSkirtReach.cpp `cut_line_to_area`). A loop is given with its
+    /// first point again at its end, which is no end of a piece where the
+    /// nozzle reaches it.
+    pub(crate) fn cut(&self, extruder: usize, line: &[Point2], width: f64) -> Vec<Vec<Point2>> {
+        let Some(area) = self.areas.get(extruder) else {
+            return vec![line.to_vec()];
+        };
+        let mut left: Vec<Vec<Point2>> = Vec::new();
+        for ends in line.windows(2) {
+            let Some([from, to]) = within(area, ends, width / 2.0) else {
+                continue;
+            };
+            match left.last_mut() {
+                Some(piece) if piece.last() == Some(&from) => piece.push(to),
+                _ => left.push(vec![from, to]),
+            }
+        }
+        if left.len() > 1
+            && line.first() == line.last()
+            && left[0].first() == line.first()
+            && left.last().and_then(|piece| piece.last()) == line.last()
+            && let Some(mut last) = left.pop()
+        {
+            last.extend(left[0].drain(1..));
+            left[0] = last;
+        }
+        left
+    }
+
+    /// What `extruder` reaches.
+    fn area(&self, extruder: usize) -> Result<Vec<edge_geom::ExPolygon>, Failure> {
+        Ok(self
+            .regions()?
+            .into_iter()
+            .nth(extruder)
+            .unwrap_or_default())
     }
 
     /// Whether it prints as high as `top` mm.
@@ -464,15 +581,21 @@ impl Reach {
         for layer in plan {
             let extruder = nozzle(layer.filament);
             let on = |points: &[Point2]| self.holds(extruder, points.iter().copied(), 0.0);
+            // Skirt and brim, and what is left of them where they were cut.
+            let around = |points: &[Point2]| self.comes_to(extruder, points);
+            let held = |path: &ExtrusionPath| match path.role {
+                Role::Skirt | Role::Brim => around(&path.points),
+                _ => on(&path.points),
+            };
             let what = if !self.as_high(extruder, layer.z) {
                 "what it prints on the highest layers"
             } else if !(layer.loops.iter()).all(|line| on(&line.polygon.points))
                 || !layer.paths.iter().all(|path| on(&path.points))
             {
                 "some of what it prints"
-            } else if !layer.support.iter().all(|path| on(&path.points)) {
+            } else if !layer.support.iter().all(held) {
                 "a support it prints"
-            } else if !(layer.around.iter()).all(|line| on(&line.polygon.points)) {
+            } else if !(layer.around.iter()).all(|line| around(&line.polygon.points)) {
                 "the skirt or brim it prints (which can be turned off)"
             } else if !(layer.tower.iter()).all(|path| on(&path.points)) {
                 "the prime tower"
@@ -538,6 +661,43 @@ impl Reach {
         )
         .into()
     }
+}
+
+/// The part of a step from one of `ends` to the other that lies `in_by` mm
+/// or more inside the convex polygon `area`, if there is one.
+fn within(area: &[[f64; 2]], ends: &[Point2], in_by: f64) -> Option<[Point2; 2]> {
+    let [from, to] = [ends[0], ends[1]].map(|p| [unscaled(p.x), unscaled(p.y)]);
+    // How far along the step it comes in, and where it goes out.
+    let (mut begins, mut stops) = (0.0f64, 1.0f64);
+    let middle = (area.iter()).fold([0.0; 2], |[x, y], p| [x + p[0], y + p[1]]);
+    let middle = middle.map(|sum| sum / area.len() as f64);
+    for (a, b) in area.iter().zip(area.iter().cycle().skip(1)) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length = dx.hypot(dy);
+        if length == 0.0 {
+            continue;
+        }
+        let depth = |p: [f64; 2]| (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+        let turning = depth(middle).signum();
+        let (near, far) = (depth(from) * turning - in_by, depth(to) * turning - in_by);
+        if near < 0.0 && far < 0.0 {
+            return None;
+        }
+        if near < 0.0 {
+            begins = begins.max(near / (near - far));
+        } else if far < 0.0 {
+            stops = stops.min(near / (near - far));
+        }
+    }
+    let at = |along: f64| {
+        let along = |a: f64, b: f64| a + (b - a) * along;
+        Point2::from_mm(along(from[0], to[0]), along(from[1], to[1]))
+    };
+    let part = [
+        if begins > 0.0 { at(begins) } else { ends[0] },
+        if stops < 1.0 { at(stops) } else { ends[1] },
+    ];
+    (begins < stops && part[0] != part[1]).then_some(part)
 }
 
 /// Whether `p` lies in the convex polygon `area` (either winding) or
@@ -749,18 +909,75 @@ mod tests {
         );
     }
 
+    /// Filaments 1 and 2 (0 and 1) each with a brim only the left nozzle
+    /// reaches.
     #[test]
-    fn a_brim_gives_way_to_what_the_filament_prints() {
-        let barred = Barred {
-            lines: sets(&[0], &[]),
-            brims: sets(&[1], &[0, 1]),
+    fn a_brim_keeps_its_filaments_off_the_nozzle_that_does_not_reach_it() {
+        let demand = |reached: [bool; 2], own: &[i32], may_lay: &[i32]| Demand {
+            reached_by: reached.to_vec(),
+            own: own.iter().copied().collect(),
+            may_lay: may_lay.iter().copied().collect(),
         };
-        // Filament 1 prints where the left nozzle does not reach, so its
-        // brim does not keep it off the right one too; of filament 2's two
-        // brims the first counts.
-        let mut own = barred.lines.clone();
-        barred.with_brims(&mut own);
-        assert_eq!(own, sets(&[0, 1], &[]));
+        let left = demand([true, false], &[0], &[0, 1]);
+        assert!(left.met(&[1, 2]));
+        assert!(left.met(&[2, 1]));
+        assert!(!left.met(&[2, 2]));
+        // One no nozzle is told for is not known to be out of reach.
+        assert!(left.met(&[2]));
+        let free = sets(&[], &[]);
+        assert_eq!(
+            kept_off_for(std::slice::from_ref(&left), &free),
+            Some(sets(&[], &[0]))
+        );
+        // Not where the filament cannot be on the left one, nor for brims at
+        // both ends of the plate.
+        assert_eq!(
+            kept_off_for(std::slice::from_ref(&left), &sets(&[0], &[])),
+            Some(sets(&[0], &[]))
+        );
+        let right = demand([false, true], &[0, 1], &[0, 1]);
+        assert_eq!(kept_off_for(&[left, right], &free), Some(sets(&[1], &[])));
+        let neither = demand([false, false], &[0], &[0]);
+        assert_eq!(kept_off_for(&[neither], &free), Some(free));
+    }
+
+    /// The left nozzle reaches to X = 325 mm: a line's middle may lie 0.1
+    /// mm beyond, and one that is cut ends half its width before.
+    #[test]
+    fn a_skirt_is_cut_where_its_nozzle_stops() {
+        let reach = h2d();
+        let points = |of: &[[f64; 2]]| -> Vec<Point2> {
+            of.iter().map(|[x, y]| Point2::from_mm(*x, *y)).collect()
+        };
+        assert!(reach.comes_to(0, &points(&[[325.09, 10.0], [100.0, 10.0]])));
+        assert!(!reach.comes_to(0, &points(&[[325.2, 10.0], [100.0, 10.0]])));
+        // A loop round the edge: one piece, through its first point.
+        let round = points(&[
+            [300.0, 50.0],
+            [340.0, 50.0],
+            [340.0, 100.0],
+            [300.0, 100.0],
+            [300.0, 50.0],
+        ]);
+        assert_eq!(
+            reach.cut(0, &round, 0.5),
+            [points(&[
+                [324.75, 100.0],
+                [300.0, 100.0],
+                [300.0, 50.0],
+                [324.75, 50.0]
+            ])]
+        );
+        // The right one reaches all of it.
+        assert_eq!(reach.cut(1, &round, 0.5), std::slice::from_ref(&round));
+        // In and out again: two pieces.
+        let twice = points(&[[330.0, 50.0], [300.0, 60.0], [330.0, 70.0], [300.0, 80.0]]);
+        assert_eq!(reach.cut(0, &twice, 0.0).len(), 2);
+        assert!(
+            reach
+                .cut(0, &points(&[[330.0, 0.0], [340.0, 9.0]]), 0.5)
+                .is_empty()
+        );
     }
 
     #[test]

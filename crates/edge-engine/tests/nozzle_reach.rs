@@ -60,6 +60,11 @@ fn blocks(dir: &Path, blocks: &[Block]) -> Model {
 }
 
 fn sliced(model: &Model, filaments: usize, set: &str) -> Result<String, String> {
+    said(model, filaments, set).map(|(text, _)| text)
+}
+
+/// The file, and what is said of the plate.
+fn said(model: &Model, filaments: usize, set: &str) -> Result<(String, Vec<String>), String> {
     let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let chosen = Chosen {
@@ -85,7 +90,10 @@ fn sliced(model: &Model, filaments: usize, set: &str) -> Result<String, String> 
     let written = sliced
         .gcode("2001-01-01 at 00:00:00")
         .map_err(|error| error.to_string())?;
-    Ok(String::from_utf8(written.text).unwrap())
+    let told = (sliced.warnings.iter())
+        .map(|warning| warning.said_in(&str::to_owned))
+        .collect();
+    Ok((String::from_utf8(written.text).unwrap(), told))
 }
 
 /// Each filament's nozzle by the file, and how far across the bed it
@@ -110,7 +118,7 @@ fn read(text: &str) -> Read {
         map,
     };
     let (mut tool, mut at, mut changing, mut printing) = (0, [0.0_f64; 3], false, false);
-    let (mut tower, mut moves) = (false, 0);
+    let (mut tower, mut moves, mut changed) = (false, 0, false);
     for line in text.lines() {
         printing |= line.starts_with("; CHANGE_LAYER");
         if line.starts_with("; MACHINE_END_GCODE_START") {
@@ -119,8 +127,9 @@ fn read(text: &str) -> Read {
         if let Some(feature) = line.strip_prefix("; FEATURE: ") {
             tower = feature.contains("ower");
         }
+        // The change's own code ends with the first move across the bed.
         changing |= line.starts_with("M620 S");
-        changing &= !line.starts_with("M621 S");
+        changed |= line.starts_with("M621 S");
         let mut words = line.split(';').next().unwrap().split_whitespace();
         let Some(command) = words.next() else {
             continue;
@@ -132,6 +141,9 @@ fn read(text: &str) -> Read {
         }
         if !["G0", "G1", "G2", "G3"].contains(&command) {
             continue;
+        }
+        if changed && line.contains(" X") {
+            (changing, changed) = (false, false);
         }
         let (mut goes, mut lays) = (false, false);
         for word in words {
@@ -248,25 +260,128 @@ fn a_brim_keeps_its_filament_off_the_nozzle_it_would_lead_out_of_reach() {
     assert_eq!(map(r#"{"brim_type": "no_brim"}"#)[0], 2);
     let brim = r#"{"brim_type": "outer_only", "brim_width": "8"}"#;
     assert_eq!(map(brim)[0], 1);
-    // On a map set by hand it is refused, not laid.
+    // On a map set by hand it ends where the right nozzle does.
     let by_hand = r#"{"brim_type": "outer_only", "brim_width": "8",
         "filament_map_mode": "Manual", "filament_map": ["2"]}"#;
-    let said = sliced(&model, 1, by_hand).unwrap_err();
+    let (text, told) = said(&model, 1, by_hand).unwrap();
+    let across = lines_of(&text, "Brim")[&1];
+    assert!((25.2..25.3).contains(&across[0]), "{across:?}");
+    assert!(across[1] > 51.0, "{across:?}");
+    let cut = "Brim of blocks.stl shortened at the edge of the right nozzle's reach.";
+    assert!(told.iter().any(|own| own == cut), "{told:?}");
+}
+
+/// A brim shared out by the nearest wall has the map made for its own
+/// object's filament.
+#[test]
+fn a_brim_by_the_nearest_wall_has_its_filament_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = ([28.0, 150.0, 0.0], [44.0, 166.0, 1.0], 1);
+    let right = ([306.0, 150.0, 0.0], [322.0, 166.0, 1.0], 2);
+    let mut model = blocks(dir.path(), &[left, right]);
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let set = r#"{"brim_type": "outer_only", "brim_width": "8",
+        "brim_filament_source": "nearest_wall"}"#;
+    let (text, told) = said(&model, 2, set).unwrap();
+    let across = lines_of(&text, "Brim");
+    assert!(across[&1][0] < 24.0 && across[&2][1] > 326.0, "{across:?}");
+    assert!(!told.iter().any(|own| own.starts_with("Brim")), "{told:?}");
+}
+
+/// How far across the bed each filament (from 1) lays the lines of a
+/// `feature`. Moves are checked against the nozzles' reach.
+fn lines_of(text: &str, feature: &str) -> std::collections::BTreeMap<usize, [f64; 2]> {
+    read(text);
+    let mut across = std::collections::BTreeMap::new();
+    let (mut tool, mut x, mut on) = (0, 0.0, false);
+    for line in text.lines() {
+        if let Some(own) = line.strip_prefix('T')
+            && let Some(own) = own.split(' ').next().and_then(|own| own.parse().ok())
+            && own < 16
+        {
+            tool = own;
+        } else if let Some(own) = line.strip_prefix("; FEATURE: ") {
+            on = own == feature;
+        } else if ["G1 ", "G2 ", "G3 "].iter().any(|g| line.starts_with(g)) {
+            let word = |name: char| -> Option<f64> {
+                let mut words = line.split(';').next()?.split(' ');
+                words.find_map(|word| word.strip_prefix(name)?.parse().ok())
+            };
+            let from = x;
+            x = word('X').unwrap_or(x);
+            if on && word('E').is_some_and(|e| e > 0.0) && word('X').is_some() {
+                let own: &mut [f64; 2] = across.entry(tool + 1).or_insert([x; 2]);
+                *own = [own[0].min(from).min(x), own[1].max(from).max(x)];
+            }
+        }
+    }
+    across
+}
+
+/// Of one object with a filament at each edge, one skirt no nozzle reaches
+/// round: it is cut where the nozzle that lays it stops, all the way up.
+#[test]
+fn a_skirt_no_nozzle_can_lay_is_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), &[LEFT, of(RIGHT, 2)]);
+    let set = r#"{"skirt_loops": "2", "skirt_height": "3", "brim_type": "no_brim",
+        "enable_prime_tower": "0"}"#;
+    let (text, told) = said(&model, 2, set).unwrap();
+    let across = lines_of(&text, "Skirt");
+    // The first layer in filament 1, the next in the one it begins with, on
+    // nothing but what is below it.
+    assert!(across[&1][0] < 4.0, "{across:?}");
+    assert!((324.7..324.8).contains(&across[&1][1]), "{across:?}");
+    assert!((25.2..25.3).contains(&across[&2][0]), "{across:?}");
+    assert!((324.7..324.8).contains(&across[&2][1]), "{across:?}");
+    let cut = "Skirt shortened at the edge of each nozzle's reach.";
+    assert!(told.iter().any(|own| own == cut), "{told:?}");
+}
+
+/// Of two objects, one at each edge, each has a skirt of its own instead,
+/// laid by its own filament and nozzle.
+#[test]
+fn a_skirt_out_of_reach_goes_round_each_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = blocks(dir.path(), &[LEFT, of(RIGHT, 2)]);
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let set = r#"{"skirt_loops": "2", "skirt_height": "3", "brim_type": "no_brim",
+        "enable_prime_tower": "0"}"#;
+    let (text, told) = said(&model, 2, set).unwrap();
+    let across = lines_of(&text, "Skirt");
+    assert!(across[&1][0] < 4.0 && across[&1][1] < 30.0, "{across:?}");
+    assert!(across[&2][0] > 320.0 && across[&2][1] > 346.0, "{across:?}");
+    let split = "Skirt laid per object: no nozzle reaches around the whole plate.";
+    assert!(told.iter().any(|own| own == split), "{told:?}");
+    // With one object after another the clearance was checked without them.
+    let by_object = r#"{"skirt_loops": "2", "skirt_height": "1", "brim_type": "no_brim",
+        "enable_prime_tower": "0", "print_sequence": "by object"}"#;
+    let (text, told) = said(&model, 2, by_object).unwrap();
+    assert_eq!(lines_of(&text, "Skirt").len(), 1);
     assert!(
-        said.contains("the skirt or brim it prints (which can be turned off) is outside"),
-        "{said}"
+        told.iter().any(|own| own.starts_with("Skirt shortened")),
+        "{told:?}"
     );
 }
 
+/// A skirt round everything is laid by the filament whose nozzle reaches
+/// it, though the other one starts the layer.
 #[test]
-fn a_skirt_no_nozzle_can_lay_is_refused() {
+fn a_skirt_is_laid_by_the_nozzle_that_reaches_it() {
     let dir = tempfile::tempdir().unwrap();
-    let model = blocks(dir.path(), &[LEFT, of(RIGHT, 2)]);
-    let said = sliced(&model, 2, r#"{"skirt_loops": "1", "skirt_height": "1"}"#).unwrap_err();
-    assert!(
-        said.contains("the skirt or brim it prints (which can be turned off) is outside"),
-        "{said}"
-    );
+    // Filament 1 at the left, 2 in the middle: only the left nozzle.
+    for (left, middle) in [(1, 2), (2, 1)] {
+        let model = blocks(dir.path(), &[of(LEFT, left), of(MIDDLE, middle)]);
+        let set = r#"{"skirt_loops": "2", "skirt_height": "3", "brim_type": "no_brim",
+            "enable_prime_tower": "0"}"#;
+        let (text, told) = said(&model, 2, set).unwrap();
+        let across = lines_of(&text, "Skirt");
+        assert_eq!(across.keys().copied().collect::<Vec<_>>(), [left]);
+        assert!(across[&left][0] < 4.0 && across[&left][1] > 116.0);
+        assert!(!told.iter().any(|own| own.starts_with("Skirt")), "{told:?}");
+    }
 }
 
 #[test]

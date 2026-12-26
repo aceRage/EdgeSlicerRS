@@ -63,6 +63,7 @@ impl Sliced {
                 closed: true,
                 points: wall.polygon.points.clone(),
             }));
+            strokes.extend((self.cut_skirts.get(at)).into_iter().flatten().map(open));
             strokes.extend(
                 self.supports_in(at)
                     .chain(match entry.flushes {
