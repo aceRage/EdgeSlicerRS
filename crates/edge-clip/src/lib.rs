@@ -101,8 +101,8 @@ pub fn intersection(a: &[ExPolygon], b: &[ExPolygon]) -> Result<Vec<ExPolygon>, 
     boolean(ClipType::Intersection, rings(a), rings(b))
 }
 
-/// [`difference`] with `clip` first cut down to the box round `subject`
-/// grown by `margin`, which gives the same regions inside that box and is
+/// [`difference`] with what of `clip` is far from the box round `subject`
+/// grown by `margin` left out first, which gives the same regions and is
 /// much quicker when `clip` is large and `subject` small (the reference's
 /// `diff_clipped`).
 pub fn difference_near(
@@ -122,8 +122,8 @@ pub fn difference_near(
     Ok(regions_of(&tree))
 }
 
-/// [`intersection`] with `b` cut down to the box round `a` grown by
-/// `margin` (the reference's `intersection_clipped`).
+/// [`intersection`] without what of `b` is far from the box round `a` grown
+/// by `margin` (the reference's `intersection_clipped`).
 pub fn intersection_near(
     a: &[ExPolygon],
     b: &[ExPolygon],
@@ -309,29 +309,45 @@ pub fn within(
     Ok(kept)
 }
 
-/// The rings of the regions that reach into `window`, cut to it; a region
-/// wholly inside is taken as it is.
+/// The rings of the regions without the points far from `window`: a point is
+/// left out where it and both its neighbours lie beyond the same side. What
+/// is left winds round everything in the window as the whole ring does, and
+/// its lines there are the ring's own. Cut to the window they would end in
+/// points rounded to it, and cross other lines a unit elsewhere (the
+/// reference's `clip_clipper_polygon_with_subject_bbox`).
 fn near(regions: &[ExPolygon], window: &Rect64) -> Paths64 {
+    let beyond = |p: &Point2| {
+        u8::from(p.x < window.left)
+            | u8::from(p.x > window.right) << 1
+            | u8::from(p.y < window.top) << 2
+            | u8::from(p.y > window.bottom) << 3
+    };
     let mut out = Paths64::new();
-    for region in regions {
-        let points = &region.contour.points;
-        let Some(first) = points.first() else {
+    for ring in rings(regions) {
+        let points = &ring.points;
+        let ([first, .., last], true) = (points.as_slice(), points.len() > 2) else {
             continue;
         };
-        let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
-        for p in points {
-            (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+        let mut kept = Path64::new();
+        // The side of the last point kept, not of the one just before.
+        let mut before = beyond(last);
+        let mut this = beyond(first);
+        for (at, p) in points.iter().enumerate() {
+            let next = match points.get(at + 1) {
+                Some(next) => beyond(next),
+                None => match kept.first() {
+                    Some(p) => beyond(&Point2 { x: p.x, y: p.y }),
+                    None => break,
+                },
+            };
+            if this == 0 || before & this & next == 0 {
+                kept.push(Point64::new(p.x, p.y));
+                before = this;
+            }
+            this = next;
         }
-        if x0 > window.right || x1 < window.left || y0 > window.bottom || y1 < window.top {
-            continue;
-        }
-        let inside =
-            x0 >= window.left && x1 <= window.right && y0 >= window.top && y1 <= window.bottom;
-        let rings = paths(region.rings());
-        if inside {
-            out.extend(rings);
-        } else {
-            out.extend(rect_clip(window, &rings));
+        if !kept.is_empty() {
+            out.push(kept);
         }
     }
     out
@@ -1284,6 +1300,39 @@ mod tests {
             let near = intersection_near(&small, &frame, 10).unwrap();
             let full = intersection(&small, &frame).unwrap();
             assert!((area(&near) - area(&full)).abs() < 1e-9, "{x} {y}");
+        }
+    }
+
+    /// Leaving out what is far away moves no line, so not one crossing
+    /// lies elsewhere. Cut to the box, the large shape's sides ended on it
+    /// in rounded points, and 60 of these squares came out a unit off.
+    #[test]
+    fn a_clipped_difference_is_the_difference_to_the_unit() {
+        let point = |(x, y): (Coord, Coord)| Point2 { x, y };
+        let region = |points: &[(Coord, Coord)]| ExPolygon {
+            contour: Polygon {
+                points: points.iter().copied().map(point).collect(),
+            },
+            holes: Vec::new(),
+        };
+        let large = [region(&[
+            (-31_000_003, -20_000_017),
+            (40_000_019, -13_000_001),
+            (23_000_029, 37_000_011),
+        ])];
+        for i in 0..100 {
+            // Along the side from the first corner to the second.
+            let (x, y) = (-28_000_000 + i * 650_007, -19_700_000 + i * 64_091);
+            let small = [region(&[
+                (x, y - 300_001),
+                (x + 401_003, y - 20_011),
+                (x + 90_001, y + 380_007),
+                (x - 310_009, y + 99_991),
+            ])];
+            let near = difference_near(&small, &large, 100).unwrap();
+            assert_eq!(near, difference(&small, &large).unwrap(), "{i}");
+            let near = intersection_near(&small, &large, 100).unwrap();
+            assert_eq!(near, intersection(&small, &large).unwrap(), "{i}");
         }
     }
 
