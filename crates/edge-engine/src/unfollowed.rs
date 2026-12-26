@@ -265,6 +265,26 @@ fn scripts_note(settings: &Settings) -> Option<String> {
     ))
 }
 
+/// The nozzles of a rack and what the filaments are put on of them.
+const RACKS: [&str; 4] = [
+    "extruder_rack_nozzle_diameter",
+    "extruder_rack_nozzle_override",
+    "filament_rack_nozzle_diameter",
+    "filament_rack_nozzle_slot",
+];
+
+/// `crate::pipeline::groups_onto_nozzles`, without leaving a mark of having
+/// read them.
+fn groups_onto_nozzles(settings: &Settings) -> bool {
+    let mut own = Settings::default();
+    for key in ["nozzle_diameter", "extruder_variant_list"] {
+        if let Some(value) = settings.unnoted(key) {
+            own.insert(key, value.clone());
+        }
+    }
+    crate::pipeline::groups_onto_nozzles(&own)
+}
+
 /// What `settings` ask for that nothing follows, for a print in
 /// `printing` filaments.
 pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
@@ -279,6 +299,8 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
                 (settings.unnoted(other)).is_some_and(|value| off.first_on(value).is_some())
             })
         })
+        // Followed where filaments are grouped onto nozzles (`crate::rack`).
+        .filter(|silent| !(RACKS.contains(&silent.key) && groups_onto_nozzles(settings)))
         .filter_map(|silent| {
             let value = settings.unnoted(silent.key)?;
             let on = silent.off.first_on(value)?;
@@ -436,6 +458,23 @@ mod tests {
     };
 
     use super::*;
+
+    /// A rack's nozzles are followed on a printer that has one.
+    #[test]
+    fn a_racks_nozzles_are_said_only_where_nothing_takes_them() {
+        let set = |kinds: &str| {
+            Settings::from_json(&format!(
+                r#"{{"nozzle_diameter": ["0.4", "0.4"], "extruder_variant_list": [{kinds}],
+                    "extruder_rack_nozzle_diameter": ["", "0.4,0.6"],
+                    "filament_rack_nozzle_diameter": ["0", "0.6"]}}"#
+            ))
+            .unwrap()
+        };
+        let one = r#""Direct Drive Standard", "Direct Drive Standard""#;
+        assert_eq!(notes(&set(one), 2).len(), 2);
+        let several = r#""Direct Drive Standard,Direct Drive High Flow", "Direct Drive Standard""#;
+        assert_eq!(notes(&set(several), 2), Vec::<String>::new());
+    }
 
     #[test]
     fn nothing_is_said_of_settings_left_off() {
@@ -790,12 +829,11 @@ mod tests {
     /// (`crate::rack`).
     const PARTLY: [&str; 5] = [
         "stabilizer_supports",
-        // Followed where filaments are grouped onto nozzles (`crate::rack`),
-        // said on a printer they are not.
-        "extruder_rack_nozzle_diameter",
-        "extruder_rack_nozzle_override",
-        "filament_rack_nozzle_diameter",
-        "filament_rack_nozzle_slot",
+        // Said on a printer whose filaments are not grouped onto nozzles.
+        RACKS[0],
+        RACKS[1],
+        RACKS[2],
+        RACKS[3],
     ];
 
     /// The workspace's crates.
