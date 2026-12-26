@@ -734,7 +734,8 @@ pub struct PrintSettings {
     /// temperatures from there.
     pub config: Vec<(String, String)>,
     /// The nozzles' sizes and kinds, listed after the settings where they
-    /// differ in size (`physical_nozzle_properties`).
+    /// differ in size or the printer asks for them
+    /// (`physical_nozzle_properties`).
     pub physical_nozzles: Option<String>,
     /// When the file is made, as `2026-11-10 at 07:21:37`, for its first
     /// lines; none leaves the time out.
@@ -2526,12 +2527,20 @@ fn listed_per_nozzle(settings: &Settings, key: &str) -> bool {
     match key {
         "extruder_rack_nozzle_diameter"
         | "extruder_rack_nozzle_override"
+        | "filament_nozzle_variants"
         | "nozzle_process_edits"
-        | "nozzle_slot_process_presets" => {
+        | "nozzle_slot_process_presets"
+        | "process_nozzle_line_widths" => {
             return (settings.texts(key))
                 .is_some_and(|texts| texts.iter().any(|text| !text.trim().is_empty()));
         }
-        "filament_rack_nozzle_diameter" | "filament_rack_nozzle_slot" | "filament_side_pin" => {
+        "filament_rack_nozzle_diameter"
+        | "filament_rack_nozzle_slot"
+        | "filament_side_pin"
+        | "line_width_nozzle_diameter"
+        | "print_extruder_nozzle_diameter"
+        | "support_filament_nozzle_mapping"
+        | "tool_slot_model" => {
             return (settings.texts(key)).is_some_and(|texts| {
                 texts
                     .iter()
@@ -2548,22 +2557,21 @@ fn listed_per_nozzle(settings: &Settings, key: &str) -> bool {
 
 /// ToolSlots.cpp `physical_nozzle_properties` and
 /// `emit_physical_nozzle_properties`: every nozzle's size and kind
-/// ("0.4-standard,0.6-standard"), where two or more nozzles differ in size
-/// and one nozzle is not fed by many filaments.
+/// ("0.4-standard,0.6-standard"), where the printer asks for it
+/// (`support_filament_nozzle_mapping`), or two or more nozzles differ in
+/// size and one nozzle is not fed by many filaments.
 fn physical_nozzle_properties(settings: &Settings) -> Option<String> {
     let diameters: Vec<f64> = (settings.floats("nozzle_diameter").ok().flatten()?)
         .into_iter()
         .map(|diameter| diameter.unwrap_or(0.0))
         .collect();
-    if diameters.len() < 2
-        || settings
-            .flag("single_extruder_multi_material")
-            .ok()
-            .flatten()
-            == Some(true)
-        || diameters
-            .iter()
-            .all(|diameter| (diameter - diameters[0]).abs() < 0.001)
+    let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
+    if diameters.is_empty() {
+        return None;
+    }
+    if !on("support_filament_nozzle_mapping")
+        && (on("single_extruder_multi_material")
+            || (diameters.iter()).all(|diameter| (diameter - diameters[0]).abs() < 0.001))
     {
         return None;
     }

@@ -102,6 +102,9 @@ pub enum Warning {
     /// Sparse infill of many short turns laid at an acceleration that may
     /// make the printer vibrate.
     Vibrates(edge_gcode::Vibrates),
+    /// What the check of the head over a curved top or over layers laid with
+    /// Z contouring found ([`crate::tops`]).
+    Head(String),
     /// Parts that place seams that could not be followed to the letter.
     PreciseSeam(edge_gcode::SeamTroubles),
     /// The copy `name` has no prime tower of its own, or not where it was
@@ -328,6 +331,7 @@ impl Warning {
                 tr,
             ),
             // InfillVibration.cpp `InfillVibrationCheck::message`.
+            Self::Head(said) => said.clone(),
             Self::Vibrates(found) => {
                 let patterns: Vec<String> = (found.patterns())
                     .map(|pattern| tr(pattern.name()))

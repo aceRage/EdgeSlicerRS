@@ -2948,7 +2948,7 @@ fn along_source(source: &[Point2], pieces: &mut Vec<Vec<Point2>>) {
 /// How far apart solid lines `spacing` mm apart are in whole units, what is
 /// over one dropped (`coord_t(scale_(this->spacing))`). An area cut to a
 /// whole number of spacings holds one line more or less by it.
-fn whole_pitch(flow: &Flow, spacing: f64) -> f64 {
+pub(crate) fn whole_pitch(flow: &Flow, spacing: f64) -> f64 {
     if spacing == flow.spacing {
         flow.scaled_spacing() as f64
     } else {
@@ -2976,7 +2976,7 @@ fn fitted_pitch(width: f64, pitch: f64) -> f64 {
 /// (ClipperUtils.hpp `ClipperSafetyOffset`).
 const SAFETY_OFFSET: edge_geom::Coord = 10;
 /// libslic3r's `SCALED_EPSILON`: a tenth of a micron, in scaled units.
-const SCALED_EPSILON: f64 = 100.0;
+pub(crate) const SCALED_EPSILON: f64 = 100.0;
 /// How much of its spacing a line may lose where it is squeezed
 /// (libslic3r.h `INSET_OVERLAP_TOLERANCE`).
 const INSET_OVERLAP_TOLERANCE: f64 = 0.4;

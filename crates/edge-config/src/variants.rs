@@ -730,6 +730,62 @@ fn flow_mode(variant: &str) -> Option<&'static str> {
     }
 }
 
+/// The nozzle size each place of the process's layout is for
+/// (`print_extruder_nozzle_diameter`), 0 for any; None unless some place is
+/// for one (ToolSlots.cpp `process_has_diameter_slots`).
+pub fn place_sizes(settings: &Settings) -> Option<Vec<f64>> {
+    let places = settings.texts("print_extruder_id")?.len();
+    let sizes: Vec<f64> = (settings.texts("print_extruder_nozzle_diameter")?.iter())
+        .map(|size| size.trim().parse().unwrap_or(0.0))
+        .collect();
+    (sizes.len() == places && sizes.iter().any(|size| *size > 0.0)).then_some(sizes)
+}
+
+/// Whether the process's values are read by tool, flow and nozzle size
+/// ([`place_for`]): a process with values for a size, or a printer that asks
+/// for it (`tool_slot_model`; ToolSlots.cpp `tool_slot_model_active`).
+pub fn reads_by_tool(settings: &Settings) -> bool {
+    if place_sizes(settings).is_some() {
+        return true;
+    }
+    let places = |key: &str| settings.texts(key).map_or(0, <[String]>::len);
+    settings.flag("tool_slot_model").ok().flatten() == Some(true)
+        && places("print_extruder_id") > 0
+        && places("print_extruder_id") == places("print_extruder_variant")
+}
+
+/// The place in the process's layout that fits a nozzle best, if one does:
+/// `tool` from 0, `size` in mm, `mode` its flow (ToolSlots.cpp
+/// `match_tool_slot`). The tool's own place goes before one of its size, and
+/// that before one of its flow.
+pub fn place_for(settings: &Settings, tool: usize, size: f64, mode: &str) -> Option<usize> {
+    let texts = |key: &str| settings.texts(key).unwrap_or_default();
+    let (ids, variants) = (texts("print_extruder_id"), texts("print_extruder_variant"));
+    if ids.len() != variants.len() {
+        return None;
+    }
+    let sizes = place_sizes(settings);
+    let mut best: Option<(usize, usize)> = None;
+    for (place, (id, variant)) in ids.iter().zip(variants).enumerate() {
+        let id: usize = id.trim().parse().unwrap_or(0);
+        let own = sizes.as_ref().map_or(0.0, |sizes| sizes[place]);
+        if (id != 0 && id != tool + 1) || (own > 0.0 && (own - size).abs() >= 0.001) {
+            continue;
+        }
+        let score = 8 * usize::from(id != 0)
+            + 4 * usize::from(own > 0.0)
+            + match flow_mode(variant) {
+                Some(own) if own == mode => 2,
+                Some(_) => 0,
+                None => 1,
+            };
+        if best.is_none_or(|(so_far, _)| score > so_far) {
+            best = Some((score, place));
+        }
+    }
+    best.map(|(_, place)| place)
+}
+
 /// The extruder, from 0, a filament (from 0) prints from and whose process
 /// values it reads
 /// (PrintConfig.cpp `process_extruder_for_filament`).
@@ -775,8 +831,9 @@ pub fn process_extruder(settings: &Settings, extruders: usize, filament: usize) 
 /// the process does not say or the filament prints at standard flow; what
 /// kind of nozzle the printer has fitted (`nozzle_volume_type`) plays no
 /// part. Where the extruders have values of their own
-/// (`process_extruder_values`), the one of that mode among its extruder's.
-/// A filament on a rack nozzle with a process of its own reads that one's
+/// (`process_extruder_values`), the one of that mode among its extruder's,
+/// and where they are read by tool and size ([`reads_by_tool`]) the one that
+/// fits its extruder's nozzle best. A filament on a rack nozzle with a process of its own reads that one's
 /// (`nozzle_filament_process_slot`).
 pub fn process_entry(settings: &Settings, size: usize, filament: usize) -> usize {
     if size < 2 {
@@ -803,6 +860,18 @@ pub fn process_entry(settings: &Settings, size: usize, filament: usize) -> usize
         // ConfigOptionVector::get_at.
         .filter(|column| *column < size)
         .unwrap_or(0);
+    if ids.len() == size && reads_by_tool(settings) {
+        // One size alone is already that of the nozzle asked about.
+        let nozzles = texts("nozzle_diameter");
+        let named = ids.iter().filter_map(|id| id.trim().parse().ok()).max();
+        let extruders = nozzles.len().max(named.unwrap_or(0));
+        let tool = process_extruder(settings, extruders, filament);
+        let fitted =
+            (nozzles.get(tool).or(nozzles.first())).and_then(|size| size.trim().parse().ok());
+        if let Some(place) = place_for(settings, tool, fitted.unwrap_or(0.0), mode) {
+            return place;
+        }
+    }
     let split = settings.flag("process_extruder_values").ok().flatten() == Some(true);
     if !split || ids.len() != size || variants.len() != size {
         return column;

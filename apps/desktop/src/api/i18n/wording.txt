@@ -1676,6 +1676,16 @@ Wide (any slicer)	GUI/FinBakeDialog.cpp:187
 One line (Arachne walls)	GUI/FinBakeDialog.cpp:188
 Turn the brim ears off	GUI/FinBakeDialog.cpp:288
 The object's brim is mouse ears or painted ears. Baked fins are model geometry, so ears would also be placed round the fins' feet and corners. On: the object's brim type is set to No brim.	GUI/FinBakeDialog.cpp:284
+# Curved tops on a head no curved print has checked (src/api/head_risk.rs).
+Curved tops is experimental on this printer.	GUI/Plater.cpp:31220
+The print head clearance for %s is %s and has not been checked on a real print. If it is wrong, the silicone sock, a fan duct, the bed probe or a second nozzle can hit the part.	GUI/Plater.cpp:31221
+your own values from the printer settings	GUI/Plater.cpp:31219
+an EdgeSlicer estimate	GUI/Plater.cpp:31177
+Nozzle stands %s mm below the lowest head part; curved surfaces may rise %s mm, slope up to %s degrees.	GUI/Plater.cpp:31225
+The head contact check still runs on every slice and stops the export when it finds a contact. Watch the first print. The values are in Printer settings > Basic information > Head clearance.	GUI/Plater.cpp:31228
+This is asked once for this printer preset and these values; changing a value asks again.	GUI/Plater.cpp:31230
+Curved tops on an unverified print head	GUI/Plater.cpp:31231
+I understand the risk, continue	GUI/Plater.cpp:31232
 
 [own]
 # This app's own words on the static page, with no counterpart in the

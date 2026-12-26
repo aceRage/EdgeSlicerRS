@@ -7,6 +7,7 @@ pub mod covering;
 pub mod cut;
 mod earcut;
 pub mod gltf;
+pub mod hollow;
 pub mod hull;
 pub mod obj;
 pub mod orient;

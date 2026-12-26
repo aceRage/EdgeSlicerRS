@@ -12,6 +12,10 @@ use crate::Mesh;
 /// How many triangles a leaf holds at most.
 const LEAF: usize = 4;
 
+/// How many boxes wait at most while the tree is walked: one a level, and
+/// each level halves the triangles, of which there are fewer than 2^32.
+const STACK: usize = 40;
+
 #[derive(Clone, Copy, Debug)]
 struct Node {
     low: [f32; 3],
@@ -213,6 +217,92 @@ impl Tree {
         }
         found.sort_unstable();
         found
+    }
+
+    /// How far a point is from the mesh and the triangle it is nearest to,
+    /// or `at_most` and `guess` where it is no nearer than that. A good
+    /// bound makes it quick, and so does a good guess: the triangle a point
+    /// close by is nearest to.
+    pub fn distance(
+        &self,
+        point: [f64; 3],
+        at_most: f64,
+        guess: Option<u32>,
+    ) -> (f64, Option<u32>) {
+        let mut least = at_most * at_most;
+        let mut nearest = guess;
+        if let Some(guess) = guess {
+            let corners = &self.corners[guess as usize];
+            least = least.min(point_triangle_distance_sqr(point, corners));
+        }
+        let mut stack = [(0.0f64, 0u32); STACK];
+        let mut left = usize::from(!self.nodes.is_empty());
+        while left > 0 {
+            left -= 1;
+            let (d, at) = stack[left];
+            if d >= least {
+                continue;
+            }
+            let node = self.nodes[at as usize];
+            if node.count == 0 {
+                // The nearer half is looked at first.
+                let of = |at: u32| (box_distance_sqr(&self.nodes[at as usize], point), at);
+                let (first, second) = (of(at + 1), of(node.at));
+                let (near, far) = if second.0 < first.0 {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                for half in [far, near] {
+                    if half.0 < least {
+                        stack[left] = half;
+                        left += 1;
+                    }
+                }
+                continue;
+            }
+            for &triangle in &self.order[node.at as usize..(node.at + node.count) as usize] {
+                let d = point_triangle_distance_sqr(point, &self.corners[triangle as usize]);
+                if d < least {
+                    (least, nearest) = (d, Some(triangle));
+                }
+            }
+        }
+        (least.sqrt(), nearest)
+    }
+
+    /// How many times the mesh goes round a point, by a ray along one of
+    /// the axes: 1 inside a closed mesh wound outward, 0 outside it, 2 in
+    /// both of two shells that overlap.
+    pub fn winding(&self, point: [f64; 3], axis: usize) -> i32 {
+        let mut direction = [0.0; 3];
+        direction[axis] = 1.0;
+        let inverse = direction.map(|d: f64| 1.0 / d);
+        let mut round = 0;
+        let mut stack: Vec<u32> = if self.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![0]
+        };
+        while let Some(at) = stack.pop() {
+            let node = self.nodes[at as usize];
+            if !box_hit(&node, point, inverse, 0.0, f64::INFINITY) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.push(node.at);
+                stack.push(at + 1);
+                continue;
+            }
+            for &triangle in &self.order[node.at as usize..(node.at + node.count) as usize] {
+                let corners = &self.corners[triangle as usize];
+                if triangle_hit(corners, point, direction).is_some_and(|t| t >= 0.0) {
+                    let n = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+                    round += if dot(n, direction) > 0.0 { 1 } else { -1 };
+                }
+            }
+        }
+        round
     }
 
     /// The triangles nearer to a point than `radius`, in order

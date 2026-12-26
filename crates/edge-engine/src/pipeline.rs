@@ -360,6 +360,12 @@ pub struct Sliced {
     /// `used` and layer as the walls and fill are; empty without Z
     /// contouring. And whether a contoured move is slowed for its height.
     contours: Vec<Vec<edge_contour::LayerProfiles>>,
+    /// The curved tops among them, and what was accepted of the head they
+    /// are laid with (`crate::tops`).
+    curved_blocks: Vec<crate::tops::apply::Block>,
+    /// Whether an object is laid with Z contouring.
+    contoured: bool,
+    accepted: crate::tops::limits::Accepted,
     pub supports: Vec<Vec<ExtrusionPath>>,
     /// Where on each layer a move to a line of a support's body needs no
     /// retraction.
@@ -1312,6 +1318,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         bed_type: _,
         mut remarks,
         calibration,
+        curved_tops: accepted,
         tools: put_on_tools,
         high_flow,
         trial,
@@ -2185,6 +2192,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let ended = ended_by(bodies, layers_to, &planes);
         let bodies = ended.as_deref().unwrap_or(bodies);
+        let mut hollow = None;
         quality_notes.extend(zaa.notes);
         // Each body's region: its filament's, or one of its own where its
         // object or the part sets something (`crate::regions`).
@@ -2234,6 +2242,26 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 regions.met_painted(body_keys[at], object);
             }
         }
+        // What was settled of how the parts are made and laid.
+        let mut laying_remarks: Vec<String> = Vec::new();
+        let hollowed = crate::hollow::hollow(
+            bodies,
+            |at| (regions.own(body_keys[at])).map_or(plate_settings, |region| &*region.settings),
+            &own,
+            &instance_labels,
+            &planes,
+            making,
+            &|| watch.cancelled(),
+        )?;
+        let (bodies, painted, fuzzy_painted) = match hollowed {
+            Some((bodies, notes)) => {
+                laying_remarks.extend(notes);
+                let carved = [painted, fuzzy_painted].map(|all| crate::hollow::carve(all, &bodies));
+                let (bodies, [painted, fuzzy_painted]) = &*hollow.insert((bodies, carved));
+                (&**bodies, &**painted, &**fuzzy_painted)
+            }
+            None => (bodies, painted, fuzzy_painted),
+        };
         let borrowed: Vec<edge_slice::Body<'_>> = bodies
             .iter()
             .zip(&body_keys)
@@ -3139,7 +3167,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer_height,
             names,
         )?;
-        let laying_remarks = merging.notes;
+        laying_remarks.extend(merging.notes);
         let mut layings = merging.layings;
         if let Some(layings) = &layings {
             let not_done = |what: &str| {
@@ -5792,6 +5820,115 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ),
             None => Vec::new(),
         };
+        let contoured = zaa.zaa.is_some() && bodies.iter().any(|body| !wells.has(at_of(body)));
+        // Curved tops: last of all, over what is then there, supports too
+        // (Print.cpp `process` runs the step after them).
+        let mut contours = contours;
+        let mut curved_block = None;
+        if settings.flag("curved_tops_enabled")? == Some(true) && !wells.has(0) {
+            let theirs = |at: usize| -> &Settings {
+                (keys.get(at).and_then(|key| regions.own(*key)))
+                    .map_or(plate_settings, |own| &*own.settings)
+            };
+            let of = own
+                .iter()
+                .find(|of| places.first().is_none_or(|place| of.object == *place));
+            let on = |key: &str| plate_settings.flag(key).map(|on| on == Some(true));
+            let whole = |key: &str| plate_settings.integer(key).map(|v| v.unwrap_or(0));
+            let smooth = plate_settings.text("timelapse_type") == Some("1");
+            let guards = crate::tops::guards::Print {
+                layers: layers.len(),
+                not_alone: instance_labels.len().max(objects.len()) > 1 || places.len() > 1,
+                by_object: plate_settings.text("print_sequence") == Some("by object"),
+                z_contouring: !contours.is_empty(),
+                spiral: vase,
+                raft: raft.is_some(),
+                variable_layer_height: own_layers.is_some()
+                    && of.is_some_and(|of| {
+                        of.layer_height_profile.is_some() || !of.ranges.is_empty()
+                    }),
+                several_filaments: on_plate.used.len() > 1,
+                smooth_tower: smooth && on("enable_prime_tower")?,
+                local_z: on("dithering_local_z_mode")?,
+                sub_layers: !mixed_used.is_empty(),
+                several_nozzle_sizes: two_nozzles,
+                tall_skirt: whole("skirt_loops")? > 0
+                    && (whole("skirt_height")? > 1
+                        || (plate_settings.text("draft_shield"))
+                            .is_some_and(|shield| shield != "disabled")),
+            };
+            let mut mesh = Mesh::default();
+            for body in bodies {
+                mesh.append(&body.solid, &edge_mesh::Transform::IDENTITY);
+            }
+            for vertex in &mut mesh.vertices {
+                vertex[2] -= min[2];
+            }
+            // One region has all of each layer.
+            let alone;
+            let shares: &[Vec<Vec<ExPolygon>>] = if shares.is_empty() {
+                alone = [outlines.iter().map(|outline| outline.to_vec()).collect()];
+                &alone
+            } else {
+                &shares
+            };
+            let printed = crate::tops::apply::Printed {
+                settings,
+                accepted: &accepted,
+                guards,
+                name: &(places.first().and_then(|place| instance_labels.get(*place)))
+                    .map_or_else(|| "The object".to_owned(), |label| label.name.clone()),
+                mesh,
+                carved: (bodies.iter())
+                    .filter_map(|body| body.negative.as_ref()?.bounds())
+                    .map(|(low, high)| (low, [high[0], high[1], high[2] - min[2]]))
+                    .collect(),
+                height: layer_height,
+                lift,
+                nozzle: (plate_settings.floats("nozzle_diameter")?)
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .fold(f64::INFINITY, |least, wide| least.min(*wide)),
+                tops: (0..layers.len())
+                    .map(|index| heights.top_of(index))
+                    .collect(),
+                outlines: outlines.to_vec(),
+                regions: (stages.iter().enumerate())
+                    .map(|(at, stage)| {
+                        let fill = stage.infill.params(layer_height, false)?;
+                        Ok(crate::tops::apply::Region {
+                            wall: stage.walls.params(layer_height, false)?.outer,
+                            top: fill.top,
+                            solid: (0..layers.len())
+                                .map(|index| {
+                                    (stage.infill.params(heights.height_of(index), false))
+                                        .map(|fill| fill.solid)
+                                })
+                                .collect::<Result<_, _>>()?,
+                            shells: stage.infill.top_shell_layers,
+                            thickness: stage.infill.top_shell_thickness,
+                            ironed: (theirs(at).text("ironing_type"))
+                                .is_some_and(|which| which != "no ironing"),
+                        })
+                    })
+                    .collect::<Result<_, Failure>>()?,
+                shares,
+                surfaces: &surfaces_by,
+                supports: &supports,
+                islands: &support_islands,
+            };
+            let laid = crate::tops::apply::apply(
+                &printed,
+                &mut crate::tops::apply::Lines {
+                    walls: &mut walls_by,
+                    fills: &mut fills_by,
+                    profiles: &mut contours,
+                },
+            )?;
+            laying_remarks.extend(laid.notes);
+            curved_block = laid.block;
+        }
         let infill_time = started.elapsed() - supporting;
 
         let bodies_of = |at: usize| -> Vec<usize> {
@@ -5887,8 +6024,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             },
         )?;
 
+        // A curved block reaches down into the layers it emptied.
+        let mut found = found;
+        if curved_block.is_some() {
+            let over = heights.top_of(layers.len() - 1) + lift;
+            found
+                .iter_mut()
+                .for_each(|one| one.gaps.retain(|(_, top)| *top < over - 1e-4));
+            found.retain(|one| one.first.is_some() || !one.gaps.is_empty());
+        }
         let ground = slabs.ground(&outlines)?;
         let stage = ObjectStage {
+            curved_blocks: curved_block.into_iter().collect(),
+            contoured,
             found,
             open: open_in,
             planes,
@@ -5979,6 +6127,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mixes,
         shelter,
         mut contours,
+        curved_blocks,
+        contoured,
         supports,
         support_islands,
         hanging,
@@ -9437,6 +9587,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         fills_by,
         shelter,
         contours,
+        curved_blocks,
+        contoured,
+        accepted,
         supports,
         support_islands,
         hanging,
@@ -9580,6 +9733,10 @@ pub(crate) struct ObjectStage {
     pub(crate) fills_by: Vec<Vec<Vec<ExtrusionPath>>>,
     pub(crate) shelter: Vec<Vec<ExPolygon>>,
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
+    /// The curved tops laid, for the check of the finished file.
+    pub(crate) curved_blocks: Vec<crate::tops::apply::Block>,
+    /// Whether an object is laid with Z contouring.
+    pub(crate) contoured: bool,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
     pub(crate) support_islands: Vec<Vec<ExPolygon>>,
     pub(crate) hanging: Vec<edge_support::Hanging>,
@@ -9604,7 +9761,8 @@ pub(crate) struct ObjectStage {
     pub(crate) object_filaments: Vec<usize>,
     pub(crate) quality_notes: Vec<String>,
     pub(crate) size_notes: Vec<String>,
-    /// What was settled of how high parts from two nozzles are laid.
+    /// What was settled of how parts are hollowed, of how high those from
+    /// two nozzles are laid, and of the curved tops.
     pub(crate) laying_remarks: Vec<String>,
     /// What a nozzle the first layer is too thin for lays on the bed.
     pub(crate) beds: crate::bed_slabs::Beds,
@@ -10328,7 +10486,8 @@ impl Sliced {
     }
 
     /// The settings with the nozzle the grouping put each filament on, where
-    /// the process's values go by it (`process_extruder_values`): on an
+    /// the process's values go by it (`process_extruder_values`, or read by
+    /// tool and nozzle size, `edge_config::variants::reads_by_tool`): on an
     /// automatic map the project's own says nothing of this plate. With the
     /// flows of those nozzles, where they differ.
     fn with_settled_map<'a>(&self, settings: &'a Settings) -> Cow<'a, Settings> {
@@ -10336,7 +10495,8 @@ impl Sliced {
         if let Some(flows) = &self.flow_settings {
             settings.to_mut().overlay(flows);
         }
-        let split = settings.flag("process_extruder_values").ok().flatten() == Some(true);
+        let split = settings.flag("process_extruder_values").ok().flatten() == Some(true)
+            || edge_config::variants::reads_by_tool(&settings);
         match &self.plate_facts.nozzles {
             Some(map) if split => {
                 let extruders = map.extruders.iter().map(u32::to_string).collect();
@@ -10447,8 +10607,18 @@ impl Sliced {
         let names = crate::Names::new(self.tools.as_deref());
         let softened = crate::plate_warnings::softened(&self.settings, &self.used, &text, names);
         let vibrates = summary.vibrates.patterns().next().is_some();
+        // Never a file in which the head would meet what is printed.
+        let headroom = crate::tops::check::check(
+            &text,
+            &self.settings,
+            &self.curved_blocks,
+            &self.accepted,
+            self.contoured,
+            &|| false,
+        )?;
         Ok(Gcode {
             warnings: (softened.into_iter())
+                .chain(headroom)
                 .chain(vibrates.then_some(crate::warnings::Warning::Vibrates(summary.vibrates)))
                 .chain(
                     (summary.seam_troubles.any())

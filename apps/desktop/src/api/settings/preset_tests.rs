@@ -600,6 +600,26 @@ fn the_flow_tables_edited_here_reach_the_print() {
     assert_eq!(texts[2], moves(&limited));
 }
 
+/// "Values per nozzle" is typed as its text, is not marked as not followed,
+/// and holds on the nozzle it names.
+#[test]
+fn a_filaments_values_for_a_nozzle_reach_the_print() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |value: &str| {
+        let args = json!({ "project": id, "kind": "filament", "filament": 2,
+            "key": "filament_nozzle_variants", "value": value });
+        ask(&session, "settings_set", args)
+    };
+    let heats = |text: &str| text.lines().any(|line| line.contains(" S233 T1"));
+    let answer = set("T2: nozzle_temperature=233 | 0.6: nozzle_temperature=199");
+    let unread = answer["unread"].as_array().unwrap();
+    assert!(!unread.iter().any(|key| key == "filament_nozzle_variants"));
+    assert!(heats(&gcode(&session, id, "nozzle-values")));
+    set("T1: nozzle_temperature=233");
+    assert!(!heats(&gcode(&session, id, "nozzle-values")));
+}
+
 /// The lines that lay plastic or travel.
 fn moves(gcode: &str) -> Vec<String> {
     (gcode.lines())
