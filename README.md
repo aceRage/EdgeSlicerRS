@@ -154,7 +154,8 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   speed, temperature or pressure advance, and by the speed and flow it
   really gets to between speeding up and slowing down, with the legend
   to hide and show features, travels, wipes, retractions, seams and
-  filament changes and to say what time and filament each takes; the
+  filament changes and to say what time and filament each takes, and to
+  mark what hangs over, held up by supports or not; the
   layers under the one looked at darkened, if asked for; a slider with two thumbs for the layers shown and one along
   the bottom for how far the print has got, with the nozzle and where
   it is; what the print comes to, in filament, time and money at the
@@ -2254,8 +2255,8 @@ Known gap: typed settings (values are text until a stage needs them).
   on each layer what the supports hold up and what nothing does, with supports
   or without. Under a tree that is held which lies on it. Other than there a
   tree's top is found over the gap also where another beside it goes on higher,
-  and nothing reaches past the layer's own edge. The desktop app does not draw
-  it yet.
+  and nothing reaches past the layer's own edge. The desktop app lays both over
+  the lines of their layer (`Sliced::overhangs`), from the legend of Preview.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at

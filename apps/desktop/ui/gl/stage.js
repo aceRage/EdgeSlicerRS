@@ -75,6 +75,8 @@
         // starts with it on, `show_gcode_window`).
         gcodeWindow: host.remembered.get('gl.gcode_window') !== '0',
       };
+      // What hangs over, not shown until asked for.
+      for (const kind of T.OVERHANGS) this.prefs[kind.pref] = host.remembered.get(`gl.${kind.key}`) === '1';
       this.camera.perspective = this.prefs.perspective;
       this.build(host.stage);
       this.listen();
@@ -427,7 +429,7 @@
         const plateOf = (known) => known.slice(0, known.lastIndexOf(':'));
         for (const [old, other] of [...this.prints]) {
           if (plateOf(old) !== plateOf(key) && this.prints.size < PRINTS_KEPT) continue;
-          if (other.path) other.path.dispose();
+          this.letGo(other);
           this.prints.delete(old);
         }
         this.prints.set(key, print);
@@ -470,12 +472,32 @@
       } catch (error) {
         // A slice that was let go while its moves were on their way is
         // nothing to say; it is asked for again when it is there again.
-        if (print.path) print.path.dispose();
+        this.letGo(print);
         this.prints.delete(print.key);
         if (this.print !== print) return;
         this.print = null;
         this.say('');
         this.host.say(error.message, true);
+      }
+    },
+
+    letGo(print) {
+      if (print.path) print.path.dispose();
+      if (print.overhangs) print.overhangs.dispose();
+    },
+
+    // What hangs over in a print, asked for once, when it is first shown.
+    async loadOverhangs(print) {
+      if (print.overhanging || print.overhangs || !print.args) return;
+      print.overhanging = true;
+      const here = () => this.prints.has(print.key);
+      try {
+        const bytes = await this.bytes('toolpath_overhangs', print.args);
+        if (!here()) return;
+        print.overhangs = new T.Overhangs(this.renderer, bytes);
+        if (this.print === print) this.frame();
+      } catch (error) {
+        if (here()) this.host.say(error.message, true);
       }
     },
 
@@ -763,14 +785,26 @@
           const names = figures ? [] : [head(t('Options'), t('Display'))];
           return [...names, ...present.map((option) => toggle(kept.options, option.name, t(option.name), css(option.colour), true, figures ? figures(option) : []))];
         };
+        // What hangs over on each layer, in every slice whether it has any
+        // or not; `blank` figures stand before the eye.
+        const overhangs = (blank = 0) => T.OVERHANGS.map((kind) => {
+          const shown = {
+            has: () => this.prefs[kind.pref],
+            add: () => this.setPref(kind.pref, kind.key, true),
+            delete: () => this.setPref(kind.pref, kind.key, false),
+          };
+          const row = toggle(shown, kind.name, t(kind.name), css(kind.colour), true, Array(blank).fill(''));
+          row.firstChild.title = t(kind.tip);
+          return row;
+        });
         if (view.id === 0) {
           // Before the moves are in, the features the slice is known to have.
           const features = index ? index.features.map((feature) => T.FEATURES[feature]) : summary.roles.map((name) => T.FEATURES.find(([known]) => known === name) || [name, [255, 255, 255]]);
-          if (!index || index.source !== 'gcode') return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...options()];
+          if (!index || index.source !== 'gcode') return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...overhangs(), ...options()];
           const figures = this.lineFigures(index);
           const names = el('tr', {}, el('th', { textContent: t('Line Type') }), ...(index.pace ? [el('th', { textContent: t('Time') }), el('th', { textContent: '%' })] : []),
             el('th', { textContent: t('Usage'), colSpan: 2 }), el('th', { ariaLabel: t('Display'), title: t('Display') }));
-          return [names, ...index.features.map((feature) => toggle(kept.hidden, T.FEATURES[feature][0], t(T.FEATURES[feature][0]), css(T.FEATURES[feature][1]), false, figures.feature(feature))), ...options(null, figures.option)];
+          return [names, ...index.features.map((feature) => toggle(kept.hidden, T.FEATURES[feature][0], t(T.FEATURES[feature][0]), css(T.FEATURES[feature][1]), false, figures.feature(feature))), ...overhangs(index.pace ? 4 : 2), ...options(null, figures.option)];
         }
         if (view.id === 1) {
           const filaments = index ? index.filaments : summary.filaments;
@@ -1270,6 +1304,11 @@
             options,
             dim: this.dimmed(range),
           });
+          const overhangs = T.OVERHANGS.map((kind) => this.prefs[kind.pref]);
+          if (view.id === 0 && overhangs.includes(true)) {
+            if (this.print.overhangs) this.print.overhangs.draw(M.chain(frame.projection, frame.view, M.translation(...origin)), range.low, range.high, overhangs);
+            else this.loadOverhangs(this.print);
+          }
           // The nozzle, while the print is stopped part of the way.
           if (range.to < range.end && range.to - 1 < path.loaded) {
             const at = M.add(path.move(range.to - 1).at, origin);

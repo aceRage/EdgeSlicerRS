@@ -23,6 +23,7 @@ pub mod stl;
 pub mod tidy;
 mod transform;
 
+pub use earcut::filled;
 pub use slicing::SlicingMesh;
 pub use transform::Transform;
 

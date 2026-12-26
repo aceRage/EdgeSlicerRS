@@ -36,6 +36,18 @@
     { name: 'Seams', kind: KIND.seam, colour: [230, 230, 230], count: 'seam', shown: true },
     { name: 'Filament changes', kind: KIND.toolChange, colour: [193, 190, 99], count: 'tool_change', shown: false },
   ];
+  // What hangs over on each layer, held up by supports or by nothing, laid
+  // over the lines in the Line Type view (GCodeViewer.cpp
+  // `SUPPORT_OVERLAY_SUPPORTED_COLOR`, `overlay_item`): the layer the upper
+  // thumb is on in `alpha`, those shown under it in FAINT. `pref` keeps
+  // whether it is shown; both are off until asked for.
+  const FAINT = 0.22;
+  const OVERHANGS = [
+    { name: 'Supported overhangs', pref: 'supportedOverhangs', key: 'supported_overhangs', colour: [235, 41, 41], alpha: 0.6,
+      tip: 'Each layer\'s overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.' },
+    { name: 'Unsupported overhangs', pref: 'unsupportedOverhangs', key: 'unsupported_overhangs', colour: [255, 217, 0], alpha: 0.7,
+      tip: 'Overhang areas the support threshold flags that get no support on their layer: bridges, small overhangs removed, areas over the object with "On build plate only", blocked areas, or all of them when supports are off.' },
+  ];
   // libvgcode include/ColorRange.hpp DEFAULT_RANGES_COLORS, least first.
   const RANGE = [[11, 44, 122], [19, 89, 133], [28, 136, 145], [4, 214, 15], [170, 242, 0], [252, 249, 3], [245, 206, 10], [227, 136, 32], [209, 104, 48], [194, 82, 60], [148, 38, 22]];
 
@@ -114,6 +126,53 @@
       points.push([[0, 0, top], [0, 0, 1]], [[...pa, top], [0, 0, 1]], [[...pb, top], [0, 0, 1]]);
     }
     return points;
+  }
+
+  // What hangs over in a print, from the session's bytes
+  // (`toolpath_overhangs`, api/scene.rs).
+  class Overhangs {
+    constructor(renderer, bytes) {
+      const header = new DataView(bytes, 0, 12);
+      const magic = String.fromCharCode(...new Uint8Array(bytes, 0, 4));
+      const layers = header.getUint32(8, true);
+      if (magic !== 'EDGO' || header.getUint32(4, true) !== 1) throw new Error('what hangs over is not in the form this page reads');
+      this.renderer = renderer;
+      let at = 12;
+      this.kinds = OVERHANGS.map(() => {
+        const starts = new Uint32Array(bytes, at, layers + 1);
+        at += starts.byteLength;
+        return { starts };
+      });
+      for (const kind of this.kinds) {
+        const corners = kind.starts[layers];
+        kind.flat = corners ? renderer.triangles(new Float32Array(bytes, at, corners * 3)) : null;
+        at += corners * 12;
+      }
+    }
+
+    // Draws those `shown` (a yes or no for each kind) of the layers from
+    // `low` to `high` (GCodeViewer.cpp `render_support_overhang_overlay`).
+    draw(matrix, low, high, shown) {
+      const r = this.renderer;
+      r.blend(true);
+      // What nothing holds up first, as there.
+      for (const at of [1, 0]) {
+        const { flat, starts } = this.kinds[at];
+        if (!flat || !shown[at]) continue;
+        const { colour, alpha } = OVERHANGS[at];
+        const layers = (from, end, seen) => {
+          const [first, last] = [starts[from], starts[Math.min(end, starts.length - 1)]];
+          if (last > first) r.drawFlat(flat, matrix, [...colour.map((part) => part / 255), seen], undefined, [first / 3, (last - first) / 3]);
+        };
+        layers(low, high, FAINT);
+        layers(high, high + 1, alpha);
+      }
+      r.blend(false);
+    }
+
+    dispose() {
+      this.kinds.forEach((kind) => this.renderer.drop(kind.flat));
+    }
   }
 
   class Toolpath {
@@ -584,6 +643,8 @@
 
   Toolpath.FEATURES = FEATURES;
   Toolpath.OPTIONS = OPTIONS;
+  Toolpath.OVERHANGS = OVERHANGS;
+  Toolpath.Overhangs = Overhangs;
   Toolpath.VIEWS = VIEWS;
   Toolpath.KIND = KIND;
   Toolpath.arrow = arrow;

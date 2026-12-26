@@ -35,13 +35,14 @@ use super::{
 pub(super) const JSON: [&str; 3] = ["scene", "toolpath", "gcode_lines"];
 
 /// The calls answered here as bytes.
-pub(super) const BYTES: [&str; 6] = [
+pub(super) const BYTES: [&str; 7] = [
     "scene_mesh",
     "bed_model",
     "bed_texture",
     "toolpath_moves",
     "toolpath_lines",
     "toolpath_paces",
+    "toolpath_overhangs",
 ];
 
 /// What is kept between calls so that a file is read once and a G-code
@@ -214,6 +215,8 @@ pub(super) struct Paths {
     paces: Vec<u8>,
     lines: Vec<u32>,
     line_ends: Vec<usize>,
+    /// Where the layers are, for what hangs over on them.
+    places: edge_engine::Places,
 }
 
 /// The first four bytes of a stretch of moves' paces, and the size of one.
@@ -292,6 +295,7 @@ fn paths_of(done: &Done) -> Paths {
     };
     index["gcode_lines"] = json!(line_ends.len());
     Paths {
+        places: path.places(),
         index,
         records,
         paces,
@@ -1039,9 +1043,44 @@ impl Session {
                 let paces = &paths.paces[from * PACE_SIZE..(from + count) * PACE_SIZE];
                 Ok(stretch_bytes(PACES_MAGIC, PACE_SIZE, paces, from, total))
             }
+            "toolpath_overhangs" => {
+                let (done, _) = self.done(args)?;
+                let paths = self.paths(&done);
+                Ok(overhangs_bytes(&done.sliced.overhangs(&paths.places)))
+            }
             other => Err(format!("there is no call named {other}")),
         }
     }
+}
+
+/// The first four bytes of what hangs over in a print.
+pub const OVERHANGS_MAGIC: &[u8; 4] = b"EDGO";
+
+/// What hangs over on each layer of a print, as bytes. All numbers
+/// little-endian:
+///
+/// | at | size | what |
+/// | --- | --- | --- |
+/// | 0 | 4 | the letters `EDGO` |
+/// | 4 | 4 | `u32` version, 1 |
+/// | 8 | 4 | `u32` L, how many layers the print has |
+/// | 12 | 4 (L + 1) | `u32` each: the first corner of each layer of what supports hold up, and how many corners there are |
+/// | | 4 (L + 1) | the same of what nothing holds up |
+/// | | 12 a corner | `f32` x, y, z on the plate, three corners to a triangle: what is held up, then what is not |
+fn overhangs_bytes(overhangs: &edge_engine::Overhangs) -> Vec<u8> {
+    let both = [&overhangs.held, &overhangs.loose];
+    let corners: usize = both.iter().map(|own| own.corners.len()).sum();
+    let layers = overhangs.held.starts.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(12 + 8 * (layers + 1) + 12 * corners);
+    out.extend_from_slice(OVERHANGS_MAGIC);
+    let starts = both.iter().flat_map(|own| own.starts.iter().copied());
+    for value in [1, layers as u32].into_iter().chain(starts) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in both.iter().flat_map(|own| own.corners.iter().flatten()) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
 }
 
 /// A stretch of records of `size` bytes, from the one at `from` on of

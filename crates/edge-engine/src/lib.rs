@@ -70,6 +70,7 @@ mod object_towers;
 mod octrees;
 mod order;
 pub mod orient;
+mod overhangs;
 mod owners;
 mod pace;
 mod paint;
@@ -190,6 +191,7 @@ pub use nozzle_process::{
 };
 pub use object_towers::{OwnTower, Trouble};
 pub use open_outlines::OpenOutlines;
+pub use overhangs::{Overhangs, Overlay, Places};
 pub use pace::{Accelerated, Made, Pace, Spent, pace};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};

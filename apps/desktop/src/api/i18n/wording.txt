@@ -12,6 +12,11 @@
 # The C++ application's own words (`_L`), newer than its catalog: they
 # go through t() / tr() like any message id, and read in English in every
 # language until a pin bump brings catalogs that have them.
+# What hangs over, in Preview's legend (gl/toolpath.js).
+Supported overhangs	GUI/GCodeViewer.cpp:4802
+Each layer's overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.	GUI/GCodeViewer.cpp:4804
+Unsupported overhangs	GUI/GCodeViewer.cpp:4807
+Overhang areas the support threshold flags that get no support on their layer: bridges, small overhangs removed, areas over the object with "On build plate only", blocked areas, or all of them when supports are off.	GUI/GCodeViewer.cpp:4809
 # What of a project file comes along (bringing.rs).
 Import project file	GUI/Plater.cpp:26279
 Import with object settings	GUI/Plater.cpp:26347
