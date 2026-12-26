@@ -393,7 +393,6 @@ pub(crate) fn group(
                     set.clone_from(lines);
                 }
                 reach.refuse_out_of_all(&sets)?;
-                barred.with_brims(&mut sets);
                 reach.bar_for_tower(tower, &used, &mut sets);
             }
             // Rules P and P2: on an automatic map, filaments barred from
@@ -457,18 +456,27 @@ pub(crate) fn group(
         reach.on_map(&input.manual_map, bodies)?;
     }
     crate::rack::check_pins(settings, mode == Mode::Manual)?;
-    let mut grouping = edge_group::group_filaments(&machine, &input)?;
     // ToolOrdering.cpp l.1985 and l.2155: on a printer with a rack, every
     // filament onto a nozzle of the size it prints with and of the slot
     // it is pinned to, and checked so.
-    if machine.multi_nozzle
-        && let Some(grouping) = &mut grouping
-    {
-        if crate::rack::pin(settings, &mut grouping.result) > 0 {
-            grouping.filament_map = grouping.result.extruder_map(false);
+    let grouped = |input: &Input| -> Result<Option<edge_group::Grouping>, Failure> {
+        let mut grouping = edge_group::group_filaments(&machine, input)?;
+        if machine.multi_nozzle
+            && let Some(grouping) = &mut grouping
+        {
+            if crate::rack::pin(settings, &mut grouping.result) > 0 {
+                grouping.filament_map = grouping.result.extruder_map(false);
+            }
+            crate::rack::check(settings, &grouping.result)?;
+            crate::rack::check_one_size(settings, &grouping.result)?;
         }
-        crate::rack::check(settings, &grouping.result)?;
-        crate::rack::check_one_size(settings, &grouping.result)?;
+        Ok(grouping)
+    };
+    let mut grouping = grouped(&input)?;
+    if let Some(first) = &grouping
+        && let Some(again) = steered(settings, &machine, &input, &barred.demands, first, &grouped)?
+    {
+        grouping = Some(again);
     }
     if let (Some(reach), Some(grouping)) = (&reach, &grouping) {
         reach.check_grouped(&grouping.filament_map, &used, &barred.lines, tower)?;
@@ -479,6 +487,56 @@ pub(crate) fn group(
         grouping,
         orders: Vec::new(),
     })
+}
+
+/// An automatic grouping that leaves a brim out of reach of every filament
+/// that may lay it, made again, once, with those brims' filaments kept off the
+/// nozzles that do not reach them (ToolOrdering.cpp `steer_grouping_to_reach`):
+/// the new one where more brims are within reach on it and no filament comes
+/// where it cannot be, else none. `regroup` groups by an input.
+fn steered(
+    settings: &Settings,
+    machine: &Machine,
+    input: &Input,
+    demands: &[crate::reach::Demand],
+    first: &edge_group::Grouping,
+    regroup: &dyn Fn(&Input) -> Result<Option<edge_group::Grouping>, Failure>,
+) -> Result<Option<edge_group::Grouping>, Failure> {
+    // Two nozzle sizes: the lines were cut for the nozzle the map gave, so
+    // nothing here may move a filament.
+    let sizes = numbers(settings, "nozzle_diameter")?;
+    let one_size = sizes.len() == 2 && (sizes[0] - sizes[1]).abs() <= 1e-4;
+    if input.mode == Mode::Manual || machine.extruders != 2 || !one_size {
+        return Ok(None);
+    }
+    let missed = |map: &[i32]| demands.iter().filter(|own| !own.met(map)).count();
+    let before = missed(&first.filament_map);
+    if before == 0 {
+        return Ok(None);
+    }
+    let Some(limits) = crate::reach::kept_off_for(demands, &input.geometric) else {
+        return Ok(None);
+    };
+    let wished = Input {
+        geometric: limits,
+        ..input.clone()
+    };
+    // One that cannot be made (a rack pin ties the filament to the other
+    // nozzle) leaves the first.
+    let Some(again) = regroup(&wished).ok().flatten() else {
+        return Ok(None);
+    };
+    let moved_where_it_cannot_be = (again.filament_map.iter().zip(&first.filament_map))
+        .enumerate()
+        .any(|(filament, (now, was))| {
+            now != was
+                && usize::try_from(now - 1)
+                    .ok()
+                    .and_then(|on| input.geometric.get(on))
+                    .is_some_and(|barred| barred.contains(&(filament as i32)))
+        });
+    let better = missed(&again.filament_map) < before && !moved_where_it_cannot_be;
+    Ok(better.then_some(again))
 }
 
 /// Each layer's filaments in the order the layer prints them, put in
@@ -602,7 +660,7 @@ mod tests {
 
     const NONE: Barred = Barred {
         lines: Vec::new(),
-        brims: Vec::new(),
+        demands: Vec::new(),
     };
 
     /// Where what the filaments print does not matter.
@@ -753,6 +811,28 @@ mod tests {
 
     /// A model on the printer's presets, with no volumes of its own: the
     /// reference's default is for four filaments.
+    /// A brim the filaments' nozzle does not reach has them grouped again:
+    /// one filament, on the right by default, goes left for it, but not
+    /// where what it prints keeps it right.
+    #[test]
+    fn a_brim_out_of_reach_has_its_filament_moved() {
+        let settings = h2d();
+        let map = |barred: &Barred| {
+            let grouped = group(&settings, vec![vec![0]], barred, None, false, &[]);
+            grouped.unwrap().grouping.unwrap().filament_map[0]
+        };
+        assert_eq!(map(&NONE), 2);
+        let mut barred = NONE;
+        barred.demands.push(crate::reach::Demand {
+            reached_by: vec![true, false],
+            own: [0].into(),
+            may_lay: [0].into(),
+        });
+        assert_eq!(map(&barred), 1);
+        barred.lines = vec![[0].into(), Default::default()];
+        assert_eq!(map(&barred), 2);
+    }
+
     #[test]
     fn default_flushing_volumes_are_for_any_number_of_filaments() {
         let mut settings = h2d();

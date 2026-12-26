@@ -1344,7 +1344,20 @@ impl Session {
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
+                let stand = |model: &Model| -> Vec<_> {
+                    (to.iter())
+                        .map(|(id, _)| model.in_scene(bed, *id).map(|(at, _)| at.rows))
+                        .collect()
+                };
+                let before = stand(model);
                 model.set_transforms(bed, &to).map_err(failed)?;
+                // One raised off the bed that "Auto-Drop" has put back.
+                outcome.unchanged = stand(model).iter().zip(&before).all(|pair| match pair {
+                    (Some(now), Some(before)) => (now.iter().flatten())
+                        .zip(before.iter().flatten())
+                        .all(|(now, before)| (now - before).abs() < 1e-6),
+                    _ => false,
+                });
                 outcome.name = name.to_owned();
             }
             "delete" => {

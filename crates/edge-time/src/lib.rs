@@ -325,6 +325,12 @@ pub(crate) trait Planner {
     fn finish(self, lines: usize) -> Vec<f64>;
 }
 
+/// Ahead of the wait for a nozzle that is to print a copy at another
+/// temperature, with the whole seconds it is reckoned to take: the `M109`
+/// after it tells nothing of that (GCodeProcessor.cpp, the
+/// `OBJ_TEMPERATURE_WAIT` tag).
+pub const OBJECT_WAIT: &str = "; OBJ_TEMPERATURE_WAIT ";
+
 /// Times a G-code file.
 pub fn estimate(gcode: &str, limits: &Limits, model: Model) -> Estimate {
     estimate_pieces(std::iter::once((gcode, true)), limits, model)

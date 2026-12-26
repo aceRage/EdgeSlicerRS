@@ -102,6 +102,9 @@ pub enum Warning {
     /// Sparse infill of many short turns laid at an acceleration that may
     /// make the printer vibrate.
     Vibrates(edge_gcode::Vibrates),
+    /// The head stays with objects that have auxiliary fan speeds of their
+    /// own for so many tenths of a second on average, too short for the fan.
+    ShortFanVisits(u32),
     /// What the check of the head over a curved top or over layers laid with
     /// Z contouring found ([`crate::tops`]).
     Head(String),
@@ -115,6 +118,17 @@ pub enum Warning {
     },
     /// The plate has no prime tower for each object, for what it is set to.
     NoOwnTowers(&'static str),
+    /// The brims of the objects `names` end where `nozzles`, from 0, reach.
+    BrimCut {
+        names: Vec<String>,
+        nozzles: Vec<usize>,
+    },
+    /// The skirt ends where `nozzles`, from 0, reach.
+    SkirtCut {
+        nozzles: Vec<usize>,
+    },
+    /// One skirt round everything is out of every nozzle's reach.
+    SkirtPerObject,
 }
 
 /// What of its motion a printer is asked too much of.
@@ -128,6 +142,13 @@ pub enum Motion {
 }
 
 impl Warning {
+    /// ObjectFilamentOverrides.cpp `object_aux_fan_visits_too_short`.
+    pub(crate) fn short_fan_visits(visits: edge_gcode::FanVisits) -> Option<Self> {
+        (visits.average())
+            .filter(|seconds| *seconds < 3.0)
+            .map(|seconds| Self::ShortFanVisits((seconds * 10.0).round() as u32))
+    }
+
     /// The same said of another object.
     pub(crate) fn of(mut self, other: String) -> Self {
         match &mut self {
@@ -330,6 +351,14 @@ impl Warning {
                 filaments,
                 tr,
             ),
+            // ObjectFilamentOverrides.cpp `object_filament_override_notice_text`.
+            Self::ShortFanVisits(tenths) => fill(
+                &tr(
+                    "Auxiliary fan overrides change the fan for object visits of %1% s on average. The fan takes a \
+                     few seconds to change speed, so it may not reach the set speed. Print by object for a steady fan.",
+                ),
+                &[&format!("{:.1}", f64::from(*tenths) / 10.0)],
+            ),
             // InfillVibration.cpp `InfillVibrationCheck::message`.
             Self::Head(said) => said.clone(),
             Self::Vibrates(found) => {
@@ -351,6 +380,28 @@ impl Warning {
             }
             Self::OwnTower { name, why } => why.said_in(name, tr),
             Self::NoOwnTowers(why) => tr(why),
+            // GCode.cpp `warn_cut_to_reach`: at most three names.
+            Self::BrimCut { names, nozzles } => {
+                let mut all = names[..names.len().min(3)].join(", ");
+                if names.len() > 3 {
+                    let more = (names.len() - 3).to_string();
+                    all += &fill(&tr(" and %1% more"), &[&more]);
+                }
+                let words = match nozzles[..] {
+                    [0] => "Brim of %1% shortened at the edge of the left nozzle's reach.",
+                    [_] => "Brim of %1% shortened at the edge of the right nozzle's reach.",
+                    _ => "Brim of %1% shortened at the edge of each nozzle's reach.",
+                };
+                fill(&tr(words), &[&all])
+            }
+            Self::SkirtCut { nozzles } => tr(match nozzles[..] {
+                [0] => "Skirt shortened at the edge of the left nozzle's reach.",
+                [_] => "Skirt shortened at the edge of the right nozzle's reach.",
+                _ => "Skirt shortened at the edge of each nozzle's reach.",
+            }),
+            Self::SkirtPerObject => {
+                tr("Skirt laid per object: no nozzle reaches around the whole plate.")
+            }
             // SeamPlacer.cpp `precise_seam_warning_message`.
             Self::PreciseSeam(found) => {
                 let said: Vec<String> = [

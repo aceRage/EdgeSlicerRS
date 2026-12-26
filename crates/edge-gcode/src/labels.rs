@@ -127,6 +127,10 @@ pub(crate) fn sorted_numbers(labels: &[ObjectLabel]) -> Vec<u32> {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Neutral {
     pub on: bool,
+    /// Objects have retractions of their own: a block may end further
+    /// pulled back than it began, for the way to the next object, and is
+    /// brought back to it (`m_object_blocks_both_ways`).
+    pub both_ways: bool,
     /// Printing object by object, how far back the filament is at both
     /// ends of every block at least: the longest retraction among the
     /// copy's filaments. The blocks of one copy follow each other with no
@@ -368,15 +372,20 @@ impl Plate {
         if self.brim_flow.is_empty() {
             return None;
         }
+        self.brim_flow.get(self.brim_of(brim)?).copied()
+    }
+
+    /// The copy a loop of brim is laid for: of several it goes round, the
+    /// largest.
+    pub(crate) fn brim_of(&self, brim: &ExtrusionLoop) -> Option<usize> {
         let round = (self.labels.iter().enumerate())
             .filter(|(_, label)| crate::inside::within(&brim.polygon, middle(label)))
             .max_by_key(|(at, label)| (hull_area(&label.hull), std::cmp::Reverse(*at)))
             .map(|(at, _)| at);
-        let at = match round {
-            Some(at) => at,
-            None => self.nearest(*brim.polygon.points.first()?)?,
-        };
-        self.brim_flow.get(at).copied()
+        match round {
+            Some(at) => Some(at),
+            None => self.nearest(*brim.polygon.points.first()?),
+        }
     }
 
     /// The same of a stretch of brim cut out by the wall it lies nearest
@@ -386,8 +395,12 @@ impl Plate {
         if self.brim_flow.is_empty() {
             return None;
         }
-        let middle = brim.points.get(brim.points.len() / 2)?;
-        self.brim_flow.get(self.nearest(*middle)?).copied()
+        self.brim_flow.get(self.brim_at(brim)?).copied()
+    }
+
+    /// The copy such a stretch is laid for.
+    pub(crate) fn brim_at(&self, brim: &ExtrusionPath) -> Option<usize> {
+        self.nearest(*brim.points.get(brim.points.len() / 2)?)
     }
 
     /// Whether the copy with a wall at a point has its outer walls laid

@@ -27,6 +27,8 @@ pub(crate) struct Applied {
     /// The filaments' own temperatures of the lists that were changed:
     /// those the file's settings still name.
     pub(crate) own: BTreeMap<String, String>,
+    /// The filaments, from 1, that print at one asked for.
+    pub(crate) filaments: BTreeSet<usize>,
     /// Temperatures not used, and why.
     pub(crate) notes: Vec<String>,
     /// Those used that are not recommended for their filament.
@@ -142,6 +144,7 @@ pub(crate) fn apply(
     keep_first_layers(settings, &mut own);
     Ok(Applied {
         own,
+        filaments: taken.into_keys().collect(),
         notes,
         warnings,
     })

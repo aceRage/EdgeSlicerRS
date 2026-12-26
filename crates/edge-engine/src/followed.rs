@@ -15,7 +15,7 @@ use edge_3mf::Body;
 use edge_config::{Reads, Settings};
 use edge_mesh::{Mesh, primitives};
 
-use crate::{Chosen, Failure, Loaded, Overrides, Unwatched};
+use crate::{Chosen, Failure, InstanceLabel, Loaded, Overrides, Unwatched};
 
 /// The engine's own account of a set of settings.
 #[derive(Clone, Debug, Default)]
@@ -44,6 +44,8 @@ impl Followed {
 /// The block that is sliced to find out: 12 mm square and 2.4 mm high, in
 /// one filament (`filament`, from 1). Large enough for walls, fill, a top
 /// and a bottom, small enough to take a few milliseconds.
+/// It is named as a file is, so that the printer's G-code is told of the
+/// file and its objects as in any slice.
 pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
     let (min, max) = ([0.0; 3], [12.0, 12.0, 2.4]);
     Loaded {
@@ -70,7 +72,12 @@ pub(crate) fn block(project: Option<&Settings>, filament: usize) -> Loaded {
         middles: Vec::new(),
         sizes: Vec::new(),
         turns: Vec::new(),
-        labels: Vec::new(),
+        labels: vec![InstanceLabel {
+            object: 0,
+            copy: 0,
+            name: "block.stl".to_owned(),
+            identify: 1,
+        }],
         brim_ears: Vec::new(),
         parts: Vec::new(),
         plate: 0,
@@ -111,7 +118,8 @@ pub fn followed_in(
         job.trial = true;
         let sliced = crate::slice(job, &Unwatched)?;
         notes = sliced.gaps();
-        sliced.gcode("")?;
+        // At some time: the printer's G-code may ask for it.
+        sliced.gcode("2001-01-01 at 00:00:00")?;
         Ok(())
     })();
     Followed {

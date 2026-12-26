@@ -17,6 +17,18 @@ Supported overhangs	GUI/GCodeViewer.cpp:4802
 Each layer's overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.	GUI/GCodeViewer.cpp:4804
 Unsupported overhangs	GUI/GCodeViewer.cpp:4807
 Overhang areas the support threshold flags that get no support on their layer: bridges, small overhangs removed, areas over the object with "On build plate only", blocked areas, or all of them when supports are off.	GUI/GCodeViewer.cpp:4809
+# An object's own values in its filament's place (objects.js, filaments.rs).
+Filament overrides of this object (instead of the filament's values):	GUI/GUI_ObjectList.cpp:963
+Overrides apply to	libslic3r/PrintConfig.cpp:12923
+# What a list of filaments has for "none" (settings.js).
+Same as the ironed surface	GUI/Plater.cpp:2541
+Same as walls	GUI/Plater.cpp:2540
+# The colour sets (prefs.rs).
+Color set	GUI/Preferences.cpp:2584
+Colorblind friendly (Green-weak)	GUI/Preferences.cpp:2593
+Colorblind friendly (Red-weak)	GUI/Preferences.cpp:2593
+Colorblind friendly (Blue-weak)	GUI/Preferences.cpp:2593
+Colors of the color scales of the sliced preview (speed, flow, layer time, etc.), the axes, the two-color pairs of the measure, assembly and cut tools, and the brushes and overhang highlight of the painting tools (supports, seam, fuzzy skin, etc.).\nThe colorblind friendly sets keep these colors easier to tell apart:\nGreen-weak: deuteranopia and deuteranomaly\nRed-weak: protanopia and protanomaly\nBlue-weak: tritanopia and tritanomaly	GUI/Preferences.cpp:2585
 # The realistic view (prefs.rs, gl/stage.js).
 Applies SSAO in realistic view.	GUI/Preferences.cpp:2762
 Phong shading	GUI/Preferences.cpp:2712

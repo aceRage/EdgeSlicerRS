@@ -4841,7 +4841,7 @@ fn progress_is_said_at_the_start_and_as_layers_go_by() {
 fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
     // As the profile has it, a wall over air goes at the bridge's speed.
     let at_bridge_speed = wall_over_a_smaller_plate(&overhanging(), true);
-    let over_air = |text: &str| -> Vec<f64> {
+    let speeds_of = |feature: &str, text: &str| -> Vec<f64> {
         let mut speeds = Vec::new();
         let (mut kind, mut speed) = ("", 0.0);
         for line in text.lines() {
@@ -4850,13 +4850,14 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
             }
             if line.starts_with("G1 ") {
                 speed = word(line, 'F').unwrap_or(speed);
-                if kind == "Overhang wall" && word(line, 'E').is_some_and(|feed| feed > 0.0) {
+                if kind == feature && word(line, 'E').is_some_and(|feed| feed > 0.0) {
                     speeds.push(speed / 60.0);
                 }
             }
         }
         speeds
     };
+    let over_air = |text: &str| speeds_of("Overhang wall", text);
     let speeds = over_air(&at_bridge_speed);
     assert!(speeds.contains(&25.0), "{speeds:?}");
     // With the setting on, at the last of the overhang speeds.
@@ -4867,6 +4868,21 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
     let speeds = over_air(&wall_over_a_smaller_plate(&careful, true));
     assert!(
         !speeds.is_empty() && speeds.iter().all(|speed| *speed <= 10.0),
+        "{speeds:?}"
+    );
+    // Not on the first layer over a raft, where nothing is measured and the
+    // wall goes at the first layer's speed.
+    let raft = PrintSettings {
+        over_raft: vec![[0.4, 0.6].into()],
+        ..careful
+    };
+    let text = wall_over_a_smaller_plate(&raft, true);
+    assert!(over_air(&text).is_empty());
+    // An outer wall as the one before, so its kind is not said again.
+    let speeds = speeds_of("", &text);
+    let first = raft.initial_layer_speed;
+    assert!(
+        first > 10.0 && !speeds.is_empty() && speeds.iter().all(|speed| *speed == first),
         "{speeds:?}"
     );
 }
@@ -5138,6 +5154,7 @@ fn copies_in_filaments(filaments: &[usize], count: usize, settings: &[PrintSetti
                 copy,
                 entries: copy * count..(copy + 1) * count,
                 tower: None,
+                nozzles: Vec::new(),
             })
             .collect();
     }
@@ -5226,6 +5243,7 @@ fn a_layer_is_sped_up_no_further_than_its_own_filament_melts() {
                         copy,
                         entries: copy * 3..(copy + 1) * 3,
                         tower: None,
+                        nozzles: Vec::new(),
                     })
                     .collect();
             }
@@ -7319,11 +7337,13 @@ fn copies_printed_object_by_object_are_each_finished_before_the_next() {
             copy: 1,
             entries: 0..3,
             tower: None,
+            nozzles: Vec::new(),
         },
         ObjectRun {
             copy: 0,
             entries: 3..6,
             tower: None,
+            nozzles: Vec::new(),
         },
     ];
     let (text, _) = print(&layers, &settings);
@@ -9271,6 +9291,7 @@ fn the_bed_is_heated_for_the_hottest_filament_on_it() {
                 copy,
                 entries: 2 * copy..2 * copy + 2,
                 tower: None,
+                nozzles: Vec::new(),
             })
             .collect();
     }
@@ -9504,11 +9525,13 @@ fn the_head_is_lifted_over_a_taller_copy_before_the_end_gcode() {
                 copy: 1,
                 entries: 0..counts[0],
                 tower: None,
+                nozzles: Vec::new(),
             },
             ObjectRun {
                 copy: 0,
                 entries: counts[0]..counts[0] + counts[1],
                 tower: None,
+                nozzles: Vec::new(),
             },
         ];
         let (text, _) = print(&layers, &settings);
@@ -9804,6 +9827,7 @@ fn between_copies_and_on_a_tower_a_temperature_is_for_the_nozzle_in_use() {
                 copy,
                 entries: 2 * copy..2 * copy + 2,
                 tower: None,
+                nozzles: Vec::new(),
             })
             .collect();
     }

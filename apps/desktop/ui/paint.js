@@ -49,11 +49,9 @@
   const OVER = { covered: 0.85, bare: 0.75 };
   const THRESHOLD_ANGLE = { min: 0, max: 90, step: 1 };
   const THRESHOLD_OVERLAP = { min: 0, max: 100, step: 1 };
-  // TriangleSelectorGUI::enforcers_color, blockers_color; GLVolume::NEUTRAL_COLOR;
+  // GLVolume::NEUTRAL_COLOR; what is enforced and blocked is the colour set's;
   // the stabilizer points', the fin spots' and the anchor points'
   // (GLGizmoFdmSupports.cpp STABILIZER_POINT_COLOR and the two after it).
-  const ENFORCER = [0.5, 1, 0.5, 1];
-  const BLOCKER = [1, 0.5, 0.5, 1];
   const STABILIZER = [0.62, 0.36, 0.9, 1];
   const FIN = [0.1, 0.7, 0.66, 1];
   const ANCHOR = [0.95, 0.55, 0.1, 1];
@@ -443,10 +441,12 @@
       if (!open || !open.palette) return;
       const project = this.host.project();
       const colours = new Uint8Array(256 * 4);
+      const set = GL.colours();
+      open.set = set;
       const filament = (n) => [...GL.Scene.filamentColour(project.colours, Math.max(n, 1)), 1];
       const of = (state) => {
         if (open.kind === 'color') return filament(state);
-        return [NEUTRAL, ENFORCER, BLOCKER, STABILIZER, FIN, ANCHOR][state] || NEUTRAL;
+        return [NEUTRAL, set.enforcer, set.blocker, STABILIZER, FIN, ANCHOR][state] || NEUTRAL;
       };
       // TriangleSelectorGUI::get_seed_fill_color: 1.25 times as light.
       const lighter = (colour) => [...colour.slice(0, 3).map((c) => Math.min(c * 1.25, 1)), 1];
@@ -1488,6 +1488,8 @@
       const data = this.host.data();
       const placing = data && data.placings.find((one) => one.id === open.copy);
       if (!placing) return;
+      // Another colour set or theme was chosen.
+      if (open.set && open.set !== GL.colours()) this.colours();
       const r = this.stage.renderer;
       const gl = r.gl;
       const s = this.settings(open.kind);

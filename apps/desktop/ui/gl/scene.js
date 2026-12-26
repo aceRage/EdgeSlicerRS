@@ -16,7 +16,6 @@
   // the plane on it (3DBed.cpp `update_model_offset`).
   const BED_MODEL_Z = -0.41 + BED_GROUND;
   // libslic3r/Color.hpp ColorRGB::X, Y, Z.
-  const AXES = [[1, 60 / 255, 91 / 255, 1], [100 / 255, 200 / 255, 24 / 255, 1], [47 / 255, 136 / 255, 233 / 255, 1]];
   // PartPlate.cpp: UNSELECT_COLOR, LINE_TOP_COLOR, LINE_TOP_SEL_COLOR and
   // their dark ones, LINE_BOTTOM_COLOR; GROUND_Z, GROUND_Z_GRIDLINE.
   const PLATE = {
@@ -444,7 +443,7 @@
           [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1],
           M.identity(),
         ];
-        turns.forEach((turn, axis) => r.drawFlat(this.axes, M.chain(matrix, place, turn), AXES[axis]));
+        turns.forEach((turn, axis) => r.drawFlat(this.axes, M.chain(matrix, place, turn), GL.colours().axes[axis]));
       }
       if (shown && shown.box && !below) {
         if (this.bedModel) {

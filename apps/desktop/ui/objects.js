@@ -31,6 +31,8 @@
     kept: 'M4.5,1.5h7v6h-7ZM8,9.2v3.2M6.4,10.8l1.6,1.6l1.6-1.6M1.5,14.5h13',
     sunk: 'M4,9.5v-7h8v7M1.5,9.5h13M4,12v2.5h8v-2.5',
   };
+  // A spool from the side: its two flanges and what is wound between.
+  const SPOOL_ICON = 'M3.5,1.5v13M12.5,1.5v13M3.5,4h9M3.5,12h9M3.5,6.7h9M3.5,9.3h9';
   // GUI_ObjectList.cpp `check_last_selection`: one kind of row at a time.
   const CONFLICT_OBJECT = `${t('Selection conflicts')}\n\n${t('If the first selected item is an object, the second should also be an object.')}`;
   const CONFLICT_PART = `${t('Selection conflicts')}\n\n${t('If the first selected item is a part, the second should be a part in the same object.')}`;
@@ -274,6 +276,8 @@
       if (warn) name.prepend(warn);
       const cell = row.child ? name : this.named(name, row.object.settings, { object: row.object.id });
       if (!row.child) {
+        const spool = this.overridesMark(row.object.overrides);
+        if (spool) cell.append(spool);
         const height = this.heightMark(row, ids, label);
         if (height) cell.append(height);
       }
@@ -302,6 +306,19 @@
         node.append(el('span'));
       }
       return node;
+    },
+
+    // The mark of an object with values of its own in its filament's
+    // place, which it names, a line each (GUI_ObjectList.cpp
+    // `filament_overrides_tooltip`).
+    overridesMark(overrides) {
+      if (!overrides || !overrides.length) return null;
+      const says = [t("Filament overrides of this object (instead of the filament's values):"), ...overrides].join('\n');
+      const mark = this.host.el('span', { className: 'obj-spool', title: says });
+      mark.setAttribute('role', 'img');
+      mark.setAttribute('aria-label', says);
+      mark.append(icon(SPOOL_ICON));
+      return mark;
     },
 
     // The mark of an object that does not stand on the bed (the list's

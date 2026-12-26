@@ -340,16 +340,32 @@ pub static GENERAL: [(&str, &[Pref]); 6] = [
     ),
     (
         "Dark Mode",
-        &[Pref {
-            key: "dark_color_mode",
-            label: "Enable Dark mode",
-            tip: "Enable dark mode",
-            // The reference's own default is light ("0"); here none is
-            // kept until it is set, and the page follows the system's.
-            kind: Kind::Flag,
-            default: "",
-            under: None,
-        }],
+        &[
+            Pref {
+                key: "dark_color_mode",
+                label: "Enable Dark mode",
+                tip: "Enable dark mode",
+                // The reference's own default is light ("0"); here none is
+                // kept until it is set, and the page follows the system's.
+                kind: Kind::Flag,
+                default: "",
+                under: None,
+            },
+            Pref {
+                // The page's own colours for each: ui/gl/colour-sets.js.
+                key: "ui_color_set",
+                label: "Color set",
+                tip: "Colors of the color scales of the sliced preview (speed, flow, layer time, etc.), the axes, the two-color pairs of the measure, assembly and cut tools, and the brushes and overhang highlight of the painting tools (supports, seam, fuzzy skin, etc.).\nThe colorblind friendly sets keep these colors easier to tell apart:\nGreen-weak: deuteranopia and deuteranomaly\nRed-weak: protanopia and protanomaly\nBlue-weak: tritanopia and tritanomaly",
+                kind: Kind::Choice(&[
+                    ("default", "Default", ""),
+                    ("deutan", "Colorblind friendly (Green-weak)", ""),
+                    ("protan", "Colorblind friendly (Red-weak)", ""),
+                    ("tritan", "Colorblind friendly (Blue-weak)", ""),
+                ]),
+                default: "default",
+                under: None,
+            },
+        ],
     ),
     // "Develop mode" (Preferences.cpp l.2337, `developer_mode`): on, the
     // settings' mode is "develop" (`user_mode`), which shows the

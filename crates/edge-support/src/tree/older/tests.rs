@@ -345,6 +345,38 @@ fn a_dense_area_in_a_hole_fills_it() {
     }
 }
 
+/// What else stands in the hole keeps its place: the dense area grows up to
+/// it, not over it.
+#[test]
+fn a_dense_area_grows_round_a_body_in_its_hole() {
+    let mut hollow = square(20.0);
+    let mut hole = square(6.0).contour;
+    hole.points.reverse();
+    hollow.holes.push(hole);
+    let post = moved(&square(2.0), 1.0, 0.0);
+    let space = Space::new(&[&[], &[]], vec![0.2; 2], 0.3).unwrap();
+    let body = |area: ExPolygon| Body {
+        area,
+        ..Body::default()
+    };
+    let mut layers = vec![
+        Drawn {
+            base: vec![body(square(20.0))],
+            ..Drawn::default()
+        },
+        Drawn {
+            base: vec![body(hollow), body(post.clone())],
+            lowest_roofs: vec![moved(&square(1.0), -1.5, 0.0)],
+            ..Drawn::default()
+        },
+    ];
+    hold_holes(&mut layers, &space, 0.4).unwrap();
+    let found = &layers[1].lowest_roofs;
+    let area: f64 = found.iter().map(ExPolygon::area_mm2).sum();
+    assert!((area - 32.0).abs() < 1e-3, "{area}");
+    assert!(!within(found, at(1.0, 0.0)));
+}
+
 /// `make_perimeter_and_infill` with no walls: what lies beyond the first or
 /// the last of an area's lines has a wall round it, where it is wide enough
 /// for one.

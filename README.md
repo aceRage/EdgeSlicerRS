@@ -655,9 +655,20 @@ Working:
   process, where the wells are off unless an object or part sets them, as
   there.
 - An object's own values in place of its filament's (the "Filament" page's
-  `obj_*`, GCode/ObjectFilamentOverrides.cpp) are read, kept, saved and on
-  the settings pages; no stage follows them yet, and a note says so of each
-  one set.
+  `obj_*`, GCode/ObjectFilamentOverrides.cpp), for one of its filaments or
+  all: retraction, lift, wipe, the volumetric speed limit, pressure advance,
+  the fans and how it is slowed down for the layer's time. They hold for the
+  object's parts, its supports, its brim and its own skirt, and for the way
+  to them; the prime tower, changes of filament and a skirt round everything
+  keep the filament's. On a Bambu Lab printer a copy that is skipped takes
+  nothing with it that the next one needs. The change of nozzle temperature
+  (`obj_nozzle_temperature_delta`) is the filament's for the plate where all
+  it prints asks for the same, a copy's own printing object by object, where
+  the printer waits for it, and otherwise only made inside the layers where
+  `obj_temperature_change_in_layers` asks for that, without waiting; a note
+  says where it is not used, and another that visits to such objects are too
+  short for the auxiliary fan to follow. The object's volumetric limit holds
+  in the smoothing of layer times too.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind
@@ -2307,7 +2318,8 @@ Known gap: typed settings (values are text until a stage needs them).
     bridge (`detect_overhang_wall`), and is cut out of the wall where
     the reference cuts it. One partly supported slows between the four
     overhang speeds by how much of its width has something under it
-    (`enable_overhang_speed`). It is measured at its own points, where
+    (`enable_overhang_speed`); an object's first layer over a raft does
+    not, nor has it the overhang fan, as in the reference. It is measured at its own points, where
     it crosses the outline beneath, at probes inside a line of 2 mm or
     more and at up to two cuts beside the ends of such a line, and
     nowhere else; a line goes at the slower of its two ends, and a
@@ -2558,7 +2570,8 @@ Known gap: typed settings (values are text until a stage needs them).
     layers over and under them, walls and, in the wide columns
     `tree_hybrid` puts under big overhangs, a fill. A hole in them goes on
     down so that its walls stand on walls; what of it lies in a notch of the
-    outline is left empty (2026-12-25). The gap over them is
+    outline is left empty (2026-12-25). A dense layer made as large as the
+    hole it lies in stays clear of what else stands in there (2026-12-26). The gap over them is
     as many whole layers as `support_top_z_distance` takes: two at 0.12 mm
     layers and three at 0.08 for the 0.2 mm of the presets. The one under
     them, over what of the part they stand on, is the nearest number of
@@ -3726,15 +3739,31 @@ nozzle that does not reach something it lays, or does not print that high
 H2D's left and right edges, of one to four filaments and 322 mm high, the
 maps are the reference's and each filament's plastic, kind of line by kind
 of line, is within 0.1 mm of filament a part. On purpose not as there:
-supports, brims and skirts count too, which the reference writes where the
-nozzle cannot go (on a roof at the left edge 213 support moves of the
-right nozzle left of its 25 mm); a support laid in any filament goes to
-one whose nozzle reaches it; nothing is flushed into what one nozzle does
+supports count too. What an object has of supports in any filament goes, on
+each layer, to the filament the layer begins with if its nozzle reaches all
+of it, else to the first that does, one that dissolves last
+(`crates/edge-engine/src/support_filaments.rs`, SupportFilament.cpp): on 26
+of 28 plates with supports and rafts at the H2D's and H2C's edges each
+filament lays what it lays there; one has another map of the same cost, and
+on one the reference lays a support where its nozzle does not go. A support
+no nozzle of a map set by hand reaches is refused, where the reference writes it; nothing is flushed into what one nozzle does
 not reach; an object wider than either nozzle's reach is printed where
 each filament's own lines fit one, where the reference goes by the whole
 object and refuses it. The finished plan is looked through once more, and
-refused if a line lies where its nozzle does not go, such as a skirt round
-parts at both edges. Fourteen filaments and more on two nozzles are
+refused if a line lies where its nozzle does not go. Brims and skirts are
+wishes, not limits, as in the reference (BrimSkirtReach.cpp,
+`crates/edge-engine/src/reach_skirts.rs`): an automatic map is made once more
+where that saves a brim; what still sticks out of its nozzle's reach is
+cut there; a skirt round everything is laid on each layer by the first
+filament whose nozzle reaches all of it, round each object where there is
+none, and cut where that does not help either. Each of these is said. On 18
+of 19 plates of the H2D with parts at its edges the plastic is the
+reference's and skirts and brims end at the same places. On purpose not as
+there: without a prime tower each brim, and each object's own skirt, stays
+with its object's filament, where the reference lays them all in the first
+and cuts them for that one's nozzle (the nineteenth plate); and a brim shared
+out by the nearest wall asks for its own object's filament when the map is
+made again, not for any on the layer. Fourteen filaments and more on two nozzles are
 searched by k-medoids as there (`crates/edge-group/src/kmedoids.rs`),
 always through all thirty starts where the reference stops after three
 seconds, so that a plate comes out alike on every computer; on five plates
@@ -4277,7 +4306,9 @@ The filaments of a copy's layers go in the order the reference works out for
 that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
 first copy begins with the one whose smallest piece of that copy is largest,
 each after it with the one in hand, and above the first layer they go in the
-order that costs least.
+order that costs least. Not as there where the first copy ends in the other
+of two filaments than planned, or stands on a raft whose filament is open: the
+reference then changes once for nothing (2026-12-26).
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode
@@ -4650,7 +4681,10 @@ on 11 now (102 and 7 on the U1).
 Normal supports are laid as the reference lays them but for some of its
 slips (body stops a layer low beside a contact with no dense part, layers
 are left out under a part that starts in mid-air, and what hangs one layer
-over the bed gets its support beside it instead of under it). Tree supports
+over the bed gets its support beside it instead of under it). The air over
+them is the nearest number of whole layers, and one where
+`support_top_z_distance` is less than half a layer but not 0, as 0.2 mm in
+0.5 mm layers (2026-12-26). Tree supports
 are a port of the reference's organic trees and of its older styles, read
 against them line by line on 2026-12-25.
 What still differs in the older ones: on a raft the body under their

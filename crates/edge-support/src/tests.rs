@@ -259,6 +259,15 @@ fn the_gap_and_the_dense_layers_follow_the_settings() {
         ..on()
     };
     assert!(!supports(&mushroom(), &tight)[9].is_empty());
+    // Less than half a layer of air is still a layer, not none: a support
+    // that touches the part is asked for with 0 alone
+    // (SupportMaterial.cpp `sync_gap_with_object_layer`).
+    let little = SupportSettings {
+        top_z_distance: 0.08,
+        ..on()
+    };
+    let found = supports(&mushroom(), &little);
+    assert!(found[9].is_empty() && !found[8].is_empty());
     // No dense layers: sparse all the way up.
     let plain = SupportSettings {
         interface_top_layers: 0,

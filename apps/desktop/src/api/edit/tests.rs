@@ -133,6 +133,21 @@ fn a_moved_object_is_sliced_where_it_stands_and_undo_puts_it_back() {
     let before = gcode(&session, project, dir.path());
     let reach = numbers(&ask(&session, "toolpath", json!({}))["box"][0]);
 
+    // Raised off the bed, "Auto-Drop" puts it back: nothing is done, and it
+    // stays sliced.
+    let answer = edit(
+        &session,
+        json!({ "op": "transform", "name": "Gizmo-Move", "copies": [moved(&placing, [0.0, 0.0, 5.0])] }),
+    );
+    assert_eq!(answer["done"], Value::Null);
+    assert_eq!(answer["project"]["sliced"], true);
+    assert_eq!(answer["project"]["dirty"], false);
+    assert_eq!(answer["project"]["edit"]["undo"], Value::Null);
+    assert_eq!(
+        answer["scene"]["placings"][0]["matrix"],
+        scene["placings"][0]["matrix"]
+    );
+
     // Moved 12 mm along x and 7 along y: its slice is let go, the project
     // is unsaved, and there is something to undo.
     let answer = edit(

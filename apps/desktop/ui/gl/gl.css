@@ -180,9 +180,9 @@
   pointer-events: none;
 }
 /* The axes' colours, as the reference names X, Y and Z. */
-.gl-readout .gl-x { color: rgb(255, 60, 91); }
-.gl-readout .gl-y { color: rgb(100, 200, 24); }
-.gl-readout .gl-z { color: rgb(47, 136, 233); }
+.gl-readout .gl-x { color: var(--axis-x, rgb(255, 60, 91)); }
+.gl-readout .gl-y { color: var(--axis-y, rgb(100, 200, 24)); }
+.gl-readout .gl-z { color: var(--axis-z, rgb(47, 136, 233)); }
 
 /* The G-code window: under the legend, right-aligned with it, down to the
    moves slider (its top and right are set as the legend stands). A line

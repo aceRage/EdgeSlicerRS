@@ -188,7 +188,8 @@ impl Split {
     /// those any will do for, which go with a turn the copy has;
     /// otherwise all of a copy's go with its first turn on a layer.
     /// `brim_chosen` says whether a copy's brim is its entry's filament's to
-    /// lay, and `skirt_chosen` whether a skirt is. `fixed` has the orders set for layers, counted for each copy from
+    /// lay, and `skirt_chosen` whether a skirt is; `skirt_shared` says that
+    /// there is one skirt round everything. `fixed` has the orders set for layers, counted for each copy from
     /// its own first. `turned` has the turns of each copy in the order they
     /// are printed ([`turns_of`]); one with one of `towers` has those its tower
     /// was laid for.
@@ -202,6 +203,7 @@ impl Split {
         supports_apart: Option<Suits<'_>>,
         brim_chosen: &dyn Fn(usize) -> bool,
         skirt_chosen: bool,
+        skirt_shared: bool,
         fixed: &Fixed,
         turned: &[CopyTurns],
         towers: &[ObjectTower],
@@ -238,6 +240,9 @@ impl Split {
                 let mut lines_own = Vec::new();
                 // The support lines any filament will do for.
                 let mut any: Vec<(usize, usize)> = Vec::new();
+                // What is left of a skirt cut to a nozzle's reach, by turn:
+                // laid where its loops would be.
+                let mut skirts: Vec<(usize, Vec<ExtrusionPath>)> = Vec::new();
                 for entry in range.clone() {
                     let (layer, share) = (&base[entry], &shares[entry]);
                     let mut stays = Vec::new();
@@ -259,8 +264,21 @@ impl Split {
                         }
                     }
                     let (mut held_up, mut held_own) = (Vec::new(), Vec::new());
+                    let cut = (layer.support.iter().zip(&share.support))
+                        .filter(|(line, owner)| {
+                            let ours = match skirt_shared {
+                                true => run == 0,
+                                false => **owner == copy,
+                            };
+                            line.role == Role::Skirt && ours
+                        })
+                        .map(|(line, _)| line.clone())
+                        .collect::<Vec<_>>();
+                    if !cut.is_empty() {
+                        skirts.push((entry, cut));
+                    }
                     for (at, line) in layer.support.iter().enumerate() {
-                        if share.support[at] == copy {
+                        if share.support[at] == copy && line.role != Role::Skirt {
                             if supports_apart
                                 .is_some_and(|suits| suits(entry, at, layer.filament).is_some())
                             {
@@ -335,7 +353,8 @@ impl Split {
                     }
                 }
                 if on_layer.is_empty() {
-                    if around.is_empty() && lines.is_empty() && any.is_empty() {
+                    let bare = around.is_empty() && skirts.is_empty();
+                    if bare && lines.is_empty() && any.is_empty() {
                         continue;
                     }
                     // Only support or a brim: with the tool in use where
@@ -413,10 +432,18 @@ impl Split {
                         }
                     }
                 }
+                for (entry, cut) in skirts {
+                    let turn = on_layer.iter().position(|kept| kept.entry == entry);
+                    let own = &mut on_layer[turn.unwrap_or(0)];
+                    own.support_own
+                        .splice(0..0, std::iter::repeat_n(None, cut.len()));
+                    own.support.splice(0..0, cut);
+                }
                 for own in &mut on_layer {
                     own.support_of = vec![Some(copy); own.support.len()];
                 }
-                let has_support = on_layer.iter().any(|kept| !kept.support.is_empty());
+                let has_support = (on_layer.iter().flat_map(|kept| &kept.support))
+                    .any(|line| line.role != Role::Skirt);
                 tool = on_layer.last().map(|k| base[k.entry].filament);
                 support.extend(std::iter::repeat_n(has_support, on_layer.len()));
                 kept.extend(on_layer);
@@ -425,6 +452,7 @@ impl Split {
                 copy,
                 entries: start..kept.len(),
                 tower: own_tower.map(|at| towers[at].stands()),
+                nozzles: Vec::new(),
             });
         }
         Ok(Self {
