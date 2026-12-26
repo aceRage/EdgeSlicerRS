@@ -2511,10 +2511,13 @@ impl Session {
         let bed = printer
             .and_then(|printer| bed_of(printer))
             .map(edge_engine::Bed::of);
+        let edge = printer.and_then(|printer| edge_engine::BedEdge::in_settings(printer));
         let height = printer.and_then(|printer| height_of(printer));
         let plates: Vec<Option<u32>> = plates
             .into_iter()
-            .filter(|plate| !edit::over_the_edge(&file, bed.as_ref(), height, *plate))
+            .filter(|plate| {
+                !edit::over_the_edge(&file, bed.as_ref(), edge.as_ref(), height, *plate)
+            })
             .collect();
         if plates.is_empty() {
             return Err(i18n::tr(edit::OVER_THE_EDGE));

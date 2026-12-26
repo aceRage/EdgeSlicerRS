@@ -20,7 +20,7 @@ use std::{
 };
 
 use edge_engine::{
-    Bed, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, PreciseSeam,
+    Bed, BedEdge, LAST_LAYER, LayerSequence, Model, Opened, PartKind, PlateSettings, PreciseSeam,
     SourceUnit, Transform,
 };
 use serde_json::{Value, json};
@@ -75,10 +75,11 @@ const DEPTH: usize = 200;
 pub(super) const OVER_THE_EDGE: &str = "An object is laid over the boundary of plate or exceeds the height limit.\nPlease solve the problem by moving it totally on or off the plate, and confirming that the height is within the build volume.";
 
 /// Whether something that is to be printed on a plate reaches over the
-/// plate's edge, or over the `height` its printer prints to.
+/// plate's edge, the `edge` of a bed that is no box, or over the `height` its printer prints to.
 pub(super) fn over_the_edge(
     file: &File,
     bed: Option<&Bed>,
+    edge: Option<&BedEdge>,
     height: Option<f64>,
     plate: Option<u32>,
 ) -> bool {
@@ -96,7 +97,11 @@ pub(super) fn over_the_edge(
         .flat_map(|object| object.copies())
         .filter(|copy| copy.printable() && on.contains(&copy.id()))
         .filter(|copy| !model.stands_off(bed, copy.id()))
-        .any(|copy| model.overhangs(bed, copy.id()) || model.rises_over(height, copy.id()))
+        .any(|copy| {
+            model.overhangs(bed, copy.id())
+                || edge.is_some_and(|edge| model.over_the_curve(bed, edge, copy.id()))
+                || model.rises_over(height, copy.id())
+        })
 }
 
 /// One step of the history: what was done, and the model on its far side;

@@ -3266,6 +3266,56 @@ fn several_clones_are_one_step_and_arranged_when_asked() {
     assert!(locked["note"].as_str().unwrap().contains("locked"));
 }
 
+/// In a corner of the box round a round bed, where the nozzle does not get
+/// to, an object is over the edge and its plate is not sliced.
+#[test]
+fn an_object_beside_a_round_bed_holds_its_plate_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let block = [([0.0; 3], [20.0, 20.0, 5.0])];
+    let project = stl_project(&session, &boxes(&dir.path().join("block.stl"), &block));
+    assert_eq!(
+        ask(&session, "scene", json!({}))["bed"]["round"],
+        Value::Null
+    );
+    let machine = "FLSun QQ-S Pro 0.4 nozzle";
+    let presets = ask(
+        &session,
+        "presets",
+        json!({ "vendor": "FLSun", "machine": machine }),
+    );
+    let chosen = json!({
+        "project": project, "source": "presets", "vendor": "FLSun", "machine": machine,
+        "process": presets["processes"][0], "filaments": [presets["filaments"][0]],
+    });
+    ask(&session, "project_set", chosen);
+    let scene = ask(&session, "scene", json!({}));
+    let round = scene["bed"]["round"].as_array().unwrap();
+    assert_eq!((&round[0], &round[1]), (&json!(0.0), &json!(0.0)));
+    assert!(
+        (round[2].as_f64().unwrap() - 130.0).abs() < 0.01,
+        "{round:?}"
+    );
+    let copy = &scene["placings"][0];
+    let to = |x: f64, y: f64| {
+        let (low, high) = (&copy["box"][0], &copy["box"][1]);
+        let middle =
+            |axis: usize| (low[axis].as_f64().unwrap() + high[axis].as_f64().unwrap()) / 2.0;
+        let answer = edit(
+            &session,
+            json!({ "op": "transform", "copies": [moved(copy, [x - middle(0), y - middle(1), 0.0])] }),
+        );
+        answer["scene"]["placings"][0]["over"].clone()
+    };
+    assert_eq!(to(-75.0, 75.0), false);
+    assert_eq!(to(-100.0, 100.0), true);
+    assert!(
+        refused(&session, "slice", json!({ "plate": 1 }))
+            .starts_with("An object is laid over the boundary of plate")
+    );
+    assert_eq!(to(115.0, 0.0), false);
+}
+
 /// Printed object by object, Prepare shows the room each copy needs while
 /// one is dragged, and which stands too tall for the head to pass it
 /// (GLCanvas3D.cpp `update_sequential_clearance`).

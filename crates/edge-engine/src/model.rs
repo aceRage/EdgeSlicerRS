@@ -132,6 +132,7 @@ pub use orient_job::{OrientScope, Oriented};
 pub use plates::{FIRST_LATER_LAYER, LAST_LAYER, LONGEST_PLATE_NAME, LayerSequence, PlateSettings};
 pub use primitives::{PRIMITIVES, primitive_size};
 
+use crate::bed_edge::Edge as BedEdge;
 use crate::{
     Chosen, Failure, Loaded, Overrides, PlateInfo,
     lay_on_face::{self, Face, Filter},
@@ -1162,6 +1163,39 @@ impl Model {
         };
         reach.is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
             && !self.stands_off(Some(bed), copy.id)
+    }
+
+    /// Whether a copy on a plate reaches over the edge of a bed that is no
+    /// box, inside the box round that bed: a corner beside a round one,
+    /// where the nozzle does not get to (BuildVolume.cpp `object_state`).
+    /// The reference leaves out of the print what stands wholly in such a
+    /// corner; here the plate is not sliced until it is moved.
+    pub fn over_the_curve(&self, bed: Option<&Bed>, edge: &BedEdge, copy: u64) -> bool {
+        let (Some(_), Some((object, at))) = (self.plate_of(copy), self.find(copy)) else {
+            return false;
+        };
+        let (shape, held) = (
+            &self.objects[object].shape,
+            &self.objects[object].copies[at],
+        );
+        let Some([low, high]) = held.reach else {
+            return false;
+        };
+        // Its box wholly on the bed, it is too: neither kind of bed has a dent.
+        let corners = [low[0], high[0]].map(|x| [low[1], high[1]].map(|y| edge.off([x, y])));
+        if corners == [[false; 2]; 2] || self.stands_off(bed, copy) {
+            return false;
+        }
+        match shape.hull() {
+            Some(hull) if low[2] >= SINKING => (hull.points.iter())
+                .map(|point| held.local.apply(*point))
+                .any(|[x, y, _]| edge.off([x, y])),
+            _ => {
+                let mut off = false;
+                shape.over_bed(&held.local, |[x, y, _]| off = off || edge.off([x, y]));
+                off
+            }
+        }
     }
 
     /// Whether a copy that stands on a plate rises over what the printer
