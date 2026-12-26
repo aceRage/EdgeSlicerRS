@@ -1336,3 +1336,57 @@ fn a_filaments_values_are_those_of_the_flow_it_prints_with() {
     ask(&session, "settings_set", to(Value::Null));
     assert_eq!(shown(1), high);
 }
+
+/// A value typed for one flow or one nozzle size holds for those nozzles:
+/// shown there, told apart from the rest, and given back.
+#[test]
+fn a_filaments_value_is_set_for_one_flow_or_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = new_project(&session);
+    select(&session, id, U1);
+    let presets = json!({ "project": id, "filaments": ["Snapmaker ASA @U1 0.4 nozzle"] });
+    ask(&session, "project_set", presets);
+    let key = "nozzle_temperature";
+    let asked = |flow: &str, size: Value| json!({ "project": id, "kind": "filament", "filament": 1, "flow": flow, "size": size });
+    let shown = |flow: &str, size: Value| {
+        let answer = ask(&session, "settings", asked(flow, size));
+        let of = |map: &str| answer[map][key].as_str().map(str::to_owned);
+        (of("set"), of("values").unwrap())
+    };
+    let put = |flow: &str, size: Value, value: Value| {
+        let mut call = asked(flow, size);
+        call["key"] = key.into();
+        call["value"] = value;
+        ask(&session, "settings_set", call)
+    };
+    let one = |set: Option<&str>, under: &str| (set.map(str::to_owned), under.to_owned());
+    assert_eq!(shown("standard", Value::Null), one(None, "270"));
+    assert_eq!(shown("high_flow", Value::Null), one(None, "280"));
+    // Looked at as any other: over the filament's range it is asked about.
+    assert!(put("high_flow", Value::Null, json!(285))["question"].is_object());
+    assert_eq!(shown("high_flow", Value::Null), one(None, "280"));
+    put("high_flow", Value::Null, json!(275));
+    put("both", json!(0.6), json!(262));
+    assert_eq!(shown("high_flow", Value::Null), one(Some("275"), "280"));
+    assert_eq!(shown("standard", Value::Null), one(None, "270"));
+    assert_eq!(shown("both", json!(0.6)), one(Some("262"), "270"));
+    assert_eq!(shown("both", json!(0.8)), one(None, "270"));
+    assert_eq!(shown("both", Value::Null), one(None, "270"));
+    // On a High Flow nozzle it is what the pages show with both flows.
+    set(&session, id, 1, "0.4", "High Flow");
+    assert_eq!(shown("both", Value::Null), one(Some("275"), "280"));
+    // Set for every nozzle, the flow's own goes and the size's stays.
+    put("both", Value::Null, json!(265));
+    assert_eq!(shown("high_flow", Value::Null), one(None, "265"));
+    assert_eq!(shown("both", json!(0.6)), one(Some("262"), "265"));
+    // What holds without it is not kept.
+    put("both", json!(0.6), json!(265));
+    assert_eq!(shown("both", json!(0.6)), one(None, "265"));
+    // The bed's temperature is one for every nozzle.
+    let mut call = asked("both", json!(0.6));
+    call["key"] = "hot_plate_temp".into();
+    call["value"] = json!(60);
+    let refused = session.call("settings_set", &call).unwrap_err();
+    assert!(refused.contains("one value for all nozzles"), "{refused}");
+}

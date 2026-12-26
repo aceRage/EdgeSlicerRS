@@ -651,6 +651,46 @@ fn a_filaments_overrides_are_in_the_project_saved() {
     assert_ne!(shown(1), "1.3");
 }
 
+/// Typed with a nozzle size or flow picked over the pages, it holds on
+/// such a nozzle and on no other.
+#[test]
+fn a_value_typed_for_a_size_or_a_flow_reaches_the_print_on_such_a_nozzle() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |flow: &str, size: Value, value: Value| {
+        let args = json!({ "project": id, "kind": "filament", "filament": 2, "flow": flow,
+            "size": size, "key": "nozzle_temperature", "value": value });
+        let answer = ask(&session, "settings_set", args);
+        assert!(answer["question"].is_null(), "{answer}");
+    };
+    let heats = || {
+        let text = gcode(&session, id, "typed-values");
+        text.lines().any(|line| line.contains(" S251 T1"))
+    };
+    for (flow, size, holds) in [
+        ("both", json!(0.6), false),
+        ("both", json!(0.4), true),
+        ("high_flow", Value::Null, false),
+        ("standard", Value::Null, true),
+    ] {
+        set(flow, size.clone(), json!(251));
+        assert_eq!(heats(), holds, "{flow} {size}");
+        set(flow, size, Value::Null);
+        assert!(!heats(), "given back");
+    }
+    // Saved and opened again, it is still that nozzle's.
+    set("both", json!(0.4), json!(251));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed.3mf");
+    let saved = json!({ "project": id, "path": path });
+    assert_eq!(ask(&session, "project_save", saved)["saved"], true);
+    let gone = json!({ "id": id, "discard": true });
+    ask(&session, "project_close", gone);
+    let opened = ask(&session, "project_open", json!({ "path": path }));
+    let id = opened["id"].as_u64().unwrap();
+    assert!(gcode(&session, id, "opened").contains(" S251 T1"));
+}
+
 /// The lines that lay plastic or travel.
 fn moves(gcode: &str) -> Vec<String> {
     (gcode.lines())

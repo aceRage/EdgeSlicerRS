@@ -40,6 +40,7 @@ pub(super) mod color_pattern;
 mod filament_rules;
 pub(super) mod flow_curves;
 pub(super) mod flows;
+mod for_nozzles;
 pub(super) mod gcode_box;
 pub(super) mod items;
 pub(super) mod kept;
@@ -817,6 +818,8 @@ struct Asked {
     /// The nozzle, from 0, whose process is shown (`nozzle_page`); none for
     /// the plate's.
     tool: Option<usize>,
+    /// Of a filament's values for each nozzle flow and size, which.
+    nozzles: for_nozzles::Nozzles,
 }
 
 impl Session {
@@ -900,11 +903,16 @@ impl Session {
             }
             _ => None,
         };
+        let nozzles = match book {
+            Book::Filament => for_nozzles::Nozzles::of(args)?,
+            _ => Default::default(),
+        };
         Ok(Asked {
             book,
             filament,
             view,
             tool,
+            nozzles,
         })
     }
 
@@ -1047,7 +1055,48 @@ impl Session {
             }
             match args.get("value") {
                 None => return Err("value was not given".into()),
+                _ if !asked.nozzles.takes(name) => {
+                    return Err(for_nozzles::refuse(&option.label));
+                }
+                Some(given) if !asked.nozzles.any() => {
+                    let given = match given.is_null() {
+                        true => None,
+                        false => Some(checked(option, given)?),
+                    };
+                    let preset = preset_values(asked, &choices, &basis);
+                    // Looked at as one set for every nozzle is; what it
+                    // brings with it is for the same nozzles.
+                    let mut wanted = vec![(name.to_owned(), given.clone())];
+                    if let Some(value) = &given {
+                        let answers = needs::answers(args)?;
+                        match own_edit(book, name, option, value, &choices, &basis, asked, &answers)
+                        {
+                            Ok(brought) => wanted.extend(
+                                (brought.into_iter())
+                                    .filter(|(key, _)| asked.nozzles.takes(key))
+                                    .map(|(key, value)| (key, Some(value))),
+                            ),
+                            Err(question) => {
+                                return Ok(json!({ "question": question.json(name) }));
+                            }
+                        }
+                    }
+                    for (key, value) in wanted {
+                        let value = value.as_deref();
+                        let text = for_nozzles::set(asked, &key, value, &choices, &basis, &preset);
+                        let own = over_mut(&mut choices, book, asked.filament);
+                        give(own, &preset, for_nozzles::TEXT.into(), text);
+                    }
+                }
                 Some(Value::Null) => {
+                    if book == Book::Filament {
+                        let preset = preset_values(asked, &choices, &basis);
+                        let text = for_nozzles::set_for_all(asked, name, &choices, &preset);
+                        if let Some(text) = text {
+                            let own = over_mut(&mut choices, book, asked.filament);
+                            give(own, &preset, for_nozzles::TEXT.into(), text);
+                        }
+                    }
                     let own = over_mut(&mut choices, book, asked.filament);
                     for name in &held_in {
                         own.remove(name);
@@ -1123,6 +1172,12 @@ impl Session {
                     }
                     // Set to what the preset has, it is the preset's again.
                     let preset = preset_values(asked, &choices, &basis);
+                    if book == Book::Filament
+                        && let Some(text) = for_nozzles::set_for_all(asked, name, &choices, &preset)
+                    {
+                        let own = over_mut(&mut choices, book, asked.filament);
+                        give(own, &preset, for_nozzles::TEXT.into(), text);
+                    }
                     let options = &pages(book).options;
                     let own = over_mut(&mut choices, book, asked.filament);
                     let wanted = (held_in.iter())
@@ -1716,7 +1771,16 @@ fn worked_out(
     let high = (settled.texts("filament_volume_type"))
         .and_then(|flows| flows.get(asked.filament))
         .is_some_and(|flow| flow.trim() == "high_flow");
-    let reads = (asked.book == Book::Filament && high).then(|| tr(flows::Flow::High.label()));
+    let mut off = off;
+    let mut nozzles = Value::Null;
+    if asked.book == Book::Filament {
+        nozzles = for_nozzles::show(asked, choices, basis, high, &mut values, &mut own);
+        off.extend((all.iter().copied()).filter(|key| !asked.nozzles.takes(key)));
+        off.sort_unstable();
+        off.dedup();
+    }
+    let reads = (asked.book == Book::Filament && high && asked.nozzles.any())
+        .then(|| tr(flows::Flow::High.label()));
     let mut answer = json!({
         "project": id,
         "kind": asked.book.name(),
@@ -1729,6 +1793,8 @@ fn worked_out(
         "unread": unread,
         // The flow a filament's values are for, where it is not Standard.
         "reads": reads,
+        // The nozzles whose values these are, and those to pick from.
+        "nozzles": nozzles,
         "notes": notes,
         "refused": followed.refused,
         "counts": counts,
