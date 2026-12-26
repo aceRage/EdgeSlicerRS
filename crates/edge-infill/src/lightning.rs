@@ -205,6 +205,10 @@ pub fn sparse_under_bridges(
 /// Edges meant to coincide are made to (`SCALED_EPSILON`).
 const SNAP: Coord = 100;
 
+/// A branch stands on a wall it is no further from than this, as its place
+/// is in whole units.
+const ON: f64 = 2.0;
+
 /// Areas by region.
 type Paths2 = Vec<Vec<ExPolygon>>;
 
@@ -362,6 +366,21 @@ impl Outlines {
             })
     }
 
+    /// Whether an edge lies between `a` and `b`, within `reach` of `b`. The
+    /// wall `b` itself stands on does not.
+    ///
+    /// The reference asks where two lines cross with their ends given for
+    /// their directions, and of a function with a sign the wrong way round
+    /// (`Geometry::segment_segment_intersection`), so it finds such a wall
+    /// where there is none and hardly ever one that is there.
+    fn parts(&self, a: Point2, b: Point2, reach: Coord) -> bool {
+        (self.along(a, b).into_iter())
+            .flat_map(|cell| &self.cells[cell])
+            .filter_map(|&edge| crossing(edge, (a, b)))
+            .map(|(x, y)| (x - b.x as f64).hypot(y - b.y as f64))
+            .any(|off| off > ON && off < reach as f64)
+    }
+
     /// Whether a point lies within, its edges included.
     fn holds(&self, p: Point2) -> bool {
         let mut inside = false;
@@ -418,7 +437,7 @@ fn bounds(points: impl Iterator<Item = Point2>) -> Option<(Point2, Point2)> {
     })
 }
 
-/// Whether two segments have a point in common
+/// Whether two segments have a point in common that is not an end of both
 /// (`Geometry::segments_intersect`).
 fn meet((a, b): (Point2, Point2), (c, d): (Point2, Point2)) -> bool {
     let side = |p: Point2, q: Point2, r: Point2| {
@@ -430,8 +449,13 @@ fn meet((a, b): (Point2, Point2), (c, d): (Point2, Point2)) -> bool {
     if one > 0 || other > 0 {
         return false;
     }
-    if side(a, b, c) != 0 || side(a, b, d) != 0 {
+    if one != 0 || other != 0 {
         return true;
+    }
+    if side(a, b, c) != 0 || side(a, b, d) != 0 {
+        // An end of one is an end of the other: a branch may join another
+        // that stands in a corner of the wall.
+        return false;
     }
     // On one line: they meet where they overlap.
     let reach =
@@ -861,10 +885,7 @@ impl Forest {
                 continue;
             }
             // The wall may lie between them, near this one.
-            if outlines
-                .crossed(self.nodes[child].at, at, 2 * CELL)
-                .is_some()
-            {
+            if outlines.parts(self.nodes[child].at, at, 2 * CELL) {
                 self.cut(child, None);
                 self.nodes[node].stood = None;
             } else {
@@ -1289,6 +1310,30 @@ mod tests {
         let roots = below.roots.clone();
         below.reconnect(&roots, &inside, scaled(3.0), scaled(0.2));
         assert_eq!(below.paths(), [vec![at(5.8, 5.0), at(1.0, 5.0)]]);
+    }
+
+    /// A wall straight along an axis runs right through what stands on it.
+    #[test]
+    fn a_tree_stays_on_the_wall_it_stands_on() {
+        let inside = outlines(&[block(1.0, 0.0, 20.0, 10.0)]);
+        let mut one = tree(&[(1.0, 5.0, 0), (3.0, 6.0, 0), (4.0, 8.0, 1)]);
+        assert!(one.realign(0, &inside));
+        assert_eq!(one.roots, [0]);
+        assert_eq!(one.nodes[0].children, [1]);
+    }
+
+    /// Two segments that only share an end do not meet, unless one goes on
+    /// along the other: from beside a corner a branch can join one that
+    /// stands in it.
+    #[test]
+    fn a_branch_may_join_one_in_a_corner() {
+        let corner = at(5.0, 5.0);
+        let (one, other) = ((corner, at(5.0, -5.0)), (corner, at(-5.0, 5.0)));
+        assert!(!meet((at(6.0, 7.0), corner), one));
+        assert!(!meet((at(6.0, 7.0), corner), other));
+        assert!(meet((at(6.0, 7.0), at(5.0, 4.0)), one));
+        assert!(meet((at(4.0, 3.0), at(5.0, 4.0)), one));
+        assert!(meet((at(5.0, 7.0), corner), one));
     }
 
     #[test]

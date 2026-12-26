@@ -150,35 +150,74 @@ pub(crate) fn create_nodes_from_area(
 }
 
 /// Takes out what was dropped and renumbers the links to the layer above
-/// (`remove_deleted_elements`).
+/// (`remove_deleted_elements`): the last one left takes the place of one
+/// that goes.
 fn remove_deleted(layers: &mut [Vec<Element>]) {
-    let mut map_above: Vec<Option<u32>> = Vec::new();
-    for layer in (0..layers.len()).rev() {
-        let mut map: Vec<Option<u32>> = Vec::with_capacity(layers[layer].len());
-        let mut kept = 0u32;
-        for element in &layers[layer] {
-            if element.state.deleted {
-                map.push(None);
-            } else {
-                map.push(Some(kept));
-                kept += 1;
+    let mut above: Vec<Option<u32>> = Vec::new();
+    for layer in layers.iter_mut().rev() {
+        let mut places: Vec<Option<u32>> = vec![None; layer.len()];
+        // Where each one left now was.
+        let mut was: Vec<usize> = (0..layer.len()).collect();
+        let mut at = 0;
+        while at < layer.len() {
+            if layer[at].state.deleted {
+                layer.swap_remove(at);
+                was.swap_remove(at);
+                continue;
             }
+            places[was[at]] = Some(at as u32);
+            for parent in &mut layer[at].parents {
+                *parent = above
+                    .get(*parent as usize)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(u32::MAX);
+            }
+            layer[at].parents.retain(|parent| *parent != u32::MAX);
+            at += 1;
         }
-        let elements = std::mem::take(&mut layers[layer]);
-        layers[layer] = elements
-            .into_iter()
-            .filter(|element| !element.state.deleted)
-            .map(|mut element| {
-                if !map_above.is_empty() {
-                    element.parents = element
-                        .parents
-                        .iter()
-                        .filter_map(|parent| map_above.get(*parent as usize).copied().flatten())
-                        .collect();
-                }
-                element
-            })
-            .collect();
-        map_above = map;
+        above = places;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use edge_geom::Point2;
+
+    use super::super::element::State;
+    use super::*;
+
+    /// The last one left takes the place of one that goes, and what is under
+    /// them goes on naming the same ones.
+    #[test]
+    fn the_last_takes_the_place_of_what_is_dropped() {
+        let element = |place: i64, deleted: bool, parents: &[u32]| Element {
+            state: State {
+                target_position: Point2 { x: place, y: 0 },
+                deleted,
+                ..State::default()
+            },
+            parents: parents.to_vec(),
+            area: Vec::new(),
+        };
+        let mut layers = vec![
+            vec![element(10, false, &[0, 1, 3]), element(11, false, &[2])],
+            vec![
+                element(0, true, &[]),
+                element(1, false, &[]),
+                element(2, false, &[]),
+                element(3, false, &[]),
+            ],
+        ];
+        remove_deleted(&mut layers);
+        let places = |layer: &[Element]| -> Vec<i64> {
+            (layer.iter())
+                .map(|own| own.state.target_position.x)
+                .collect()
+        };
+        assert_eq!(places(&layers[1]), [3, 1, 2]);
+        assert_eq!(places(&layers[0]), [10, 11]);
+        assert_eq!(layers[0][0].parents, [1, 0]);
+        assert_eq!(layers[0][1].parents, [2]);
     }
 }

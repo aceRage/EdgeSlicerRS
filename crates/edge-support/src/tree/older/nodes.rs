@@ -9,12 +9,14 @@ use edge_geom::{Coord, ExPolygon, Point2, scaled, unscaled};
 use rayon::prelude::*;
 
 use super::super::geometry::{Polys, contains, diff};
-use super::space::{RESOLUTION, Space, along, apart, length, move_out, onto};
+use super::space::{RESOLUTION, Space, along, apart, apart2, length, move_out, onto, within};
 use crate::SupportError;
 
 pub(super) const MIN_RADIUS: f64 = 0.4;
 const MAX_RADIUS: f64 = 10.0;
 const EPSILON: f64 = 1e-4;
+/// How far under a sharp tail its branch goes straight down, in mm.
+const TAIL: f64 = 3.0;
 
 /// A branch where it passes a layer, or an area of support as wide as what
 /// it holds up (`SupportNode`).
@@ -81,6 +83,9 @@ impl Rules {
     /// layer is not enough, we need to split it into multiple layers").
     pub fn gap(&self, layer: usize, gap: f64) -> (usize, f64) {
         const EPSILON: f64 = 1e-4;
+        // A float in the reference (`top_z_distance`): how far a branch
+        // moves from its first layer on goes by it.
+        let gap = f64::from(gap as f32);
         let height = self.heights[layer];
         if gap < EPSILON || (gap - height).abs() < EPSILON {
             return (usize::from(gap > 0.0), gap);
@@ -244,28 +249,84 @@ pub(super) fn spanning_tree(points: &[Point2]) -> Vec<Vec<usize>> {
     beside
 }
 
-/// Whether the line from `a` to `b` meets an outline (`intersection_ln`).
-pub(super) fn crosses(regions: &[ExPolygon], a: Point2, b: Point2) -> bool {
-    let side = |a: Point2, b: Point2, p: Point2| -> i128 {
-        (i128::from(b.x - a.x) * i128::from(p.y - a.y)
-            - i128::from(b.y - a.y) * i128::from(p.x - a.x))
-        .signum()
-    };
+/// Whether any of the line from `a` to `b` lies in some regions, all of it
+/// as much as a piece (`is_line_cut_by_contour`, `intersection_ln`); not
+/// where it only touches them.
+pub(super) fn crosses(regions: &[ExPolygon], a: Point2, b: Point2) -> Result<bool, SupportError> {
+    let (x, y) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let square = x * x + y * y;
+    if square == 0.0 {
+        return Ok(false);
+    }
     let (low, high) = ((a.x.min(b.x), a.y.min(b.y)), (a.x.max(b.x), a.y.max(b.y)));
-    regions.iter().flat_map(ExPolygon::rings).any(|ring| {
-        let points = &ring.points;
-        (0..points.len()).any(|at| {
-            let (c, d) = (points[at], points[(at + 1) % points.len()]);
+    // Where on the line, from 0 to 1, it meets an outline.
+    let mut meets = vec![0.0, 1.0];
+    for ring in regions.iter().flat_map(ExPolygon::rings) {
+        for at in 0..ring.points.len() {
+            let (c, d) = (ring.points[at], ring.points[(at + 1) % ring.points.len()]);
             if c.x.min(d.x) > high.0
                 || c.x.max(d.x) < low.0
                 || c.y.min(d.y) > high.1
                 || c.y.max(d.y) < low.1
             {
-                return false;
+                continue;
             }
-            side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0
-        })
-    })
+            let beside = |p: Point2| x * (p.y - a.y) as f64 - y * (p.x - a.x) as f64;
+            let (from, to) = (beside(c), beside(d));
+            // Along an edge of theirs it counts as within or not by the side
+            // the edge is on and where the line begins, as the clipping
+            // library has it. Tips under what an enforcer asks for stand in
+            // rows on the outline of the layer below.
+            if from.abs().max(to.abs()) <= square.sqrt() {
+                return Ok(!edge_clip::clip_lines(&[vec![b, a]], regions)?.is_empty());
+            }
+            if from != to {
+                let part = from / (from - to);
+                if (0.0..=1.0).contains(&part) {
+                    let meet = (
+                        (c.x - a.x) as f64 + (d.x - c.x) as f64 * part,
+                        (c.y - a.y) as f64 + (d.y - c.y) as f64 * part,
+                    );
+                    meets.push(((meet.0 * x + meet.1 * y) / square).clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+    meets.sort_by(f64::total_cmp);
+    Ok(meets.windows(2).any(|pair| {
+        let middle = (pair[0] + pair[1]) / 2.0;
+        if (pair[1] - pair[0]) * square.sqrt() > 4.0 {
+            return contains(
+                regions,
+                Point2 {
+                    x: a.x + (x * middle).round() as Coord,
+                    y: a.y + (y * middle).round() as Coord,
+                },
+            );
+        }
+        // One of a few units is there when it ends on two points in whole
+        // units.
+        let unit = |part: f64| ((x * part).round(), (y * part).round());
+        unit(pair[0]) != unit(pair[1])
+            && holds(regions, (a.x as f64 + x * middle, a.y as f64 + y * middle))
+    }))
+}
+
+/// Whether a point between whole units lies in some regions.
+fn holds(regions: &[ExPolygon], (x, y): (f64, f64)) -> bool {
+    let mut inside = false;
+    for ring in regions.iter().flat_map(ExPolygon::rings) {
+        for at in 0..ring.points.len() {
+            let (c, d) = (ring.points[at], ring.points[(at + 1) % ring.points.len()]);
+            let (low, high) = (c.y as f64, d.y as f64);
+            if (low > y) != (high > y)
+                && x < c.x as f64 + (d.x - c.x) as f64 * (y - low) / (high - low)
+            {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }
 
 /// What a node is to merge (`TreeMergePlan`).
@@ -325,7 +386,7 @@ pub(super) fn drop(nodes: &mut Nodes, space: &Space, rules: &Rules) -> Result<()
                 let own = std::slice::from_ref;
                 let inside = parts
                     .iter()
-                    .position(|part| contains(own(part), node.position));
+                    .position(|part| within(own(part), node.position));
                 let part = inside.unwrap_or_else(|| {
                     let near = |part: &ExPolygon| {
                         (part.contour.points.iter())
@@ -364,7 +425,19 @@ pub(super) fn drop(nodes: &mut Nodes, space: &Space, rules: &Rules) -> Result<()
             let moves = (moves.into_par_iter().enumerate())
                 .map(|(own, plan)| match plan {
                     Move::To { .. } => {
-                        let near: Vec<usize> = beside[own].iter().map(|at| ids[*at]).collect();
+                        // Whether the way between two is free is asked
+                        // once, by the first in order that goes by its
+                        // neighbours: along an edge of the part the answer
+                        // can hang on which end it is asked from. Not as
+                        // the reference, where it is the first thread that
+                        // asks, and one file gives several trees.
+                        let asks = |own: usize, other: usize| {
+                            beside[own].len() > 1
+                                || a_step_off(places[own], places[other], nodes.all[ids[own]].reach)
+                        };
+                        let near: Vec<(usize, bool)> = (beside[own].iter())
+                            .map(|&other| (ids[other], other < own && asks(other, own)))
+                            .collect();
                         step(
                             nodes,
                             space,
@@ -432,7 +505,8 @@ fn merge(
                 return Ok(Merge::None);
             }
             let near = &beside[own];
-            let close = |other: usize| apart(all[ids[other]].position, node.position) < node.reach;
+            let close =
+                |other: usize| apart2(all[ids[other]].position, node.position) < node.reach.powi(2);
             if node.area {
                 let over = std::slice::from_ref(&node.overhang);
                 let under = |other: &Node| {
@@ -444,7 +518,7 @@ fn merge(
                                 x: other.position.x + x,
                                 y: other.position.y + y,
                             };
-                            contains(over, point)
+                            within(over, point)
                         })
                 };
                 return Ok(Merge::Take(
@@ -471,7 +545,7 @@ fn merge(
                 return Ok(Merge::Pair {
                     other: ids[other],
                     position,
-                    to_bed: !contains(&space.collision(0.0, next)?, position),
+                    to_bed: !within(&space.collision(0.0, next)?, position),
                 });
             }
             // Not one at the end of a line, which would have to move
@@ -552,7 +626,7 @@ fn fate(
         return Ok(Move::Area(diff(over, &space.collision(0.0, layer - 1)?)?));
     }
     let near = space.collision(0.0, layer)?;
-    if group > 0 && contains(&near, node.position) {
+    if group > 0 && within(&near, node.position) {
         // So far in that nothing of it is left once cut by the gap.
         if apart(onto(&near, node.position), node.position) >= node.radius {
             return Ok(if rules.on_bed_only {
@@ -566,7 +640,7 @@ fn fate(
                 &space.outlines[layer],
                 node.position,
                 nodes.all[over].position,
-            )
+            )?
         {
             return Ok(Move::Invalidate);
         }
@@ -578,13 +652,19 @@ fn fate(
     })
 }
 
+/// Whether two nodes are a step or more from one another, in a float
+/// (`dist2_to_first_neighbor`): nearer, they are about to be one.
+pub(super) fn a_step_off(a: Point2, b: Point2, reach: f64) -> bool {
+    f64::from(apart2(a, b) as f32) >= reach.powi(2)
+}
+
 /// Where a node's branch is a layer lower.
 fn step(
     nodes: &Nodes,
     space: &Space,
     rules: &Rules,
     at: usize,
-    near: &[usize],
+    near: &[(usize, bool)],
     (layer, furthest, sample): (usize, f64, f64),
 ) -> Result<Move, SupportError> {
     let node = &nodes.all[at];
@@ -598,40 +678,50 @@ fn step(
     // Nothing leans this near the bed, but for slim trees.
     let upright = if rules.slim { 0.0 } else { 5.0 };
     let top = rules.tops[layer];
-    let mut together = (0.0, 0.0);
+    let mut together = Point2 { x: 0, y: 0 };
     let gathers = match near {
         [] => false,
-        [other] => apart(nodes.all[*other].position, from) >= node.reach,
+        [(other, _)] => a_step_off(from, nodes.all[*other].position, node.reach),
         _ => true,
     };
     if top > upright && gathers {
-        for other in near.iter().map(|other| &nodes.all[*other]) {
+        for (other, asked) in near
+            .iter()
+            .map(|(other, asked)| (&nodes.all[*other], *asked))
+        {
             if !other.valid {
                 continue;
             }
             // Not towards one it would not meet before the bed.
-            let far = apart(other.position, from);
+            let far = apart2(other.position, from) as f32;
             let foot = |drop: f64| rules.radius(drop + top);
             let meets = rules.lean * (top - upright) + foot(node.drop).max(foot(other.drop));
-            if far > meets || crosses(outline, from, other.position) {
+            let (one, two) = match asked {
+                true => (other.position, from),
+                false => (from, other.position),
+            };
+            if f64::from(far) > meets * meets || crosses(outline, one, two)? {
                 continue;
             }
             let towards = away(other.position);
-            let by = if rules.strong { 1.0 } else { 1.0 / (far * far) };
-            together.0 += towards.x as f64 * by;
-            together.1 += towards.y as f64 * by;
+            // In whole units for each neighbour, by a float.
+            let by = match rules.strong {
+                true => 1.0,
+                false => f64::from(1.0 / far),
+            };
+            together.x += (towards.x as f64 * by).round() as Coord;
+            together.y += (towards.y as f64 * by).round() as Coord;
         }
     }
-    let together = Point2 {
-        x: together.0 as Coord,
-        y: together.1 as Coord,
-    };
+    if rules.strong && length(together) > node.reach {
+        together = along(together, node.reach);
+    }
     let radius = rules.radius(node.drop + rules.heights[next]);
     let avoid = space.avoidance(radius, next)?;
     let mut outward = away(onto(&avoid, from));
-    if !contains(&avoid, from)
+    if !within(&avoid, from)
         || length(outward) > furthest * layer as f64
-        || crosses(outline, from, onto(&avoid, from))
+        || crosses(outline, from, onto(&avoid, from))?
     {
         // It is clear, or cannot get clear: then at least of the next
         // layer.
@@ -643,7 +733,11 @@ fn step(
             Point2 { x: 0, y: 0 }
         };
     }
-    let movement = if outward.x != 0 || outward.y != 0 {
+    // What holds up a sharp tail goes straight down at first: it leans the
+    // way the wall over it does, and only one painted on has any.
+    let movement = if node.sharp_tail && node.drop < TAIL {
+        Point2 { x: 0, y: 0 }
+    } else if outward.x != 0 || outward.y != 0 {
         along(outward, node.reach)
     } else {
         along(together, node.reach)
@@ -655,7 +749,7 @@ fn step(
     let part = space.collision(0.0, next)?;
     Ok(Move::To {
         position,
-        to_bed: !contains(&part, position),
+        to_bed: !within(&part, position),
         // Not as the reference, which measures to the object's middle
         // where the layer has no part on it.
         room: if part.is_empty() {
@@ -686,8 +780,8 @@ pub(super) fn middle_of(area: &ExPolygon) -> Point2 {
         return *first;
     }
     Point2 {
-        x: first.x + (x / (3.0 * whole)) as Coord,
-        y: first.y + (y / (3.0 * whole)) as Coord,
+        x: first.x + (x / (3.0 * whole)).round() as Coord,
+        y: first.y + (y / (3.0 * whole)).round() as Coord,
     }
 }
 

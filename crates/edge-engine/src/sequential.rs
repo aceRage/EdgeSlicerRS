@@ -612,6 +612,7 @@ mod tests {
             own: Vec::new(),
             objects: vec![tall.clone(), short.clone()],
             middles: Vec::new(),
+            sizes: Vec::new(),
             turns: Vec::new(),
             labels: vec![label(0, "Tall"), label(1, "Short")],
             negatives: vec![Mesh::default(), Mesh::default()],

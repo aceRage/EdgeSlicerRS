@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use edge_clip::Join;
-use edge_geom::{Coord, ExPolygon, Point2, scaled, unscaled};
+use edge_geom::{Coord, ExPolygon, Point2, scaled};
 
-use super::super::geometry::{Polys, contains, nearest_on_outline, offset, simplify, union};
+use super::super::geometry::{Polys, UNIT, contains, grown, simplify, union};
 use crate::SupportError;
 
 /// `g_config_tree_support_collision_resolution`, in mm: radii are rounded
@@ -40,7 +40,7 @@ impl Space {
     ) -> Result<Self, SupportError> {
         use rayon::prelude::*;
         let outlines: Vec<Polys> = (slices.par_iter())
-            .map(|layer| simplify(layer, scaled(RESOLUTION)))
+            .map(|layer| simplified(layer, scaled(RESOLUTION)))
             .collect::<Result<_, _>>()?;
         let mut below: Vec<Polys> = Vec::with_capacity(outlines.len());
         for layer in &outlines {
@@ -90,12 +90,12 @@ impl Space {
     pub fn collision(&self, radius: f64, layer: usize) -> Result<Arc<Polys>, SupportError> {
         let radius = Self::step(radius);
         Self::cached(&self.collisions, (scaled(radius), layer), || {
-            let grown = offset(
+            let grown = grown(
                 &self.outlines[layer],
-                scaled(radius + self.xy_distance),
+                radius + self.xy_distance,
                 Join::MITER,
             )?;
-            simplify(&grown, scaled(RESOLUTION))
+            simplified(&grown, scaled(RESOLUTION))
         })
     }
 
@@ -119,7 +119,7 @@ impl Space {
                 let mut all = if at == 0 {
                     Polys::new()
                 } else {
-                    offset(&under, scaled(-self.lean[at - 1]), Join::MITER)?
+                    grown(&under, -self.lean[at - 1], Join::MITER)?
                 };
                 all.extend(self.collision(step, at)?.iter().cloned());
                 union(&all)
@@ -130,6 +130,17 @@ impl Space {
     }
 }
 
+/// Simplifies each region by itself and unites its rings again
+/// (`ExPolygon::simplify`): a ring then starts at another of its points,
+/// which the next simplifying goes by.
+pub(super) fn simplified(regions: &[ExPolygon], within: Coord) -> Result<Polys, SupportError> {
+    let mut out = Polys::new();
+    for region in regions {
+        out.extend(union(&simplify(std::slice::from_ref(region), within)?)?);
+    }
+    Ok(out)
+}
+
 /// How far apart two points are, in mm.
 pub(super) fn apart(a: Point2, b: Point2) -> f64 {
     length(Point2 {
@@ -138,29 +149,94 @@ pub(super) fn apart(a: Point2, b: Point2) -> f64 {
     })
 }
 
+/// The same squared, in mm², worked out as the reference does where it
+/// compares distances (`vsize2_with_unscale`): two tips are often just a
+/// step apart, and a root taken in between tips the balance.
+pub(super) fn apart2(a: Point2, b: Point2) -> f64 {
+    let (x, y) = ((b.x - a.x) as f64 * UNIT, (b.y - a.y) as f64 * UNIT);
+    x * x + y * y
+}
+
 /// A direction's length, in mm.
 pub(super) fn length(of: Point2) -> f64 {
-    unscaled(of.x).hypot(unscaled(of.y))
+    let (x, y) = (of.x as f64 * UNIT, of.y as f64 * UNIT);
+    (x * x + y * y).sqrt()
 }
 
 /// `to` steps of a direction, `to` in mm; one with next to no length stays
 /// as it is (`normal`).
 pub(super) fn along(direction: Point2, to: f64) -> Point2 {
-    let length = length(direction);
-    if length < EPSILON {
+    let length = length(direction) / UNIT;
+    if length < EPSILON / UNIT {
         return direction;
     }
-    let by = to / length;
+    let by = to / UNIT / length;
     Point2 {
-        x: (direction.x as f64 * by) as Coord,
-        y: (direction.y as f64 * by) as Coord,
+        x: (direction.x as f64 * by).round() as Coord,
+        y: (direction.y as f64 * by).round() as Coord,
     }
 }
 
 /// The nearest point of some outlines, `from` itself where there are none.
 /// Not as the reference's `projection_onto`, which gives the origin then.
 pub(super) fn onto(regions: &[ExPolygon], from: Point2) -> Point2 {
-    nearest_on_outline(regions, from).unwrap_or(from)
+    let square = |to: Point2| {
+        let (x, y) = ((to.x - from.x) as f64, (to.y - from.y) as f64);
+        x * x + y * y
+    };
+    let foot = |a: Point2, b: Point2| {
+        let (x, y) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let part = ((b.x - from.x) as f64 * x + (b.y - from.y) as f64 * y) / (x * x + y * y);
+        if (0.0..=1.0).contains(&part) {
+            let between = |a: Coord, b: Coord| (part * a as f64 + (1.0 - part) * b as f64) as Coord;
+            Point2 {
+                x: between(a.x, b.x),
+                y: between(a.y, b.y),
+            }
+        } else if a == b || square(a) < square(b) {
+            a
+        } else {
+            b
+        }
+    };
+    let mut best: Option<(f64, Point2)> = None;
+    for ring in regions.iter().flat_map(ExPolygon::rings) {
+        let Some(&first) = ring.points.first() else {
+            continue;
+        };
+        let mut near = (square(first).sqrt(), first);
+        for at in 0..ring.points.len() {
+            let to = foot(ring.points[at], ring.points[(at + 1) % ring.points.len()]);
+            let far = square(to).sqrt();
+            if far < near.0 {
+                near = (far, to);
+            }
+        }
+        if best.is_none_or(|(least, _)| square(near.1) < least) {
+            best = Some((square(near.1), near.1));
+        }
+    }
+    best.map_or(from, |(_, to)| to)
+}
+
+/// Whether a point is in some regions or on their outlines
+/// (`is_inside_ex`).
+pub(super) fn within(regions: &[ExPolygon], point: Point2) -> bool {
+    contains(regions, point) || regions.iter().any(|region| on_outline(region, point))
+}
+
+fn on_outline(region: &ExPolygon, point: Point2) -> bool {
+    region.rings().any(|ring| {
+        (0..ring.points.len()).any(|at| {
+            let (a, b) = (ring.points[at], ring.points[(at + 1) % ring.points.len()]);
+            point.x >= a.x.min(b.x)
+                && point.x <= a.x.max(b.x)
+                && point.y >= a.y.min(b.y)
+                && point.y <= a.y.max(b.y)
+                && i128::from(b.x - a.x) * i128::from(point.y - a.y)
+                    == i128::from(b.y - a.y) * i128::from(point.x - a.x)
+        })
+    })
 }
 
 /// Moves a point out of some regions, to `distance` from them, by no more
@@ -172,8 +248,8 @@ pub(super) fn move_out(
     distance: f64,
     most: f64,
 ) -> Result<bool, SupportError> {
-    let grown = offset(regions, scaled(distance), Join::MITER)?;
-    if !contains(&grown, *from) {
+    let grown = union(&grown(regions, distance, Join::MITER)?)?;
+    if !within(&grown, *from) {
         return Ok(true);
     }
     let mut to = onto(&grown, *from);
@@ -189,11 +265,11 @@ pub(super) fn move_out(
     if length(outward) > most {
         to = furthest;
     }
-    if !contains(regions, *from) {
+    if !within(regions, *from) {
         *from = to;
         return Ok(true);
     }
-    if contains(regions, furthest) {
+    if within(regions, furthest) {
         return Ok(false);
     }
     *from = furthest;

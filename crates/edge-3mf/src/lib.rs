@@ -984,6 +984,18 @@ impl Project {
             .collect()
     }
 
+    /// How far each of those instances reaches across the bed, in coordinate
+    /// units, cut off as the middles are (`PrintObject::size`).
+    pub fn instance_sizes(&self, plate: Option<usize>) -> Vec<[i64; 2]> {
+        self.printable(plate)
+            .filter(|(object, _)| {
+                (object.parts.iter())
+                    .any(|part| part.kind == PartKind::Normal && !part.mesh.triangles.is_empty())
+            })
+            .map(|(object, instance)| placement(object, instance).size)
+            .collect()
+    }
+
     /// How far each of those instances is turned about the vertical from
     /// how its object is modelled, in radians and in the same order: what
     /// the reference turns fill by to go with the model (Fill.cpp

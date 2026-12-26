@@ -3,15 +3,16 @@
 //! overhang, along its outline and on a grid within it.
 
 use std::collections::HashSet;
+use std::iter;
 
 use edge_clip::Join;
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use rayon::prelude::*;
 
-use super::super::geometry::{Polys, area, contains, diff, extent, intersection, offset};
+use super::super::geometry::{Polys, UNIT, area, diff, extent, intersection, offset};
 use super::super::overhangs::Overhangs;
 use super::nodes::{MIN_RADIUS, Node, Nodes, Rules};
-use super::space::{Space, length};
+use super::space::{Space, length, within};
 use crate::SupportError;
 
 /// How the contacts are laid out.
@@ -37,9 +38,10 @@ pub(super) fn place(
     space: &Space,
     overhangs: &[Overhangs],
     layout: &Layout,
+    size: Option<Point2>,
 ) -> Result<Nodes, SupportError> {
     let count = space.outlines.len();
-    let grid = grid(space, layout);
+    let grid = grid(space, layout, size);
     let placed: Vec<Vec<Node>> = (1..count.max(1))
         .into_par_iter()
         .map(|layer| under(rules, space, &overhangs[layer], layout, layer, &grid))
@@ -57,10 +59,13 @@ pub(super) fn place(
     Ok(nodes)
 }
 
-/// Points at even distances, turned by 22 degrees, over the whole part.
-fn grid(space: &Space, layout: &Layout) -> Vec<Point2> {
+/// Points at even distances, turned by 22 degrees, over the whole part: as
+/// far as its model reaches (`PrintObject::bounding_box`), where that is
+/// known, and not only its layers.
+pub(super) fn grid(space: &Space, layout: &Layout, size: Option<Point2>) -> Vec<Point2> {
     let step = scaled(layout.apart.max(layout.bridge / 2.0)).max(1);
-    match space.below.last().and_then(|all| extent(all)) {
+    let reach = size.map(|size| [-size.x / 2, -size.y / 2, size.x / 2, size.y / 2]);
+    match reach.or_else(|| space.below.last().and_then(|all| extent(all))) {
         Some(bounds) => turned_grid(bounds, step),
         None => Vec::new(),
     }
@@ -176,7 +181,7 @@ fn under(
                 insert(corner, overhang, tip, kind);
             }
             for ring in overhang.rings() {
-                for point in evenly(ring, scaled(layout.apart)) {
+                for point in evenly(ring, layout.apart / UNIT) {
                     insert(point, overhang, tip, kind);
                 }
             }
@@ -184,7 +189,7 @@ fn under(
                 continue;
             }
             let inner = offset(own, -radius, Join::MITER)?;
-            for point in grid.iter().filter(|point| contains(&inner, **point)) {
+            for point in grid.iter().filter(|point| within(&inner, **point)) {
                 insert(*point, overhang, tip, kind);
             }
         }
@@ -229,25 +234,44 @@ pub(super) fn corners(ring: &Polygon) -> impl Iterator<Item = Point2> + '_ {
         .map(move |at| points[at])
 }
 
-/// Points along a ring, from its first one, `step` apart.
-pub(super) fn evenly(ring: &Polygon, step: Coord) -> Vec<Point2> {
+/// Points along a ring, from its first one, `step` apart (libnest2d's
+/// `EdgeCache`, in shares of the whole way round as there: branches of a
+/// round part are all as near to each other, and which of them join hangs
+/// on the last digit).
+pub(super) fn evenly(ring: &Polygon, step: f64) -> Vec<Point2> {
     let points = &ring.points;
-    let step = step.max(1) as f64;
-    let mut out = Vec::new();
-    // How far on from this corner the next point is.
-    let mut next = 0.0;
-    for at in 0..points.len() {
+    let edge = |at: usize| {
         let (a, b) = (points[at], points[(at + 1) % points.len()]);
-        let (x, y) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-        let long = x.hypot(y);
-        while next < long {
-            out.push(Point2 {
-                x: a.x + (x * next / long).round() as Coord,
-                y: a.y + (y * next / long).round() as Coord,
-            });
-            next += step;
+        ((b.x - a.x) as f64, (b.y - a.y) as f64)
+    };
+    // How far round each edge ends.
+    let mut whole = 0.0;
+    let ends: Vec<f64> = (0..points.len())
+        .map(|at| {
+            let (x, y) = edge(at);
+            whole += (x * x + y * y).sqrt();
+            whole
+        })
+        .collect();
+    let mut out = Vec::new();
+    if whole <= 0.0 || step <= 0.0 {
+        return out;
+    }
+    let mut share = 0.0;
+    while share < 1.0 {
+        let far = share * whole;
+        let at = (ends.partition_point(|end| *end < far)).min(points.len() - 1);
+        let on = far - if at > 0 { ends[at - 1] } else { 0.0 };
+        let (x, y) = edge(at);
+        let mut angle = y.atan2(x);
+        if angle.is_sign_negative() {
+            angle += 2.0 * std::f64::consts::PI;
         }
-        next -= long;
+        out.push(Point2 {
+            x: points[at].x + (on * angle.cos()).round() as Coord,
+            y: points[at].y + (on * angle.sin()).round() as Coord,
+        });
+        share += step / whole;
     }
     out
 }
@@ -256,23 +280,27 @@ pub(super) fn evenly(ring: &Polygon, step: Coord) -> Vec<Point2> {
 /// (`avg_node_per_layer`, `nodes_angle`: a line fitted through all).
 pub(super) fn lie(nodes: &Nodes) -> (usize, f64) {
     let layers = nodes.by_layer.iter().filter(|layer| !layer.is_empty());
-    let (count, all) = (nodes.all.len(), nodes.all.len() as f64);
+    // An area is there twice (`generate_contact_points` lists its node again).
+    let all =
+        || (nodes.all.iter()).flat_map(|node| iter::repeat_n(node, 1 + usize::from(node.area)));
+    let count = all().count();
     if count == 0 {
         return (0, 0.0);
     }
-    let (mut x, mut y, mut xy, mut xx) = (0.0, 0.0, 0.0, 0.0);
-    for node in &nodes.all {
+    let (mut x, mut y, mut xy, mut xx) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for node in all() {
         let at = (
-            edge_geom::unscaled(node.position.x),
-            edge_geom::unscaled(node.position.y),
+            (f64::from(node.position.x as f32) * UNIT) as f32,
+            (f64::from(node.position.y as f32) * UNIT) as f32,
         );
         x += at.0;
         y += at.1;
         xy += at.0 * at.1;
         xx += at.0 * at.0;
     }
+    let many = count as f32;
     (
         count / layers.count().max(1),
-        (all * xy - x * y).atan2(all * xx - x * x),
+        f64::from((many * xy - x * y).atan2(many * xx - x * x)),
     )
 }

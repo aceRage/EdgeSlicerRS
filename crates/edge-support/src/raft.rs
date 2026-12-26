@@ -15,10 +15,11 @@ use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, scaled};
 
+use crate::dense::{Has, numbered};
 use crate::nozzles::{Kind, Nozzles, raft_line};
 use crate::outline::Outline;
 use crate::settings::Style;
-use crate::tree::paths::walls;
+use crate::tree::paths::{loops, walls};
 use crate::{Laid, SupportError, SupportSettings, fill};
 
 /// How far a raft's dense layers reach past its contact layer, in mm, on
@@ -122,11 +123,11 @@ impl Raft {
         self.heights().sum()
     }
 
-    /// The direction of the dense lines of layer `index`, in degrees.
+    /// The direction of the lines of its `turn`th dense layer, in degrees.
     /// Each dense layer is turned a quarter from the one below, slanted so
     /// that the part's first layer crosses the contact layer's
     /// (`raft_interface_angle`).
-    pub(crate) fn dense_angle(&self, index: usize, angle: f64) -> f64 {
+    pub(crate) fn dense_angle(&self, turn: usize, angle: f64) -> f64 {
         let dense = self.layers.len() - self.base;
         let straight = if self.base > 1 {
             angle + 90.0 + if dense.is_multiple_of(2) { 90.0 } else { 0.0 }
@@ -135,15 +136,29 @@ impl Raft {
         } else {
             angle + 90.0
         };
-        // `interface_id`: the dense layers counted from the lowest, but a
-        // contact layer comes after the layer under it even where that is
-        // the first layer (SupportCommon.cpp `generate_support_layers`).
-        let id = if self.layers.len() == 2 {
-            1
+        straight + if turn.is_multiple_of(2) { 45.0 } else { -45.0 }
+    }
+
+    /// What layer `index` counts as among the dense layers, `also` where
+    /// supports have dense ones of their own.
+    pub(crate) fn has(&self, index: usize, also: &[bool]) -> Has {
+        let also = also.get(index).copied().unwrap_or_default();
+        if also || (self.base..self.layers.len() - 1).contains(&index) {
+            Has::Dense
+        } else if index < self.base {
+            Has::Body
         } else {
-            index - self.base
-        };
-        straight + if id.is_multiple_of(2) { 45.0 } else { -45.0 }
+            Has::Contact
+        }
+    }
+
+    /// `interface_id` of its layers, by which their dense lines turn: the
+    /// dense layers counted from the lowest, but a contact layer comes after
+    /// the layer under it even where that is the first layer. A tree's dense
+    /// layers beside the contact count too, those in the raft's base
+    /// although nothing of them is laid there.
+    pub(crate) fn turns(&self, also: &[bool]) -> Vec<usize> {
+        numbered((0..self.layers.len()).map(|index| self.has(index, also)))
     }
 }
 
@@ -156,6 +171,8 @@ pub(crate) struct Reaching {
     pub dense: Vec<ExPolygon>,
     /// What is dense on the contact layer beside the contact.
     pub beside: Vec<ExPolygon>,
+    /// On which of the raft's layers they have dense ones.
+    pub dense_on: Vec<bool>,
     /// What stands on each layer of the raft or goes through it.
     pub bodies: Vec<Vec<ExPolygon>>,
     /// Whether those are a tree's branches, drawn as walls down to the
@@ -187,12 +204,10 @@ pub(crate) fn lay(
     }
     let union = |a: &[ExPolygon], b: &[ExPolygon]| edge_clip::union_ex(&[a, b].concat());
     let count = raft.layers.len();
+    let turns = raft.turns(&reaching.dense_on);
     let body = |index: usize| reaching.bodies.get(index).map_or(&[][..], Vec::as_slice);
     let expansion = settings.raft_expansion.max(0.0);
-    let mut contact = union(
-        &edge_clip::offset(stands, scaled(expansion), Join::MITER)?,
-        &reaching.contacts,
-    )?;
+    let mut contact = edge_clip::offset(stands, scaled(expansion), Join::MITER)?;
     // Lines keep the pitch of the supports' over the raft whatever the
     // raft's layers are thick, so that they lie over one another.
     let nominal = settings.flow(layer_height, false)?;
@@ -204,13 +219,11 @@ pub(crate) fn lay(
         // Squared off to the grid their columns stand on, or snug, as every
         // contact of normal supports is (SupportMaterial.cpp
         // `fill_contact_layer`).
-        let outline = Outline::new(settings, &nominal);
-        contact = edge_clip::offset(
-            &outline.even(&contact)?,
-            outline.reach(&nominal),
-            Join::MITER,
-        )?;
+        contact = Outline::new(settings, &nominal)
+            .even(&contact, &[], true)?
+            .laid;
     }
+    contact = union(&contact, &reaching.contacts)?;
     let fine = scaled(if count > 1 { FINE } else { EPSILON });
     let dense = edge_clip::offset(&union(&contact, &reaching.dense)?, fine, Join::Square)?;
     let spread = (scaled(settings.first_layer_expansion) - fine).max(0);
@@ -230,25 +243,39 @@ pub(crate) fn lay(
         let flow = top_line.flow;
         let mut columns = body(0).to_vec();
         if !columns.is_empty() {
+            // What of them is within the contact layer's own outline is none.
+            columns = edge_clip::difference(&columns, &contact)?;
             let trimming =
                 edge_clip::offset(stands, scaled(settings.first_layer_gap), Join::Square)?;
             columns = spread_out(columns, spread, &first_flow, &trimming)?;
             columns = edge_clip::difference(&columns, &dense)?;
             sheathed(
                 &columns,
-                first_spacing,
-                angle + 90.0,
+                (first_spacing, angle + 90.0),
                 &first_flow,
-                Laid::Grid,
+                Laid::Swept,
+                true,
                 &mut out[0],
             )?;
             first_line.ask(&mut out[0]);
         }
         let from = out[0].len();
         let top = union(&contact, &reaching.beside)?;
-        let close = flow.spacing + settings.top_gap();
-        let angle = raft.dense_angle(0, angle);
-        contact_layer(&top, settings, close, angle, &flow, &mut out[0])?;
+        // Its lines are apart as a layer's as thick as the part's.
+        let close = match nozzles {
+            Some(_) => flow.spacing + settings.top_gap(),
+            None => close,
+        };
+        let angle = raft.dense_angle(turns[0], angle);
+        contact_layer(&contact, settings, close, angle, &flow, &mut out[0])?;
+        beside_contact(
+            &reaching.beside,
+            settings,
+            close,
+            turns[0],
+            &flow,
+            &mut out[0],
+        )?;
         let nominal = settings.flow(raft.layers[0], false)?;
         crate::dense::iron(&top, above, settings, 0, &nominal, &mut out[0])?;
         top_line.ask(&mut out[0][from..]);
@@ -281,10 +308,10 @@ pub(crate) fn lay(
             }
             sheathed(
                 &area,
-                first_spacing,
-                first_angle,
+                (first_spacing, first_angle),
                 &first_flow,
                 Laid::Base,
+                true,
                 paths,
             )?;
             first_line.ask(paths);
@@ -309,8 +336,8 @@ pub(crate) fn lay(
         // for (TreeSupport3D.cpp, `support_params.with_sheath = true`), the
         // lines still laid as open supports' are.
         if settings.tree_wall_count > 0 || settings.style == Style::Tree {
-            let laid = settings.body_laid(Laid::Grid);
-            sheathed(&clear(sparse)?, open, angle, &flow, laid, paths)?;
+            let laid = settings.body_laid(Laid::Swept);
+            sheathed(&clear(sparse)?, (open, angle), &flow, laid, false, paths)?;
         } else {
             fill(
                 &clear(sparse)?,
@@ -323,12 +350,12 @@ pub(crate) fn lay(
             )?;
         }
         if !through.is_empty() {
-            walls(through, &flow, settings.double_wall_over(), true, paths)?;
+            walls(through, &flow, settings.double_wall_over(), paths)?;
         }
         own_line.ask(paths);
         if index >= raft.base {
             let area = if index + 1 == count {
-                union(&contact, &reaching.beside)?
+                contact.clone()
             } else {
                 clear(&dense)?
             };
@@ -339,11 +366,13 @@ pub(crate) fn lay(
                 None => close,
             };
             let from = paths.len();
-            let angle = raft.dense_angle(index, angle);
+            let turn = turns[index];
+            let angle = raft.dense_angle(turn, angle);
             if index + 1 == count {
                 contact_layer(&area, settings, close, angle, &flow, paths)?;
-                let turn = crate::dense::in_raft(raft);
+                beside_contact(&reaching.beside, settings, close, turn, &flow, paths)?;
                 let nominal = settings.flow(raft.layers[index], false)?;
+                let area = union(&contact, &reaching.beside)?;
                 crate::dense::iron(&area, above, settings, turn, &nominal, paths)?;
             } else {
                 let role = Role::SupportInterface;
@@ -374,6 +403,22 @@ fn contact_layer(
     fill(area, spacing, angle, role, flow, Laid::Base, paths)
 }
 
+/// What is dense beside a raft's contact, the `turn`th dense layer, laid by
+/// itself and as the dense layers over the raft are, not in the contact's
+/// own direction (SupportCommon.cpp `generate_support_toolpaths`, which does
+/// not merge a raft's contact with the interface layer of its height).
+fn beside_contact(
+    area: &[ExPolygon],
+    settings: &SupportSettings,
+    spacing: f64,
+    turn: usize,
+    flow: &Flow,
+    paths: &mut Vec<ExtrusionPath>,
+) -> Result<(), SupportError> {
+    let angle = settings.dense_angle(turn);
+    contact_layer(area, settings, spacing, angle, flow, paths)
+}
+
 /// The body of a support on the bed grown by `spread`, off `trimming`: in
 /// steps, so that it does not leak through a wall of the part.
 pub(crate) fn spread_out(
@@ -394,25 +439,38 @@ pub(crate) fn spread_out(
 }
 
 /// `area` outlined and filled with lines `spacing` mm apart
-/// (SupportCommon.cpp `fill_expolygons_with_sheath_generate_paths`).
+/// (SupportCommon.cpp `fill_expolygons_with_sheath_generate_paths`). With
+/// `edge_first` an island's outlines go down first and then its fill, as on
+/// the bed, where the fill holds on to them; or else they are laid in
+/// whatever order is the shortest.
 pub(crate) fn sheathed(
     area: &[ExPolygon],
-    spacing: f64,
-    angle: f64,
+    (spacing, angle): (f64, f64),
     flow: &Flow,
     laid: Laid,
+    edge_first: bool,
     paths: &mut Vec<ExtrusionPath>,
 ) -> Result<(), SupportError> {
-    walls(area, flow, f64::MAX, false, paths)?;
-    let inner = edge_clip::offset(
-        &edge_clip::offset2(
-            area,
-            SCALED_EPSILON,
-            -(SCALED_EPSILON + flow.scaled_width() / 2),
-            Join::MITER,
-        )?,
-        -(0.4 * flow.scaled_spacing() as f64) as i64,
-        Join::MITER,
-    )?;
-    fill(&inner, spacing, angle, Role::Support, flow, laid, paths)
+    let crack = SCALED_EPSILON as f64;
+    let half = 0.5 * flow.scaled_width() as f64;
+    for island in edge_clip::offset2_by(area, crack, -(crack + half), Join::MITER)? {
+        let island = std::slice::from_ref(&island);
+        let from = paths.len();
+        loops(island, flow, false, paths)?;
+        let reach = -0.4 * flow.scaled_spacing() as f64;
+        let inner = edge_clip::offset_by(island, reach, Join::MITER)?;
+        fill(&inner, spacing, angle, Role::Support, flow, laid, paths)?;
+        if edge_first {
+            in_order(&mut paths[from..]);
+        }
+    }
+    Ok(())
+}
+
+/// Lines that go down one after another as they are, whatever is near
+/// (`no_sort`).
+pub(crate) fn in_order(lines: &mut [ExtrusionPath]) {
+    for line in lines.iter_mut().skip(1) {
+        line.in_turn = true;
+    }
 }

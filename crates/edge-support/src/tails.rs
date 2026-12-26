@@ -22,17 +22,19 @@ const HEIGHT: f64 = 16.0;
 /// has met the rest of the part.
 const SPREAD: f64 = 5.0;
 
-/// A slice that is a sharp tail, and how high the tail is up to its top.
+/// What of a sharp tail is on a layer, and how high the tail is up to its
+/// top.
 struct Tail {
-    slice: usize,
+    area: Vec<ExPolygon>,
     height: f64,
 }
 
 /// Each layer's sharp tails, and what of them the layer below leaves
-/// hanging.
+/// hanging: of those that start there, and of those that go on upward.
 pub(crate) struct Tails {
     pub slices: Vec<Vec<ExPolygon>>,
-    pub hanging: Vec<Vec<ExPolygon>>,
+    pub starts: Vec<Vec<ExPolygon>>,
+    pub rises: Vec<Vec<ExPolygon>>,
 }
 
 impl Tails {
@@ -40,7 +42,8 @@ impl Tails {
     pub fn none(count: usize) -> Self {
         Self {
             slices: vec![Vec::new(); count],
-            hanging: vec![Vec::new(); count],
+            starts: vec![Vec::new(); count],
+            rises: vec![Vec::new(); count],
         }
     }
 }
@@ -60,9 +63,20 @@ fn large(regions: &[ExPolygon]) -> bool {
     x > LENGTH && y > LENGTH
 }
 
-/// The sharp tails of a part whose walls are `wall_width` wide.
-pub(crate) fn find(job: &Job<'_>, wall_width: f64) -> Result<Tails, SupportError> {
-    let (slices, ground) = (job.slices, job.ground());
+/// The sharp tails of a part whose walls are `wall_width` wide, but for
+/// what of them `blockers` cover. They start only on the layers that
+/// `looked_at` names.
+pub(crate) fn find(
+    job: &Job<'_>,
+    wall_width: f64,
+    blockers: &[Vec<ExPolygon>],
+    looked_at: impl Fn(usize) -> bool + Sync,
+) -> Result<Tails, SupportError> {
+    let (slices, ground, settings) = (job.slices, job.ground(), job.settings);
+    let line_width = match settings.line_width.resolve(settings.nozzle_diameter) {
+        width if width > 0.0 => width,
+        _ => wall_width,
+    };
     let grown = |region: &ExPolygon, by: f64| {
         edge_clip::offset(
             std::slice::from_ref(region),
@@ -71,98 +85,106 @@ pub(crate) fn find(job: &Job<'_>, wall_width: f64) -> Result<Tails, SupportError
         )
     };
     // Where one starts: with nothing of the layer below within half a wall.
-    // Of that layer, what no wall fits in does not count.
-    let start = |index: usize| -> Result<Vec<usize>, SupportError> {
+    // Of that layer, what no wall fits in does not count. With each the
+    // ground to hold it up on, a hair wider.
+    type Start = (Tail, Vec<ExPolygon>);
+    let start = |index: usize| -> Result<Vec<Start>, SupportError> {
         let mut found = Vec::new();
-        for (at, slice) in slices[index].iter().enumerate() {
-            let one = std::slice::from_ref(slice);
-            if index < ground {
-                continue;
-            }
-            // On a raft, whatever is narrow. What stands on the bed itself is
-            // not looked at there (`layer_id_start`).
-            if index == ground {
-                if ground > 0 && !large(one) {
-                    found.push(at);
-                }
-                continue;
-            }
-            // Nor looked for where all that hangs over is held up.
-            if job.enforced(index) {
-                continue;
-            }
-            let area = slice.area_mm2();
-            if area >= AREA || grown(slice, -0.5)?.is_empty() {
+        if index < ground {
+            return Ok(found);
+        }
+        let height = job.height_of(index);
+        // On a raft, whatever is narrow. What stands on the bed itself is
+        // not looked at there (`layer_id_start`).
+        if index == ground {
+            let narrow = (slices[index].iter())
+                .filter(|slice| ground > 0 && !large(std::slice::from_ref(slice)));
+            found.extend(narrow.map(|slice| {
+                let area = vec![slice.clone()];
+                (Tail { area, height }, Vec::new())
+            }));
+            return Ok(found);
+        }
+        // Nor looked for where all that hangs over is held up.
+        if !looked_at(index) {
+            return Ok(found);
+        }
+        for slice in slices[index] {
+            if slice.area_mm2() >= AREA || grown(slice, -0.5)?.is_empty() {
                 continue;
             }
             let near = grown(slice, 0.5)?;
             let mut rests = false;
-            if !edge_clip::intersection(&near, slices[index - 1])?.is_empty() {
-                for lower in slices[index - 1] {
+            let mut wide = Vec::new();
+            for lower in slices[index - 1] {
+                if !grown(lower, -0.5)?.is_empty() {
                     let one = std::slice::from_ref(lower);
-                    rests |= !edge_clip::intersection(&near, one)?.is_empty()
-                        && !grown(lower, -0.5)?.is_empty();
+                    rests |= !edge_clip::intersection(&near, one)?.is_empty();
+                    wide.push(lower.clone());
                 }
             }
             if !rests {
-                found.push(at);
+                let mut area = vec![slice.clone()];
+                let hanging = edge_clip::difference(&area, &wide)?;
+                let hanging = edge_clip::offset(&hanging, scaled(0.05 * wall_width), Join::MITER)?;
+                if !blockers[index].is_empty() {
+                    area = edge_clip::difference(&area, &blockers[index])?;
+                }
+                found.push((Tail { area, height }, hanging));
             }
         }
         Ok(found)
     };
-    let starts: Vec<Vec<usize>> = (0..slices.len())
+    let starts: Vec<Vec<Start>> = (0..slices.len())
         .into_par_iter()
         .map(start)
         .collect::<Result<_, _>>()?;
     let mut found = Tails::none(slices.len());
     let mut below: Vec<Tail> = Vec::new();
     for (index, starts) in starts.into_iter().enumerate() {
-        let layer = slices[index];
-        let height = job.height_of(index);
-        let mut tails: Vec<Tail> = (starts.into_iter())
-            .map(|slice| Tail { slice, height })
-            .collect();
+        let (mut tails, hanging): (Vec<Tail>, Vec<Vec<ExPolygon>>) = starts.into_iter().unzip();
+        found.starts[index] = hanging.concat();
         // Those of the layer below, while they stay narrow.
         let under = found.slices[..index].last().map_or(&[][..], |under| under);
         if !under.is_empty() {
             let under_size = size(under);
-            for (at, slice) in layer.iter().enumerate() {
+            for slice in slices[index] {
                 let one = std::slice::from_ref(slice);
                 let rests = edge_clip::intersection(one, under)?;
                 if rests.is_empty() || large(&rests) {
                     continue;
                 }
-                let mut high = height;
-                for (tail, region) in below.iter().zip(under) {
-                    if !edge_clip::intersection(one, std::slice::from_ref(region))?.is_empty() {
-                        high += tail.height;
+                let mut height = job.height_of(index);
+                for tail in &below {
+                    if !edge_clip::intersection(one, &tail.area)?.is_empty() {
+                        height += tail.height;
                         break;
                     }
                 }
-                if high > HEIGHT {
+                if height > HEIGHT {
                     continue;
                 }
                 let fresh = edge_clip::difference(one, under)?;
                 let (x, y) = size(&fresh);
                 let spreads = x - under_size.0 > SPREAD && y - under_size.1 > SPREAD;
                 if spreads
-                    || !edge_clip::offset(&fresh, scaled(-5.0 * wall_width), Join::MITER)?
+                    || !edge_clip::offset(&fresh, scaled(-5.0 * line_width), Join::MITER)?
                         .is_empty()
                 {
                     continue;
                 }
-                tails.push(Tail {
-                    slice: at,
-                    height: high,
-                });
+                let mut hanging = edge_clip::difference(one, slices[index - 1])?;
+                if !blockers[index].is_empty() {
+                    hanging = edge_clip::difference(&hanging, &blockers[index])?;
+                }
+                found.rises[index].extend(hanging);
+                let area = vec![slice.clone()];
+                tails.push(Tail { area, height });
             }
         }
         found.slices[index] = (tails.iter())
-            .map(|tail| layer[tail.slice].clone())
+            .flat_map(|tail| tail.area.iter().cloned())
             .collect();
-        if index > ground {
-            found.hanging[index] = edge_clip::difference(&found.slices[index], slices[index - 1])?;
-        }
         below = tails;
     }
     Ok(found)
