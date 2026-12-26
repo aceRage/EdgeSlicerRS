@@ -203,7 +203,7 @@ impl Writer<'_> {
         };
         self.retract(false)?;
         self.flush_labels()?;
-        self.pass_height(pass.safe)?;
+        self.straight_to(pass.safe)?;
         self.pass_over(pass.safe);
         Ok(())
     }
@@ -276,17 +276,17 @@ impl Writer<'_> {
         self.state.pending_lift = None;
         self.state.wipe_path.clear();
         self.state.routing.passed();
-        self.pass_height(safe)?;
+        self.straight_to(safe)?;
         let length = self.state.position.map_or(0.0, |from| distance(from, to));
         if self.state.position != Some(to) {
             self.go(to, None, self.travel_speed(), length)?;
         }
-        self.pass_height(target)?;
+        self.straight_to(target)?;
         Ok(true)
     }
 
     /// Straight up or down to `z`.
-    fn pass_height(&mut self, z: f64) -> io::Result<()> {
+    pub(crate) fn straight_to(&mut self, z: f64) -> io::Result<()> {
         if self.state.height == Some(z) {
             return Ok(());
         }

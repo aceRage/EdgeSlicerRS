@@ -7397,6 +7397,7 @@ impl Writer<'_> {
             self.state.short_lines = thinned.is_some_and(|model| model.applies(path));
             self.state.waves = path.waves();
             self.contour(Some(address(path)));
+            self.curve_comment();
             // Arcs are fitted to the line as it was made and turned
             // about with it, as in the reference, where fitting
             // comes before the order lines are laid in is chosen.
@@ -7424,6 +7425,7 @@ impl Writer<'_> {
             }
             self.state.short_lines = false;
             self.state.waves = false;
+            self.leave_curve()?;
             self.contour(None);
             // A wipe would drag the nozzle back along a soft line
             // that hangs in the air, after a line of a bridge laid
@@ -9438,7 +9440,7 @@ impl Writer<'_> {
     }
 
     fn travel_there(&mut self, to: Point2, sheltered: bool, role: Option<Role>) -> io::Result<()> {
-        if self.pass_travel(to)? {
+        if self.pass_travel(to)? || self.curved_travel(to)? {
             return Ok(());
         }
         let s = self.settings;
@@ -10016,6 +10018,12 @@ impl Writer<'_> {
             .as_ref()
             .and_then(|contoured| contoured.speed)
             .unwrap_or(motion.speed);
+        // Every move of a curved top's line moves the head up or down too,
+        // which it does far slower than across (GCode.cpp `_extrude`,
+        // `curved_tops_speed_cap`).
+        let own = (contoured.as_ref())
+            .and_then(|contoured| contoured.most)
+            .map_or(own, |most| own.min(most));
         // What a layer slowed to cool leaves at its speed, its time
         // counted: the outer wall where asked, a compensated circle's
         // wall, and the prime tower, whose lines the reference writes
@@ -10350,6 +10358,10 @@ impl Writer<'_> {
             .or(self.state.wipe_speed)
             .unwrap_or(self.state.line_speed)
             .max(10.0);
+        // Back along a curved top's line, which moves the head up and down.
+        let wipe_speed = (self.state.wipe_heights.as_ref())
+            .and_then(|heights| heights.as_curved())
+            .map_or(wipe_speed, |curved| wipe_speed.min(curved.wipe_speed));
         let reach: f64 = wipe
             .iter()
             .flat_map(|path| path.windows(2))
