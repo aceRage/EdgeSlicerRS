@@ -83,6 +83,37 @@ pub(crate) struct Tools<'a> {
     pub(crate) first: usize,
     pub(crate) count: usize,
     pub(crate) prefix: &'a str,
+    /// What the layer starts with where it is not that filament as it is:
+    /// an object's own cooling still in force.
+    pub(crate) cooling: Option<Cooling>,
+}
+
+/// Whose settings an object with cooling of its own is cooled by: its place
+/// after the filaments', where fans and slowing down are listed. One that
+/// sets nothing of either has its filament's there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cooling {
+    pub(crate) fans: usize,
+    pub(crate) slows: usize,
+}
+
+/// Before the lines of an object with cooling of its own, and after them;
+/// taken out as the fans are settled (GCode.cpp `;_OBJ_FAN`,
+/// ObjectFilamentOverrides.cpp `fan_tag`).
+const OBJECT_COOLING: &str = ";_OBJECT_COOLING:";
+
+impl Cooling {
+    /// A filament's own.
+    pub(crate) fn of(tool: usize) -> Self {
+        Self {
+            fans: tool,
+            slows: tool,
+        }
+    }
+
+    pub(crate) fn mark(self) -> String {
+        format!("{OBJECT_COOLING}{},{}\n", self.fans, self.slows)
+    }
 }
 
 impl Tools<'_> {
@@ -94,6 +125,24 @@ impl Tools<'_> {
         let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
         let tool = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
         (tool < self.count).then_some(tool)
+    }
+
+    /// Whose cooling the layer starts with.
+    pub(crate) fn cooled(&self) -> Cooling {
+        self.cooling.unwrap_or(Cooling::of(self.first))
+    }
+
+    /// Whose cooling goes on from a line, if it changes that.
+    pub(crate) fn cooling(&self, line: &[u8]) -> Option<Cooling> {
+        if let Some(tool) = self.taken_up(line) {
+            return Some(Cooling::of(tool));
+        }
+        let mark = line.strip_prefix(OBJECT_COOLING.as_bytes())?;
+        let (fans, slows) = std::str::from_utf8(mark).ok()?.trim_end().split_once(',')?;
+        Some(Cooling {
+            fans: fans.parse().ok()?,
+            slows: slows.parse().ok()?,
+        })
     }
 }
 
@@ -147,7 +196,8 @@ fn raised_early(
     speeds: &dyn Fn(usize) -> Speeds,
 ) -> Vec<usize> {
     let mut found = Vec::new();
-    let (mut tool, mut early) = (tools.first, speeds(tools.first).early);
+    let mut tool = tools.cooled().fans;
+    let mut early = speeds(tool).early;
     // Not while a bridge over fill has the fan (`role_fan_active`).
     let mut over_fill = false;
     // Since when nothing told the fan, and the time to each line since.
@@ -161,7 +211,7 @@ fn raised_early(
                 found.push(since + ahead);
             }
         }
-        let taken_up = tools.taken_up(line).filter(|taken| *taken != tool);
+        let taken_up = (tools.cooling(line).map(|own| own.fans)).filter(|taken| *taken != tool);
         if let Some(taken) = taken_up {
             tool = taken;
             early = speeds(tool).early;
@@ -204,7 +254,7 @@ pub(crate) fn settle(
     // (GCode.cpp `_extrude`), and after the last there is none.
     let last_laid = lines.iter().rposition(|line| lays(line));
     let mut out = Vec::with_capacity(text.len() + 256);
-    let mut tool = tools.first;
+    let mut tool = tools.cooled().fans;
     let mut now = speeds(tool);
     let mut change = |out: &mut Vec<u8>, now: &Speeds, told: Option<u8>| {
         if told != Some(now.layer) {
@@ -223,6 +273,8 @@ pub(crate) fn settle(
     let mut told = now.layer;
     // Raised for an overhang that has not begun yet.
     let mut waiting = false;
+    // What is laid with a speed of its own, said ahead of the way there.
+    let mut open = Open::Nothing;
     for (index, line) in lines.iter().enumerate() {
         if raised.next_if_eq(&index).is_some()
             && let Some(speed) = now.over_air
@@ -236,6 +288,11 @@ pub(crate) fn settle(
                 FAN_OVER_AIR => now.over_air,
                 FAN_OVER_FILL => now.over_fill,
                 _ => None,
+            };
+            open = match *line {
+                FAN_OVER_AIR => Open::OverAir,
+                FAN_OVER_FILL => Open::OverFill,
+                _ => Open::Nothing,
             };
             let speed = own.unwrap_or(now.layer);
             // Said only where it is another (Orca #15158).
@@ -251,6 +308,7 @@ pub(crate) fn settle(
             let mut words = marked.split_whitespace();
             let on = words.next() == Some("ON");
             let own: Option<u8> = words.next().and_then(|word| word.parse().ok());
+            open = own.filter(|_| on).map_or(Open::Nothing, Open::At);
             if let Some(own) = own.filter(|own| *own != now.layer) {
                 part(&mut out, if on { own } else { now.layer }, now.floor);
             }
@@ -260,6 +318,33 @@ pub(crate) fn settle(
             }
             part(&mut out, now.layer, now.floor);
             told = now.layer;
+        } else if line.starts_with(OBJECT_COOLING.as_bytes()) {
+            let own = tools.cooling(line).map(|own| own.fans);
+            if let Some(own) = own.filter(|own| *own != tool) {
+                tool = own;
+                now = speeds(tool);
+                // What is open goes on, by the object's speeds, unless its end
+                // is on the way there.
+                let next =
+                    (lines[index + 1..].iter()).find(|line| lays(line) || tells_the_fan(line));
+                let speed = match open {
+                    _ if !next.is_some_and(|line| lays(line)) => None,
+                    Open::Nothing => None,
+                    Open::OverAir => now.over_air,
+                    Open::OverFill => now.over_fill,
+                    Open::At(speed) => Some(speed),
+                };
+                let layer = speed.map_or(told, |_| now.layer);
+                change(&mut out, &now, Some(layer));
+                if let Some(speed) = speed {
+                    part(&mut out, speed, now.floor);
+                }
+                told = match (open, speed) {
+                    (Open::OverAir | Open::OverFill, Some(speed)) => speed,
+                    _ => now.layer,
+                };
+                waiting = false;
+            }
         } else {
             let taken_up = tools.taken_up(line).filter(|taken| *taken != tool);
             if let Some(taken) = taken_up {
@@ -286,10 +371,22 @@ pub(crate) fn settle(
     out
 }
 
-/// The text without the marks for a change's fans.
+/// A kind of line with a fan speed of its own, while it is laid.
+#[derive(Clone, Copy)]
+enum Open {
+    Nothing,
+    OverAir,
+    OverFill,
+    /// Ironing and what lies on supports, at this speed.
+    At(u8),
+}
+
+/// The text without the marks for a change's fans and an object's.
 pub(crate) fn unmarked(text: &[u8]) -> Vec<u8> {
     (text.split_inclusive(|byte| *byte == b'\n'))
-        .filter(|line| !line.starts_with(RESUME_FAN_MARK))
+        .filter(|line| {
+            !line.starts_with(RESUME_FAN_MARK) && !line.starts_with(OBJECT_COOLING.as_bytes())
+        })
         .flatten()
         .copied()
         .collect()
@@ -328,6 +425,7 @@ mod tests {
             first: 0,
             count: 2,
             prefix: "T",
+            cooling: None,
         };
         let out = settle(text.as_bytes(), times, tools, running, &speeds);
         let out = String::from_utf8(out).unwrap();
@@ -383,6 +481,7 @@ mod tests {
             first: 0,
             count: 3,
             prefix: "T",
+            cooling: None,
         };
         let text = b"G1 X1\nT1\nG1 X2\nT1\nT2\nT0\n";
         let out = settle(text, &[], tools, &mut Running::default(), &speeds);
@@ -437,6 +536,40 @@ mod tests {
         );
     }
 
+    /// GCode.cpp `ObjectOverrideVisit`: an object's own speeds from its mark
+    /// on, for what is open there too, but not for a bridge of the object
+    /// before that only ends on the way.
+    #[test]
+    fn an_object_brings_its_own_speeds() {
+        let mut running = Running {
+            part: Some(100),
+            auxiliary: vec![(2, 50), (10, 60)],
+        };
+        let mark = |fans| Cooling { fans, slows: 0 }.mark();
+        let text = format!(
+            "G1 X1 E1\n;_FAN_OVER_FILL_ON\nG1 X2 E1\n{}G1 X3\n;_FAN_OVER_AIR_OFF\nG1 X4 E1\n\
+             ;_FAN_OVER_FILL_ON\n{}G1 X5 E1\n",
+            mark(1),
+            mark(0),
+        );
+        assert_eq!(
+            settled(&text, &[], &mut running),
+            [
+                "G1 X1 E1",
+                "M106 S255",
+                "G1 X2 E1",
+                "M106 S30",
+                "M106 P10 S0",
+                "G1 X3",
+                "G1 X4 E1",
+                "M106 S20",
+                "M106 P10 S60",
+                "M106 S255",
+                "G1 X5 E1",
+            ]
+        );
+    }
+
     /// CoolingBuffer.cpp `internal_bridge_fan_control`: a speed of its own
     /// for bridges over sparse fill holds whether it is more than the
     /// layer's or less, and is not said again where it is the same.
@@ -450,6 +583,7 @@ mod tests {
             first: 1,
             count: 2,
             prefix: "T",
+            cooling: None,
         };
         let text = b";_FAN_OVER_FILL_ON\nG1 X1 E1\n;_FAN_OVER_AIR_ON\nG1 X2 E1\n\
             ;_FAN_OVER_FILL_ON\nG1 X3 E1\n;_FAN_OVER_AIR_OFF\nG1 X4 E1\n";

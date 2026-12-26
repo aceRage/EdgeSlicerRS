@@ -404,6 +404,9 @@ pub struct Sliced {
     /// the first entry of the layer that prints any of what the skirt goes
     /// round; empty with one skirt round everything.
     pub(crate) own_skirts: Vec<Vec<ExtrusionLoop>>,
+    /// By label, what each copy's object sets in its filament's place
+    /// (`edge_config::object_own`); empty where none sets anything.
+    pub(crate) objects_own: Vec<Vec<(String, String)>>,
     /// Whether each was cut for the nozzle of its turn, on nozzles of two
     /// sizes.
     pub(crate) skirts_apart: bool,
@@ -7859,6 +7862,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    if calibration.is_none() {
+        let places: Vec<usize> = (0..supported.len()).collect();
+        let valued = crate::object_values::valued(&settings, &supported, |at| {
+            filaments_of_one(&settings, &own, (&places, at), &bodies, &painted)
+        })?;
+        order_notes.extend(crate::object_values::notes(
+            &valued,
+            print.even.is_some(),
+            names,
+        )?);
+    }
     // The plate's own word counts where an object sets nothing itself.
     let plain = (own.len() < objects.len().max(1)).then_some(&[][..]);
     order_notes.extend(crate::unfollowed::stabilizer_notes(
@@ -9296,6 +9310,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
     plate_facts.brim_flow = brim_flows(&labelled, &own, &settings)?;
+    let objects_own = own_values(&labelled, &own);
     plate_facts.outer_first = outer_walls_first(&labelled, &own, &settings)?;
     plate_facts.tower_at = Some(Point2::from_mm(tower_settings.x, tower_settings.y));
     plate_facts.nozzles = nozzles;
@@ -9717,6 +9732,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         skirt_loops,
         skirt_turn,
         own_skirts,
+        objects_own,
         skirts_apart: !skirts_by.is_empty(),
         brim_shares,
         brims_in,
@@ -10213,6 +10229,25 @@ fn brim_flows(
         true => Vec::new(),
         false => flows,
     })
+}
+
+/// By label as [`brim_flows`] has them, what each copy's object sets in the
+/// place of its filament's settings; empty where none does.
+fn own_values(labelled: &[usize], own: &[crate::OwnObject]) -> Vec<Vec<(String, String)>> {
+    let of: Vec<Vec<(String, String)>> = (labelled.iter())
+        .map(|at| {
+            (own.iter().find(|own| own.object == *at)).map_or(Vec::new(), |own| {
+                (own.settings.iter())
+                    .filter(|(key, _)| edge_config::object_own::is_one(key))
+                    .cloned()
+                    .collect()
+            })
+        })
+        .collect();
+    match of.iter().all(Vec::is_empty) {
+        true => Vec::new(),
+        false => of,
+    }
 }
 
 /// Which copies lay their outer walls first on the bed, by label as
@@ -10928,14 +10963,47 @@ impl Sliced {
                 }
             }
         }
+        let skirts = self.settings.text("skirt_type") == Some("perobject");
+        // What an object prints with in `filament`, from 0: its own values
+        // in the place of the filament's (`edge_config::object_own`). Those
+        // of the plate are each object's too, but not the tower's, the
+        // filament changes' or the skirt's round everything.
+        let print_of_object = |settings: &Settings, filament: usize| -> Result<_, Failure> {
+            use edge_config::object_own::{applied, chosen, cooling, is_for, travels};
+            // Calibration plates take none.
+            if self.calibration.is_some() {
+                return print_of(settings, filament);
+            }
+            let mut print = print_of(&applied(settings, filament), filament)?;
+            if is_for(settings, filament) {
+                let own = chosen(settings);
+                print.object_own = !own.is_empty();
+                print.object_travels = travels(settings);
+                let [fans, slows] = cooling(settings);
+                print.object_cooling =
+                    (!fans.is_empty() || !slows.is_empty()).then_some(edge_gcode::ObjectCooling {
+                        filament,
+                        fans,
+                        slows,
+                    });
+                // One value, whatever is laid (GCode.cpp `_extrude`).
+                if own.iter().any(|(key, _)| &**key == "obj_pressure_advance") {
+                    print.object_advance = print.pressure_advance;
+                    print.adaptive_advance = None;
+                }
+            }
+            Ok(print)
+        };
+        let plate_sets = !edge_config::object_own::chosen(&self.settings).is_empty();
         // A region with settings of its own lays its walls and fill by
         // them; each such region's place among these, by region.
         let mut region_prints: Vec<PrintSettings> = Vec::new();
         let mut region_of: Vec<Option<usize>> = Vec::with_capacity(self.keys.len());
         for (key, filament) in self.keys.iter().zip(&self.slots) {
-            region_of.push(match self.regions.own(*key) {
-                Some(region) => {
-                    let mut print = print_of(&region.settings, filament - 1)?;
+            let own = (self.regions.own(*key)).map(|region| &*region.settings);
+            region_of.push(match own.or(plate_sets.then_some(&self.settings)) {
+                Some(settings) => {
+                    let mut print = print_of_object(settings, filament - 1)?;
                     print.produced_at = Some(produced_at.to_owned());
                     print.own_heights = self.states_heights();
                     print.line_heights = line_heights;
@@ -10978,15 +11046,15 @@ impl Sliced {
             support_of[entry]
                 .extend((self.support_lines_in(entry)).map(|line| copies?.get(line).copied()));
             for group in &groups {
-                let own = match group
-                    .checked_sub(1)
+                let settings = (group.checked_sub(1))
                     .and_then(|at| self.group_settings.get(at))
-                {
+                    .map(|own| &**own);
+                let own = match settings.or(plate_sets.then_some(&self.settings)) {
                     None => None,
                     Some(settings) => Some(match prints_of.get(&(*group, filament)) {
                         Some(at) => *at,
                         None => {
-                            let mut print = print_of(settings, filament - 1)?;
+                            let mut print = print_of_object(settings, filament - 1)?;
                             print.produced_at = Some(produced_at.to_owned());
                             print.own_heights = self.states_heights();
                             print.line_heights = line_heights;
@@ -11011,6 +11079,47 @@ impl Sliced {
                 .map(|entry| self.supports_in(entry).cloned().collect())
                 .collect()
         };
+        // And what lies round it on the bed (GCode.cpp
+        // `ObjectOverrideVisit`), by filament.
+        let copies = match (self.objects_own.is_empty(), plate_sets) {
+            (true, true) => prints.first().map_or(0, |first| first.plate.labels.len()),
+            _ => self.objects_own.len(),
+        };
+        for filament in (self.slots.iter().copied()).collect::<std::collections::BTreeSet<_>>() {
+            // Copies that set the same go together.
+            let theirs = |copy: usize| self.objects_own.get(copy).map_or(&[][..], |own| &own[..]);
+            let mut rounds: Vec<Vec<usize>> = Vec::new();
+            for copy in 0..copies {
+                match rounds
+                    .iter_mut()
+                    .find(|with| theirs(with[0]) == theirs(copy))
+                {
+                    Some(with) => with.push(copy),
+                    None => rounds.push(vec![copy]),
+                }
+            }
+            for copies in rounds {
+                let mut settings = self.settings.clone();
+                for (key, value) in theirs(copies[0]) {
+                    settings.insert(key, edge_config::Value::One(value.clone()));
+                }
+                let mut print = print_of_object(&settings, filament - 1)?;
+                if !print.object_own {
+                    continue;
+                }
+                print.produced_at = Some(produced_at.to_owned());
+                print.own_heights = self.states_heights();
+                print.line_heights = line_heights;
+                print.own_layers.clone_from(&self.own_layers);
+                print.calibration = prints.first().and_then(|first| first.calibration.clone());
+                print.object_round = Some(edge_gcode::ObjectRound {
+                    filament: filament - 1,
+                    copies,
+                    skirts,
+                });
+                region_prints.push(print);
+            }
+        }
         // What the outer walls of a layer take a second at the least, for the
         // tower that is there for the time its loops take.
         let rates = if self.tower.timed {

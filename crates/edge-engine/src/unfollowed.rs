@@ -100,39 +100,10 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    // An object's own values in place of its filament's
-    // (GCode/ObjectFilamentOverrides.cpp).
-    silent("obj_z_hop", Is("-1")),
-    silent("obj_retract_lift_above", Is("-1")),
-    silent("obj_retract_lift_below", Is("-1")),
-    silent("obj_retraction_length", Is("-1")),
-    silent("obj_retraction_speed", Is("-1")),
-    silent("obj_deretraction_speed", Is("-1")),
-    silent("obj_retraction_minimum_travel", Is("-1")),
-    silent("obj_wipe_distance", Is("-1")),
-    silent("obj_retract_before_wipe", Is("-1")),
-    silent("obj_filament_max_volumetric_speed", Is("-1")),
-    silent("obj_pressure_advance", Is("-1")),
-    silent("obj_fan_min_speed", Is("-1")),
-    silent("obj_fan_max_speed", Is("-1")),
-    silent("obj_fan_cooling_layer_time", Is("-1")),
-    silent("obj_additional_cooling_fan_speed", Is("-1")),
-    silent("obj_optional_cooling_fan_speed", Is("-1")),
-    silent("obj_overhang_fan_speed", Is("-1")),
-    silent("obj_internal_bridge_fan_speed", Is("-1")),
-    silent("obj_support_material_interface_fan_speed", Is("-1")),
-    silent("obj_ironing_fan_speed", Is("-1")),
-    silent("obj_close_fan_the_first_x_layers", Is("-1")),
-    silent("obj_full_fan_speed_layer", Is("-1")),
-    silent("obj_slow_down_layer_time", Is("-1")),
-    silent("obj_slow_down_min_speed", Is("-1")),
-    silent("obj_z_hop_types", Is("follow")),
-    silent("obj_wipe", Is("follow")),
-    silent("obj_overhang_fan_threshold", Is("follow")),
-    silent("obj_dont_slow_down_outer_wall", Is("follow")),
-    silent("obj_slow_down_for_layer_cooling", Is("follow")),
+    // Print.cpp `resolve_object_temperature_deltas`: an object's own change of
+    // its filament's temperature.
     Silent {
-        covers: &["obj_temperature_change_in_layers", "obj_override_filament"],
+        covers: &["obj_temperature_change_in_layers"],
         ..silent("obj_nozzle_temperature_delta", Is("0"))
     },
 ];
@@ -856,9 +827,15 @@ mod tests {
     /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 4] = [
+    const PARTLY: [&str; 6] = [
         // Said on a printer whose filaments are not grouped onto nozzles.
-        RACKS[0], RACKS[1], RACKS[2], RACKS[3],
+        RACKS[0],
+        RACKS[1],
+        RACKS[2],
+        RACKS[3],
+        // Named with an object's other values, but not followed yet.
+        "obj_nozzle_temperature_delta",
+        "obj_temperature_change_in_layers",
     ];
 
     /// The workspace's crates.
@@ -980,9 +957,9 @@ mod tests {
             }
         }
         // What a mixed filament's turns go by is read where its rows are,
-        // and a print mode where the engine, the writer and the clock share
-        // it.
-        for file in ["mixed.rs", "print_mode.rs"] {
+        // a print mode where the engine, the writer and the clock share it,
+        // and an object's own values where they take their filament's place.
+        for file in ["mixed.rs", "print_mode.rs", "object_own.rs"] {
             let shared = crates().join("edge-config").join("src").join(file);
             let text = std::fs::read_to_string(shared).unwrap();
             literals(without_tests(&text), &mut named);

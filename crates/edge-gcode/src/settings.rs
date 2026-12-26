@@ -86,6 +86,31 @@ pub struct OwnLayers {
     pub tops: std::sync::Arc<[f64]>,
 }
 
+/// The copies whose brims are laid with an object's own values in place of
+/// the filament's, and their skirts where each has one (GCode.cpp
+/// `ObjectOverrideVisit` round `generate_object_brim` and
+/// `generate_object_skirt_group`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectRound {
+    /// The filament, from 0.
+    pub filament: usize,
+    /// By label.
+    pub copies: Vec<usize>,
+    pub skirts: bool,
+}
+
+/// What an object sets of its cooling in its filament's place, to tell the
+/// objects that are cooled alike.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectCooling {
+    /// The filament, from 0.
+    pub filament: usize,
+    /// Of the fans, by setting.
+    pub fans: Vec<(String, String)>,
+    /// Of how it is slowed down.
+    pub slows: Vec<(String, String)>,
+}
+
 /// The settings G-code export depends on, read once per print. Defaults
 /// are the reference's (PrintConfig.cpp). Speeds are in mm/s, lengths in mm,
 /// temperatures in °C.
@@ -230,6 +255,19 @@ pub struct PrintSettings {
     pub first_layer_z_speed: f64,
     /// Most plastic the hot end can melt, in mm³/s; zero for no limit.
     pub filament_max_volumetric_speed: f64,
+    /// Whether these are an object's with values of its own in its
+    /// filament's place (`obj_*`, `edge_config::object_own`).
+    pub object_own: bool,
+    /// Whether how far or when the filament is pulled back, or the lift, is
+    /// among them.
+    pub object_travels: bool,
+    /// The pressure advance the object sets, for a filament that has one.
+    pub object_advance: Option<f64>,
+    /// The cooling the object sets.
+    pub object_cooling: Option<ObjectCooling>,
+    /// Whose brims are laid with these, where they are for what lies round
+    /// objects with values of their own.
+    pub object_round: Option<ObjectRound>,
     /// The same as fitted to a line's height `h` and width `w`, in mm:
     /// `a·h² + b·w² + c·h·w + d·h + e·w + f`, where the filament is to be
     /// held to that too (`filament_adaptive_volumetric_speed`,
@@ -912,6 +950,11 @@ impl Default for PrintSettings {
             first_layer_travel_speed: 120.0,
             first_layer_z_speed: 120.0,
             filament_max_volumetric_speed: 0.0,
+            object_own: false,
+            object_travels: false,
+            object_advance: None,
+            object_cooling: None,
+            object_round: None,
             volumetric_fit: None,
             flow_table: FlowTable::default(),
             fastest: f64::INFINITY,
@@ -1909,6 +1952,11 @@ impl PrintSettings {
             z_speed: z_speed(travel_speed),
             first_layer_travel_speed: first_travel,
             first_layer_z_speed: z_speed(first_travel),
+            object_own: false,
+            object_travels: false,
+            object_advance: None,
+            object_cooling: None,
+            object_round: None,
             filament_max_volumetric_speed: number(
                 "filament_max_volumetric_speed",
                 defaults.filament_max_volumetric_speed,

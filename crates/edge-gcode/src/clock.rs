@@ -208,7 +208,7 @@ impl Clock {
         let mut loops = vec![false; head];
         let (mut at, mut next, mut paused) = (0, 0, false);
         let (mut own_only, mut looped) = (false, false);
-        let mut tool = laid.tools.first;
+        let mut tool = laid.tools.cooled().slows;
         for line in laid.text.split_inclusive(|byte| *byte == b'\n') {
             paused |= line.starts_with(pause::START);
             own_only |= line == ONLY_START;
@@ -221,7 +221,7 @@ impl Clock {
             while laid.free.get(next).is_some_and(|start| *start < at) {
                 next += 1;
             }
-            tool = laid.tools.taken_up(line).unwrap_or(tool);
+            tool = (laid.tools.cooling(line)).map_or(tool, |own| own.slows);
             let own = laid.free.get(next) == Some(&at);
             free.push(own.then_some(tool));
             order.push(own.then_some(next));
@@ -710,6 +710,7 @@ mod tests {
                 first: 0,
                 count: 2,
                 prefix: "T",
+                cooling: None,
             },
         }
     }
@@ -892,6 +893,7 @@ G1 E1 F1800\nG1 X4 E1\nG1 X5 E1 F300\n;CLT_PACE_END\nG1 X6 E1 F5400\n"
                 first: 0,
                 count: 1,
                 prefix: "T",
+                cooling: None,
             },
         };
         let clock = Clock::new(None);

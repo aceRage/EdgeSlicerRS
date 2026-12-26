@@ -75,6 +75,7 @@ mod nozzle_process;
 mod nozzle_set;
 mod nozzle_values;
 mod object_towers;
+mod object_values;
 mod octrees;
 mod order;
 pub mod orient;
