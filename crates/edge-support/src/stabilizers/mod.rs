@@ -22,8 +22,8 @@ use edge_geom::{ExPolygon, Point2, Polygon};
 
 use crate::fins::paint::Spot;
 use crate::fins::{
-    EPSILON, Layer, Vec2, area_and_middle, distance, dot, in_mm, length, less, placed, plus, times,
-    unit, whole,
+    EPSILON, Layer, Vec2, area_and_middle, distance, dot, highest, in_mm, length, less, placed,
+    plus, times, unit, whole,
 };
 use crate::tree::geometry;
 use crate::{SupportError, bounds};
@@ -338,7 +338,7 @@ fn last_crossing(contour: &Polygon, from: Vec2, way: Vec2) -> Option<f64> {
 /// pillar.
 pub(crate) fn around(layers: &[Layer<'_>], settings: &StabilizerSettings) -> Vec<Contact> {
     let mut found = Vec::new();
-    let Some(top) = layers.last().map(cut_at) else {
+    let Some(top) = highest(layers).map(cut_at) else {
         return found;
     };
     if settings.spacing <= EPSILON || settings.points < 1 {
@@ -849,7 +849,7 @@ impl Beside<'_> {
         let column = settings.shape == Shape::Column;
         // Checked as if it went up to the part's top: another strut may need
         // it taller.
-        let top = cut_at(self.layers.last()?);
+        let top = cut_at(highest(self.layers)?);
         let mut run = settings.radius + settings.clearance.max(settings.gap + 0.5);
         while run <= settings.longest + EPSILON {
             let strut = Strut {

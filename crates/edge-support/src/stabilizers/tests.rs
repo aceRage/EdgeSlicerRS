@@ -94,6 +94,22 @@ fn a_pin_has_a_pillar_in_each_direction_with_a_strut_to_each_ring() {
     is_printable(&pin(), &slice(&pin().layers(), &settings(), &plan).unwrap());
 }
 
+/// No ring in the last millimetre of a part, also where something taller
+/// beside it has the layers go on over it.
+#[test]
+fn a_taller_neighbour_puts_no_ring_at_a_parts_top() {
+    let pin = |upto: f64| {
+        Synth::new(&even(upto, 0.2), |z| match z < 15.8 {
+            true => vec![disc(0.0, 3.0)],
+            false => Vec::new(),
+        })
+    };
+    for upto in [15.8, 60.0] {
+        let (plan, _) = planned(&pin(upto), &settings(), &[]);
+        assert_eq!(plan.struts.len(), 0, "{upto} mm");
+    }
+}
+
 #[test]
 fn a_tip_touches_the_part_or_keeps_the_gap_to_it() {
     let part = pin();
