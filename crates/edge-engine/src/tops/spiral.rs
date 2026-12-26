@@ -348,9 +348,9 @@ pub(super) fn wind(
     for (ring, next) in loops.iter().skip(1).enumerate() {
         let (targets, onto) = turn.to(next);
         let reach = expected(ring);
-        for index in 1..turn.points.len() {
+        for (index, target) in targets.iter().enumerate().skip(1) {
             let a = turn.points[index];
-            let way = minus(targets[index], a);
+            let way = minus(*target, a);
             let (far, done) = (norm(way), turn.done[index]);
             // Toward the next ring, and what that covers.
             let (to_next, strip) = if ring == 0 {
