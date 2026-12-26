@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Bed, Chosen, Model, Overrides, Sliced, Transform, Unwatched};
+use edge_engine::{
+    Bed, BesideNotice, Chosen, Model, Overrides, Reached, Sliced, Transform, Unwatched, Warning,
+};
 use edge_extrusion::{ExtrusionPath, Flow};
 use edge_geom::Point2;
 use edge_mesh::{Mesh, primitives::cuboid};
@@ -146,7 +148,8 @@ fn whose(at: (i64, i64)) -> usize {
 const SUPPORTED: &str = r#"{"enable_support": "1", "support_type": "normal(auto)",
     "brim_type": "outer_only"}"#;
 /// Lines beside it, by an object's own planning.
-const WITH_FINS: &str = r#"{"support_fins": "auto", "support_fin_walls": "auto"}"#;
+const WITH_FINS: &str = r#"{"support_fins": "auto", "support_fin_walls": "auto",
+    "brim_fins": "auto"}"#;
 const ON_A_RAFT: &str = r#"{"raft_layers": "2", "wall_generator": "arachne"}"#;
 
 #[test]
@@ -235,4 +238,52 @@ fn a_copy_that_sets_something_is_sliced_as_it_asks() {
             .unwrap();
     };
     assert_eq!(walls(more), [2, 4, 2]);
+}
+
+#[test]
+fn a_copy_with_brim_ears_of_its_own_has_brim_fins_of_its_own() {
+    let fins = r#"{"brim_fins": "painted"}"#;
+    let laid = |edit: fn(&mut Model)| -> [usize; 3] {
+        let sliced = sliced(&[0, 1, 2], fins, edit);
+        let mut laid = [0; 3];
+        for line in sliced.supports.iter().flatten() {
+            laid[whose((line.points[0].x, line.points[0].y))] += 1;
+        }
+        laid
+    };
+    assert_eq!(laid(|_| ()), [0, 0, 0]);
+    let [first, second, third] = laid(|model| {
+        let copy = model.objects()[1].copies()[0].id();
+        (model.auto_brim_ears(Some(&BED), copy, [125.0, 1.0], 4.0)).unwrap();
+        let ears = model.brim_ears(Some(&BED), copy).unwrap().ears;
+        assert_eq!(ears.len(), 4);
+        model.set_brim_ears(Some(&BED), copy, &ears[..1]).unwrap();
+    });
+    assert!(
+        first == 0 && second > 0 && third == 0,
+        "{first} {second} {third}"
+    );
+}
+
+#[test]
+fn what_the_brim_fins_of_a_copy_stand_on_is_said() {
+    let said = |settings: &str| -> Vec<Warning> {
+        let near: fn(&mut Model) = |model| {
+            let last = model.objects()[2].copies()[0].id();
+            // Its feet on the second's, 3 mm apart.
+            let to = Transform::translation([AT[1][0], AT[1][1] + 17.0, 0.0]);
+            model.set_transforms(Some(&BED), &[(last, to)]).unwrap();
+        };
+        let sliced = sliced(&[1, 2], settings, near);
+        (sliced.warnings.iter())
+            .filter(|warning| matches!(warning, Warning::Beside { .. }))
+            .cloned()
+            .collect()
+    };
+    let reach = BesideNotice::BrimFinsReach(Reached::Object);
+    let said = said(r#"{"brim_fins": "auto"}"#);
+    assert!(
+        matches!(&said[..], [Warning::Beside { what, .. }] if *what == reach),
+        "{said:?}"
+    );
 }

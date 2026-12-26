@@ -5999,7 +5999,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         {
             true => {
                 let middles: Vec<Point2> = middles.iter().map(|(_, _, middle)| *middle).collect();
-                crate::copies::sets(&first_alike, &middles, &own, &bodies)
+                crate::copies::sets(&first_alike, &middles, &brim_ears, &own, &bodies)
             }
             false => Vec::new(),
         };
