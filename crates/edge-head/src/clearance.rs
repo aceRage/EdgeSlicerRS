@@ -47,6 +47,8 @@ pub struct Head {
     pub verified: Option<Verified>,
     /// Set where the user's own values from the printer preset are in it.
     pub own: Option<OwnValues>,
+    /// Its nozzle's outline is the common one, for want of a file.
+    pub generic: bool,
 }
 
 /// What the user said of the head in the printer preset.
@@ -302,6 +304,7 @@ impl Head {
                 // The common brass nozzle.
                 nozzle: vec![(0.0, 0.5), (1.0, 1.3), (2.0, 2.1), (4.0, 3.5)],
                 parts: vec![body],
+                generic: true,
                 ..Head::default()
             }
         };
@@ -322,6 +325,18 @@ impl Head {
             file.cloned()
         }
     }
+}
+
+/// The printers a curved top has been printed on, by name.
+pub fn verified_printers() -> Vec<&'static str> {
+    let mut models: Vec<&str> = (SHIPPED.iter())
+        .filter_map(|head| Some((head, head.verified.as_ref()?)))
+        .flat_map(|(head, v)| v.printer_models.iter().filter(|m| head.is_of(m)))
+        .map(String::as_str)
+        .collect();
+    models.sort_unstable();
+    models.dedup();
+    models
 }
 
 /// As many numbers as asked for, and nothing else.

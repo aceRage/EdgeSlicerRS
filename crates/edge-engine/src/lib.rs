@@ -115,6 +115,7 @@ pub mod tac;
 mod tac_data;
 mod tool_space;
 mod toolpath;
+pub mod tops;
 mod unfollowed;
 mod warnings;
 

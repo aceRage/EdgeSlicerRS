@@ -15,6 +15,7 @@ edge-contour.workspace = true
 edge-extrusion.workspace = true
 edge-fuzzy.workspace = true
 edge-gcode.workspace = true
+edge-head.workspace = true
 edge-group.workspace = true
 edge-geom.workspace = true
 edge-infill.workspace = true

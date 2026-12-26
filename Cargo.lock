@@ -413,6 +413,7 @@ dependencies = [
  "edge-gcode",
  "edge-geom",
  "edge-group",
+ "edge-head",
  "edge-infill",
  "edge-measure",
  "edge-medial",
