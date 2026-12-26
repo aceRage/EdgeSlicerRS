@@ -2,6 +2,7 @@ use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 
 use crate::fins::FinSettings;
+use crate::fins::walls::WallSettings;
 use crate::{InterfacePattern, Laid, SupportIroning};
 
 /// Branches whose wall's line goes round more than this, in mm², get a
@@ -64,6 +65,9 @@ pub struct SupportSettings {
     /// The fins there are to be beside the part, with supports or without
     /// (`support_fins`).
     pub fins: Option<FinSettings>,
+    /// The walls there are to be under what hangs over, likewise
+    /// (`support_fin_walls`).
+    pub walls: Option<WallSettings>,
     pub style: Style,
     /// Normal supports keep to the outline of what they hold up instead of
     /// being squared off to a grid (`support_style` "snug").
@@ -189,6 +193,7 @@ impl Default for SupportSettings {
         Self {
             enabled: false,
             fins: None,
+            walls: None,
             style: Style::Normal,
             snug: false,
             interface_pattern: InterfacePattern::Auto,
@@ -461,6 +466,7 @@ impl SupportSettings {
                 None | Some("off" | "0" | "") => None,
                 Some(_) => Some(FinSettings::from_settings(settings)?),
             },
+            walls: WallSettings::from_settings(settings)?,
             style,
             snug: style == Style::Normal && settings.text("support_style") == Some("snug"),
             interface_pattern,
@@ -659,7 +665,7 @@ impl SupportSettings {
     /// Whether anything is to stand beside the part that is laid as support
     /// but needs none (`has_support_addons`).
     pub fn stands_beside(&self) -> bool {
-        self.fins.is_some()
+        self.fins.is_some() || self.walls.is_some()
     }
 
     /// A support line on a layer `height` mm thick: `support_line_width`,

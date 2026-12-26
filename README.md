@@ -1066,6 +1066,18 @@ Working:
     support blockers; none stand on a raft or with spiral vase. A long
     painted face has one per `support_fin_spacing` also where it is two
     triangles, which the reference has two fins at most for.
+  - Fin walls (`support_fin_walls`, `support_fin_wall_spacing`,
+    `support_fin_wall_cutouts` and the fins' own thickness, gap and tines;
+    `fins::walls`, FinWalls.cpp): upright walls under what hangs over, a gap
+    of whole layers below it and one line thick at their top. Under a level
+    underside they run along its free edge with rows across it; under a
+    slope they run down it, held to the part at their low end by tines;
+    under a cone they fan out round it. `auto` stands them on the build
+    plate, `full` on the part too, but never in a hole under 6 mm;
+    `diamond` cuts windows with steep roofs into them. A fin spot painted
+    on a face that looks down asks for one there. What they hold gets no
+    other support, supports are cut back from them and trees grow round
+    them, and what they do not hold is said where supports are off.
   - Supports in the filament of what they touch
     (`support_filament_matching`, the plate's or an object's;
     `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):

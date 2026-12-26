@@ -1,5 +1,6 @@
-//! Support fins beside a part, sliced whole (test_support_fins.cpp), with
-//! figures from the reference where one is named.
+//! Support fins beside a part and fin walls under one, sliced whole
+//! (test_support_fins.cpp, test_fin_walls.cpp), with figures from the
+//! reference where one is named.
 
 use std::path::Path;
 
@@ -25,21 +26,32 @@ fn x1c(filaments: usize) -> Chosen {
     }
 }
 
+/// A model of cuboids, each by two of its corners.
+fn made_of(cuboids: &[[[f32; 3]; 2]]) -> Model {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("part.stl");
+    let soup = cuboids.iter().flat_map(|[low, high]| cuboid(*low, *high));
+    let mesh = Mesh::from_triangle_soup(soup.collect::<Vec<_>>());
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    Model::open(&path).unwrap()
+}
+
+/// A post of 10 x 30 x 12 mm with a slab of 30 x 30 x 2 mm on it, from
+/// x = 100 on.
+fn ledge() -> Model {
+    made_of(&[
+        [[100.0, 100.0, 0.0], [110.0, 130.0, 12.05]],
+        [[100.0, 100.0, 12.0], [130.0, 130.0, 14.0]],
+    ])
+}
+
 /// `count` posts of 6 x 6 mm and that tall, from x = 60 on, 90 mm apart.
 fn posts(count: usize, tall: f32) -> Model {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("post.stl");
-    let mut soup = Vec::new();
-    for at in 0..count {
+    let post = |at: usize| {
         let x = 60.0 + 90.0 * at as f32;
-        soup.extend(cuboid([x, 120.0, 0.0], [x + 6.0, 126.0, tall]));
-    }
-    std::fs::write(
-        &path,
-        edge_mesh::stl::to_binary(&Mesh::from_triangle_soup(soup)),
-    )
-    .unwrap();
-    let mut model = Model::open(&path).unwrap();
+        [[x, 120.0, 0.0], [x + 6.0, 126.0, tall]]
+    };
+    let mut model = made_of(&(0..count).map(post).collect::<Vec<_>>());
     if count > 1 {
         let object = model.objects()[0].id();
         model.split_to_objects(Some(&BED), object).unwrap();
@@ -238,4 +250,70 @@ fn fins_alone_are_laid_in_the_supports_filament() {
     assert!(off.tools.is_empty());
     let on = laid(&model, 2, &format!(r#"{named}, "support_fins": "auto""#));
     assert_eq!(Vec::from_iter(&on.tools), [&1]);
+}
+
+#[test]
+fn walls_stand_under_a_ledge_as_the_references_do() {
+    let model = ledge();
+    let off = laid(&model, 1, "");
+    assert_eq!(off.filament(), 0.0);
+    let on = laid(&model, 1, r#""support_fin_walls": "auto""#);
+    // The reference's file of the same part lays 585.4 mm.
+    assert!((on.filament() - 585.4).abs() < 1.0, "{}", on.filament());
+    assert_eq!(Vec::from_iter(&on.kinds), ["Support"]);
+    assert_eq!(on.layers.len(), off.layers.len());
+    // The ledge's underside is at 12 mm, and one layer below it is the gap.
+    let highest = on.layers.iter().rposition(|(pushed, _)| *pushed > 0.0);
+    assert_eq!(highest, Some(58));
+    assert!(on.said.is_empty() && on.notes == off.notes);
+    let windows = laid(
+        &model,
+        1,
+        r#""support_fin_walls": "auto", "support_fin_wall_cutouts": "diamond""#,
+    );
+    assert!(windows.filament() < 0.9 * on.filament());
+}
+
+#[test]
+fn what_walls_hold_has_no_other_support() {
+    let model = ledge();
+    let alone = laid(&model, 1, r#""support_fin_walls": "auto""#);
+    for kind in ["normal(auto)", "tree(auto)"] {
+        let supported = format!(r#""enable_support": "1", "support_type": "{kind}""#);
+        let without = laid(&model, 1, &supported);
+        assert!(without.kinds.contains("Support interface"), "{kind}");
+        let with = laid(
+            &model,
+            1,
+            &format!(r#"{supported}, "support_fin_walls": "auto""#),
+        );
+        assert_eq!(with.kinds, alone.kinds);
+        assert!((with.filament() - alone.filament()).abs() < 0.1, "{kind}");
+    }
+}
+
+#[test]
+fn what_no_wall_gets_to_is_said_without_supports() {
+    // It hangs over the bed on one side, and over a step of the part, 15 x
+    // 30 mm, on the other.
+    let model = made_of(&[
+        [[100.0, 100.0, 0.0], [125.0, 130.0, 4.05]],
+        [[100.0, 100.0, 4.0], [110.0, 130.0, 12.05]],
+        [[80.0, 100.0, 12.0], [125.0, 130.0, 14.0]],
+    ]);
+    let walls = r#""support_fin_walls": "auto""#;
+    let said = laid(&model, 1, walls).said;
+    let [BesideNotice::WallsLeave { area, from, full }] = said[..] else {
+        panic!("{said:?}");
+    };
+    assert!((440.0..460.0).contains(&area) && !full, "{area}");
+    assert!((from - 12.0).abs() < 0.01, "{from}");
+    // On the part they get there, and supports do too.
+    let on_part = laid(&model, 1, r#""support_fin_walls": "full""#);
+    assert!(on_part.said.is_empty(), "{:?}", on_part.said);
+    let supported = laid(&model, 1, &format!(r#"{walls}, "enable_support": "1""#));
+    assert!(supported.said.is_empty(), "{:?}", supported.said);
+    // And on a raft there are none.
+    let raft = laid(&model, 1, &format!(r#"{walls}, "raft_layers": "2""#));
+    assert_eq!(raft.said, [BesideNotice::WallsOnRaft]);
 }

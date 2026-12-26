@@ -1676,7 +1676,9 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("support_interface_interlock", Value::One("1".to_owned()));
             settings.insert("support_interface_filament", Value::One("2".to_owned()));
             // What stands beside them has settings of its own.
-            settings.insert("support_fins", Value::One("auto".to_owned()));
+            for key in crate::beside::ASKED_BY {
+                settings.insert(key, Value::One("auto".to_owned()));
+            }
             settings
         };
         // The older tree styles have branch settings of their own.

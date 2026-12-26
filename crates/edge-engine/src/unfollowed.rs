@@ -159,13 +159,7 @@ const SILENT: &[Silent] = &[
             "stabilizer_wall_loops",
         ],
     ),
-    // FinWalls.cpp, SupportAnchors.cpp: fin walls and anchor points as
-    // support.
-    gate(
-        "support_fin_walls",
-        Is("off"),
-        &["support_fin_wall_cutouts", "support_fin_wall_spacing"],
-    ),
+    // SupportAnchors.cpp: anchor points as support.
     gate(
         "support_anchors",
         Is("off"),

@@ -13,8 +13,9 @@
 //! cut back from them (`beside.rs`).
 
 pub(crate) mod paint;
+pub(crate) mod walls;
 
-use edge_clip::Join;
+use edge_clip::{Join, Nearby};
 use edge_config::{ConfigError, Settings};
 use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
 
@@ -610,18 +611,26 @@ pub(crate) fn tine(
 
 /// What a fin keeps the gap off on each layer: the part there and on the
 /// layers up to the gap over it, the next always, or what hangs over would
-/// be laid straight onto the fin (`part_clearance`).
+/// be laid straight onto the fin. With `whole_layers` the layers that begin
+/// less than the gap over it count too, which makes the gap one of whole
+/// layers, as what stands under an overhang needs it (`part_clearance`).
 pub(crate) fn clearance(
     layers: &[Layer<'_>],
     gap: f64,
+    whole_layers: bool,
 ) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
     use rayon::prelude::*;
     (0..layers.len())
         .into_par_iter()
         .map(|index| {
+            let top = layers[index].top;
             let part: Vec<ExPolygon> = (layers.iter().enumerate().skip(index))
                 .take_while(|(over, layer)| {
-                    *over <= index + 1 || layer.top <= layers[index].top + gap + EPSILON
+                    *over <= index + 1
+                        || match whole_layers {
+                            true => layer.top - layer.height < top + gap - EPSILON,
+                            false => layer.top <= top + gap + EPSILON,
+                        }
                 })
                 .flat_map(|(_, layer)| layer.islands.iter().cloned())
                 .collect();
@@ -666,6 +675,64 @@ pub(crate) fn sturdy(
     Ok(kept)
 }
 
+/// `regions`, made one where there are several.
+pub(crate) fn whole(regions: Vec<ExPolygon>) -> Result<Vec<ExPolygon>, SupportError> {
+    Ok(match regions.len() {
+        0 | 1 => regions,
+        _ => edge_clip::union_ex(&regions)?,
+    })
+}
+
+/// Slices what stands upright, from the bed up (`slice_band`): its outline
+/// on a layer is `band`'s, which has none from where it ends on, less the
+/// part and the gap (`clear`) and less `keep_off`. It stands on what is
+/// under it and so never grows, or, where there is `standable`, may begin on
+/// the part there. `on_bed` is asked what of it stays on the first layer,
+/// and `on_layer` is given each layer's section and says what the next one
+/// stands on.
+pub(crate) fn upright(
+    line_width: f64,
+    clear: &[Nearby],
+    keep_off: &[Nearby],
+    standable: Option<&[Nearby]>,
+    band: impl Fn(usize) -> Result<Option<Vec<ExPolygon>>, SupportError>,
+    on_bed: impl Fn(&mut Vec<ExPolygon>),
+    mut on_layer: impl FnMut(usize, Vec<ExPolygon>) -> Result<Vec<ExPolygon>, SupportError>,
+) -> Result<(), SupportError> {
+    let mut under: Vec<ExPolygon> = Vec::new();
+    for (index, (clear, keep_off)) in clear.iter().zip(keep_off).enumerate() {
+        let Some(band) = band(index)? else {
+            break;
+        };
+        let mut section = clear.outside(&band)?;
+        if !keep_off.is_empty() {
+            section = keep_off.outside(&section)?;
+        }
+        if index == 0 {
+            on_bed(&mut section);
+        } else {
+            let mut held = match under.is_empty() {
+                true => Vec::new(),
+                false => edge_clip::intersection(&section, &under)?,
+            };
+            if let Some(standable) = standable.filter(|areas| !areas[index].is_empty()) {
+                held.extend(standable[index].within(&section)?);
+                held = whole(held)?;
+            }
+            section = held;
+        }
+        let section = sturdy(&section, line_width)?;
+        if !section.is_empty() {
+            under = on_layer(index, section)?;
+        } else if standable.is_none() {
+            break;
+        } else {
+            under.clear();
+        }
+    }
+    Ok(())
+}
+
 /// The fins of `plan` on every layer (`slice_fins`). Each stands on what is
 /// under it and never grows, keeps the gap off the part (`clear`) and half a
 /// line off `obstacles`; one that comes near anything painted against
@@ -684,7 +751,11 @@ pub(crate) fn slice(
         return Ok(slices);
     }
     let width = settings.line_width;
-    let keep_off = grown_obstacles(layers.len(), obstacles, width)?;
+    let near = |areas: &[Vec<ExPolygon>]| -> Vec<Nearby> {
+        areas.iter().map(|areas| Nearby::new(areas)).collect()
+    };
+    let keep_off = near(&grown_obstacles(layers.len(), obstacles, width)?);
+    let clear = near(clear);
     'fins: for fin in &plan.fins {
         for (layer, painted) in layers.iter().zip(blocked) {
             if layer.top > fin.top + EPSILON {
@@ -698,60 +769,47 @@ pub(crate) fn slice(
             }
         }
         let mut reached = fin.painted.is_none();
-        let mut under: Vec<ExPolygon> = Vec::new();
-        for (index, layer) in layers.iter().enumerate() {
-            let outer = fin.outer_at(layer.top);
-            if layer.top > fin.top + EPSILON || outer <= 0.0 {
-                break;
-            }
-            let band = [fin.band(0.0, outer, fin.half_at(settings, layer.top))];
-            let mut section = edge_clip::difference(&band, &clear[index])?;
-            if !keep_off[index].is_empty() {
-                section = edge_clip::difference(&section, &keep_off[index])?;
-            }
-            if index == 0 {
-                // On the bed only what reaches the fin's outer end, not
-                // bits behind what the part stands on.
-                section.retain(|piece| {
-                    (fin.span(std::slice::from_ref(piece)))
-                        .is_some_and(|(_, high)| high >= outer - width)
-                });
-            } else {
-                section = edge_clip::intersection(&section, &under)?;
-            }
-            let section = sturdy(&section, width)?;
-            if section.is_empty() {
-                break;
-            }
+        let band = |index: usize| {
+            let top = layers[index].top;
+            let outer = fin.outer_at(top);
+            Ok((top <= fin.top + EPSILON && outer > 0.0)
+                .then(|| vec![fin.band(0.0, outer, fin.half_at(settings, top))]))
+        };
+        // On the bed only what reaches the fin's outer end, not bits behind
+        // what the part stands on.
+        let on_bed = |section: &mut Vec<ExPolygon>| {
+            let outer = fin.outer_at(layers[0].top);
+            section.retain(|piece| {
+                (fin.span(std::slice::from_ref(piece)))
+                    .is_some_and(|(_, high)| high >= outer - width)
+            });
+        };
+        let on_layer = |index: usize, section: Vec<ExPolygon>| {
+            let layer = &layers[index];
             if index == 0 {
                 report.standing += 1;
             }
             reached |= (fin.painted).is_some_and(|height| layer.top >= height - 2.0 - EPSILON);
+            // A tine is left out where something else is laid.
             if plan.tines.binary_search(&index).is_ok()
                 && let Some((line, area)) = tine(fin, layer, &section, settings)?
+                && (keep_off[index].within(std::slice::from_ref(&area))?).is_empty()
             {
-                // Left out where something else is laid.
-                let own = std::slice::from_ref(&area);
-                if keep_off[index].is_empty()
-                    || edge_clip::intersection(own, &keep_off[index])?.is_empty()
-                {
-                    slices[index].tines.push(line);
-                    slices[index].tine_areas.push(area);
-                    report.tines += 1;
-                }
+                slices[index].tines.push(line);
+                slices[index].tine_areas.push(area);
+                report.tines += 1;
             }
             slices[index].body.extend(section.iter().cloned());
-            under = section;
-        }
+            Ok(section)
+        };
+        upright(width, &clear, &keep_off, None, band, on_bed, on_layer)?;
         if let (false, Some(height)) = (reached, fin.painted) {
             let [x, y] = fin.at(PAINTED_INSET);
             report.unreachable.push([x, y, height]);
         }
     }
     for slice in &mut slices {
-        if slice.body.len() > 1 {
-            slice.body = edge_clip::union_ex(&slice.body)?;
-        }
+        slice.body = whole(std::mem::take(&mut slice.body))?;
     }
     Ok(slices)
 }

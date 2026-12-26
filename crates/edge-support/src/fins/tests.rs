@@ -95,7 +95,7 @@ fn sliced(
     obstacles: &[Vec<ExPolygon>],
     blocked: &[Vec<ExPolygon>],
 ) -> (Vec<Slice>, FinReport) {
-    let clear = clearance(layers, settings.gap).unwrap();
+    let clear = clearance(layers, settings.gap, false).unwrap();
     let mut report = FinReport::default();
     let slices = slice(
         layers,

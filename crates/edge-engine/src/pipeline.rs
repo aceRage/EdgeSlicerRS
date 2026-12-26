@@ -926,26 +926,9 @@ fn supports_by_object(
             made,
         });
     }
-    let split =
-        |layers: &[&[ExPolygon]]| -> Result<Vec<Vec<Vec<ExPolygon>>>, edge_clip::ClipError> {
-            let mut by: Vec<Vec<Vec<ExPolygon>>> =
-                vec![vec![Vec::new(); layers.len()]; objects.len()];
-            for (index, layer) in layers.iter().enumerate() {
-                for island in layer.iter() {
-                    if let Some(&first) = island.contour.points.first() {
-                        let owner = apart.owner(island, index)?;
-                        let owner = owner.unwrap_or_else(|| owner_of(objects, first));
-                        by[owner][index].push(island.clone());
-                    }
-                }
-            }
-            Ok(by)
-        };
-    fn as_slices(layers: &[Vec<ExPolygon>]) -> Vec<&[ExPolygon]> {
-        layers.iter().map(Vec::as_slice).collect()
-    }
+    let split = |layers: &[&[ExPolygon]]| split_by_object(layers, objects, apart);
     let own_outlines = split(outlines)?;
-    let own_bridges = split(&as_slices(bridges))?;
+    let own_bridges = split(&borrowed(bridges))?;
     let under = raft.map_or(0, edge_support::Raft::count);
     let none = || vec![Vec::new(); under + outlines.len()];
     let mut supports = edge_support::Supports {
@@ -971,7 +954,7 @@ fn supports_by_object(
             ..annotations.get(at).cloned().unwrap_or_default()
         };
         let made = edge_support::generate_with(
-            &as_slices(&own_outlines[at]),
+            &borrowed(&own_outlines[at]),
             object.2,
             first_layer_height,
             layer_height,
@@ -1001,6 +984,75 @@ fn supports_by_object(
         added_of,
         beside,
     })
+}
+
+/// Each object's own of `layers`: its islands, told by `apart` where
+/// objects stand within one another's bounds and by [`owner_of`] elsewhere.
+fn split_by_object(
+    layers: &[&[ExPolygon]],
+    objects: &[(Point2, Point2, Point2)],
+    apart: &crate::conflicts::Apart,
+) -> Result<Vec<Vec<Vec<ExPolygon>>>, edge_clip::ClipError> {
+    let mut by: Vec<Vec<Vec<ExPolygon>>> = vec![vec![Vec::new(); layers.len()]; objects.len()];
+    for (index, layer) in layers.iter().enumerate() {
+        for island in layer.iter() {
+            if let Some(&first) = island.contour.points.first() {
+                let owner = apart.owner(island, index)?;
+                let owner = owner.unwrap_or_else(|| owner_of(objects, first));
+                by[owner][index].push(island.clone());
+            }
+        }
+    }
+    Ok(by)
+}
+
+fn borrowed(layers: &[Vec<ExPolygon>]) -> Vec<&[ExPolygon]> {
+    layers.iter().map(Vec::as_slice).collect()
+}
+
+/// Plans what is to stand beside each object's supports before those are
+/// made, where walls under overhangs are to be among it: what they hold
+/// needs no support, and so does not lie on any (PrintObject.cpp
+/// `slice_support_annotations`). It is told to `annotations`; the objects
+/// are given as to [`supports_by_object`].
+#[allow(clippy::too_many_arguments)]
+fn plan_beside(
+    outlines: &[&[ExPolygon]],
+    objects: &[(Point2, Point2, Point2)],
+    middle: Point2,
+    first_layer_height: f64,
+    layer_height: f64,
+    support: &SupportSettings,
+    annotations: &mut crate::regions::Annotated,
+    apart: &crate::conflicts::Apart,
+) -> Result<(), edge_support::SupportError> {
+    let split;
+    let each: Vec<(Vec<&[ExPolygon]>, Point2)> = if objects.len() < 2 {
+        let centre = objects.first().map_or(middle, |object| object.2);
+        vec![(outlines.to_vec(), centre)]
+    } else {
+        split = split_by_object(outlines, objects, apart)?;
+        (split.iter().zip(objects))
+            .map(|(own, object)| (borrowed(own), object.2))
+            .collect()
+    };
+    for ((own, centre), told) in each.into_iter().zip(&mut annotations.by_object) {
+        let planned = edge_support::plan_beside(
+            &own,
+            centre,
+            first_layer_height,
+            layer_height,
+            support,
+            told,
+        )?;
+        let blockers = &mut annotations.over_parts.blockers;
+        blockers.resize(outlines.len(), Vec::new());
+        for (blockers, held) in blockers.iter_mut().zip(planned.held_on_plate(centre)) {
+            blockers.extend(held);
+        }
+        told.planned = Some(Arc::new(planned));
+    }
+    Ok(())
 }
 
 /// Adds one object's support islands to a layer's. Where those of two
@@ -3956,6 +4008,24 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .to_owned(),
             );
         }
+        if support.walls.is_some() && raft.is_none() {
+            let apart = match &mut apart {
+                Some(apart) => apart,
+                none => none.insert(crate::conflicts::Apart::new(
+                    &cutting, bodies, &middles, grown,
+                )?),
+            };
+            plan_beside(
+                &outlines,
+                &middles,
+                middle,
+                bed_layer_height,
+                layer_height,
+                &support,
+                &mut annotations,
+                apart,
+            )?;
+        }
         // What comes to lie on them, where that is laid as walls and bottoms
         // rather than as bridges.
         let landings = if (stages.iter()).any(|own| own.infill.over_support_surfaces) {
@@ -4379,7 +4449,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             let by_object = settings.text("print_sequence") == Some("by object");
             for (at, beside) in &beside {
-                for what in crate::BesideNotice::of(beside, by_object) {
+                for what in crate::BesideNotice::of(beside, support.enabled, by_object) {
                     let (object, name) = named(*at);
                     warnings.push((object, Warning::Beside { name, what }));
                 }
@@ -4425,6 +4495,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .collect()
                 };
                 for (at, slices) in each.iter().enumerate() {
+                    // Walls that hold all that hangs over answer that.
+                    let planned = annotations.by_object.get(at);
+                    if (planned.and_then(|own| own.planned.as_ref()))
+                        .is_some_and(|planned| planned.holds_all())
+                    {
+                        continue;
+                    }
                     let angle = support.threshold_angle;
                     if let Some(why) = edge_support::needed(slices, &height_of, width, angle)? {
                         let (object, name) = named(at);

@@ -28,6 +28,9 @@ pub(super) struct Space {
     /// How far a branch may lean over each layer, in mm.
     lean: Vec<f64>,
     xy_distance: f64,
+    /// What walls under overhangs take, with a gap to it: nothing rests on
+    /// it.
+    walls: Vec<Polys>,
     collisions: Cache,
     avoidances: Cache,
 }
@@ -53,9 +56,16 @@ impl Space {
             below,
             lean,
             xy_distance,
+            walls: Vec::new(),
             collisions: Cache::default(),
             avoidances: Cache::default(),
         })
+    }
+
+    /// The same with what walls take on each layer in the way of branches
+    /// (`m_fin_wall_obstacles`).
+    pub fn round_walls(self, walls: Vec<Polys>) -> Self {
+        Self { walls, ..self }
     }
 
     /// `ceil_radius`.
@@ -90,12 +100,16 @@ impl Space {
     pub fn collision(&self, radius: f64, layer: usize) -> Result<Arc<Polys>, SupportError> {
         let radius = Self::step(radius);
         Self::cached(&self.collisions, (scaled(radius), layer), || {
-            let grown = grown(
+            let mut near = grown(
                 &self.outlines[layer],
                 radius + self.xy_distance,
                 Join::MITER,
             )?;
-            simplified(&grown, scaled(RESOLUTION))
+            if let Some(walls) = self.walls.get(layer).filter(|walls| !walls.is_empty()) {
+                near.extend(grown(walls, radius, Join::MITER)?);
+                near = union(&near)?;
+            }
+            simplified(&near, scaled(RESOLUTION))
         })
     }
 

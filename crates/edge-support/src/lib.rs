@@ -44,6 +44,8 @@ mod smooth;
 mod tails;
 mod tree;
 
+use std::sync::Arc;
+
 use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
@@ -54,8 +56,9 @@ use outline::Outline;
 use raft::Reaching;
 use rayon::prelude::*;
 
-pub use beside::{Beside, Mark};
+pub use beside::{Beside, Mark, Planned};
 pub use dense::{InterfacePattern, SupportIroning};
+pub use fins::walls::{WallReport, WallSettings};
 pub use fins::{FinReport, FinSettings};
 pub use groups::PartGroup;
 pub use interlock::Interlock;
@@ -497,6 +500,9 @@ pub struct Annotations {
     pub size: Option<Point2>,
     /// The filaments the part itself is printed in, from 1, where known.
     pub printed_in: Vec<usize>,
+    /// What is to stand beside the part, where that is planned already
+    /// ([`plan_beside`]).
+    pub planned: Option<Arc<Planned>>,
 }
 
 impl Annotations {
@@ -581,65 +587,34 @@ pub fn is_stripe(part: u32) -> bool {
     part == WOVEN || (part < 2 * LEANS && part & STRIPE != 0)
 }
 
-/// No annotations, for a [`Job`] made without any.
-#[cfg(test)]
-pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
-    enforcers: Vec::new(),
-    blockers: Vec::new(),
-    blocking_volumes: Vec::new(),
-    bridges: Vec::new(),
-    groups: Vec::new(),
-    painted_blockers: Vec::new(),
-    painted: Vec::new(),
-    heights: Vec::new(),
-    size: None,
-    printed_in: Vec::new(),
-};
+/// `polygon` as it lies about `centre`.
+fn moved(polygon: &Polygon, centre: Point2) -> Polygon {
+    let about = |point: &Point2| Point2 {
+        x: point.x - centre.x,
+        y: point.y - centre.y,
+    };
+    Polygon {
+        points: polygon.points.iter().map(about).collect(),
+    }
+}
 
-/// [`generate`], with support enforcers and blockers and parts that have
-/// settings of their own, and with the raft the part stands on: the result
-/// then has the lines of the raft's layers and of those in the gap over it
-/// ([`Raft::count`]) before those of the part's own, all of which are
-/// `layer_height` thick.
-///
-/// Each line's [`ExtrusionPath::part`] is the filament it is asked to be
-/// laid in, from 1, and 0 where any will do. With `nozzles` it is settled
-/// for every line, and some layers of the supports are laid as one
-/// (`nozzles.rs`).
-#[allow(clippy::too_many_arguments)]
-pub fn generate_with(
+/// A part's layers about its middle, how thick each is, and what is asked
+/// for on them, with `under` empty layers of a raft first.
+struct Local {
+    slices: Vec<Vec<ExPolygon>>,
+    heights: Vec<f64>,
+    annotations: Annotations,
+}
+
+fn about_middle(
     slices: &[&[ExPolygon]],
     centre: Point2,
     first_layer_height: f64,
     layer_height: f64,
-    settings: &SupportSettings,
     annotations: &Annotations,
-    raft: Option<&Raft>,
-    nozzles: Option<&Nozzles>,
-) -> Result<Supports, SupportError> {
-    // Areas are made for the lines of the filament chosen for them.
-    let widened = nozzles.and_then(|nozzles| nozzles.widened(settings));
-    let settings = widened.as_ref().unwrap_or(settings);
-    let supported = settings.enabled && slices.len() >= 2;
-    let under = raft.map_or(0, Raft::count);
-    if !supported && !settings.stands_beside() && raft.is_none() || slices.is_empty() {
-        return Ok(Supports {
-            lines: vec![Vec::new(); under + slices.len()],
-            islands: vec![Vec::new(); under + slices.len()],
-            added: vec![Vec::new(); under + slices.len()],
-            beside: Beside::default(),
-        });
-    }
-    let moved = |polygon: &Polygon| Polygon {
-        points: polygon
-            .points
-            .iter()
-            .map(|p| Point2 {
-                x: p.x - centre.x,
-                y: p.y - centre.y,
-            })
-            .collect(),
-    };
+    under: usize,
+) -> Local {
+    let moved = |polygon: &Polygon| moved(polygon, centre);
     // Layers under a part on a raft have nothing of it on them.
     let local: Vec<Vec<ExPolygon>> = std::iter::repeat_n(&[][..], under)
         .chain(slices.iter().copied())
@@ -653,7 +628,6 @@ pub fn generate_with(
                 .collect()
         })
         .collect();
-    let local: Vec<&[ExPolygon]> = local.iter().map(Vec::as_slice).collect();
     let shift = |layers: &Vec<Vec<ExPolygon>>| -> Vec<Vec<ExPolygon>> {
         if layers.is_empty() {
             return Vec::new();
@@ -690,23 +664,21 @@ pub fn generate_with(
             None => layer_height,
         })
         .collect();
+    let own = Annotations {
+        size: annotations.size,
+        printed_in: annotations.printed_in.clone(),
+        painted: about(&annotations.painted),
+        planned: annotations.planned.clone(),
+        ..Annotations::default()
+    };
     let annotations = if annotations.is_empty() {
-        Annotations {
-            size: annotations.size,
-            printed_in: annotations.printed_in.clone(),
-            painted: about(&annotations.painted),
-            ..Annotations::default()
-        }
+        own
     } else {
         Annotations {
-            size: annotations.size,
-            printed_in: annotations.printed_in.clone(),
             enforcers: shift(&annotations.enforcers),
             blockers: shift(&annotations.blockers),
             blocking_volumes: shift(&annotations.blocking_volumes),
             painted_blockers: shift(&annotations.painted_blockers),
-            painted: about(&annotations.painted),
-            heights: Vec::new(),
             bridges: shift(&annotations.bridges),
             groups: (annotations.groups.iter())
                 .map(|group| PartGroup {
@@ -714,8 +686,111 @@ pub fn generate_with(
                     mask: shift(&group.mask),
                 })
                 .collect(),
+            ..own
         }
     };
+    Local {
+        slices: local,
+        heights,
+        annotations,
+    }
+}
+
+/// What is to stand beside a part, planned before its supports are made and
+/// before it is known what of it lies on them, for [`Annotations::planned`]:
+/// none that is to stand there on a raft. The part is given as to
+/// [`generate_with`], which plans it for itself where that was not done.
+pub fn plan_beside(
+    slices: &[&[ExPolygon]],
+    centre: Point2,
+    first_layer_height: f64,
+    layer_height: f64,
+    settings: &SupportSettings,
+    annotations: &Annotations,
+) -> Result<Planned, SupportError> {
+    let local = about_middle(
+        slices,
+        centre,
+        first_layer_height,
+        layer_height,
+        annotations,
+        0,
+    );
+    let slices: Vec<&[ExPolygon]> = local.slices.iter().map(Vec::as_slice).collect();
+    beside::plan(&slices, &local.heights, settings, &local.annotations)
+}
+
+/// No annotations, for a [`Job`] made without any.
+#[cfg(test)]
+pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
+    enforcers: Vec::new(),
+    blockers: Vec::new(),
+    blocking_volumes: Vec::new(),
+    bridges: Vec::new(),
+    groups: Vec::new(),
+    painted_blockers: Vec::new(),
+    painted: Vec::new(),
+    heights: Vec::new(),
+    size: None,
+    printed_in: Vec::new(),
+    planned: None,
+};
+
+/// [`generate`], with support enforcers and blockers and parts that have
+/// settings of their own, and with the raft the part stands on: the result
+/// then has the lines of the raft's layers and of those in the gap over it
+/// ([`Raft::count`]) before those of the part's own, all of which are
+/// `layer_height` thick.
+///
+/// Each line's [`ExtrusionPath::part`] is the filament it is asked to be
+/// laid in, from 1, and 0 where any will do. With `nozzles` it is settled
+/// for every line, and some layers of the supports are laid as one
+/// (`nozzles.rs`).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_with(
+    slices: &[&[ExPolygon]],
+    centre: Point2,
+    first_layer_height: f64,
+    layer_height: f64,
+    settings: &SupportSettings,
+    annotations: &Annotations,
+    raft: Option<&Raft>,
+    nozzles: Option<&Nozzles>,
+) -> Result<Supports, SupportError> {
+    // Areas are made for the lines of the filament chosen for them.
+    let widened = nozzles.and_then(|nozzles| nozzles.widened(settings));
+    let settings = widened.as_ref().unwrap_or(settings);
+    let supported = settings.enabled && slices.len() >= 2;
+    let under = raft.map_or(0, Raft::count);
+    if !supported && !settings.stands_beside() && raft.is_none() || slices.is_empty() {
+        return Ok(Supports {
+            lines: vec![Vec::new(); under + slices.len()],
+            islands: vec![Vec::new(); under + slices.len()],
+            added: vec![Vec::new(); under + slices.len()],
+            beside: Beside::default(),
+        });
+    }
+    let Local {
+        slices: local,
+        heights,
+        mut annotations,
+    } = about_middle(
+        slices,
+        centre,
+        first_layer_height,
+        layer_height,
+        annotations,
+        under,
+    );
+    let local: Vec<&[ExPolygon]> = local.iter().map(Vec::as_slice).collect();
+    let moved = |polygon: &Polygon| moved(polygon, centre);
+    let planned = match annotations.planned.take() {
+        Some(planned) => planned,
+        None if under > 0 => Arc::default(),
+        None => Arc::new(beside::plan(&local, &heights, settings, &annotations)?),
+    };
+    planned.keep_supports_off(&mut annotations);
+    annotations.planned = Some(Arc::clone(&planned));
     let bed = (settings.bed.len() >= 3).then(|| ExPolygon {
         contour: moved(&Polygon {
             points: settings
@@ -754,6 +829,8 @@ pub fn generate_with(
         &heights,
         settings,
         &annotations,
+        &planned,
+        layer_height,
         under > 0,
         &mut supports,
     )?;

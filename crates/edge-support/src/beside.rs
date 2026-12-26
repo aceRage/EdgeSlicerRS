@@ -1,20 +1,26 @@
 //! What is laid as support beside the supports themselves, on the part's own
-//! layers and whether or not there are supports: fins (`fins`). A port of the
-//! end of the reference's `PrintObject::generate_support_material` and of
+//! layers and whether or not there are supports: fins (`fins`), and walls
+//! under overhangs (`fins::walls`). A port of the end of the reference's
+//! `PrintObject::generate_support_material` and of
 //! `displace_supports_for_fins` and `emit_fin_slices` (Support/Fins.cpp).
+//!
+//! It is planned before the supports are made ([`plan`]), as what the walls
+//! hold needs no other support and trees grow round them, and laid once
+//! they are ([`lay`]).
 
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, Point2, unscaled};
 
-use crate::fins::{self, EPSILON, FinReport, Layer, Slice, distance};
+use crate::fins::walls::{self, WallReport};
+use crate::fins::{self, EPSILON, FinReport, Layer, distance, whole};
 use crate::{Annotations, SupportError, SupportSettings, Supports};
 
 /// What a part is painted with for the things laid beside its supports
 /// (`EnforcerBlockerType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
-    /// A fin here (`SUPPORT_FIN`).
+    /// A fin here (`SUPPORT_FIN`), or a wall where that looks down.
     Fin,
 }
 
@@ -23,6 +29,88 @@ pub enum Mark {
 pub struct Beside {
     /// Of the fins, where there are to be any.
     pub fins: Option<FinReport>,
+    /// Of the walls under overhangs, likewise.
+    pub walls: Option<WallReport>,
+}
+
+/// The fins of a part with nothing else about them (`FinStepPlan`).
+#[derive(Clone, Debug, Default)]
+struct FinsPlanned {
+    plan: fins::Plan,
+    /// What they keep off on each layer, and what they cover.
+    clear: Vec<Vec<ExPolygon>>,
+    foot: Vec<Vec<ExPolygon>>,
+    /// What planning found, and how many stand.
+    found: FinReport,
+    free: FinReport,
+}
+
+/// What is to stand beside a part, about the part's middle: planned before
+/// its supports are made.
+#[derive(Clone, Debug, Default)]
+pub struct Planned {
+    fins: Option<FinsPlanned>,
+    walls: Option<walls::Plan>,
+    /// The ground trees keep off on each layer, the walls' with a gap and a
+    /// line to it.
+    way: Vec<Vec<ExPolygon>>,
+}
+
+impl Planned {
+    /// Whether walls hold all that hangs over (`walls_hold_all`).
+    pub fn holds_all(&self) -> bool {
+        (self.walls.as_ref()).is_some_and(|plan| !plan.walls.is_empty() && plan.report.bare < 1.0)
+    }
+
+    /// What of each layer walls hold, about the part's middle.
+    fn held(&self) -> &[Vec<ExPolygon>] {
+        (self.walls.as_ref()).map_or(&[], |plan| &plan.held)
+    }
+
+    /// The same on the plate, where `centre` is the part's middle.
+    pub fn held_on_plate(&self, centre: Point2) -> Vec<Vec<ExPolygon>> {
+        let back = Point2 {
+            x: -centre.x,
+            y: -centre.y,
+        };
+        let moved = |ring| crate::moved(ring, back);
+        (self.held().iter())
+            .map(|layer| {
+                (layer.iter())
+                    .map(|area| ExPolygon {
+                        contour: moved(&area.contour),
+                        holes: area.holes.iter().map(moved).collect(),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// What walls hold gets no other support (`append_fin_wall_blockers`).
+    pub(crate) fn keep_supports_off(&self, annotations: &mut Annotations) {
+        let held = self.held();
+        if held.iter().all(Vec::is_empty) {
+            return;
+        }
+        let blockers = &mut annotations.blockers;
+        blockers.resize(blockers.len().max(held.len()), Vec::new());
+        for (blockers, held) in blockers.iter_mut().zip(held) {
+            blockers.extend(held.iter().cloned());
+        }
+    }
+
+    /// What the walls take of layer `index`, for trees to grow round
+    /// (`append_fin_wall_obstacles`).
+    pub(crate) fn in_the_way(&self, index: usize) -> &[ExPolygon] {
+        self.way.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    /// The same with what they hold, which is where no branch of an organic
+    /// tree may be (TreeModelVolumes.cpp `m_anti_overhang`).
+    pub(crate) fn walled(&self, index: usize) -> impl Iterator<Item = &ExPolygon> {
+        let held = self.held().get(index).into_iter().flatten();
+        held.chain(self.in_the_way(index))
+    }
 }
 
 /// The part's layers and what of them the things beside its supports go by.
@@ -30,39 +118,19 @@ struct Stand<'a> {
     layers: Vec<Layer<'a>>,
     settings: &'a SupportSettings,
     annotations: &'a Annotations,
+    /// How wide a line of them is, in mm.
+    line_width: f64,
 }
 
-/// Lays what is asked for beside the supports in `supports`, whose layers
-/// are those of `slices`, and cuts them back where it is to stand.
-/// `heights` are the layers'.
-pub(crate) fn lay(
-    slices: &[&[ExPolygon]],
-    heights: &[f64],
-    settings: &SupportSettings,
-    annotations: &Annotations,
-    on_raft: bool,
-    supports: &mut Supports,
-) -> Result<Beside, SupportError> {
-    let mut report = Beside::default();
-    supports.added.resize(slices.len(), Vec::new());
-    let Some(asked) = &settings.fins else {
-        return Ok(report);
-    };
-    if slices.len() < 2 {
-        return Ok(report);
-    }
-    // On a raft they would stand on it and not on the bed, and their tines
-    // would not be where they are planned: none, and that is said.
-    if on_raft {
-        report.fins = Some(FinReport {
-            on_raft: true,
-            ..FinReport::default()
-        });
-        return Ok(report);
-    }
-    let mut top = 0.0;
-    let stand = Stand {
-        layers: (slices.iter().zip(heights))
+impl<'a> Stand<'a> {
+    fn new(
+        slices: &'a [&[ExPolygon]],
+        heights: &[f64],
+        settings: &'a SupportSettings,
+        annotations: &'a Annotations,
+    ) -> Result<Self, SupportError> {
+        let mut top = 0.0;
+        let layers = (slices.iter().zip(heights))
             .map(|(islands, height)| {
                 top += height;
                 Layer {
@@ -71,13 +139,175 @@ pub(crate) fn lay(
                     islands,
                 }
             })
-            .collect(),
-        settings,
-        annotations,
-    };
-    let line = settings.flow(stand.layers[1].height, false)?.width;
-    report.fins = Some(stand.fins(&asked.laid_with(line), supports)?);
+            .collect();
+        Ok(Self {
+            layers,
+            settings,
+            annotations,
+            line_width: settings.flow(heights[1], false)?.width,
+        })
+    }
+
+    fn fin_settings(&self) -> Option<fins::FinSettings> {
+        let asked = self.settings.fins.as_ref()?;
+        Some(asked.laid_with(self.line_width))
+    }
+
+    fn wall_settings(&self) -> Option<walls::WallSettings> {
+        let asked = self.settings.walls.as_ref()?;
+        Some(asked.laid_with(self.line_width))
+    }
+
+    /// The places painted as `mark`, one so often along each.
+    fn spots(&self, mark: Mark, spacing: f64) -> Vec<fins::paint::Spot> {
+        fins::paint::spots_along(&painted(self.annotations, mark), spacing)
+    }
+}
+
+/// Plans what is asked for beside the supports of a part on the bed, whose
+/// layers are `slices` and as thick as `heights`.
+pub(crate) fn plan(
+    slices: &[&[ExPolygon]],
+    heights: &[f64],
+    settings: &SupportSettings,
+    annotations: &Annotations,
+) -> Result<Planned, SupportError> {
+    let mut planned = Planned::default();
+    if slices.len() < 2 || !settings.stands_beside() {
+        return Ok(planned);
+    }
+    let stand = Stand::new(slices, heights, settings, annotations)?;
+    let layers = &stand.layers;
+    let volumes = &annotations.blocking_volumes;
+    let blocked = &annotations.painted_blockers;
+    let walls = stand.wall_settings();
+    if let Some(own) = &stand.fin_settings() {
+        let mut found = FinReport::default();
+        let spots = stand.spots(Mark::Fin, own.spacing);
+        let plan = fins::plan(layers, own, &spots, walls.is_some(), &mut found)?;
+        let mut fins = FinsPlanned {
+            plan,
+            found,
+            ..FinsPlanned::default()
+        };
+        if !fins.plan.fins.is_empty() {
+            fins.clear = fins::clearance(layers, own.gap, false)?;
+            // With nothing but what is kept off supports in the way: what
+            // the supports make room for.
+            let (plan, clear, free) = (&fins.plan, &fins.clear, &mut fins.free);
+            let slices = fins::slice(layers, own, plan, volumes, blocked, clear, free)?;
+            fins.foot = (slices.into_iter())
+                .map(|slice| whole([slice.body, slice.tine_areas].concat()))
+                .collect::<Result<_, _>>()?;
+        }
+        planned.fins = Some(fins);
+    }
+    if let Some(own) = &walls {
+        let wall = settings.wall_width(heights[1])?;
+        let reaches = walls::reaches(layers, settings.threshold_angle, || {
+            wall - settings.threshold_overlap.resolve(wall)
+        });
+        // The fins' spots, those on faces that look down.
+        let spots = stand.spots(Mark::Fin, own.fin.spacing);
+        let fins = planned.fins.as_ref().map_or(&[][..], |fins| &fins.foot);
+        let plan = walls::plan(layers, own, &reaches, volumes, blocked, &spots, fins)?;
+        let apart = distance(own.fin.gap + own.fin.line_width);
+        planned.way = (plan.foot.iter())
+            .map(|foot| match foot.is_empty() {
+                true => Ok(Vec::new()),
+                false => edge_clip::offset_by(foot, apart, Join::MITER),
+            })
+            .collect::<Result<_, _>>()?;
+        planned.walls = Some(plan);
+    }
+    Ok(planned)
+}
+
+/// Lays what is `planned` beside the supports in `supports`, whose layers
+/// are those of `slices`, and cuts them back where it is to stand.
+/// `heights` are the layers'.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lay(
+    slices: &[&[ExPolygon]],
+    heights: &[f64],
+    settings: &SupportSettings,
+    annotations: &Annotations,
+    planned: &Planned,
+    layer_height: f64,
+    on_raft: bool,
+    supports: &mut Supports,
+) -> Result<Beside, SupportError> {
+    let mut report = Beside::default();
+    supports.added.resize(slices.len(), Vec::new());
+    // On a raft they would stand on it and not on the bed, and their tines
+    // would not be where they are planned: none, and that is said.
+    if on_raft {
+        report.fins = settings.fins.as_ref().map(|_| FinReport {
+            on_raft: true,
+            ..FinReport::default()
+        });
+        report.walls = settings.walls.as_ref().map(|_| WallReport {
+            on_raft: true,
+            ..WallReport::default()
+        });
+        return Ok(report);
+    }
+    if slices.len() < 2 || !settings.stands_beside() {
+        return Ok(report);
+    }
+    let stand = Stand::new(slices, heights, settings, annotations)?;
+    let cut = stand.make_room(planned, layer_height, supports)?;
+    if let (Some(own), Some(fins)) = (&stand.fin_settings(), &planned.fins) {
+        report.fins = Some(stand.fins(own, fins, supports)?);
+    }
+    if let (Some(own), Some(plan)) = (&stand.wall_settings(), &planned.walls) {
+        let walls = stand.walls(own, plan, supports)?;
+        report.walls = Some(WallReport {
+            floating: cut.floating,
+            floating_from: cut.floating_from,
+            ..walls
+        });
+    }
     Ok(report)
+}
+
+/// What cutting supports back left of trees with nothing under it any more,
+/// and the height of the lowest (`FinDisplaceReport`).
+#[derive(Default)]
+struct Cut {
+    floating: usize,
+    floating_from: Option<f64>,
+}
+
+/// What is to be laid of something upright on a layer: a body to be filled
+/// with rings, lines, and what those cover.
+#[derive(Default)]
+struct Laid {
+    body: Vec<ExPolygon>,
+    lines: Vec<Vec<Point2>>,
+    covers: Vec<ExPolygon>,
+}
+
+impl From<fins::Slice> for Laid {
+    fn from(slice: fins::Slice) -> Self {
+        Self {
+            body: slice.body,
+            lines: slice.tines.iter().map(|tine| tine.to_vec()).collect(),
+            covers: slice.tine_areas,
+        }
+    }
+}
+
+impl From<walls::Slice> for Laid {
+    fn from(slice: walls::Slice) -> Self {
+        let mut lines = slice.tips;
+        lines.extend(slice.tines.iter().map(|tine| tine.to_vec()));
+        Self {
+            body: slice.body,
+            lines,
+            covers: [slice.tip_areas, slice.tine_areas].concat(),
+        }
+    }
 }
 
 /// The places painted as `mark`, each part's patches by themselves.
@@ -88,69 +318,88 @@ fn painted(annotations: &Annotations, mark: Mark) -> Vec<Vec<fins::paint::Painte
         .collect()
 }
 
-/// `regions`, made one where there are several.
-fn whole(regions: Vec<ExPolygon>) -> Result<Vec<ExPolygon>, SupportError> {
-    Ok(match regions.len() {
-        0 | 1 => regions,
-        _ => edge_clip::union_ex(&regions)?,
-    })
-}
-
 impl Stand<'_> {
+    /// Lays the fins planned, out of the way of all that is laid already
+    /// (`generate_support_fins`).
     fn fins(
         &self,
         settings: &fins::FinSettings,
+        planned: &FinsPlanned,
         supports: &mut Supports,
     ) -> Result<FinReport, SupportError> {
-        let layers = &self.layers;
-        let mut report = FinReport::default();
-        let spots =
-            fins::paint::spots_along(&painted(self.annotations, Mark::Fin), settings.spacing);
-        let plan = fins::plan(layers, settings, &spots, false, &mut report)?;
-        if plan.fins.is_empty() {
+        let mut report = planned.found.clone();
+        if planned.plan.fins.is_empty() {
             return Ok(report);
         }
-        let clear = fins::clearance(layers, settings.gap)?;
-        let volumes = &self.annotations.blocking_volumes;
-        let blocked = &self.annotations.painted_blockers;
-        // With nothing but what is kept off supports in the way: what the
-        // supports make room for.
-        let mut free = FinReport::default();
-        let slices = fins::slice(layers, settings, &plan, volumes, blocked, &clear, &mut free)?;
-        let mut foot = Vec::with_capacity(slices.len());
-        for slice in slices {
-            foot.push(whole([slice.body, slice.tine_areas].concat())?);
-        }
-        self.make_room(
-            &foot,
-            distance(settings.gap + settings.line_width),
-            settings,
-            supports,
-        )?;
-        // And now out of the way of all that is laid already.
-        let mut obstacles = self.covered(supports)?;
-        for (index, areas) in obstacles.iter_mut().enumerate() {
-            if areas.is_empty() {
-                *areas = volumes.get(index).cloned().unwrap_or_default();
-            } else if let Some(volumes) = volumes.get(index) {
-                areas.extend(volumes.iter().cloned());
-                *areas = edge_clip::union_ex(areas)?;
-            }
-        }
         let slices = fins::slice(
-            layers,
+            &self.layers,
             settings,
-            &plan,
-            &obstacles,
-            blocked,
-            &clear,
+            &planned.plan,
+            &self.obstacles(self.covered(supports)?)?,
+            &self.annotations.painted_blockers,
+            &planned.clear,
             &mut report,
         )?;
+        let free = &planned.free;
         report.fins_lost = free.standing.saturating_sub(report.standing);
         report.tines_lost = free.tines.saturating_sub(report.tines);
         report.beyond = self.beyond(slices.iter().flat_map(|slice| &slice.body));
         self.emit(slices, supports)?;
         Ok(report)
+    }
+
+    /// Lays the walls planned, out of the way of all that is laid already
+    /// (`generate_fin_wall_supports`).
+    fn walls(
+        &self,
+        settings: &walls::WallSettings,
+        plan: &walls::Plan,
+        supports: &mut Supports,
+    ) -> Result<WallReport, SupportError> {
+        let mut report = plan.report.clone();
+        if plan.walls.is_empty() {
+            return Ok(report);
+        }
+        let covered = self.covered(supports)?;
+        // With nothing laid they stand as they are planned.
+        let slices = if covered.iter().all(Vec::is_empty) {
+            plan.slices.clone()
+        } else {
+            let mut live = WallReport::default();
+            let slices = walls::slice(
+                &self.layers,
+                settings,
+                plan,
+                &self.obstacles(covered)?,
+                &self.annotations.painted_blockers,
+                &mut live,
+            )?;
+            // Beside what the fins took of them already.
+            report.walls_lost += report.standing.saturating_sub(live.standing);
+            report.tines_lost += report.tines.saturating_sub(live.tines);
+            report.standing = live.standing;
+            report.on_part = live.on_part;
+            report.tines = live.tines;
+            report.windows = live.windows;
+            slices
+        };
+        report.beyond = self.beyond(slices.iter().flat_map(|slice| &slice.body));
+        self.emit(slices, supports)?;
+        Ok(report)
+    }
+
+    /// What is `covered` on each layer, with what is kept off supports.
+    fn obstacles(
+        &self,
+        mut covered: Vec<Vec<ExPolygon>>,
+    ) -> Result<Vec<Vec<ExPolygon>>, SupportError> {
+        for (areas, volumes) in covered.iter_mut().zip(&self.annotations.blocking_volumes) {
+            if !volumes.is_empty() {
+                areas.extend(volumes.iter().cloned());
+                *areas = whole(std::mem::take(areas))?;
+            }
+        }
+        Ok(covered)
     }
 
     /// How far `regions` reach past the part's own bounds, in mm.
@@ -193,49 +442,104 @@ impl Stand<'_> {
             .collect()
     }
 
-    /// Cuts the supports back from what is to stand in their place, `foot`,
-    /// by `apart`: their lines and what they cover, on every layer that
-    /// lies beside it (`displace_supports_for_fins`).
+    /// Cuts the supports back from what is to stand in their place, by a gap
+    /// and a line: their lines and what they cover, on every layer that lies
+    /// beside it. Under what walls hold as well, down through the gap and
+    /// the dense layers there would be: the supports next to it, made a
+    /// little wider than what they hold, would reach under it
+    /// (`displace_supports_for_fins`).
     fn make_room(
         &self,
-        foot: &[Vec<ExPolygon>],
-        apart: f64,
-        settings: &fins::FinSettings,
+        planned: &Planned,
+        layer_height: f64,
         supports: &mut Supports,
-    ) -> Result<(), SupportError> {
+    ) -> Result<Cut, SupportError> {
+        let mut report = Cut::default();
+        let of_fins = planned.fins.as_ref().map_or(&[][..], |fins| &fins.foot);
+        let of_walls = planned.walls.as_ref().map_or(&[][..], |plan| &plan.foot);
+        let own = (self.fin_settings()).or_else(|| Some(self.wall_settings()?.fin));
+        let all = of_fins.iter().chain(of_walls);
+        let (Some(own), false) = (own, all.clone().all(Vec::is_empty)) else {
+            return Ok(report);
+        };
+        let feet = |index: usize| {
+            [of_fins, of_walls]
+                .into_iter()
+                .filter_map(move |foot| foot.get(index))
+                .flatten()
+                .cloned()
+        };
+        let apart = distance(own.gap + own.line_width);
+        let deep = self.settings.top_z_distance
+            + (self.settings.interface_top_layers + 2) as f64 * layer_height;
+        // Of trees, what of a layer stood on the one under it before and
+        // does not after.
+        let track = planned.walls.is_some() && self.settings.style.is_tree();
+        let mut under: Option<[Vec<ExPolygon>; 2]> = None;
         for index in 0..self.layers.len() {
             if supports.lines[index].is_empty() && supports.islands[index].is_empty() {
                 continue;
             }
             let (bottom, top) = self.reach(index, supports);
-            let beside: Vec<ExPolygon> = (self.layers.iter().zip(foot))
-                .filter(|(layer, foot)| {
-                    !foot.is_empty()
-                        && layer.top > bottom + EPSILON
-                        && layer.top - layer.height < top - EPSILON
+            let beside: Vec<ExPolygon> = (self.layers.iter().enumerate())
+                .filter(|(_, layer)| {
+                    layer.top > bottom + EPSILON && layer.top - layer.height < top - EPSILON
                 })
-                .flat_map(|(_, foot)| foot.iter().cloned())
+                .flat_map(|(at, _)| feet(at))
                 .collect();
-            if beside.is_empty() {
-                continue;
+            let mut mask = match beside.is_empty() {
+                true => beside,
+                false => edge_clip::offset_by(&edge_clip::union_ex(&beside)?, apart, Join::MITER)?,
+            };
+            let held = (self.layers.iter().zip(planned.held()))
+                .filter(|(layer, _)| {
+                    let bottom = layer.top - layer.height;
+                    top <= bottom + EPSILON && top >= bottom - deep - EPSILON
+                })
+                .flat_map(|(_, held)| held.iter().cloned());
+            mask.extend(held);
+            let before = under.take();
+            let mut was = Vec::new();
+            let mut cut = false;
+            if !mask.is_empty() {
+                let mask = edge_clip::union_ex(&mask)?;
+                if track {
+                    was.clone_from(&supports.islands[index]);
+                }
+                let lines = std::mem::take(&mut supports.lines[index]);
+                (supports.lines[index], cut) = cut_lines(lines, &mask, own.line_width)?;
+                let islands = &mut supports.islands[index];
+                if !islands.is_empty() && !edge_clip::intersection(islands, &mask)?.is_empty() {
+                    *islands = edge_clip::difference(islands, &mask)?;
+                }
             }
-            let mask = edge_clip::offset_by(&edge_clip::union_ex(&beside)?, apart, Join::MITER)?;
-            let lines = std::mem::take(&mut supports.lines[index]);
-            supports.lines[index] = cut_lines(lines, &mask, settings.line_width)?;
-            let islands = &mut supports.islands[index];
-            if !islands.is_empty() && !edge_clip::intersection(islands, &mask)?.is_empty() {
-                *islands = edge_clip::difference(islands, &mask)?;
+            let islands = &supports.islands[index];
+            if let Some([was, is]) = &before {
+                for island in islands.chunks(1) {
+                    if !edge_clip::intersection(island, was)?.is_empty()
+                        && edge_clip::intersection(island, is)?.is_empty()
+                    {
+                        report.floating += 1;
+                        report.floating_from.get_or_insert(top);
+                    }
+                }
             }
+            under = (track && cut).then(|| [was, islands.clone()]);
         }
-        Ok(())
+        Ok(report)
     }
 
     /// Lays `slices`: walls as rings, from the outside in, for one a few
-    /// lines thick is all wall, and tines as one line each
+    /// lines thick is all wall, and tips and tines as one line each
     /// (`emit_fin_slices`).
-    fn emit(&self, slices: Vec<Slice>, supports: &mut Supports) -> Result<(), SupportError> {
+    fn emit(
+        &self,
+        slices: Vec<impl Into<Laid>>,
+        supports: &mut Supports,
+    ) -> Result<(), SupportError> {
         for (index, slice) in slices.into_iter().enumerate() {
-            if slice.body.is_empty() && slice.tines.is_empty() {
+            let slice: Laid = slice.into();
+            if slice.body.is_empty() && slice.lines.is_empty() {
                 continue;
             }
             let flow = self.settings.flow(self.layers[index].height, index == 0)?;
@@ -260,8 +564,8 @@ impl Stand<'_> {
                 lines.extend((rings.into_iter()).map(|ring| line(ring, ExtrusionPath::ROUND)));
                 covers.push(island);
             }
-            lines.extend((slice.tines.into_iter()).map(|tine| line(tine.to_vec(), 0)));
-            covers.extend(slice.tine_areas);
+            lines.extend((slice.lines.into_iter()).map(|points| line(points, 0)));
+            covers.extend(slice.covers);
             if !covers.is_empty() {
                 let islands = &mut supports.islands[index];
                 covers.append(islands);
@@ -304,15 +608,16 @@ fn bounds<'a>(regions: impl Iterator<Item = &'a ExPolygon>) -> Option<(Point2, P
     })
 }
 
-/// What is left of `lines` outside `mask`: one that does not come near it
-/// stays as it is, of another the pieces that are no shorter than `least` mm
-/// (`fin_cut_entities`).
+/// What is left of `lines` outside `mask`, and whether any is cut: one that
+/// does not come near it stays as it is, of another the pieces that are no
+/// shorter than `least` mm (`fin_cut_entities`).
 fn cut_lines(
     lines: Vec<ExtrusionPath>,
     mask: &[ExPolygon],
     least: f64,
-) -> Result<Vec<ExtrusionPath>, SupportError> {
+) -> Result<(Vec<ExtrusionPath>, bool), SupportError> {
     let mut kept: Vec<ExtrusionPath> = Vec::with_capacity(lines.len());
+    let mut cut = false;
     // Whether anything is left of the run a line is laid in turn with.
     let mut begun = false;
     for mut line in lines {
@@ -324,6 +629,7 @@ fn cut_lines(
             kept.push(line);
             continue;
         }
+        cut = true;
         for points in edge_clip::lines_outside(whole, mask)? {
             let piece = ExtrusionPath {
                 points,
@@ -337,5 +643,5 @@ fn cut_lines(
             }
         }
     }
-    Ok(kept)
+    Ok((kept, cut))
 }
