@@ -311,6 +311,30 @@ fn main() -> ExitCode {
     }
 }
 
+/// A choice typed after `option`, as `key` has it. One by a name `key` does
+/// not have is refused, as the reference's command line refuses it
+/// (Config.cpp `read_cli`); in a file it is the setting's default, with a
+/// note.
+fn typed(option: &str, key: &str, value: &str) -> Result<String, Failure> {
+    let choice = edge_config::choice_of(key);
+    match edge_config::unknown_name(key, &edge_config::Value::One(value.to_owned())) {
+        Some(unknown) => Err(format!(
+            "Invalid value for option {option}: {} (it can be {})",
+            unknown.name,
+            choice.map_or(String::new(), |it| it.names.join(", "))
+        )
+        .into()),
+        None => Ok(value.to_owned()),
+    }
+}
+
+/// Which build plate `--bed-type` names.
+fn bed_type(given: &Option<String>) -> Result<Option<String>, Failure> {
+    (given.as_deref())
+        .map(|plate| typed("--bed-type", "curr_bed_type", plate))
+        .transpose()
+}
+
 /// The changes to single nozzles' processes given as nozzle and
 /// "setting=value", in turn.
 fn nozzle_edits(given: &[String]) -> Result<edge_engine::NozzleEdits, Failure> {
@@ -328,7 +352,11 @@ fn nozzle_edits(given: &[String]) -> Result<edge_engine::NozzleEdits, Failure> {
             )
             .into());
         }
-        entries.push(format!("{nozzle}\n{key} = {}", value.trim()));
+        let option = format!("--nozzle-set {nozzle} {key}");
+        entries.push(format!(
+            "{nozzle}\n{key} = {}",
+            typed(&option, key, value.trim())?
+        ));
     }
     Ok(edge_engine::NozzleEdits::read(&entries))
 }
@@ -437,7 +465,7 @@ fn save(args: SaveArgs) -> Result<(), Failure> {
                 &args.filament,
             )?;
             let overrides = Overrides {
-                bed_type: args.bed_type.clone(),
+                bed_type: bed_type(&args.bed_type)?,
                 ..Overrides::default()
             };
             let settings =
@@ -828,7 +856,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         first_layer_height: args.first_layer_height,
         closing_radius: args.closing_radius,
         wall_loops: args.wall_loops,
-        bed_type: args.bed_type.clone(),
+        bed_type: bed_type(&args.bed_type)?,
         profiles: args.profiles.profiles.clone(),
         nozzle_edits: nozzle_edits(&args.nozzle_set)?,
         curved_tops: edge_engine::tops::limits::Accepted {

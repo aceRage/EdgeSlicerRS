@@ -307,6 +307,12 @@ def described_field(option, name, value, axis=None):
     elif name in ("enum_values", "enum_labels") and value.strip().startswith("{"):
         # def->enum_values = { "Default", "MZV", ... }
         option[name] = strings(value)
+    elif name == "enum_keys_map":
+        # &ConfigOptionEnum<BrimType>::get_enum_values(), &s_keys_map_BedType:
+        # the table of its names (tools/make_names.py).
+        table = re.search(r"ConfigOptionEnum<(\w+)>|s_keys_map_(\w+)", value)
+        if table:
+            option["names"] = table.group(1) or table.group(2)
 
 
 COUNTED_LIST = re.compile(
@@ -370,7 +376,9 @@ def options(source):
             # `def->sidetext = other->sidetext`: the other option's own.
             copied = re.match(r"(\w+)->(\w+)$", value.strip())
             if copied and copied.group(1) in by_variable:
-                other = by_variable[copied.group(1)][0][0].get(copied.group(2))
+                held = {"enum_keys_map": "names"}
+                name, other = held.get(name, name), held.get(copied.group(2), copied.group(2))
+                other = by_variable[copied.group(1)][0][0].get(other)
                 if other is not None:
                     option[name] = list(other) if isinstance(other, list) else other
                 continue
@@ -393,7 +401,7 @@ def copied_for_filaments(source, found):
     for key in keys:
         base = found[key]
         option = {"kind": base["kind"], "nullable": True, "mode": "simple" if key in simple else "advanced"}
-        for name in ("label", "full_label", "tooltip", "sidetext", "enum_values", "enum_labels", "min", "max"):
+        for name in ("label", "full_label", "tooltip", "sidetext", "enum_values", "enum_labels", "min", "max", "names"):
             if name in base:
                 option[name] = list(base[name]) if isinstance(base[name], list) else base[name]
         found["filament_" + key] = option

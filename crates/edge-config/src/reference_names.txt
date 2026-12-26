@@ -1,0 +1,94 @@
+# The reference's choices. Made by tools/make_names.py; do not edit.
+adaptive_infill_gradient one linear|quadratic|exponential
+adaptive_infill_mode one disabled|distance_warp|smooth_blend|stepped_shells|lobes|normal_z|normal_y|normal_x
+aux_fan_standard_side one undefine|left|right|both
+bottom_surface_expansion_direction one inward_and_outward|inward|outward
+bottom_surface_fill_order one default|outward|inward
+bottom_surface_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+bridge_fill_order one default|outward|inward
+bridge_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+brim_filament_source one object|nearest_wall
+brim_fin_web_layout one corner|side|both
+brim_fins one off|auto|painted
+brim_type one no_brim|outer_only|inner_only|outer_and_inner|auto_brim|brim_ears|painted
+cantilever_bridge_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+center_of_surface_pattern one each_surface|each_model|each_assembly
+consistent_layer_time_wait one off|prime_tower|away
+counterbore_hole_bridging one none|partiallybridge|sacrificiallayer
+curr_bed_type one Default Plate|Supertack Plate|Cool Plate|Engineering Plate|High Temp Plate|Textured PEI Plate|Textured Cool Plate|Graphic Effect Plate
+curved_tops_pattern one monotonic|concentric|spiral
+default_nozzle_volume_type list Standard|High Flow|TPU High Flow|TPU285|Hybrid|E3D High Flow
+dont_filter_internal_bridges one disabled|limited|nofilter
+draft_shield one disabled|enabled
+enable_extra_bridge_layer one disabled|external_bridge_only|internal_bridge_only|apply_to_all
+enable_power_loss_recovery one printer_configuration|enable|disable
+ensure_vertical_shell_thickness one none|ensure_critical_only|ensure_moderate|ensure_all
+extruder_nozzle_volume_type list Standard|High Flow|TPU High Flow|TPU285|Hybrid|E3D High Flow
+extruder_type list Direct Drive|Bowden
+filament_map_mode one Auto For Flush|Auto For Match|Manual|Nozzle Manual|Auto For Quality
+filament_metal_stickiness list None|Low|Medium|High
+filament_retract_lift_enforce list? All Surfaces|Top Only|Bottom Only|Top and Bottom
+filament_volume_type list standard|high_flow
+filament_z_hop_types list? Auto Lift|Normal Lift|Slope Lift|Spiral Lift
+fine_detail one off|balanced|fine_text|custom
+fuzzy_skin one none|external|hole|all|allwalls|disabled_fuzzy
+fuzzy_skin_mode one displacement|extrusion|combined
+fuzzy_skin_noise_type one classic|perlin|billow|ridgedmulti|voronoi|ripple
+gap_fill_target one everywhere|topbottom|nowhere
+gcode_flavor one marlin|reprap|reprapfirmware|repetier|teacup|makerware|marlin2|sailfish|klipper|smoothie|mach3|machinekit|no-extrusion
+input_shaping_type one Default|MZV|ZV|ZVD|ZVDD|ZVDDD|EI|EI2|2HUMP_EI|EI3|3HUMP_EI|DAA|Disable
+internal_solid_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+ironing_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+ironing_type one no ironing|top|topmost|solid
+layer_time_speed_slowdown_scope one all|exclude_outer_walls
+layer_time_speed_smoothing one off|speed_up_exclude_outer|speed_up_all|slow_down
+locked_skeleton_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+locked_skin_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+min_layer_time_pause_park one away|prime_tower|custom
+nozzle_type one undefine|hardened_steel|stainless_steel|brass
+nozzle_volume_type list Standard|High Flow|TPU High Flow|TPU285|Hybrid|E3D High Flow
+overhang_fan_threshold list 0%|10%|25%|50%|75%|95%
+paint_depth_mode one unlimited|walls|millimeters
+prime_tower_side_scrape_face one left_right|front_back
+prime_volume_mode one Default|Saving|Fast
+print_mode one multi|single|copy|mirror
+print_order one default|as_obj_list
+print_sequence one by layer|by object
+printer_structure one undefine|corexy|i3|hbot|delta
+reduce_infill_retraction_mode one Disabled|Auto|Enabled
+resin_well_mode one off|seal|lower_highest|lower_backdrop|lower_all|border
+retract_lift_enforce list All Surfaces|Top Only|Bottom Only|Top and Bottom
+seam_position one nearest|aligned|aligned_back|back|random|left|right|aligned_front
+seam_slope_type one none|external|all
+skirt_type one combined|perobject
+slicing_mode one regular|even_odd|close_holes
+sparse_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+sparse_infill_strategy one default|crossing|non_crossing
+stabilizer_column_shape one round|rounded_rect|auto|rib
+stabilizer_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+stabilizer_supports one off|auto|manual
+support_anchor_direction one vertical|horizontal|both
+support_anchors one off|auto|painted
+support_base_pattern one rectilinear|rectilinear-grid|honeycomb|lightning|default|hollow
+support_fin_wall_cutouts one none|diamond
+support_fin_walls one off|auto|full
+support_fins one off|auto|painted
+support_interface_pattern one auto|rectilinear|concentric|spiralinset|rectilinear_interlaced|grid
+support_ironing_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+support_style one default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid
+support_type one normal(auto)|tree(auto)|normal(manual)|tree(manual)
+timelapse_type one 0|1
+toolchange_ordering one default|cyclic
+top_surface_expansion_direction one inward_and_outward|inward|outward
+top_surface_fill_order one default|outward|inward
+top_surface_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+under_top_infill_scope one all_exposed|topmost
+undertop_surface_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
+wall_direction one auto|ccw|cw
+wall_generator one classic|arachne
+wall_sequence one inner wall/outer wall|outer wall/inner wall|inner-outer-inner wall
+wipe_tower_interface_trigger one every_toolchange|material_change|material_family_change
+wipe_tower_run_in_trigger one interface|nozzle_change
+wipe_tower_type one type1|type2
+wipe_tower_wall_type one rectangle|cone|rib
+z_hop_types list Auto Lift|Normal Lift|Slope Lift|Spiral Lift

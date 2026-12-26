@@ -358,3 +358,40 @@ fn every_shipped_printer_has_a_bed_of_points() {
     assert!(printers > 1000, "only {printers} printers have a bed");
     assert!(without.is_empty(), "{}", without.join("\n"));
 }
+
+/// Every choice of a shipped preset is by a name its setting has
+/// ([`edge_config::unknown_name`]).
+#[test]
+fn shipped_presets_choose_by_names_that_are_known() {
+    let dir = profiles_dir();
+    let vendors = Vendor::list(&dir).unwrap();
+    let (presets, mut found) = vendors
+        .par_iter()
+        .map(|name| {
+            let vendor = Vendor::open(&dir, name).unwrap();
+            let (mut presets, mut found) = (0usize, Vec::new());
+            for kind in [Kind::Machine, Kind::Process, Kind::Filament] {
+                for preset in vendor.names(kind) {
+                    let Ok(mut settings) = vendor.resolve(kind, preset) else {
+                        continue;
+                    };
+                    presets += 1;
+                    found.extend(
+                        (settings.settle_names(|_| false).into_iter())
+                            .map(|it| format!("{name} / {preset}: {} {:?}", it.key, it.name)),
+                    );
+                }
+            }
+            (presets, found)
+        })
+        .reduce(
+            || (0, Vec::new()),
+            |(a, mut x), (b, y)| {
+                x.extend(y);
+                (a + b, x)
+            },
+        );
+    found.sort();
+    assert!(presets > 12_000, "{presets}");
+    assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
+}
