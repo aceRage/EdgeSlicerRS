@@ -8271,6 +8271,11 @@ What is left:
   as the reference plans it and 40 m 50 s as Klipper does (the
   reference's file 38 m 43 s and 39 m 51 s), so its file says 40 m 50 s
   where the reference's says 38 m 43 s.
+- A jerk of 0 in a Marlin printer's profile (nine of Volumic's, with every
+  limit at 0) is one nobody told: the setting's default is taken (10 mm/s,
+  2.5 for the extruder), not a stop at every corner. The reference times
+  the lines of such a printer at full speed throughout (the Voron cube on a
+  VS20MK2: 55 m there, 1 h 41 m here before, 1 h 5 m now).
 
 ### Loads, changes and the header's figures (2026-12-23)
 
