@@ -22,6 +22,8 @@ mod tests;
 
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+
 pub use code::Node;
 pub use cursor::{Clip, Cursor, Shape};
 pub use seen::{Look, seen};
@@ -529,6 +531,60 @@ impl Selector {
         } else {
             Self::subtriangles_of(&self.triangles[at as usize], vi, vj)
         }
+    }
+
+    /// The whole surface as painted, each piece a triangle of its own with
+    /// its state, cut on where a neighbour's side is split and its own is
+    /// not (`get_facets_strict`): the surface of a closed mesh is closed.
+    pub fn surface(&self) -> (Mesh, Vec<u8>) {
+        // Where each split side is split.
+        let mut middle: FxHashMap<(i32, i32), i32> = FxHashMap::default();
+        let mut leaves: Vec<(usize, [i32; 3])> = Vec::new();
+        let mut stack: Vec<i32> = (0..self.orig_triangles as i32).rev().collect();
+        while let Some(at) = stack.pop() {
+            let t = &self.triangles[at as usize];
+            if !t.is_split() {
+                leaves.push((at as usize, t.verts));
+                continue;
+            }
+            for k in 0..3 {
+                let (vi, vj) = (t.verts[k], t.verts[next(k)]);
+                let m = self.midpoint_of(t, vi, vj);
+                if m >= 0 {
+                    middle.insert((vi.min(vj), vi.max(vj)), m);
+                }
+            }
+            stack.extend((0..=usize::from(t.splits)).rev().map(|k| t.children[k]));
+        }
+        let mut mesh = Mesh {
+            vertices: self.vertices.iter().map(|vertex| vertex.v).collect(),
+            triangles: Vec::with_capacity(leaves.len()),
+        };
+        let mut states = Vec::with_capacity(leaves.len());
+        for (at, corners) in leaves {
+            let state = self.triangles[at].state;
+            let mut left = vec![corners];
+            while let Some(v) = left.pop() {
+                let split = |k: usize| {
+                    let (vi, vj) = (v[k], v[next(k)]);
+                    middle.get(&(vi.min(vj), vi.max(vj))).copied()
+                };
+                match (0..3).find_map(|k| Some((k, split(k)?))) {
+                    // Cut from the middle of the side to the corner opposite.
+                    Some((k, m)) => {
+                        let (a, b, c) = (v[k], v[next(k)], v[prev(k)]);
+                        left.push([m, b, c]);
+                        left.push([a, m, c]);
+                    }
+                    None => {
+                        mesh.triangles.push(v.map(|corner| corner as u32));
+                        states.push(state);
+                    }
+                }
+            }
+        }
+        mesh.drop_unused_vertices();
+        (mesh, states)
     }
 
     /// The corner at the middle of `t`'s side from `vi` to `vj`, where

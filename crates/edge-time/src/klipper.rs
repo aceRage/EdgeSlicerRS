@@ -9,7 +9,7 @@
 //! `max_accel`, those of z and e for the z axis and for moves of the
 //! extruder alone.
 
-use crate::{Limits, Planner, reader::Set};
+use crate::{Limits, Planner, Stretch, reader::Set};
 
 /// The extruder's `instantaneous_corner_velocity`, at Klipper's default.
 const INSTANT_CORNER_VELOCITY: f64 = 1.0;
@@ -82,6 +82,20 @@ impl Move {
         self.max_mcr_start_v2 = max_start_v2.min(prev.max_mcr_start_v2 + prev.mcr_delta_v2);
     }
 
+    fn stretch(&self, start_v2: f64, cruise_v2: f64, end_v2: f64) -> Stretch {
+        let half_inv_accel = 0.5 / self.accel;
+        let slowing = self.move_d - (cruise_v2 - end_v2) * half_inv_accel;
+        Stretch {
+            line: self.line as u32 + 1,
+            distance: self.move_d as f32,
+            entry: start_v2.sqrt() as f32,
+            cruise: cruise_v2.sqrt() as f32,
+            exit: end_v2.sqrt() as f32,
+            reached: ((cruise_v2 - start_v2) * half_inv_accel) as f32,
+            slowing: slowing as f32,
+        }
+    }
+
     /// Seconds for the move at these squared speeds (`set_junction`).
     fn time(&self, start_v2: f64, cruise_v2: f64, end_v2: f64) -> f64 {
         let half_inv_accel = 0.5 / self.accel;
@@ -103,7 +117,7 @@ impl Move {
     }
 }
 
-pub(crate) struct Klipper {
+pub(crate) struct Klipper<'a> {
     max_velocity: f64,
     max_accel: f64,
     square_corner_velocity: f64,
@@ -115,10 +129,12 @@ pub(crate) struct Klipper {
     max_e_accel: f64,
     queue: Vec<Move>,
     times: Vec<f64>,
+    /// Where each move is told of as it is planned, if anywhere.
+    told: Option<&'a mut Vec<Stretch>>,
 }
 
-impl Klipper {
-    pub(crate) fn new(limits: &Limits) -> Self {
+impl<'a> Klipper<'a> {
+    pub(crate) fn telling(limits: &Limits, told: Option<&'a mut Vec<Stretch>>) -> Self {
         let or = |limit: f64, default: f64| if limit > 0.0 { limit } else { default };
         Self {
             max_velocity: or(limits.max_speed[0], f64::INFINITY),
@@ -134,6 +150,7 @@ impl Klipper {
             ),
             queue: Vec::new(),
             times: Vec::new(),
+            told,
         }
     }
 
@@ -186,18 +203,18 @@ impl Klipper {
         let mut prev_cruise_v2 = 0.0f64;
         for (m, (start_v2, cruise_v2, next_start_v2)) in queue.iter().zip(junctions) {
             let cruise_v2 = cruise_v2.unwrap_or_else(|| prev_cruise_v2.min(start_v2));
-            let seconds = m.time(
-                start_v2.min(cruise_v2),
-                cruise_v2,
-                next_start_v2.min(cruise_v2),
-            );
+            let (start_v2, end_v2) = (start_v2.min(cruise_v2), next_start_v2.min(cruise_v2));
+            let seconds = m.time(start_v2, cruise_v2, end_v2);
             self.spend(m.line, seconds);
+            if let Some(told) = &mut self.told {
+                told.push(m.stretch(start_v2, cruise_v2, end_v2));
+            }
             prev_cruise_v2 = cruise_v2;
         }
     }
 }
 
-impl Planner for Klipper {
+impl Planner for Klipper<'_> {
     fn go(&mut self, line: usize, delta: [f64; 4], feed: f64) {
         let across = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
         let is_kinematic = across >= 1e-9;

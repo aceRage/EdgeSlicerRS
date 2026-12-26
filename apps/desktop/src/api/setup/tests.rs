@@ -2267,3 +2267,177 @@ fn the_profiles_custom_printers_stay_templates_beside_ones_own() {
         "Shed Box 0.4 nozzle"
     );
 }
+
+/// The first run ticks filaments for one printer; one added later, by the
+/// "Printer selection" window alone, comes with its own usual filaments,
+/// and the project shown is put on them (PresetBundle.cpp
+/// `load_installed_filaments`).
+#[test]
+fn a_printer_added_without_its_filaments_gets_its_usual_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let names = json!({ "names": ["Generic PLA @U1 0.4 nozzle"] });
+    ask(&session, "filament_selection_save", names);
+    let enabled = || -> Vec<String> {
+        let page = ask(&session, "filament_selection", Value::Null);
+        (page["filaments"].as_array().unwrap().iter())
+            .filter(|row| row["selected"] == true)
+            .flat_map(|row| strings(&row["members"]))
+            .collect()
+    };
+    // The other nozzles' presets of the filament ticked are enabled with
+    // it, and no other filament is.
+    let on = enabled();
+    assert!(
+        on.contains(&"Generic PLA @U1 0.2 nozzle".to_owned()),
+        "{on:?}"
+    );
+    assert!(
+        on.iter().all(|name| name.starts_with("Generic PLA @")),
+        "{on:?}"
+    );
+
+    ask(
+        &session,
+        "printers_save",
+        json!({ "models": [
+            { "vendor": "Snapmaker", "model": "Snapmaker U1" },
+            { "vendor": "Elegoo", "model": "Elegoo Centauri Carbon" },
+        ] }),
+    );
+    let project = ask(&session, "project", Value::Null);
+    assert_eq!(project["choices"]["vendor"], "Elegoo");
+    let filaments = strings(&project["choices"]["filaments"]);
+    assert!(!filaments.is_empty());
+    assert!(
+        filaments.iter().all(|name| !name.is_empty()),
+        "{filaments:?}"
+    );
+    let offered = ask(
+        &session,
+        "presets",
+        json!({ "vendor": "Elegoo", "machine": project["choices"]["machine"] }),
+    );
+    let offered = strings(&offered["filaments"]);
+    assert!(offered.contains(&filaments[0]), "{offered:?}");
+    // It can be sliced for: every preset is found.
+    ask(&session, "settled", Value::Null);
+}
+
+/// "Finish" on the filament page keeps the printers and the filaments at
+/// once: the project is on one of those ticked, not the printer's usual.
+#[test]
+fn a_new_printer_starts_with_a_filament_ticked() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let models = json!([{ "vendor": "BBL", "model": "Bambu Lab A1 mini" }]);
+    let page = ask(&session, "filament_selection", json!({ "models": models }));
+    let petg = (page["filaments"].as_array().unwrap().iter())
+        .find(|row| row["type"] == "PETG")
+        .unwrap();
+    let with = |names: &Value| json!({ "models": models, "filaments": names });
+    let none = refused(&session, "printers_save", with(&json!([])));
+    assert_eq!(none, "At least one filament must be selected.");
+    ask(&session, "printers_save", with(&petg["members"]));
+    let project = ask(&session, "project", Value::Null);
+    let on = &project["choices"]["filaments"][0];
+    assert!(
+        strings(&petg["members"]).contains(&on.as_str().unwrap().to_owned()),
+        "{on}"
+    );
+}
+
+/// Every filament of a printer taken off the list in the Filament manager
+/// while another printer is on: put on that printer, a project still gets
+/// a filament.
+#[test]
+fn a_printer_left_without_filaments_gets_its_usual_ones_when_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    ask(
+        &session,
+        "printers_save",
+        json!({ "models": [
+            { "vendor": "Snapmaker", "model": "Snapmaker U1" },
+            { "vendor": "BBL", "model": "Bambu Lab A1 mini" },
+        ] }),
+    );
+    let u1 = json!({ "vendor": "Snapmaker", "model": "Snapmaker U1" });
+    ask(&session, "printer_select", u1);
+    lock(&session.state).store.data.filaments = Some(BTreeSet::new());
+    ask(
+        &session,
+        "printer_select",
+        json!({ "vendor": "BBL", "model": "Bambu Lab A1 mini" }),
+    );
+    let project = ask(&session, "project", Value::Null);
+    let filaments = strings(&project["choices"]["filaments"]);
+    assert!(
+        !filaments.is_empty() && !filaments[0].is_empty(),
+        "{filaments:?}"
+    );
+    let section = lock(&session.state).store.data.filaments.clone().unwrap();
+    assert!(section.contains(&filaments[0]), "{section:?}");
+}
+
+/// A printer its vendor has no filament for (a Generic Klipper Printer, a
+/// BIQU) prints with the shared library's, and the filament page lists them.
+#[test]
+fn a_printer_without_filaments_of_its_own_gets_the_shared_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let models = json!([{ "vendor": "BIQU", "model": "BIQU B1" }]);
+    let page = ask(&session, "filament_selection", json!({ "models": models }));
+    let rows = page["filaments"].as_array().unwrap();
+    let pla = (rows.iter())
+        .find(|row| row["name"] == "Generic PLA" && row["vendor"] == "Generic")
+        .unwrap();
+    assert_eq!(pla["default"], true);
+    assert_eq!(pla["members"], json!(["Generic PLA @System"]));
+
+    let on_biqu = |filaments: Option<BTreeSet<String>>| {
+        lock(&session.state).store.data.filaments = filaments;
+        let u1 = json!({ "models": [{ "vendor": "Snapmaker", "model": "Snapmaker U1" }] });
+        ask(&session, "printers_save", u1);
+        ask(&session, "printers_save", json!({ "models": models }));
+        let project = ask(&session, "project", Value::Null);
+        assert_eq!(project["choices"]["vendor"], "BIQU");
+        assert_eq!(project["choices"]["filaments"][0], "Generic PLA @System");
+        let machine = &project["choices"]["machine"];
+        let presets = json!({ "vendor": "BIQU", "machine": machine });
+        strings(&ask(&session, "presets", presets)["filaments"])
+    };
+    // Those its model usually prints with, whether or not any are ticked
+    // for other printers.
+    let usual = [
+        "Generic ABS @System",
+        "Generic PETG @System",
+        "Generic PLA @System",
+    ];
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    assert_eq!(sorted(on_biqu(None)), usual);
+    let u1 = BTreeSet::from(["Snapmaker PLA @U1".to_owned()]);
+    assert_eq!(sorted(on_biqu(Some(u1))), usual);
+    // They go with other printers too, but do not stand for the usual ones
+    // of a printer that has its own.
+    let mini = json!([
+        { "vendor": "BIQU", "model": "BIQU B1" },
+        { "vendor": "BBL", "model": "Bambu Lab A1 mini" },
+    ]);
+    ask(&session, "printers_save", json!({ "models": mini }));
+    let project = ask(&session, "project", Value::Null);
+    let filaments = strings(&project["choices"]["filaments"]);
+    assert!(
+        filaments
+            .iter()
+            .all(|name| name.contains("PLA") && name.contains("@BBL A1M")),
+        "{filaments:?}"
+    );
+    ask(&session, "printers_save", json!({ "models": models }));
+    // The Filament manager has them too, to untick or tick.
+    let manager = ask(&session, "filament_manager", Value::Null);
+    assert!(manager.to_string().contains("Generic PLA @System"));
+}

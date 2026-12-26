@@ -148,6 +148,7 @@ Cut along the line	GUI/Gizmos/GLGizmoCut.cpp:5484
 Cut offset	GUI/Gizmos/GLGizmoCut.cpp:8183
 Default width	GUI/ProjectStrip.cpp:1459
 Delete this filament	GUI/GUI_Factories.cpp:2612
+By painted colour	GUI/GUI_Factories.cpp:2445
 Delete this file from the printer (Delete)	GUI/PrinterStoragePanel.cpp:245
 Depth reaches almost to the middle of the line, so there is no flat left to mate on. Reduce Depth, or raise the Angle.	GUI/Gizmos/GLGizmoCut.cpp:5593
 Detent	GUI/Gizmos/GLGizmoCut.cpp:282
@@ -1103,6 +1104,22 @@ Estimating...	GUI/Gizmos/GLGizmoMmuSegmentationAirbrush.cpp:1903
 Acceleration: 	GUI/GCodeViewer.cpp:493
 Acceleration (mm/s²)	GUI/GCodeViewer.cpp:4566
 Spread	GUI/GCodeViewer.cpp:4149
+Actual Speed	GUI/GCodeViewer.cpp:123
+Jerk	GUI/GCodeViewer.cpp:127
+Actual Flow	GUI/GCodeViewer.cpp:135
+Pressure Advance	GUI/GCodeViewer.cpp:146
+Jerk: 	GUI/GCodeViewer.cpp:496
+PA: 	GUI/GCodeViewer.cpp:499
+Dim lower layers in the G-code preview	GUI/Preferences.cpp:2655
+When scrubbing the layer slider in the sliced preview, render the layers below the current one darkened so that only the layer being viewed is shown at full brightness.	GUI/Preferences.cpp:2656
+Dimmed layer brightness	GUI/Preferences.cpp:2658
+%	GUI/Preferences.cpp:2658
+How brightly the dimmed layers are rendered when "Dim lower layers" is on: 99% is barely darkened, 0% renders them black.	GUI/Preferences.cpp:2659
+Reopen the open projects at the next start	GUI/Preferences.cpp:2527
+When EdgeSlicer closes with several projects in the project strip, they come back at the next start as they were, unsaved changes included.	GUI/Preferences.cpp:2528
+Auto slice after changes	GUI/Preferences.cpp:2891
+If enabled, EdgeSlicer slices again by itself whenever a slicing-related setting changes.	GUI/Preferences.cpp:2892
+Delay in seconds before auto slicing starts, allowing multiple edits to be grouped. Use 0 to slice immediately.	GUI/Preferences.cpp:2893
 median	GUI/GCodeViewer.cpp:4148
 Within 2 s of median	GUI/GCodeViewer.cpp:4153
 Layers counted	GUI/GCodeViewer.cpp:4157
@@ -1516,6 +1533,8 @@ Left nozzle only area
 Right nozzle only area
 Collapse all groups
 Drag to widen or narrow the sidebar; double-click for its usual width
+Delay
+"%s" could not be reopened: %s. Its copy is kept: %s
 EdgeSlicerRS
 Expand all groups
 Filaments on this nozzle: %s
@@ -1560,7 +1579,7 @@ Zoom to the objects [Z]
 # the C++, left as they are (not passed through t): shown in English in
 # every language. Where a value goes in, the source's template is given.
 Not printed yet: which nozzle of the rack a filament prints from is settled while slicing, so every nozzle prints with the plate's process. Put each filament on a nozzle ("Print on" in the menu of its row) to use what is changed here.
-Path of an STL, OBJ, STEP or 3MF file on this machine
+Path of an STL, OBJ, STEP, glTF, AMF or 3MF file on this machine
 Path of the folder of vendor profiles
 Path of the folder to export the presets to
 Save the G-code as (a full path)
@@ -1879,3 +1898,9 @@ Off the plate, so left out of the print: %1%
 A picture on this model could not be read. What it covers keeps its material's colour: %1%
 # A part read from its file again (reloading.rs).
 The paint on "%1%" could not be kept, as its surface is another now.
+# "Split" "By painted colour" (laying-out.js, edit.rs).
+Split by painted colour
+Split the painted colours off as separate parts
+Splitting...
+Each painted colour becomes a part of its own, printed in its filament. The rest stays the part.
+How far each colour goes into the part. Left empty, it goes as deep as the process lets paint go.

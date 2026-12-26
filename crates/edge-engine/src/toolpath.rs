@@ -10,6 +10,8 @@
 //!
 //! Nothing here plans a move or times it; `edge-time` does that.
 
+use std::collections::BTreeMap;
+
 use edge_extrusion::Role;
 use edge_geom::unscaled;
 
@@ -205,6 +207,17 @@ pub struct Toolpath {
     /// line of the move that made it. Empty for one that was not read
     /// from a file.
     pub lines: Vec<u32>,
+    pub fed: Fed,
+}
+
+/// The filament a print's moves feed, in mm of it, as the file names it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fed {
+    /// Into the lines of each feature, by the filament they are of.
+    pub lines: BTreeMap<(u8, Feature), f64>,
+    /// Drawn back and given back, moving nothing else.
+    pub retracted: f64,
+    pub unretracted: f64,
 }
 
 /// The value of a letter among a command's words: `X12.5` for `b'X'`.
@@ -465,6 +478,15 @@ impl Reader {
             }
         }
 
+        match kind {
+            MoveKind::Extrude => {
+                let into = (self.filament, self.feature);
+                *self.out.fed.lines.entry(into).or_default() += e;
+            }
+            MoveKind::Retract => self.out.fed.retracted -= e,
+            MoveKind::Unretract => self.out.fed.unretracted += e,
+            _ => {}
+        }
         let (width, height) = match kind {
             MoveKind::Extrude => {
                 if self.pending {

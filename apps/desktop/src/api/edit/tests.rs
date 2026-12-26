@@ -619,6 +619,137 @@ fn objects_whose_paths_cross_are_named() {
     }
 }
 
+/// The rows of the object list dragged about (GUI_ObjectList.cpp
+/// `OnDrop`): objects printed one after another go by the list, and one
+/// Undo puts them back.
+#[test]
+fn objects_dragged_in_the_list_are_printed_in_its_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("three.stl"),
+        &[
+            ([0.0; 3], [10.0, 10.0, 2.0]),
+            ([90.0, 0.0, 0.0], [10.0, 10.0, 2.0]),
+            ([0.0, 90.0, 0.0], [10.0, 10.0, 2.0]),
+        ],
+    );
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
+    edit(&session, json!({ "op": "split_objects", "object": object }));
+    let ids = |scene: &Value| -> Vec<u64> {
+        (scene["objects"].as_array().unwrap().iter())
+            .map(|object| object["id"].as_u64().unwrap())
+            .collect()
+    };
+    let was = ids(&ask(&session, "scene", json!({})));
+    for (object, name) in was.iter().zip(["one", "two", "three"]) {
+        edit(
+            &session,
+            json!({ "op": "rename", "object": object, "name": name }),
+        );
+    }
+    edit(
+        &session,
+        json!({ "op": "plate_settings", "print_sequence": "by object" }),
+    );
+    let printed = || -> Vec<String> {
+        sliced(&session, project, None);
+        let mut names: Vec<String> = Vec::new();
+        for line in gcode(&session, project, dir.path()).lines() {
+            let Some(name) = line.strip_prefix("; printing object ") else {
+                continue;
+            };
+            let name = name.split(' ').next().unwrap().to_owned();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    };
+    assert_eq!(printed(), ["one", "two", "three"]);
+    // The first to the last one's place: those between move up.
+    let moved = edit(
+        &session,
+        json!({ "op": "reorder", "object": was[0], "to": was[2] }),
+    );
+    assert_eq!(ids(&moved["scene"]), [was[1], was[2], was[0]]);
+    assert_eq!(printed(), ["two", "three", "one"]);
+    // And up again, past one.
+    let moved = edit(
+        &session,
+        json!({ "op": "reorder", "object": was[0], "to": was[2] }),
+    );
+    assert_eq!(ids(&moved["scene"]), [was[1], was[0], was[2]]);
+    ask(&session, "undo", json!({}));
+    ask(&session, "undo", json!({}));
+    assert_eq!(ids(&ask(&session, "scene", json!({}))), was);
+    assert_eq!(printed(), ["one", "two", "three"]);
+
+    // Not onto itself, and not among another plate's.
+    let itself = json!({ "op": "reorder", "object": was[0], "to": was[0] });
+    assert!(refused(&session, "scene_edit", itself).contains("its own place"));
+    edit(&session, json!({ "op": "add_plate" }));
+    let scene = ask(&session, "scene", json!({}));
+    let last = (scene["placings"].as_array().unwrap().iter())
+        .find(|placing| placing["object"] == 2)
+        .unwrap();
+    let away = moved_to_plate(&scene, last);
+    edit(&session, json!({ "op": "transform", "copies": [away] }));
+    let other = json!({ "op": "reorder", "object": was[0], "to": was[2] });
+    assert!(refused(&session, "scene_edit", other).contains("not on the same plate"));
+}
+
+/// A copy's matrix with it moved from the first plate to the second.
+fn moved_to_plate(scene: &Value, placing: &Value) -> Value {
+    let origin = |at: usize| numbers(&scene["plates"][at]["origin"]);
+    let (from, to) = (origin(0), origin(1));
+    moved(placing, [to[0] - from[0], to[1] - from[1], 0.0])
+}
+
+/// Parts change places among those of their kind; where two overlap the
+/// later one counts.
+#[test]
+fn parts_dragged_in_the_list_change_which_one_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(&dir.path().join("a.stl"), &[([0.0; 3], [20.0, 20.0, 2.0])]);
+    let session = Arc::new(Session::new(None));
+    let project = stl_project(&session, &path);
+    let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
+    // The same box again, and a modifier.
+    for kind in ["part", "modifier"] {
+        edit(
+            &session,
+            json!({ "op": "part_add", "object": object, "path": path, "kind": kind }),
+        );
+    }
+    let parts = || -> Vec<(u64, String)> {
+        let scene = ask(&session, "scene", json!({}));
+        (scene["objects"][0]["part_list"].as_array().unwrap().iter())
+            .map(|part| {
+                (
+                    part["id"].as_u64().unwrap(),
+                    part["kind"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let was = parts();
+    assert_eq!(was.len(), 3);
+    let (first, second, modifier) = (was[0].0, was[1].0, was[2].0);
+    edit(
+        &session,
+        json!({ "op": "reorder", "object": object, "part": first, "to": second }),
+    );
+    let now: Vec<u64> = parts().iter().map(|(id, _)| *id).collect();
+    assert_eq!(now, [second, first, modifier]);
+    // A modifier does not go among the parts.
+    let among = json!({ "op": "reorder", "object": object, "part": modifier, "to": first });
+    assert!(refused(&session, "scene_edit", among).contains("keep their places"));
+    let detail = ask(&session, "project", json!({ "project": project }));
+    assert_eq!(detail["edit"]["undo"], "Object order changed");
+}
+
 /// What stands wholly off the plate once the printer has a smaller one is
 /// left out of the print and said to be; the first edit takes it off the
 /// plate. What is partly off it holds the plate back.

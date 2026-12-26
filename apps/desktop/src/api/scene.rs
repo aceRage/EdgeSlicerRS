@@ -17,7 +17,7 @@
 //! moves, adds or takes away copies sends no mesh again.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
 };
@@ -35,12 +35,13 @@ use super::{
 pub(super) const JSON: [&str; 3] = ["scene", "toolpath", "gcode_lines"];
 
 /// The calls answered here as bytes.
-pub(super) const BYTES: [&str; 5] = [
+pub(super) const BYTES: [&str; 6] = [
     "scene_mesh",
     "bed_model",
     "bed_texture",
     "toolpath_moves",
     "toolpath_lines",
+    "toolpath_paces",
 ];
 
 /// What is kept between calls so that a file is read once and a G-code
@@ -208,8 +209,35 @@ fn move_bytes(out: &mut Vec<u8>, step: &edge_engine::Move) {
 pub(super) struct Paths {
     index: Value,
     records: Vec<u8>,
+    /// Each move as [`pace_bytes`] writes it; empty where `index.pace` is
+    /// nothing.
+    paces: Vec<u8>,
     lines: Vec<u32>,
     line_ends: Vec<usize>,
+}
+
+/// The first four bytes of a stretch of moves' paces, and the size of one.
+pub const PACES_MAGIC: &[u8; 4] = b"EDGP";
+pub const PACE_SIZE: usize = 16;
+
+/// How one move is really made, as bytes. All numbers little-endian:
+///
+/// | at | size | what |
+/// | --- | --- | --- |
+/// | 0 | 6 | `u16` the speed it starts at, the one it gets to and the one it ends at, in tenths of a mm/s (65535 for more) |
+/// | 6 | 2 | `u8` how much of it is behind when it has got to that speed, and when it leaves it, from 0 to 255 |
+/// | 8 | 4 | `f32` jerk, in mm/s |
+/// | 12 | 4 | `f32` pressure advance |
+fn pace_bytes(out: &mut Vec<u8>, made: &edge_engine::Made) {
+    for speed in [made.entry, made.cruise, made.exit] {
+        let tenths = (speed * 10.0).round().clamp(0.0, 65535.0) as u16;
+        out.extend_from_slice(&tenths.to_le_bytes());
+    }
+    for part in [made.reached, made.slowing] {
+        out.push((part * 255.0).round().clamp(0.0, 255.0) as u8);
+    }
+    out.extend_from_slice(&made.jerk.to_le_bytes());
+    out.extend_from_slice(&made.pressure_advance.to_le_bytes());
 }
 
 /// The first four bytes of a stretch of moves' lines.
@@ -232,15 +260,20 @@ fn paths_of(done: &Done) -> Paths {
         move_bytes(&mut records, step);
     }
     let mut index = index_of(source, &path);
-    // How long the layers take and the accelerations of the moves; nothing
-    // where the printer's firmware is not known.
-    index["pace"] = match &done.gcode {
-        Ok(gcode) => json!(
-            edge_engine::pace(&gcode.text, &path, &done.sliced.settings)
-                .map(|pace| pace_json(&pace))
-        ),
-        Err(_) => Value::Null,
-    };
+    // How long the layers take and how the moves are made; nothing where
+    // the printer's firmware is not known.
+    let settings = &done.sliced.settings;
+    let pace = (done.gcode.as_ref().ok())
+        .and_then(|gcode| edge_engine::pace(&gcode.text, &path, settings));
+    let mut paces = Vec::new();
+    if let Some(pace) = &pace {
+        paces.reserve_exact(pace.made.len() * PACE_SIZE);
+        for made in &pace.made {
+            pace_bytes(&mut paces, made);
+        }
+    }
+    index["pace"] = json!(pace.map(|pace| pace_json(&pace)));
+    index["fed"] = fed_json(&path.fed, settings);
     let line_ends: Vec<usize> = match &done.gcode {
         Ok(gcode) => {
             let text = &gcode.text;
@@ -261,21 +294,54 @@ fn paths_of(done: &Done) -> Paths {
     Paths {
         index,
         records,
+        paces,
         lines: path.lines,
         line_ends,
     }
 }
 
-/// A print's pace as the page has it: the seconds of each layer, and each
-/// stretch of moves as its first move and the accelerations of lines, of
-/// retractions and of travel.
+/// A print's pace as the page has it: the seconds of all of it and of each
+/// layer; each stretch of moves as its first move and the accelerations of
+/// lines, of retractions and of travel; and the seconds and mm of the moves
+/// of each kind and of the lines of each feature, by their numbers.
 fn pace_json(pace: &edge_engine::Pace) -> Value {
+    let spent = |list: &[edge_engine::Spent]| -> Vec<[f64; 2]> {
+        (list.iter())
+            .map(|spent| [spent.seconds, spent.distance].map(|value| (value * 1e3).round() / 1e3))
+            .collect()
+    };
     json!({
+        "seconds": pace.seconds,
+        "kinds": spent(&pace.kinds),
+        "features": spent(&pace.features),
         "layers": pace.layers.iter().map(|seconds| (seconds * 1e3).round() / 1e3).collect::<Vec<_>>(),
         "accelerations": pace.accelerations.iter()
             .map(|run| json!([run.first, run.printing, run.retracting, run.travel]))
             .collect::<Vec<_>>(),
     })
+}
+
+/// The filament a print's moves feed: into the lines of each feature, as its
+/// number, metres and grams, and the mm drawn back and given back
+/// (GCodeProcessor.cpp `UsedFilaments::process_role_cache`).
+fn fed_json(fed: &edge_engine::Fed, settings: &Settings) -> Value {
+    let of = |key: &str, slot: usize| {
+        let list = settings.floats(key).ok()??;
+        list.get(slot).or(list.first()).copied().flatten()
+    };
+    let mut features: BTreeMap<u8, [f64; 2]> = BTreeMap::new();
+    for ((filament, feature), length) in &fed.lines {
+        let slot = usize::from(*filament).saturating_sub(1);
+        let radius = of("filament_diameter", slot).unwrap_or(1.75) / 2.0;
+        let density = of("filament_density", slot).unwrap_or(0.0);
+        let used = features.entry(*feature as u8).or_default();
+        used[0] += length * 1e-3;
+        used[1] += length * std::f64::consts::PI * radius * radius * density * 1e-3;
+    }
+    let features: Vec<Value> = (features.iter())
+        .map(|(feature, [metres, grams])| json!([feature, metres, grams]))
+        .collect();
+    json!({ "features": features, "retracted": fed.retracted, "unretracted": fed.unretracted })
 }
 
 /// A line of G-code as the G-code window shows it: no new line, and cut
@@ -731,6 +797,8 @@ impl Session {
                             // drawn into more.
                             "faces": part.mesh.triangles.len(),
                             "split": object.shape().part_splits(at),
+                            // Whether "By painted colour" can.
+                            "painted": object.shape().part_is_painted(at),
                             // The unit it was converted from, when it was
                             // ("Restore to inches").
                             "unit": (part.kept.as_deref())
@@ -957,9 +1025,41 @@ impl Session {
                     .min(MOVES_AT_ONCE);
                 Ok(lines_bytes(&paths.lines, from, count))
             }
+            "toolpath_paces" => {
+                let (done, _) = self.done(args)?;
+                let paths = self.paths(&done);
+                let total = paths.paces.len() / PACE_SIZE;
+                let from = super::whole(args, "from")? as usize;
+                if from > total {
+                    return Err(format!("there is no move {from}; there are {total}"));
+                }
+                let count = (super::whole(args, "count")? as usize)
+                    .min(total - from)
+                    .min(MOVES_AT_ONCE);
+                let paces = &paths.paces[from * PACE_SIZE..(from + count) * PACE_SIZE];
+                Ok(stretch_bytes(PACES_MAGIC, PACE_SIZE, paces, from, total))
+            }
             other => Err(format!("there is no call named {other}")),
         }
     }
+}
+
+/// A stretch of records of `size` bytes, from the one at `from` on of
+/// `total`, after the header they have in common (`moves_bytes`).
+fn stretch_bytes(
+    magic: &[u8; 4],
+    size: usize,
+    records: &[u8],
+    from: usize,
+    total: usize,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(MOVES_HEADER + records.len());
+    out.extend_from_slice(magic);
+    for value in [1, from, records.len() / size, total, size] {
+        out.extend_from_slice(&(value as u32).to_le_bytes());
+    }
+    out.extend_from_slice(records);
+    out
 }
 
 /// The line of the G-code each of a stretch of moves was read from, as
@@ -1000,15 +1100,9 @@ fn lines_bytes(lines: &[u32], from: usize, count: usize) -> Vec<u8> {
 /// | 20 | 4 | `u32` the size of one move, 32 |
 /// | 24 | 32·N | the moves, each as [`move_bytes`] has it |
 fn moves_bytes(records: &[u8], from: usize, count: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(MOVES_HEADER + count * MOVE_SIZE);
-    out.extend_from_slice(MOVES_MAGIC);
-    out.extend_from_slice(&1u32.to_le_bytes());
-    out.extend_from_slice(&(from as u32).to_le_bytes());
-    out.extend_from_slice(&(count as u32).to_le_bytes());
-    out.extend_from_slice(&((records.len() / MOVE_SIZE) as u32).to_le_bytes());
-    out.extend_from_slice(&(MOVE_SIZE as u32).to_le_bytes());
-    out.extend_from_slice(&records[from * MOVE_SIZE..(from + count) * MOVE_SIZE]);
-    out
+    let stretch = &records[from * MOVE_SIZE..(from + count) * MOVE_SIZE];
+    let total = records.len() / MOVE_SIZE;
+    stretch_bytes(MOVES_MAGIC, MOVE_SIZE, stretch, from, total)
 }
 
 /// What a part is, as the list names it (the reference's

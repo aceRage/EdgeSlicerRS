@@ -663,3 +663,74 @@ fn without_gcode_the_lines_are_still_shown() {
         summary["layers"].as_u64().unwrap()
     );
 }
+
+/// How each move is made, and what the features and kinds of moves come to.
+#[test]
+fn a_print_says_how_its_moves_are_really_made() {
+    let session = Arc::new(Session::new(None));
+    let id = open(&session, SMALL);
+    sliced(&session, id);
+    let index = ask(&session, "toolpath", Value::Null);
+    let total = index["moves"].as_u64().unwrap() as usize;
+    let all = bytes(
+        &session,
+        "toolpath_paces",
+        json!({ "from": 0, "count": total }),
+    );
+    assert_eq!(&all[0..4], b"EDGP");
+    assert_eq!(
+        [4, 8, 12, 16, 20].map(|at| u32_at(&all, at) as usize),
+        [1, 0, total, total, PACE_SIZE]
+    );
+    let some = bytes(
+        &session,
+        "toolpath_paces",
+        json!({ "from": 100, "count": 50 }),
+    );
+    assert_eq!(
+        &some[MOVES_HEADER..],
+        &all[MOVES_HEADER + 100 * PACE_SIZE..][..50 * PACE_SIZE]
+    );
+    assert!(
+        session
+            .call_bytes("toolpath_paces", &json!({ "from": total + 1, "count": 1 }))
+            .is_err()
+    );
+
+    // No move goes faster than it is asked to, and some get there.
+    let moves = bytes(
+        &session,
+        "toolpath_moves",
+        json!({ "from": 0, "count": total }),
+    );
+    let speed = |at: usize, which: usize| {
+        let from = MOVES_HEADER + at * PACE_SIZE + 2 * which;
+        f32::from(u16::from_le_bytes([all[from], all[from + 1]])) / 10.0
+    };
+    let mut there = 0;
+    for at in (0..total).filter(|at| moves[MOVES_HEADER + at * MOVE_SIZE + 28] == 2) {
+        let asked = f32_at(&moves, MOVES_HEADER + at * MOVE_SIZE + 12);
+        let [entry, cruise, exit] = [0, 1, 2].map(|which| speed(at, which));
+        assert!(cruise <= asked + 0.1, "move {at}: {cruise} for {asked}");
+        assert!(entry <= cruise && exit <= cruise, "move {at}");
+        there += usize::from((cruise - asked).abs() < 0.1);
+    }
+    assert!(there > 0);
+
+    // The figures of the legend: each feature that is laid takes time and
+    // filament, and together no more than there is.
+    let pace = &index["pace"];
+    let whole = pace["seconds"].as_f64().unwrap();
+    let sum: f64 = (pace["kinds"].as_array().unwrap().iter())
+        .map(|kind| kind[0].as_f64().unwrap())
+        .sum();
+    assert!(sum <= whole + 0.1 && sum > 0.8 * whole, "{sum} of {whole}");
+    for feature in index["features"].as_array().unwrap() {
+        let at = feature.as_u64().unwrap() as usize;
+        assert!(pace["features"][at][0].as_f64().unwrap() > 0.0, "{at}");
+        let fed = (index["fed"]["features"].as_array().unwrap().iter())
+            .find(|fed| fed[0] == *feature)
+            .unwrap();
+        assert!(fed[1].as_f64().unwrap() > 0.0, "{at}");
+    }
+}

@@ -153,10 +153,102 @@
           parts.push(head);
           if (!group.rows.length) parts.push(el('p', { className: 'obj-empty quiet', textContent: 'No objects on this plate.' }));
         }
-        for (const row of group.rows) parts.push(this.row(row, { project, filaments, swatch }));
+        const rows = group.rows.map((row) => this.row(row, { project, filaments, swatch }));
+        this.movable(group.rows, rows);
+        parts.push(...rows);
       }
       this.node.replaceChildren(...parts);
       this.mark();
+    },
+
+    // An object's row is dragged to the place of another on its plate, a
+    // part's to that of another of its object and kind (GUI_ObjectList.cpp
+    // `OnBeginDrag`, `can_drop`, `OnDrop`): one row at a time, and
+    // nothing else. Alt with Up and Down does the same by the keyboard.
+    movable(rows, nodes) {
+      const sorts = new Map();
+      rows.forEach((row, at) => {
+        const sort = row.part ? `${row.object.id} ${row.part.kind}` : row.child ? null : 'object';
+        if (sort) sorts.set(sort, [...(sorts.get(sort) || []), { node: nodes[at], id: row.part ? row.part.id : row.object.id, object: row.object.id, part: Boolean(row.part) }]);
+      });
+      for (const places of sorts.values()) {
+        if (places.length < 2) continue;
+        places.forEach((place, at) => {
+          const name = place.node.querySelector('.obj-name');
+          name.addEventListener('pointerdown', (event) => this.drag(event, places, at));
+          name.addEventListener('keydown', (event) => {
+            const to = at + { ArrowUp: -1, ArrowDown: 1 }[event.key];
+            if (!event.altKey || !places[to]) return;
+            event.preventDefault();
+            this.reorder(place, places[to]);
+          });
+        });
+      }
+    },
+
+    async reorder(from, to) {
+      const args = from.part ? { object: from.object, part: from.id, to: to.id } : { object: from.id, to: to.id };
+      if (!await GL.edit.commit({ op: 'reorder', ...args })) return;
+      // The row moved keeps the focus, so that it can be moved on.
+      const row = this.rows().find((held) => (from.part ? held.dataset.part === String(from.id) : held.dataset.object === String(from.id) && !held.classList.contains('child')));
+      if (row) row.querySelector('.obj-name').focus();
+    },
+
+    drag(event, places, at) {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const { node } = places[at];
+      const start = event.clientY;
+      let [moving, over, scroller] = [false, -1, this.node];
+      while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+      const mark = (to) => {
+        over = to;
+        places.forEach((place, index) => {
+          place.node.classList.toggle('drop-before', index === to && to < at);
+          place.node.classList.toggle('drop-after', index === to && to > at);
+        });
+      };
+      const move = (moved) => {
+        if (!moving) {
+          if (Math.abs(moved.clientY - start) < 5) return;
+          moving = true;
+          node.classList.add('dragged');
+          document.body.classList.add('row-dragging');
+        }
+        // Past the last row shown, the list goes on by itself.
+        if (scroller) {
+          const frame = scroller.getBoundingClientRect();
+          if (moved.clientY < frame.top + 16) scroller.scrollTop -= 8;
+          if (moved.clientY > frame.bottom - 16) scroller.scrollTop += 8;
+        }
+        const under = places.findIndex((place) => {
+          const box = place.node.getBoundingClientRect();
+          return moved.clientY >= box.top && moved.clientY < box.bottom && moved.clientX >= box.left && moved.clientX < box.right;
+        });
+        mark(under === at ? -1 : under);
+      };
+      const end = (drop) => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        document.removeEventListener('pointercancel', cancel);
+        document.removeEventListener('keydown', key, true);
+        if (!moving) return;
+        node.classList.remove('dragged');
+        document.body.classList.remove('row-dragging');
+        // The click that ends a drag selects nothing.
+        const still = (click) => { click.preventDefault(); click.stopPropagation(); };
+        window.addEventListener('click', still, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener('click', still, true));
+        const to = places[over];
+        mark(-1);
+        if (drop && to) this.reorder(places[at], to);
+      };
+      const up = () => end(true);
+      const cancel = () => end(false);
+      const key = (pressed) => { if (pressed.key === 'Escape') { pressed.preventDefault(); pressed.stopPropagation(); end(false); } };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+      document.addEventListener('pointercancel', cancel);
+      document.addEventListener('keydown', key, true);
     },
 
     row(row, { project, filaments, swatch }) {
