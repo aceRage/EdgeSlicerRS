@@ -161,25 +161,18 @@ pub(crate) fn hindered(
     by_object: bool,
     two_sizes: bool,
 ) -> Result<Option<&'static str>, Failure> {
-    let two_nozzles = crate::pipeline::groups_onto_nozzles(settings)
-        && (settings.texts("nozzle_diameter")).is_some_and(|own| own.len() == 2);
     let contoured = settings.flag("zaa_enabled")? == Some(true)
         || (own.iter())
             .flat_map(|own| &own.settings)
             .any(|(key, value)| key == "zaa_enabled" && value == "1");
     Ok(if by_object {
         Some("printing object by object (print_sequence)")
-    } else if two_nozzles
-        || two_sizes
-        || crate::rack::racks(settings)
-            .iter()
-            .any(|own| !own.is_empty())
-    {
-        Some("a printer of several nozzles that filaments are put on (nozzle_diameter)")
+    } else if two_sizes {
+        Some("nozzles of two sizes (nozzle_diameter)")
+    } else if (crate::rack::racks(settings).iter()).any(|own| !own.is_empty()) {
+        Some("a printer with a rack of nozzles (extruder_rack_nozzle_override)")
     } else if contoured {
         Some("contoured surfaces (zaa_enabled)")
-    } else if settings.text("toolchange_ordering") == Some("cyclic") {
-        Some("tools changed in a fixed order (toolchange_ordering)")
     } else {
         None
     })
@@ -500,14 +493,14 @@ pub(crate) fn level(rise: Option<Rise>) -> i64 {
 /// in hand, and where that leaves a choice ending with one the next step goes on
 /// with. `steps` has every layer's from the bottom up, the last one the
 /// layer's own top; a layer of that alone takes its tools as `solve` has them
-/// from the one in hand. The first layer keeps `first`.
+/// after all that were laid before. The first layer keeps `first`.
 pub(crate) fn turns(
     first: &[usize],
     steps: &[Vec<Step>],
     set: impl Fn(usize, &[usize]) -> Option<Vec<usize>>,
-    solve: impl Fn(&[usize], Option<usize>) -> Vec<usize>,
+    solve: impl Fn(&[usize], &[usize]) -> Vec<usize>,
 ) -> Vec<Vec<(i64, usize)>> {
-    let mut held = first.last().copied();
+    let mut laid = first.to_vec();
     let mut all = vec![first.iter().map(|tool| (0, *tool)).collect::<Vec<_>>()];
     for (layer, own) in steps.iter().enumerate().skip(1) {
         let over = steps.get(layer + 1);
@@ -520,13 +513,13 @@ pub(crate) fn turns(
                 .map_or(&[][..], |(_, tools)| tools.as_slice());
             // As far as the heights leave it, in the order the plate sets.
             if let Some(order) = set(layer, tools) {
-                held = order.last().copied().or(held);
+                laid.extend(&order);
                 turns.extend(order.into_iter().map(|tool| (*level, tool)));
                 continue;
             }
-            let mut order = solve(tools, held);
+            let mut order = solve(tools, &laid);
             // The one in hand comes first, unless it is all there is.
-            let begins = usize::from(held.is_some() && order.first() == held.as_ref());
+            let begins = usize::from(!laid.is_empty() && order.first() == laid.last());
             if !plain
                 && let Some(goes_on) =
                     (order.iter().skip(begins)).position(|tool| next.contains(tool))
@@ -534,12 +527,38 @@ pub(crate) fn turns(
                 let tool = order.remove(begins + goes_on);
                 order.push(tool);
             }
-            held = order.last().copied().or(held);
+            laid.extend(&order);
             turns.extend(order.into_iter().map(|tool| (*level, tool)));
         }
         all.push(turns);
     }
     all
+}
+
+/// `tools` nozzle by nozzle, as a printer of two lays any layer
+/// (`edge_group::reorder_for_extruders`): those of the nozzle in use first,
+/// each nozzle's as `solve` has them from the filament it printed last, which
+/// stays in it while the other prints.
+pub(crate) fn by_nozzle(
+    tools: &[usize],
+    laid: &[usize],
+    nozzle: impl Fn(usize) -> usize,
+    solve: impl Fn(&[usize], Option<usize>) -> Vec<usize>,
+) -> Vec<usize> {
+    let mut on: BTreeMap<(bool, usize), Vec<usize>> = BTreeMap::new();
+    let in_use = laid.last().map(|tool| nozzle(*tool));
+    for tool in tools {
+        let own = nozzle(*tool);
+        on.entry((Some(own) != in_use, own))
+            .or_default()
+            .push(*tool);
+    }
+    (on.into_iter())
+        .flat_map(|((_, own), tools)| {
+            let last = laid.iter().rev().find(|tool| nozzle(**tool) == own);
+            solve(&tools, last.copied())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -552,9 +571,10 @@ mod tests {
             first,
             steps,
             |_, _| None,
-            |tools, held| {
+            |tools, laid| {
                 let mut order = tools.to_vec();
-                if let Some(at) = held.and_then(|held| tools.iter().position(|tool| *tool == held))
+                if let Some(at) =
+                    (laid.last()).and_then(|held| tools.iter().position(|tool| tool == held))
                 {
                     order[..=at].rotate_right(1);
                 }
@@ -582,6 +602,27 @@ mod tests {
         let laid = turn(&[2], &[vec![(0, vec![2])], split(0, 1), split(1, 0)]);
         assert_eq!(laid[1], [(1000, 0), (0, 2), (0, 1)]);
         assert_eq!(laid[2], [(1000, 1), (0, 0), (0, 2)]);
+    }
+
+    /// Filaments 0 and 1 on one nozzle, 2 on the other: it comes last from the
+    /// first and first from its own, and a nozzle goes on with what it holds.
+    #[test]
+    fn what_lies_at_one_height_goes_nozzle_by_nozzle() {
+        let order = |laid: &[usize]| {
+            by_nozzle(
+                &[0, 1, 2],
+                laid,
+                |tool| tool / 2,
+                |tools, last| {
+                    let mut order = tools.to_vec();
+                    order.sort_by_key(|tool| (Some(*tool) != last, *tool));
+                    order
+                },
+            )
+        };
+        assert_eq!(order(&[]), [0, 1, 2]);
+        assert_eq!(order(&[2, 1]), [1, 0, 2]);
+        assert_eq!(order(&[0, 1, 2]), [2, 1, 0]);
     }
 
     /// The order a plate sets for its other layers holds among what lies at one

@@ -643,6 +643,68 @@ fn a_modifier_overrides_paint_only_with_a_filament_of_its_own() {
     assert_ne!(laid("override_paint_on.3mf", &as_it_is), painted);
 }
 
+/// Paint is its part's alone (PrintApply.cpp
+/// `mm_paint_applies_to_parent_region`): a part painted all over prints as
+/// one in that filament does, and takes nothing of a plain part it stands in,
+/// though the corner where the two outlines meet is as near to one as to the
+/// other.
+#[test]
+fn paint_on_one_part_takes_nothing_of_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let laid = |change: &dyn Fn(&mut Model, u64, u64)| {
+        let path = boxes(
+            dir.path(),
+            "two.stl",
+            &[
+                ([125.0, 125.0, 0.0], [20.0, 20.0, 2.0]),
+                ([144.0, 130.0, 0.0], [11.0, 10.0, 2.0]),
+            ],
+        );
+        let mut model = Model::open(&path).unwrap();
+        let object = model.objects()[0].id();
+        model.split_to_parts(None, object).unwrap();
+        let parts = model.objects()[0].shape().part_ids().to_vec();
+        assert_eq!(parts.len(), 2);
+        // Of another filament than the plain one, or the two are one region,
+        // which paint on either takes from.
+        model
+            .set_part_filament(None, object, &[parts[1]], Some(3))
+            .unwrap();
+        change(&mut model, object, parts[1]);
+        lines_in(model.place(None).unwrap(), "{}")
+    };
+    let given = laid(&|model, object, part| {
+        model
+            .set_part_filament(None, object, &[part], Some(2))
+            .unwrap();
+    });
+    let painted = laid(&|model, object, part| {
+        let triangles = model.objects()[0].shape().parts()[1].mesh.triangles.len() as u32;
+        let all = (0..triangles).map(|at| (at, "8".to_owned())).collect();
+        model
+            .set_paint(None, object, PaintKind::Color, &[(part, all)])
+            .unwrap();
+    });
+    let parts = |laid: &std::collections::BTreeMap<(String, usize, usize), f64>| {
+        (laid.iter())
+            .filter(|((feature, ..), _)| feature != "Prime tower")
+            .map(|((feature, tool, _), long)| (feature.clone(), *tool, *long))
+            .fold(std::collections::BTreeMap::new(), |mut all, next| {
+                *all.entry((next.0, next.1)).or_insert(0.0) += next.2;
+                all
+            })
+    };
+    let (given, painted) = (parts(&given), parts(&painted));
+    assert!(given.keys().eq(painted.keys()));
+    for (what, long) in &given {
+        let other = painted[what];
+        assert!(
+            (long - other).abs() < 0.005 * long,
+            "{what:?}: {long} and {other}"
+        );
+    }
+}
+
 /// What is painted on an object goes over its own filaments, not those of
 /// whichever object the plate has first.
 #[test]

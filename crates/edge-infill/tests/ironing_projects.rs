@@ -121,6 +121,8 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
                     on_bed: index == 0,
                     landed: &[],
                     surfaces: &surfaces[index],
+                    thick: None,
+                    laid_above: false,
                     outline: slices[index],
                     ends_here: &|_| index == last,
                 },
