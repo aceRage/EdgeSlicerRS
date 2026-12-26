@@ -717,6 +717,13 @@ Working:
   one of the two hole options on.) Where the plane passes through a
   corner of the mesh the corner is kept, whichever triangle the contour
   starts on.
+  Where blocks of one mesh touch along a face or an edge, one edge
+  belongs to four triangles or more: they are taken two by two, as the
+  reference numbers edges (TriangleMesh.cpp `its_face_edge_ids`), and each
+  two are flat or not by themselves. (Until 2026-12-25 such an edge was
+  taken for flat by its first and last triangle, and by their order in
+  the file a block could lose a corner, and up to half of a part was
+  missing.)
 - Thin walls (`detect_thin_wall`, classic walls): a part too thin for a
   wall down each side gets one line down its middle, as wide as the
   part, laid as an outer wall; a fuzzy skin on the outer wall is on it
