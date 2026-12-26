@@ -8365,8 +8365,11 @@ impl Writer<'_> {
             .get(self.measured_used)
             .filter(|(known, _)| *known == key)
             .map(|(_, runs)| runs.clone());
+        // Not on an object's first layer over a raft (GCode.cpp `_extrude`,
+        // at `need_overhang_detection`): all of it would count as hanging.
+        let below = self.below.is_some() && !self.first_over_raft(role);
         let measure = is_wall
-            && self.below.is_some()
+            && below
             && (s.enable_overhang_speed || s.detect_overhang_wall || fan.is_some())
             // A bridge is slowed beside its anchors and over curled edges.
             // Its fan is on all along whatever is under it. So it is with a
@@ -8375,7 +8378,7 @@ impl Writer<'_> {
             || matches!(
                 role,
                 Role::BridgeInfill | Role::InternalBridge | Role::OverhangPerimeter
-            ) && self.below.is_some()
+            ) && below
                 && s.enable_overhang_speed;
         self.interface_fan(Some(role))?;
         if known.is_none() && !measure {

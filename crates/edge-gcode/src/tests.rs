@@ -4841,7 +4841,7 @@ fn progress_is_said_at_the_start_and_as_layers_go_by() {
 fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
     // As the profile has it, a wall over air goes at the bridge's speed.
     let at_bridge_speed = wall_over_a_smaller_plate(&overhanging(), true);
-    let over_air = |text: &str| -> Vec<f64> {
+    let speeds_of = |feature: &str, text: &str| -> Vec<f64> {
         let mut speeds = Vec::new();
         let (mut kind, mut speed) = ("", 0.0);
         for line in text.lines() {
@@ -4850,13 +4850,14 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
             }
             if line.starts_with("G1 ") {
                 speed = word(line, 'F').unwrap_or(speed);
-                if kind == "Overhang wall" && word(line, 'E').is_some_and(|feed| feed > 0.0) {
+                if kind == feature && word(line, 'E').is_some_and(|feed| feed > 0.0) {
                     speeds.push(speed / 60.0);
                 }
             }
         }
         speeds
     };
+    let over_air = |text: &str| speeds_of("Overhang wall", text);
     let speeds = over_air(&at_bridge_speed);
     assert!(speeds.contains(&25.0), "{speeds:?}");
     // With the setting on, at the last of the overhang speeds.
@@ -4867,6 +4868,21 @@ fn a_wall_with_nothing_under_it_follows_the_curled_edge_setting() {
     let speeds = over_air(&wall_over_a_smaller_plate(&careful, true));
     assert!(
         !speeds.is_empty() && speeds.iter().all(|speed| *speed <= 10.0),
+        "{speeds:?}"
+    );
+    // Not on the first layer over a raft, where nothing is measured and the
+    // wall goes at the first layer's speed.
+    let raft = PrintSettings {
+        over_raft: vec![[0.4, 0.6].into()],
+        ..careful
+    };
+    let text = wall_over_a_smaller_plate(&raft, true);
+    assert!(over_air(&text).is_empty());
+    // An outer wall as the one before, so its kind is not said again.
+    let speeds = speeds_of("", &text);
+    let first = raft.initial_layer_speed;
+    assert!(
+        first > 10.0 && !speeds.is_empty() && speeds.iter().all(|speed| *speed == first),
         "{speeds:?}"
     );
 }

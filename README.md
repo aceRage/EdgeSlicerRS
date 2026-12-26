@@ -2307,7 +2307,8 @@ Known gap: typed settings (values are text until a stage needs them).
     bridge (`detect_overhang_wall`), and is cut out of the wall where
     the reference cuts it. One partly supported slows between the four
     overhang speeds by how much of its width has something under it
-    (`enable_overhang_speed`). It is measured at its own points, where
+    (`enable_overhang_speed`); an object's first layer over a raft does
+    not, nor has it the overhang fan, as in the reference. It is measured at its own points, where
     it crosses the outline beneath, at probes inside a line of 2 mm or
     more and at up to two cuts beside the ends of such a line, and
     nowhere else; a line goes at the slower of its two ends, and a
