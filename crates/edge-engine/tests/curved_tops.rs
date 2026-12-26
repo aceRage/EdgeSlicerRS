@@ -103,7 +103,8 @@ fn written(sliced: &Sliced) -> Result<edge_engine::Gcode, String> {
 /// What is said of the curved tops.
 fn said(sliced: &Sliced) -> String {
     let notes = sliced
-        .notes()
+        .remarks
+        .iter()
         .filter(|note| note.starts_with("Curved tops"));
     notes.map(String::as_str).collect::<Vec<_>>().join("\n")
 }

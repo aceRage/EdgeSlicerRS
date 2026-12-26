@@ -1234,11 +1234,18 @@ function showButtons() {
 }
 
 // Slices the plate shown, or every plate not sliced yet, and goes to
-// Preview, where the reference's slice button always ends up.
-async function slice(all = state.sliceAll) {
+// Preview, where the reference's slice button always ends up. Curved tops
+// on a print head no curved print has checked are asked about first, once;
+// a slice nobody pressed the button for (`own`) leaves that for when it is.
+async function slice(all = state.sliceAll, own = false) {
   const project = state.project;
   if (!project || project.empty) return;
   try {
+    const risk = await call('curved_tops_risk', { project: project.id });
+    if (risk) {
+      if (own || !await confirmBox(risk.title, risk.text, risk.ok, risk.cancel)) return;
+      await call('curved_tops_accept', { project: project.id, key: risk.key });
+    }
     await call('slice', all ? { project: project.id, all: true } : { project: project.id, plate: project.plate ?? undefined });
   } catch (error) {
     say(error.message, true);

@@ -2156,6 +2156,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 regions.met_painted(body_keys[at], object);
             }
         }
+        // What was settled of how the parts are made and laid.
+        let mut laying_remarks: Vec<String> = Vec::new();
         let hollowed = crate::hollow::hollow(
             bodies,
             |at| (regions.own(body_keys[at])).map_or(plate_settings, |region| &*region.settings),
@@ -2167,7 +2169,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         )?;
         let (bodies, painted, fuzzy_painted) = match hollowed {
             Some((bodies, notes)) => {
-                quality_notes.extend(notes);
+                laying_remarks.extend(notes);
                 let carved = [painted, fuzzy_painted].map(|all| crate::hollow::carve(all, &bodies));
                 let (bodies, [painted, fuzzy_painted]) = &*hollow.insert((bodies, carved));
                 (&**bodies, &**painted, &**fuzzy_painted)
@@ -3079,7 +3081,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             layer_height,
             names,
         )?;
-        let laying_remarks = merging.notes;
+        laying_remarks.extend(merging.notes);
         let mut layings = merging.layings;
         if let Some(layings) = &layings {
             let not_done = |what: &str| {
@@ -5717,7 +5719,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     profiles: &mut contours,
                 },
             )?;
-            quality_notes.extend(laid.notes);
+            laying_remarks.extend(laid.notes);
             curved_block = laid.block;
         }
         let infill_time = started.elapsed() - supporting;
@@ -9480,7 +9482,8 @@ pub(crate) struct ObjectStage {
     pub(crate) object_filaments: Vec<usize>,
     pub(crate) quality_notes: Vec<String>,
     pub(crate) size_notes: Vec<String>,
-    /// What was settled of how high parts from two nozzles are laid.
+    /// What was settled of how parts are hollowed, of how high those from
+    /// two nozzles are laid, and of the curved tops.
     pub(crate) laying_remarks: Vec<String>,
     /// What a nozzle the first layer is too thin for lays on the bed.
     pub(crate) beds: crate::bed_slabs::Beds,
