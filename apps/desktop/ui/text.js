@@ -28,8 +28,12 @@
 // tool is open the outlines its lines are laid along are drawn
 // (TextLines.cpp `TextLinesModel::render`).
 //
-// Not here yet, and so not offered: the curve, the style list, inline
-// shapes, dragging the text over the surface and the 3D handles.
+// "Curve" bends the text along an arc, whose circle and middle are drawn
+// while the tool is open (GLGizmoEmboss.cpp `draw_curve`,
+// `render_bend_overlay`).
+//
+// Not here yet, and so not offered: the style list, inline shapes,
+// dragging the text over the surface and the 3D handles.
 (function (GL) {
   const M = GL.math;
 
@@ -41,10 +45,17 @@
   // The outlines a text is laid along (`TextLinesModel::init`'s grey).
   const LINES = [0.7, 0.7, 0.7, 0.85];
   const LINES_WIDTH = 4;
+  // The circle of a curved text (`render_bend_overlay`).
+  const ARC = [0, 0.59, 0.53, 1];
+  const ARC_WIDTH = 2;
+
+  // Where a curve starts, and how large its circle may be, in mm.
+  const CURVE = { angle: 120, radius: 20, radii: [0.1, 10000] };
 
   const texter = {
     open: null,
     lines: null,
+    lastCurve: null,
     fonts: null,
     previews: new Map(),
 
@@ -192,24 +203,19 @@
 
     async askLines() {
       const o = this.open;
-      if (!o || !o.style.per_glyph || o.unknown !== null) { this.dropLines(); return; }
+      if (!o || !(o.style.per_glyph || o.style.curve) || o.unknown !== null) { this.dropLines(); return; }
       let found;
       try {
         found = await this.call('text_lines', { object: o.object, part: o.part, copy: o.copy });
       } catch {
         // Only a drawing: the text itself says what is wrong with it.
-        found = { lines: [] };
+        found = { lines: [], curve: null };
       }
       if (this.open !== o) return;
       this.dropLines();
-      const ends = [];
-      for (const line of found.lines) {
-        for (let at = 0; at < line.length; at += 3) {
-          const next = (at + 3) % line.length;
-          ends.push(line[at], line[at + 1], line[at + 2], line[next], line[next + 1], line[next + 2]);
-        }
-      }
-      if (ends.length) this.lines = this.stage.renderer.lines(ends);
+      o.arc = found.curve;
+      this.arcNotes();
+      if (found.lines.length) this.lines = this.stage.renderer.lines(found.lines);
       this.stage.frame();
     },
 
@@ -224,7 +230,8 @@
       if (!this.lines || !this.open) return;
       const { renderer } = this.stage;
       renderer.blend(true);
-      renderer.drawLines(this.lines, M.multiply(frame.projection, frame.view), LINES, LINES_WIDTH);
+      const curved = Boolean(this.open.style.curve);
+      renderer.drawLines(this.lines, M.multiply(frame.projection, frame.view), curved ? ARC : LINES, curved ? ARC_WIDTH : LINES_WIDTH);
       renderer.blend(false);
     },
 
@@ -548,6 +555,9 @@
       const surface = el('input', { type: 'checkbox', checked: Boolean(s.use_surface), disabled: locked || (!s.use_surface && o.onlyPart) });
       surface.addEventListener('change', () => {
         s.use_surface = surface.checked;
+        // A curved text goes letter by letter on the surface unless told
+        // not to, and never without it.
+        if (s.curve) s.per_glyph = s.use_surface;
         if (s.use_surface) { s.distance = null; o.touched.distance = false; }
         this.changed(true);
       });
@@ -555,9 +565,12 @@
       // "Per glyph": every letter on the object by itself. Not for an
       // object's only printed part, unless it is on already
       // (`can_use_per_glyph`).
-      const glyph = el('input', { type: 'checkbox', checked: Boolean(s.per_glyph), disabled: locked || (!s.per_glyph && o.onlyPart) });
+      const noGlyph = o.onlyPart || (s.curve && !s.use_surface);
+      const glyph = el('input', { type: 'checkbox', checked: Boolean(s.per_glyph), disabled: locked || (!s.per_glyph && noGlyph) });
       glyph.addEventListener('change', () => { s.per_glyph = glyph.checked; this.changed(true); });
-      const glyphTip = s.per_glyph ? t('Set global orientation for whole text.') : t('Set position and orientation per glyph.');
+      let glyphTip = s.per_glyph ? t('Set global orientation for whole text.') : t('Set position and orientation per glyph.');
+      if (s.curve && s.use_surface) glyphTip = t('Curved text: place and orient every letter on the surface along the arc (the same as Projection: Per letter in the Curve section).');
+      else if (s.curve) glyphTip = t('Curved text is placed letter by letter only on the surface. Turn on "Use surface" first.');
       const glyphLabel = el('label', { className: 'edit-check', title: glyphTip }, glyph, ` ${t('Per glyph')}`);
       advanced.append(el('div', { className: 'text-checks' }, surfaceLabel, glyphLabel));
       // "Alignment": three across, three down.
@@ -624,6 +637,7 @@
       faceCamera.addEventListener('click', () => this.faceCamera());
       advanced.append(el('div', { className: 'text-checks' }, keepLabel, faceCamera));
       rows.push(advanced);
+      rows.push(this.curve(locked));
       // "Operation": not for an object of one text (`is_the_only_one_part`).
       if (!o.onlyPart || o.kind !== 'part') {
         const kinds = el('div', { className: 'joined segmented text-kinds' });
@@ -645,6 +659,124 @@
       } else {
         node.replaceChildren(...rows);
       }
+    },
+
+    // "Curve" (`draw_curve`).
+    curve(locked) {
+      const { el } = this.host;
+      const o = this.open;
+      const s = o.style;
+      const node = el('details', { className: 'text-advanced', open: Boolean(this.curveOpen) && !locked });
+      node.addEventListener('toggle', () => { this.curveOpen = node.open; });
+      node.append(el('summary', { textContent: t('Curve') }));
+      const on = el('input', { type: 'checkbox', checked: Boolean(s.curve), disabled: locked || Boolean(o.notYet) });
+      on.addEventListener('change', () => this.setCurve(on.checked));
+      node.append(el('label', { className: 'edit-check', title: t('Bend the text along a circular arc. With "Use surface" the letters follow the arc on the surface.') }, on, ` ${t('Curve text')}`));
+      this.arcNode = null;
+      if (!s.curve) return node;
+      const c = s.curve;
+      const either = (label, choices) => {
+        const group = el('div', { className: 'joined segmented' });
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', label);
+        for (const [name, tip, chosen, choose] of choices) {
+          const button = el('button', { type: 'button', textContent: name, title: tip, disabled: locked });
+          button.setAttribute('aria-pressed', String(chosen));
+          button.addEventListener('click', () => { if (!chosen) { choose(); this.changed(true); } });
+          group.append(button);
+        }
+        return this.row(label, [group]);
+      };
+      const byAngle = c.by === 'angle';
+      node.append(either(t('Define by'), [
+        // The other figure starts as what the arc has now.
+        [t('Angle'), t('Set the span of the text; the radius follows the text length.'), byAngle, () => {
+          c.by = 'angle';
+          c.amount = o.arc ? Math.min(Math.max(Math.round(o.arc.span), 1), 359) : CURVE.angle;
+        }],
+        [t('Radius'), t('Set the radius of the circle; the span follows the text length. Best for text along the edge of a disc.'), !byAngle, () => {
+          c.by = 'radius';
+          c.amount = (o.arc && Math.round(o.arc.radius * 10) / 10) || CURVE.radius;
+        }],
+      ]));
+      if (byAngle) node.append(this.slider(c, 'amount', t('Arc angle'), [0, 359], 1, '°', t('Span of the longest text line around the circle. 0 is straight text.'), locked));
+      else {
+        // A disc's radius is a figure to be typed as often as tried.
+        const typed = this.number(c, 'amount', 0.1, CURVE.radii, 'mm', locked);
+        typed.title = t("Radius of the circle through the text's middle line (the vertical alignment line).");
+        node.append(this.row(t('Radius'), [typed]));
+      }
+      this.arcNode = el('div', { className: 'text-arc' });
+      node.append(this.arcNode);
+      node.append(either(t('Side'), [
+        [t('Arch'), t('Text on the outside of the circle, reading clockwise over the top.'), !c.inside, () => { c.inside = false; }],
+        [t('Smile'), t('Text on the inside of the circle, reading along the bottom.'), c.inside, () => { c.inside = true; }],
+      ]));
+      node.append(either(t('Letters'), [
+        [t('Bent'), t('Letters follow the arc and become slightly wedge-shaped.'), !c.rigid, () => { c.rigid = false; }],
+        [t('Rigid'), t('Letters keep their shape; each one is only turned to follow the arc.'), c.rigid, () => { c.rigid = true; }],
+      ]));
+      if (s.use_surface && !o.onlyPart) {
+        node.append(either(t('Projection'), [
+          [t('Per letter'), t('Every letter is placed on the surface along the arc and projected along the local surface normal. Letters keep their shape all the way round, also past the edge seen from the text.'), Boolean(s.per_glyph), () => { s.per_glyph = true; }],
+          [t('Parallel'), t('The arc is laid out in the text plane and the whole text is projected onto the surface in one direction. Letters stretch where the surface gets steep.'), !s.per_glyph, () => { s.per_glyph = false; }],
+        ]));
+      }
+      const centre = el('button', { type: 'button', textContent: t('Centre arc on object'), disabled: locked || o.onlyPart });
+      centre.title = o.onlyPart ? t('The text is an object of its own, so there is nothing to centre it on.') : t('Move the text so the centre of its arc lies on the centre of the round face under the text, or of the object.');
+      centre.addEventListener('click', () => this.centreArc());
+      node.append(centre);
+      this.arcNotes();
+      return node;
+    },
+
+    // What the arc came to, and what held it back.
+    arcNotes() {
+      const o = this.open;
+      if (!this.arcNode || !o || !o.style.curve) return;
+      const { el } = this.host;
+      const notes = [];
+      const say = (text, warn = false) => notes.push(el('p', { className: warn ? 'quiet text-held' : 'quiet', textContent: text }));
+      const { arc } = o;
+      if (arc) {
+        if (o.style.curve.by === 'angle') say(fmt(t('Radius: %1% mm'), round(arc.radius, 1)));
+        else say(fmt(t('Span: %1% °'), Math.round(arc.span)));
+        if (arc.too_long) say(fmt(t('Text is too long for this radius; the minimum is %1% mm.'), round(arc.radius, 1)), true);
+        if (arc.too_tall) say(t('The text is too tall for a tighter curve; the curve was limited.'), true);
+        if (arc.surface) {
+          say(fmt(t('On the surface: radius %1% mm, span %2% °'), round(arc.surface.radius, 1), Math.round(arc.surface.span)));
+          if (arc.surface.limited) say(t('The surface has no arc of that size; the curve was limited.'), true);
+        }
+      }
+      this.arcNode.replaceChildren(...notes);
+    },
+
+    // Turned on, the session finds what is round under the text and starts
+    // with it; what it chose is read back.
+    async setCurve(on) {
+      const o = this.open;
+      if (!o) return;
+      if (!on) {
+        // Kept for when it is turned on again.
+        this.lastCurve = o.style.curve;
+        o.style.curve = null;
+        o.arc = null;
+        this.changed(true);
+        return;
+      }
+      o.style.curve = this.lastCurve || null;
+      this.curveOpen = true;
+      await this.flush({ curve_on: true });
+      if (this.open === o && !o.error) this.reread();
+    },
+
+    // Its own step of the history, as every move is.
+    async centreArc() {
+      const o = this.open;
+      if (!o || o.unknown !== null) return;
+      o.merge = false;
+      await this.flush({ curve_center: true });
+      if (this.open === o && !o.error) this.reread();
     },
 
     row(label, controls) {

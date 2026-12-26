@@ -138,10 +138,10 @@ pub use conflicts::Conflict;
 pub use edge_3mf::plate_gcodes;
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
-    CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
-    LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, PreciseSeam, RecipeDrawn,
-    RecipeGroove, RecipeKind, RecipeSheet, TextConfiguration, TextVolume, TextureLayer, Textures,
-    gcode_md5,
+    CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, EmbossBend, InsidePreset,
+    InsideUnread, LayerRange, Layout, MeshStat, PaintKind, PartKind, Pictures, PreciseSeam,
+    RecipeDrawn, RecipeGroove, RecipeKind, RecipeSheet, TextConfiguration, TextVolume,
+    TextureLayer, Textures, gcode_md5,
 };
 pub use edge_3mf::{DescriptorType, EmbossShape, HorizontalAlign, VerticalAlign, g17};
 pub use edge_gcode::{PlannedSeam, Seam};

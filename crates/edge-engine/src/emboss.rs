@@ -32,17 +32,20 @@
 //!
 //! Text that follows the surface ("Use surface", CutSurface.cpp) is made
 //! in `emboss_surface.rs`, text placed letter by letter ("Per glyph") in
-//! `emboss_glyphs.rs`; SVG drawings, raised and placed the same way, in
-//! `emboss_svg.rs`.
+//! `emboss_glyphs.rs`, curved text letter by letter on a surface in
+//! `emboss_bend.rs` (curved text otherwise is the flat text with its
+//! outlines bent, `edge_text::bend`); SVG drawings, raised and placed the
+//! same way, in `emboss_svg.rs`.
 //!
-//! Not here yet, each refused in words rather than made otherwise: curved
-//! text (EmbossBend.cpp), and inline shapes. A text read with one of them keeps its mesh and
+//! Not here yet, refused in words rather than made otherwise: inline
+//! shapes. A text read with one of them keeps its mesh and
 //! description as the file had them, until those options are taken off.
 
 use std::sync::Arc;
 
 use edge_3mf::{
-    EmbossShape, HorizontalAlign, Part, SvgVolume, TextConfiguration, TextVolume, VerticalAlign,
+    EmbossBend, EmbossShape, HorizontalAlign, Part, SvgVolume, TextConfiguration, TextVolume,
+    VerticalAlign,
 };
 use edge_geom::Coord;
 use edge_mesh::{Mesh, Transform, primitives::FlatRegion};
@@ -51,13 +54,19 @@ use edge_text::Font;
 use super::{Bed, Model, PartKind, Shape, fresh, refused};
 use crate::Failure;
 
+#[path = "emboss_bend.rs"]
+mod bend;
 #[path = "emboss_glyphs.rs"]
 mod glyphs;
+#[path = "emboss_round.rs"]
+mod round;
 #[path = "emboss_surface.rs"]
 mod surface;
 #[path = "emboss_svg.rs"]
 pub mod svg;
+pub use bend::{SurfaceArc, emboss_on_arc, surface_arc};
 pub use glyphs::{TextLine, emboss_per_glyph, line_centers};
+pub use round::Ground;
 pub use surface::{NO_SURFACE, Surface, SurfaceKey, emboss_on_surface, moved_in_frame};
 
 /// How far a text's solid reaches past its surface, in mm (EmbossJob.cpp
@@ -237,10 +246,8 @@ pub fn font_prop(config: &TextConfiguration) -> edge_text::FontProp {
 
 /// What of a description cannot be made here yet, in words; none when
 /// all of it can.
-pub fn not_yet(config: &TextConfiguration, shape: &EmbossShape) -> Option<&'static str> {
-    if shape.bend.is_some() {
-        Some("Curved text cannot be made here yet.")
-    } else if config.inline_shapes.is_some() {
+pub fn not_yet(config: &TextConfiguration) -> Option<&'static str> {
+    if config.inline_shapes.is_some() {
         Some("Text with inline shapes cannot be made here yet.")
     } else {
         None
@@ -253,12 +260,74 @@ pub fn text_shape(
     fonts: TextFonts<'_>,
     config: &TextConfiguration,
 ) -> Result<(Vec<edge_geom::ExPolygon>, f64, bool), Failure> {
+    bent_shape(fonts, config, None, false)
+}
+
+/// [`text_shape`] bent by `curve` first (`apply_bend`), on a surface with
+/// the coarser tolerance the reference takes there.
+fn bent_shape(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+    curve: Option<&EmbossBend>,
+    on_surface: bool,
+) -> Result<(Vec<edge_geom::ExPolygon>, f64, bool), Failure> {
+    let prop = font_prop(config);
+    let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
+    let mut letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
+    let scale = edge_text::shape_scale(fonts.font, &prop);
+    if let Some(bend) = bend::asked(curve)
+        && let Some(arc) = resolved(&letters, &bend, scale, on_surface)
+    {
+        bend.apply(&mut letters, &arc);
+    }
+    let shapes: Vec<_> = letters.into_iter().map(|letter| letter.shape).collect();
+    let (shape, healed) = edge_text::union_with_delta(&shapes, UNION_DELTA, UNION_MAX_HEAL)
+        .map_err(|e| e.to_string())?;
+    Ok((shape, scale, healed))
+}
+
+fn resolved(
+    letters: &[edge_text::Laid],
+    bend: &edge_text::bend::Bend,
+    scale: f64,
+    on_surface: bool,
+) -> Option<edge_text::bend::Arc> {
+    let tolerance = if on_surface {
+        edge_text::bend::SURFACE_TOLERANCE_MM
+    } else {
+        edge_text::bend::TOLERANCE_MM
+    };
+    bend.resolve(&edge_text::bend::measure(letters)?, scale, tolerance)
+}
+
+/// The arc `curve` comes to for this text in its own plane, none for one
+/// that bends nothing (`calc_bend_result`).
+pub fn text_arc(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+    curve: &EmbossBend,
+) -> Result<Option<edge_text::bend::Arc>, Failure> {
+    let Some(bend) = bend::asked(Some(curve)) else {
+        return Ok(None);
+    };
     let prop = font_prop(config);
     let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
     let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
-    let (shape, healed) = edge_text::union_with_delta(&letters, UNION_DELTA, UNION_MAX_HEAL)
-        .map_err(|e| e.to_string())?;
-    Ok((shape, edge_text::shape_scale(fonts.font, &prop), healed))
+    let scale = edge_text::shape_scale(fonts.font, &prop);
+    Ok(resolved(&letters, &bend, scale, false))
+}
+
+/// How far the letters of a text reach over and under the line through its
+/// origin, lowest first, in mm; none for one that shows nothing.
+pub fn text_reach(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+) -> Result<Option<[f64; 2]>, Failure> {
+    let prop = font_prop(config);
+    let mut setter = edge_text::Typesetter::new(fonts.font, fonts.fallback, prop);
+    let letters = setter.letters(&config.text).map_err(|e| e.to_string())?;
+    let scale = edge_text::shape_scale(fonts.font, &prop);
+    Ok(edge_text::bend::measure(&letters).map(|text| [text.low * scale, text.high * scale]))
 }
 
 /// Refuses a text that nothing can be made of.
@@ -285,18 +354,37 @@ pub fn emboss(
     depth: f64,
     kind: PartKind,
 ) -> Result<NewEmboss, Failure> {
+    emboss_bent(fonts, config, None, depth, kind, None)
+}
+
+/// [`emboss`] and [`emboss_on_surface`] with the text bent by `curve`: the
+/// outlines are bent in the text's plane and then raised, or projected onto
+/// the surface along the text's own Z ("Parallel").
+pub fn emboss_bent(
+    fonts: TextFonts<'_>,
+    config: &TextConfiguration,
+    curve: Option<&EmbossBend>,
+    depth: f64,
+    kind: PartKind,
+    surface: Option<&Surface>,
+) -> Result<NewEmboss, Failure> {
     check_text(config, depth)?;
-    let (shape, scale, healed) = text_shape(fonts, config)?;
+    let (shape, scale, healed) = bent_shape(fonts, config, curve, surface.is_some())?;
     if shape.is_empty() {
         return Err(refused("Font doesn't have any shape for given text."));
     }
-    let mesh = raise(&shape, scale, depth, kind)?;
+    let mesh = match surface {
+        Some(surface) => surface::raise_on_surface(&shape, scale, depth, kind, surface)?,
+        None => raise(&shape, scale, depth, kind)?,
+    };
     let volume = TextVolume {
         text: config.clone(),
         shape: EmbossShape {
             scale,
             unhealed: !healed,
             depth,
+            use_surface: surface.is_some(),
+            bend: curve.copied(),
             ..EmbossShape::default()
         },
     };

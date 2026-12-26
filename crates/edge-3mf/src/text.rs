@@ -139,8 +139,7 @@ impl Default for TextConfiguration {
     }
 }
 
-/// `EmbossBend`: text bent along an arc, kept as read (the bend itself is
-/// not made here).
+/// `EmbossBend`: text bent along an arc.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EmbossBend {
     /// The arc's span in degrees (`bend_angle`), or its radius in mm

@@ -1686,6 +1686,39 @@ The head contact check still runs on every slice and stops the export when it fi
 This is asked once for this printer preset and these values; changing a value asks again.	GUI/Plater.cpp:31230
 Curved tops on an unverified print head	GUI/Plater.cpp:31231
 I understand the risk, continue	GUI/Plater.cpp:31232
+# The curve of a text (text.js).
+Arc angle	GUI/Gizmos/GLGizmoEmboss.cpp:4880
+Arch	GUI/Gizmos/GLGizmoEmboss.cpp:4076
+Bend the text along a circular arc. With "Use surface" the letters follow the arc on the surface.	GUI/Gizmos/GLGizmoEmboss.cpp:3972
+Bent	GUI/Gizmos/GLGizmoEmboss.cpp:4098
+Centre arc on object	GUI/Gizmos/GLGizmoEmboss.cpp:3695
+Curve text	GUI/Gizmos/GLGizmoEmboss.cpp:4049
+Curved text is placed letter by letter only on the surface. Turn on "Use surface" first.	GUI/Gizmos/GLGizmoEmboss.cpp:3066
+Curved text: place and orient every letter on the surface along the arc (the same as Projection: Per letter in the Curve section).	GUI/Gizmos/GLGizmoEmboss.cpp:3104
+Define by	GUI/Gizmos/GLGizmoEmboss.cpp:4878
+Every letter is placed on the surface along the arc and projected along the local surface normal. Letters keep their shape all the way round, also past the edge seen from the text.	GUI/Gizmos/GLGizmoEmboss.cpp:4128
+Letters	GUI/Gizmos/GLGizmoEmboss.cpp:4886
+Letters follow the arc and become slightly wedge-shaped.	GUI/Gizmos/GLGizmoEmboss.cpp:4104
+Letters keep their shape; each one is only turned to follow the arc.	GUI/Gizmos/GLGizmoEmboss.cpp:4113
+Move the text so the centre of its arc lies on the centre of the round face under the text, or of the object.	GUI/Gizmos/GLGizmoEmboss.cpp:4164
+On the surface: radius %1% mm, span %2% °	GUI/Gizmos/GLGizmoEmboss.cpp:4150
+Per letter	GUI/Gizmos/GLGizmoEmboss.cpp:4122
+Radius of the circle through the text's middle line (the vertical alignment line).	GUI/Gizmos/GLGizmoEmboss.cpp:4037
+Radius: %1% mm	GUI/Gizmos/GLGizmoEmboss.cpp:4061
+Rigid	GUI/Gizmos/GLGizmoEmboss.cpp:4107
+Set the radius of the circle; the span follows the text length. Best for text along the edge of a disc.	GUI/Gizmos/GLGizmoEmboss.cpp:4013
+Set the span of the text; the radius follows the text length.	GUI/Gizmos/GLGizmoEmboss.cpp:4000
+Side	GUI/Gizmos/GLGizmoEmboss.cpp:4884
+Smile	GUI/Gizmos/GLGizmoEmboss.cpp:4085
+Span of the longest text line around the circle. 0 is straight text.	GUI/Gizmos/GLGizmoEmboss.cpp:4025
+Span: %1% °	GUI/Gizmos/GLGizmoEmboss.cpp:4062
+Text is too long for this radius; the minimum is %1% mm.	GUI/Gizmos/GLGizmoEmboss.cpp:4067
+Text on the inside of the circle, reading along the bottom.	GUI/Gizmos/GLGizmoEmboss.cpp:4091
+Text on the outside of the circle, reading clockwise over the top.	GUI/Gizmos/GLGizmoEmboss.cpp:4082
+The arc is laid out in the text plane and the whole text is projected onto the surface in one direction. Letters stretch where the surface gets steep.	GUI/Gizmos/GLGizmoEmboss.cpp:4140
+The surface has no arc of that size; the curve was limited.	GUI/Gizmos/GLGizmoEmboss.cpp:4153
+The text is an object of its own, so there is nothing to centre it on.	GUI/Gizmos/GLGizmoEmboss.cpp:4163
+The text is too tall for a tighter curve; the curve was limited.	GUI/Gizmos/GLGizmoEmboss.cpp:4070
 
 [own]
 # This app's own words on the static page, with no counterpart in the

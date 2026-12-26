@@ -68,7 +68,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use edge_3mf::{EmbossShape, PartKind, TextConfiguration, TextVolume};
+use edge_3mf::{PartKind, TextConfiguration};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled};
 use edge_mesh::boolean::{Op, Solid};
 use edge_mesh::raycast::Tree;
@@ -76,10 +76,7 @@ use edge_mesh::{Mesh, Transform};
 use rustc_hash::FxHashMap;
 
 use super::super::{Model, refused};
-use super::{
-    Embossed, NewEmboss, SAFE_SURFACE_OFFSET, TextFonts, check_text, regions_mm, text_name,
-    text_shape,
-};
+use super::{NewEmboss, SAFE_SURFACE_OFFSET, TextFonts, emboss_bent, regions_mm};
 use crate::Failure;
 
 type Vec3 = [f64; 3];
@@ -195,6 +192,12 @@ impl Surface {
         self.within(half)
     }
 
+    /// All of it as a mesh: what curved text is set out on, whose letters
+    /// may look any way.
+    pub(super) fn whole(&self) -> Result<Mesh, Failure> {
+        (self.solid.mesh()).map_err(|e| refused(format!("{NO_SURFACE} ({e})")))
+    }
+
     /// The surface within `reach` mm of the text's plane through its X and
     /// Z either way along its Y, as a mesh: what letters that turn about
     /// the text's Y are cut from.
@@ -250,26 +253,7 @@ pub fn emboss_on_surface(
     kind: PartKind,
     surface: &Surface,
 ) -> Result<NewEmboss, Failure> {
-    check_text(config, depth)?;
-    let (shape, scale, healed) = text_shape(fonts, config)?;
-    if shape.is_empty() {
-        return Err(refused("Font doesn't have any shape for given text."));
-    }
-    let mesh = raise_on_surface(&shape, scale, depth, kind, surface)?;
-    Ok(NewEmboss {
-        name: text_name(&config.text),
-        volume: Embossed::Text(Arc::new(TextVolume {
-            text: config.clone(),
-            shape: EmbossShape {
-                scale,
-                unhealed: !healed,
-                depth,
-                use_surface: true,
-                ..EmbossShape::default()
-            },
-        })),
-        mesh,
-    })
+    emboss_bent(fonts, config, None, depth, kind, Some(surface))
 }
 
 /// A flat shape raised `depth` mm off `surface`, following it, for a part
