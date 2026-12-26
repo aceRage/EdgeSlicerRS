@@ -2751,6 +2751,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // does where it changes anything (PrintObjectSlice.cpp
         // `apply_fuzzy_skin_segmentation`).
         let mut fuzzy_regions = false;
+        // And in which objects.
+        let mut fuzzy_objects: Vec<Option<usize>> = Vec::new();
         for object in fuzzy_painted {
             let mut band = 0.0f64;
             let mut changes = false;
@@ -2790,6 +2792,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 fuzzy_regions = true;
                 painted_outlines.push(own);
                 as_cut.push(object.object);
+                fuzzy_objects.push(object.object);
             }
             fuzzy_paint.resize(planes.len(), Vec::new());
             for (all, own) in fuzzy_paint.iter_mut().zip(shares) {
@@ -4185,11 +4188,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // as the walls that are there reaches into thin places where they are
         // not, and the shell over a slope would be left open there. An object
         // of one region has none, whatever stands beside it, and with a shell
-        // for each share no object has. The first layers count as modelled,
+        // for each share no object has. Fuzzy skin painted on makes a region
+        // of its own as well, in the same filament. The first layers count as modelled,
         // not as shrunk against elephant foot (PrintObjectSlice.cpp gives
         // their `lslices` back): the layer above the shrunk ones would have a
         // solid ring over what they lost.
-        let by_object = !interfaces && used.len() > 1;
+        let by_object = !interfaces && (used.len() > 1 || !fuzzy_objects.is_empty());
         let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
         let mut walled = Vec::new();
         if by_object {
@@ -4218,7 +4222,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         depth: a.depth.max(b.depth),
                         spacing: a.spacing.min(b.spacing),
                     });
-                let Some(deepest) = deepest.filter(|_| slots.len() > 1) else {
+                let fuzzy = (fuzzy_objects.iter())
+                    .any(|of| of.is_none() || of.as_ref() == places.get(at) || places.len() < 2);
+                let Some(deepest) = deepest.filter(|_| slots.len() > 1 || fuzzy) else {
                     continue;
                 };
                 let islands: Vec<Vec<ExPolygon>> = match by.get_mut(at) {
@@ -4236,28 +4242,33 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 walled.push((slots, deepest, islands));
             }
         }
-        let inside_round = |mates: Option<&[usize]>| {
+        let inside_round = |inside_by: &[Vec<&[ExPolygon]>], mates: Option<&[usize]>| {
             let round: Vec<edge_infill::Walled<'_>> = (walled.iter())
                 .filter(|(slots, _, _)| {
-                    mates.is_none_or(|mates| slots.iter().any(|slot| mates.contains(slot)))
+                    mates.is_none_or(|mates| match mates.len() {
+                        // Alone in its object: painted fuzzy, or without a
+                        // set of its own.
+                        1 => slots.as_slice() == mates,
+                        _ => slots.iter().any(|slot| mates.contains(slot)),
+                    })
                 })
                 .map(|(_, walls, islands)| edge_infill::Walled {
                     walls: *walls,
                     islands,
                 })
                 .collect();
-            edge_infill::inside_walls(&inside_by, layers.len(), &round)
+            edge_infill::inside_walls(inside_by, layers.len(), &round)
         };
         let inside_all: std::collections::BTreeMap<&[usize], _> = if by_object {
             (mates_of.iter().map(Vec::as_slice))
                 .filter(|mates| mates.len() > 1)
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
-                .map(|mates| Ok((mates, inside_round(Some(mates))?)))
+                .map(|mates| Ok((mates, inside_round(&inside_by, Some(mates))?)))
                 .collect::<Result<_, edge_clip::ClipError>>()?
         } else {
             // Each share a shell of its own: no one set of walls round it all.
-            [(&[][..], inside_round(None)?)].into()
+            [(&[][..], inside_round(&inside_by, None)?)].into()
         };
         let mut anchored_by = Vec::with_capacity(used.len());
         let mut shelter: Vec<Vec<ExPolygon>> = vec![Vec::new(); layers.len()];
@@ -4321,14 +4332,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map(|index| share(filament, index))
                     .collect();
                 let mates = mates_of[filament].as_slice();
-                let own_inside = if mates.len() == 1 && used.len() > 1 {
+                let own_inside = if mates.len() == 1 && (used.len() > 1 || by_object) {
                     Some(
-                        edge_infill::inside_walls(
-                            std::slice::from_ref(inside_walls),
-                            layers.len(),
-                            &[],
-                        )
-                        .map_err(|e| e.to_string())?,
+                        inside_round(std::slice::from_ref(inside_walls), Some(mates))
+                            .map_err(|e| e.to_string())?,
                     )
                 } else {
                     None

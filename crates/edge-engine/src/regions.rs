@@ -5385,6 +5385,55 @@ pub(crate) mod tests {
         assert_eq!(solid(Vec::new()), [3]);
     }
 
+    /// Fuzzy skin painted on makes a region of its own of what it is on, in
+    /// the same filament too, and the object has the one set of walls round
+    /// it (PrintApply.cpp `fuzzy_skin_painted_regions`). Its neighbour in
+    /// the same settings has not.
+    #[test]
+    fn fuzzy_skin_painted_on_counts_as_a_region_of_its_own() {
+        let plate = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "bottom_shell_layers": "3", "bottom_shell_thickness": "0",
+            "elefant_foot_compensation": "0.6", "elefant_foot_compensation_layers": "3",
+            "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
+        };
+        // Whether the layer above the shrunk ones has solid fill, in the
+        // first cube and in the second.
+        let solid = |fuzzy: bool| -> [bool; 2] {
+            let mut loaded = loaded_two(&cube, &[], &[], Vec::new(), Vec::new());
+            for (at, body) in loaded.bodies.iter_mut().enumerate() {
+                body.object = Some(at);
+            }
+            if fuzzy {
+                let side = [[25.0, 0.0, 4.0], [25.0, 10.0, 4.0], [25.0, 5.0, 9.0]];
+                loaded.fuzzy_painted.push(edge_3mf::Painted {
+                    name: "cube".into(),
+                    object: Some(1),
+                    negative: None,
+                    facets: vec![edge_3mf::Facet {
+                        corners: side,
+                        filament: 1,
+                    }],
+                    parts: vec![cube(15.0)],
+                    painted_parts: Vec::new(),
+                    part_cuts: Vec::new(),
+                    negative_cut: None,
+                });
+            }
+            let sliced = laid(loaded, plate);
+            [false, true].map(|second| {
+                (sliced.fills_by.iter())
+                    .flat_map(|fills| &fills[3])
+                    .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                    .flat_map(|path| &path.points)
+                    .any(|point| (edge_geom::unscaled(point.x) > 12.5) == second)
+            })
+        };
+        assert_eq!(solid(false), [true, true]);
+        assert_eq!(solid(true), [true, false]);
+    }
+
     /// An enforcer is each object's own and is not cut to its part: tree
     /// supports set their tips from the corners of what hangs over in it,
     /// and cutting it twice makes other corners.
