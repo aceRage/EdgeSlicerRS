@@ -10202,7 +10202,8 @@ impl Sliced {
     }
 
     /// The settings with the nozzle the grouping put each filament on, where
-    /// the process's values go by it (`process_extruder_values`): on an
+    /// the process's values go by it (`process_extruder_values`, or read by
+    /// tool and nozzle size, `edge_config::variants::reads_by_tool`): on an
     /// automatic map the project's own says nothing of this plate. With the
     /// flows of those nozzles, where they differ.
     fn with_settled_map<'a>(&self, settings: &'a Settings) -> Cow<'a, Settings> {
@@ -10210,7 +10211,8 @@ impl Sliced {
         if let Some(flows) = &self.flow_settings {
             settings.to_mut().overlay(flows);
         }
-        let split = settings.flag("process_extruder_values").ok().flatten() == Some(true);
+        let split = settings.flag("process_extruder_values").ok().flatten() == Some(true)
+            || edge_config::variants::reads_by_tool(&settings);
         match &self.plate_facts.nozzles {
             Some(map) if split => {
                 let extruders = map.extruders.iter().map(u32::to_string).collect();

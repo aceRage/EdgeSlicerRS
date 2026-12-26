@@ -240,7 +240,13 @@ fn project_flows(
 /// `count`, which is how many there are: no other entry reads anything new.
 /// Nothing here is noted as read: the list is not asked for,
 /// only set.
-fn set_entry(settings: &mut Settings, key: &str, index: usize, count: usize, value: &Value) {
+pub(crate) fn set_entry(
+    settings: &mut Settings,
+    key: &str,
+    index: usize,
+    count: usize,
+    value: &Value,
+) {
     let own = match value {
         Value::One(text) => text.clone(),
         Value::Many(texts) => texts.first().cloned().unwrap_or_default(),
@@ -828,6 +834,11 @@ fn prepare_at(
     // hand too, as the reference's command line normalizes the config
     // after taking its options (`crate::spiral`).
     crate::spiral::normalize(&mut settings)?;
+    // What a filament prints with on the nozzle it prints from, over what
+    // it was set to by hand too, as in the reference (`Print::apply`).
+    if !overrides.as_set {
+        remarks.extend(crate::nozzle_values::of_filaments(&mut settings));
+    }
     let wall_loops = overrides
         .wall_loops
         .filter(|_| !matches!(crate::spiral::on(&settings), Ok(true)));

@@ -429,3 +429,37 @@ fn a_packed_project_older_than_a_setting_keeps_its_one_entry_per_filament() {
     assert_eq!(texts(&project, "filament_max_print_speed"), ["120", "80"]);
     assert_eq!(texts(&project, "filament_bridge_speed"), ["25", "30"]);
 }
+
+#[test]
+fn a_nozzle_reads_the_place_that_fits_it_best() {
+    let mut process = Settings::from_json(
+        r#"{"print_extruder_id": ["0", "0", "0", "2"],
+            "print_extruder_variant": ["Direct Drive Standard", "Direct Drive Standard",
+                "Direct Drive High Flow", "Direct Drive E3D High Flow"],
+            "print_extruder_nozzle_diameter": ["0.4", "0.6", "0.4", "0.4"]}"#,
+    )
+    .unwrap();
+    assert!(reads_by_tool(&process));
+    let of = |process: &Settings, tool, size, mode| place_for(process, tool, size, mode);
+    assert_eq!(of(&process, 0, 0.4, "standard"), Some(0));
+    assert_eq!(of(&process, 0, 0.4, "high_flow"), Some(2));
+    assert_eq!(of(&process, 0, 0.6, "high_flow"), Some(1), "size over flow");
+    assert_eq!(of(&process, 1, 0.4, "standard"), Some(3), "tool over flow");
+    assert_eq!(of(&process, 1, 0.6, "standard"), Some(1));
+    assert_eq!(of(&process, 0, 0.8, "standard"), None);
+    // Without a size it takes the printer's asking for it.
+    process.insert(
+        "print_extruder_nozzle_diameter",
+        Value::Many(vec!["0".into()]),
+    );
+    assert!(!reads_by_tool(&process));
+    process.insert("tool_slot_model", Value::One("1".into()));
+    assert!(reads_by_tool(&process));
+    assert_eq!(of(&process, 1, 0.8, "standard"), Some(3));
+    // A filament's own settings with its nozzle's size alone.
+    process.insert("nozzle_diameter", Value::One("0.4".into()));
+    let numbers = || Value::Many(vec!["1".into(), "2".into(), "2".into()]);
+    process.insert("filament_diameter", numbers());
+    process.insert("filament_map", numbers());
+    assert_eq!([0, 1].map(|at| process_entry(&process, 4, at)), [0, 3]);
+}

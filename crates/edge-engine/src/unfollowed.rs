@@ -104,26 +104,8 @@ const SILENT: &[Silent] = &[
     // Tool changes.
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
-    // EdgeSlicer's per-nozzle processes and nozzle rack (NozzleProcess.cpp,
-    // ToolSlots.cpp); not in edge-config's lists of settings.
-    gate(
-        "nozzle_process_presets",
-        Blank,
-        &["nozzle_process_missing", "nozzle_process_edits"],
-    ),
-    gate(
-        "nozzle_slot_process_presets",
-        Blank,
-        &["nozzle_slot_process_missing"],
-    ),
-    silent("nozzle_region_values", Blank),
-    silent("process_nozzle_line_widths", Blank),
-    silent("line_width_nozzle_diameter", Blank),
-    silent("print_extruder_nozzle_diameter", Blank),
-    silent("nozzle_filament_tool", Blank),
-    silent("filament_nozzle_variants", Blank),
-    silent("tool_slot_model", Blank),
-    silent("support_filament_nozzle_mapping", Blank),
+    // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
+    // of settings.
     silent("extruder_rack_nozzle_diameter", Blank),
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
@@ -286,8 +268,6 @@ fn scripts_note(settings: &Settings) -> Option<String> {
 /// What `settings` ask for that nothing follows, for a print in
 /// `printing` filaments.
 pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
-    let by_nozzle = (settings.unnoted("nozzle_outer_wall_line_width"))
-        .is_some_and(|value| matches!(value, Value::Many(entries) if !entries.is_empty()));
     SILENT
         .iter()
         .filter(|silent| match silent.many {
@@ -298,17 +278,6 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
             silent.with.is_none_or(|(other, off)| {
                 (settings.unnoted(other)).is_some_and(|value| off.first_on(value).is_some())
             })
-        })
-        // Filled by `crate::nozzle_process` on nozzles of two sizes, and
-        // followed there.
-        .filter(|silent| !(by_nozzle && silent.key == "nozzle_region_values"))
-        // Followed, or said there, on any printer with several nozzles.
-        .filter(|silent| {
-            let several = || {
-                (settings.unnoted("nozzle_diameter"))
-                    .is_some_and(|value| matches!(value, Value::Many(sizes) if sizes.len() > 1))
-            };
-            silent.key != "nozzle_process_presets" || !several()
         })
         .filter_map(|silent| {
             let value = settings.unnoted(silent.key)?;
