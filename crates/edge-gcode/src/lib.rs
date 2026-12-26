@@ -51,7 +51,9 @@ mod print_mode;
 mod scarf;
 mod seam;
 mod seam_align;
+mod seam_pieces;
 mod seam_plan;
+mod seam_tree;
 mod settings;
 mod shared_pass;
 mod simplify;
@@ -7035,7 +7037,7 @@ impl Writer<'_> {
             WallOrder::OuterInner => false,
             WallOrder::InnerOuterInner => self.state.first_layer,
         };
-        let mut order = nested(own, &begun, self.state.position, outward);
+        let mut order = nested(own, &begun, self.state.position, outward, false);
         match wall_order {
             WallOrder::InnerOuter => {}
             WallOrder::OuterInner => order.reverse(),
@@ -10946,12 +10948,14 @@ fn lies_against(line: &ExtrusionPath, wall: &ExtrusionLoop) -> bool {
 /// Not as the reference, on purpose: it chains them the same way from the
 /// middle of the object, wherever the nozzle is, by the first point of
 /// each loop, which is not where it is begun (`traverse_loops`,
-/// `zero_point`).
+/// `zero_point`). `anew` does as it does, and takes the walls in every wall
+/// from `nozzle` again: the seams are planned in the reference's order.
 fn nested(
     walls: &[ExtrusionLoop],
     begun: &[Point2],
     nozzle: Option<Point2>,
     outward: bool,
+    anew: bool,
 ) -> Vec<usize> {
     let deepest = walls.iter().map(|wall| wall.depth).max().unwrap_or(0);
     let holds = |outer: usize, inner: usize| {
@@ -11005,6 +11009,9 @@ fn nested(
         children: Vec<Vec<usize>>,
         outward: bool,
         at: Option<Point2>,
+        /// Where every lot of walls side by side is gone to from, if not
+        /// from the last wall laid.
+        anew: Option<Point2>,
         out: Vec<usize>,
     }
     impl Visit<'_> {
@@ -11016,7 +11023,8 @@ fn nested(
             let ends: Vec<[Point2; 2]> = (side_by_side.iter())
                 .map(|&wall| [self.begun[wall]; 2])
                 .collect();
-            let mut order = edge_extrusion::chain(&ends, &|_| true, self.at);
+            let from = self.anew.or(self.at);
+            let mut order = edge_extrusion::chain(&ends, &|_| true, from);
             if !self.outward {
                 order.reverse();
             }
@@ -11044,6 +11052,7 @@ fn nested(
         children,
         outward,
         at: nozzle,
+        anew: nozzle.filter(|_| anew),
         out: Vec::with_capacity(walls.len()),
     };
     // Outlines last among those with nothing round them, so a hole's
@@ -11479,12 +11488,17 @@ fn fit_closed(
 /// goes by this: a wall laid another way after all is fitted when it is
 /// laid.
 fn wall_turned(s: &PrintSettings, wall: &ExtrusionLoop) -> bool {
-    let clockwise = match s.wall_direction {
+    wall.is_hole != laid_clockwise(s, wall)
+}
+
+/// Whether a wall is laid clockwise, a hole's like any other
+/// (PerimeterGenerator.cpp `reorient_perimeters`).
+fn laid_clockwise(s: &PrintSettings, wall: &ExtrusionLoop) -> bool {
+    match s.wall_direction {
         WallDirection::Auto => wall.clockwise,
         WallDirection::CounterClockwise => false,
         WallDirection::Clockwise => true,
-    };
-    wall.is_hole != clockwise
+    }
 }
 
 /// How far short of its start a wall stops: not at all along a resin well,

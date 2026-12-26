@@ -3,8 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use edge_clip::{ClipError, Join, difference, intersection, offset, offset2, opening, union_ex};
-use edge_geom::{Coord, ExPolygon};
+use edge_clip::{
+    ClipError, Join, difference, intersection, intersection_near, offset, offset2, opening,
+    union_ex, within,
+};
+use edge_geom::{Coord, ExPolygon, Point2};
 use rayon::prelude::*;
 
 use crate::Share;
@@ -111,25 +114,31 @@ fn narrow(area: &[ExPolygon], least: Least) -> Result<Vec<ExPolygon>, ClipError>
     let mut lost = Vec::new();
     for island in area {
         let short = island.area_mm2() < least.short;
-        let island = std::slice::from_ref(island);
-        let width = if short { least.narrow } else { least.width };
-        // A hair less than half a line, as an area just as wide as one is
-        // laid. What the hair leaves of such an area has to be over a two
-        // hundredth of the distance it was shrunk by, or it is dropped as
-        // too short an edge before it grows back.
-        let half = width / 2 - width / 400;
-        if half > 0 {
-            let fits = offset2(island, -half, half, Join::MITER)?;
-            let left = difference(island, &fits)?;
-            lost.extend(opening(&left, width / 8, Join::MITER)?);
-        }
+        lost.extend(narrow_in(std::slice::from_ref(island), least, short)?);
     }
     Ok(lost)
 }
 
+/// The same of one island, or of what is looked at of it: a `short` one or
+/// not.
+fn narrow_in(island: &[ExPolygon], least: Least, short: bool) -> Result<Vec<ExPolygon>, ClipError> {
+    let width = if short { least.narrow } else { least.width };
+    // A hair less than half a line, as an area just as wide as one is
+    // laid. What the hair leaves of such an area has to be over a two
+    // hundredth of the distance it was shrunk by, or it is dropped as
+    // too short an edge before it grows back.
+    let half = width / 2 - width / 400;
+    if half <= 0 {
+        return Ok(Vec::new());
+    }
+    let fits = offset2(island, -half, half, Join::MITER)?;
+    let left = difference(island, &fits)?;
+    opening(&left, width / 8, Join::MITER)
+}
+
 /// Whether an area that is bare in `bare` leaves most of `piece` laid.
 fn laid(piece: &ExPolygon, bare: &[ExPolygon]) -> Result<bool, ClipError> {
-    let left = intersection(std::slice::from_ref(piece), &round(piece, bare, 0))?;
+    let left = intersection_near(std::slice::from_ref(piece), &round(piece, bare, 0), TOUCH)?;
     let area: f64 = left.iter().map(ExPolygon::area_mm2).sum();
     Ok(area < piece.area_mm2() / 2.0)
 }
@@ -164,9 +173,9 @@ fn closed(
 /// Whether `piece`, part of `area`, is laid in lines of `least` with that and
 /// what of `others` no colour has taken.
 ///
-/// That is settled by the islands round it, so no more is looked at, unless
-/// one of them may go on into others and is a short one or not by that. The
-/// islands of `area` alone do not: they lie apart from each other.
+/// That is settled by what lies within some lines' width of it, so no more
+/// is looked at, but for how large an island is that may be a short one: as
+/// much of that as it takes to tell.
 fn lays(
     piece: &ExPolygon,
     area: &[ExPolygon],
@@ -174,61 +183,163 @@ fn lays(
     shares: &[Share],
     least: Least,
 ) -> Result<bool, ClipError> {
-    let reach = 4 * least.width;
-    let near = |area: &[ExPolygon]| round(piece, area, reach);
-    let all = if others.is_empty() {
-        union_ex(&near(area))?
-    } else {
-        let shares: Vec<Share> = (shares.iter())
-            .map(|(colour, own)| (*colour, near(own)))
-            .collect();
-        closed(&near(area), &near(others), &shares)?
+    let Some((from, to)) = piece.extents() else {
+        return Ok(true);
     };
-    let mut all = round(piece, &all, least.width);
-    let goes_on = |island: &ExPolygon| {
-        let (Some((from, to)), Some((low, high))) = (piece.extents(), island.extents()) else {
-            return false;
+    let corners = |margin: Coord| {
+        let low = Point2 {
+            x: from.x - margin,
+            y: from.y - margin,
         };
-        let far = reach - 4 * TOUCH;
-        (from.x - low.x).max(from.y - low.y) >= far || (high.x - to.x).max(high.y - to.y) >= far
+        let high = Point2 {
+            x: to.x + margin,
+            y: to.y + margin,
+        };
+        (low, high)
     };
-    if !others.is_empty()
-        && (all.iter()).any(|island| goes_on(island) && island.area_mm2() < least.short)
-    {
-        all = round(piece, &joined(area, others, shares)?, least.width);
+    let close = 8 * least.width;
+    let mut margin = close;
+    let islands = loop {
+        let (low, high) = corners(margin);
+        let near = |area: &[ExPolygon]| within(area, low, high);
+        let all = if others.is_empty() {
+            // Once more, though they are united: that takes away what is
+            // left between two that have only just met.
+            union_ex(&near(area)?)?
+        } else {
+            let shares: Vec<Share> = (shares.iter())
+                .map(|(colour, own)| Ok((*colour, near(own)?)))
+                .collect::<Result<_, ClipError>>()?;
+            closed(&near(area)?, &near(others)?, &shares)?
+        };
+        let all = round(piece, &all, least.width);
+        let goes_on = |island: &ExPolygon| {
+            island.extents().is_some_and(|(from, to)| {
+                let edge = 4 * TOUCH;
+                (from.x - low.x).min(from.y - low.y) <= edge
+                    || (high.x - to.x).min(high.y - to.y) <= edge
+            })
+        };
+        if (all.iter()).all(|island| island.area_mm2() >= least.short || !goes_on(island)) {
+            break all;
+        }
+        margin *= 2;
+    };
+    let (low, high) = corners(close);
+    let mut bare = Vec::new();
+    for island in islands {
+        let short = island.area_mm2() < least.short;
+        let island = if margin > close {
+            within(&[island], low, high)?
+        } else {
+            vec![island]
+        };
+        bare.extend(narrow_in(&island, least, short)?);
     }
-    laid(piece, &narrow(&all, least)?)
+    laid(piece, &bare)
 }
 
-/// Gives `piece` to the first colour in `shares` but `from`, the one with
+/// What each colour has while pieces change hands. Only the islands round a
+/// piece are united with it, or have it cut out of them, and all are put in
+/// order at the end.
+struct Hands<'a> {
+    shares: &'a mut Vec<Share>,
+    /// Those whose islands lie apart from each other, which they need not as
+    /// they are painted.
+    apart: Vec<bool>,
+    /// The others' islands united, once that is asked.
+    united: Vec<Option<Vec<ExPolygon>>>,
+}
+
+impl<'a> Hands<'a> {
+    fn new(shares: &'a mut Vec<Share>) -> Self {
+        let count = shares.len();
+        Self {
+            shares,
+            apart: vec![false; count],
+            united: vec![None; count],
+        }
+    }
+
+    /// What the colour at `at` has, with `piece`.
+    fn with(&mut self, at: usize, piece: &ExPolygon) -> Result<Vec<ExPolygon>, ClipError> {
+        let own = if self.apart[at] {
+            &self.shares[at].1
+        } else {
+            if self.united[at].is_none() {
+                self.united[at] = Some(union_ex(&self.shares[at].1)?);
+            }
+            self.united[at].as_ref().unwrap_or(&self.shares[at].1)
+        };
+        let (mut near, mut all): (Vec<_>, Vec<_>) =
+            (own.iter().cloned()).partition(|island| island.may_reach(piece, 0));
+        near.push(piece.clone());
+        all.extend(union_ex(&near)?);
+        Ok(all)
+    }
+
+    /// Gives the colour at `at` all of `area`.
+    fn set(&mut self, at: usize, area: Vec<ExPolygon>) {
+        self.shares[at].1 = area;
+        self.apart[at] = true;
+        self.united[at] = None;
+    }
+
+    /// Takes `piece` out of what `colour` has.
+    fn take(&mut self, colour: u8, piece: &ExPolygon) -> Result<(), ClipError> {
+        for at in 0..self.shares.len() {
+            if self.shares[at].0 != colour {
+                continue;
+            }
+            let own = std::mem::take(&mut self.shares[at].1);
+            let apart = self.apart[at];
+            let (near, mut all): (Vec<_>, Vec<_>) =
+                (own.into_iter()).partition(|island| !apart || island.may_reach(piece, 0));
+            all.extend(difference(&near, std::slice::from_ref(piece))?);
+            self.set(at, all);
+        }
+        Ok(())
+    }
+
+    /// Puts the islands of what changed hands in the order all are in.
+    fn settle(self) -> Result<(), ClipError> {
+        for ((_, own), apart) in self.shares.iter_mut().zip(&self.apart) {
+            if *apart {
+                *own = union_ex(own)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Gives `piece` to the first colour in `hands` but `from`, the one with
 /// the finest line first, that touches it and lays it. Whether one did.
 fn give(
     piece: &ExPolygon,
     from: u8,
-    shares: &mut [Share],
+    hands: &mut Hands<'_>,
     least: &BTreeMap<usize, Least>,
     beside: &dyn Fn(u8) -> Vec<ExPolygon>,
 ) -> Result<bool, ClipError> {
     let finer = |colour: u8| least.get(&usize::from(colour)).map_or(0, |of| of.width);
-    let mut order: Vec<usize> = (0..shares.len())
-        .filter(|at| shares[*at].0 > 0 && shares[*at].0 != from)
+    let mut order: Vec<usize> = (0..hands.shares.len())
+        .filter(|at| hands.shares[*at].0 > 0 && hands.shares[*at].0 != from)
         .collect();
-    order.sort_by_key(|at| (finer(shares[*at].0), shares[*at].0));
+    order.sort_by_key(|at| (finer(hands.shares[*at].0), hands.shares[*at].0));
     let grown = offset(std::slice::from_ref(piece), TOUCH, Join::MITER)?;
     for at in order {
-        let (colour, own) = &shares[at];
-        if intersection(&grown, &round(piece, own, 2 * TOUCH))?.is_empty() {
+        let (colour, own) = &hands.shares[at];
+        let colour = *colour;
+        if intersection_near(&grown, &round(piece, own, 2 * TOUCH), TOUCH)?.is_empty() {
             continue;
         }
-        let mut wider = own.clone();
-        wider.push(piece.clone());
-        let wider = union_ex(&wider)?;
-        if let Some(theirs) = least.get(&usize::from(*colour))
-            && !lays(piece, &wider, &beside(*colour), shares, *theirs)?
+        let wider = hands.with(at, piece)?;
+        if let Some(theirs) = least.get(&usize::from(colour))
+            && !lays(piece, &wider, &beside(colour), hands.shares, *theirs)?
         {
             continue;
         }
-        shares[at].1 = wider;
+        hands.set(at, wider);
         return Ok(true);
     }
     Ok(false)
@@ -292,14 +403,6 @@ fn beside_own(
     Ok(bare)
 }
 
-/// Takes `piece` out of what `colour` has.
-fn take(colour: u8, piece: &ExPolygon, shares: &mut [Share]) -> Result<(), ClipError> {
-    for (_, own) in shares.iter_mut().filter(|(of, _)| *of == colour) {
-        *own = difference(own, std::slice::from_ref(piece))?;
-    }
-    Ok(())
-}
-
 fn layer(
     outline: &[ExPolygon],
     shares: &mut Vec<Share>,
@@ -321,13 +424,14 @@ fn layer(
         }
     }
     let mut changed = false;
+    let mut hands = Hands::new(shares);
     let mut left = Vec::new();
     if !taken.is_empty() {
         // What the part's own walls would still leave bare with all of it.
-        let bare = beside_own(outline, shares, &taken, least)?;
+        let bare = beside_own(outline, hands.shares, &taken, least)?;
         for (colour, piece) in taken {
-            if laid(&piece, &bare)? || give(&piece, colour, shares, least, beside)? {
-                take(colour, &piece, shares)?;
+            if laid(&piece, &bare)? || give(&piece, colour, &mut hands, least, beside)? {
+                hands.take(colour, &piece)?;
                 changed = true;
             } else {
                 left.push((colour, piece));
@@ -343,25 +447,26 @@ fn layer(
     });
     if !left.is_empty() {
         let bare = match theirs {
-            Some(theirs) => narrow(&own(outline, shares, &left)?, *theirs)?,
+            Some(theirs) => narrow(&own(outline, hands.shares, &left)?, *theirs)?,
             None => Vec::new(),
         };
         for (colour, piece) in left {
             if laid(&piece, &bare)? {
-                take(colour, &piece, shares)?;
+                hands.take(colour, &piece)?;
                 changed = true;
             }
         }
     }
     if let Some(theirs) = least.get(&0)
-        && shares.iter().any(|(colour, _)| *colour > 0)
+        && hands.shares.iter().any(|(colour, _)| *colour > 0)
     {
-        for piece in narrow(&own(outline, shares, &[])?, *theirs)? {
-            if !as_it_is(&piece, shares, least, beside)? {
-                changed |= give(&piece, 0, shares, least, beside)?;
+        for piece in narrow(&own(outline, hands.shares, &[])?, *theirs)? {
+            if !as_it_is(&piece, hands.shares, least, beside)? {
+                changed |= give(&piece, 0, &mut hands, least, beside)?;
             }
         }
     }
+    hands.settle()?;
     shares.retain(|(_, own)| !own.is_empty());
     Ok(changed)
 }
@@ -618,5 +723,54 @@ mod tests {
             assert_eq!(lays(&piece, &area, &others, &[], least).unwrap(), want);
         }
         assert_eq!(round(&piece, &far, least.width), []);
+    }
+
+    #[test]
+    fn a_short_island_is_told_from_the_end_of_a_long_one() {
+        // A strip 0.4 mm wide, where a line of 0.42 does not fit and a thin
+        // one of 0.378 does, which only an island of under 7.8 mm² gets.
+        let least = Least {
+            width: scaled(0.42),
+            narrow: scaled(0.378),
+            short: 7.8,
+        };
+        let strip = |length: f64| {
+            let points = [(0.0, 0.0), (length, 0.0), (length, 0.4), (0.0, 0.4)]
+                .map(|(x, y)| Point2::from_mm(x, y))
+                .to_vec();
+            ExPolygon {
+                contour: Polygon { points },
+                holes: Vec::new(),
+            }
+        };
+        let piece = strip(1.0);
+        let laid = |all: ExPolygon| lays(&piece, &[all], &[], &[], least).unwrap();
+        assert!(laid(strip(3.0)));
+        // 7.6 and 8 mm², both far longer than what is looked at first.
+        assert!(laid(strip(19.0)));
+        assert!(!laid(strip(20.0)));
+    }
+
+    #[test]
+    fn what_changes_hands_piece_by_piece_is_what_it_is_all_at_once() {
+        // Two that overlap, as they may be painted, and one by itself.
+        let painted = vec![block(0.0, 2.0), block(1.0, 3.0), block(8.0, 9.0)];
+        let mut shares = vec![(1, painted.clone()), (2, vec![block(4.0, 6.0)])];
+        let mut hands = Hands::new(&mut shares);
+        for piece in [block(3.0, 3.5), block(9.0, 9.5)] {
+            let wider = hands.with(0, &piece).unwrap();
+            hands.set(0, wider);
+        }
+        hands.take(2, &block(4.5, 5.0)).unwrap();
+        hands.take(1, &block(8.5, 9.25)).unwrap();
+        hands.settle().unwrap();
+        let mut all = painted;
+        all.extend([block(3.0, 3.5), block(9.0, 9.5)]);
+        let first = difference(&union_ex(&all).unwrap(), &[block(8.5, 9.25)]).unwrap();
+        let first = union_ex(&first).unwrap();
+        let second = difference(&[block(4.0, 6.0)], &[block(4.5, 5.0)]).unwrap();
+        let second = union_ex(&second).unwrap();
+        assert_eq!((first.len(), second.len()), (3, 2));
+        assert_eq!(shares, [(1, first), (2, second)]);
     }
 }
