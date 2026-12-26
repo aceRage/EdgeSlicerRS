@@ -724,6 +724,11 @@ Working:
   taken for flat by its first and last triangle, and by their order in
   the file a block could lose a corner, and up to half of a part was
   missing.)
+  Where such blocks meet at their corners round an empty place, closing
+  gaps makes one outline of them and that place its hole; the clipping
+  library may put the hole beside the outline, and by the way it runs it is
+  still told for one (ClipperUtils.cpp `c2_attach_stray_holes`; until
+  2026-12-25 the empty place was printed).
 - Thin walls (`detect_thin_wall`, classic walls): a part too thin for a
   wall down each side gets one line down its middle, as wide as the
   part, laid as an outer wall; a fuzzy skin on the outer wall is on it

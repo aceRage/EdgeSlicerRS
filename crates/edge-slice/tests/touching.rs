@@ -139,3 +139,32 @@ fn shells_that_touch_lose_nothing() {
         }
     }
 }
+
+/// Closing gaps joins blocks that touch at a corner, and what they leave
+/// empty between them stays so.
+#[test]
+fn closing_gaps_fills_nothing_between_shells() {
+    for (name, blocks) in shapes() {
+        let mesh = one_mesh(&blocks, 1);
+        let body = Body {
+            solid: &mesh,
+            negative: None,
+            filament: 1,
+            cut: None,
+        };
+        for layer in slice_regions(&[body], &[0.1, 2.9], edge_geom::scaled(0.049)).unwrap() {
+            for region in &layer.regions {
+                let contour = region.contour.signed_area_mm2();
+                assert!(contour > 0.0, "{name}: an outline of {contour} mm²");
+                for hole in &region.holes {
+                    let hole = hole.signed_area_mm2();
+                    assert!(hole < 0.0, "{name}: a hole of {hole} mm²");
+                }
+            }
+            let is: f64 = layer.regions.iter().map(|r| r.area_mm2()).sum();
+            let due = covered(&blocks, layer.z);
+            // The corners between two blocks are filled a hair.
+            assert!((is - due).abs() < 0.1, "{name}: {is} of {due}");
+        }
+    }
+}
