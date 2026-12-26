@@ -36,6 +36,7 @@ pub mod drawn;
 mod empty_layers;
 mod excluded;
 pub mod export;
+mod far_apart;
 mod features;
 pub mod flexi;
 pub mod flush;
@@ -158,6 +159,7 @@ pub use edge_support::Hanging;
 /// ([`Model::bake`]): how, and what comes of it.
 pub use edge_support::{BAKED_GAP, BAKED_WEB_INTO, BAKED_WIDE, Bake, Baking, Beside, RIB_GAP};
 pub use empty_layers::EmptyLayers;
+pub use far_apart::{FarApart, far_apart};
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use gcode_pictures::{Drawing, PictureFormat, PictureWanted, pictures_wanted, with_pictures};
 pub use gltf::is_gltf;

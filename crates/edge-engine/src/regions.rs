@@ -909,8 +909,10 @@ pub(crate) struct Regions {
     /// nozzle's process into a region and puts the object's and part's
     /// values back over it (PrintObject.cpp `region_config_from_model_volume`).
     nozzle: Vec<BTreeMap<String, String>>,
-    /// Which objects have something in each region.
-    homes: BTreeMap<usize, BTreeSet<Whose>>,
+    /// Which objects have something in each region, and in which of their
+    /// height ranges: 0 for the layers outside every one, and from 1 for
+    /// those of each.
+    homes: BTreeMap<usize, BTreeSet<(Whose, usize)>>,
     /// The regions something of a painted part is in, each with the object
     /// that part is of: from those alone its paint takes
     /// ([`Self::takes_paint`]).
@@ -1382,7 +1384,19 @@ impl Regions {
         let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
         match (object, self.homes.get(&key).cloned()) {
             // Another object in the same region is not painted for that.
-            (Some(_), _) => self.met(made, object),
+            (Some(object), homes) => {
+                let of = Whose::Own(object);
+                let ranges: BTreeSet<usize> = (homes.into_iter().flatten())
+                    .filter(|(home, _)| *home == of || *home == Whose::Plain(None))
+                    .map(|(_, range)| range)
+                    .collect();
+                if ranges.is_empty() {
+                    self.met(made, of);
+                }
+                for range in ranges {
+                    self.met_in(made, of, range);
+                }
+            }
             (None, Some(homes)) => self.homes.entry(made).or_default().extend(homes),
             (None, None) => {}
         }
@@ -1414,17 +1428,39 @@ impl Regions {
     /// The regions something of `object` (its place on the plate) is in.
     pub(crate) fn met_by(&self, object: usize) -> impl Iterator<Item = usize> + '_ {
         (self.homes.iter())
-            .filter(move |(_, homes)| homes.contains(&Whose::Own(object)))
+            .filter(move |(_, homes)| homes.iter().any(|(of, _)| *of == Whose::Own(object)))
             .map(|(key, _)| *key)
     }
 
     /// Sets down that an object has something in region `key`.
     pub(crate) fn met(&mut self, key: usize, object: Whose) {
-        self.homes.entry(key).or_default().insert(object);
+        self.met_in(key, object, 0);
+    }
+
+    /// The same of what is in one of the object's height ranges, counted
+    /// from 1.
+    fn met_in(&mut self, key: usize, object: Whose, range: usize) {
+        self.homes.entry(key).or_default().insert((object, range));
     }
 
     /// Whether some object has something in both regions.
     pub(crate) fn share_an_object(&self, a: usize, b: usize) -> bool {
+        if self.apart {
+            return self.home(a) == self.home(b);
+        }
+        let objects = |key: usize| -> Option<BTreeSet<Whose>> {
+            Some(self.homes.get(&key)?.iter().map(|(of, _)| *of).collect())
+        };
+        match (objects(a), objects(b)) {
+            (Some(a), Some(b)) => !a.is_disjoint(&b),
+            _ => true,
+        }
+    }
+
+    /// Whether some object may have something in both regions on one layer:
+    /// not where one of them is a height range's and the other what the
+    /// object is below and above it.
+    fn share_a_layer(&self, a: usize, b: usize) -> bool {
         if self.apart {
             return self.home(a) == self.home(b);
         }
@@ -1434,10 +1470,12 @@ impl Regions {
         }
     }
 
-    /// Whether `object` has something in region `key`, as far as is known: an
-    /// object with nothing set on it has what no other is known to have.
-    pub(crate) fn holds(&self, key: usize, object: Option<usize>) -> bool {
-        (self.homes.get(&key)).is_none_or(|homes| homes.contains(&object) || homes.contains(&None))
+    /// Whether `object` has something in region `key`, as far as is known:
+    /// what is no object's may be any one's.
+    pub(crate) fn holds(&self, key: usize, object: Whose) -> bool {
+        (self.homes.get(&key)).is_none_or(|homes| {
+            (homes.iter()).any(|(of, _)| *of == object || *of == Whose::Plain(None))
+        })
     }
 
     /// Whether any region has settings of its own.
@@ -2137,31 +2175,32 @@ const PERIMETER_KEYS: [&str; 44] = [
     "seam_slope_inner_walls",
 ];
 
-/// What an object sets of its walls that the reference has no need to
-/// compare, since only regions of one object meet there: which kind they
-/// are, and what those of changing width are tuned by.
-fn walls_of_an_object() -> &'static [&'static str] {
-    static KEYS: OnceLock<Vec<&'static str>> = OnceLock::new();
-    KEYS.get_or_init(|| {
-        let reads = Reads::default();
-        for generator in ["classic", "arachne"] {
-            let mut settings = edge_config::reference_defaults().clone();
-            settings.insert("wall_generator", Value::One(generator.to_owned()));
-            settings.noted_by(&reads);
-            let _ = edge_perimeter::WallSettings::from_settings(&settings);
-        }
-        let read = reads.keys();
-        (OBJECT_KEYS.into_iter())
-            .filter(|key| read.contains(*key))
-            .collect()
-    })
+/// Whether two objects' walls are laid alike: by everything they are laid
+/// by. The reference has no need to compare more than [`PERIMETER_KEYS`],
+/// since only regions of one object meet there; that leaves out which kind
+/// the walls are and what those of changing width are tuned by, which an
+/// object sets as a whole, and what is just not among the keys, as an extra
+/// wall on every second layer. Fuzzy skin is each piece's own.
+fn walls_laid_alike(a: &Settings, b: &Settings) -> bool {
+    let laid_by = |settings: &Settings| {
+        let walls = edge_perimeter::WallSettings::from_settings(settings).ok()?;
+        Some(edge_perimeter::WallSettings {
+            fuzzy: edge_perimeter::WallSettings::default().fuzzy,
+            // Which leaves the walls alone where none is taken away over a
+            // top surface.
+            top_fill_grows: walls.top_fill_grows && walls.only_one_wall_top,
+            ..walls
+        })
+    };
+    laid_by(a) == laid_by(b)
 }
 
 /// For each region of `keys` (printed in `used`), the first region whose
 /// walls are alike enough to be laid with its own: itself where none
 /// before it is. Regions of the plate's settings, one to a filament, are
-/// never alike. Regions no object has both of, which the reference never
-/// lays together, are alike only where the walls are written alike too.
+/// never alike. Regions no object has both of on one layer, which the
+/// reference never lays together, are alike only where the walls are laid
+/// and written alike too.
 /// `loops` says how many walls one has along a resin well.
 pub(crate) fn wall_groups(
     keys: &[usize],
@@ -2196,10 +2235,10 @@ pub(crate) fn wall_groups(
             && loops(a) == loops(b)
             && regions.walls_turn_alike(keys[a], keys[b])
             && own.outer_wall() == other.outer_wall()
-            && (regions.share_an_object(keys[a], keys[b])
+            && (regions.share_a_layer(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
                     && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))
-                    && all_alike(walls_of_an_object(), settings_of(a), settings_of(b))))
+                    && walls_laid_alike(settings_of(a), settings_of(b))))
             && all_alike(&PERIMETER_KEYS, settings_of(a), settings_of(b))
             && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
             && fine_detail(settings_of(a)) == fine_detail(settings_of(b))
@@ -2410,7 +2449,11 @@ pub(crate) fn lay_over_parts(
         );
         let mut steps: Vec<Step> = Vec::new();
         let mut range_children = Vec::new();
-        for range in &object.ranges {
+        // Which of the object's height ranges each key is met in.
+        let mut within: BTreeMap<usize, BTreeSet<usize>> = (met.iter())
+            .map(|key| (*key, BTreeSet::from([0])))
+            .collect();
+        for (number, range) in (1..).zip(&object.ranges) {
             let label = format!(
                 "height range {}-{} mm of \"{}\"",
                 range.min_z, range.max_z, object.name
@@ -2444,6 +2487,7 @@ pub(crate) fn lay_over_parts(
                 regions.takes_paint_as(child, *key, at);
                 becomes.insert(*key, child);
                 range_children.push(child);
+                within.entry(child).or_default().insert(number);
             }
             ground.range((range.min_z, range.max_z), |key| becomes.get(&key).copied());
             steps.push(Step {
@@ -2492,6 +2536,8 @@ pub(crate) fn lay_over_parts(
                 regions.takes_paint_as(child, *key, at);
                 becomes.insert(*key, child);
                 children.push(child);
+                let from = within.get(key).cloned().unwrap_or_default();
+                within.entry(child).or_default().extend(from);
             }
             meet(&mut met, children);
             laid.push(crate::idle_modifiers::Laid {
@@ -2519,8 +2565,10 @@ pub(crate) fn lay_over_parts(
                 becomes,
             });
         }
-        for key in &met {
-            regions.met(*key, Whose::Own(at));
+        for (key, ranges) in &within {
+            for range in ranges {
+                regions.met_in(*key, Whose::Own(at), *range);
+            }
         }
         if steps
             .iter()
@@ -4533,6 +4581,38 @@ pub(crate) mod tests {
         for slot in 0..2 {
             assert_eq!(sliced.walls_by[slot][20].loops.len(), 2);
         }
+    }
+
+    #[test]
+    fn an_object_has_an_extra_wall_on_every_second_layer_for_itself() {
+        // The reference leaves the setting out of what it compares two
+        // regions' walls by, which only regions of one object are.
+        let extra = [("alternate_extra_wall", "1")];
+        let sliced = two_cubes(&extra, &[], Vec::new(), Vec::new(), "{}");
+        let loops = |slot: usize, index: usize| sliced.walls_by[slot][index].loops.len();
+        assert_eq!([loops(0, 20), loops(1, 20)], [2, 2]);
+        assert_eq!([loops(0, 21), loops(1, 21)], [2, 3]);
+    }
+
+    #[test]
+    fn a_height_range_has_walls_of_its_own() {
+        // Its region and the rest of the object's are never on one layer, so
+        // that neither lays the other's walls.
+        let range = edge_3mf::LayerRange {
+            min_z: 2.0,
+            max_z: 7.0,
+            settings: vec![("alternate_extra_wall".into(), "1".into())],
+        };
+        let sliced = two_cubes(&[], &[], Vec::new(), vec![range], "{}");
+        let loops = |index: usize| -> Vec<usize> {
+            (sliced.walls_by.iter())
+                .map(|layers| layers[index].loops.len())
+                .collect()
+        };
+        // Both cubes under it, and one beside it.
+        assert_eq!(loops(5), [4, 0]);
+        assert_eq!([loops(20), loops(21)], [[2, 2], [2, 3]]);
+        assert_eq!(loops(45), [4, 0]);
     }
 
     #[test]

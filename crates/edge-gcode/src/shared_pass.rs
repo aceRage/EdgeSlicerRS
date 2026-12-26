@@ -117,7 +117,12 @@ impl Writer<'_> {
     /// supports are.
     pub(crate) fn lies_on(&mut self, layer: &Layer<'_>) {
         (self.lain_on, self.held_by) = ((address(layer.below), None), None);
-        self.below = self.beneath(layer.below);
+        self.below = match layer.held_by {
+            // A part that starts on supports, or in the air: nothing on the
+            // layer beneath, and all of it hangs.
+            Some([]) if layer.below.is_empty() => Some(Below::nothing(self.reach_beneath())),
+            _ => self.beneath(layer.below),
+        };
         self.rests_on(layer);
         self.ground = (layer.landing)
             .filter(|_| self.below.is_some())

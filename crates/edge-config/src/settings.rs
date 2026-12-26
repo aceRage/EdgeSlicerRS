@@ -130,6 +130,10 @@ impl Settings {
                     Value::One(scalar(other).ok_or_else(|| format!("{key} is not text or a list"))?)
                 }
             };
+            let value = match POINTS.contains(&key.as_str()) {
+                true => points(value),
+                false => value,
+            };
             settings.insert(key, value);
         }
         Ok(Self(legacy::read_all(settings, source), None))
@@ -366,6 +370,37 @@ impl Settings {
     }
 }
 
+/// The settings that are lists of points (`coPoints` in PrintConfig.cpp, and
+/// one Bambu Studio has besides).
+const POINTS: [&str; 9] = [
+    "bed_exclude_area",
+    "bed_heat_soak_area",
+    "extruder_offset",
+    "head_wrap_detect_zone",
+    "print_mode_copy_exclude_area",
+    "print_mode_mirror_exclude_area",
+    "printable_area",
+    "start_end_points",
+    "wrapping_exclude_area",
+];
+
+/// A list of points, each an entry of its own: several may stand in one
+/// text with commas between (`ConfigOptionPoints::deserialize`), as the bed
+/// of the Creality SPARKX i7 and i8 does, and what is kept free of the
+/// Qidi X-Max 4's.
+fn points(value: Value) -> Value {
+    let apart = |text: &str| -> Vec<String> {
+        (text.split(',').map(|point| point.trim().to_owned())).collect()
+    };
+    match value {
+        Value::One(text) if text.contains(',') => Value::Many(apart(&text)),
+        Value::Many(items) if items.iter().any(|item| item.contains(',')) => {
+            Value::Many(items.iter().flat_map(|item| apart(item)).collect())
+        }
+        other => other,
+    }
+}
+
 fn scalar(value: serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::String(text) => Some(text),
@@ -491,6 +526,26 @@ mod tests {
             [Some(1.2), Some(1.4), Some(1.2)]
         );
         assert_eq!(on(can), [Some(0.3); 3]);
+    }
+
+    #[test]
+    fn points_in_one_text_are_a_list_of_them() {
+        let settings = Settings::from_json(
+            r#"{"printable_area": "0x0,260x0,260x260,0x260", "extruder_offset": "0x2",
+                "bed_exclude_area": ["0x0, 16x0, 16x13", "0x13"], "thumbnails": "48x48/PNG, 300x300/PNG"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            settings.texts("printable_area").unwrap(),
+            ["0x0", "260x0", "260x260", "0x260"]
+        );
+        assert_eq!(
+            settings.texts("bed_exclude_area").unwrap(),
+            ["0x0", "16x0", "16x13", "0x13"]
+        );
+        // One point is one, and what is no list of points stays as it is.
+        assert_eq!(settings.text("extruder_offset"), Some("0x2"));
+        assert_eq!(settings.text("thumbnails"), Some("48x48/PNG, 300x300/PNG"));
     }
 
     #[test]

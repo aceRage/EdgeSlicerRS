@@ -157,12 +157,15 @@ impl Limits {
             max_acceleration: axes("machine_max_acceleration")?,
             max_extruding: first("machine_max_acceleration_extruding")?,
             max_retracting: first("machine_max_acceleration_retracting")?,
-            // The reference has a travel acceleration apart from the
-            // printing one only where the firmware can be told one
-            // (GCodeWriter::supports_separate_travel_acceleration).
-            max_travel: match flavor {
-                Flavor::Marlin2 | Flavor::Klipper => first("machine_max_acceleration_travel")?,
-                Flavor::Other => 0.0,
+            // Travel is held to a limit of its own only where the firmware
+            // can be told one (GCodeWriter::
+            // supports_separate_travel_acceleration). Klipper has one
+            // acceleration for every move and never hears of the profile's
+            // limit for travel: a layer whose travel was held to it here
+            // counted as longer than it is, and was slowed too little.
+            max_travel: match settings.text("gcode_flavor") {
+                Some("marlin2" | "reprapfirmware") => first("machine_max_acceleration_travel")?,
+                _ => 0.0,
             },
             jerk: axes("machine_max_jerk")?,
             junction_deviation: first("machine_max_junction_deviation")?,

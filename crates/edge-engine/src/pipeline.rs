@@ -20,6 +20,7 @@ use edge_tower::{Tower, TowerSettings};
 use rayon::prelude::*;
 
 use crate::features::Features;
+use crate::regions::Whose;
 use crate::warnings::Warning;
 use crate::{Failure, Job, Stage, Watcher};
 
@@ -2238,7 +2239,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect();
         for (body, key) in bodies.iter().zip(&body_keys) {
-            regions.met(*key, crate::regions::Whose::of(body));
+            regions.met(*key, Whose::of(body));
         }
         // Which bodies are painted, by the painted object they are of.
         let painted_bodies: Vec<Vec<usize>> = (painted.iter())
@@ -4240,10 +4241,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 false => Vec::new(),
             };
             for at in 0..middles.len().max(1) {
-                let place = (places.get(at))
-                    .and_then(|place| own.iter().position(|own| own.object == *place));
+                let place = places.get(at).copied();
+                let object = place
+                    .and_then(|place| own.iter().position(|own| own.object == place))
+                    .map_or(Whose::Plain(place), Whose::Own);
                 let slots: Vec<usize> = (0..used.len())
-                    .filter(|slot| middles.len() < 2 || regions_ref.holds(keys[*slot], place))
+                    .filter(|slot| middles.len() < 2 || regions_ref.holds(keys[*slot], object))
                     .collect();
                 let deepest = (slots.iter())
                     .filter_map(|slot| own_around[*slot])
@@ -8011,7 +8014,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     let mut support_tools = crate::support_filaments::Tools::new(
         &supports,
-        support_group.clone(),
+        (support_group.clone(), support_owner.clone()),
         support_filament.clone(),
         support_leans.clone(),
         &settings,
@@ -11040,6 +11043,20 @@ impl Sliced {
                 .collect::<Vec<_>>(),
             &self.unprintable(smallest_nozzle)?,
         )?;
+        // A layer over one with nothing on it, as where a part starts on its
+        // supports: the reference has a layer beneath there, with no outline
+        // that holds a wall up (PerimeterGenerator.cpp `lower_slices`), and
+        // lays every wall as one over air. The first layer has none beneath,
+        // on the bed or on a raft.
+        let starts_in_air = |entry: usize| {
+            let turn = &self.entries[entry];
+            turn.layer > 0
+                && beneath[entry].is_empty()
+                && self.below.is_none()
+                && self.under_touching.is_empty()
+                && (self.ground.get(turn.filament))
+                    .is_none_or(|ground| ground[turn.layer].is_none())
+        };
         let base: Vec<edge_gcode::Layer<'_>> = self
             .entries
             .iter()
@@ -11095,7 +11112,10 @@ impl Sliced {
                     },
                     shelter: &self.shelter[index],
                     below: beneath[entry],
-                    held_by: held.under(entry),
+                    held_by: match starts_in_air(entry) {
+                        true => Some(&[]),
+                        false => held.under(entry),
+                    },
                     slabs: (self.ground.get(*filament))
                         .is_some_and(|ground| ground[index].is_some()),
                     hanging: hanging.get(index).map_or(&[], Vec::as_slice),

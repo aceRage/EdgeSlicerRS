@@ -1448,6 +1448,20 @@ pub(crate) fn least_depth(height: f64) -> f64 {
     }
 }
 
+/// The sine and cosine of an angle, in single precision.
+///
+/// Taken in double precision and rounded, not with `f32`'s own: an
+/// optimised build makes one call of the two on macOS (`__sincosf_stret`,
+/// as the reference's build does), a plain one makes two (`sinf`, `cosf`),
+/// and these round one angle in seventy to the other neighbour. That moved
+/// a corner of the tower by a micron from one build to the next. Rounded
+/// from double they are the same in every build, and those of the
+/// reference's call but for one angle in three thousand.
+fn single_sin_cos(angle: f32) -> (f32, f32) {
+    let (sin, cos) = f64::from(angle).sin_cos();
+    (sin as f32, cos as f32)
+}
+
 /// A closed outline with every corner that turns between 30 and 150
 /// degrees replaced by an arc that leaves each side `ROUNDING` mm from
 /// the corner, or less on a short side (WipeTower2.cpp `rounding_polygon`).
@@ -1529,9 +1543,10 @@ fn rounded(points: &[Point2]) -> Vec<Point2> {
                 } else if angle < 0.0 {
                     angle = (f64::from(angle) + 2.0 * PI) as f32;
                 }
+                let (sin, cos) = single_sin_cos(angle);
                 out.push(Point2 {
-                    x: center.x + (radius * f64::from(angle.cos())).round() as i64,
-                    y: center.y + (radius * f64::from(angle.sin())).round() as i64,
+                    x: center.x + (radius * f64::from(cos)).round() as i64,
+                    y: center.y + (radius * f64::from(sin)).round() as i64,
                 });
             }
         } else {
@@ -3979,6 +3994,25 @@ mod tests {
                 [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
                 |[a, b, c, d], (x, y)| [a.min(x), b.min(y), c.max(x), d.max(y)],
             )
+    }
+
+    /// Angles whose sine or cosine `f32`'s own calls round otherwise alone
+    /// than together: what comes out is the nearest single in every build.
+    #[test]
+    fn a_sine_is_the_nearest_single_in_every_build() {
+        let (mut sum, mut off) = (0u64, 0);
+        for step in 0..100_000 {
+            let angle = step as f32 * 6.8e-5 - 3.4;
+            let (sin, cos) = single_sin_cos(angle);
+            for (single, exact) in [(sin, f64::from(angle).sin()), (cos, f64::from(angle).cos())] {
+                let error = (f64::from(single) - exact).abs();
+                let step = f64::from(f32::from_bits(single.abs().to_bits() + 1) - single.abs());
+                off += usize::from(error > 0.501 * step);
+                sum += u64::from(single.to_bits() & 0xff);
+            }
+        }
+        assert_eq!(off, 0);
+        assert_eq!(sum, 25_566_833);
     }
 
     #[test]
