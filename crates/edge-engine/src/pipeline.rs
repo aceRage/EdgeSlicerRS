@@ -1366,6 +1366,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }
     let (mut min, mut max) = loaded.bounds;
     let on_bed = loaded.on_bed;
+    crate::refusal::check_flavor(&settings)?;
     crate::refusal::check_values(&settings, &own, layer_height, first_layer_height)?;
 
     // Everything is made larger by what its plastic shrinks, before anything

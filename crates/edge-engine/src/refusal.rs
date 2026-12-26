@@ -18,12 +18,19 @@ const WIDEST_FEATURE: f64 = 2.0;
 /// libslic3r.h `EPSILON`.
 const EPSILON: f64 = 1e-4;
 
+/// The kinds of G-code a printer may be given (PrintConfig.cpp
+/// `gcode_flavor`, its `enum_values`). The reference knows eight more by
+/// name (`smoothie`, `teacup`, `makerware`...) and offers none of them.
+const FLAVORS: [&str; 5] = ["marlin", "klipper", "reprapfirmware", "repetier", "marlin2"];
+
 /// Why a plate is not sliced, in the reference's words where it has some.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
     /// Values their settings may not have, each with what sets it where that
     /// is not the plate, its filaments or its printer.
     Values(Vec<(Option<String>, OutOfRange)>),
+    /// A kind of G-code (`gcode_flavor`) neither program writes.
+    Flavor(String),
     /// The flow ratio of a filament, from 1, that would lay nothing.
     FlowRatio(usize),
     /// A prime tower where the filament is counted through, not from move
@@ -107,6 +114,13 @@ impl Refusal {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
+            // The command line's words, and what it may be.
+            Self::Flavor(flavor) => format!(
+                "{}: {}{flavor} ({})",
+                named("gcode_flavor"),
+                tr("invalid value "),
+                FLAVORS.join(", ")
+            ),
             Self::FlowRatio(filament) => filled(
                 "The flow ratio of filament %1% must be greater than 0.",
                 &[&filament.to_string()],
@@ -203,6 +217,20 @@ impl std::fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+/// Refuses a printer whose kind of G-code is none that is written: a file
+/// in another's would look like any other. The reference's command line
+/// refuses those it knows and does not offer (PrintConfig.cpp `validate`,
+/// "--gcode-flavor"), and takes a name it does not know for the default,
+/// `marlin`, without a word; its window slices with either.
+pub(crate) fn check_flavor(settings: &Settings) -> Result<(), Failure> {
+    match settings.text("gcode_flavor").map(str::trim) {
+        Some(flavor) if !FLAVORS.contains(&flavor) => {
+            Err(Refusal::Flavor(flavor.to_owned()).into())
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Refuses a job with a value its setting may not have, of the plate, its
 /// filaments and its printer, or of an object, a part, a modifier or a

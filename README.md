@@ -3733,7 +3733,8 @@ them it is said. A layer higher than a nozzle that prints it is refused in the
 reference's words. So are, before anything is cut, a value past its
 setting's limits (of the plate, a filament or the printer, and here of an
 object, a part, a modifier or a height range too, which the reference takes
-as it is), the flow ratio 0 of a filament the plate prints, an object higher
+as it is), a kind of G-code neither program writes (`gcode_flavor`
+`smoothie`, `teacup`...), the flow ratio 0 of a filament the plate prints, an object higher
 than the printer prints with its raft and its shrinkage counted in, and a
 line no wider than its layer is thick or more than twice as wide as the
 nozzle that prints it, supports included

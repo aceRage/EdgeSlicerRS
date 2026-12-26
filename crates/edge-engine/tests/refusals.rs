@@ -1,6 +1,7 @@
 //! What a plate is refused for by its numbers alone: a value past its
 //! setting's limits, wherever it is set, a filament of no flow, a part the
-//! printer is not high enough for, and a line too thin or too wide.
+//! printer is not high enough for, and a line too thin or too wide; and a
+//! kind of G-code neither program writes.
 
 use std::path::{Path, PathBuf};
 
@@ -64,6 +65,25 @@ fn a_value_past_its_limits_is_refused() {
     // A width of 0 is worked out, and supports may start at once.
     let set = r#"{"line_width": "0", "outer_wall_line_width": "0", "support_top_z_distance": "0"}"#;
     tried(&block(2.0), set).unwrap();
+}
+
+/// In the words of the reference's command line, "gcode_flavor: invalid
+/// value smoothie". It was written as plain Marlin before.
+#[test]
+fn a_kind_of_gcode_neither_program_writes_is_refused() {
+    for flavor in ["smoothie", "teacup", "no-extrusion", "marlin3"] {
+        let set = format!(r#"{{"gcode_flavor": "{flavor}"}}"#);
+        let said = refused(&block(2.0), &set).to_string();
+        let names = "(marlin, klipper, reprapfirmware, repetier, marlin2)";
+        assert_eq!(
+            said,
+            format!("gcode_flavor: invalid value {flavor} {names}")
+        );
+    }
+    for flavor in ["marlin", "klipper", "reprapfirmware", "repetier", "marlin2"] {
+        let set = format!(r#"{{"gcode_flavor": "{flavor}"}}"#);
+        tried(&block(2.0), &set).unwrap_or_else(|error| panic!("{flavor}: {error}"));
+    }
 }
 
 #[test]
