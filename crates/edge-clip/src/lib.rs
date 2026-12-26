@@ -274,6 +274,39 @@ fn window(regions: &[ExPolygon], margin: Coord) -> Option<Rect64> {
     ))
 }
 
+/// What of `regions` lies in the box from `low` to `high`; a region wholly
+/// inside is given as it is. For looking at a small part of a large area.
+pub fn within(
+    regions: &[ExPolygon],
+    low: Point2,
+    high: Point2,
+) -> Result<Vec<ExPolygon>, ClipError> {
+    let window = Rect64::new(low.x, low.y, high.x, high.y);
+    let mut kept = Vec::new();
+    let mut cut = Vec::new();
+    for region in regions {
+        let Some((from, to)) = region.extents() else {
+            continue;
+        };
+        if from.x > high.x || to.x < low.x || from.y > high.y || to.y < low.y {
+            continue;
+        }
+        if from.x >= low.x && to.x <= high.x && from.y >= low.y && to.y <= high.y {
+            kept.push(region.clone());
+        } else {
+            cut.extend(rect_clip(&window, &paths(region.rings())));
+        }
+    }
+    if !cut.is_empty() {
+        let mut clipper = Clipper64::new();
+        clipper.set_preserve_collinear(false);
+        clipper.add_subject(&cut);
+        let (tree, _open) = clipper.execute_tree(ClipType::Union, FillRule::NonZero)?;
+        kept.extend(regions_of(&tree));
+    }
+    Ok(kept)
+}
+
 /// The rings of the regions that reach into `window`, cut to it; a region
 /// wholly inside is taken as it is.
 fn near(regions: &[ExPolygon], window: &Rect64) -> Paths64 {
@@ -1625,5 +1658,36 @@ mod tests {
         assert_eq!(lengths, [4.0, 4.0, 10.0]);
         assert!(clip_lines(&lines, &[]).unwrap().is_empty());
         assert!(clip_lines(&[], &square).unwrap().is_empty());
+    }
+
+    #[test]
+    fn regions_are_cut_to_a_box() {
+        let ring = |points: &[(f64, f64)]| Polygon {
+            points: (points.iter())
+                .map(|&(x, y)| Point2::from_mm(x, y))
+                .collect(),
+        };
+        let block = |x0: f64, x1: f64| ExPolygon {
+            contour: ring(&[(x0, 0.0), (x1, 0.0), (x1, 10.0), (x0, 10.0)]),
+            holes: Vec::new(),
+        };
+        let mut holed = block(0.0, 10.0);
+        let hole = [(2.0, 2.0), (2.0, 8.0), (8.0, 8.0), (8.0, 2.0)];
+        holed.holes.push(ring(&hole));
+        let cut = |regions: &[ExPolygon], (x0, y0): (f64, f64), (x1, y1): (f64, f64)| {
+            within(regions, Point2::from_mm(x0, y0), Point2::from_mm(x1, y1)).unwrap()
+        };
+        let area = |regions: &[ExPolygon]| regions.iter().map(ExPolygon::area_mm2).sum::<f64>();
+        // One wholly inside is given as it is, one outside not at all.
+        let two = [holed.clone(), block(20.0, 30.0)];
+        assert_eq!(cut(&two, (-1.0, 0.0), (15.0, 10.0)), [holed.clone()]);
+        // The hole's corner is 1 x 1 mm of these 3 x 3.
+        let corner = cut(&two, (0.0, 0.0), (3.0, 3.0));
+        assert_eq!((corner.len(), area(&corner)), (1, 8.0));
+        // All of a box a region holds, and nothing of one in its hole.
+        assert_eq!(area(&cut(&two, (22.0, 3.0), (24.0, 5.0))), 4.0);
+        assert!(cut(&two, (3.0, 3.0), (5.0, 5.0)).is_empty());
+        // Cut in two by the hole.
+        assert_eq!(cut(&[holed], (0.0, 4.0), (10.0, 6.0)).len(), 2);
     }
 }

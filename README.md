@@ -4648,14 +4648,16 @@ start and end alone; other work was running):
 | 3DBenchy, X1 Carbon | 2.59 s | 1.92 s | 2.1 s | 0.4 s | 183 MB | 172 MB |
 | `mcbrim_test.3mf` plate 1 | 9.73 s | 8.67 s | 4.1 s | 2.0 s | 358 MB | 635 MB |
 | 100 small boxes, copies of one | 0.60 s | 0.15 s | 2.1 s | 0.2 s | 219 MB | 45 MB |
-| A vase painted with an airbrush | 18.9 s | 49.9 s | 6.1 s | 7.9 s | 1126 MB | 1021 MB |
+| A vase painted with an airbrush | 18.9 s | 25.4 s | 6.1 s | 6.6 s | 1126 MB | 1086 MB |
 
 Plate 1 and the hundred boxes are timed with copies sliced once: the
 boxes took 2.17 s on one thread before and 145 MB, plate 1 of
 `mcbrim_test.3mf`, where two of eight painted objects are copies, 11.6 s.
-More work than for the reference is paint in fragments, as from an
-airbrush, where this engine gives what no line fits in to a colour that
-lays it (the reference leaves a slot).
+The vase took 49.9 s before the patches of a face were joined by their
+sides, the shreds a steep side shows left out before they are opened, and
+the refit kept to the islands round the piece it moves. It still is more
+work than for the reference: this engine gives what no line fits in to a
+colour that lays it (the reference leaves a slot).
 
 By feature, in metres of extruded path, reference against this engine:
 
