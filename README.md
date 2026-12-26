@@ -654,6 +654,10 @@ Working:
   has none. On nozzles of two sizes the larger one's walls go by its own
   process, where the wells are off unless an object or part sets them, as
   there.
+- An object's own values in place of its filament's (the "Filament" page's
+  `obj_*`, GCode/ObjectFilamentOverrides.cpp) are read, kept, saved and on
+  the settings pages; no stage follows them yet, and a note says so of each
+  one set.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind

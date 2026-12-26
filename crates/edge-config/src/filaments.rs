@@ -230,7 +230,7 @@ const GROUPS: [&str; 2] = ["different_settings_to_system", "inherits_group"];
 /// `mixed_filament_feature_keys`): 0 is "default". The prime tower's is
 /// not among the reference's, which leaves the old number there when a
 /// filament is deleted.
-pub const FILAMENT_NUMBERS: [&str; 11] = [
+pub const FILAMENT_NUMBERS: [&str; 12] = [
     "wall_filament",
     "outer_wall_filament",
     "sparse_infill_filament",
@@ -241,6 +241,7 @@ pub const FILAMENT_NUMBERS: [&str; 11] = [
     "support_filament",
     "support_interface_filament",
     "brim_filament_id",
+    "obj_override_filament",
     "wipe_tower_filament",
 ];
 

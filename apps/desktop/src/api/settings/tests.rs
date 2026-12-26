@@ -82,7 +82,8 @@ fn the_pages_are_the_references_in_its_order_and_words() {
             "Speed",
             "Support",
             "Multimaterial",
-            "Others"
+            "Others",
+            "Filament"
         ]
     );
     let quality = &pages["pages"][0];
