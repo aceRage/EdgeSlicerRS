@@ -133,6 +133,7 @@ impl Warning {
             | Self::SupportInside { name, .. }
             | Self::NeedsSupport { name, .. }
             | Self::Floats { name, .. }
+            | Self::Beside { name, .. }
             | Self::IdleModifiers { name, .. }
             | Self::Crossing { name }
             | Self::OwnTower { name, .. } => *name = other,

@@ -145,11 +145,13 @@ fn whose(at: (i64, i64)) -> usize {
 
 const SUPPORTED: &str = r#"{"enable_support": "1", "support_type": "normal(auto)",
     "brim_type": "outer_only"}"#;
+/// Lines beside it, by an object's own planning.
+const WITH_FINS: &str = r#"{"support_fins": "auto"}"#;
 const ON_A_RAFT: &str = r#"{"raft_layers": "2", "wall_generator": "arachne"}"#;
 
 #[test]
 fn copies_are_laid_as_each_is_by_itself() {
-    for settings in [SUPPORTED, ON_A_RAFT] {
+    for settings in [SUPPORTED, WITH_FINS, ON_A_RAFT] {
         let together = sliced(&[0, 1, 2], settings, |_| ());
         let all = lines(&together);
         let mut each: Vec<Line> = (0..3)
