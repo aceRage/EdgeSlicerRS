@@ -18,12 +18,15 @@ use crate::Failure;
 use super::guards::Print;
 use super::limits::{Accepted, Dev, HeadLimits, NozzleTolerance, deg, mm};
 use super::paths::{self, Pattern, With};
-use super::plan::{Asked, Flat, NEAR, Plan, Stop, plan, sections};
+use super::plan::{Asked, Flat, NEAR, Plan, Stop, length, plan, sections};
 use super::surface::Model;
 use super::under::{self, Part, clear, round};
 
 /// A curved line's heights are taken this far apart at most, in mm.
 const STEP: f64 = 0.5;
+
+/// What is cut no wider than this holds no line, in mm.
+const HAIR: f64 = 0.01;
 
 /// What a region's lines are laid with.
 pub(crate) struct Region {
@@ -497,7 +500,13 @@ fn make_way(
         let at: Vec<f64> = (print.tops.iter())
             .map(|top| top + more * h - 0.5 * NEAR)
             .collect();
-        Ok(sections(model, &at)?)
+        let mut layers = sections(model, &at)?;
+        for layer in &mut layers {
+            // At the height of a ridge there is a cut, but nothing in it
+            // that a line could lie on.
+            layer.retain(|part| 2.0 * part.area_mm2() > HAIR * length(&part.contour.points));
+        }
+        Ok(layers)
     };
     let (over, higher) = (above(layers)?, above(layers + solid)?);
     for (index, top) in print.tops.iter().enumerate().skip(1) {

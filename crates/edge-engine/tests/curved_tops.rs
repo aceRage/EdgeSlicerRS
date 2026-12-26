@@ -45,6 +45,32 @@ fn capped(rim: f64, rise: f64) -> Mesh {
     mesh
 }
 
+/// A gable roof, 24 by 30 mm: its ridge is 7 mm up, its eaves `fall` lower.
+fn roof(fall: f64) -> Mesh {
+    let mut mesh = Mesh::default();
+    for y in [20.0f64, 50.0] {
+        let end = [
+            (20.0, 0.0),
+            (44.0, 0.0),
+            (44.0, 7.0 - fall),
+            (32.0, 7.0),
+            (20.0, 7.0 - fall),
+        ];
+        let end = end.map(|(x, z)| [x, y, z].map(|c| c as f32));
+        mesh.vertices.extend(end);
+    }
+    for i in 1..4 {
+        mesh.triangles.push([0, i, i + 1]);
+        mesh.triangles.push([5, 5 + i + 1, 5 + i]);
+    }
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        mesh.triangles.push([i, 5 + i, 5 + j]);
+        mesh.triangles.push([i, 5 + j, j]);
+    }
+    mesh
+}
+
 fn sliced(mesh: &Mesh, accepted: Accepted, changes: &[(&str, &str)]) -> Sliced {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
@@ -284,6 +310,24 @@ fn a_file_the_head_would_not_clear_is_refused() {
         matches!(warning, Warning::CurvedTops(said) if said.starts_with("EXPECTED CONTACT"))
     });
     assert!(told, "{:?}", gcode.warnings);
+}
+
+/// On the ridge a layer may be cut that is no wider than a hair: nothing is
+/// laid there, and the layer is none.
+#[test]
+fn a_ridge_leaves_no_layer_of_its_own() {
+    // Roofs with a line right along the ridge: the gap between their walls.
+    for (walls, fall) in [("1", 1.1), ("4", 1.6), ("5", 1.3)] {
+        let print = sliced(
+            &roof(fall),
+            Accepted::default(),
+            &[("curved_tops_layers", "1"), ("wall_loops", walls)],
+        );
+        assert!(said(&print).contains("1 curved layers"), "{}", said(&print));
+        let text = String::from_utf8(written(&print).unwrap().text).unwrap();
+        // Of the 35 layers the one under the ridge is not there.
+        assert_eq!(text.matches("; CHANGE_LAYER").count(), 34, "{walls} walls");
+    }
 }
 
 /// The same bytes however many threads make them.
