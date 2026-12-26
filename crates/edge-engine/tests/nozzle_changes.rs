@@ -649,3 +649,39 @@ fn a_filament_has_the_values_of_the_nozzle_it_is_on() {
     let third = of("T3: nozzle_temperature=231 | 0.6: filament_flow_ratio=0.8");
     assert_eq!(moves(&third), moves(&none), "neither is there");
 }
+
+/// Which nozzles the file is for is listed after its settings where they
+/// are of two sizes, or the printer checks them (GCode.cpp
+/// `append_full_config`).
+#[test]
+fn the_nozzles_a_file_is_for_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let listed = |plate: &str| {
+        let overrides = Overrides {
+            settings: Settings::from_json(plate).unwrap(),
+            profiles: Some(reference("resources/profiles")),
+            ..Overrides::default()
+        };
+        let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+        let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+        let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+        (String::from_utf8(gcode.text).unwrap().lines())
+            .find_map(|line| line.strip_prefix("; physical_nozzle_properties = "))
+            .map(str::to_owned)
+    };
+    assert_eq!(listed("{}"), None);
+    let all = |first: &str, second: &str| {
+        Some(format!(
+            "{first}-standard,{second}-standard,0.4-standard,0.4-standard"
+        ))
+    };
+    assert_eq!(
+        listed(r#"{"support_filament_nozzle_mapping": "1"}"#),
+        all("0.4", "0.4")
+    );
+    assert_eq!(
+        listed(r#"{"nozzle_diameter": ["0.4", "0.6", "0.4", "0.4"]}"#),
+        all("0.4", "0.6")
+    );
+}

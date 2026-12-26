@@ -10873,6 +10873,9 @@ impl Writer<'_> {
             for (key, value) in &s.config {
                 writeln!(self.out, "; {key} = {value}")?;
             }
+            if let Some(nozzles) = &s.physical_nozzles {
+                writeln!(self.out, "; physical_nozzle_properties = {nozzles}")?;
+            }
             // Under the names older hosts look for (GCode.cpp `_do_export`,
             // `compat_first_layer_bed_temp`): the bed as the first layer has
             // it, and the nozzle of the filament the print starts with.

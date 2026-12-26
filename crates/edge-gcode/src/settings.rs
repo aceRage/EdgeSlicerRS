@@ -734,7 +734,8 @@ pub struct PrintSettings {
     /// temperatures from there.
     pub config: Vec<(String, String)>,
     /// The nozzles' sizes and kinds, listed after the settings where they
-    /// differ in size (`physical_nozzle_properties`).
+    /// differ in size or the printer asks for them
+    /// (`physical_nozzle_properties`).
     pub physical_nozzles: Option<String>,
     /// When the file is made, as `2026-11-10 at 07:21:37`, for its first
     /// lines; none leaves the time out.
