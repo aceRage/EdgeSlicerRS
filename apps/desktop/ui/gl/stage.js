@@ -258,6 +258,7 @@
       }
       this.wantScene();
       if (GL.towers && model.tab === 'prepare') GL.towers.want(this, this.sceneKey);
+      if (GL.clearances && model.tab === 'prepare') GL.clearances.want(this, this.sceneKey);
       const preview = model.tab === 'preview';
       const printed = this.print;
       if (preview && model.summary) this.wantPrint();
@@ -363,6 +364,7 @@
       this.model.project = project;
       this.sceneKey = this.keyOf(project, this.model.settled);
       if (GL.towers) GL.towers.want(this, this.sceneKey);
+      if (GL.clearances) GL.clearances.want(this, this.sceneKey);
       const turn = ++this.sceneTurn;
       this.takeScene(data, turn).catch((error) => { if (turn === this.sceneTurn) this.host.say(error.message, true); });
     },
@@ -1311,6 +1313,9 @@
       if (path && path.index.box) {
         box = M.union(box, [M.add(path.index.box[0], [...origin, 0]), M.add(path.index.box[1], [...origin, 0])]);
       }
+      // As far up as the lid of a plate printed by object (`_scene_bounding_box`).
+      const limits = GL.clearances && this.model && this.model.tab === 'prepare' ? GL.clearances.box() : null;
+      if (limits) box = M.union(box, limits);
       this.camera.sceneBox = box;
       return this.camera.matrices(box);
     },
@@ -1352,6 +1357,7 @@
         r.creases(frame);
         if (this.surfaceFree()) this.touching.draw(frame);
         this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
+        if (GL.clearances && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.clearances.draw(frame);
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
         if (GL.edit) GL.edit.draw(frame);

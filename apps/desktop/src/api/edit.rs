@@ -318,7 +318,7 @@ pub(super) fn reset_bed_types(project: &mut Project, allowed: impl Fn(&str) -> b
 
 /// A matrix as the page has it (sixteen numbers, column by column) as
 /// the transform it stands for.
-fn transform_of(value: &Value) -> Result<Transform, String> {
+pub(super) fn transform_of(value: &Value) -> Result<Transform, String> {
     let numbers: Vec<f64> = value
         .as_array()
         .map(|list| list.iter().filter_map(Value::as_f64).collect())
