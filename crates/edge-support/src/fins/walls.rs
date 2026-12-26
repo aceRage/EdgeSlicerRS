@@ -13,8 +13,6 @@
 
 mod curved;
 mod regions;
-#[cfg(test)]
-mod tests;
 mod windows;
 
 use edge_clip::{Join, Nearby};
@@ -1101,3 +1099,6 @@ fn fill(
         .collect::<Result<_, SupportError>>()?;
     Ok(more.concat())
 }
+
+#[cfg(test)]
+mod tests;
