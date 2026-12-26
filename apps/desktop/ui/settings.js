@@ -1043,6 +1043,7 @@ async function settingsPut(book, answer, asked) {
   Presets.refreshMarks();
   await showStage();
   window.EdgeGL.painter.settingsChanged();
+  stage3d.wantOverhangs();
   await refreshStrip();
 }
 

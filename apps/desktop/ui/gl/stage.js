@@ -159,7 +159,49 @@
         null,
         [t('Show 3D Navigator'), () => this.setPref('navigator', 'navigator', !p.navigator), { checked: p.navigator }],
         [t('Show Labels'), () => this.setPref('labels', 'labels', !p.labels), { checked: p.labels }],
+        // Of Prepare alone.
+        ...(this.model && this.model.tab === 'prepare' ? [
+          [t('Show &Overhang').replace('&', ''), () => this.toggleOverhang(), { checked: this.overhang }],
+          [t('X-Ray'), () => this.toggleXray(), { checked: this.xray }],
+        ] : []),
       ];
+    },
+
+    // "Show Overhang": what faces down enough for automatic supports is
+    // marked on every object, each by its own settings; and "X-Ray". Both
+    // are off whenever the app starts, as in the reference.
+    toggleOverhang() {
+      this.overhang = !this.overhang;
+      this.scene.overhangs = null;
+      this.wantOverhangs();
+      this.frame();
+    },
+
+    toggleXray() {
+      this.xray = !this.xray;
+      this.frame();
+    },
+
+    // Not while a tool draws the objects its own way: painting, cutting,
+    // the layer heights (GLCanvas3D.cpp `_is_xray_view_active`).
+    xrayShown() {
+      const scene = this.scene;
+      return Boolean(this.xray) && !scene.painting && !scene.cutting && !scene.isolated && !scene.replacing && !(GL.vlh && GL.vlh.open);
+    },
+
+    // Asked again after every edit and setting.
+    async wantOverhangs() {
+      if (!this.overhang || !this.model || !this.model.project || this.model.tab !== 'prepare') return;
+      const { project } = this.model;
+      const turn = this.overhangTurn = (this.overhangTurn || 0) + 1;
+      try {
+        const answer = await this.call('overhang_angles', { project: project.id });
+        if (turn !== this.overhangTurn || !this.overhang) return;
+        this.scene.overhangs = new Map(answer.objects.map((one) => [one.object, one.angle]));
+        this.frame();
+      } catch (error) {
+        if (turn === this.overhangTurn) this.host.say(error.message, true);
+      }
     },
 
     // ---- the session ----
@@ -294,6 +336,7 @@
       const kept = copy ? new Set((data.objects[copy.object].part_list || []).map((part) => part.id)) : new Set();
       mine.parts = new Set([...(mine.parts || [])].filter((id) => kept.has(id)));
       if (GL.edit) GL.edit.sceneChanged();
+      this.wantOverhangs();
       this.frame();
       await Promise.all([this.wantBed(data, turn), this.wantMeshes(data, turn, since, sent)]);
     },
@@ -1273,9 +1316,11 @@
       const below = this.camera.forward[2] >= 0;
       r.begin(this.scene.background);
       if (model.tab === 'prepare') {
-        this.scene.drawObjects(frame, 0);
+        const xray = this.xrayShown();
+        if (!xray) this.scene.drawObjects(frame, 0);
         this.scene.drawBed(frame, { current: plate, all: true, below });
-        this.scene.drawObjects(frame, 1);
+        if (xray) this.scene.drawXray(frame);
+        else this.scene.drawObjects(frame, 1);
         this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);

@@ -137,7 +137,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   where the process has values for each), an object's own too; the scene in 3D: the printer's bed (the vendor's model
   and picture of it where its profile has them), every plate of the
   project where the C++ application stands it, each object in its
-  filaments' colours, painted colours included; a click selects an
+  filaments' colours, painted colours included, or seen through
+  ("X-Ray"), or with what automatic supports would hold up marked
+  ("Show Overhang"); a click selects an
   object, one of its parts, or a plate. Objects and their parts are
   edited there as in the C++ application (moved, turned, scaled,
   mirrored, split, deleted, renamed, given filaments; parts changed in

@@ -1752,14 +1752,12 @@ not yet: folders are not shown in the system's file manager
 not yet: models are not read from a ZIP archive
 not yet: no network test
 not yet: no prices or rates of your own are kept
-not yet: overhangs are not marked in the scene
 not yet: settings are not read from a G-code file
 not yet: slices are not compared
 not yet: the app follows the system's dark or light
 not yet: the app has one window
 not yet: the app keeps no logs
 not yet: the firewall is not checked
-not yet: the scene has no X-ray view
 not yet: the scene has one way of shading
 not yet: the sidebar's layout is not reset
 not yet: there are no releases to check for

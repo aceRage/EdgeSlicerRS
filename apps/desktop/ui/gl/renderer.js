@@ -365,9 +365,10 @@
     // these triangles, [first, how many].
     // `clip`: [normal x, y, z, offset], what is beyond the plane cut away;
     // `slope`: what faces down more steeply than this normal's z is marked.
+    // `xray`: seen through, from both sides (scene.js `drawXray`).
     // `split`: { plane: [normal x, y, z, offset], upper, lower }, each side
     // of the plane in its own colour (the cut tool's).
-    drawMesh(mesh, frame, model, { palette = null, tint = [0, 0, 0, -1], alpha = 1, ghost = false, pass = 2, emission = 0, volume = null, range = null, clip = null, slope = null, split = null } = {}) {
+    drawMesh(mesh, frame, model, { palette = null, tint = [0, 0, 0, -1], alpha = 1, ghost = false, pass = 2, emission = 0, volume = null, range = null, clip = null, slope = null, split = null, xray = false } = {}) {
       const gl = this.gl;
       const u = this.use('mesh');
       const viewModel = M.multiply(frame.view, model);
@@ -390,6 +391,7 @@
         gl.uniform3fv(u.u_split_lower, split.lower);
         gl.uniform2fv(u.u_split_alpha, split.alpha || [1, 1]);
       }
+      gl.uniform1i(u.u_xray, xray ? 1 : 0);
       gl.uniform1f(u.u_slope, slope === null ? -3 : slope);
       if (slope !== null) gl.uniformMatrix3fv(u.u_model_normal, false, M.normalMatrix(model));
       if (volume) {
@@ -401,7 +403,7 @@
       gl.uniform1i(u.u_palette, 0);
       // A mirrored copy is wound the other way round (3DScene.cpp, a
       // left-handed volume is drawn with the front face clockwise).
-      gl.enable(gl.CULL_FACE);
+      if (!xray) gl.enable(gl.CULL_FACE);
       gl.frontFace(M.determinant3(model) < 0 ? gl.CW : gl.CCW);
       gl.bindVertexArray(mesh.vao);
       if (range) gl.drawArrays(gl.TRIANGLES, range[0] * 3, range[1] * 3);

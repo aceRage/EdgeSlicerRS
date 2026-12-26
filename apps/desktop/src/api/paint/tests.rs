@@ -378,6 +378,11 @@ fn the_thresholds_say_what_automatic_supports_hold_up() {
     let tree = rule(json!({}));
     assert_eq!(tenth(&tree["effective"]), 30.0);
     assert_eq!(tree["by_overlap"], false);
+    // "Show Overhang" asks for every object at once, each by its own.
+    let angles = ask(&session, "overhang_angles", json!({ "project": project }));
+    let angles = angles["objects"].as_array().unwrap();
+    let object = angles.iter().find(|one| one["object"] == object).unwrap();
+    assert_eq!(tenth(&object["angle"]), 30.0);
     assert!(
         tree["rule"]
             .as_str()

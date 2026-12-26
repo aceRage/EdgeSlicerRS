@@ -205,6 +205,9 @@
       // drawn meanwhile (`InstancesHider`, which shows the active instance
       // alone), and the copy is cut by the section it took over, if any.
       this.isolated = null;
+      // "Show Overhang": the angle automatic supports hold an object up
+      // from, by its id; null where the highlight is off.
+      this.overhangs = null;
     }
 
     get background() { return themed(BACKGROUND); }
@@ -489,14 +492,17 @@
     }
 
     // How to draw a copy: the whole of it with its matrix, or, while some
-    // of its object's parts are dragged, each part with its own.
-    pieces(placing) {
+    // of its object's parts are dragged, each part with its own. With
+    // `apart` each part by itself too where some are not printed.
+    pieces(placing, apart = false) {
       const moving = this.moving;
       const parts = this.data.objects[placing.object].part_list || [];
-      if (!moving || moving.object !== placing.object) return [{ matrix: placing.matrix, range: null }];
+      const moved = moving && moving.object === placing.object;
+      if (!moved && !(apart && parts.some((part) => part.kind !== 'part'))) return [{ matrix: placing.matrix, range: null, kind: 'part' }];
       return parts.map((part, at) => ({
-        matrix: moving.parts.has(at) ? M.multiply(placing.matrix, moving.parts.get(at)) : placing.matrix,
+        matrix: this.partMatrix(placing, at),
         range: part.triangles,
+        kind: part.kind,
       }));
     }
 
@@ -570,7 +576,8 @@
           }
           return;
         }
-        for (const piece of this.pieces(placing)) {
+        const slope = this.slopeOf(placing);
+        for (const piece of this.pieces(placing, slope !== null)) {
           r.drawMesh(mesh, frame, piece.matrix, {
             palette: this.palette,
             // A copy that is not to be printed is a shadow of itself.
@@ -579,9 +586,35 @@
             volume,
             range: piece.range,
             clip: this.isolated ? this.isolated.clip : null,
+            slope: piece.kind === 'part' ? slope : null,
           });
         }
       });
+      r.blend(false);
+    }
+
+    // What of a copy faces down enough for automatic supports, as the
+    // normal's z (3DScene.cpp `get_support_normal_z`); null with the
+    // highlight off, or its object not asked about yet.
+    slopeOf(placing) {
+      const angle = this.overhangs ? this.overhangs.get(this.data.objects[placing.object].id) : undefined;
+      return angle === undefined ? null : -Math.cos((Math.min(Math.max(angle, 0), 89) * Math.PI) / 180);
+    }
+
+    // "X-Ray": every object seen through, its surfaces told by how edge-on
+    // they are (GLCanvas3D.cpp `_render_xray_volumes`). Drawn after the bed
+    // and without a depth of its own, so that what lies behind shows.
+    drawXray(frame) {
+      if (!this.data) return;
+      const r = this.renderer;
+      r.blend(true);
+      for (const placing of this.data.placings) {
+        const mesh = this.meshOf(placing.object);
+        if (!mesh) continue;
+        for (const piece of this.pieces(placing)) {
+          r.drawMesh(mesh, frame, piece.matrix, { palette: this.palette, tint: placing.printable ? [0, 0, 0, -1] : UNPRINTABLE, range: piece.range, xray: true });
+        }
+      }
       r.blend(false);
     }
 

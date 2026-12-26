@@ -25,7 +25,8 @@
 //!   layout), each triangle's mark its part's filament.
 //! - `paint_event { … }` (bytes): see [`Session::paint_event`].
 //! - `overhang_rule`: what automatic supports would hold up
-//!   (`paint/overhang_rule.rs`).
+//!   (`paint/overhang_rule.rs`); `overhang_angles`: from which angle, for
+//!   each object, for "Show Overhang".
 //! - `seam_auto`, `seam_auto_cancel`: "Auto-paint seam"
 //!   (`paint/auto_seam.rs`).
 
@@ -53,10 +54,11 @@ mod overhang_rule;
 mod spray;
 
 /// The calls answered here as JSON.
-pub(super) const JSON: [&str; 6] = [
+pub(super) const JSON: [&str; 7] = [
     "paint_open",
     "paint_close",
     "overhang_rule",
+    "overhang_angles",
     "seam_auto",
     "seam_auto_cancel",
     "spray_cost",
@@ -455,6 +457,7 @@ impl Session {
                 Ok(json!({}))
             }
             "overhang_rule" => self.overhang_rule(args),
+            "overhang_angles" => self.overhang_angles(args),
             "seam_auto" => self.seam_auto(args),
             "spray_cost" => self.spray_cost(args),
             "seam_auto_cancel" => {

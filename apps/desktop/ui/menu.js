@@ -61,6 +61,8 @@ const Menu = (() => {
       gcode_window: Boolean(prefs.gcodeWindow),
       navigator: Boolean(prefs.navigator),
       labels: Boolean(prefs.labels),
+      overhang: Boolean(scene && scene.overhang),
+      xray: Boolean(scene && scene.xray),
     };
   }
 
@@ -474,6 +476,13 @@ const Menu = (() => {
       case 'view.labels':
         if (!scene || !onPlater()) return false;
         scene.setPref('labels', 'labels', !scene.prefs.labels);
+        refresh(true);
+        return true;
+      case 'view.overhang':
+      case 'view.xray':
+        if (!scene || state.tab !== 'prepare') return false;
+        if (id === 'view.xray') scene.toggleXray();
+        else scene.toggleOverhang();
         refresh(true);
         return true;
       case 'window.next': case 'window.previous':

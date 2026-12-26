@@ -147,6 +147,8 @@ pub enum Check {
     GcodeWindow,
     Navigator,
     Labels,
+    Overhang,
+    XRay,
 }
 
 /// One entry.
@@ -247,8 +249,6 @@ const NO_GCODE_CONFIG: &str = "not yet: settings are not read from a G-code file
 const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has not";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
-const NO_OVERHANG: &str = "not yet: overhangs are not marked in the scene";
-const NO_XRAY: &str = "not yet: the scene has no X-ray view";
 const NO_REALISTIC: &str = "not yet: the scene has one way of shading";
 const NO_MASS: &str = "not yet: centres of mass are not worked out";
 const NO_COMPARE: &str = "not yet: slices are not compared";
@@ -631,16 +631,16 @@ static VIEW: &[Node] = &[
         "view.overhang",
         "Show &Overhang",
         "Show object overhang highlight in 3D scene.",
-        When::Plater,
+        When::Prepare,
     )
-    .waits(NO_OVERHANG)),
+    .check(Check::Overhang)),
     I(item(
         "view.xray",
         "X-Ray",
         "Show every object as a translucent, edge-weighted surface to see inside and behind parts.",
-        When::Plater,
+        When::Prepare,
     )
-    .waits(NO_XRAY)),
+    .check(Check::XRay)),
     I(item(
         "view.realistic",
         "Realistic View",
@@ -1064,6 +1064,8 @@ pub struct PageState {
     pub gcode_window: bool,
     pub navigator: bool,
     pub labels: bool,
+    pub overhang: bool,
+    pub xray: bool,
 }
 
 impl PageState {
@@ -1086,6 +1088,8 @@ impl PageState {
             gcode_window: flag("gcode_window"),
             navigator: flag("navigator"),
             labels: flag("labels"),
+            overhang: flag("overhang"),
+            xray: flag("xray"),
         }
     }
 }
@@ -1148,6 +1152,8 @@ fn checked(check: Check, page: &PageState) -> bool {
         Check::GcodeWindow => page.gcode_window,
         Check::Navigator => page.navigator,
         Check::Labels => page.labels,
+        Check::Overhang => page.overhang,
+        Check::XRay => page.xray,
     }
 }
 

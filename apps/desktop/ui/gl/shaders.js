@@ -64,6 +64,8 @@ out vec2 v_intensity;
 out vec4 v_color;
 out vec3 v_world;
 out float v_world_nz;
+out vec3 v_eye;
+out vec3 v_eye_normal;
 void main() {
   vec4 color = u_tint.a >= 0.0 ? u_tint : texelFetch(u_palette, ivec2(int(a_mark + 0.5), 0), 0);
   if (u_ghost) color.a = 1.0;
@@ -75,6 +77,8 @@ void main() {
   vec3 eye_normal = normalize(u_view_normal * a_normal);
   vec4 position = u_view_model * vec4(a_position, 1.0);
   v_intensity = lit(position.xyz, eye_normal);
+  v_eye = position.xyz;
+  v_eye_normal = eye_normal;
   v_color = vec4(color.rgb, color.a * u_alpha);
   v_world = (u_model * vec4(a_position, 1.0)).xyz;
   v_world_nz = normalize(u_model_normal * a_normal).z;
@@ -105,6 +109,11 @@ uniform vec2 u_split_alpha;
 // slope detection: under -2, nothing): what is near the bed light blue, an
 // overhang half red.
 uniform float u_slope;
+// "X-Ray" (xray.fs): each surface a thin layer of its own colour, that
+// covers more the more edge-on it is seen; both its faces are drawn.
+uniform bool u_xray;
+in vec3 v_eye;
+in vec3 v_eye_normal;
 in vec2 v_intensity;
 in vec4 v_color;
 in vec3 v_world;
@@ -113,6 +122,11 @@ out vec4 out_color;
 void main() {
   if (u_clipped && dot(v_world, u_clip.xyz) > u_clip.w) discard;
   vec3 color = v_color.rgb;
+  if (u_xray) {
+    float facing = abs(dot(normalize(v_eye_normal), normalize(-v_eye)));
+    out_color = vec4(color, mix(0.65, 0.12, facing * facing) * v_color.a);
+    return;
+  }
   float side_alpha = 1.0;
   if (u_split) {
     bool upper = dot(v_world, u_split_plane.xyz) > u_split_plane.w;
