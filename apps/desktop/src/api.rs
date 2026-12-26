@@ -19,6 +19,7 @@ mod bake;
 mod bambu_lan;
 mod bringing;
 mod calib;
+mod clearances;
 mod clipboard;
 mod compare;
 mod costs;
@@ -1635,6 +1636,7 @@ impl Session {
             name if reopening::JSON.contains(&name) => self.reopening_json(name),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
             name if towers::JSON.contains(&name) => self.object_towers(args),
+            name if clearances::JSON.contains(&name) => self.clearances(args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),
             name if settings::flow_curves::JSON.contains(&name) => {
                 self.flow_curves_json(name, args)

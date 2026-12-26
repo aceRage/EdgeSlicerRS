@@ -1223,7 +1223,7 @@ impl Model {
     /// model is put where slicing would put it, in the middle of the bed
     /// and standing on it, and a model without plates is given one that
     /// holds all of it. Every edit starts with this.
-    fn settle(&mut self, bed: Option<&Bed>) {
+    pub(crate) fn settle(&mut self, bed: Option<&Bed>) {
         if self.bare {
             self.bare = false;
             let at = (0, 0);

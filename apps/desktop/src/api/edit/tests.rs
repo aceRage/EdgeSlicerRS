@@ -3266,6 +3266,61 @@ fn several_clones_are_one_step_and_arranged_when_asked() {
     assert!(locked["note"].as_str().unwrap().contains("locked"));
 }
 
+/// Printed object by object, Prepare shows the room each copy needs while
+/// one is dragged, and which stands too tall for the head to pass it
+/// (GLCanvas3D.cpp `update_sequential_clearance`).
+#[test]
+fn a_dragged_copy_shows_the_room_the_head_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let tall = [([0.0; 3], [10.0, 10.0, 60.0])];
+    let project = stl_project(&session, &boxes(&dir.path().join("tall.stl"), &tall));
+    for (key, value) in [
+        ("extruder_clearance_radius", "70"),
+        ("extruder_clearance_height_to_rod", "30"),
+        ("extruder_clearance_height_to_lid", "120"),
+    ] {
+        let set = json!({ "project": project, "kind": "printer", "key": key, "value": value });
+        ask(&session, "settings_set", set);
+    }
+    let first = ask(&session, "scene", json!({}))["placings"][0]["id"].clone();
+    let answer = edit(&session, json!({ "op": "clone", "copies": [first] }));
+    let second = answer["scene"]["placings"][1]["id"].clone();
+    let at = |x: f64, y: f64| [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., x, y, 0., 1.];
+    let room = |second_at: [f64; 16]| {
+        let moved = json!([
+            { "id": first, "matrix": at(40.0, 40.0) }, { "id": second, "matrix": second_at },
+        ]);
+        ask(
+            &session,
+            "clearances",
+            json!({ "project": project, "moved": moved }),
+        )
+    };
+    // Layer by layer nothing stands in the head's way.
+    let none = room(at(170.0, 40.0));
+    assert_eq!((&none["rod"], &none["copies"]), (&json!(null), &json!([])));
+    edit(
+        &session,
+        json!({ "op": "plate_settings", "print_sequence": "by object" }),
+    );
+    let level = room(at(170.0, 40.0));
+    assert_eq!(
+        (&level["rod"], &level["lid"]),
+        (&json!(30.0), &json!(120.0))
+    );
+    let too_tall = |room: &Value| -> Vec<bool> {
+        (room["copies"].as_array().unwrap().iter())
+            .map(|copy| copy["too_tall"].as_bool().unwrap())
+            .collect()
+    };
+    assert_eq!(too_tall(&level), [true, false]);
+    assert_eq!(level["copies"][0]["allowed"], 30.0);
+    assert_eq!(too_tall(&room(at(170.0, 170.0))), [false, false]);
+    // Off the plate it needs none.
+    assert_eq!(too_tall(&room(at(900.0, 40.0))), [false]);
+}
+
 /// Printed object by object with a tower each (`prime_tower_per_object`),
 /// Prepare shows where each will stand; dropped elsewhere, it is kept on the
 /// object as an offset from the middle of its copy (GLCanvas3D.cpp

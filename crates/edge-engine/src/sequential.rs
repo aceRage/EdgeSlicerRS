@@ -99,7 +99,7 @@ fn on_excluded(name: &str) -> String {
 }
 
 /// Across the bed: `points` in mm as one hull.
-fn hull_of(points: impl Iterator<Item = (f64, f64)>) -> Polygon {
+pub(crate) fn hull_of(points: impl Iterator<Item = (f64, f64)>) -> Polygon {
     convex_hull(points.map(|(x, y)| Point2::from_mm(x, y)))
 }
 
@@ -143,9 +143,17 @@ pub(crate) fn unit(copy: Polygon, tower: Option<&Polygon>) -> Polygon {
 /// mm, and how far of that a skirt round each asks for (Print.cpp
 /// `object_tower_unit_distance`).
 pub(crate) fn distance(copies: &[Copy<'_>], settings: &Settings) -> Result<(f64, f64), Failure> {
+    distance_of(copies.iter().map(Copy::top), settings)
+}
+
+/// The same from how far over the bed each copy ends.
+pub(crate) fn distance_of(
+    mut tops: impl Iterator<Item = f64>,
+    settings: &Settings,
+) -> Result<(f64, f64), Failure> {
     let nozzle_height = settings.float("nozzle_height")?.unwrap_or(2.5);
     // `Print::is_all_objects_are_short`.
-    let short = copies.iter().all(|copy| copy.top() < nozzle_height);
+    let short = tops.all(|top| top < nozzle_height);
     let skirt = object_skirt_offset(settings, short, nozzle_height)?;
     Ok((
         if short {
@@ -181,14 +189,14 @@ pub(crate) fn skirt_reach(settings: &Settings) -> Result<f64, Failure> {
 }
 
 /// What the check knows of one copy (`print_instance_info`).
-struct Info {
+pub(crate) struct Info {
     /// Its outline grown by the clearance, and its box across the bed.
-    grown: Vec<ExPolygon>,
-    min_y: i64,
-    max_y: i64,
-    height: f64,
+    pub grown: Vec<ExPolygon>,
+    pub min_y: i64,
+    pub max_y: i64,
+    pub height: f64,
     /// Across the bed, where it reaches above the rods (`above_rod_y_range`).
-    above_rod: Option<(i64, i64)>,
+    pub above_rod: Option<(i64, i64)>,
 }
 
 /// The order the copies are printed in, by their place in `copies`
@@ -202,13 +210,8 @@ pub(crate) fn order(
     towers: &[Option<Polygon>],
     settings: &Settings,
 ) -> Result<Vec<usize>, Failure> {
-    let rod = settings
-        .float("extruder_clearance_height_to_rod")?
-        .unwrap_or(40.0);
-    let lid = settings
-        .float("extruder_clearance_height_to_lid")?
-        .unwrap_or(120.0);
-    let printable_height = settings.float("printable_height")?.unwrap_or(100.0);
+    let limits = Heights::of(settings)?;
+    let rod = limits.rod;
     let heights: Vec<f64> = copies.iter().map(Copy::top).collect();
     let (distance, _) = distance(copies, settings)?;
     let points = settings.texts("bed_exclude_area").unwrap_or_default();
@@ -234,12 +237,7 @@ pub(crate) fn order(
                 break;
             }
         }
-        let (min_y, max_y) = grown
-            .iter()
-            .flat_map(|region| &region.contour.points)
-            .fold((i64::MAX, i64::MIN), |(lo, hi), p| {
-                (lo.min(p.y), hi.max(p.y))
-            });
+        let (min_y, max_y) = deep(&grown);
         // Any triangle with a corner above the rods counts whole.
         let mut above: Option<(f64, f64)> = None;
         for triangle in &copy.mesh.triangles {
@@ -268,7 +266,59 @@ pub(crate) fn order(
         });
     }
 
-    let n = copies.len();
+    let (order, allowed) = settle(&infos, &limits);
+    for &at in &order {
+        if allowed[at] < infos[at].height {
+            said.push(format!(
+                "{} is too tall, and collisions will be caused.",
+                copies[at].name
+            ));
+        }
+    }
+    if said.is_empty() {
+        Ok(order)
+    } else {
+        Err(said.join("\n").into())
+    }
+}
+
+/// How high what is printed may stand beside the head, in mm.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Heights {
+    /// Under the rods, which run across the bed (`extruder_clearance_height_to_rod`).
+    pub rod: f64,
+    /// Under the lid (`extruder_clearance_height_to_lid`).
+    pub lid: f64,
+    /// Where nothing comes after it (`printable_height`).
+    pub printable: f64,
+}
+
+impl Heights {
+    pub(crate) fn of(settings: &Settings) -> Result<Self, Failure> {
+        let height = |key: &str, else_: f64| -> Result<f64, Failure> {
+            Ok(settings.float(key)?.unwrap_or(else_))
+        };
+        Ok(Self {
+            rod: height("extruder_clearance_height_to_rod", 40.0)?,
+            lid: height("extruder_clearance_height_to_lid", 120.0)?,
+            printable: height("printable_height", 100.0)?,
+        })
+    }
+}
+
+/// From the front to the back of the bed: the least and greatest y.
+pub(crate) fn deep(regions: &[ExPolygon]) -> (i64, i64) {
+    (regions.iter())
+        .flat_map(|region| &region.contour.points)
+        .fold((i64::MAX, i64::MIN), |(lo, hi), p| {
+            (lo.min(p.y), hi.max(p.y))
+        })
+}
+
+/// The order the copies can be printed in (their own where none can), and
+/// how high each may stand in it, in mm.
+pub(crate) fn settle(infos: &[Info], limits: &Heights) -> (Vec<usize>, Vec<f64>) {
+    let n = infos.len();
     let tolerance = scaled(0.1);
     // Whether what of `tall` reaches above the rods is level across the
     // bed with where the head goes printing `other`.
@@ -282,7 +332,7 @@ pub(crate) fn order(
     };
     // At most one copy may need the last place, which alone is held to
     // the printer's height; the rest to the lid.
-    let last: Vec<usize> = (0..n).filter(|at| infos[*at].height > lid).collect();
+    let last: Vec<usize> = (0..n).filter(|at| infos[*at].height > limits.lid).collect();
     let mut solved: Option<Vec<usize>> = None;
     if last.len() <= 1 {
         let last = last.first().copied();
@@ -333,29 +383,22 @@ pub(crate) fn order(
     }
     let order = solved.unwrap_or_else(|| (0..n).collect());
     // Each copy no taller than allowed where it comes.
+    let mut allowed = vec![limits.lid; n];
     for (k, &at) in order.iter().enumerate() {
-        let mut allowed = if k + 1 == n { printable_height } else { lid };
+        if k + 1 == n {
+            allowed[at] = limits.printable;
+        }
         if let Some((lo, hi)) = infos[at].above_rod {
             let (low, high) = (lo + tolerance, hi - tolerance);
             if order[k + 1..]
                 .iter()
                 .any(|&later| low.max(infos[later].min_y) < high.min(infos[later].max_y))
             {
-                allowed = rod;
+                allowed[at] = limits.rod;
             }
         }
-        if allowed < infos[at].height {
-            said.push(format!(
-                "{} is too tall, and collisions will be caused.",
-                copies[at].name
-            ));
-        }
     }
-    if said.is_empty() {
-        Ok(order)
-    } else {
-        Err(said.join("\n").into())
-    }
+    (order, allowed)
 }
 
 /// Turns the prime tower off for a plate whose several copies are printed
