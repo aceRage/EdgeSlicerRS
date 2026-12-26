@@ -5352,6 +5352,39 @@ pub(crate) mod tests {
         assert!((alone - beside).abs() < 1e-3, "{alone} {beside}");
     }
 
+    /// The one set of walls round an object in two filaments goes round its
+    /// first layers as modelled, so that what they were shrunk by against
+    /// elephant foot is not a step to be closed above them. One in a single
+    /// filament has the walls that are there, and its step is closed, in the
+    /// reference too (PrintObject.cpp `discover_vertical_shells`).
+    #[test]
+    fn no_solid_ring_over_the_layers_shrunk_against_elephant_foot() {
+        let plate = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "bottom_shell_layers": "3", "bottom_shell_thickness": "0",
+            "elefant_foot_compensation": "0.6", "elefant_foot_compensation_layers": "3",
+            "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        // Of the second cube, which the range is for.
+        let solid = |ranges: Vec<edge_3mf::LayerRange>| -> Vec<usize> {
+            let sliced = two_cubes(&[], &[], Vec::new(), ranges, plate);
+            (3..10)
+                .filter(|layer| {
+                    (sliced.fills_by.iter())
+                        .flat_map(|fills| &fills[*layer])
+                        .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                        .flat_map(|path| &path.points)
+                        .any(|point| edge_geom::unscaled(point.x) > 12.5)
+                })
+                .collect()
+        };
+        let upper = edge_3mf::LayerRange {
+            min_z: 5.0,
+            max_z: 8.0,
+            settings: vec![("extruder".into(), "2".into())],
+        };
+        assert_eq!(solid(vec![upper]), Vec::<usize>::new());
+        assert_eq!(solid(Vec::new()), [3]);
+    }
+
     /// An enforcer is each object's own and is not cut to its part: tree
     /// supports set their tips from the corners of what hangs over in it,
     /// and cutting it twice makes other corners.

@@ -426,6 +426,9 @@ Working:
   first layer's outer wall lies within 0.011 mm of the C++ slicer's
   everywhere; it was up to 0.17 mm off while wide parts were shrunk by
   the whole amount and narrow ones not at all.
+  The solid shell above goes by the layers as modelled where an object
+  has more than one filament or kind of settings, and by the walls as
+  they are where it has one, as in the reference.
 - Thinner solid fill over the first layer (`elefant_foot_layers_density`,
   from 50% to 100%; 100% is the default and leaves everything as it
   was): what the first layer is squeezed out by has somewhere to go when

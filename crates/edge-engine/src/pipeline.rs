@@ -4169,10 +4169,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .collect()
             })
             .collect();
-        let printed: Vec<&[ExPolygon]> = layers
-            .iter()
-            .map(|layer| layer.regions.as_slice())
-            .collect();
         // The one region of its object is told apart from nothing: the
         // reference counts regions object by object.
         let mates = |slot: usize| -> Vec<usize> {
@@ -4189,7 +4185,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // as the walls that are there reaches into thin places where they are
         // not, and the shell over a slope would be left open there. An object
         // of one region has none, whatever stands beside it, and with a shell
-        // for each share no object has.
+        // for each share no object has. The first layers count as modelled,
+        // not as shrunk against elephant foot (PrintObjectSlice.cpp gives
+        // their `lslices` back): the layer above the shrunk ones would have a
+        // solid ring over what they lost.
         let by_object = !interfaces && used.len() > 1;
         let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
         let mut walled = Vec::new();
@@ -4198,8 +4197,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|own| own.infill.walls_around(layer_height))
                 .collect::<Result<_, _>>()?;
             let apart = regions_ref.are_apart();
-            let mut by = match middles.len() > 1 && !apart {
-                true => islands_by_object(&printed, &middles, grown),
+            // Kept apart, each has its shares to itself on every other layer.
+            let whole = match apart {
+                true => modelled.len().min(outlines.len()),
+                false => outlines.len(),
+            };
+            let mut by = match middles.len() > 1 {
+                true => islands_by_object(&outlines[..whole], &middles, grown),
                 false => Vec::new(),
             };
             for at in 0..middles.len().max(1) {
@@ -4218,16 +4222,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     continue;
                 };
                 let islands: Vec<Vec<ExPolygon>> = match by.get_mut(at) {
-                    Some(own) => std::mem::take(own),
-                    // Kept apart, each has its shares to itself.
-                    None if apart && middles.len() > 1 => (0..layers.len())
-                        .map(|index| {
+                    Some(own) => {
+                        let mut own = std::mem::take(own);
+                        own.extend((whole..layers.len()).map(|index| {
                             (slots.iter())
                                 .flat_map(|slot| share(*slot, index).iter().cloned())
                                 .collect()
-                        })
-                        .collect(),
-                    None => printed.iter().map(|layer| layer.to_vec()).collect(),
+                        }));
+                        own
+                    }
+                    None => outlines.iter().map(|layer| layer.to_vec()).collect(),
                 };
                 walled.push((slots, deepest, islands));
             }
