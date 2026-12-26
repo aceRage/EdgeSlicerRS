@@ -3672,7 +3672,12 @@ at once, where the reference writes no heating. 2.85 mm filament and
 several filaments printed object by object are refused there. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
-PreCoolingInjector, placed by the file's time); copies printed one after
+PreCoolingInjector, placed by the file's time: planned for the
+reference's own file, 117 of its 119 lines come out the same, one 1 °C
+off (41.9995 °C of cooling for 42) and one a move later; between the two
+files, 1 °C in 2 to 9 of 34 to 47 coolings on four plates, some of it as
+the reference lifts by `z_hop` once more after each change and so cools
+for 0.05 s longer); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
 `group_by_plate_map`), and that map, like one set by hand, is refused
 where it gives a part to a nozzle that cannot reach it (Print.cpp
@@ -4149,9 +4154,10 @@ end, before / after:
 | cube and `twotone`, H2D | refused (`min_vitrification_temperature`) / refused (two nozzles) | | |
 
 What is left: on the cubes the order of a feature's tag and its `M204`;
-around a tool change, the reference's repeated `G1 Z` lines on the move
-to the tower (its writer's, after a change G-code that leaves the head's
-place unclear; they move nothing), and its wipe before the change at its
+around a tool change, the reference's own `z_hop` on the move to the
+tower, over the 3 mm the change G-code already leaves the head at (`G1
+Z3.6`, twice, where it stands at 3.2: the same lift once more, for 0.05 s
+a change), and its wipe before the change at its
 own speed and length (`G1 E-1.853 F12232.572` there, `E-1.88 F15000`
 here); the tower's own comments on a layer with no change
 (`; CP EMPTY GRID`); on the A1 the fan speeds the cooling
