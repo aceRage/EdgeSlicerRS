@@ -173,8 +173,6 @@ pub(crate) fn hindered(
         Some("a printer with a rack of nozzles (extruder_rack_nozzle_override)")
     } else if contoured {
         Some("contoured surfaces (zaa_enabled)")
-    } else if settings.text("toolchange_ordering") == Some("cyclic") {
-        Some("tools changed in a fixed order (toolchange_ordering)")
     } else {
         None
     })
