@@ -144,6 +144,15 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Stop> {
 
 fn laid(print: &Printed<'_>, dev: &Dev, out: &mut Lines<'_>) -> Result<Laid, Stop> {
     let settings = print.settings;
+    let number = |key: &str, or: f64| -> Result<f64, Stop> {
+        Ok(settings.float(key)?.filter(|v| v.is_finite()).unwrap_or(or))
+    };
+    // Read before anything is refused: they are followed, though not on a
+    // part that is printed flat (`crate::followed`).
+    let layers = number("curved_tops_layers", 3.0)?.max(1.0) as usize;
+    let max_angle = number("curved_tops_max_angle", 15.0)?;
+    let pattern = Pattern::read(settings);
+    settings.float("curved_tops_nozzle_tolerance")?;
     if let Some(why) = print.guards.too_low() {
         return refuse(why);
     }
@@ -162,16 +171,12 @@ fn laid(print: &Printed<'_>, dev: &Dev, out: &mut Lines<'_>) -> Result<Laid, Sto
     let Some(region) = (0..print.regions.len()).find(on_top) else {
         return refuse("its top layer has nothing to print.");
     };
-    let number = |key: &str, or: f64| -> Result<f64, Stop> {
-        Ok(settings.float(key)?.filter(|v| v.is_finite()).unwrap_or(or))
-    };
-    let layers = number("curved_tops_layers", 3.0)?.max(1.0) as usize;
     let h = print.height;
     let nozzle = NozzleTolerance::read(settings, &head, dev)?;
     let asked = Asked {
         layers,
         height: h,
-        max_angle: number("curved_tops_max_angle", 15.0)?,
+        max_angle,
         printable_height: number("printable_height", f64::INFINITY)? - print.lift,
         head: &head,
         dev,
@@ -204,7 +209,7 @@ fn laid(print: &Printed<'_>, dev: &Dev, out: &mut Lines<'_>) -> Result<Laid, Sto
         );
     }
     let with = With {
-        pattern: Pattern::read(settings),
+        pattern,
         wall: print.regions[region].wall,
         fill: print.regions[region].top,
         // Contoured layers are checked with no tolerance at all.

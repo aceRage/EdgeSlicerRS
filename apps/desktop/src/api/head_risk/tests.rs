@@ -102,7 +102,9 @@ fn sliced(session: &Arc<Session>, project: u64) -> String {
     let summary = ask(session, "summary", json!({ "project": project }));
     let gaps = summary["gaps"].to_string();
     assert!(!gaps.contains("Curved tops"), "{gaps}");
-    summary["remarks"].to_string()
+    let remarks = summary["remarks"].to_string();
+    assert!(!remarks.contains(".."), "{remarks}");
+    remarks
 }
 
 /// The U1's head is an estimate: nothing is sliced with curved tops until

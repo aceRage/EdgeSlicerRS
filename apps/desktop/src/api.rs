@@ -2661,7 +2661,8 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
     let sentence = |phrase: &str| {
         let mut letters = phrase.chars();
         letters.next().map_or(String::new(), |first| {
-            format!("{}{}.", first.to_uppercase(), letters.as_str())
+            let end = if phrase.ends_with('.') { "" } else { "." };
+            format!("{}{}{end}", first.to_uppercase(), letters.as_str())
         })
     };
     let mut problems: Vec<String> = Vec::new();

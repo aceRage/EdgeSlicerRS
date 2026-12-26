@@ -26,6 +26,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-medial` | The centre line of a narrow region and how wide it is along it (wraps boostvoronoi), what part of the plane lies nearest each of a set of edges, the whole Voronoi diagram of a set of edges as plain data, and lines of changing width as extrusions. The same edges give the same diagram on every run and thread: the library's skip list has its levels from a generator each list owns, not from the thread's random numbers (`vendor/cpp_map`). And wherever they lie: all three are swept in coordinates of the edges' own, the whole diagram about the middle of the box round them, which is handed back with it |
 | `crates/edge-adhesion` | Skirt and brim, with the automatic brim width |
 | `crates/edge-contour` | Z contouring: a top surface, its ironing and the walls round it laid at the height of the model's surface under each point, within the layer (a port of the reference's ContourZ.cpp) |
+| `crates/edge-head` | The print head as a body: the nozzle's outline and the boxes of what is round it, by printer, and whether it meets what is already laid (PrintHeadClearance.cpp) |
 | `crates/edge-support` | Supports under overhangs, normal (grid) and tree, with dense tops and feet |
 | `crates/edge-gcode` | Print order, seams, travel, retraction, wipe and lift, cooling, overhangs, and extrusion, written as G-code |
 | `crates/edge-visibility` | How much of a part's outside can be seen from each place on its surface, which is where a seam shows least: points scattered over the mesh, rays cast from each, and the measure at any place taken from the points round it (a port of the visibility measure of the reference's SeamPlacer); and where the parts of an object meet, points on each part's surface that touch another part, which seams are moved to (its `gather_part_joints`) |
@@ -529,7 +530,10 @@ Working:
   Centauri Carbon, plastic C++ / ours in mm³: a 30 mm block with 2 mm
   3078.7 / 3078.7, a ball with 1.5 mm 933.5 / 933.5, bunny with 2 mm
   within 0.17%, Voron cube with 2 mm within 0.12%, 3DBenchy with 1.2 mm
-  1.05 to 1.41% more here. In 72 random settings with shells of 0.5 to
+  1.05 to 1.41% more here: its hull is hardly deeper than the 3.2 mm a
+  cavity needs, so a few hundredths in depth move the cavity's edge by
+  tenths, and the cause of those hundredths (3.17 mm there, 3.23 mm
+  here, 3.20 by the rule) is not traced. In 72 random settings with shells of 0.5 to
   4 mm the mean is 0.27% more here, 61 are within 1% and the farthest is
   3.8%. Not as the reference, whose shell is thinner than asked in two
   places: up to 0.3 mm where a leaning wall meets the floor (measured on
@@ -1180,6 +1184,7 @@ Working:
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
+  | curved tops | yes | ignored | ignored | ignored (an object with ranges is refused) |
   | hollow parts | yes | yes | ignored (as the reference) | yes (the lowest range a part is in) |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
@@ -1733,7 +1738,53 @@ Known gap: typed settings (values are text until a stage needs them).
   is slowed to cool, a contoured move slowed for its height is held to
   the layer's cap like any other line, where the reference slows such
   moves in proportion. With `zaa_enabled` off a file is byte for byte
-  what it was.
+  what it was. The finished file is gone through with the print head's
+  own shape, and moves that would bring it into material already laid are
+  told as a warning, as in the reference; the file is written all the
+  same.
+- Curved tops (`curved_tops_enabled` and what stands under it; off by
+  default and experimental, as in the reference): gentle top surfaces
+  are laid as `curved_tops_layers` whole layers that follow the model,
+  over a body printed that much lower (`crates/edge-engine/src/tops/`; in
+  the reference CurvedTops.cpp and CurvedTopsPaths.cpp). A surface is
+  curved as far as it is no steeper than `curved_tops_max_angle` and rises
+  no more than the head allows; what is left stays flat layers, and the
+  reference's words say how much and why. Lines are concentric,
+  monotonic or one spiral. The head goes down beside plastic already
+  laid, so the feature is as much its refusals as its paths:
+  - The head's shape is known for the reference's printers. Only the
+    X1 Carbon's and the Centauri Carbon's are checked by a curved print;
+    on any other known one (the U1, H2D, X1E) nothing is curved until the
+    risk is accepted: in the app by the reference's own question, asked
+    when "Slice plate" is pressed and kept for that preset and those
+    values; on the command line by `--curved-tops-accept-unverified`. A
+    project cannot accept it. A printer whose head is not known is
+    refused until its measures are entered.
+  - Printed flat, with the reason: more than one object or copy, by
+    object, more than one filament, a raft, supports in reach, spiral
+    vase, Z contouring on the same object, a variable layer height or
+    height ranges, local Z, a skirt over one layer, a top layer under
+    which a negative part lies.
+  - The finished file is gone through move by move with the head's shape
+    against all that is laid by then. A move that would meet it stops the
+    export, with the layer, the place and the depth of the deepest.
+  - `curved_tops_dev_*` move those limits. They act only with
+    `--curved-tops-dev-overrides`; the app leaves them out and says so.
+
+  Against the C++ slicer, plastic C++ / ours in mm³: a domed puck on the
+  X1 Carbon 1410.1 / 1409.9 as a spiral, 1408.2 / 1407.9 concentric,
+  1409.1 / 1409.5 on the U1; the 3DBenchy (its roof) 3726.9 / 3725.2 on
+  the X1 Carbon and 3714.8 / 3716.6 on the Centauri Carbon, and refused by
+  both on the U1 (1229 / 1225 moves into the part). In 51 random cases
+  with curved lines in both (14 shapes, three printers) the plastic of
+  those lines is within 0.24 % and their height 0.0001 mm apart in the
+  mean, 0.0023 mm in the farthest case. Not as the reference, each a
+  mistake there: with its overrides off it lays a block that reaches below
+  the first layer, into the bed (here refused), and a point that lies just
+  on an edge of the mesh is laid at the block's lowest height, a dive of
+  up to 1.4 mm in the middle of a line (here at the surface; in 6 of 72
+  random cases its own check then refuses its file). A ridge narrower than
+  0.01 mm gets no layer of its own.
 - G-code: `slice --gcode out.gcode` orders each layer (skirt and brim,
   each part's brim whole before the next, then island by island: an
   island's walls from the inside out, each beside the last, then the

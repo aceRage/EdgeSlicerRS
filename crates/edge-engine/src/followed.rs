@@ -297,6 +297,18 @@ mod tests {
         let plain = asked(r#"{"zaa_enabled": "1"}"#);
         assert_eq!(plain.notes_on("zaa_enabled").count(), 0);
         assert!(plain.read.contains("zaa_min_z"));
+        // What a curved top goes by is followed, though the block has none.
+        for (process, all) in [
+            (r#"{"curved_tops_enabled": "1"}"#, true),
+            (r#"{"curved_tops_enabled": "0"}"#, false),
+        ] {
+            let curved = asked(process);
+            assert_eq!((curved.refused, curved.notes.len()), (None, 0));
+            for key in ["layers", "max_angle", "nozzle_tolerance", "pattern"] {
+                let read = curved.read.contains(&format!("curved_tops_{key}"));
+                assert_eq!(read, all, "{key} with {process}");
+            }
+        }
         // Vase mode itself is followed: nothing is said of it.
         assert_eq!(contoured.notes_on("spiral_mode").count(), 0);
         // A note about another setting whose name starts the same way is
