@@ -51,9 +51,9 @@
 .edit-drop { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-2); }
 .edit-check { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text-2); }
 /* The axes' own colours, as the reference letters them (ColorRGB::X, Y, Z). */
-.edit-panel .gl-x { color: rgb(255, 60, 91); }
-.edit-panel .gl-y { color: rgb(100, 200, 24); }
-.edit-panel .gl-z { color: rgb(47, 136, 233); }
+.edit-panel .gl-x { color: var(--axis-x, rgb(255, 60, 91)); }
+.edit-panel .gl-y { color: var(--axis-y, rgb(100, 200, 24)); }
+.edit-panel .gl-z { color: var(--axis-z, rgb(47, 136, 233)); }
 
 /* What stops the plate from being printed, said over the stage. */
 .edit-warning {

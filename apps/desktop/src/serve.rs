@@ -26,8 +26,9 @@ const PRINTERS_STYLE: &str = include_str!("../ui/printers.css");
 const SETTINGS_SCRIPT: &str = include_str!("../ui/settings.js");
 const SETTINGS_STYLE: &str = include_str!("../ui/settings.css");
 /// The 3D views' scripts, under `ui/gl`.
-const GL: [(&str, &str); 12] = [
+const GL: [(&str, &str); 13] = [
     ("math.js", include_str!("../ui/gl/math.js")),
+    ("colour-sets.js", include_str!("../ui/gl/colour-sets.js")),
     ("camera.js", include_str!("../ui/gl/camera.js")),
     ("shaders.js", include_str!("../ui/gl/shaders.js")),
     ("renderer.js", include_str!("../ui/gl/renderer.js")),

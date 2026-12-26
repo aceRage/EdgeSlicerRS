@@ -15,8 +15,6 @@
 (function (GL) {
   const M = GL.math;
 
-  // libslic3r/Color.hpp ColorRGB::X, Y, Z: the axes' own colours.
-  const AXES = [[1, 60 / 255, 91 / 255, 1], [100 / 255, 200 / 255, 24 / 255, 1], [47 / 255, 136 / 255, 233 / 255, 1]];
   const PLAIN = [0.92, 0.92, 0.92, 1];
   // A handle taken up or under the pointer.
   const HOT = [1, 0.84, 0.3, 1];
@@ -1746,7 +1744,7 @@
       r.blend(true);
       for (const handle of this.handles(chosen)) {
         if (handle.kind === 'move') {
-          const tint = colour(handle, AXES[handle.axis]);
+          const tint = colour(handle, GL.colours().axes[handle.axis]);
           const length = ARROW * mm;
           r.drawLines(parts.line, M.chain(matrix, M.translation(...handle.from), TURN[handle.axis], M.scaling(1, 1, length - TIP * mm)), tint, 3);
           r.drawFlat(parts.cone, M.chain(matrix, M.translation(...M.along(handle.from, UNIT[handle.axis], length - TIP * mm)), TURN[handle.axis], M.scaling(TIP * mm, TIP * mm, TIP * mm)), tint);
@@ -1754,10 +1752,10 @@
           const hot = colour(handle, null);
           // The ring of another axis makes way while one is turned.
           if (this.held && this.held.kind === 'rotate' && !hot) continue;
-          r.drawLines(parts.ring, M.chain(matrix, M.translation(...handle.centre), TURN[handle.axis], M.scaling(handle.radius, handle.radius, handle.radius)), hot || AXES[handle.axis], hot ? 3 : 2);
+          r.drawLines(parts.ring, M.chain(matrix, M.translation(...handle.centre), TURN[handle.axis], M.scaling(handle.radius, handle.radius, handle.radius)), hot || GL.colours().axes[handle.axis], hot ? 3 : 2);
         } else {
           const size = KNOB * mm;
-          r.drawFlat(parts.cube, M.chain(matrix, M.translation(...handle.at), M.scaling(size, size, size)), colour(handle, handle.axis === null ? PLAIN : AXES[handle.axis]));
+          r.drawFlat(parts.cube, M.chain(matrix, M.translation(...handle.at), M.scaling(size, size, size)), colour(handle, handle.axis === null ? PLAIN : GL.colours().axes[handle.axis]));
         }
       }
       r.blend(false);

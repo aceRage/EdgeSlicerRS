@@ -126,8 +126,9 @@ uniform vec3 u_split_lower;
 uniform vec2 u_split_alpha;
 // What faces down more steeply than this is marked (mm_gouraud.fs, its
 // slope detection: under -2, nothing): what is near the bed light blue, an
-// overhang half red.
+// overhang half the colour set's own, red.
 uniform float u_slope;
+uniform vec3 u_overhang;
 // "X-Ray" (xray.fs): each surface a thin layer of its own colour, that
 // covers more the more edge-on it is seen; both its faces are drawn.
 uniform bool u_xray;
@@ -174,7 +175,7 @@ void main() {
   }
   if (u_slope > -2.0) {
     if (v_world.z < 0.1 && v_world.z > -0.1) color = vec3(0.73, 1.0, 1.0);
-    else if (v_world_nz < u_slope - 0.0001) color = color * 0.5 + vec3(0.78, 0.0, 0.0) * 0.5;
+    else if (v_world_nz < u_slope - 0.0001) color = color * 0.5 + u_overhang * 0.5;
   }
   if (u_volume && (any(lessThan(v_world, u_volume_min)) || any(greaterThan(v_world, u_volume_max))))
     color = mix(color, vec3(0.0), 0.3333);

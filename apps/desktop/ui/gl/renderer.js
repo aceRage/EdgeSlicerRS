@@ -535,7 +535,10 @@
       gl.uniform1i(u.u_phong, this.phong ? 1 : 0);
       this.shadeWith(u, this.shade);
       gl.uniform1f(u.u_slope, slope === null ? -3 : slope);
-      if (slope !== null) gl.uniformMatrix3fv(u.u_model_normal, false, M.normalMatrix(model));
+      if (slope !== null) {
+        gl.uniformMatrix3fv(u.u_model_normal, false, M.normalMatrix(model));
+        gl.uniform3fv(u.u_overhang, GL.colours().overhang);
+      }
       if (volume) {
         gl.uniform3fv(u.u_volume_min, volume[0]);
         gl.uniform3fv(u.u_volume_max, volume[1]);

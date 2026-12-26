@@ -23,6 +23,12 @@ Overrides apply to	libslic3r/PrintConfig.cpp:12923
 # What a list of filaments has for "none" (settings.js).
 Same as the ironed surface	GUI/Plater.cpp:2541
 Same as walls	GUI/Plater.cpp:2540
+# The colour sets (prefs.rs).
+Color set	GUI/Preferences.cpp:2584
+Colorblind friendly (Green-weak)	GUI/Preferences.cpp:2593
+Colorblind friendly (Red-weak)	GUI/Preferences.cpp:2593
+Colorblind friendly (Blue-weak)	GUI/Preferences.cpp:2593
+Colors of the color scales of the sliced preview (speed, flow, layer time, etc.), the axes, the two-color pairs of the measure, assembly and cut tools, and the brushes and overhang highlight of the painting tools (supports, seam, fuzzy skin, etc.).\nThe colorblind friendly sets keep these colors easier to tell apart:\nGreen-weak: deuteranopia and deuteranomaly\nRed-weak: protanopia and protanomaly\nBlue-weak: tritanopia and tritanomaly	GUI/Preferences.cpp:2585
 # The realistic view (prefs.rs, gl/stage.js).
 Applies SSAO in realistic view.	GUI/Preferences.cpp:2762
 Phong shading	GUI/Preferences.cpp:2712
