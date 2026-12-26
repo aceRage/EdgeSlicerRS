@@ -606,6 +606,27 @@ pub(crate) fn triangulate(
     true
 }
 
+/// The triangles of a flat area to be looked at: its outline
+/// (anticlockwise) without its holes (clockwise), any with less than three
+/// corners left out.
+pub fn filled(outline: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> Vec<[[f64; 2]; 3]> {
+    let mut corners: Vec<[f64; 2]> = Vec::new();
+    let mut ring = |ring: &[[f64; 2]]| -> Vec<u32> {
+        let first = corners.len() as u32;
+        corners.extend(ring);
+        (first..corners.len() as u32).collect()
+    };
+    let outline = ring(outline);
+    let holes: Vec<Vec<u32>> = (holes.iter().filter(|hole| hole.len() > 2))
+        .map(|hole| ring(hole))
+        .collect();
+    let mut triangles = Vec::new();
+    triangulate(&outline, &holes, &|v| corners[v as usize], &mut triangles);
+    (triangles.into_iter())
+        .map(|triangle| triangle.map(|v| corners[v as usize]))
+        .collect()
+}
+
 /// The triangles of an outline with its holes, and whether any was cut that
 /// is no ear.
 fn cut_rings(
@@ -671,6 +692,23 @@ mod tests {
     fn area_of(points: &[[f64; 2]], t: [u32; 3]) -> f64 {
         let [a, b, c] = t.map(|v| points[v as usize]);
         ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+    }
+
+    #[test]
+    fn a_flat_area_is_filled_without_its_holes() {
+        let square = |from: f64, to: f64| vec![[from, from], [to, from], [to, to], [from, to]];
+        let mut hole = square(1.0, 3.0);
+        hole.reverse();
+        let area = |triangles: &[[[f64; 2]; 3]]| -> f64 {
+            (triangles.iter())
+                .map(|points| area_of(points, [0, 1, 2]))
+                .sum()
+        };
+        let filled_in = filled(&square(0.0, 4.0), &[hole, vec![[0.5, 0.5], [0.6, 0.6]]]);
+        assert!((area(&filled_in) - 12.0).abs() < 1e-9);
+        assert!((filled_in.iter()).all(|points| area_of(points, [0, 1, 2]) > 0.0));
+        assert!((area(&filled(&square(0.0, 4.0), &[])) - 16.0).abs() < 1e-9);
+        assert!(filled(&[[0.0, 0.0], [1.0, 0.0]], &[]).is_empty());
     }
 
     #[test]

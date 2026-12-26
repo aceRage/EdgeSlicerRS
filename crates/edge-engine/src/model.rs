@@ -58,6 +58,9 @@ mod item_settings;
 
 #[path = "arrange.rs"]
 pub(crate) mod arrange;
+#[path = "baked.rs"]
+pub(crate) mod baked;
+pub use baked::BakedInto;
 #[path = "brim_ears.rs"]
 mod brim_ears;
 #[path = "plate_filaments.rs"]
@@ -89,6 +92,8 @@ pub mod import_mode;
 pub mod measure;
 #[path = "other_bed.rs"]
 mod other_bed;
+#[path = "printed.rs"]
+pub mod printed;
 #[path = "reloaded.rs"]
 mod reloaded;
 #[path = "sunk.rs"]

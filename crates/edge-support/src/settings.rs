@@ -1,6 +1,11 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 
+use crate::anchors::AnchorSettings;
+use crate::fins::FinSettings;
+use crate::fins::brim::BrimFinSettings;
+use crate::fins::walls::WallSettings;
+use crate::stabilizers::StabilizerSettings;
 use crate::{InterfacePattern, Laid, SupportIroning};
 
 /// Branches whose wall's line goes round more than this, in mm², get a
@@ -60,6 +65,21 @@ pub enum Pattern {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SupportSettings {
     pub enabled: bool,
+    /// The fins there are to be beside the part, with supports or without
+    /// (`support_fins`).
+    pub fins: Option<FinSettings>,
+    /// The walls there are to be under what hangs over, likewise
+    /// (`support_fin_walls`).
+    pub walls: Option<WallSettings>,
+    /// The fins there are to be at the corners of the first layer, likewise
+    /// (`brim_fins`).
+    pub brim_fins: Option<BrimFinSettings>,
+    /// The stabilizers there are to be beside the part, with supports or
+    /// without (`stabilizer_supports`).
+    pub stabilizers: Option<StabilizerSettings>,
+    /// Tines from the supports to the part, where there are to be any
+    /// (`support_anchors`).
+    pub anchors: Option<AnchorSettings>,
     pub style: Style,
     /// Normal supports keep to the outline of what they hold up instead of
     /// being squared off to a grid (`support_style` "snug").
@@ -184,6 +204,11 @@ impl Default for SupportSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            fins: None,
+            walls: None,
+            brim_fins: None,
+            stabilizers: None,
+            anchors: None,
             style: Style::Normal,
             snug: false,
             interface_pattern: InterfacePattern::Auto,
@@ -452,6 +477,17 @@ impl SupportSettings {
         let interlock = crate::Interlock::from_settings(settings, top_layers, &mut unsupported)?;
         Ok(Self {
             enabled,
+            fins: match settings.text("support_fins") {
+                None | Some("off" | "0" | "") => None,
+                Some(_) => Some(FinSettings::from_settings(settings)?),
+            },
+            walls: WallSettings::from_settings(settings)?,
+            brim_fins: BrimFinSettings::from_settings(settings)?,
+            stabilizers: StabilizerSettings::from_settings(settings)?,
+            anchors: match wanted {
+                true => AnchorSettings::from_settings(settings)?,
+                false => None,
+            },
             style,
             snug: style == Style::Normal && settings.text("support_style") == Some("snug"),
             interface_pattern,
@@ -638,6 +674,22 @@ impl SupportSettings {
             initial_layer_line_width: self.initial_layer_line_width,
             nozzle_diameter: self.nozzle_diameter,
         }
+    }
+
+    /// Whether anything is laid as support but for a raft: supports, or what
+    /// stands beside the part without them (`has_support`,
+    /// `has_support_addons`).
+    pub fn lays(&self) -> bool {
+        self.enabled || self.stands_beside()
+    }
+
+    /// Whether anything is to stand beside the part that is laid as support
+    /// but needs none (`has_support_addons`).
+    pub fn stands_beside(&self) -> bool {
+        self.fins.is_some()
+            || self.walls.is_some()
+            || self.brim_fins.is_some()
+            || self.stabilizers.is_some()
     }
 
     /// A support line on a layer `height` mm thick: `support_line_width`,

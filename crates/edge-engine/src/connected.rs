@@ -63,6 +63,58 @@ fn root(parent: &mut [usize], mut at: usize) -> usize {
     at
 }
 
+/// The pieces the layers of a print are in: islands of one owner whose
+/// areas overlap on layers that follow one another are of one piece
+/// (ConnectedBodies.cpp `connected_bodies`). The number of the piece of each
+/// island, layer by layer, from the bed up, and how many there are.
+pub(crate) fn joined<Owner: PartialEq>(
+    layers: &[&[ExPolygon]],
+    owner: &dyn Fn(usize, usize) -> Owner,
+) -> Result<(Vec<Vec<usize>>, usize), ClipError> {
+    let boxes: Vec<Vec<Bounds>> = (layers.iter())
+        .map(|layer| layer.iter().map(bounds).collect())
+        .collect();
+    let mut first = vec![0];
+    for layer in layers {
+        first.push(first[first.len() - 1] + layer.len());
+    }
+    let mut parent: Vec<usize> = (0..first[layers.len()]).collect();
+    for at in 1..layers.len() {
+        for (a, below) in layers[at - 1].iter().enumerate() {
+            for (b, above) in layers[at].iter().enumerate() {
+                if apart(boxes[at - 1][a], boxes[at][b]) || owner(at - 1, a) != owner(at, b) {
+                    continue;
+                }
+                let (one, other) = (
+                    root(&mut parent, first[at - 1] + a),
+                    root(&mut parent, first[at] + b),
+                );
+                if one != other
+                    && !edge_clip::intersection(
+                        std::slice::from_ref(below),
+                        std::slice::from_ref(above),
+                    )?
+                    .is_empty()
+                {
+                    parent[one] = other;
+                }
+            }
+        }
+    }
+    let mut numbers = std::collections::BTreeMap::<usize, usize>::new();
+    let of = (layers.iter().enumerate())
+        .map(|(at, layer)| {
+            (0..layer.len())
+                .map(|island| {
+                    let next = numbers.len();
+                    *(numbers.entry(root(&mut parent, first[at] + island))).or_insert(next)
+                })
+                .collect()
+        })
+        .collect();
+    Ok((of, numbers.len()))
+}
+
 impl<'a> Bodies<'a> {
     /// Islands of one object whose areas overlap on layers that follow one
     /// another are of one body. `outlines` are the layers' islands,
@@ -85,41 +137,12 @@ impl<'a> Bodies<'a> {
                     .collect()
             })
             .collect();
-        let mut first = vec![0];
-        for layer in outlines {
-            first.push(first[first.len() - 1] + layer.len());
-        }
-        let mut parent: Vec<usize> = (0..first[outlines.len()]).collect();
-        for at in 1..outlines.len() {
-            for (a, below) in outlines[at - 1].iter().enumerate() {
-                for (b, above) in outlines[at].iter().enumerate() {
-                    if objects[at - 1][a] != objects[at][b]
-                        || apart(islands[at - 1][a], islands[at][b])
-                    {
-                        continue;
-                    }
-                    let (one, other) = (
-                        root(&mut parent, first[at - 1] + a),
-                        root(&mut parent, first[at] + b),
-                    );
-                    if one != other
-                        && !edge_clip::intersection(
-                            std::slice::from_ref(below),
-                            std::slice::from_ref(above),
-                        )?
-                        .is_empty()
-                    {
-                        parent[one] = other;
-                    }
-                }
-            }
-        }
+        let (body, _) = joined(outlines, &|at, island| objects[at][island])?;
         let mut boxes = std::collections::BTreeMap::<usize, Bounds>::new();
         for (at, layer) in islands.iter().enumerate() {
             for (island, &own) in layer.iter().enumerate() {
-                let body = root(&mut parent, first[at] + island);
                 boxes
-                    .entry(body)
+                    .entry(body[at][island])
                     .and_modify(|whole| *whole = merged(*whole, own))
                     .or_insert(own);
             }
@@ -136,8 +159,7 @@ impl<'a> Bodies<'a> {
                 (0..layer.len())
                     .map(|island| {
                         let several = several[&objects[at][island]];
-                        let body = root(&mut parent, first[at] + island);
-                        several.then(|| boxes[&body])
+                        several.then(|| boxes[&body[at][island]])
                     })
                     .collect()
             })

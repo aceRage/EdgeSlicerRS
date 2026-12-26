@@ -103,7 +103,7 @@ calls are listed in section 7.
 | The slice button always ends in Preview, cancelled or not | `Plater::priv::on_action_slice_plate` l.19328, `on_action_slice_all` l.19361 | **added** |
 | Tab on the canvas switches between Prepare and Preview | `GLCanvas3D::on_key` l.5729 (`EVT_GLCANVAS_TAB`), KBShortcutsDialog "Switch between Prepare/Preview" | **added**: while the stage has the keys (it was clicked); elsewhere Tab moves focus as usual |
 | Leaving Prepare disables undo and redo in the title bar | `init_tabpanel` page-changed handler | **added**: undo and redo are Prepare's (section 13); in Preview and Device their buttons are not shown and their keys do nothing |
-| In a G-code-only or exported-file session Prepare is refused with a warning | `MainFrame::preview_only_hint` | **not yet**: G-code files are not opened |
+| In a G-code-only or exported-file session Prepare is refused with a warning | `MainFrame::preview_only_hint` | **added**: the question, "Yes" closing the file for a new project (section 3, "A G-code file") |
 | Entering and leaving Device tells the device web view "active" / "inactive"; entering Home refreshes it | `init_tabpanel` page-changed handler | **differs**: the printer's page is a frame (section 4) that is first pointed at the printer when Device is looked at, and then left as it is; there is nothing to tell it |
 | Right of the tabs: the slice button with its menu, and the print button with its menu | `MainFrame::create_side_tools` l.2482 | **added**: see section 2, "Slice and export" |
 | The menu bar: on macOS the system's, at the top of the screen; on Windows and Linux a dropdown in the custom title bar ("File", "Edit", "View", "Preferences", "Help", calibration's menu) | `init_menubar_as_editor` l.3385, `BBLTopbar` | **added** (fifteenth pass): the system's own in the window, on every system; in a browser (`--serve`) a slim bar of the page's over the strip and the tab bar. Section 17 |
@@ -215,7 +215,7 @@ does with each option.
 | Main toolbar: "Add" [Ctrl+I], "Add plate", "Auto orient all/selected objects" [Q], "Arrange all objects" [A] with its options, "Split to objects", "Split to parts", "Variable layer height", "Assembly View" | `GLCanvas3D::_init_main_toolbar` l.9274 | **added**: "Add", "Add plate", "Auto orient all/selected objects" [Q] and Shift+Q (section 13, "Auto orient": the reference's orienter, ported), "Arrange all objects" with its options (section 13, "Arrange": the reference's arranger, ported), "Split to objects", "Split to parts" and "Variable layer height" (section 13). **not yet**: the assembly view |
 | Gizmos: "Move" [M], "Rotate" [R], "Scale" [S], "Lay on face" [F], "Cut" [C], "Mesh Boolean" [B], "Support Painting" [L], "Seam painting" [P], "Paint-on fuzzy skin" [H], "Color Painting" [N], "Texture displacement", "Emboss" [T], "SVG", "Measure" [U], "Assemble" [Y], "Simplify", "Brim Ears" [E], "Sculpt", "Edit", "Fillet / chamfer (CAD)" | `Gizmos/GLGizmosManager.cpp::init` l.224 | **added**: "Move", "Rotate" and "Scale" with their number fields, and "Lay on face" [F] (section 13); "Support Painting" [L], "Seam painting" [P], "Paint-on fuzzy skin" [H] and "Color Painting" [N] (section 13, "The painting tools"); "Cut" [C]: "Planar" on a flat surface, "Pick face", a part given to the other side, "Dovetail", "Keep cut editable" / "Edit cut..." / "Copy cut to..." (section 13, "Cut"); "Mesh Boolean" [B] (section 13, "Mesh Boolean"); "Simplify", opened from the menus as the reference's is (section 13, "Simplify"). "Emboss" [T] (section 13, "Emboss (the Text tool)"). "Brim Ears" [E] (section 13, "Brim Ears"). "SVG", opened from the menus as the reference's is (section 13, "SVG"). "Measure" [U] and "Assemble" [Y] (section 13, "Measure and Assemble"); "Texture displacement" (section 13, the same name), "Edit" and "Sculpt" (section 13, the same names). **not yet**: "Cut"'s curved and drawn surfaces and connectors (section 13, "Cut"): each waits for the engine to do what it does. "Fillet / chamfer (CAD)" works on an exact CAD body with OpenCASCADE's own fillets; the engine has triangles only, whose edges "Edit" cuts and rounds |
 | Object list: plates, objects, parts, instances, layer ranges; columns "Name", printable, "Fila.", paint marks; the object, part and plate menus | `GUI_ObjectList.cpp`, `GUI_Factories.cpp` | **added**: plates, objects, parts and instances with "Name", printable and "Fila.", and the object's, the part's and the plate's menus (section 13); the mark of an item with settings of its own, "Layers" and its height ranges (eighteenth pass, section 13). **not yet**: the paint marks |
-| View options: "Realistic View", "X-Ray", "Center of Mass", "Show 3D Navigator", Ctrl+0..6 views | `GLCanvas3D.cpp` l.8297, View menu | **added**: the navigator and the views (section 9). **not yet**: the three view options |
+| View options: "Realistic View", "X-Ray", "Center of Mass", "Show 3D Navigator", Ctrl+0..6 views | `GLCanvas3D.cpp` l.8297, View menu | **added**: the navigator and the views (section 9), "X-Ray" and "Show Overhang" (section 17, the View menu), "Center of Mass", "Surface Collision" and "Realistic View" (below) |
 
 ### Plates
 
@@ -231,6 +231,7 @@ does with each option.
 | --- | --- | --- |
 | "Slice plate", with a menu: "Slice all", "Slice plate" (and "Filament arrangement..." on dual-nozzle Bambu printers); the button keeps the mode picked | `create_side_tools` l.2482 | **added**: the button and its menu, in the tab bar. Before: one "Slice" button in the sidebar. "Slice all" slices every plate that holds something and is not sliced yet, one after another (`slice` with `all`) |
 | "Slice plate" is off while slicing, when the plate's result is valid, or when the plate cannot be sliced; "Slice all" when no plate can be | `MainFrame::get_enable_slice_status` l.2672 | **added**: the same three rules, and off for a plate that is held back (`held`, `src/api/held.rs`), each reason said over the stage in the reference's words, and by `slice`, which refuses it: a filament of no flow (`check_flow_ratio_zero`), filaments of high and of low temperature (`check_filament_temp_mixing`, by `filament_is_high_temperature`, which Snapmaker's profiles have) unless Preferences allows them (then it is said, in the warning's colour), a filament without a temperature on the Cool Steel Plate (`get_cold_plate_compat_state`; TPU there is said to be hard to remove), one a Bambu Lab printer's plate has no heat for (`edge_engine::unheated`, what a slice refuses), an object over the plate's edge or one higher than the printer prints. Which filaments a plate prints in is the engine's (`Model::filaments_printed`: parts, colours, features, supports, tower, brim). **differs**: a plate with a bed type of its own is judged by that, where the reference goes by the project's; and a tower's or a brim's filament counts only where there is one |
+| "Curved tops on an unverified print head": asked when "Slice plate" or "Slice all" is pressed and curved tops run on a head no curved print has checked; "I understand the risk, continue" is kept for that preset and those values, "Cancel" slices nothing. Slicing by itself after a change does not ask and waits | **added**: `curved_tops_risk`, `curved_tops_accept` (`src/api/head_risk.rs`), Plater.cpp l.31160. The `curved_tops_dev_*` lines are shown in Develop mode as there but do not act: the engine says so (**differs**) |
 | Progress as a notification on the canvas with the stage's text, a percentage and a cancel; "Slice ok." when done, "Slicing Canceled" when called off | `SlicingProgressNotification.cpp`, Plater.cpp l.18718, l.19108 | **added**: a note on the stage with the engine's stage, a bar, "Cancel", then "Slice ok." or "Slicing Canceled" (before: a bar in the sidebar). Cancel takes effect between stages, as before |
 | The print button and its menu: "Print plate", "Print all", "Print" (send to a print host), "Send", "Send all", "Export plate sliced file" [Ctrl+G], "Export all sliced file", "Export G-code file", "Send to Multi-device", "Send to Bambu Connect"; the last one used is remembered | `print_select_type_label` l.2378, `available_print_actions` l.2397 | **added**: "Export G-code file" for the plate shown (**had** as "Export G-code…"), on when the plate is sliced and its G-code was written. **added** (twelfth pass): the button with its menu, as the reference offers it for a printer that is not Bambu's: "Print" (send to the printer's host, section 4) and "Export G-code file"; the last one picked is remembered (by the page), "Print" not brought back for a printer that cannot be sent to (as the fork's `get_remembered_print_select`). "Print" opens "Send G-code to printer host" for the plate shown. **differs**: "Print host upload queue" is in the button's menu as well (the reference has it nowhere else either for a non-Bambu printer). File > Export > "Export G-code..." is the same export (section 17). **added** (twentieth pass): "Export plate sliced file" and "Export all sliced file" in the button's menu, in the reference's order (Print, the two sliced files, Export G-code file), as the fork offers them to every printer not Bambu Lab's (`available_print_actions`); "Export all sliced file" is on when every plate that holds something is sliced (`can_export_all_gcode`). **added** (device pass): for a Bambu Lab printer "Send to Bambu Connect" after "Export G-code file" (MainFrame.cpp l.2581), File > Export's send (section 17) for the plate shown. **added** (UltraNet pass): "Print plate" for a Bambu Lab printer, first in the menu and its default, opening "Send print job to" (section 4, "A Bambu Lab printer through UltraNet"). **not yet**: "Print all", "Send", "Send all", "Send to Multi-device" (Bambu's cloud) |
 | Ctrl+R slices the plate | `MainFrame` char hook l.771 | **added** |
@@ -267,7 +268,7 @@ does with each option.
 | The view type a print opens in: "Automatic" (Filament with several filaments, else Line Type) or "Last used" ("Default preview view type") | `apply_default_view_type` l.1248, Preferences.cpp l.2038 | **added**; the one picked in a project stays with it. A calibration opens in the view of what it varies, whatever is chosen (`calibration_view_type`): Pressure Advance, Temperature, Flow ("Max flowrate"), Speed ("VFA") or Jerk ("Cornering") |
 | Legend, top right: fold button, G-code window button, the list | `render_legend` l.4120 | **added**: fold button and list; the G-code window's button (eleventh pass), "On/Off G-code window [C]" as its tooltip, the reference's button having none |
 | "Line Type" rows in the order of the roles, only those in the print, each with the C++ colour; columns "Line Type", "Time", "%", "Usage", "Display"; a click on a row hides or shows it | l.4300–4645, `libvgcode/src/ViewerImpl.cpp` l.302 | **added**: the C++ order and colours (before: this app's own), a "Display" mark on each row, a click on the row toggles it (**had** as checkboxes). **not yet**: "Time", "%" and "Usage" for each feature; the roles the engine never makes ("Ironing", "Custom", "Support transition", "Wall over support", "Bottom surface over support") |
-| "Supported overhangs" / "Unsupported overhangs" overlays | l.4600 | **not yet**; the engine has the areas (`Sliced::hanging`) |
+| "Supported overhangs" / "Unsupported overhangs" overlays | l.4802, `render_support_overhang_overlay` l.3274 | **added** in 3D (section 10) |
 | Option rows: "Travel", "Wipe", "Retract", "Unretract", "Seams", "Filament changes" | l.4624, `append_option_item` l.4497 | **added** in 3D (section 10) |
 | "Filament" view: a row for each filament used with "Model", "Support", "Flushed", "Tower", "Total"; "Filament change times" | l.4417–4864 | **added**: a row for each filament with its colour, to hide or show (**had**), and "Filament change times:". What each filament went into stands in lines under its row ("Total:", and "Model:", "Support:", "Flushed:", "Tower:" where it is more than one of them), not in columns, the legend being narrow |
 | "Total estimation": "Total Filament:", "Model Filament:", "Cost:", "Prepare time:", "Model printing time:", "Total time:", "Show stealth mode" | l.5277–5390 | **added** in the legend: "Total Filament:" (m and g) and "Total time:", with how the time was worked out (**had** in the sidebar, as "Filament", "Time", "Travel"); "Model Filament:" where some of it is support, flushed or on the tower; "Cost:" in the "Line Type" and "Filament" views, as there, its [+] opening each filament's part (price a kilogram, and the split) and the machine's time at the printer's "Time cost" (`ui/costs.js`, `src/api/costs.rs`). **not yet**: prepare time, stealth mode; the selling price and the fees, which come with "Costs..." (section 17) |
@@ -278,7 +279,7 @@ does with each option.
 | A tick where something is set: marks across the track, the kind's label beside it ("Pause", "Custom", "Template", "Color"), its tooltip ("Pause: \"M600\"", "Custom G-code: \"…\"", "Custom Template: \"…\"", "Change Filament"), a delete icon at the selected tick; the slider's menu on a tick: "Delete Pause"; "Delete Custom Template"; "Edit Custom G-code", "Delete Custom G-code"; "Change Filament" and "Delete Filament Change" | `draw_ticks` l.703, `draw_custom_label_block`, `show_tooltip` l.817, `render_edit_menu` l.1569 | **added**: the same, with the reference's words. **differs**: a filament change's mark is in the filament's colour where the reference colours the track above it; the estimated time before a tick's tooltip is not shown (no layer times, see "Actual Speed"); a colour change or an unknown item (read from a file; the reference makes none) gets "Jump to Layer" alone where the reference's menu is empty |
 | "Custom G-code": "Enter Custom G-code used on current layer:", a box of six lines, "OK" (off while empty) and "Cancel" | `render_input_custom_gcode` l.1323 | **added**, a dialog of the page's own (`#custom-gcode`); "Edit Custom G-code" opens it with the text that is there |
 | What an edit of the ticks does: the plate's items set as a whole, the project modified, the plate's slice made invalid; not a step of the undo history (the handler takes no snapshot, and the undo stack keeps the objects, not `plates_custom_gcodes`) | Plater.cpp l.13532 (`EVT_CUSTOMEVT_TICKSCHANGED`), Model.hpp l.1727 | **added**: the same (`layer_code_set`, `layer_code_delete`); undo and redo leave the items as they are. **differs**: the plate is sliced again at once, so the change is seen; the reference waits for the slice button |
-| "Compare slices (A/B)" | IMSlider.cpp l.1300 | **not yet** |
+| "Compare slices (A/B)": a button at the slider | IMSlider.cpp l.1368 | **added** as an entry of the slider's menu, and in the View menu ("Compare Slices", below) |
 | Horizontal move slider, the tool marker, the position window with its properties | `update_moves_slider` l.2331, GCodeViewer.cpp l.393–760 | **added** in 3D: the slider, the marker (an arrow) and the window's two lines (section 10). **not yet**: the table of a move's properties, a vendor's hotend model |
 | G-code window [C]: the lines round the move the moves slider is on, that line framed, each with its number, the command, its words and the comment in colours of their own, a line over 55 characters cut to 52 and "..."; under the legend at the right; shown to start with and remembered (`show_gcode_window`); not scrolled, the wheel over the moves slider moving it | `GCodeWindow::render` l.877, `load_gcode` l.839, GUI_App.cpp l.1364, AppConfig.cpp l.297 | **added** (eleventh pass): the same lines, split and cut the same way, the line found by the move as the reference finds it (the move's own line, `gcode_id`); C and the legend's button; remembered by the page. The colours are the page's (`STYLE.md`). The wheel over the window moves the moves slider as over the slider. **differs**: where the legend leaves too little room under it (fewer than eight lines), the window stands at its left; it stops above "About this print" rather than covering it. How it stays quick: section 11 |
 | "Select Plate" bar at the top left: a tile for each plate with its state (not sliced, slicing, sliced, failed); a click selects the plate and slices it if it is not sliced | `GLCanvas3D::_render_imgui_select_plate_toolbar` l.11656 | **added**: the same column of plates as in Prepare, with a tick for sliced, "…" for slicing and "!" for failed; a click selects and, in Preview, slices |
@@ -288,6 +289,95 @@ does with each option.
 | "Auto slice after changes", with its delay in seconds | Preferences.cpp l.2891; Plater.cpp `schedule_auto_reslice_if_needed` l.17740 | **added** (`auto-slice.js`; off until asked for): while Preview is shown, the plate shown is sliced again when something it is sliced with has changed (`changed` in the strip's lines counts that), changes within the delay making one slice; a slice still running is given up first. **better**: a pause or a filament change set on the layer slider, and Undo, count as changes too; the C++ goes by the settings alone |
 | "Dim lower layers in the G-code preview", "Dimmed layer brightness" | Preferences.cpp l.2656 | **added** in 3D (section 10) |
 | "Export Toolpaths as OBJ" | MainFrame.cpp l.4417 | **not yet** |
+
+### Compare Slices
+
+Read in full: libslic3r `SliceCompare/Snapshot.cpp` and `Diff.cpp`, GUI
+`SliceCompare/SliceCompareFrame.cpp` and `CompareCanvas.cpp`; Plater.cpp
+l.20680. Here `crates/edge-engine/src/compare.rs`, `src/api/compare.rs`,
+`ui/compare.js`.
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| Every slice that ends is kept, the last eight of the session, as "P<plate> · <printer> · <time>" | `SnapshotStore`, Plater.cpp l.20680 | **added**; the project's name stands in it too once slices of more than one are kept. A slice outlives its project |
+| "A:", "B:", a button between them ("Swap A and B"), "Browse..." at the end of each list ("Select a G-code or 3MF file"); "Slice something (or Browse…) to compare" with fewer than two slices | `build_ui`, `rebuild_pickers` | **added**. Of a 3MF the first plate's G-code, as there. The last eight files stay in the lists |
+| "Compare with Previous Slice": the last two of the plate shown, else of the session, the older as A | `preselect_last_two` | **added**: of the plate of the project shown |
+| "Estimated Time", "Filament", "Layers", "Max Speed", "Average Layer Time", each "a -> b  (delta)" | `update_header` | **added** as a table: A, B and the difference |
+| "Settings Changes": "Key", "A", "B", "(none)" for one that is absent, a long value cut after 100 characters; without what only names a preset or a printer | `diff_configs` | **added**; a long value is read in full in its tooltip |
+| "By Feature": "Feature", "Δ Time", "Δ Grams", "B Time", the most time first; the time is that of the lines at the speed they are written with | `diff_features` | **added**. **differs**: each line weighs as its own filament, not as the first |
+| Layers go together up to 0.05 mm apart; one is changed when it takes 0.5 mm of filament or 0.5 s more or less, or lies over less than 85 % of the same ground; RELOCATED, GEOMETRY-CHANGED, SUPPORT-CHANGED, MATERIAL-ADDED-NEW-REGION | `diff_layers` | **added** |
+| The layer picked, from above: in both, moved by up to 0.3 mm, in A alone, in B alone; the wheel zooms at the pointer, dragging moves | `diff_segments`, `CompareCanvas` | **added**, with what the colours mean under it; a double click shows the whole layer again |
+| The strip of layers beside it, a mark for each that is not the same or has no counterpart; a slider beside that | `LayerTickStrip` | **added** as one control: click, drag, wheel, arrow keys, Page Up and Down, Home, End |
+| "z=…", "Δt=… Δe=… overlap=…" and the marks; "Layer only in A", "Layer only in B", "Layer heights differ — showing coincident layers only; see Settings/Feature tabs" | `update_status_line` | **added** |
+| "Show Biggest Change" (also where it opens), "Side By Side" | `jump_to_biggest_change`, `draw_side_by_side` | **added** |
+
+### Center of Mass
+
+Read in full: GLCanvas3D.cpp l.1290–1650 (`CenterOfMass`), libslic3r
+`ConnectedBodies.cpp` (`solid_bodies`), GCodeProcessor.cpp l.6032–6100
+(`add_object_mass`) and GCode.cpp l.3400–3560 (which object a line is of);
+MainFrame.cpp l.4410. Here `crates/edge-engine/src/mass.rs`,
+`src/api/masses.rs`, `ui/gl/masses.js`.
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| "Show Center of Mass" in the View menu, for Prepare and Preview, off until turned on and remembered (`show_center_of_mass`) | MainFrame.cpp l.4412 | **added**, in the scene's View menu too; the page remembers it |
+| Prepare: a ball in quarters at the centre of mass of each plate, each copy, and each piece of an assembly that nothing joins to the rest; always seen, through what it lies in, each kind of its own size and colours | `model_markers`, `render` | **added** |
+| Each part weighs by its filament's density, 1.245 g/cm³ where it has none. An object of several parts, or with some cut out, is cut into 500 slabs: where parts overlap the later one prints | `model_markers`, `solid_bodies` | **added**. **differs**: while something is dragged the markers stay, and follow when it is let go; the C++ works them out on 100 slabs meanwhile |
+| Not shown while a tool works on the surface: painting, cutting and the like | `render` | **added** |
+| Preview: of the plate, with brim, raft and supports; of each copy's own lines; of what holds it up; of its pieces. The finished print faint, and full what is printed up to the top layer shown | `add_object_mass`, `render` | **added**. Of a G-code file opened, the plate alone |
+| Skirt, prime tower and custom G-code count for nothing, the brim for the plate alone | `add_object_mass` | **added** |
+| A marker pressed: "Plate center of mass", "Object …", "Assembly …", "Part …", "Support …", then "Finished print" or "Printed up to layer %1%", "Weight", "Volume", "Center in bounding box", "Bounding box size", "Moment of inertia" about the axes through the centre | `render_details` | **added**, on a card beside the marker |
+
+### Surface Collision
+
+Read in full: libslic3r `SurfaceCollision.cpp`, GUI `SurfaceCollisionView.cpp`;
+MainFrame.cpp l.4422. Here `crates/edge-mesh/src/touching.rs`,
+`src/api/touching.rs`, `ui/gl/touching.js`.
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| "Show Surface Collision" in the View menu, for Prepare alone, off until turned on and remembered | MainFrame.cpp l.4422 | **added**, in the scene's View menu too ("Surface Collision"); the page remembers it |
+| Every printed part of every copy against every other; no modifiers, negative parts or support blockers and enforcers | `SurfaceCollisionView::render` | **added** |
+| Faces that lie on one another within 0.02 mm and 1°, facing each other: filled, seen from either part | `test_triangles`, `build_models` | **added** |
+| Any other triangles that meet: a line, red where each part reaches more than 0.02 mm into the other there, else blue. The pieces are put together, a stretch of one kind under 1 mm within the other takes its neighbours', and points within 0.002 mm of the line are left out | `test_triangles`, `chain_segments` | **added** |
+| Lines 2.5 pixels wide however near they are looked at | `add_strip` | **added**; corners are not mitred |
+| Nothing drawn while a part is moved, until it is worked out again; nor while a tool works on the surface | `render`, `_render_surface_collision` | **added** |
+
+### Realistic View
+
+Read in full: GLCanvas3D.cpp l.10660–11110 and l.11404–11550,
+Preferences.cpp l.2707, `resources/shaders/140/phong.fs`, `ssao.fs` and
+`printbed_shadow.fs`; MainFrame.cpp l.4399. Here `ui/gl/shaders.js`,
+`renderer.js` (`creases`, `seenByLight`), `scene.js` (`castShadows`).
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| "Realistic View" in the View menu, for Prepare and Preview, and in the Preferences; off until turned on (`opengl_realistic_mode`) | MainFrame.cpp l.4400, Preferences.cpp l.2709 | **added**, in the scene's View menu too |
+| "Phong shading", on: objects lit pixel by pixel, glossier, with a soft round window reflected | `phong.fs` | **added**, with the same lights and strengths |
+| "SSAO ambient occlusion", off: the finished scene, in Preview too, darker in its creases | `ssao.fs`, `_render_ssao_pass` | **added** |
+| "Shadows", off: on the plate, on other objects and on the object itself, from the light over the viewer's shoulder; Prepare alone; what is not printed casts none | `_render_shadows`, `printbed_shadow.fs` | **added**. **differs**: shadows fall on every plate, in the C++ on the one its bed is at; and there are none while a tool works on the surface, where the C++ keeps those on the objects |
+| "Environment map": a studio picture reflected | `phong.fs` `env_reflection` | **not yet** |
+
+### A G-code file
+
+Read in Plater.cpp (`load_gcode` l.25465, `load_files` l.16818 and l.26490),
+Config.cpp (`load_from_gcode_file` l.1828) and MainFrame.cpp
+(`preview_only_hint` l.2499, `get_enable_slice_status` l.3134,
+`get_enable_print_status` l.3240).
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| A `.gcode` file is opened to be looked at: by name at the start, by "Open Project", or dropped on the window (one alone: "Only one G-code file can be opened at the same time.", "G-code files cannot be loaded with models together!", titled "G-code loading") | `load_gcode`, `load_files` | **added** (`src/api/gcode_file.rs`), a project of its own. Opened again it is shown, not read twice |
+| A sliced file (`.gcode.3mf`) that holds no objects, only what was sliced: the same, on the first plate with something in it, each plate with its own G-code | `load_files`, `using_exported_file` | **added**; its pictures are not shown |
+| Its settings are read from the block at its end and stand in for the presets: bed, filaments, colours, prices. Only what a file from elsewhere may set: no scripts, no other machine | `load_from_gcode_file` (80 settings at least, and a first line of EdgeSlicer, OrcaSlicer or Snapmaker), `UntrustedInput.cpp` | **added**; the block is enough, whichever slicer wrote it. **differs**: a file without one is shown too, on the chosen printer's bed, and it is said that what it takes and costs is not worked out |
+| "The selected file:" … "does not exist." / "does not contain valid G-code." | `load_gcode` | **added**, in the status line |
+| "Preview only mode: The loaded file contains G-code only, cannot enter the Prepare page." | `show_preview_only_hint` | **added**, in the status line |
+| Prepare: "… will be closed before creating a new model. Do you want to continue?" (Yes, No) | `preview_only_hint` | **added** |
+| Preview: every view, slider, figure and the G-code window as for a slice; the times are worked out anew from the moves; what it costs by the prices in the file alone | `reload_print` | **added** |
+| Off: slicing, saving, the items added at a layer, "Supported overhangs" and "Unsupported overhangs" | l.2660, l.3134, IMSlider.cpp l.266, GCodeViewer.cpp l.97 | **added** |
+| "Export G-code file" writes it again as it is | `get_enable_print_status` | **added** |
+| "Print" / "Send": a file opened can be sent to the printer | `send_gcode` | **not yet**: export it and upload it on the printer's page |
 
 ## 4. Device
 
@@ -1051,6 +1141,8 @@ the project is on.
 | `texture_state` | `project?`, `copy`, `part?` | the layers of texture of a part of the copy's object (`part`, else the first with layers, else the first printed): `{ object, part, name, parts, mesh, triangles, text, svg, layers: [{ slot, name, painted, image, known, depth_mm, … }], most, edge, own_edge, budget, library }`; `known` and `image` say whether it can be baked here |
 | `texture_edit` | `project?`, `object`, `part`, `op` (`add`, `remove`, `move`, `image`, `set`, `fineness`), `slot`, and `by`, `library` or `data` and `name`, `says`, or `edge` and `budget`; `merge?` | changes the layers, one step of the history; answers as `scene_edit`, with the `slot` of a layer added |
 | `texture_bake` | `project?`, `object`, `part` | "Bake": the relief of every painted layer goes into the part's mesh, one step; answers as `scene_edit`; `mesh_progress` and `mesh_cancel` as for the other mesh tools |
+| `bake_start` | `project?`, `object`, `what` (`fins` or `stabilizers`) | "Bake fins...", "Bake stabilizers...": what the window goes by: `mode`, which of them are on (`fins`, `walls`, `brim`, `ribs`), the gaps, `ears`, `as_part` (whether a part can be every copy's); refused where the object has none on |
+| `bake` | `project?`, `object`, `what`, `apart?`, `wide?`, `ears_off?` | the object is sliced as far as its supports and what stands beside it becomes a part or, with `apart`, an object of its own, one step; answers as `scene_edit` with `said`, `part`, `copies`, or `{ cancelled }` after `bake_cancel` |
 | `texture_image` (bytes) | `project?`, `object`, `part`, `slot`, or `library` (a name) | a layer's image, or one of the textures beside the profiles, a PNG |
 | `paint_open` | `project?`, `copy`, `kind` (`supports`, `seam`, `fuzzy_skin`, `color`, `texture`), `filaments` (how many, for `color`), `part` and `slot` (which layer of which part, for `texture`) | opens a painting tool on the copy's object, its printed parts' paint read into the session's selectors: `{ project, object, parts: [{ id, triangles, filament }], max_state, ms }`. One tool at a time; an object with no printed part is refused |
 | `paint_close` | — | `{}`: the tool's selectors let go |
@@ -1059,8 +1151,10 @@ the project is on.
 | `bed_texture` (bytes) | `project?` | the vendor's picture of the bed: the SVG or PNG file as it is |
 | `toolpath_moves` (bytes) | `project?`, `plate?`, `from`, `count` | a stretch of moves, `EDGT`: 24 bytes of header, then 32 bytes a move (where it ends, speed, height, width, turn, temperature, layer, what it is, feature, filament, fan) |
 | `toolpath_paces` (bytes) | `project?`, `plate?`, `from`, `count` | how each of a stretch of moves is really made, `EDGP`: a header as `toolpath_moves`', then 16 bytes a move (the speed it starts at, gets to and ends at, and how much of it is behind when it gets there and when it leaves it; jerk; pressure advance). None where the printer's firmware is not known (`toolpath` says `pace: null`) |
+| `toolpath_overhangs` (bytes) | `project?`, `plate?` | what of each layer hangs over, `EDGO`: 12 bytes of header (letters, version, how many layers), where the corners of each layer start and end for what supports hold up and then for what nothing does (`u32` each), then the corners, three to a triangle (`f32` × 3 on the plate, just over the layer's lines) |
 | `toolpath_lines` (bytes) | `project?`, `plate?`, `from`, `count` | the line of the G-code each of a stretch of moves was read from, `EDGL`: 24 bytes of header as `toolpath_moves`', then a `u32` a move (from 1) |
 | `paint_mesh` (bytes) | — | the painted parts' own triangles, unpainted, in the object's coordinates: a `u32` count and a `u32` number of parts, then 48 bytes a triangle (three vertices of `renderer.js`'s 16 bytes: `f32` x, y, z, the normal as three `i8`, a mark: the part's filament) |
+| `overhang_angles` | `project` | `objects`: of each its id and the `angle` a face must be flatter than for automatic supports to hold it up, for "Show Overhang" |
 | `overhang_rule` | `project?`, `object`, `angle` and `overlap` (degrees, percent; left out: the settings in force for the object) | what automatic supports would hold up: `{ angle, overlap, effective (a face flatter than this many degrees), by_overlap (whether the overlap counts), source, rule (both in words) }` |
 | `seam_auto` | `project?`, `copy`, `mode` (`aligned`, `aligned_back`, `aligned_front`, `left`, `right`), `part_joints`, `width` (mm; null for two lines), `replace` | "Auto-paint seam", with the seam's tool open on the object (`paint_open` answers `auto`, what it starts at): answers when it is done, as `scene_edit` does, with `{ seams, said, from_plate }`, or `{ cancelled }` |
 | `seam_auto_cancel` | | calls it off, as `paint_close` does |
@@ -1371,7 +1465,7 @@ reference's own numbers; each is named in `scene.js` with where it is from.
 | "Show Labels" (Ctrl+E): each object's name over it, a thicker border when selected | GLCanvas3D.cpp l.1120 | **added**, as the page's own text. **differs**: placed by the object's top as it is seen. The C++ placed a label without dividing by depth, so it drifted (listed with the errors found); it divides since aceRage/EdgeSlicer#954. **not yet**: "Sequence#" |
 | "Show 3D Navigator": a cube that turns with the camera, "Front", "Back", "Top", "Bottom", "Left", "Right"; a click on a face goes to that view | `_render_3d_navigator` l.8189 (ImGuizmo) | **added**: a cube of the page's own with the six faces. **not yet**: its edges and corners, the axes' letters |
 | A round "Fit in all view" button beside it | l.8300 | **added** |
-| "View options": "X-Ray", "Realistic View", "Center of Mass"; wireframe; ambient occlusion and FXAA; shadows | l.8300–8445 | **not yet** |
+| "View options": "X-Ray", "Realistic View", "Center of Mass"; wireframe; ambient occlusion and FXAA; shadows | l.8300–8445 | **added** (section 3; "X-Ray" in section 17), but for the wireframe and FXAA, **not yet** |
 | Contours where an object sinks under the bed: a white band of 0.5 mm on the bed round what is printed of it, drawn over everything while it is dragged | 3DScene.cpp `SinkingContours` l.156 | **added** (`scene.js` `drawSunk`), worked out in the page as the object goes down. **differs**: round each part's own triangles, so parts of one mesh that run into each other show their lines inside too |
 
 ## 10. Preview: the 3D view
@@ -1429,7 +1523,7 @@ Read from `GCodeViewer.cpp/.hpp`, `LibVGCode/LibVGCodeWrapper.cpp`,
 | "Line Type" rows for the features in the print, in the order of their numbers; a click hides or shows | l.4312 | **had**; now from the moves, so "Custom" and "Overhang wall" are there when the print has them |
 | Rows "Travel", "Wipe", "Retract", "Unretract", "Seams", "Filament changes" for what the print has, each to show or hide; only seams shown to start with | `append_option_item` l.4497, `libvgcode/src/Settings.hpp` | **added**, under "Options" in the Line Type and Filament views; "Travel" alone in the Speed view, as in the C++. What is shown is kept with the project (`view.shown`) |
 | "Time", "%", "Usage" for each row | l.4578 | **added** in "Line Type": time and its share of the whole, metres and grams of a feature (in and oz with imperial units), the way of travels and wipes, the filament drawn back and given back, and how many there are; the time columns only where the firmware is known |
-| "Supported overhangs", "Unsupported overhangs" | l.4802 | **not yet** (section 3); the engine has the areas (`Sliced::hanging`) |
+| "Supported overhangs" (235, 41, 41), "Unsupported overhangs" (255, 217, 0), under the features of "Line Type", with a tooltip each: what of each layer hangs over, held up by supports or by nothing, tinted just over its lines; the layer the upper thumb is on at 60 and 70 %, those shown under it at 22 %. In no other view, off until turned on, and remembered (`preview_show_supported_overhangs`, `preview_show_unsupported_overhangs`) | l.4802, l.3196 `load_support_overhang_overlay`, l.3274 `render_support_overhang_overlay`, SupportOverhangHighlight.cpp | **added** (`toolpath_overhangs`, asked for when first shown; `Overhangs` in `toolpath.js`), remembered by the page. **better**: object by object an area lies on its own copy's layer, where the C++ takes any layer of the same height. Without WebGL2 there are no such rows |
 | The "Filament" view lists each filament's use; it has no eyes | l.4741 | **differs**: each filament can be hidden or shown (**had**) |
 
 ### The sliders and what they show
@@ -1447,7 +1541,7 @@ Read from `GCodeViewer.cpp/.hpp`, `LibVGCode/LibVGCodeWrapper.cpp`,
 | The objects under the print, seen through (0.2), in their filaments' colours | `load_shells` l.2752, `render_shells` l.3269 | **added**. Until a plate is sliced they are all that is shown of it |
 | Only the plate shown is drawn, where it stands among the others; the axes move to it | GLCanvas3D.cpp l.3854, 3DBed.cpp `set_axes_mode` | **added**. **differs**: the camera goes with the plate, so going to another plate in Preview shows it where the last one was |
 | The G-code window [C]; ticks on the layers slider (pause, custom G-code, template, filament change) | l.877, IMSlider.cpp l.1512 | **added** (section 3) |
-| "Compare slices (A/B)" | IMSlider.cpp l.1300 | **not yet** (section 3) |
+| "Compare slices (A/B)" | IMSlider.cpp l.1368 | **added** (section 3) |
 
 ## 11. How meshes and moves reach the page
 
@@ -1656,8 +1750,8 @@ off, and the answer is asked again after every change.
 
 The same is said with the print. A real slice notes what it reads too
 (`prepare_noted`), and "About this print" lists, after the engine's notes,
-each setting set by hand that nothing read: `hollow_interior "1": not read by
-the engine; it changes nothing in this print`.
+each setting set by hand that nothing read: "not read by the engine; it
+changes nothing in this print".
 
 ### Spiral vase
 
@@ -2614,6 +2708,7 @@ Read from `GLCanvas3D.cpp` (`_init_main_toolbar` l.9376), `GUI_Factories.cpp`
 | The pieces of a mesh: triangles joined across shared edges run the other way round (`create_face_neighbors_index`: an edge pairs with the first later triangle that runs it back and has it free); the pieces in the order of their first triangle, each walked from it as the reference walks it; a piece enclosing a negative volume turned the right way out | `MeshSplitImpl.hpp` `its_split`, `TriangleMesh::split` | **added** (`edge_mesh::split`), the same rule and order. the pairs worked out in one pass in order, as the C++ does since aceRage/EdgeSlicer#965 (before it, on several threads at once: see "Errors found in the C++") |
 | Split to objects: an object of one part becomes an object for each piece of three triangles or more, named after the object with `_1`, `_2`…; an object of several parts an object for each printed part, named after the part, with its colour paint; modifiers and negative parts are dropped. Each new object takes every instance of the old one; the old one is removed; they are added at once, "kept where they stand", and dropped onto the bed (`ensure_on_bed`, "auto_drop_on_import" being on unless turned off); the new objects are selected; "The selected object couldn't be split." when one object would come of it | `ModelObject::split`, `split_object`, `load_model_objects` l.15569 | **added**, in that order in the list where the old object was, each copy on the plate its old copy was on. **differs**: a whole part keeps its seam paint as well as its colour paint, the geometry being the same (the C++ copies the colour only); dropping the modifiers says "All non-solid parts (modifiers) were deleted", the notice the C++ has commented out, rather than nothing |
 | Split to parts: the part becomes a part for each piece, named after it with `_1`, `_2`…, in its filament, its paint let go; a piece whose convex hull is flat is dropped; "The target object contains only one part and can not be split." | `ObjectList::split`, `ModelVolume::split` | **added**; the object stays where it is |
+| The object's menu: "Bake stabilizers..." and "Bake fins...", each with a window of its own: placement, tines, brim ears, the gaps, what to know | `GUI_Factories.cpp` l.2502–2513, `FinBakeDialog.cpp`, `StabilizerBakeDialog.cpp`, `Jobs/FinBakeJob.cpp`, `Jobs/StabilizerBakeJob.cpp` | **added**, the same choices and words (`bake.js`, `bake.rs`). **differs**: the plate need not be sliced first, for the object is sliced for it; so the window has no picture from above and no counts, which are said when it is done |
 | One snapshot: "Split to Objects", "Split to parts"; the slices of the plates the object is on let go | `split_object`, `ObjectList::split` | **added** |
 | The object list shows the parts after "Split to parts" | `ObjectList::split` | **added**: the parts under the object, read only (see "The object list") |
 
@@ -4073,10 +4168,14 @@ Klipper, RepRapFirmware or Repetier printer, the flavors its
 | | All | | 122 | 20 | 96 | 6 |
 
 Groups that hold only a widget of the reference's own have no options and
-are left out: "Values per nozzle (experimental)" on the filament's first
-page, "Nozzle rack (experimental)" on an extruder's, and the
+are left out: "Nozzle rack (experimental)" on an extruder's, and the
 "Nozzles in this project" line ("Extruder settings…") of an extruder's
-"Size"; so are the price, machine-rate and makeup notes.
+"Size"; so are the price, machine-rate and makeup notes. "Values per nozzle
+(experimental)" on the filament's first page is there with its option as
+text (`filament_nozzle_variants`: "0.6: nozzle_temperature=230 | T2: …", as
+its tooltip says). **not yet**: the reference's "Nozzle size" switch over
+the filament's pages and its table (FilamentNozzleValuesDialog.cpp), which
+edit that text.
 
 ### Where they are in the page
 
@@ -4998,7 +5097,7 @@ its tooltip "not yet: …" saying what it waits for.
 | | Export ▸ "Export plate sliced file..." | Ctrl+G | built (twentieth pass, section 15, "The sliced file"); on when the plate shown is sliced and its G-code written (`can_export_gcode`) |
 | | Export ▸ "Export all plate sliced file..." | | built; on when every plate that holds something is sliced (`can_export_all_gcode`) |
 | | Export ▸ "Send plate to Bambu Connect", "Send all plates to Bambu Connect" | | built: shown for a Bambu Lab printer alone (vendor "BBL", or a project's own settings naming a "Bambu Lab" model), as `show_bambu_connect_menu_items`; on when the plate (all plates) is sliced (`can_send_to_bambu_connect`). Writes exactly what "Export plate sliced file" writes (Application `BambuStudio-2.4.9.0` as for every sliced file) with `print_compatible_printers` filled (`fill_print_compatible_printers_for_export`: the printer's system preset where the list is empty), into `<system temp>/EdgeSlicerRS/bambu-connect/<name>.gcode.3mf` (files older than three days cleared), then the URL `bambu-connect://import-file?path=<encodeURIComponent(path)>&name=<encodeURIComponent(name)>&version=1.0.0`, opened by the window alone (`hand_off`). The reference's checks and words: "Slice the plate first, then send it to Bambu Connect." / "Slice all plates first, then send them to Bambu Connect.", Bambu Connect installed first ("Bambu Connect is not installed. ..." with "Open Bambu Connect page" / "Close"), "Bambu Connect could not be opened. ...", "Sent \"%1%\" to Bambu Connect. Choose the printer and start the print there.". **differs**: macOS detection reads `/Applications/Bambu Connect.app` and `~/Applications/Bambu Connect.app` `Info.plist` for the scheme rather than asking NSWorkspace (no AppKit here; found the installed one on this Mac); the folder is `EdgeSlicerRS/` not `EdgeSlicer/`; in a browser the URL and the file are shown, nothing is opened |
-| | Export ▸ "Export G-code..." | | wired: the print button's "Export G-code file" (section 2); on when the plate shown is sliced and its G-code written |
+| | Export ▸ "Export G-code..." | | wired: the print button's "Export G-code file" (section 2); on when the plate shown is sliced and its G-code written, and for a G-code file opened |
 | | Export ▸ "Export Preset Bundle..." | | wired (sixteenth pass): "Export Preset Bundle", the reference's five kinds ("Printer config bundle(.orca_printer)" and its note, "Filament bundle(.orca_filament)", "Printer presets(.zip)", "Filament presets(.zip)", "Process presets(.zip)"), the presets of the kind each ticked, "Export", then a folder; a zip already there is asked about in the reference's words; "Export successful" with the files written (`presetExport()`, `preset_export`) |
 | | "Preferences", "Themes...", "Costs..." (Windows, Linux) | Ctrl+P | as in the application menu |
 | | "Quit" (Windows, Linux) | Ctrl+Q | as above |
@@ -5019,8 +5118,12 @@ its tooltip "not yet: …" saying what it waits for.
 | | "Reset Window Layout" | | off: the sidebar's layout is not reset |
 | | "Show 3Dconnexion Settings" | | off: 3D mice are not read |
 | | "Show &Labels" | Ctrl+E | wired |
-| | "Show &Overhang", "X-Ray", "Realistic View", "Show Center of Mass" | | off: each waits for the scene to draw it |
-| | "Compare Slices...", "Compare with Previous Slice" | | off: slices are not compared |
+| | "Show &Overhang" | | built; Prepare: what faces down enough for automatic supports turns half red on every object, by the object's own support type, threshold, layer height and outer wall (`overhang_angles`, the rule of "Support Painting"), and what lies on the bed light blue. In the scene's View menu too |
+| | "X-Ray" | | built; Prepare: every object seen through, a surface denser the more edge-on it is seen. In the scene's View menu too. Set aside while painting, cutting, Mesh Boolean, Simplify or the layer heights draw the object their own way |
+| | "Show Center of Mass" | | built (`gl/masses.js`, section 3, "Center of Mass") |
+| | "Show Surface Collision" | | built; Prepare (`gl/touching.js`, section 3, "Surface Collision") |
+| | "Realistic View" | | built (section 3, "Realistic View") |
+| | "Compare Slices...", "Compare with Previous Slice" | | built (`compare.js`, section 3, "Compare Slices") |
 | | "Mobile Hub..." (macOS) | | off: there is no Mobile Hub |
 | Calibration | "Temperature" | | built (calibration pass, section 12, "Calibration prints"): on in Prepare; the dialog "Temperature calibration" |
 | | "Pressure advance" | | built: on in Prepare; the dialog "PA Calibration" with its three methods, "PA Tower", "PA Line" and "PA Pattern" |
@@ -5196,7 +5299,8 @@ nothing).
 | | "Auto-Drop imported models" (`auto_drop_on_import`, on) | built: off, what is imported keeps its height |
 | | "Auto arrange plate after cloning" (`auto_arrange`, on) | built, under "Extras" > "Slicing": what the window "Clone" opens with |
 | | "Auto slice after changes", "Warn when memory is low during slicing" | not yet |
-| General / Graphics | "MSAA Multiplier", "FXAA post-processing", "FPS cap", "Show FPS overlay", "Smooth normals", "Realistic view", "Phong shading", "SSAO ambient occlusion", "Shadows" | not yet: the 3D view has one way of drawing |
+| General / Graphics | "Realistic view", "Phong shading", "SSAO ambient occlusion", "Shadows" | **added**, under their own heading in General (section 3, "Realistic View") |
+| General / Graphics | "MSAA Multiplier", "FXAA post-processing", "FPS cap", "Show FPS overlay", "Smooth normals", "Environment map" | not yet |
 | General / Presets | "Flushing volumes: Auto-calculate every time the color changed." (`auto_calculate`, on) | built, as above |
 | | "Auto sync user presets…", "Update built-in Presets automatically." | not shown: no cloud, no profile updates |
 | | "Remember printer configuration" (`remember_printer_config`, on) | built: a printer chosen goes back to the process last used with it only while on (Tab.cpp l.9235); its filaments stay the project's, as the fork keeps them |

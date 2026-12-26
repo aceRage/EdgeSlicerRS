@@ -154,6 +154,12 @@ impl Session {
         let (id, name, file, choices) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
+            if project.preview_only() {
+                return Err(format!(
+                    "{} is a G-code file: there is no project to save",
+                    project.name
+                ));
+            }
             (
                 project.id,
                 project.name.clone(),

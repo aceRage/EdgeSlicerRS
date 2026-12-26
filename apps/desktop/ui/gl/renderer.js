@@ -45,6 +45,10 @@
       gl.bindVertexArray(null);
 
       this.mask = null;
+      // "Realistic View" (stage.js): how objects are lit and what shades them.
+      this.phong = false;
+      this.shade = null;
+      this.reading = null;
       // One pixel, to see what is under the pointer.
       this.picker = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.picker);
@@ -340,9 +344,11 @@
 
     // ---- drawing ----
 
-    begin(background) {
+    // `read`: its depth is wanted afterwards (`creases`).
+    begin(background, read = false) {
       const gl = this.gl;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.reading = read ? this.readable() : null;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.reading && this.reading.smooth);
       gl.viewport(0, 0, this.size[0], this.size[1]);
       gl.clearColor(background[0], background[1], background[2], 1);
       gl.depthMask(true);
@@ -352,6 +358,140 @@
       gl.disable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.CULL_FACE);
+    }
+
+    // What a frame is drawn into to have its depth read: smoothed as the
+    // view is, and a plain copy to read. Null where the card has none.
+    readable() {
+      const gl = this.gl;
+      const [width, height] = this.size;
+      if (this.held && this.held.width === width && this.held.height === height) return this.held;
+      if (this.held) this.held.drop();
+      const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES));
+      const stored = [[gl.RGBA8, gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]];
+      const smooth = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, smooth);
+      const buffers = stored.map(([format, place]) => {
+        const buffer = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, place, gl.RENDERBUFFER, buffer);
+        return buffer;
+      });
+      let whole = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      const plain = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, plain);
+      const [colour, depth] = stored.map(([format, place]) => this.plainTexture(format, place, width, height));
+      whole = whole && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const drop = () => {
+        buffers.forEach((buffer) => gl.deleteRenderbuffer(buffer));
+        [colour, depth].forEach((texture) => gl.deleteTexture(texture));
+        [smooth, plain].forEach((frame) => gl.deleteFramebuffer(frame));
+      };
+      if (!whole) { drop(); this.held = null; return null; }
+      this.held = { smooth, plain, colour, depth, width, height, drop };
+      return this.held;
+    }
+
+    // A texture drawn into at `place` of the framebuffer bound, read as it is.
+    plainTexture(format, place, width, height) {
+      const gl = this.gl;
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+      for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, name, value);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, place, gl.TEXTURE_2D, texture, 0);
+      return texture;
+    }
+
+    // The frame begun with `read` put on the view, darkened in its creases
+    // (GLCanvas3D.cpp `_render_ssao_pass`); what follows is drawn over it.
+    creases(frame) {
+      const held = this.reading;
+      this.reading = null;
+      if (!held) return;
+      const gl = this.gl;
+      const { width, height } = held;
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, held.smooth);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, held.plain);
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, width, height);
+      const u = this.use('creases');
+      const p = frame.projection;
+      [held.colour, held.depth].forEach((texture, unit) => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+      });
+      gl.uniform1i(u.u_scene, 0);
+      gl.uniform1i(u.u_depth, 1);
+      gl.uniformMatrix4fv(u.u_projection, false, p);
+      gl.uniform1f(u.u_far, p[11] < 0 ? p[14] / (p[10] + 1) : (p[14] - 1) / p[10]);
+      gl.uniform3f(u.u_up, frame.view[8], frame.view[9], frame.view[10]);
+      this.blend(false);
+      gl.depthFunc(gl.ALWAYS);
+      gl.bindVertexArray(this.screen);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.depthFunc(gl.LEQUAL);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+
+    // What the light sees through `matrix`, `draw` drawing what stands in
+    // its way: for `shade`, what is drawn after is shaded by it.
+    seenByLight(matrix, draw) {
+      const gl = this.gl;
+      const SIZE = 2048;
+      if (!this.lightFrame) {
+        const frame = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+        const texture = this.plainTexture(gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT, SIZE, SIZE);
+        gl.drawBuffers([gl.NONE]);
+        gl.readBuffer(gl.NONE);
+        this.lightFrame = { frame, texture, whole: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE };
+      }
+      const { frame, texture, whole } = this.lightFrame;
+      if (whole) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+        gl.viewport(0, 0, SIZE, SIZE);
+        this.blend(false);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(4, 4);
+        draw();
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.reading && this.reading.smooth);
+      gl.viewport(0, 0, this.size[0], this.size[1]);
+      return whole ? { matrix, texture, texel: 1 / SIZE, strength: 0.35 } : null;
+    }
+
+    // Hands a program what shades (`seenByLight`), or nothing.
+    shadeWith(u, shade) {
+      const gl = this.gl;
+      gl.uniform1f(u.u_shadow, shade ? shade.strength : 0);
+      gl.uniform1i(u.u_shadow_map, 1);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, shade ? shade.texture : null);
+      gl.activeTexture(gl.TEXTURE0);
+      if (!shade) return;
+      gl.uniformMatrix4fv(u.u_shadow_matrix, false, shade.matrix);
+      gl.uniform1f(u.u_shadow_texel, shade.texel);
+    }
+
+    // The shadow on a flat thing at the scene's floor, drawn `up` over it.
+    drawShadow(thing, matrix, up, shade) {
+      const gl = this.gl;
+      const u = this.use('shadow');
+      gl.uniformMatrix4fv(u.u_matrix, false, matrix);
+      gl.uniform1f(u.u_up, up);
+      this.shadeWith(u, shade);
+      this.blend(true);
+      gl.bindVertexArray(thing.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, thing.count);
+      this.blend(false);
     }
 
     blend(on, write = !on) {
@@ -365,9 +505,10 @@
     // these triangles, [first, how many].
     // `clip`: [normal x, y, z, offset], what is beyond the plane cut away;
     // `slope`: what faces down more steeply than this normal's z is marked.
+    // `xray`: seen through, from both sides (scene.js `drawXray`).
     // `split`: { plane: [normal x, y, z, offset], upper, lower }, each side
     // of the plane in its own colour (the cut tool's).
-    drawMesh(mesh, frame, model, { palette = null, tint = [0, 0, 0, -1], alpha = 1, ghost = false, pass = 2, emission = 0, volume = null, range = null, clip = null, slope = null, split = null } = {}) {
+    drawMesh(mesh, frame, model, { palette = null, tint = [0, 0, 0, -1], alpha = 1, ghost = false, pass = 2, emission = 0, volume = null, range = null, clip = null, slope = null, split = null, xray = false } = {}) {
       const gl = this.gl;
       const u = this.use('mesh');
       const viewModel = M.multiply(frame.view, model);
@@ -390,6 +531,9 @@
         gl.uniform3fv(u.u_split_lower, split.lower);
         gl.uniform2fv(u.u_split_alpha, split.alpha || [1, 1]);
       }
+      gl.uniform1i(u.u_xray, xray ? 1 : 0);
+      gl.uniform1i(u.u_phong, this.phong ? 1 : 0);
+      this.shadeWith(u, this.shade);
       gl.uniform1f(u.u_slope, slope === null ? -3 : slope);
       if (slope !== null) gl.uniformMatrix3fv(u.u_model_normal, false, M.normalMatrix(model));
       if (volume) {
@@ -401,7 +545,7 @@
       gl.uniform1i(u.u_palette, 0);
       // A mirrored copy is wound the other way round (3DScene.cpp, a
       // left-handed volume is drawn with the front face clockwise).
-      gl.enable(gl.CULL_FACE);
+      if (!xray) gl.enable(gl.CULL_FACE);
       gl.frontFace(M.determinant3(model) < 0 ? gl.CW : gl.CCW);
       gl.bindVertexArray(mesh.vao);
       if (range) gl.drawArrays(gl.TRIANGLES, range[0] * 3, range[1] * 3);

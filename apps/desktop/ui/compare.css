@@ -1,0 +1,32 @@
+/* "Compare Slices" (compare.js): two slices picked at the top; their
+   figures and tables at the left; at the right a layer of both, with the
+   strip that picks it. */
+
+#compare { width: min(1200px, 94vw); height: min(800px, 92vh); max-width: none; max-height: none; }
+#compare > form { display: flex; flex-direction: column; gap: var(--space-3); height: 100%; min-height: 0; }
+#compare .pickers { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto minmax(0, 1fr); gap: var(--space-2); align-items: center; }
+#compare .pickers select { min-width: 0; width: 100%; }
+#compare .pickers b { color: var(--text-2); font-weight: 600; }
+#compare .halves { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: var(--space-4); }
+#compare .found { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; }
+#compare .rows { flex: 1; min-height: 0; overflow: auto; }
+#compare .data-table tbody tr { cursor: default; }
+#compare-stats { flex: none; }
+#compare-stats, #compare-features { table-layout: auto; }
+#compare-stats td:first-child, #compare-features td:first-child { overflow: visible; }
+#compare .data-table td.value { font-family: var(--font-mono); font-size: var(--size-small); overflow-wrap: anywhere; }
+#compare .layer { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; }
+#compare-stage { flex: 1; min-height: 0; display: flex; gap: var(--space-2); }
+#compare-canvas { flex: 1; min-width: 0; width: 0; height: 100%; background: var(--surface-app); border: 1px solid var(--line-1); border-radius: var(--radius-m); cursor: grab; touch-action: none; }
+#compare-canvas:active { cursor: grabbing; }
+#compare .scrub { display: flex; flex-direction: column; gap: var(--space-1); align-items: center; width: 64px; }
+#compare-z { font-family: var(--font-mono); font-size: var(--size-small); color: var(--text-2); }
+#compare-strip { flex: 1; min-height: 0; width: 26px; background: var(--surface-app); border: 1px solid var(--line-1); border-radius: var(--radius-m); cursor: pointer; touch-action: none; }
+#compare-status { min-height: 1.4em; font-family: var(--font-mono); font-size: var(--size-small); color: var(--text-2); white-space: pre-wrap; }
+#compare .colours { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--size-small); color: var(--text-2); }
+#compare .colours span::before { content: ""; display: inline-block; width: 14px; height: 2px; margin-right: var(--space-1); vertical-align: middle; }
+#compare .of-a::before { background: var(--diff-a); }
+#compare .of-b::before { background: var(--diff-b); }
+#compare .of-moved::before { background: var(--diff-moved); }
+#compare .of-both::before { background: var(--diff-both); }
+#compare-split[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }

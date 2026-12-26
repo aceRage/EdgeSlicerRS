@@ -387,6 +387,28 @@ pub(crate) fn filament_sequence(plate_ids: &[u32], plates: &[SlicedPlate<'_>]) -
     format!("{{{}}}", entries.join(","))
 }
 
+/// The G-code of each plate a sliced file holds, by the plate's number;
+/// nothing in a project saved without its slices.
+pub fn plate_gcodes(
+    path: impl AsRef<std::path::Path>,
+) -> Result<std::collections::BTreeMap<u32, Vec<u8>>, crate::Error> {
+    let file = std::fs::File::open(path)?;
+    let mut package = crate::package::Package::open(std::io::BufReader::new(file))?;
+    let mut found = std::collections::BTreeMap::new();
+    for name in package.names() {
+        let lower = name.to_ascii_lowercase();
+        let plate = (lower.strip_prefix("metadata/plate_"))
+            .and_then(|rest| rest.strip_suffix(".gcode"))
+            .and_then(|number| number.parse().ok());
+        if let Some(plate) = plate
+            && let Some(gcode) = package.bytes(&name)?
+        {
+            found.insert(plate, gcode);
+        }
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

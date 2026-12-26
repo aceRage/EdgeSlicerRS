@@ -10375,6 +10375,16 @@
         ]
        }
       ]
+     },
+     {
+      "title": "Values per nozzle (experimental)",
+      "lines": [
+       {
+        "keys": [
+         "filament_nozzle_variants"
+        ]
+       }
+      ]
      }
     ]
    },
@@ -11672,6 +11682,13 @@
     "mode": "advanced",
     "vector": true,
     "default": ""
+   },
+   "filament_nozzle_variants": {
+    "label": "Values per nozzle",
+    "type": "strings",
+    "tooltip": "Filament values for particular nozzles, used when the filament prints on a matching nozzle. Entries are separated by \"|\". Each entry is a nozzle diameter (0.6), a flow type (high_flow) and/or a tool (T2: tools are numbered as on the printer from T1, while the G-code counts from T0), a colon, then key=value pairs separated by commas. Example: 0.6: nozzle_temperature=230, filament_max_volumetric_speed=30",
+    "mode": "advanced",
+    "vector": true
    },
    "close_fan_the_first_x_layers": {
     "label": "No cooling for the first",

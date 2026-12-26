@@ -15,10 +15,12 @@
 //! [`Session::call_bytes`], which is `call` in every other way.
 
 mod arrange;
+mod bake;
 mod bambu_lan;
 mod bringing;
 mod calib;
 mod clipboard;
+mod compare;
 mod costs;
 mod device;
 mod edit;
@@ -27,9 +29,11 @@ mod export;
 mod filaments;
 mod file_colours;
 mod flushing;
+mod gcode_file;
 mod gcode_pictures;
 mod image_fill;
 mod layout;
+mod masses;
 mod matching;
 mod max_flow;
 mod measure;
@@ -51,6 +55,7 @@ mod shaping;
 mod svg;
 mod texture;
 mod ticks;
+mod touching;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -89,6 +94,12 @@ pub struct Session {
     traced: bool,
     /// What the 3D views' calls keep between them.
     scene: scene::Cache,
+    /// The slices that can be set against each other.
+    compared: Mutex<compare::Store>,
+    /// What the objects weigh, as it was last summed.
+    masses: Mutex<masses::Store>,
+    /// The trees of the meshes last looked at for where they meet.
+    touching: Mutex<touching::Store>,
     /// The painting tool that is open, and what it keeps of each mesh.
     paint: paint::Cache,
     /// "Cut"'s curved previews: the copy's parts made ready for them, the
@@ -111,6 +122,8 @@ pub struct Session {
     hands: sculpting::Known,
     /// The layers of texture that were laid flat last.
     flats: texture::Known,
+    /// "Bake fins..." or "Bake stabilizers..." under way, to stop it.
+    baking: Mutex<Option<Arc<Work>>>,
     /// The picture chosen last for "Apply image fill".
     image_fill: image_fill::Chosen,
     /// The pictures of the file whose colours are asked about.
@@ -200,6 +213,9 @@ struct Project {
     work: Option<Arc<Work>>,
     /// The plates sliced, by number; 0 for a file without plates.
     results: BTreeMap<u32, Arc<Done>>,
+    /// Of a G-code file opened to be looked at ([`gcode_file`]): what it
+    /// holds of each plate, 0 for a bare `.gcode`; empty for any other.
+    printed: BTreeMap<u32, Arc<gcode_file::Printed>>,
     /// Why a plate's slice failed, for the plates that did.
     failures: BTreeMap<u32, String>,
     /// What stands on each plate looked at, seen from above.
@@ -518,6 +534,7 @@ fn height_of(settings: &Settings) -> Option<f64> {
 }
 
 mod crossing;
+mod head_risk;
 mod held;
 pub mod i18n;
 mod print_host;
@@ -674,6 +691,7 @@ impl Project {
             changed: 0,
             work: None,
             results: BTreeMap::new(),
+            printed: BTreeMap::new(),
             failures: BTreeMap::new(),
             footprints: HashMap::new(),
             remembered: None,
@@ -714,6 +732,20 @@ impl Project {
         self.file
             .as_ref()
             .is_none_or(|file| file.model.objects().is_empty() && file.plates.is_empty())
+            && !self.preview_only()
+    }
+
+    /// A G-code file, or a sliced file without objects: there is nothing
+    /// to prepare in it (Plater.hpp `only_gcode_mode`,
+    /// `using_exported_file`).
+    fn preview_only(&self) -> bool {
+        !self.printed.is_empty()
+    }
+
+    /// Whether there is something in Preview of a plate.
+    fn has_print(&self, plate: Option<u32>) -> bool {
+        let plate = slot(plate);
+        self.results.contains_key(&plate) || self.printed.contains_key(&plate)
     }
 
     fn slicing(&self) -> bool {
@@ -726,7 +758,7 @@ impl Project {
     fn sliceable(&self) -> Vec<Option<u32>> {
         match &self.file {
             None => Vec::new(),
-            Some(_) if self.empty() => Vec::new(),
+            Some(_) if self.empty() || self.preview_only() => Vec::new(),
             Some(file) if file.plates.is_empty() => vec![None],
             Some(file) => file
                 .plates
@@ -817,6 +849,7 @@ impl Project {
             "path": self.file.as_ref().and_then(|file| file.path.as_deref()).map(shown),
             "dirty": self.dirty(),
             "empty": self.empty(),
+            "preview_only": self.preview_only(),
             "plate": self.plate,
             "tab": self.tab,
             // Counts the edits to its model, for what is drawn of it.
@@ -852,7 +885,7 @@ impl Project {
                             "name": plate.name,
                             "filaments": plate.filaments,
                             "objects": plate.objects,
-                            "sliced": self.results.contains_key(&plate.id),
+                            "sliced": self.has_print(Some(plate.id)),
                             "failed": self.failures.get(&plate.id),
                             "locked": held.is_some_and(|held| held.locked()),
                             // What it sets for itself ("Customize current
@@ -874,7 +907,7 @@ impl Project {
                 .map(|name| name.to_string_lossy()),
             "plates": plates,
             // A file without plates is sliced whole, under plate 0.
-            "sliced": self.results.contains_key(&slot(self.plate)),
+            "sliced": self.has_print(self.plate),
             "failed": self.failures.get(&slot(self.plate)),
             "has_settings": settings.is_some(),
             // The filaments all of it prints in, by number from 1.
@@ -1263,6 +1296,9 @@ impl Session {
             startup,
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
             scene: scene::Cache::default(),
+            compared: Mutex::default(),
+            masses: Mutex::default(),
+            touching: Mutex::default(),
             paint: paint::Cache::default(),
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
@@ -1271,6 +1307,7 @@ impl Session {
             looks: shaping::Known::default(),
             hands: sculpting::Known::default(),
             flats: texture::Known::default(),
+            baking: Mutex::new(None),
             image_fill: image_fill::Chosen::default(),
             seen: file_colours::Seen::default(),
             mesh_jobs: Mutex::default(),
@@ -1334,6 +1371,8 @@ impl Session {
         let language = lock(&self.language).clone();
         let answer = i18n::with(language, || match name {
             name if scene::BYTES.contains(&name) => self.scene_bytes(name, args),
+            name if compare::BYTES.contains(&name) => self.compare_bytes(name, args),
+            name if touching::BYTES.contains(&name) => self.touching_bytes(name, args),
             name if paint::BYTES.contains(&name) => self.paint_bytes(name, args),
             name if edit::BYTES.contains(&name) => self.edit_bytes(name, args),
             name if mesh::BYTES.contains(&name) => self.mesh_bytes(name, args),
@@ -1541,6 +1580,8 @@ impl Session {
             "nozzle_processes_reset" => self.nozzle_processes_reset(args),
             "plate_view" => self.plate_view(args),
             "slice" => self.slice(args),
+            "curved_tops_risk" => self.curved_tops_risk(args),
+            "curved_tops_accept" => self.curved_tops_accept(args),
             "arrange_options" => self.arrange_options(args),
             "arrange_options_set" => self.arrange_options_set(args),
             "arrange_options_reset" => self.arrange_options_reset(args),
@@ -1556,7 +1597,10 @@ impl Session {
                 Ok(status_of(&state.projects[state.target(args)?]))
             }
             "summary" => {
-                let (done, plate) = self.done(args)?;
+                let (done, plate) = match self.shown(args)? {
+                    (scene::Shown::Sliced(done), plate) => (done, plate),
+                    (scene::Shown::File(printed), plate) => return Ok(printed.summary(plate)),
+                };
                 let vibrates = prefs::on(&lock(&self.state).store.data.prefs, prefs::VIBRATES);
                 Ok(summary(&done, plate, vibrates))
             }
@@ -1565,7 +1609,16 @@ impl Session {
                 layer(&self.done(args)?.0.sliced, index)
             }
             "export" => {
-                let (done, plate) = self.done(args)?;
+                let (done, plate) = match self.shown(args)? {
+                    (scene::Shown::Sliced(done), plate) => (done, plate),
+                    // A file opened is written again as it is.
+                    (scene::Shown::File(printed), _) => {
+                        let path = Path::new(needed(args, "path")?);
+                        menu::write_whole(path, &printed.text)?;
+                        let bytes = printed.text.len();
+                        return Ok(json!({ "path": shown(path), "bytes": bytes, "notes": [] }));
+                    }
+                };
                 let (text, notes) = gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
                 let path = Path::new(needed(args, "path")?);
                 // Whole or not at all.
@@ -1604,6 +1657,7 @@ impl Session {
             name if sculpting::JSON.contains(&name) => self.sculpt_json(name, args),
             name if texture::JSON.contains(&name) => self.texture_json(name, args),
             name if image_fill::JSON.contains(&name) => self.image_fill_json(name, args),
+            name if bake::JSON.contains(&name) => self.bake_json(name, args),
             "item_settings" | "item_needs" | "layer_profile" | "object_table" => {
                 self.items_json(name, args)
             }
@@ -1613,8 +1667,13 @@ impl Session {
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if device::JSON.contains(&name) => self.device_json(name, args),
             name if scene::JSON.contains(&name) => self.scene_json(name, args),
+            name if compare::JSON.contains(&name) => self.compare_json(name, args),
+            name if masses::JSON.contains(&name) => self.masses_call(name, args),
             name if paint::JSON.contains(&name) => self.paint_json(name, args),
-            name if scene::BYTES.contains(&name) => {
+            name if scene::BYTES.contains(&name)
+                || compare::BYTES.contains(&name)
+                || touching::BYTES.contains(&name) =>
+            {
                 Err(format!("{name} answers in bytes, not in JSON"))
             }
             other => Err(format!("there is no call named {other}")),
@@ -1753,6 +1812,9 @@ impl Session {
     /// untouched project takes the file itself; otherwise it goes in a new
     /// project next to the one shown, unless the window is full.
     fn project_open(&self, path: &Path, args: &Value) -> Result<Value, String> {
+        if gcode_file::is_gcode(path) {
+            return self.gcode_open(path);
+        }
         // Before the file is read, which may take a while, and again after.
         let place = |state: &mut State| -> Option<Value> {
             if let Some(id) = state.holding(path) {
@@ -1780,6 +1842,10 @@ impl Session {
         };
         let notice = brought.notice.take();
         let (model, changed) = brought.opened()?;
+        let printed = self.gcode_within(path, &model)?;
+        if !printed.is_empty() {
+            return self.gcode_place(path, model, printed);
+        }
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
@@ -2350,6 +2416,26 @@ impl Session {
         }))
     }
 
+    /// What Preview shows of a project's plate, the one named or the one it
+    /// is on: its slice, or what the file opened holds of it.
+    fn shown(&self, args: &Value) -> Result<(scene::Shown, Option<u32>), String> {
+        {
+            let state = lock(&self.state);
+            let project = &state.projects[state.target(args)?];
+            if project.preview_only() {
+                let plate = match args.get("plate").and_then(Value::as_u64) {
+                    Some(plate) => u32::try_from(plate).ok(),
+                    None => project.plate,
+                };
+                return (project.printed.get(&slot(plate)).cloned())
+                    .map(|printed| (scene::Shown::File(printed), plate))
+                    .ok_or_else(|| "the file holds nothing of this plate".into());
+            }
+        }
+        let (done, plate) = self.done(args)?;
+        Ok((scene::Shown::Sliced(done), plate))
+    }
+
     /// The slice of a project's plate: the plate named, else the one it
     /// is on.
     fn done(&self, args: &Value) -> Result<(Arc<Done>, Option<u32>), String> {
@@ -2442,7 +2528,14 @@ impl Session {
             let said = first.and_then(|first| held.get(&first).cloned());
             return Err(said.unwrap_or_default());
         }
+        // Nor is anything with curved tops on a print head no curved print
+        // has checked, until that is accepted (`head_risk.rs`).
+        let accepted = head_risk::accepted(&lock(&self.state).store.data);
+        if let Some(risk) = head_risk::outstanding(&choices, &basis, &file, &accepted) {
+            return Err(head_risk::question(&risk));
+        }
         let mut overrides = settings::overrides(&choices, &basis);
+        overrides.curved_tops = accepted;
         // The ironing flow test named after its filament (`calib.rs`).
         let file = self.name_ironing_tests(
             id,
@@ -2499,6 +2592,7 @@ impl Session {
             i18n::with(language, || {
                 let mut errors: Vec<String> = Vec::new();
                 let mut cancelled = false;
+                let mut compared = Vec::new();
                 for (at, plate) in plates.iter().enumerate() {
                     {
                         let mut progress = lock(&work.progress);
@@ -2545,6 +2639,7 @@ impl Session {
                             });
                     match (project, outcome) {
                         (Some(project), Ok(done)) => {
+                            compared.push((project.name.clone(), *plate, done.clone()));
                             project.results.insert(slot(*plate), done);
                         }
                         (Some(project), Err(error)) => {
@@ -2553,6 +2648,9 @@ impl Session {
                         (None, _) => {}
                     }
                 }
+                let compared: Vec<_> = (compared.into_iter())
+                    .filter_map(|(name, plate, done)| session.compare_keep(id, &name, plate, done))
+                    .collect();
                 let mut progress = lock(&work.progress);
                 if cancelled {
                     progress.state = "cancelled";
@@ -2563,6 +2661,9 @@ impl Session {
                     progress.state = "failed";
                     progress.error = Some(errors.join("\n"));
                 }
+                drop(progress);
+                // Nobody waits for these.
+                compared.iter().for_each(|kept| kept.ready());
             })
         });
         Ok(json!({ "project": id, "run": run }))
@@ -2651,7 +2752,8 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
     let sentence = |phrase: &str| {
         let mut letters = phrase.chars();
         letters.next().map_or(String::new(), |first| {
-            format!("{}{}.", first.to_uppercase(), letters.as_str())
+            let end = if phrase.ends_with('.') { "" } else { "." };
+            format!("{}{}{end}", first.to_uppercase(), letters.as_str())
         })
     };
     let mut problems: Vec<String> = Vec::new();
@@ -2708,8 +2810,11 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
             edge_engine::Warning::Vibrates(_) if vibrates => problems.push(said),
             edge_engine::Warning::Vibrates(_) => {}
             // What the reference shows once a plate is sliced
-            // (`SlicingPreciseSeamWarning`).
-            edge_engine::Warning::PreciseSeam(_) => problems.push(said),
+            // (`SlicingPreciseSeamWarning`, `SlicingHeadCollision`,
+            // `SlicingCurvedTopsHeadCheck`).
+            edge_engine::Warning::PreciseSeam(_) | edge_engine::Warning::Head(_) => {
+                problems.push(said);
+            }
             // The reference's window finds the others out and does not show
             // them; its remote slicing tells them. It is so of most PLA on a
             // warm bed.

@@ -98,6 +98,8 @@ pub enum When {
     Idle,
     /// It has unsaved changes and is not slicing (`can_save`).
     Dirty,
+    /// It is not a G-code file only looked at (`can_save_as`).
+    Savable,
     /// It has objects (`can_export_model`).
     Objects,
     /// Prepare, a project with objects (`can_select`, `can_delete_all`).
@@ -120,6 +122,8 @@ pub enum When {
     /// The plate shown is sliced and its G-code was written
     /// (`can_export_gcode`).
     Gcode,
+    /// The same, or a G-code file is looked at, which can be written again.
+    Written,
     /// Every plate that holds something is sliced and its G-code written
     /// (`can_export_all_gcode`).
     AllGcode,
@@ -147,6 +151,11 @@ pub enum Check {
     GcodeWindow,
     Navigator,
     Labels,
+    Overhang,
+    XRay,
+    CenterOfMass,
+    SurfaceCollision,
+    Realistic,
 }
 
 /// One entry.
@@ -247,11 +256,6 @@ const NO_GCODE_CONFIG: &str = "not yet: settings are not read from a G-code file
 const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has not";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
-const NO_OVERHANG: &str = "not yet: overhangs are not marked in the scene";
-const NO_XRAY: &str = "not yet: the scene has no X-ray view";
-const NO_REALISTIC: &str = "not yet: the scene has one way of shading";
-const NO_MASS: &str = "not yet: centres of mass are not worked out";
-const NO_COMPARE: &str = "not yet: slices are not compared";
 const NO_MOBILE_HUB: &str = "not yet: there is no Mobile Hub";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
 const NO_COSTS: &str = "not yet: no prices or rates of your own are kept";
@@ -390,7 +394,7 @@ static EXPORT: &[Node] = &[
         "export.gcode",
         "Export G-code",
         "Export current plate as G-code",
-        When::Gcode,
+        When::Written,
     )
     .dots()),
     I(item(
@@ -444,7 +448,7 @@ static FILE: &[Node] = &[
         "file.save_as",
         "Save Project as",
         "Save current project as",
-        When::Always,
+        When::Savable,
     )
     .dots()
     .key(command_shift("S"))),
@@ -631,30 +635,37 @@ static VIEW: &[Node] = &[
         "view.overhang",
         "Show &Overhang",
         "Show object overhang highlight in 3D scene.",
-        When::Plater,
+        When::Prepare,
     )
-    .waits(NO_OVERHANG)),
+    .check(Check::Overhang)),
     I(item(
         "view.xray",
         "X-Ray",
         "Show every object as a translucent, edge-weighted surface to see inside and behind parts.",
-        When::Plater,
+        When::Prepare,
     )
-    .waits(NO_XRAY)),
+    .check(Check::XRay)),
     I(item(
         "view.realistic",
         "Realistic View",
         "Render objects with Phong shading, and optionally ambient occlusion and cast shadows (Preferences > Graphics).",
         When::Plater,
     )
-    .waits(NO_REALISTIC)),
+    .check(Check::Realistic)),
     I(item(
         "view.center_of_mass",
         "Show Center of Mass",
         "Show the center of mass of each plate, object, separate part and support in Prepare and Preview. Click a marker for its weight, volume and moment of inertia.",
         When::Plater,
     )
-    .waits(NO_MASS)),
+    .check(Check::CenterOfMass)),
+    I(item(
+        "view.surface_collision",
+        "Show Surface Collision",
+        "Show where the surfaces of two parts touch (blue) or cross into each other (red), like the outline drawn where an object meets the bed. Prepare only.",
+        When::Prepare,
+    )
+    .check(Check::SurfaceCollision)),
     Line,
     I(item(
         "view.compare",
@@ -662,15 +673,13 @@ static VIEW: &[Node] = &[
         "Compare two sliced results visually",
         When::Always,
     )
-    .dots()
-    .waits(NO_COMPARE)),
+    .dots()),
     I(item(
         "view.compare_previous",
         "Compare with Previous Slice",
         "Compare the last two slices of this session",
         When::Always,
-    )
-    .waits(NO_COMPARE)),
+    )),
     Line,
     I(item(
         "view.mobile_hub",
@@ -1064,6 +1073,11 @@ pub struct PageState {
     pub gcode_window: bool,
     pub navigator: bool,
     pub labels: bool,
+    pub overhang: bool,
+    pub xray: bool,
+    pub center_of_mass: bool,
+    pub surface_collision: bool,
+    pub realistic: bool,
 }
 
 impl PageState {
@@ -1086,6 +1100,11 @@ impl PageState {
             gcode_window: flag("gcode_window"),
             navigator: flag("navigator"),
             labels: flag("labels"),
+            overhang: flag("overhang"),
+            xray: flag("xray"),
+            center_of_mass: flag("center_of_mass"),
+            surface_collision: flag("surface_collision"),
+            realistic: flag("realistic"),
         }
     }
 }
@@ -1099,6 +1118,8 @@ pub struct SessionState {
     pub undo: Option<String>,
     pub redo: Option<String>,
     pub gcode: bool,
+    /// A G-code file is looked at.
+    pub file: bool,
     pub all_gcode: bool,
     pub recent: Vec<(String, bool)>,
     pub projects: Vec<(u32, String)>,
@@ -1120,6 +1141,7 @@ pub fn enabled(item: &Item, page: &PageState, session: &SessionState) -> bool {
         When::Always => true,
         When::Idle => !session.slicing,
         When::Dirty => session.dirty && !session.slicing,
+        When::Savable => !session.file,
         When::Objects => session.objects,
         When::PrepareObjects => prepare && session.objects,
         When::Selected => prepare && page.selected,
@@ -1131,6 +1153,7 @@ pub fn enabled(item: &Item, page: &PageState, session: &SessionState) -> bool {
         When::Prepare => prepare,
         When::Preview => page.tab == "preview",
         When::Gcode => plater && session.gcode && !session.slicing,
+        When::Written => plater && (session.gcode || session.file) && !session.slicing,
         When::AllGcode => plater && session.all_gcode && !session.slicing,
         When::BambuGcode => session.bambu && plater && session.gcode && !session.slicing,
         When::BambuAllGcode => session.bambu && plater && session.all_gcode && !session.slicing,
@@ -1148,6 +1171,11 @@ fn checked(check: Check, page: &PageState) -> bool {
         Check::GcodeWindow => page.gcode_window,
         Check::Navigator => page.navigator,
         Check::Labels => page.labels,
+        Check::Overhang => page.overhang,
+        Check::XRay => page.xray,
+        Check::CenterOfMass => page.center_of_mass,
+        Check::SurfaceCollision => page.surface_collision,
+        Check::Realistic => page.realistic,
     }
 }
 
@@ -1689,6 +1717,7 @@ impl Session {
             undo: name("undo"),
             redo: name("redo"),
             gcode,
+            file: project.preview_only(),
             all_gcode,
             recent: state
                 .store

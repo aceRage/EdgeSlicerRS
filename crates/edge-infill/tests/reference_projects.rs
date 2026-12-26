@@ -86,7 +86,7 @@ fn surfaces_partition_the_infill_area_and_every_one_is_filled() {
             .map(|layer| layer.infill.as_slice())
             .collect();
         let inside_all =
-            edge_infill::inside_walls(std::slice::from_ref(&inside), &slices, None).unwrap();
+            edge_infill::inside_walls(std::slice::from_ref(&inside), slices.len(), &[]).unwrap();
         let surfaces = edge_infill::classify(
             &slices,
             &slices,

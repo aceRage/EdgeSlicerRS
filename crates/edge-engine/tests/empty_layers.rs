@@ -234,3 +234,51 @@ fn a_raft_may_leave_whole_layers_open() {
     let more = r#"{"raft_layers": "2", "support_top_z_distance": "0", "support_bottom_z_distance": "0.2"}"#;
     assert_eq!(gaps(sliced(&two, false, more)).len(), 1);
 }
+
+/// The features named on each layer from `from` up to the next two.
+fn features(sliced: &Sliced, from: f64) -> Vec<Vec<String>> {
+    let file = sliced.gcode("1970-01-01 at 00:00:01 UTC").unwrap();
+    let text = String::from_utf8(file.text).unwrap();
+    let mut layers: Vec<(f64, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        if let Some(z) = line.strip_prefix(";Z:") {
+            layers.push((z.parse().unwrap(), Vec::new()));
+        } else if let Some(name) = line.strip_prefix(";TYPE:")
+            && let Some((_, named)) = layers.last_mut()
+        {
+            named.push(name.to_owned());
+        }
+    }
+    (layers.into_iter())
+        .filter(|(z, _)| *z > from)
+        .map(|(_, named)| named)
+        .take(2)
+        .collect()
+}
+
+#[test]
+fn a_layer_with_nothing_under_it_but_supports_hangs_all_round() {
+    let low = block([100.0, 100.0, 0.0], [112.0, 112.0, 2.0]);
+    let over = block([100.0, 100.0, 4.0], [112.0, 112.0, 6.0]);
+    let held = r#"{"enable_support": "1", "support_type": "normal(auto)"}"#;
+    let made = sliced(&[low.clone(), over.clone()], false, held).unwrap();
+    let [first, second] = &features(&made, 4.1)[..] else {
+        panic!("two layers")
+    };
+    let has = |named: &[String], what: &str| named.iter().any(|name| name == what);
+    assert!(has(first, "Overhang wall"), "{first:?}");
+    assert!(!has(first, "Outer wall"), "{first:?}");
+    assert!(!has(first, "Inner wall"), "{first:?}");
+    assert!(!has(second, "Overhang wall"), "{second:?}");
+    // As over a layer that has something elsewhere.
+    let tall = block([130.0, 100.0, 0.0], [142.0, 112.0, 6.0]);
+    let beside = sliced(&[low.clone(), over, tall], false, held).unwrap();
+    assert!(has(&features(&beside, 4.1)[0], "Overhang wall"));
+    // Not on the bed, nor on a raft.
+    for more in ["{}", r#"{"raft_layers": "2"}"#] {
+        let made = sliced(std::slice::from_ref(&low), false, more).unwrap();
+        for named in features(&made, 0.0) {
+            assert!(!has(&named, "Overhang wall"), "{more}: {named:?}");
+        }
+    }
+}

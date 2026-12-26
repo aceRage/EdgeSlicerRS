@@ -91,6 +91,10 @@ pub struct Data {
     /// reference's keys in its `fill_bed` section (FillBedDialog.cpp
     /// `save_to_config`).
     pub fill_bed: BTreeMap<String, String>,
+    /// The print heads curved tops may run on though no curved print has
+    /// checked them (`head_risk.rs`): what was accepted, and when, as the
+    /// reference keeps it in its `curved_tops_acknowledged` section.
+    pub curved_tops: BTreeMap<String, String>,
     /// The page's own layout (`layout` in the file, [`super::layout`]):
     /// the sidebar's width as it was dragged, none for its usual width.
     pub sidebar_width: Option<u32>,
@@ -270,6 +274,7 @@ impl Data {
         };
         data.arrange = section("arrange");
         data.fill_bed = section("fill_bed");
+        data.curved_tops = section("curved_tops_acknowledged");
         if let Some(layout) = root.get("layout") {
             data.sidebar_width = layout
                 .get("sidebar_width")
@@ -342,6 +347,7 @@ impl Data {
             "recent_projects",
             "arrange",
             "fill_bed",
+            "curved_tops_acknowledged",
             "layout",
         ] {
             root.remove(known);
@@ -420,6 +426,9 @@ impl Data {
         }
         if !self.fill_bed.is_empty() {
             root.insert("fill_bed".into(), json!(self.fill_bed));
+        }
+        if !self.curved_tops.is_empty() {
+            root.insert("curved_tops_acknowledged".into(), json!(self.curved_tops));
         }
         if let Some(filaments) = &self.filaments {
             let section: Map<String, Value> = filaments

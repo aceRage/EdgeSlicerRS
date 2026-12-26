@@ -65,7 +65,7 @@ pub(crate) fn build(
     let mut lines = vec![Vec::new(); job.slices.len()];
     let raised: f64 = (0..ground).map(|layer| job.height_of(layer)).sum();
     let (heights, tops) = thicknesses(
-        (ground..job.slices.len()).map(|layer| job.height_of(layer)),
+        (ground..job.slices.len()).map(|layer| job.thickness_of(layer)),
         raised,
     );
     let base_radius = (settings.tree_branch_diameter / 2.0).max(nodes::MIN_RADIUS);
@@ -90,7 +90,13 @@ pub(crate) fn build(
         slices,
         rules.heights.iter().map(|height| height * lean).collect(),
         settings.xy_distance,
-    )?;
+    )?
+    .round_walls(match &job.annotations.planned {
+        Some(planned) => (0..count)
+            .map(|layer| planned.in_the_way(ground + layer).to_vec())
+            .collect(),
+        None => Vec::new(),
+    });
     // Nothing for a part no thicker than the gap.
     let made_for = held.iter().map(|held| held.areas.clone()).collect();
     if count <= gap_layers(job) + 2 {

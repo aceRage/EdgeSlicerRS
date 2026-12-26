@@ -333,6 +333,7 @@ fn a_nozzles_own_process_goes_with_the_automatic_map() {
     for own in [
         r#""nozzle_diameter": ["0.4", "0.6"]"#,
         r#""nozzle_process_edits": ["T2\nouter_wall_line_width = 0.55"]"#,
+        r#""process_nozzle_line_widths": "T2: outer_wall_line_width=0.55""#,
     ] {
         let shared = sliced(&plate, 2, &format!("{{{own}}}")).unwrap();
         assert_eq!(read(&shared).map, [2, 1]);
@@ -359,6 +360,54 @@ fn a_nozzles_own_process_goes_with_the_automatic_map() {
             shared.replace(&mode(&shared), &mode(&by_hand)) == by_hand,
             "{own}"
         );
+    }
+}
+
+/// So do a filament's values for the nozzle it is put on, and a process
+/// read by tool.
+#[test]
+fn values_for_a_nozzle_go_with_the_automatic_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let plate = blocks(
+        dir.path(),
+        &[
+            ([4.0, 150.0, 0.0], [20.0, 166.0, 1.0], 2),
+            ([330.0, 150.0, 0.0], [346.0, 166.0, 1.0], 1),
+        ],
+    );
+    let plain = sliced(&plate, 2, "{}").unwrap();
+    // The right nozzle is the G-code's T0, the left T1.
+    for (own, here, there) in [
+        (
+            r#""filament_nozzle_variants": ["T2: nozzle_temperature=233 | T1: nozzle_temperature=199",
+                "T2: nozzle_temperature=199 | T1: nozzle_temperature=231"]"#,
+            &[" S233", " S231"][..],
+            " S199",
+        ),
+        (
+            r#""tool_slot_model": "1", "slow_down_for_layer_cooling": ["0", "0"], "outer_wall_speed":
+                ["61", "62", "62", "67", "62", "62", "62"]"#,
+            &[" F3660", " F4020"][..],
+            " F3720",
+        ),
+    ] {
+        let shared = sliced(&plate, 2, &format!("{{{own}}}")).unwrap();
+        assert_eq!(read(&shared).map, [2, 1]);
+        let by_hand =
+            format!(r#"{{{own}, "filament_map_mode": "Manual", "filament_map": ["2", "1"]}}"#);
+        let by_hand = sliced(&plate, 2, &by_hand).unwrap();
+        let printed = |text: &str| -> Vec<String> {
+            let printed = text.lines().filter(|line| !line.starts_with(';'));
+            printed.map(str::to_owned).collect()
+        };
+        let (shared, by_hand) = (printed(&shared), printed(&by_hand));
+        let has = |own: &str| shared.iter().any(|line| line.contains(own));
+        for value in here {
+            assert!(has(value), "{value}");
+            assert!(!printed(&plain).iter().any(|line| line.contains(value)));
+        }
+        assert!(!has(there), "{there}");
+        assert!(shared == by_hand, "{own}");
     }
 }
 

@@ -49,6 +49,14 @@ fn the_dialog_is_described_with_the_references_defaults() {
     assert_eq!(values["warn_infill_vibration"], "true");
     assert_eq!(values["gcode_include_filament_prices"], "false");
     assert_eq!(values["preview_default_view_type"], "auto");
+    for (key, on) in [
+        ("opengl_realistic_mode", "false"),
+        ("opengl_realistic_phong", "true"),
+        ("opengl_phong_ssao", "false"),
+        ("opengl_phong_basic_plate_shadows", "false"),
+    ] {
+        assert_eq!(values[key], on, "{key}");
+    }
     assert_eq!(values["camera_orbit_mult"], "1.0");
     // Every word the page puts through `t` is a message id of the
     // reference's catalog, or listed as newer than it or as this app's

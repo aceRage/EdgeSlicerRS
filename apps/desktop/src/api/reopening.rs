@@ -44,7 +44,8 @@ impl Session {
                 return Ok(nothing);
             }
             let projects: Vec<_> = (state.projects.iter())
-                .filter(|project| !project.empty())
+                // A G-code file only looked at has nothing to keep.
+                .filter(|project| !project.empty() && !project.preview_only())
                 .filter_map(|project| {
                     let file = project.file.clone()?;
                     let origin = (file.path.as_deref())

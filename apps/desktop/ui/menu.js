@@ -61,6 +61,11 @@ const Menu = (() => {
       gcode_window: Boolean(prefs.gcodeWindow),
       navigator: Boolean(prefs.navigator),
       labels: Boolean(prefs.labels),
+      overhang: Boolean(scene && scene.overhang),
+      xray: Boolean(scene && scene.xray),
+      center_of_mass: Boolean(prefs.masses),
+      surface_collision: Boolean(prefs.touching),
+      realistic: Prefs.flag('opengl_realistic_mode'),
     };
   }
 
@@ -476,6 +481,29 @@ const Menu = (() => {
         scene.setPref('labels', 'labels', !scene.prefs.labels);
         refresh(true);
         return true;
+      case 'view.center_of_mass':
+        if (!scene || !onPlater()) return false;
+        scene.setPref('masses', 'masses', !scene.prefs.masses);
+        refresh(true);
+        return true;
+      case 'view.realistic':
+        if (!scene || !onPlater()) return false;
+        scene.setPref('realistic', 'realistic', !Prefs.flag('opengl_realistic_mode'));
+        return true;
+      case 'view.surface_collision':
+        if (!scene || state.tab !== 'prepare') return false;
+        scene.setPref('touching', 'touching', !scene.prefs.touching);
+        refresh(true);
+        return true;
+      case 'view.overhang':
+      case 'view.xray':
+        if (!scene || state.tab !== 'prepare') return false;
+        if (id === 'view.xray') scene.toggleXray();
+        else scene.toggleOverhang();
+        refresh(true);
+        return true;
+      case 'view.compare': case 'view.compare_previous':
+        return go(() => Compare.open(id === 'view.compare_previous'));
       case 'window.next': case 'window.previous':
         return go(() => cycleProject(id === 'window.next' ? 1 : -1));
       case 'calibration.pressure_advance': return go(Calib.pressureAdvance);

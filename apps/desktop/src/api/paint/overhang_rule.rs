@@ -259,6 +259,26 @@ fn figures(value: f64) -> String {
     }
 }
 
+/// The settings an object is held up by: the process, with the object's own
+/// over it.
+fn settings_of(object: &ModelObject, global: &Settings) -> Settings {
+    let mut settings = global.clone();
+    // An object's own filament lays all its walls, unless it says who does
+    // (PrintObject.cpp `apply_to_print_region_config`).
+    if let Some(filament) = object.filament().filter(|filament| *filament > 0) {
+        settings.insert(
+            "wall_filament",
+            edge_config::Value::One(filament.to_string()),
+        );
+        settings.insert("outer_wall_filament", edge_config::Value::One("0".into()));
+    }
+    let own: Vec<(String, String)> = (object.settings().iter())
+        .filter(|(key, value)| key != "wall_filament" || value.trim() != "0")
+        .cloned()
+        .collect();
+    laid_over(&settings, &own)
+}
+
 impl Session {
     /// What automatic supports would hold up of an object: `overhang_rule
     /// { project, object, angle, overlap }`. With `angle` (degrees) and
@@ -268,6 +288,24 @@ impl Session {
     /// up under (`effective`), whether the overlap counts (`by_overlap`),
     /// and in words where they are from (`source`) and what they do
     /// (`rule`).
+    /// `overhang_angles`: the angle a face must be flatter than to be held
+    /// up, by each object's settings, for the highlight of "Show Overhang"
+    /// (3DScene.cpp `get_support_normal_z`).
+    pub(super) fn overhang_angles(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let (global, filaments) = global(self, stage.id)?;
+        let objects = (stage.file.iter())
+            .flat_map(|file| file.model.objects())
+            .map(|object| {
+                let rule = Rule::of(&settings_of(object, &global), filaments)
+                    .map_err(|error| error.to_string())?;
+                let angle = rule.effective(rule.layer_height).clamp(0.0, 89.0);
+                Ok(json!({ "object": object.id(), "angle": angle }))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(json!({ "objects": objects }))
+    }
+
     pub(super) fn overhang_rule(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let id = whole(args, "object")?;
@@ -277,21 +315,7 @@ impl Session {
             .ok_or_else(|| format!("there is no object {id}"))?;
         let own = object.settings();
         let (global, filaments) = global(self, stage.id)?;
-        let mut settings = global;
-        // An object's own filament lays all its walls, unless it says who
-        // does (PrintObject.cpp `apply_to_print_region_config`).
-        if let Some(filament) = object.filament().filter(|filament| *filament > 0) {
-            settings.insert(
-                "wall_filament",
-                edge_config::Value::One(filament.to_string()),
-            );
-            settings.insert("outer_wall_filament", edge_config::Value::One("0".into()));
-        }
-        let own_kept: Vec<(String, String)> = (own.iter())
-            .filter(|(key, value)| key != "wall_filament" || value.trim() != "0")
-            .cloned()
-            .collect();
-        let mut settings = laid_over(&settings, &own_kept);
+        let mut settings = settings_of(object, &global);
         let given = |key: &str| args.get(key).and_then(Value::as_f64);
         let sets = |key: &str| own.iter().any(|(own, _)| own == key);
         let source = match (given("angle"), given("overlap")) {

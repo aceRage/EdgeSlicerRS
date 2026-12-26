@@ -33,7 +33,7 @@ use edge_config::{ConfigError, Settings};
 use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_geom::{Coord, Point2, scaled, unscaled};
 
-pub use profile::Profile;
+pub use profile::{Curved, Profile};
 pub use sample::Kind;
 pub use surface::Surface;
 

@@ -72,6 +72,18 @@ const fn flag(key: &'static str, label: &'static str, tip: &'static str, on: boo
     }
 }
 
+/// An option of the realistic view, shown under it.
+const fn within_realistic(
+    key: &'static str,
+    label: &'static str,
+    tip: &'static str,
+    on: bool,
+) -> Pref {
+    let mut own = flag(key, label, tip, on);
+    own.under = Some("opengl_realistic_mode");
+    own
+}
+
 /// The view types Preview has, by the reference's names for them in
 /// `preview_default_view_type` (GCodeViewer.cpp `view_type_config_map`),
 /// with the page's own names for them, which are message ids.
@@ -115,7 +127,7 @@ const VIEW_CHOICES: [(&str, &str, &str); 17] = [
 
 /// "General": the reference's General Settings, Presets, Project, Dark
 /// Mode and Develop mode, as far as they are built.
-pub static GENERAL: [(&str, &[Pref]); 5] = [
+pub static GENERAL: [(&str, &[Pref]); 6] = [
     (
         "General Settings",
         &[
@@ -199,6 +211,35 @@ pub static GENERAL: [(&str, &[Pref]); 5] = [
                 default: "40",
                 under: Some("preview_dim_previous_layers"),
             },
+        ],
+    ),
+    (
+        "Realistic view",
+        &[
+            flag(
+                "opengl_realistic_mode",
+                "Realistic view",
+                "Renders the objects of the 3D view more realistically, with the options below. Also in View > Realistic View.",
+                false,
+            ),
+            within_realistic(
+                "opengl_realistic_phong",
+                "Phong shading",
+                "Uses Phong shading inside realistic view.",
+                true,
+            ),
+            within_realistic(
+                "opengl_phong_ssao",
+                "SSAO ambient occlusion",
+                "Applies SSAO in realistic view.",
+                false,
+            ),
+            within_realistic(
+                "opengl_phong_basic_plate_shadows",
+                "Shadows",
+                "Renders cast shadows on the plate, other objects, and each object onto itself in realistic view.",
+                false,
+            ),
         ],
     ),
     (

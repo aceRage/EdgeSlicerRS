@@ -19,6 +19,26 @@ pub struct Profile {
     points: Vec<Point2>,
     heights: Vec<f32>,
     index: HashMap<Point2, f32>,
+    curved: Option<Curved>,
+}
+
+/// What a line of a curved top has besides (CurvedTops.cpp; the
+/// `curved_top` fields of `ContourZSamples`). Its heights say where it is
+/// laid, millimetres under its layer's top and more, and not how tall it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Curved {
+    /// How much of its plastic is laid at each point.
+    pub flow: Vec<f32>,
+    /// How far over the layer's top every way to a line goes, clear of all
+    /// that is printed, in mm.
+    pub safe: f64,
+    /// The most it is laid at, and wiped back along, in mm/s.
+    pub speed: f64,
+    pub wipe_speed: f64,
+    /// The last line: the nozzle is lifted off it before anything else.
+    pub last: bool,
+    /// What is written before the first line; ends in a line break.
+    pub comment: String,
 }
 
 impl Profile {
@@ -35,6 +55,33 @@ impl Profile {
             points,
             heights,
             index,
+            curved: None,
+        }
+    }
+
+    /// A line of a curved top. `curved.flow` has a share for each point.
+    pub fn curved(points: Vec<Point2>, heights: Vec<f32>, curved: Curved) -> Self {
+        debug_assert_eq!(points.len(), curved.flow.len());
+        Self {
+            curved: Some(curved),
+            ..Self::new(points, heights)
+        }
+    }
+
+    /// What it has as a line of a curved top, where it is one.
+    pub fn as_curved(&self) -> Option<&Curved> {
+        self.curved.as_ref()
+    }
+
+    /// How much of its plastic a curved top's line has at `point`, found as
+    /// its height is (`ContourZSamples::flow_at`); all of it on any other.
+    pub fn flow_at(&self, point: Point2) -> f64 {
+        let Some(curved) = &self.curved else {
+            return 1.0;
+        };
+        match self.points.iter().position(|own| *own == point) {
+            Some(at) => f64::from(curved.flow[at]),
+            None => self.along(&curved.flow, point).unwrap_or(1.0),
         }
     }
 
@@ -46,7 +93,10 @@ impl Profile {
                 y: at.y + by.y,
             })
             .collect();
-        Self::new(points, self.heights.clone())
+        Self {
+            curved: self.curved.clone(),
+            ..Self::new(points, self.heights.clone())
+        }
     }
 
     pub fn points(&self) -> &[Point2] {
@@ -69,12 +119,16 @@ impl Profile {
         if let Some(height) = self.index.get(&point) {
             return f64::from(*height);
         }
-        let Some(first) = self.heights.first() else {
-            return 0.0;
-        };
+        self.along(&self.heights, point).unwrap_or(0.0)
+    }
+
+    /// What `values`, one for each point, come to at `point` along the
+    /// nearest stretch between two of them.
+    fn along(&self, values: &[f32], point: Point2) -> Option<f64> {
+        let first = values.first()?;
         let (qx, qy) = (unscaled(point.x), unscaled(point.y));
         let mut best = (f64::MAX, f64::from(*first));
-        for (pair, heights) in self.points.windows(2).zip(self.heights.windows(2)) {
+        for (pair, values) in self.points.windows(2).zip(values.windows(2)) {
             let (ax, ay) = (unscaled(pair[0].x), unscaled(pair[0].y));
             let (bx, by) = (unscaled(pair[1].x), unscaled(pair[1].y));
             let (abx, aby) = (bx - ax, by - ay);
@@ -87,11 +141,11 @@ impl Profile {
             let (fx, fy) = (ax + abx * t, ay + aby * t);
             let away = (qx - fx) * (qx - fx) + (qy - fy) * (qy - fy);
             if away < best.0 {
-                let (a, b) = (f64::from(heights[0]), f64::from(heights[1]));
+                let (a, b) = (f64::from(values[0]), f64::from(values[1]));
                 best = (away, a + t * (b - a));
             }
         }
-        best.1
+        Some(best.1)
     }
 }
 
@@ -115,5 +169,22 @@ mod tests {
         assert!((profile.at(Point2::from_mm(0.25, 0.0)) + 0.0875).abs() < 1e-6);
         assert!((profile.at(Point2::from_mm(1.0, 0.5)) + 0.025).abs() < 1e-6);
         assert_eq!(Profile::default().at(Point2::from_mm(1.0, 1.0)), 0.0);
+    }
+
+    #[test]
+    fn a_curved_tops_line_has_its_own_plastic_at_each_point() {
+        let at = |x: f64| Point2::from_mm(x, 0.0);
+        let plain = Profile::new(vec![at(0.0), at(1.0)], vec![-1.0, -2.0]);
+        assert!(plain.as_curved().is_none() && plain.flow_at(at(0.5)) == 1.0);
+        let curved = Curved {
+            flow: vec![2.0, 1.0],
+            safe: 1.5,
+            ..Curved::default()
+        };
+        let line = Profile::curved(vec![at(0.0), at(1.0)], vec![-1.0, -2.0], curved);
+        assert!((line.flow_at(at(0.25)) - 1.75).abs() < 1e-6 && line.flow_at(at(1.0)) == 1.0);
+        let moved = line.moved(at(3.0));
+        assert!((moved.flow_at(at(3.0)) - 2.0).abs() < 1e-6);
+        assert_eq!(moved.as_curved().unwrap().safe, 1.5);
     }
 }

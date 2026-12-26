@@ -344,7 +344,9 @@ pub struct Layer<'a> {
     /// the parts too thin for a line to have been laid in them
     /// (PerimeterGenerator.cpp `printable_slices`). How far a wall hangs
     /// over, which its speed goes by, is still measured against the whole
-    /// (GCode.cpp, `lslices`).
+    /// (GCode.cpp, `lslices`). An empty one with an empty `below` says that
+    /// there is a layer beneath and nothing printed on it, so that all of
+    /// this one hangs; on the bed and on a raft it is none.
     pub held_by: Option<&'a [ExPolygon]>,
     /// Whether walls of it are slabs of several layers, laid as one. A wall
     /// higher than `height` says nothing by itself: where objects are of
@@ -6848,7 +6850,11 @@ impl Writer<'_> {
             for path in fill(island) {
                 match path.role {
                     Role::OverhangPerimeter => over_air.push(path),
-                    Role::ExternalPerimeter | Role::Perimeter => with_walls.push(path),
+                    // The walls of a curved top's layers stay among their
+                    // fill, each on the layer under it.
+                    Role::ExternalPerimeter | Role::Perimeter if !self.is_curved(path) => {
+                        with_walls.push(path);
+                    }
                     Role::Ironing => ironing.push(path),
                     _ => rest.push(path),
                 }
@@ -7328,13 +7334,15 @@ impl Writer<'_> {
             // one by one, and `extrude_infill` chains them all together).
             // Lines laid in turn stay together, gap lines among them
             // too (`insert_gap_fill`), and a support's walls with what is
-            // in them.
+            // in them, and so do a curved top's walls and fill, whose
+            // layers lie on one another.
             let runs: Vec<Vec<&ExtrusionPath>> = stage
                 .chunk_by(|a, b| {
                     b.in_turn
                         && a.area() == b.area()
                         && (a.role == b.role
-                            || a.part != 0 && (a.role == Role::GapFill || b.role == Role::GapFill))
+                            || a.part != 0 && (a.role == Role::GapFill || b.role == Role::GapFill)
+                            || self.is_curved(a) && self.is_curved(b))
                 })
                 .map(|run| {
                     (run.iter().copied())
@@ -7351,7 +7359,8 @@ impl Writer<'_> {
                 if reversed {
                     members.reverse();
                 }
-                let outer = (members.iter()).any(|path| path.role == Role::ExternalPerimeter);
+                let outer = (members.iter())
+                    .any(|path| path.role == Role::ExternalPerimeter && !self.is_curved(path));
                 let lay = |this: &mut Self| this.open_run(&members, reversed, shelter);
                 if outer {
                     self.ramped(false, lay)?;
@@ -7417,6 +7426,7 @@ impl Writer<'_> {
             self.state.short_lines = thinned.is_some_and(|model| model.applies(path));
             self.state.waves = path.waves();
             self.contour(Some(address(path)));
+            self.curve_comment();
             // Arcs are fitted to the line as it was made and turned
             // about with it, as in the reference, where fitting
             // comes before the order lines are laid in is chosen.
@@ -7444,6 +7454,7 @@ impl Writer<'_> {
             }
             self.state.short_lines = false;
             self.state.waves = false;
+            self.leave_curve()?;
             self.contour(None);
             // A wipe would drag the nozzle back along a soft line
             // that hangs in the air, after a line of a bridge laid
@@ -8443,7 +8454,10 @@ impl Writer<'_> {
         let bridge = matches!(laid.role, Role::BridgeInfill | Role::InternalBridge);
         // One laid over air from the outset is a wall over air whole.
         let whole = laid.role == Role::OverhangPerimeter;
-        let clear_of = self.clear_of().filter(|_| !bridge && !whole);
+        // Nor does a curved top's wall, which rests on the body lowered
+        // for it, count as over air for the layer beneath being empty.
+        let curved = self.on_curve().is_some();
+        let clear_of = self.clear_of().filter(|_| !bridge && !whole && !curved);
         // The edges the layer beneath is expected to have curled up.
         let curled = (self.state.layer.checked_sub(1))
             .and_then(|beneath| self.curled.get(beneath))
@@ -9458,7 +9472,7 @@ impl Writer<'_> {
     }
 
     fn travel_there(&mut self, to: Point2, sheltered: bool, role: Option<Role>) -> io::Result<()> {
-        if self.pass_travel(to)? {
+        if self.pass_travel(to)? || self.curved_travel(to)? {
             return Ok(());
         }
         let s = self.settings;
@@ -10036,6 +10050,12 @@ impl Writer<'_> {
             .as_ref()
             .and_then(|contoured| contoured.speed)
             .unwrap_or(motion.speed);
+        // Every move of a curved top's line moves the head up or down too,
+        // which it does far slower than across (GCode.cpp `_extrude`,
+        // `curved_tops_speed_cap`).
+        let own = (contoured.as_ref())
+            .and_then(|contoured| contoured.most)
+            .map_or(own, |most| own.min(most));
         // What a layer slowed to cool leaves at its speed, its time
         // counted: the outer wall where asked, a compensated circle's
         // wall, and the prime tower, whose lines the reference writes
@@ -10370,6 +10390,10 @@ impl Writer<'_> {
             .or(self.state.wipe_speed)
             .unwrap_or(self.state.line_speed)
             .max(10.0);
+        // Back along a curved top's line, which moves the head up and down.
+        let wipe_speed = (self.state.wipe_heights.as_ref())
+            .and_then(|heights| heights.as_curved())
+            .map_or(wipe_speed, |curved| wipe_speed.min(curved.wipe_speed));
         let reach: f64 = wipe
             .iter()
             .flat_map(|path| path.windows(2))
@@ -10850,6 +10874,9 @@ impl Writer<'_> {
             writeln!(self.out, "; CONFIG_BLOCK_START")?;
             for (key, value) in &s.config {
                 writeln!(self.out, "; {key} = {value}")?;
+            }
+            if let Some(nozzles) = &s.physical_nozzles {
+                writeln!(self.out, "; physical_nozzle_properties = {nozzles}")?;
             }
             // Under the names older hosts look for (GCode.cpp `_do_export`,
             // `compat_first_layer_bed_temp`): the bed as the first layer has

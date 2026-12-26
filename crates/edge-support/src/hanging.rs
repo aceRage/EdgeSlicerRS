@@ -38,7 +38,7 @@ fn by_threshold(job: &Job<'_>, wall_width: f64) -> Result<Layers, SupportError> 
     if settings.style == Style::Normal {
         return over(&|index| {
             let reach = unsupported(
-                job.height_of(index - 1),
+                job.thickness_of(index - 1),
                 settings,
                 wall_width,
                 job.enforced(index),

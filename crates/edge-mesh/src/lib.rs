@@ -7,6 +7,7 @@ pub mod covering;
 pub mod cut;
 mod earcut;
 pub mod gltf;
+pub mod hollow;
 pub mod hull;
 pub mod obj;
 pub mod orient;
@@ -21,8 +22,10 @@ pub mod slicing;
 pub mod split;
 pub mod stl;
 pub mod tidy;
+pub mod touching;
 mod transform;
 
+pub use earcut::filled;
 pub use slicing::SlicingMesh;
 pub use transform::Transform;
 

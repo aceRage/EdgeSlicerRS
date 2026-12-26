@@ -47,6 +47,21 @@
   --danger-soft: rgba(255, 113, 104, 0.12);
   --warn: #f2b84b;
   --ok: #45d483;
+  /* Two slices compared (compare.js): what the first alone has, the
+     second alone, what moved a little, and what both have. */
+  --diff-a: #4c9dff;
+  --diff-b: #ff6b61;
+  --diff-moved: #3fae6b;
+  --diff-both: rgba(158, 164, 172, 0.42);
+  /* The markers of centres of mass (gl/masses.js), as the reference
+     colours them, in either theme. */
+  --mass-dark: #1a1a1a;
+  --mass-light: #fff;
+  --mass-plate: #1a1a1a;
+  --mass-object: #5a9bd4;
+  --mass-support: #009900;
+  --mass-piece: #b30000;
+  --mass-yellow: #ffff00;
 
   /* G-code as the G-code window shows it: a line's command (its words
      are --text-1, its comment and number --text-3). 9.6 : 1 on the
@@ -163,6 +178,10 @@
     --danger-soft: rgba(179, 38, 30, 0.08);
     --warn: #8a5a00;
     --ok: #1a7f45;
+  --diff-a: #1565c0;
+  --diff-b: #c62828;
+  --diff-moved: #2e7d32;
+  --diff-both: rgba(90, 96, 104, 0.45);
 
     --code-command: #775400;     /* 6.9 : 1 on white */
     --code-name: #00695f;
@@ -1102,6 +1121,14 @@ body.side-dragging { cursor: ew-resize; user-select: none; -webkit-user-select: 
 .colour-of { display: flex; align-items: baseline; gap: var(--space-2); font-family: var(--font-mono); }
 /* "Color Mixing Match" (matching.js). */
 dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
+/* "Bake fins...": what is chosen, how wide the gaps come out, what to know. */
+#bake-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
+#bake-dialog .card-row > :first-child { color: var(--text-2); }
+#bake-dialog .card-row > :last-child { margin-left: auto; text-align: right; }
+#bake-dialog .card-row > select, #bake-dialog .card-row > .lb { flex: 0 1 310px; max-width: 60%; }
+#bake-gaps .card-row > :last-child { padding-right: 7px; }
+#bake-gaps > .card-row + .card-row { border-top: 1px solid var(--line-1); }
+.bake-notes { display: grid; gap: var(--space-2); max-height: 34vh; overflow-y: auto; color: var(--text-2); font-size: var(--size-small); }
 .match-dialog h3 { margin: 0; }
 .match-dialog [hidden] { display: none; }
 .match-dialog .segmented { display: flex; }

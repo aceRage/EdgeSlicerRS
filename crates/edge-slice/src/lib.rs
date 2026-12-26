@@ -484,6 +484,14 @@ pub fn slice_regions_by_object(
             Ok((solid, negative_of[at].map(|at| &negatives[at])))
         })
         .collect::<Result<_, ClipError>>()?;
+    // What is empty inside a hollowed part, taken out of its own outlines
+    // (FDMHollowing.cpp `hollow_volume_slices`).
+    let cavities: Vec<Option<Vec<Layer>>> = (bodies.iter())
+        .map(|body| {
+            let cavity = body.cut.and_then(|(cut, _)| cut.cavity.as_deref())?;
+            Some(slice_cut(cavity, planes))
+        })
+        .collect();
     // The objects, each with its bodies, in the order they first come.
     let object_of = |at: usize| objects.get(at).copied().flatten();
     let mut groups: Vec<(Option<usize>, Vec<usize>)> = Vec::new();
@@ -518,7 +526,7 @@ pub fn slice_regions_by_object(
                 let object = object_layer(
                     members
                         .iter()
-                        .map(|&at| (&bodies[at], &sliced[at], sizes[at])),
+                        .map(|&at| (&bodies[at], &sliced[at], cavities[at].as_ref(), sizes[at])),
                     index,
                     several,
                     closing_radius,
@@ -615,6 +623,15 @@ fn extent(regions: &[ExPolygon]) -> Option<[Coord; 4]> {
     ))
 }
 
+/// One part of an object: the body, its layers and those of its negative
+/// volume, those of the cavity inside it, and its size.
+type Member<'a, 'b> = (
+    &'a Body<'b>,
+    &'a (Vec<Layer>, Option<&'a Vec<Layer>>),
+    Option<&'a Vec<Layer>>,
+    f64,
+);
+
 /// One object's layer, from its bodies and their cuts: what
 /// [`slice_regions_by_object`] gives for it alone. Each body is a part
 /// (volume), in the object's order, and is closed and simplified by
@@ -629,7 +646,7 @@ fn extent(regions: &[ExPolygon]) -> Option<[Coord; 4]> {
 /// keeps two parts 0.05 mm apart as two outlines, measured), and neither
 /// region reaches into what closing would have filled between them.
 fn object_layer<'a, 'b: 'a>(
-    members: impl Iterator<Item = (&'a Body<'b>, &'a (Vec<Layer>, Option<&'a Vec<Layer>>), f64)>,
+    members: impl Iterator<Item = Member<'a, 'b>>,
     index: usize,
     several: bool,
     closing_radius: Coord,
@@ -642,11 +659,16 @@ fn object_layer<'a, 'b: 'a>(
     // Negative volumes already closed, by the cut they came from: an
     // object's parts all carry the same one.
     let mut negatives: Vec<(&Layer, Vec<ExPolygon>)> = Vec::new();
-    for (body, (solid, negative), size) in members {
+    for (body, (solid, negative), cavity, size) in members {
         sizes.push(size);
         let solid = &solid[index];
         open_chains += solid.open_chains;
         let mut mine = closed_part(&solid.polygons, closing_radius, simplify)?;
+        if let Some(cavity) = cavity.map(|layers| &layers[index].polygons)
+            && !(mine.is_empty() || cavity.is_empty())
+        {
+            mine = edge_clip::difference(&mine, &edge_clip::union(cavity)?)?;
+        }
         if let Some(negative) = negative.map(|layers| &layers[index]) {
             let seen = (negatives.iter()).position(|(cut, _)| std::ptr::eq(*cut, negative));
             let at = match seen {
@@ -1168,6 +1190,7 @@ mod tests {
         let cut = SlicingMesh {
             mesh,
             shift: [100, -50],
+            cavity: None,
             exact: Vec::new(),
             ends_at: None,
         };

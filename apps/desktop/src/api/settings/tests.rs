@@ -403,7 +403,7 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
         assert!(!listed(&plain, "unread", key), "{key} is not read");
     }
     // Never asked for: not followed, and still there to set.
-    assert!(listed(&plain, "unread", "hollow_interior"));
+    assert!(listed(&plain, "unread", "gcode_add_line_number"));
     // Followed, and what goes with it, while it is off too.
     for key in ["interlocking_beam", "interlocking_depth"] {
         assert!(!listed(&plain, "unread", key), "{key} is not read");
@@ -423,16 +423,16 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
         json!({ "key": "print_sequence", "value": null }),
     );
     assert_eq!(plain["notes"].get("spiral_mode"), None);
-    let hollow = ask(
+    let numbered = ask(
         &session,
         "process_set",
-        json!({ "key": "hollow_interior", "value": true }),
+        json!({ "key": "gcode_add_line_number", "value": true }),
     );
-    assert_eq!(hollow["set"]["hollow_interior"], "1");
-    assert!(listed(&hollow, "unread", "hollow_interior"));
+    assert_eq!(numbered["set"]["gcode_add_line_number"], "1");
+    assert!(listed(&numbered, "unread", "gcode_add_line_number"));
     // Nothing reads it, and the engine says so when it is on.
     assert!(
-        hollow["notes"]["hollow_interior"][0]
+        numbered["notes"]["gcode_add_line_number"][0]
             .as_str()
             .unwrap()
             .contains("not followed")
@@ -481,9 +481,9 @@ fn what_the_engine_does_with_an_option_is_its_own_answer() {
     // words.
     assert_eq!(
         gaps.iter()
-            .filter(|gap| gap.starts_with("hollow_interior"))
+            .filter(|gap| gap.starts_with("gcode_add_line_number"))
             .collect::<Vec<_>>(),
-        [&"hollow_interior \"1\": not followed; the print is made as if it were \"0\""],
+        [&"gcode_add_line_number \"1\": not followed; the print is made as if it were \"0\""],
         "{gaps:?}"
     );
     // What was read is not among them, set by hand or not.

@@ -41,6 +41,10 @@ enum Command {
     /// with --command-line, measure each object as the reference's
     /// `--orient 1` does instead and say what it found.
     Orient(Box<OrientArgs>),
+    /// Make what stands beside a project's objects geometry of them, as "Bake
+    /// fins..." and "Bake stabilizers..." do, and save it as a project file:
+    /// any slicer then prints it.
+    Bake(Box<BakeArgs>),
     /// Write where each object of a project stands, plate by plate, as
     /// JSON: its outline on the bed and its transform.
     Layout {
@@ -104,6 +108,27 @@ struct OrientArgs {
     /// fastest, to time it.
     #[arg(long, default_value_t = 1)]
     runs: usize,
+}
+
+#[derive(Args)]
+struct BakeArgs {
+    /// 3MF file, a project with settings of its own.
+    project: PathBuf,
+    /// The project file to write.
+    #[arg(long)]
+    out: PathBuf,
+    /// Side stabilizers, instead of support fins, fin walls and brim fins.
+    #[arg(long)]
+    stabilizers: bool,
+    /// As objects of their own, instead of as parts of the objects.
+    #[arg(long)]
+    apart: bool,
+    /// Tines of one line, instead of wide ones that every slicer prints.
+    #[arg(long)]
+    one_line: bool,
+    /// Turn the brim ears of an object with brim fins off.
+    #[arg(long)]
+    ears_off: bool,
 }
 
 #[derive(Args)]
@@ -188,8 +213,9 @@ struct SliceArgs {
     #[command(flatten)]
     profiles: ProfilesArgs,
     /// Slice what is refused otherwise: a plate whose G-code paths cross, two
-    /// parts standing in one another or one in the prime tower, and an object
-    /// with empty layers between those it prints.
+    /// parts standing in one another or one in the prime tower, an object
+    /// with empty layers between those it prints, and filaments too far apart
+    /// in temperature.
     #[arg(long)]
     no_check: bool,
     /// Leave what the filament and the printer's time cost out of the G-code
@@ -207,6 +233,16 @@ struct SliceArgs {
     /// again.
     #[arg(long, num_args = 2, value_names = ["NOZZLE", "KEY=VALUE"])]
     nozzle_set: Vec<String>,
+    /// Let curved tops run on a printer whose print head values no curved
+    /// print has checked: an estimate, or the nozzle protrusion entered in
+    /// the printer settings. Without it such a printer prints flat tops and
+    /// says why. The check for contact still runs, and still stops the file.
+    #[arg(long)]
+    curved_tops_accept_unverified: bool,
+    /// Let the curved_tops_dev_* settings act, which move the limits of
+    /// curved tops. Without it those a project or preset carries are ignored.
+    #[arg(long)]
+    curved_tops_dev_overrides: bool,
     /// Worker threads; defaults to all cores.
     #[arg(long)]
     threads: Option<usize>,
@@ -261,6 +297,7 @@ fn main() -> ExitCode {
         Command::Save(args) => save(*args),
         Command::Arrange(args) => arrange(*args),
         Command::Orient(args) => orient(*args),
+        Command::Bake(args) => bake(*args),
         Command::Layout { project, json } => {
             edge_engine::Model::open(&project).and_then(|model| write_layout(&model, &json))
         }
@@ -272,6 +309,30 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A choice typed after `option`, as `key` has it. One by a name `key` does
+/// not have is refused, as the reference's command line refuses it
+/// (Config.cpp `read_cli`); in a file it is the setting's default, with a
+/// note.
+fn typed(option: &str, key: &str, value: &str) -> Result<String, Failure> {
+    let choice = edge_config::choice_of(key);
+    match edge_config::unknown_name(key, &edge_config::Value::One(value.to_owned())) {
+        Some(unknown) => Err(format!(
+            "Invalid value for option {option}: {} (it can be {})",
+            unknown.name,
+            choice.map_or(String::new(), |it| it.names.join(", "))
+        )
+        .into()),
+        None => Ok(value.to_owned()),
+    }
+}
+
+/// Which build plate `--bed-type` names.
+fn bed_type(given: &Option<String>) -> Result<Option<String>, Failure> {
+    (given.as_deref())
+        .map(|plate| typed("--bed-type", "curr_bed_type", plate))
+        .transpose()
 }
 
 /// The changes to single nozzles' processes given as nozzle and
@@ -291,7 +352,11 @@ fn nozzle_edits(given: &[String]) -> Result<edge_engine::NozzleEdits, Failure> {
             )
             .into());
         }
-        entries.push(format!("{nozzle}\n{key} = {}", value.trim()));
+        let option = format!("--nozzle-set {nozzle} {key}");
+        entries.push(format!(
+            "{nozzle}\n{key} = {}",
+            typed(&option, key, value.trim())?
+        ));
     }
     Ok(edge_engine::NozzleEdits::read(&entries))
 }
@@ -400,7 +465,7 @@ fn save(args: SaveArgs) -> Result<(), Failure> {
                 &args.filament,
             )?;
             let overrides = Overrides {
-                bed_type: args.bed_type.clone(),
+                bed_type: bed_type(&args.bed_type)?,
                 ..Overrides::default()
             };
             let settings =
@@ -436,6 +501,45 @@ fn save(args: SaveArgs) -> Result<(), Failure> {
         saved.bytes,
         saved.entries.len()
     );
+    Ok(())
+}
+
+/// Bakes every object that has what is asked for, with the project's own
+/// settings.
+fn bake(args: BakeArgs) -> Result<(), Failure> {
+    let mut model = edge_engine::Model::open(&args.project)?;
+    let how = edge_engine::Bake {
+        what: match args.stabilizers {
+            true => edge_engine::Baking::Stabilizers,
+            false => edge_engine::Baking::Fins,
+        },
+        apart: args.apart,
+        wide: !args.one_line,
+    };
+    let objects: Vec<(u64, String)> = (model.objects().iter())
+        .map(|object| (object.id(), object.name().to_owned()))
+        .collect();
+    let mut baked = 0;
+    for (object, name) in objects {
+        let with = (&Chosen::default(), &Overrides::default());
+        let started = Instant::now();
+        match model.bake(object, how, args.ears_off, with, &Unwatched) {
+            Ok(made) => {
+                baked += 1;
+                println!(
+                    "{name}: {}, {} triangles, {:.0} ms",
+                    made.name,
+                    made.triangles,
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Err(why) => println!("{name}: {why}"),
+        }
+    }
+    if baked == 0 {
+        return Err("nothing was baked; no file was written".into());
+    }
+    model.save(&args.out, &edge_engine::Saving::Own, None)?;
     Ok(())
 }
 
@@ -752,9 +856,14 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         first_layer_height: args.first_layer_height,
         closing_radius: args.closing_radius,
         wall_loops: args.wall_loops,
-        bed_type: args.bed_type.clone(),
+        bed_type: bed_type(&args.bed_type)?,
         profiles: args.profiles.profiles.clone(),
         nozzle_edits: nozzle_edits(&args.nozzle_set)?,
+        curved_tops: edge_engine::tops::limits::Accepted {
+            any_head: args.curved_tops_accept_unverified,
+            developer: args.curved_tops_dev_overrides,
+            ..Default::default()
+        },
         ..Overrides::default()
     };
     let opened = edge_engine::open_to_slice(
@@ -835,6 +944,14 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
             return Err(empty.to_string().into());
         }
         eprintln!("warning: {empty}");
+    }
+    // Nor for filaments too far apart in temperature (`CLI_FILAMENTS_DIFFERENT_TEMP`),
+    // which it holds to even when told not to check.
+    if let Some(apart) = edge_engine::far_apart(&sliced.settings, &sliced.used) {
+        if !args.no_check {
+            return Err(apart.to_string().into());
+        }
+        eprintln!("warning: {apart}");
     }
     let combining = Instant::now();
     let (min, max) = sliced.bounds;
@@ -943,7 +1060,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         paths().map(ExtrusionPath::length_mm).sum::<f64>() / 1e3,
         paths().map(ExtrusionPath::volume_mm3).sum::<f64>() / 1e3,
     );
-    if support.enabled {
+    if support.lays() {
         let lines = || sliced.supports.iter().flatten();
         let dense = lines().filter(|line| line.role == Role::SupportInterface);
         println!(

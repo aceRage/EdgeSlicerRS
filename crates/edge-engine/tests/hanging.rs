@@ -5,7 +5,9 @@
 use std::path::Path;
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Bed, Chosen, Hanging, Model, Overrides, Sliced, Unwatched};
+use edge_engine::{
+    Bed, Chosen, Feature, Hanging, Model, MoveKind, Overlay, Overrides, Sliced, Unwatched,
+};
 use edge_geom::{ExPolygon, unscaled};
 use edge_mesh::{Mesh, primitives::cuboid};
 
@@ -135,4 +137,92 @@ fn over_a_raft_what_hangs_over_lies_higher() {
         (found[0].1 - 2.0 * RIM).abs() < 2.0 * BESIDE && found[0].2 < 1.0,
         "{found:?}"
     );
+}
+
+/// In mm², of triangles.
+fn covered(corners: &[[f32; 3]]) -> f64 {
+    (corners.chunks(3))
+        .map(|t| {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|p| p.map(f64::from));
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+        })
+        .sum()
+}
+
+/// The least and greatest x and y.
+fn extent(of: impl IntoIterator<Item = [f32; 2]>) -> [f32; 4] {
+    let none = [f32::INFINITY, f32::INFINITY, -f32::INFINITY, -f32::INFINITY];
+    of.into_iter().fold(none, |own, [x, y]| {
+        [own[0].min(x), own[1].min(y), own[2].max(x), own[3].max(y)]
+    })
+}
+
+fn close(a: [f32; 4], b: [f32; 4], by: f32) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < by)
+}
+
+/// The layers of a toolpath something lies on: their number, how much, where
+/// and how high.
+fn laid(of: &Overlay) -> Vec<(usize, f64, [f32; 4], f32)> {
+    (of.starts.windows(2).enumerate())
+        .filter(|(_, ends)| ends[0] < ends[1])
+        .map(|(layer, ends)| {
+            let own = &of.corners[ends[0] as usize..ends[1] as usize];
+            assert!(own.iter().all(|corner| corner[2] == own[0][2]));
+            let at = extent(own.iter().map(|corner| [corner[0], corner[1]]));
+            (layer, covered(own), at, own[0][2])
+        })
+        .collect()
+}
+
+/// For the page: triangles just over the lines of the toolpath's layers.
+#[test]
+fn what_hangs_over_is_laid_over_the_lines_of_its_layer() {
+    let own = [("layer_height", "0.28"), ("enable_support", "1")];
+    let plate = sliced(&two_caps(&own), r#"{"enable_prime_tower": "0"}"#);
+    let path = plate.toolpath_of_lines();
+    let over = plate.overhangs(&path.places());
+    assert_eq!(over.held.starts.len(), path.layers.len() + 1);
+    let areas = |of: fn(&Hanging) -> &Vec<ExPolygon>| {
+        extent(
+            (plate.hanging.iter().flat_map(of))
+                .flat_map(|own| &own.contour.points)
+                .map(|at| [at.x, at.y].map(|at| unscaled(at) as f32)),
+        )
+    };
+    let there = [areas(|own| &own.held), areas(|own| &own.loose)];
+    assert!(!close(there[0], there[1], 1.0));
+    for (overlay, there) in [&over.held, &over.loose].into_iter().zip(there) {
+        let found = laid(overlay);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (layer, covered, at, z) = found[0];
+        assert!((covered - RIM).abs() < BESIDE, "{found:?}");
+        assert!((z - path.layers[layer].z - 0.01).abs() < 1e-4, "{found:?}");
+        assert!(close(at, there, 0.001), "{found:?} {there:?}");
+    }
+    assert!(laid(&over.held)[0].0 < laid(&over.loose)[0].0);
+}
+
+/// Object by object the layers begin anew with each copy: what hangs over of
+/// one lies on its own.
+#[test]
+fn object_by_object_it_is_laid_over_its_own_copy() {
+    let set = r#"{"print_sequence": "by object", "extruder_clearance_radius": "2",
+        "enable_prime_tower": "0"}"#;
+    let plate = sliced(&two_caps(&[]), set);
+    let gcode = plate.gcode("").unwrap();
+    let path = edge_engine::read_toolpath(&gcode.text);
+    let over = plate.overhangs(&path.places());
+    let found = laid(&over.loose);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[0].3, found[1].3);
+    for (layer, covered, at, _) in found {
+        assert!((covered - RIM).abs() < 1.0, "{covered}");
+        let first = path.layers[layer].first;
+        let end = (path.layers.get(layer + 1)).map_or(path.moves.len(), |next| next.first);
+        let lines = (path.moves[first..end].iter())
+            .filter(|step| step.kind == MoveKind::Extrude && step.feature != Feature::Custom);
+        let lines = extent(lines.map(|step| [step.to[0], step.to[1]]));
+        assert!(close(at, lines, 0.5), "{layer}: {at:?} {lines:?}");
+    }
 }

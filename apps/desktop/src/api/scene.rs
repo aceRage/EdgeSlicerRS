@@ -19,11 +19,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use edge_config::Settings;
-use edge_engine::{Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Toolpath};
+use edge_engine::{
+    Bed, Feature, Look, Mark, MoveKind, SceneObject, Shape, SourceUnit, Toolpath, mass::Laid,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -35,13 +37,14 @@ use super::{
 pub(super) const JSON: [&str; 3] = ["scene", "toolpath", "gcode_lines"];
 
 /// The calls answered here as bytes.
-pub(super) const BYTES: [&str; 6] = [
+pub(super) const BYTES: [&str; 7] = [
     "scene_mesh",
     "bed_model",
     "bed_texture",
     "toolpath_moves",
     "toolpath_lines",
     "toolpath_paces",
+    "toolpath_overhangs",
 ];
 
 /// What is kept between calls so that a file is read once and a G-code
@@ -214,6 +217,27 @@ pub(super) struct Paths {
     paces: Vec<u8>,
     lines: Vec<u32>,
     line_ends: Vec<usize>,
+    /// Where the layers are, for what hangs over on them.
+    places: edge_engine::Places,
+    /// What it weighs, once asked for.
+    masses: OnceLock<Result<Arc<Vec<Laid>>, String>>,
+}
+
+impl Paths {
+    /// What the print weighs, layer by layer, for its plate and all on it.
+    pub(super) fn masses(&self, shown: &Shown) -> Result<Arc<Vec<Laid>>, String> {
+        let made = || {
+            let (sliced, settings) = match shown {
+                Shown::Sliced(done) => (Some(&done.sliced), &done.sliced.settings),
+                Shown::File(printed) => (None, &printed.settings),
+            };
+            let path = edge_engine::read_toolpath(shown.gcode()?);
+            edge_engine::mass::of_print(sliced, &path, settings)
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        };
+        self.masses.get_or_init(made).clone()
+    }
 }
 
 /// The first four bytes of a stretch of moves' paces, and the size of one.
@@ -250,21 +274,50 @@ pub const GCODE_LINES_AT_ONCE: usize = 2048;
 /// cut to 52 and given "..." (GCodeViewer.cpp `GCodeWindow::render`).
 const LINE_SHOWN: usize = 55;
 
+/// What Preview is drawn from: a slice made here, or a G-code file opened.
+pub(super) enum Shown {
+    Sliced(Arc<Done>),
+    File(Arc<super::gcode_file::Printed>),
+}
+
+impl Shown {
+    fn gcode(&self) -> Result<&[u8], String> {
+        match self {
+            Shown::Sliced(done) => (done.gcode.as_ref())
+                .map(|gcode| &gcode.text[..])
+                .map_err(String::clone),
+            Shown::File(printed) => Ok(&printed.text),
+        }
+    }
+}
+
 fn paths_of(done: &Done) -> Paths {
     let (source, path) = match &done.gcode {
         Ok(gcode) => ("gcode", edge_engine::read_toolpath(&gcode.text)),
         Err(_) => ("lines", done.sliced.toolpath_of_lines()),
     };
+    // How long the layers take and how the moves are made; nothing where
+    // the printer's firmware is not known.
+    let settings = &done.sliced.settings;
+    let text = done.gcode.as_ref().ok().map(|gcode| &gcode.text[..]);
+    let pace = text.and_then(|text| edge_engine::pace(text, &path, settings));
+    paths_from(source, path, pace, text, settings)
+}
+
+/// A print's moves, made ready for the page, with the G-code they were read
+/// from.
+pub(super) fn paths_from(
+    source: &str,
+    path: Toolpath,
+    pace: Option<edge_engine::Pace>,
+    text: Option<&[u8]>,
+    settings: &Settings,
+) -> Paths {
     let mut records = Vec::with_capacity(path.moves.len() * MOVE_SIZE);
     for step in &path.moves {
         move_bytes(&mut records, step);
     }
     let mut index = index_of(source, &path);
-    // How long the layers take and how the moves are made; nothing where
-    // the printer's firmware is not known.
-    let settings = &done.sliced.settings;
-    let pace = (done.gcode.as_ref().ok())
-        .and_then(|gcode| edge_engine::pace(&gcode.text, &path, settings));
     let mut paces = Vec::new();
     if let Some(pace) = &pace {
         paces.reserve_exact(pace.made.len() * PACE_SIZE);
@@ -274,9 +327,8 @@ fn paths_of(done: &Done) -> Paths {
     }
     index["pace"] = json!(pace.map(|pace| pace_json(&pace)));
     index["fed"] = fed_json(&path.fed, settings);
-    let line_ends: Vec<usize> = match &done.gcode {
-        Ok(gcode) => {
-            let text = &gcode.text;
+    let line_ends: Vec<usize> = match text {
+        Some(text) => {
             let mut ends: Vec<usize> = text
                 .iter()
                 .enumerate()
@@ -288,10 +340,12 @@ fn paths_of(done: &Done) -> Paths {
             }
             ends
         }
-        Err(_) => Vec::new(),
+        None => Vec::new(),
     };
     index["gcode_lines"] = json!(line_ends.len());
     Paths {
+        places: path.places(),
+        masses: OnceLock::new(),
         index,
         records,
         paces,
@@ -513,7 +567,11 @@ impl Session {
     }
 
     /// A sliced plate as moves, worked out once.
-    fn paths(&self, done: &Arc<Done>) -> Arc<Paths> {
+    pub(super) fn paths(&self, shown: &Shown) -> Arc<Paths> {
+        let done = match shown {
+            Shown::Sliced(done) => done,
+            Shown::File(printed) => return printed.paths.clone(),
+        };
         let key = Arc::as_ptr(done) as usize;
         if let Some((held, paths)) = lock(&self.scene.paths).get(&key)
             && held.upgrade().is_some_and(|held| Arc::ptr_eq(&held, done))
@@ -629,6 +687,26 @@ impl Session {
         Ok(self.scene_for(&stage))
     }
 
+    /// How far a bare model is moved in the scene, which has no place of its
+    /// own: to the middle of the bed, standing on it, where slicing puts it.
+    pub(super) fn settle(&self, stage: &Stage) -> [f64; 3] {
+        let bare = (stage.file.as_ref().map(|file| &file.model)).filter(|model| model.bare());
+        let bounds = (bare.and_then(|model| model.objects().first()))
+            .and_then(|object| self.mesh_of(object.shape()).bounds);
+        let Some((low, high)) = bounds else {
+            return [0.0; 3];
+        };
+        let middle = |axis: usize| f64::from(low[axis] + high[axis]) / 2.0;
+        match stage.printer.as_deref().and_then(bed_of) {
+            Some([x0, y0, x1, y1]) => [
+                (x0 + x1) / 2.0 - middle(0),
+                (y0 + y1) / 2.0 - middle(1),
+                -f64::from(low[2]),
+            ],
+            None => [0.0, 0.0, -f64::from(low[2])],
+        }
+    }
+
     /// The scene of a project as it stands.
     pub(super) fn scene_for(&self, stage: &Stage) -> Value {
         let printer = stage.printer.as_deref();
@@ -653,23 +731,7 @@ impl Session {
             .map(|object| self.mesh_of(object.shape()))
             .collect();
 
-        // A bare model has no place of its own: the middle of the bed,
-        // standing on it, which is where slicing puts it.
-        let bare = model.is_some_and(|model| model.bare());
-        let lone = meshes
-            .first()
-            .and_then(|object| object.bounds)
-            .filter(|_| bare);
-        let settle = match (lone, bed) {
-            (Some((low, high)), Some([x0, y0, x1, y1])) => [
-                (x0 + x1) / 2.0 - f64::from(low[0] + high[0]) / 2.0,
-                (y0 + y1) / 2.0 - f64::from(low[1] + high[1]) / 2.0,
-                -f64::from(low[2]),
-            ],
-            (Some((low, _)), None) => [0.0, 0.0, -f64::from(low[2])],
-            _ => [0.0; 3],
-        };
-
+        let settle = self.settle(stage);
         let mut placings: Vec<Value> = Vec::new();
         for (index, object) in objects.iter().enumerate() {
             for copy in object.copies() {
@@ -880,7 +942,7 @@ impl Session {
             // The project's own: an object's mesh is kept by the page under
             // this and the mesh's number.
             "key": format!("{}:m", stage.id),
-            "bare": bare,
+            "bare": model.is_some_and(|model| model.bare()),
             "bed": {
                 "box": bed,
                 "shape": printer.map(bed_shape).unwrap_or_default(),
@@ -906,14 +968,16 @@ impl Session {
 
     /// What `toolpath_moves` will give for a sliced plate.
     fn toolpath(&self, args: &Value) -> Result<Value, String> {
-        let (done, plate) = self.done(args)?;
+        let (shown, plate) = self.shown(args)?;
         let run = {
             let state = lock(&self.state);
             state.projects[state.target(args)?].run
         };
-        let mut index = self.paths(&done).index.clone();
+        let mut index = self.paths(&shown).index.clone();
         index["plate"] = json!(plate);
         index["run"] = json!(run);
+        // A file opened: what hangs over in it is not known.
+        index["file"] = json!(matches!(shown, Shown::File(_)));
         Ok(index)
     }
 
@@ -921,9 +985,9 @@ impl Session {
     /// `from` (counting from 1) on, `count` of them, at most
     /// [`GCODE_LINES_AT_ONCE`], each as the window shows it.
     fn gcode_lines(&self, args: &Value) -> Result<Value, String> {
-        let (done, _) = self.done(args)?;
-        let paths = self.paths(&done);
-        let gcode = done.gcode.as_ref().map_err(String::clone)?;
+        let (shown, _) = self.shown(args)?;
+        let paths = self.paths(&shown);
+        let gcode = shown.gcode()?;
         let total = paths.line_ends.len();
         let from = (super::whole(args, "from")? as usize).max(1);
         if from > total + 1 {
@@ -939,7 +1003,7 @@ impl Session {
                 } else {
                     paths.line_ends[line - 2]
                 };
-                shown_line(&gcode.text[start..paths.line_ends[line - 1]])
+                shown_line(&gcode[start..paths.line_ends[line - 1]])
             })
             .collect();
         Ok(json!({ "total": total, "from": from, "lines": lines }))
@@ -1000,8 +1064,8 @@ impl Session {
                 std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
             }
             "toolpath_moves" => {
-                let (done, _) = self.done(args)?;
-                let paths = self.paths(&done);
+                let (shown, _) = self.shown(args)?;
+                let paths = self.paths(&shown);
                 let total = paths.records.len() / MOVE_SIZE;
                 let from = super::whole(args, "from")? as usize;
                 if from > total {
@@ -1013,8 +1077,8 @@ impl Session {
                 Ok(moves_bytes(&paths.records, from, count))
             }
             "toolpath_lines" => {
-                let (done, _) = self.done(args)?;
-                let paths = self.paths(&done);
+                let (shown, _) = self.shown(args)?;
+                let paths = self.paths(&shown);
                 let total = paths.lines.len();
                 let from = super::whole(args, "from")? as usize;
                 if from > total {
@@ -1026,8 +1090,8 @@ impl Session {
                 Ok(lines_bytes(&paths.lines, from, count))
             }
             "toolpath_paces" => {
-                let (done, _) = self.done(args)?;
-                let paths = self.paths(&done);
+                let (shown, _) = self.shown(args)?;
+                let paths = self.paths(&shown);
                 let total = paths.paces.len() / PACE_SIZE;
                 let from = super::whole(args, "from")? as usize;
                 if from > total {
@@ -1039,9 +1103,44 @@ impl Session {
                 let paces = &paths.paces[from * PACE_SIZE..(from + count) * PACE_SIZE];
                 Ok(stretch_bytes(PACES_MAGIC, PACE_SIZE, paces, from, total))
             }
+            "toolpath_overhangs" => {
+                let (done, _) = self.done(args)?;
+                let paths = self.paths(&Shown::Sliced(done.clone()));
+                Ok(overhangs_bytes(&done.sliced.overhangs(&paths.places)))
+            }
             other => Err(format!("there is no call named {other}")),
         }
     }
+}
+
+/// The first four bytes of what hangs over in a print.
+pub const OVERHANGS_MAGIC: &[u8; 4] = b"EDGO";
+
+/// What hangs over on each layer of a print, as bytes. All numbers
+/// little-endian:
+///
+/// | at | size | what |
+/// | --- | --- | --- |
+/// | 0 | 4 | the letters `EDGO` |
+/// | 4 | 4 | `u32` version, 1 |
+/// | 8 | 4 | `u32` L, how many layers the print has |
+/// | 12 | 4 (L + 1) | `u32` each: the first corner of each layer of what supports hold up, and how many corners there are |
+/// | | 4 (L + 1) | the same of what nothing holds up |
+/// | | 12 a corner | `f32` x, y, z on the plate, three corners to a triangle: what is held up, then what is not |
+fn overhangs_bytes(overhangs: &edge_engine::Overhangs) -> Vec<u8> {
+    let both = [&overhangs.held, &overhangs.loose];
+    let corners: usize = both.iter().map(|own| own.corners.len()).sum();
+    let layers = overhangs.held.starts.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(12 + 8 * (layers + 1) + 12 * corners);
+    out.extend_from_slice(OVERHANGS_MAGIC);
+    let starts = both.iter().flat_map(|own| own.starts.iter().copied());
+    for value in [1, layers as u32].into_iter().chain(starts) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in both.iter().flat_map(|own| own.corners.iter().flatten()) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
 }
 
 /// A stretch of records of `size` bytes, from the one at `from` on of

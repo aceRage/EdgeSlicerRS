@@ -664,6 +664,40 @@ fn without_gcode_the_lines_are_still_shown() {
     );
 }
 
+/// What hangs over, for the legend's "Supported overhangs" and "Unsupported
+/// overhangs": where each layer's corners start, then the corners.
+#[test]
+fn a_print_says_what_hangs_over_on_its_layers() {
+    let session = Arc::new(Session::new(None));
+    let id = open(&session, "tests/data/support_corpus/overhang_ledge.3mf");
+    let scene = ask(&session, "scene", json!({ "project": id }));
+    let object = &scene["objects"][0]["id"];
+    let support = json!({ "project": id, "op": "item_set", "object": object, "key": "enable_support", "value": "1" });
+    ask(&session, "scene_edit", support);
+    sliced(&session, id);
+    let index = ask(&session, "toolpath", Value::Null);
+    let tops = numbers(&index["layers"]["z"]);
+    let all = bytes(&session, "toolpath_overhangs", Value::Null);
+    assert_eq!(&all[0..4], b"EDGO");
+    assert_eq!([u32_at(&all, 4), u32_at(&all, 8)], [1, tops.len() as u32]);
+    let starts = |kind: usize, layer: usize| {
+        u32_at(&all, 12 + 4 * (kind * (tops.len() + 1) + layer)) as usize
+    };
+    let corners = 12 + 8 * (tops.len() + 1);
+    let [held, loose] = [0, 1].map(|kind| starts(kind, tops.len()));
+    assert_eq!(all.len(), corners + 12 * (held + loose));
+    // A ledge, and supports to hold it up.
+    assert!(
+        held > 0 && held % 3 == 0 && loose % 3 == 0,
+        "{held} {loose}"
+    );
+    let layer = (0..tops.len())
+        .find(|layer| starts(0, layer + 1) > 0)
+        .unwrap();
+    assert!(layer > 0 && starts(0, layer) == 0);
+    assert!((f64::from(f32_at(&all, corners + 8)) - tops[layer] - 0.01).abs() < 1e-3);
+}
+
 /// How each move is made, and what the features and kinds of moves come to.
 #[test]
 fn a_print_says_how_its_moves_are_really_made() {

@@ -71,16 +71,6 @@ const fn silent(key: &'static str, off: Off) -> Silent {
     }
 }
 
-const fn gate(key: &'static str, off: Off, covers: &'static [&'static str]) -> Silent {
-    Silent {
-        key,
-        off,
-        with: None,
-        covers,
-        many: Many::One,
-    }
-}
-
 use Off::{Blank, Is};
 
 /// What the reference does with each is in the comment over it (line
@@ -101,153 +91,15 @@ const SILENT: &[Silent] = &[
         ..silent("silent_mode", Is("0"))
     },
     // Speed and motion.
-    // Geometry.
-    // FDMHollowing.cpp.
-    gate("hollow_interior", Is("0"), &["hollow_shell_thickness"]),
     // Tool changes.
     // MultiAcePurge.cpp.
     silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
-    // EdgeSlicer's per-nozzle processes and nozzle rack (NozzleProcess.cpp,
-    // ToolSlots.cpp); not in edge-config's lists of settings.
-    gate(
-        "nozzle_process_presets",
-        Blank,
-        &["nozzle_process_missing", "nozzle_process_edits"],
-    ),
-    gate(
-        "nozzle_slot_process_presets",
-        Blank,
-        &["nozzle_slot_process_missing"],
-    ),
-    silent("nozzle_region_values", Blank),
-    silent("process_nozzle_line_widths", Blank),
-    silent("line_width_nozzle_diameter", Blank),
-    silent("print_extruder_nozzle_diameter", Blank),
-    silent("nozzle_filament_tool", Blank),
-    silent("filament_nozzle_variants", Blank),
-    silent("tool_slot_model", Blank),
-    silent("support_filament_nozzle_mapping", Blank),
+    // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
+    // of settings.
     silent("extruder_rack_nozzle_diameter", Blank),
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
-    // Support.
-    // Stabilizers.cpp: read here only to keep vase mode and arranging
-    // right; no stabilizer is built.
-    gate(
-        "stabilizer_supports",
-        Is("off"),
-        &[
-            "stabilizer_brace_max_span",
-            "stabilizer_brace_max_unbraced",
-            "stabilizer_bracing",
-            "stabilizer_column_length",
-            "stabilizer_column_min_height",
-            "stabilizer_column_shape",
-            "stabilizer_column_width",
-            "stabilizer_infill_density",
-            "stabilizer_infill_pattern",
-            "stabilizer_max_island_width",
-            "stabilizer_pillar_base_diameter",
-            "stabilizer_pillar_diameter",
-            "stabilizer_points_per_ring",
-            "stabilizer_rib_grip_from",
-            "stabilizer_rib_tine_spacing",
-            "stabilizer_ring_spacing",
-            "stabilizer_tip_diameter",
-            "stabilizer_tip_gap",
-            "stabilizer_wall_loops",
-        ],
-    ),
-    // Fins.cpp, FinWalls.cpp, SupportAnchors.cpp: thin fins, fin walls and
-    // anchor points as support.
-    gate(
-        "support_fins",
-        Is("off"),
-        &[
-            "support_fin_depth",
-            "support_fin_gap",
-            "support_fin_height",
-            "support_fin_lean_side_only",
-            "support_fin_spacing",
-            "support_fin_thickness",
-            "support_fin_tine_base_rows",
-            "support_fin_tine_depth",
-            "support_fin_tine_spacing",
-        ],
-    ),
-    gate(
-        "support_fin_walls",
-        Is("off"),
-        &["support_fin_wall_cutouts", "support_fin_wall_spacing"],
-    ),
-    gate(
-        "support_anchors",
-        Is("off"),
-        &[
-            "support_anchor_count",
-            "support_anchor_direction",
-            "support_anchor_gap",
-            "support_anchor_spacing",
-            "support_anchor_tip_diameter",
-        ],
-    ),
-    // Brim and adhesion.
-    // BrimFins.cpp.
-    gate(
-        "brim_fins",
-        Is("off"),
-        &[
-            "brim_fin_corner_angle",
-            "brim_fin_corner_radius",
-            "brim_fin_count",
-            "brim_fin_gap",
-            "brim_fin_height",
-            "brim_fin_radius",
-            "brim_fin_web_gap",
-            "brim_fin_web_layout",
-            "brim_fin_web_offset",
-            "brim_fin_web_width",
-        ],
-    ),
-    // Fill.
-    // CurvedTops.cpp: top surfaces bent to follow the model's slope.
-    gate(
-        "curved_tops_enabled",
-        Is("0"),
-        &[
-            "curved_tops_layers",
-            "curved_tops_max_angle",
-            "curved_tops_nozzle_tolerance",
-            "curved_tops_pattern",
-            // HeadClearance.cpp: what of the head may touch the slope.
-            "head_max_surface_angle",
-            "head_nozzle_contact_record",
-            "head_nozzle_protrusion",
-            // Developer overrides of its limits.
-            "curved_tops_dev_allow_by_object",
-            "curved_tops_dev_allow_material_beside",
-            "curved_tops_dev_allow_multi_filament",
-            "curved_tops_dev_allow_multiple_objects",
-            "curved_tops_dev_allow_raft",
-            "curved_tops_dev_allow_supports_in_reach",
-            "curved_tops_dev_allow_tall_skirt",
-            "curved_tops_dev_allow_unverified_head",
-            "curved_tops_dev_allow_variable_layer_height",
-            "curved_tops_dev_allow_z_contouring",
-            "curved_tops_dev_angle_ceiling",
-            "curved_tops_dev_clearance_margin",
-            "curved_tops_dev_contact_warning_only",
-            "curved_tops_dev_flank_margin",
-            "curved_tops_dev_head_lowest_part",
-            "curved_tops_dev_land_tolerance",
-            "curved_tops_dev_nozzle_tolerance_unrecorded",
-            "curved_tops_dev_reach_margin",
-            "curved_tops_dev_safe_lift",
-            "curved_tops_dev_speed_cap",
-            "curved_tops_dev_wipe_speed_cap",
-        ],
-    ),
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.
@@ -324,11 +176,29 @@ fn scripts_note(settings: &Settings) -> Option<String> {
     ))
 }
 
+/// The nozzles of a rack and what the filaments are put on of them.
+const RACKS: [&str; 4] = [
+    "extruder_rack_nozzle_diameter",
+    "extruder_rack_nozzle_override",
+    "filament_rack_nozzle_diameter",
+    "filament_rack_nozzle_slot",
+];
+
+/// `crate::pipeline::groups_onto_nozzles`, without leaving a mark of having
+/// read them.
+fn groups_onto_nozzles(settings: &Settings) -> bool {
+    let mut own = Settings::default();
+    for key in ["nozzle_diameter", "extruder_variant_list"] {
+        if let Some(value) = settings.unnoted(key) {
+            own.insert(key, value.clone());
+        }
+    }
+    crate::pipeline::groups_onto_nozzles(&own)
+}
+
 /// What `settings` ask for that nothing follows, for a print in
 /// `printing` filaments.
 pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
-    let by_nozzle = (settings.unnoted("nozzle_outer_wall_line_width"))
-        .is_some_and(|value| matches!(value, Value::Many(entries) if !entries.is_empty()));
     SILENT
         .iter()
         .filter(|silent| match silent.many {
@@ -340,17 +210,8 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
                 (settings.unnoted(other)).is_some_and(|value| off.first_on(value).is_some())
             })
         })
-        // Filled by `crate::nozzle_process` on nozzles of two sizes, and
-        // followed there.
-        .filter(|silent| !(by_nozzle && silent.key == "nozzle_region_values"))
-        // Followed, or said there, on any printer with several nozzles.
-        .filter(|silent| {
-            let several = || {
-                (settings.unnoted("nozzle_diameter"))
-                    .is_some_and(|value| matches!(value, Value::Many(sizes) if sizes.len() > 1))
-            };
-            silent.key != "nozzle_process_presets" || !several()
-        })
+        // Followed where filaments are grouped onto nozzles (`crate::rack`).
+        .filter(|silent| !(RACKS.contains(&silent.key) && groups_onto_nozzles(settings)))
         .filter_map(|silent| {
             let value = settings.unnoted(silent.key)?;
             let on = silent.off.first_on(value)?;
@@ -509,6 +370,23 @@ mod tests {
 
     use super::*;
 
+    /// A rack's nozzles are followed on a printer that has one.
+    #[test]
+    fn a_racks_nozzles_are_said_only_where_nothing_takes_them() {
+        let set = |kinds: &str| {
+            Settings::from_json(&format!(
+                r#"{{"nozzle_diameter": ["0.4", "0.4"], "extruder_variant_list": [{kinds}],
+                    "extruder_rack_nozzle_diameter": ["", "0.4,0.6"],
+                    "filament_rack_nozzle_diameter": ["0", "0.6"]}}"#
+            ))
+            .unwrap()
+        };
+        let one = r#""Direct Drive Standard", "Direct Drive Standard""#;
+        assert_eq!(notes(&set(one), 2).len(), 2);
+        let several = r#""Direct Drive Standard,Direct Drive High Flow", "Direct Drive Standard""#;
+        assert_eq!(notes(&set(several), 2), Vec::<String>::new());
+    }
+
     #[test]
     fn nothing_is_said_of_settings_left_off() {
         assert!(notes(&Settings::default(), 1).is_empty());
@@ -519,7 +397,7 @@ mod tests {
         // Turned off in other words, nothing either.
         let off = Settings::from_json(
             r#"{"z_offset": "0.0",
-                "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
+                "bottom_layer_direction": "-3", "brim_fins": "off",
                 "prime_volume_mode": "Saving"}"#,
         )
         .unwrap();
@@ -558,16 +436,16 @@ mod tests {
     #[test]
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
-            r#"{"hollow_interior": "1",
-                "stabilizer_supports": "auto first\nline and second"}"#,
+            r#"{"gcode_add_line_number": "1",
+                "post_process": "first\nline and second"}"#,
         )
         .unwrap();
         let said = notes(&on, 2);
         assert_eq!(
             said,
             [
-                "hollow_interior \"1\": not followed; the print is made as if it were \"0\"",
-                "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
+                "gcode_add_line_number \"1\": not followed; the print is made as if it were \"0\"",
+                "post_process \"first…\": post-processing scripts are not run; the file is as it was before them",
             ]
             .map(String::from),
         );
@@ -578,7 +456,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(followed.notes_on("slow_down").count(), 0);
-        assert_eq!(followed.notes_on("hollow_interior").count(), 1);
+        assert_eq!(followed.notes_on("gcode_add_line_number").count(), 1);
         // Looking does not count as reading: what a slice reads is how the
         // desktop app tells a setting that changes nothing.
         let reads = edge_config::Reads::default();
@@ -697,16 +575,18 @@ mod tests {
 
     #[test]
     fn where_set_on_an_object_the_value_that_does_nothing_is_not_said() {
-        assert!(off_where_set("hollow_interior", "0"));
-        assert!(!off_where_set("hollow_interior", "1"));
-        // What is said with another setting is not the table's to weigh.
-        assert!(!off_where_set("hollow_shell_thickness", "0"));
+        assert!(off_where_set("gcode_add_line_number", "0"));
+        assert!(!off_where_set("gcode_add_line_number", "1"));
+        // What a stage reads is not the table's to weigh.
+        assert!(!off_where_set("brim_fins", "off"));
         assert_eq!(
-            note_where_set("hollow_interior", "an object").as_deref(),
+            note_where_set("gcode_add_line_number", "an object").as_deref(),
             Some(
-                "hollow_interior: set on an object, not followed; the print is made as if it were \"0\""
+                "gcode_add_line_number: set on an object, not followed; the print is made as if it \
+                 were \"0\""
             )
         );
+        assert_eq!(note_where_set("brim_fins", "an object"), None);
         assert_eq!(note_where_set("wall_loops", "an object"), None);
     }
 
@@ -860,27 +740,9 @@ mod tests {
     /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 14] = [
-        // Read to say that resin wells turn them off (`crate::resin_wells`).
-        "curved_tops_enabled",
-        "stabilizer_supports",
-        // Followed where filaments are grouped onto nozzles (`crate::rack`),
-        // said on a printer they are not.
-        "extruder_rack_nozzle_diameter",
-        "extruder_rack_nozzle_override",
-        "filament_rack_nozzle_diameter",
-        "filament_rack_nozzle_slot",
-        // Followed or refused on nozzles of two sizes (`crate::nozzle_process`),
-        // said on nozzles of one; the processes of single nozzles and their
-        // changes followed there too, or said by it.
-        "line_width_nozzle_diameter",
-        "nozzle_process_edits",
-        "nozzle_process_presets",
-        "nozzle_region_values",
-        "nozzle_slot_process_presets",
-        "print_extruder_nozzle_diameter",
-        "process_extruder_values",
-        "process_nozzle_line_widths",
+    const PARTLY: [&str; 4] = [
+        // Said on a printer whose filaments are not grouped onto nozzles.
+        RACKS[0], RACKS[1], RACKS[2], RACKS[3],
     ];
 
     /// The workspace's crates.

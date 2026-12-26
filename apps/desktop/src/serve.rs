@@ -26,13 +26,15 @@ const PRINTERS_STYLE: &str = include_str!("../ui/printers.css");
 const SETTINGS_SCRIPT: &str = include_str!("../ui/settings.js");
 const SETTINGS_STYLE: &str = include_str!("../ui/settings.css");
 /// The 3D views' scripts, under `ui/gl`.
-const GL: [(&str, &str); 10] = [
+const GL: [(&str, &str); 12] = [
     ("math.js", include_str!("../ui/gl/math.js")),
     ("camera.js", include_str!("../ui/gl/camera.js")),
     ("shaders.js", include_str!("../ui/gl/shaders.js")),
     ("renderer.js", include_str!("../ui/gl/renderer.js")),
     ("scene.js", include_str!("../ui/gl/scene.js")),
     ("toolpath.js", include_str!("../ui/gl/toolpath.js")),
+    ("masses.js", include_str!("../ui/gl/masses.js")),
+    ("touching.js", include_str!("../ui/gl/touching.js")),
     ("controls.js", include_str!("../ui/gl/controls.js")),
     ("gcode.js", include_str!("../ui/gl/gcode.js")),
     ("stage.js", include_str!("../ui/gl/stage.js")),
@@ -41,12 +43,15 @@ const GL: [(&str, &str); 10] = [
 /// The files of the tools that change what stands on the plates (the
 /// painting tools among them), the list of filaments, and the settings
 /// of an object, a part or a height range.
-const EDIT: [(&str, &str); 43] = [
+const EDIT: [(&str, &str); 46] = [
     ("filaments.js", include_str!("../ui/filaments.js")),
     ("mixed.js", include_str!("../ui/mixed.js")),
     ("image-fill.js", include_str!("../ui/image-fill.js")),
+    ("bake.js", include_str!("../ui/bake.js")),
     ("matching.js", include_str!("../ui/matching.js")),
     ("file-colours.js", include_str!("../ui/file-colours.js")),
+    ("compare.css", include_str!("../ui/compare.css")),
+    ("compare.js", include_str!("../ui/compare.js")),
     ("costs.js", include_str!("../ui/costs.js")),
     ("objsettings.js", include_str!("../ui/objsettings.js")),
     ("panels.js", include_str!("../ui/panels.js")),

@@ -26,6 +26,7 @@ replaces it until output matches on the printers we care about.
 | `crates/edge-medial` | The centre line of a narrow region and how wide it is along it (wraps boostvoronoi), what part of the plane lies nearest each of a set of edges, the whole Voronoi diagram of a set of edges as plain data, and lines of changing width as extrusions. The same edges give the same diagram on every run and thread: the library's skip list has its levels from a generator each list owns, not from the thread's random numbers (`vendor/cpp_map`). And wherever they lie: all three are swept in coordinates of the edges' own, the whole diagram about the middle of the box round them, which is handed back with it |
 | `crates/edge-adhesion` | Skirt and brim, with the automatic brim width |
 | `crates/edge-contour` | Z contouring: a top surface, its ironing and the walls round it laid at the height of the model's surface under each point, within the layer (a port of the reference's ContourZ.cpp) |
+| `crates/edge-head` | The print head as a body: the nozzle's outline and the boxes of what is round it, by printer, and whether it meets what is already laid (PrintHeadClearance.cpp) |
 | `crates/edge-support` | Supports under overhangs, normal (grid) and tree, with dense tops and feet |
 | `crates/edge-gcode` | Print order, seams, travel, retraction, wipe and lift, cooling, overhangs, and extrusion, written as G-code |
 | `crates/edge-visibility` | How much of a part's outside can be seen from each place on its surface, which is where a seam shows least: points scattered over the mesh, rays cast from each, and the measure at any place taken from the points round it (a port of the visibility measure of the reference's SeamPlacer); and where the parts of an object meet, points on each part's surface that touch another part, which seams are moved to (its `gather_part_joints`) |
@@ -46,6 +47,7 @@ replaces it until output matches on the printers we care about.
 | `tools/make_settings_pages.py` | Reads the reference's process, filament and printer pages and option definitions from its source and writes the data the desktop app draws its settings pages from; run again when the pin moves, after `make_defaults.py` |
 | `tools/make_placeholders.py` | Reads the placeholders of custom G-code, what each is, and the comments a G-code may not hold from the reference's source, for the desktop app's "Edit Custom G-code"; run again when the pin moves, after `make_settings_pages.py` and `make_preset_options.py` |
 | `tools/make_ranges.py` | Reads the least and greatest value of every setting from the reference's source and writes the table `edge-config` refuses a value past its limits by; run again when the pin moves |
+| `tools/make_names.py` | Reads the names every choice setting may have (`support_type`, `seam_position`...) from the reference's source and writes the table `edge-config` knows them by; run again when the pin moves |
 | `tools/make_translations.py` | Reads the reference's gettext catalogs (`localization/i18n/<language>/*.po`) and writes the desktop app's table of each language, English included, only the entries gettext would use; run again when the pin moves |
 | `tools/make_fixture.py` | Writes small test 3MFs (parts that need supports or a brim, a plain cube, two blocks in two filaments, two posts with a deck in a second filament between their tops, a post with two shelves and a low plate under one, four parts of one object (`shelves`), a plate with posts and a bar that carry a deck with a post of its own (`table`), a comb with thin teeth on the bed, three tiers with a top surface on each, bars over a base for small bridges over infill, a slab with round holes for the hole options, a slab with holes that narrow on the way up for bridging them, a slab with pockets underneath, three round ones for arc fitting: a post, a post with a hole, a slab with a wide curve and tight ones, a post that widens as it rises for scarf seams, two of two parts for seams where parts meet: a round post cut in two, and a block with a post pushed half into it, and two with seams painted on: a post with a strip painted to have them, and a cube with two sides painted to keep them off, a plate on a frame with walls wholly over air, a plate of posts a line or two across, and for Z contouring a wedge of 4 degrees, a shallow dome, a ramp meeting a flat, and the wedge with a hole down through it; and for regions, settings set on the object, a part, a height range (`object:`, `partN:`, `range:LOW:HIGH:` before a setting, or `second:` for a second object of the shape behind the first), a cube with a modifier box through its right half and with a second through its front half, a mushroom with a support blocker under half its cap, and a block leaning out 50 degrees with a support enforcer over its leaning side or that side's near half painted to have supports) to compare with the reference on |
 | `tools/make_odd_plates.py` | Writes plates of odd shapes at random (open, thin, sunk, tiny, touching, mirrored, with modifiers, height ranges and settings of their own) into copies of a project, to compare with the reference on: `OUT_DIR SETTINGS_FROM.3mf FIRST_SEED COUNT`; from seed 1000 on without the kinds the reference is known to get wrong |
@@ -82,6 +84,10 @@ cargo run --release -p edge-cli -- arrange reference/EdgeSlicer/tests/mcbrim_tes
 # Every copy turned the way up the reference's "Auto orient" turns it (or one plate's, --plate N);
 # with --command-line, what the reference's --orient 1 finds for each object, in its own lines
 cargo run --release -p edge-cli -- orient reference/EdgeSlicer/resources/handy_models/3DBenchy.3mf --command-line
+# What stands beside the parts made geometry of them, for any slicer: support fins, fin walls and brim
+# fins, or with --stabilizers those; --apart makes objects of their own, --one-line tines one line wide,
+# --ears-off turns brim ears off with brim fins
+cargo run --release -p edge-cli -- bake project.3mf --out baked.3mf
 # A model or project saved as a project file the reference opens as its own: a 3MF keeps its own
 # settings, an STL is saved without any; --vendor/--machine/--process/--filament save it with presets.
 # What the file holds that would not be kept is listed and nothing is written, unless --accept-losses.
@@ -137,7 +143,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   where the process has values for each), an object's own too; the scene in 3D: the printer's bed (the vendor's model
   and picture of it where its profile has them), every plate of the
   project where the C++ application stands it, each object in its
-  filaments' colours, painted colours included; a click selects an
+  filaments' colours, painted colours included, or seen through
+  ("X-Ray"), or with what automatic supports would hold up marked
+  ("Show Overhang"); a click selects an
   object, one of its parts, or a plate. Objects and their parts are
   edited there as in the C++ application (moved, turned, scaled,
   mirrored, split, deleted, renamed, given filaments; parts changed in
@@ -154,14 +162,22 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   speed, temperature or pressure advance, and by the speed and flow it
   really gets to between speeding up and slowing down, with the legend
   to hide and show features, travels, wipes, retractions, seams and
-  filament changes and to say what time and filament each takes; the
+  filament changes and to say what time and filament each takes, and to
+  mark what hangs over, held up by supports or not; the
   layers under the one looked at darkened, if asked for; a slider with two thumbs for the layers shown and one along
   the bottom for how far the print has got, with the nozzle and where
   it is; what the print comes to, in filament, time and money at the
   presets' prices; and, kept apart,
   what is wrong with this print, what was settled without being asked,
   and the settings the profile turns on that this engine does not follow
-  yet. "Slice plate" or "Slice all", or by itself a while after each
+  yet. A G-code file, or a sliced file without a model in it, is opened
+  there to be looked at the same way. "Compare Slices" sets two of the
+  last slices, or files, against each other: settings, features, and each
+  layer line by line. "Show Center of Mass" marks where each plate,
+  object and piece balances, of the model and of the print as far as it
+  has got, and "Show Surface Collision" where the surfaces of two parts
+  touch or cross; "Realistic View" lights the objects as glossy plastic,
+  with shadows and darker creases if asked for. "Slice plate" or "Slice all", or by itself a while after each
   change ("Auto slice after changes"); and the print button: "Export
   G-code file", which writes the file the command line writes, or
   "Print", which sends those same bytes to the printer ("Upload" or
@@ -412,6 +428,10 @@ Working:
   first layer's outer wall lies within 0.011 mm of the C++ slicer's
   everywhere; it was up to 0.17 mm off while wide parts were shrunk by
   the whole amount and narrow ones not at all.
+  The solid shell above goes by the layers as modelled where an object
+  has more than one filament or kind of settings, fuzzy skin painted on
+  among them, and by the walls as they are where it has one, as in the
+  reference.
 - Thinner solid fill over the first layer (`elefant_foot_layers_density`,
   from 50% to 100%; 100% is the default and leaves everything as it
   was): what the first layer is squeezed out by has somewhere to go when
@@ -509,6 +529,39 @@ Working:
   done: on a part with colour painted on it, what is added is printed
   in the filament the part is made of. Not read: the option set for one
   part or modifier, as with every setting.
+- Hollow parts (`hollow_interior`, `hollow_shell_thickness`): a part is
+  printed as a shell of even thickness round a cavity that is filled as
+  any inside is (`crates/edge-mesh/src/hollow.rs`,
+  `crates/edge-engine/src/hollow.rs`; in the reference FDMHollowing.cpp
+  and SLA/Hollowing.cpp). The cavity is every point within 2 mm of a
+  point that lies the thickness and 2 mm deep, so its corners are round
+  and what is less deep stays solid. A part that has no such point, or a
+  body of one, is said in the reference's words, with the thickness that
+  would do. The cavity comes out of the part's own outlines before these
+  are shared out among the regions, so its walls, top and bottom layers
+  and supports are made as for any other hole. Whether a part is hollow
+  goes by its own settings, its object's, its lowest height range's or
+  its nozzle's; a modifier's say nothing, as in the reference. The
+  reference finds the cavity with OpenVDB; here it is the exact distance
+  to the triangles, on the same grid of 5.75 points a millimetre (the
+  whole slice of the bunny takes 49 s of processor time with a dev build,
+  155 s in the reference). Against the C++ slicer on the U1, X1 Carbon and
+  Centauri Carbon, plastic C++ / ours in mm³: a 30 mm block with 2 mm
+  3078.7 / 3078.7, a ball with 1.5 mm 933.5 / 933.5, bunny with 2 mm
+  within 0.17%, Voron cube with 2 mm within 0.12%, 3DBenchy with 1.2 mm
+  1.05 to 1.41% more here: its hull is hardly deeper than the 3.2 mm a
+  cavity needs, so a few hundredths in depth move the cavity's edge by
+  tenths, and the cause of those hundredths (3.17 mm there, 3.23 mm
+  here, 3.20 by the rule) is not traced. In 72 random settings with shells of 0.5 to
+  4 mm the mean is 0.27% more here, 61 are within 1% and the farthest is
+  3.8%. Not as the reference, whose shell is thinner than asked in two
+  places: up to 0.3 mm where a leaning wall meets the floor (measured on
+  the printed walls of the Voron cube with 2 mm asked: 1.81 mm at least,
+  1.99 mm here), and 0.01 to 0.03 mm in shells under about 1 mm, which
+  is enough to turn one wall into two. That is all that differs: the Voron
+  cube with 1.3, 1.4 and 1.5 mm takes 2.3, 2.9 and 1.8% more here, and
+  given to both already hollow the same to 0.02%. A layer cut at just the
+  height of the cavity's floor may have it in one and not in the other.
 - Every preset the reference ships resolves. `slice` takes layer heights and
   the closing radius from the command line, a process preset, or where none
   is named the 3MF's own settings. A preset named over a project takes the
@@ -1045,9 +1098,21 @@ Working:
     and one with a filament of its own prints what it takes in it.
     Height ranges (`Metadata/layer_config_ranges.xml`) give the object's
     parts their settings on the ranges' layers, before the modifiers.
+    A range takes all of its object there: till 2026-12-26 it left slivers
+    in the object's own filament, laid as walls, with a change of filament
+    on every layer, where `xy_contour_compensation` made the outlines larger.
+    Of two that overlap the lower has what they share, and a layer cut right
+    at the edge of one goes by its middle as a float (PrintApply.cpp
+    `LayerRanges::assign`, PrintObjectSlice.cpp).
     Those a "Color Pattern..." made (bands of the object by height) are
     ranges like any other; the record of what they were made from
     (`Metadata/edgeslicer_height_patterns.json`) is kept with the object.
+    What the reference asks of one object is asked of each by itself here
+    too, though objects in the same settings share their regions: whether its
+    walls are thought as one set when its shells are made (only with a
+    modifier, a part or paint in settings of its own; PrintObject.cpp
+    `discover_vertical_shells`), and whether a layer of it is solid right
+    through (`ironing_type` `solid`; Fill.cpp `make_ironing`).
   - Support blockers and enforcers, and supports painted on or off
     (`paint_supports`, the downward faces projected onto the layers they
     hang over): normal supports take blockers out of the overhangs and
@@ -1086,6 +1151,59 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - Support fins (`support_fins` and `support_fin_*`, the plate's or an
+    object's; `edge-support`'s `fins`, Fins.cpp): thin upright walls beside
+    a part that stands on an edge or leans, on the build plate and a gap
+    off it, held to it by single lines ("tines") on layers of the part's
+    own. By themselves, along the sides it could fall to, and where the
+    part is painted for them (`paint_supports` states of the reference's
+    own), with supports or without. The supports give way to them, they to
+    support blockers; none stand on a raft or with spiral vase. A long
+    painted face has one per `support_fin_spacing` also where it is two
+    triangles, which the reference has two fins at most for.
+  - Fin walls (`support_fin_walls`, `support_fin_wall_spacing`,
+    `support_fin_wall_cutouts` and the fins' own thickness, gap and tines;
+    `fins::walls`, FinWalls.cpp): upright walls under what hangs over, a gap
+    of whole layers below it and one line thick at their top. Under a level
+    underside they run along its free edge with rows across it; under a
+    slope they run down it, held to the part at their low end by tines;
+    under a cone they fan out round it. `auto` stands them on the build
+    plate, `full` on the part too, but never in a hole under 6 mm;
+    `diamond` cuts windows with steep roofs into them. A fin spot painted
+    on a face that looks down asks for one there. What they hold gets no
+    other support, supports are cut back from them and trees grow round
+    them, and what they do not hold is said where supports are off.
+  - Brim fins (`brim_fins` and `brim_fin_*`; `fins::brim`,
+    BrimFins.cpp): low cones on the build plate at the corners of a part's
+    first layer, sharp or rounded a little, that hold it down where it
+    lifts first, a gap off it and tied to it on every layer by lines into
+    the corner's tip, square to its sides, or both. `auto` has one at each
+    corner that is sharp enough, and at each brim ear put by hand, one of
+    that ear's size; `painted` at the ears alone. They give way to all
+    other support, a brim stops at their feet, and what a foot reaches that
+    is not to be under it, another object, the bed's edge or the prime
+    tower, is said (`beside::brim_fins_reach`).
+  - Side stabilizers (`stabilizer_supports` and `stabilizer_*`, the plate's
+    or an object's; `edge-support`'s `stabilizers`, Stabilizers.cpp): what
+    keeps a tall, thin part from swaying while it is printed. Rings of thin
+    struts that touch it every `stabilizer_ring_spacing` up, each from a
+    post on the build plate, round or a rounded bar that may have walls and
+    infill, and braced to its neighbours where it is long; or ribs, upright
+    walls square to the part that hold it with tines. `auto` puts them
+    round every island narrow enough, and where they are painted
+    (`paint_supports`' own state); `manual` there alone. With supports or
+    without, and out of the way of those; none on a raft, where the
+    reference lays the posts partly beside it. What no strut or rib gets to
+    is said.
+  - Support anchors (`support_anchors` and `support_anchor_*`, the plate's
+    or an object's; `edge-support`'s `anchors`, SupportAnchors.cpp): tines
+    of the dense layers' filament over the gap between a support and the
+    part, so that a part the bed does not hold is laid onto something it
+    touches: dots under its lowest points, spread as far as they go, lines
+    from a support beside a wall to that wall, or both. `auto` has them
+    under a part that hangs over the bed or stands on next to nothing of
+    it, and where they are painted, which also asks for the support they
+    stand on; `painted` there alone. They change nothing of the supports.
   - Supports in the filament of what they touch
     (`support_filament_matching`, the plate's or an object's;
     `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):
@@ -1157,6 +1275,8 @@ Working:
   | `layer_height`, `precise_z_height` (object) | yes | ignored | ignored | yes (`layer_height`) |
   | supports on/off and their options (as far as the engine does them), `seam_position`, elephant foot, XY and circle compensation, closing radius, `interface_shells`, bridges over sparse fill, `enable_extra_bridge_layer`, `bridge_no_support` | yes | ignored | ignored | ignored |
   | holes to polyholes, `make_overhang_printable`, Z contouring | yes | yes | yes | yes |
+  | curved tops | yes | ignored | ignored | ignored (an object with ranges is refused) |
+  | hollow parts | yes | yes | ignored (as the reference) | yes (the lowest range a part is in) |
   | seam gap, scarf seams, wipes on and before a wall, wall direction, small area flow | yes | yes | yes | yes |
   | jerks, first layer and travel accelerations, `apply_scarf_seam_on_circles` | yes | ignored | ignored | ignored |
   | dense layers of supports: how many, spacing, pattern, loop, filament, ironing with its flow, spacing and pattern | yes | yes (how many: the object's in the older tree styles, noted, as the reference) | noted (`support_group`) | ignored |
@@ -1293,6 +1413,10 @@ Working:
   (Fill.cpp `group_fills`). Refused with the reference's words
   (`Print::validate`): a prime tower with objects of different raft
   layers, and organic tree supports with a variable layer height.
+  Normal and tree supports judge what hangs over by how thick each layer
+  is, not by the plate's `layer_height`, as the reference does (since
+  2026-12-26: a height range of 0.28 mm layers had 44 % more tree support
+  than there, one of 0.12 mm a third less).
   Objects of different layer heights share one prime tower of the
   reference's Type 2 (`edge-tower` `ladder.rs`, from
   MixedLayeringTower.cpp): it follows the finest object, and a layer that
@@ -1712,7 +1836,53 @@ Known gap: typed settings (values are text until a stage needs them).
   is slowed to cool, a contoured move slowed for its height is held to
   the layer's cap like any other line, where the reference slows such
   moves in proportion. With `zaa_enabled` off a file is byte for byte
-  what it was.
+  what it was. The finished file is gone through with the print head's
+  own shape, and moves that would bring it into material already laid are
+  told as a warning, as in the reference; the file is written all the
+  same.
+- Curved tops (`curved_tops_enabled` and what stands under it; off by
+  default and experimental, as in the reference): gentle top surfaces
+  are laid as `curved_tops_layers` whole layers that follow the model,
+  over a body printed that much lower (`crates/edge-engine/src/tops/`; in
+  the reference CurvedTops.cpp and CurvedTopsPaths.cpp). A surface is
+  curved as far as it is no steeper than `curved_tops_max_angle` and rises
+  no more than the head allows; what is left stays flat layers, and the
+  reference's words say how much and why. Lines are concentric,
+  monotonic or one spiral. The head goes down beside plastic already
+  laid, so the feature is as much its refusals as its paths:
+  - The head's shape is known for the reference's printers. Only the
+    X1 Carbon's and the Centauri Carbon's are checked by a curved print;
+    on any other known one (the U1, H2D, X1E) nothing is curved until the
+    risk is accepted: in the app by the reference's own question, asked
+    when "Slice plate" is pressed and kept for that preset and those
+    values; on the command line by `--curved-tops-accept-unverified`. A
+    project cannot accept it. A printer whose head is not known is
+    refused until its measures are entered.
+  - Printed flat, with the reason: more than one object or copy, by
+    object, more than one filament, a raft, supports in reach, spiral
+    vase, Z contouring on the same object, a variable layer height or
+    height ranges, local Z, a skirt over one layer, a top layer under
+    which a negative part lies.
+  - The finished file is gone through move by move with the head's shape
+    against all that is laid by then. A move that would meet it stops the
+    export, with the layer, the place and the depth of the deepest.
+  - `curved_tops_dev_*` move those limits. They act only with
+    `--curved-tops-dev-overrides`; the app leaves them out and says so.
+
+  Against the C++ slicer, plastic C++ / ours in mm³: a domed puck on the
+  X1 Carbon 1410.1 / 1409.9 as a spiral, 1408.2 / 1407.9 concentric,
+  1409.1 / 1409.5 on the U1; the 3DBenchy (its roof) 3726.9 / 3725.2 on
+  the X1 Carbon and 3714.8 / 3716.6 on the Centauri Carbon, and refused by
+  both on the U1 (1229 / 1225 moves into the part). In 51 random cases
+  with curved lines in both (14 shapes, three printers) the plastic of
+  those lines is within 0.24 % and their height 0.0001 mm apart in the
+  mean, 0.0023 mm in the farthest case. Not as the reference, each a
+  mistake there: with its overrides off it lays a block that reaches below
+  the first layer, into the bed (here refused), and a point that lies just
+  on an edge of the mesh is laid at the block's lowest height, a dive of
+  up to 1.4 mm in the middle of a line (here at the surface; in 6 of 72
+  random cases its own check then refuses its file). A ridge narrower than
+  0.01 mm gets no layer of its own.
 - G-code: `slice --gcode out.gcode` orders each layer (skirt and brim,
   each part's brim whole before the next, then island by island: an
   island's walls from the inside out, each beside the last, then the
@@ -2290,8 +2460,8 @@ Known gap: typed settings (values are text until a stage needs them).
   on each layer what the supports hold up and what nothing does, with supports
   or without. Under a tree that is held which lies on it. Other than there a
   tree's top is found over the gap also where another beside it goes on higher,
-  and nothing reaches past the layer's own edge. The desktop app does not draw
-  it yet.
+  and nothing reaches past the layer's own edge. The desktop app lays both over
+  the lines of their layer (`Sliced::overhangs`), from the legend of Preview.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
@@ -3522,7 +3692,12 @@ at once, where the reference writes no heating. 2.85 mm filament and
 several filaments printed object by object are refused there. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
-PreCoolingInjector, placed by the file's time); copies printed one after
+PreCoolingInjector, placed by the file's time: planned for the
+reference's own file, 117 of its 119 lines come out the same, one 1 °C
+off (41.9995 °C of cooling for 42) and one a move later; between the two
+files, 1 °C in 2 to 9 of 34 to 47 coolings on four plates, some of it as
+the reference lifts by `z_hop` once more after each change and so cools
+for 0.05 s longer); copies printed one after
 another take the plate's own `filament_map` (GCode.cpp `_do_export`,
 `group_by_plate_map`), and that map, like one set by hand, is refused
 where it gives a part to a nozzle that cannot reach it (Print.cpp
@@ -3586,11 +3761,19 @@ them it is said. A layer higher than a nozzle that prints it is refused in the
 reference's words. So are, before anything is cut, a value past its
 setting's limits (of the plate, a filament or the printer, and here of an
 object, a part, a modifier or a height range too, which the reference takes
-as it is), the flow ratio 0 of a filament the plate prints, an object higher
+as it is), a kind of G-code neither program writes (`gcode_flavor`
+`smoothie`, `teacup`...), the flow ratio 0 of a filament the plate prints, an object higher
 than the printer prints with its raft and its shrinkage counted in, and a
 line no wider than its layer is thick or more than twice as wide as the
 nozzle that prints it, supports included
-(`crates/edge-engine/src/refusal.rs`). A filament put on another tool of a toolchanger ("Print on nozzle",
+(`crates/edge-engine/src/refusal.rs`). A choice by a name neither program
+knows (a `support_type` `organic(auto)`, from another slicer or a later
+version) is the setting's default, as in the reference, and a note names the
+setting, whose it is, the name and what is used
+(`crates/edge-engine/src/unknown_names.rs`); what a filament sets over its
+printer by such a name is left to the printer, where the reference has the
+default of the printer's setting. Typed on the command line (`--bed-type`,
+`--nozzle-set`) it is refused. A filament put on another tool of a toolchanger ("Print on nozzle",
 `filament_nozzle_assignment`, `crates/edge-engine/src/tool_space.rs`) is
 sliced for that tool, and the G-code names it; the filaments keep the order
 they have by their own numbers, as in the reference; two filaments put on one tool
@@ -3632,7 +3815,25 @@ process for every nozzle, which shares them out, and then as if they were
 put there by hand, to the same G-code. (The reference slices once, with the
 process of the nozzle of each filament's own number, whichever prints it: a
 filament on the 0.4 mm nozzle is laid 0.62 mm wide for the 0.6 beside it.)
-With a rack of nozzles this is not done, and that is said. Two
+With a rack of nozzles this is not done, and that is said. Values for single
+nozzles go the same way (`crates/edge-engine/src/nozzle_values.rs`): a
+filament's own for a nozzle size, a flow or a tool (`filament_nozzle_variants`,
+"0.6: nozzle_temperature=230 | T2: …"; "Values per nozzle" on the filament's
+page, as text), line widths set for one (`process_nozzle_line_widths`, which
+older projects have), and a process with values for each nozzle size or read by
+tool (`print_extruder_nozzle_diameter`, `tool_slot_model`). An entry that
+cannot be used is left out and told of in the reference's words. On 72 random
+plates with two filaments or one (U1, H2D, X1C, Centauri Carbon; nozzles of one
+size and of 0.4 + 0.6) the plastic is as near the reference's as without them
+(0.10 % less on average, 1.7 % at most, all of it solid infill under bridges
+that is there without them too), and so are the speeds of each tool's kinds of
+line (0.25 % in 95 of 100) but for three things: with an automatic map the
+reference takes a filament's values by the map of the slice before, and on a
+printer that reads its process by tool a nozzle beside one with a process of
+its own falls back to the first nozzle's values there, and it holds every
+filament's flow limit against the first filament's flow ratio. A filament on a
+rack nozzle of another size than its extruder's goes by the extruder's values
+of a process split by size, with a note. Two
 flaws of the reference are left out: its window writes the right nozzle's
 speeds where its slice does not read them, and any change moves an H2D's
 right nozzle to the process's speeds for that nozzle, which it does not
@@ -3973,9 +4174,10 @@ end, before / after:
 | cube and `twotone`, H2D | refused (`min_vitrification_temperature`) / refused (two nozzles) | | |
 
 What is left: on the cubes the order of a feature's tag and its `M204`;
-around a tool change, the reference's repeated `G1 Z` lines on the move
-to the tower (its writer's, after a change G-code that leaves the head's
-place unclear; they move nothing), and its wipe before the change at its
+around a tool change, the reference's own `z_hop` on the move to the
+tower, over the 3 mm the change G-code already leaves the head at (`G1
+Z3.6`, twice, where it stands at 3.2: the same lift once more, for 0.05 s
+a change), and its wipe before the change at its
 own speed and length (`G1 E-1.853 F12232.572` there, `E-1.88 F15000`
 here); the tower's own comments on a layer with no change
 (`; CP EMPTY GRID`); on the A1 the fan speeds the cooling
@@ -4053,6 +4255,11 @@ taken up to the highest layer printed so far and across to the middle of
 the next copy's box, then `printing_by_object_gcode` and the first layer's
 temperatures; layers are numbered on through the copies, and first-layer
 speeds, fans and the second layer's temperatures go by each copy's own.
+The filaments of a copy's layers go in the order the reference works out for
+that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
+first copy begins with the one whose smallest piece of that copy is largest,
+each after it with the one in hand, and above the first layer they go in the
+order that costs least.
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode
@@ -4715,6 +4922,12 @@ Normal support lines come as close to the part as the reference's
 (0.54 mm). They put support on the same layers as the reference,
 with the same layers of air above and below. Tree supports are compared
 below.
+
+What hangs so low that the gap set leaves no room under it is not
+supported. The reference leaves it too, but with
+`independent_support_layer_height` off it lays a support on the bed that
+touches it: 11.7 mm of filament on a Centauri Carbon under a plate of 24 by
+24 mm on a foot one layer high, none here.
 
 Under what hangs near the bed the dense layers go down to the bed itself
 (2026-12-24; before, all of the first layer was body). They are as wide
@@ -7579,7 +7792,7 @@ not slice in the reference from the command line (`override_paint_*`,
 `post_process_project`), stop here on a printer template variable not
 yet known (`auto_pa_line_*`), or set nothing this engine follows
 (EdgeSlicer support groups in `support_corpus`, noted; `stabilizer_v1`,
-stabilizers): their output is what it was. One of them,
+stabilizers, followed since): their output is what it was. One of them,
 `support_corpus/twopart_groups_oversupport.3mf`, has a part that sets
 `over_support_*`, region-level, so the part is a region of its own: its
 walls are now the reference's on every layer (3.82% apart before, 0.00%

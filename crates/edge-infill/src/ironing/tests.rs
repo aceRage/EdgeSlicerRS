@@ -87,7 +87,8 @@ impl Square {
                 landed: &[],
                 surfaces: &self.surfaces,
                 thick: None,
-                laid_above: false,
+                laid_above: Vec::new(),
+                object_of: None,
                 outline: &whole,
                 ends_here: &|_| self.last,
             },
@@ -557,7 +558,8 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
                     landed: &[],
                     surfaces: &[],
                     thick: None,
-                    laid_above: false,
+                    laid_above: Vec::new(),
+                    object_of: None,
                     outline: &whole,
                     ends_here: &|_| true,
                 },
@@ -587,7 +589,8 @@ fn each_filament_irons_its_own_share_up_to_where_they_meet() {
             landed: &[],
             surfaces: &[],
             thick: None,
-            laid_above: false,
+            laid_above: Vec::new(),
+            object_of: None,
             outline: &whole,
             ends_here: &|_| true,
         },
@@ -619,7 +622,8 @@ fn each_surface_is_ironed_by_itself_where_asked() {
                 landed: &[],
                 surfaces: &[],
                 thick: None,
-                laid_above: false,
+                laid_above: Vec::new(),
+                object_of: None,
                 outline: &whole,
                 ends_here: &|_| false,
             },
@@ -662,7 +666,8 @@ fn a_layer_whose_fill_is_laid_with_another_is_hollow() {
                 landed: &[],
                 surfaces: &[],
                 thick,
-                laid_above,
+                laid_above: inside.iter().filter(|_| laid_above).collect(),
+                object_of: None,
                 outline: &whole,
                 ends_here: &|_| false,
             },
@@ -685,6 +690,43 @@ fn a_layer_whose_fill_is_laid_with_another_is_hollow() {
     assert!((area("100%", solid, false) - all).abs() < 0.01);
     assert_eq!(area("100%", None, true), 0.0);
     assert!((area("100%", solid, true) - 100.0).abs() < 0.01);
+}
+
+/// The reference irons object by object: one that is solid right through on
+/// a layer is ironed whole there, though another in the same settings has
+/// sparse fill on it.
+#[test]
+fn a_solid_object_is_ironed_whole_beside_a_hollow_one() {
+    let slices = [block(0.0, 0.0, 20.0, 20.0), block(30.0, 0.0, 40.0, 10.0)];
+    let surfaces = [Surface::new(
+        SurfaceKind::Sparse,
+        block(5.0, 5.0, 15.0, 15.0),
+    )];
+    let area = |object_of: Option<&dyn Fn(&ExPolygon) -> usize>| -> f64 {
+        let areas = ironing_areas(
+            &IronedLayer {
+                well_floors: &[],
+                slices: &slices,
+                faces: &(Vec::new(), Vec::new()),
+                on_bed: false,
+                landed: &[],
+                surfaces: &surfaces,
+                thick: None,
+                laid_above: Vec::new(),
+                object_of,
+                outline: &slices,
+                ends_here: &|_| false,
+            },
+            &ironing("solid"),
+            &ALL,
+        );
+        areas.unwrap().iter().map(ExPolygon::area_mm2).sum()
+    };
+    let right = |piece: &ExPolygon| usize::from(piece.contour.points[0].x > scaled(25.0));
+    // Kept 0.2 mm back from the layer's edge.
+    assert!((area(Some(&right)) - 9.6 * 9.6).abs() < 0.01);
+    // Two parts of one object, and neither is.
+    assert_eq!(area(None), 0.0);
 }
 
 /// The direction of a path's longest stretch, in degrees from 0 to 180.

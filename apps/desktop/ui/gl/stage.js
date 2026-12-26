@@ -21,7 +21,7 @@
 
   // The settings of Preferences the camera takes (Preferences.cpp,
   // GLCanvas3D.cpp `on_mouse`), kept by the session (prefs.js).
-  const PREFERENCES = { zoomToMouse: 'zoom_to_mouse', reverseZoom: 'reverse_mouse_wheel_zoom' };
+  const PREFERENCES = { zoomToMouse: 'zoom_to_mouse', reverseZoom: 'reverse_mouse_wheel_zoom', realistic: 'opengl_realistic_mode' };
   const pref = (key) => typeof Prefs !== 'undefined' && Prefs.flag(key);
   const orbit = () => {
     const mult = typeof Prefs !== 'undefined' ? Number(Prefs.get('camera_orbit_mult')) : 1;
@@ -71,10 +71,14 @@
         autoPerspective: host.remembered.get('gl.auto_perspective') === '1',
         navigator: host.remembered.get('gl.navigator') !== '0',
         labels: host.remembered.get('gl.labels') === '1',
+        masses: host.remembered.get('gl.masses') === '1',
+        touching: host.remembered.get('gl.touching') === '1',
         // The G-code window, shown unless it was hidden (the reference
         // starts with it on, `show_gcode_window`).
         gcodeWindow: host.remembered.get('gl.gcode_window') !== '0',
       };
+      // What hangs over, not shown until asked for.
+      for (const kind of T.OVERHANGS) this.prefs[kind.pref] = host.remembered.get(`gl.${kind.key}`) === '1';
       this.camera.perspective = this.prefs.perspective;
       this.build(host.stage);
       this.listen();
@@ -102,6 +106,9 @@
       parent.append(this.tools);
       this.labels = el('div', { className: 'gl-labels' });
       parent.append(this.labels);
+      this.masses = new GL.Masses(this, parent);
+      this.touching = new GL.Touching(this);
+      Prefs.onChange(() => this.frame());
       this.readout = el('div', { className: 'gl-readout overlay', hidden: true });
       parent.append(this.readout);
       this.loading = el('div', { className: 'gl-loading overlay', hidden: true });
@@ -157,7 +164,57 @@
         null,
         [t('Show 3D Navigator'), () => this.setPref('navigator', 'navigator', !p.navigator), { checked: p.navigator }],
         [t('Show Labels'), () => this.setPref('labels', 'labels', !p.labels), { checked: p.labels }],
+        // Of Prepare alone.
+        ...(this.model && this.model.tab === 'prepare' ? [
+          [t('Show &Overhang').replace('&', ''), () => this.toggleOverhang(), { checked: this.overhang }],
+          [t('X-Ray'), () => this.toggleXray(), { checked: this.xray }],
+          [t('Realistic View'), () => this.setPref('realistic', 'realistic', !pref('opengl_realistic_mode')), { checked: pref('opengl_realistic_mode') }],
+          [t('Surface Collision'), () => this.setPref('touching', 'touching', !p.touching), { checked: p.touching }],
+          [t('Show Center of Mass'), () => this.setPref('masses', 'masses', !p.masses), { checked: p.masses }],
+        ] : []),
       ];
+    },
+
+    // "Show Overhang": what faces down enough for automatic supports is
+    // marked on every object, each by its own settings; and "X-Ray". Both
+    // are off whenever the app starts, as in the reference.
+    toggleOverhang() {
+      this.overhang = !this.overhang;
+      this.scene.overhangs = null;
+      this.wantOverhangs();
+      this.frame();
+    },
+
+    toggleXray() {
+      this.xray = !this.xray;
+      this.frame();
+    },
+
+    // Not while a tool draws the objects its own way: painting, cutting,
+    // the layer heights (GLCanvas3D.cpp `_is_xray_view_active`).
+    xrayShown() {
+      return Boolean(this.xray) && this.surfaceFree();
+    },
+
+    // Whether no tool works on the objects' surface or draws them its own way.
+    surfaceFree() {
+      const scene = this.scene;
+      return !scene.painting && !scene.cutting && !scene.isolated && !scene.replacing && !(GL.vlh && GL.vlh.open);
+    },
+
+    // Asked again after every edit and setting.
+    async wantOverhangs() {
+      if (!this.overhang || !this.model || !this.model.project || this.model.tab !== 'prepare') return;
+      const { project } = this.model;
+      const turn = this.overhangTurn = (this.overhangTurn || 0) + 1;
+      try {
+        const answer = await this.call('overhang_angles', { project: project.id });
+        if (turn !== this.overhangTurn || !this.overhang) return;
+        this.scene.overhangs = new Map(answer.objects.map((one) => [one.object, one.angle]));
+        this.frame();
+      } catch (error) {
+        if (turn === this.overhangTurn) this.host.say(error.message, true);
+      }
     },
 
     // ---- the session ----
@@ -292,6 +349,9 @@
       const kept = copy ? new Set((data.objects[copy.object].part_list || []).map((part) => part.id)) : new Set();
       mine.parts = new Set([...(mine.parts || [])].filter((id) => kept.has(id)));
       if (GL.edit) GL.edit.sceneChanged();
+      this.wantOverhangs();
+      this.masses.changed();
+      this.touching.changed();
       this.frame();
       await Promise.all([this.wantBed(data, turn), this.wantMeshes(data, turn, since, sent)]);
     },
@@ -427,7 +487,7 @@
         const plateOf = (known) => known.slice(0, known.lastIndexOf(':'));
         for (const [old, other] of [...this.prints]) {
           if (plateOf(old) !== plateOf(key) && this.prints.size < PRINTS_KEPT) continue;
-          if (other.path) other.path.dispose();
+          this.letGo(other);
           this.prints.delete(old);
         }
         this.prints.set(key, print);
@@ -470,12 +530,32 @@
       } catch (error) {
         // A slice that was let go while its moves were on their way is
         // nothing to say; it is asked for again when it is there again.
-        if (print.path) print.path.dispose();
+        this.letGo(print);
         this.prints.delete(print.key);
         if (this.print !== print) return;
         this.print = null;
         this.say('');
         this.host.say(error.message, true);
+      }
+    },
+
+    letGo(print) {
+      if (print.path) print.path.dispose();
+      if (print.overhangs) print.overhangs.dispose();
+    },
+
+    // What hangs over in a print, asked for once, when it is first shown.
+    async loadOverhangs(print) {
+      if (print.overhanging || print.overhangs || !print.args) return;
+      print.overhanging = true;
+      const here = () => this.prints.has(print.key);
+      try {
+        const bytes = await this.bytes('toolpath_overhangs', print.args);
+        if (!here()) return;
+        print.overhangs = new T.Overhangs(this.renderer, bytes);
+        if (this.print === print) this.frame();
+      } catch (error) {
+        if (here()) this.host.say(error.message, true);
       }
     },
 
@@ -763,14 +843,27 @@
           const names = figures ? [] : [head(t('Options'), t('Display'))];
           return [...names, ...present.map((option) => toggle(kept.options, option.name, t(option.name), css(option.colour), true, figures ? figures(option) : []))];
         };
+        // What hangs over on each layer, in every slice whether it has any
+        // or not; `blank` figures stand before the eye.
+        const overhangs = (blank = 0) => T.OVERHANGS.map((kind) => {
+          const shown = {
+            has: () => this.prefs[kind.pref],
+            add: () => this.setPref(kind.pref, kind.key, true),
+            delete: () => this.setPref(kind.pref, kind.key, false),
+          };
+          const row = toggle(shown, kind.name, t(kind.name), css(kind.colour), true, Array(blank).fill(''));
+          row.firstChild.title = t(kind.tip);
+          return row;
+        });
         if (view.id === 0) {
           // Before the moves are in, the features the slice is known to have.
+          const hanging = (blank) => (summary.file ? [] : overhangs(blank));
           const features = index ? index.features.map((feature) => T.FEATURES[feature]) : summary.roles.map((name) => T.FEATURES.find(([known]) => known === name) || [name, [255, 255, 255]]);
-          if (!index || index.source !== 'gcode') return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...options()];
+          if (!index || index.source !== 'gcode') return [head(t('Line Type'), t('Display')), ...features.map(([name, colour]) => toggle(kept.hidden, name, t(name), css(colour), false)), ...hanging(), ...options()];
           const figures = this.lineFigures(index);
           const names = el('tr', {}, el('th', { textContent: t('Line Type') }), ...(index.pace ? [el('th', { textContent: t('Time') }), el('th', { textContent: '%' })] : []),
             el('th', { textContent: t('Usage'), colSpan: 2 }), el('th', { ariaLabel: t('Display'), title: t('Display') }));
-          return [names, ...index.features.map((feature) => toggle(kept.hidden, T.FEATURES[feature][0], t(T.FEATURES[feature][0]), css(T.FEATURES[feature][1]), false, figures.feature(feature))), ...options(null, figures.option)];
+          return [names, ...index.features.map((feature) => toggle(kept.hidden, T.FEATURES[feature][0], t(T.FEATURES[feature][0]), css(T.FEATURES[feature][1]), false, figures.feature(feature))), ...hanging(index.pace ? 4 : 2), ...options(null, figures.option)];
         }
         if (view.id === 1) {
           const filaments = index ? index.filaments : summary.filaments;
@@ -1237,11 +1330,27 @@
       const plate = this.plateId();
       // From under the bed, the bed is seen through (3DBed.cpp, `bottom`).
       const below = this.camera.forward[2] >= 0;
-      r.begin(this.scene.background);
+      const realistic = pref('opengl_realistic_mode');
+      r.begin(this.scene.background, realistic && pref('opengl_phong_ssao'));
       if (model.tab === 'prepare') {
-        this.scene.drawObjects(frame, 0);
+        const xray = this.xrayShown();
+        const shade = realistic && pref('opengl_phong_basic_plate_shadows') && !xray && this.surfaceFree() ? this.scene.castShadows(frame) : null;
+        const objects = (pass) => {
+          r.phong = realistic && pref('opengl_realistic_phong');
+          r.shade = shade;
+          this.scene.drawObjects(frame, pass);
+          r.phong = false;
+          r.shade = null;
+        };
+        // With shadows the bed goes first, and they onto it.
+        if (!xray && !shade) objects(0);
         this.scene.drawBed(frame, { current: plate, all: true, below });
-        this.scene.drawObjects(frame, 1);
+        if (shade && !below) this.scene.drawShadows(frame, shade);
+        if (!xray && shade) objects(0);
+        if (xray) this.scene.drawXray(frame);
+        else objects(1);
+        r.creases(frame);
+        if (this.surfaceFree()) this.touching.draw(frame);
         this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
@@ -1270,6 +1379,11 @@
             options,
             dim: this.dimmed(range),
           });
+          const overhangs = T.OVERHANGS.map((kind) => this.prefs[kind.pref]);
+          if (view.id === 0 && overhangs.includes(true) && !this.print.path.index.file) {
+            if (this.print.overhangs) this.print.overhangs.draw(M.chain(frame.projection, frame.view, M.translation(...origin)), range.low, range.high, overhangs);
+            else this.loadOverhangs(this.print);
+          }
           // The nozzle, while the print is stopped part of the way.
           if (range.to < range.end && range.to - 1 < path.loaded) {
             const at = M.add(path.move(range.to - 1).at, origin);
@@ -1279,8 +1393,10 @@
           }
         }
       }
+      r.creases(frame);
       this.navigator.update(this.camera);
       this.showLabels(frame);
+      this.masses.show(frame);
       mine.camera = this.camera.save();
       this.drawn = (this.drawn || 0) + 1;
     },

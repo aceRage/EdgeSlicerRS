@@ -71,7 +71,7 @@ pub(crate) fn reach(job: &Job<'_>, layer: usize) -> f64 {
     match job.enforced(layer) {
         true => 0.0,
         false => {
-            let below = f64::from(job.height_of(layer - 1) as f32);
+            let below = f64::from(job.thickness_of(layer - 1) as f32);
             below / threshold(job.settings.threshold_angle).tan()
         }
     }
@@ -150,7 +150,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
                         let (x, y) = size(std::slice::from_ref(slice));
                         !(x > length_well_supported && y > length_well_supported)
                     })
-                    .map(|slice| (slice.clone(), job.height_of(layer) as f32))
+                    .map(|slice| (slice.clone(), job.thickness_of(layer) as f32))
                     .collect();
                 return Ok(Found {
                     overhangs: Vec::new(),
@@ -288,7 +288,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
             if x1 - x0 > length_well_supported && y1 - y0 > length_well_supported {
                 continue;
             }
-            let mut height = job.height_of(layer) as f32;
+            let mut height = job.thickness_of(layer) as f32;
             if let Some((_, tail_height)) = tails_at[layer - 1]
                 .iter()
                 .find(|(t, _)| met.iter().any(|(j, _)| j == t))

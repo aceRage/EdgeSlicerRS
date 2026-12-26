@@ -205,6 +205,9 @@
       // drawn meanwhile (`InstancesHider`, which shows the active instance
       // alone), and the copy is cut by the section it took over, if any.
       this.isolated = null;
+      // "Show Overhang": the angle automatic supports hold an object up
+      // from, by its id; null where the highlight is off.
+      this.overhangs = null;
     }
 
     get background() { return themed(BACKGROUND); }
@@ -489,14 +492,17 @@
     }
 
     // How to draw a copy: the whole of it with its matrix, or, while some
-    // of its object's parts are dragged, each part with its own.
-    pieces(placing) {
+    // of its object's parts are dragged, each part with its own. With
+    // `apart` each part by itself too where some are not printed.
+    pieces(placing, apart = false) {
       const moving = this.moving;
       const parts = this.data.objects[placing.object].part_list || [];
-      if (!moving || moving.object !== placing.object) return [{ matrix: placing.matrix, range: null }];
+      const moved = moving && moving.object === placing.object;
+      if (!moved && !(apart && parts.some((part) => part.kind !== 'part'))) return [{ matrix: placing.matrix, range: null, kind: 'part' }];
       return parts.map((part, at) => ({
-        matrix: moving.parts.has(at) ? M.multiply(placing.matrix, moving.parts.get(at)) : placing.matrix,
+        matrix: this.partMatrix(placing, at),
         range: part.triangles,
+        kind: part.kind,
       }));
     }
 
@@ -505,6 +511,63 @@
     partMatrix(placing, at) {
       const moving = this.moving;
       return moving && moving.object === placing.object && moving.parts.has(at) ? M.multiply(placing.matrix, moving.parts.get(at)) : placing.matrix;
+    }
+
+    // What the objects keep the light from (GLCanvas3D.cpp
+    // `_render_shadows`), the light over the viewer's shoulder; null with
+    // nothing to print. Seen from it, all the objects and where their shadows
+    // fall on the plates fill the picture.
+    castShadows(frame) {
+      if (!this.data) return null;
+      const casting = this.data.placings.filter((placing) => placing.printable && this.meshOf(placing.object));
+      const box = this.boxOf((placing) => placing.printable);
+      if (!box) return null;
+      const v = frame.view;
+      const own = [-0.4574957, 0.4574957, 0.7624929];
+      const z = M.normalize([0, 4, 8].map((at) => own[0] * v[at] + own[1] * v[at + 1] + own[2] * v[at + 2]));
+      const x = M.normalize(M.cross(Math.abs(z[2]) > 0.99 ? [0, 1, 0] : [0, 0, 1], z));
+      const y = M.normalize(M.cross(z, x));
+      const plates = this.plates.reduce((whole, plate) => (plate.box ? M.union(whole, [[plate.box[0], plate.box[1], 0], [plate.box[2], plate.box[3], 0]]) : whole), null) || box;
+      let seen = null;
+      const hold = (point) => {
+        const at = [x, y, z].map((axis) => M.dot(axis, point));
+        seen = M.union(seen, [at, at]);
+      };
+      for (const corner of M.corners(box)) {
+        hold(corner);
+        if (z[2] > 1e-6) {
+          const fall = corner[2] / z[2];
+          hold([0, 1].map((axis) => Math.min(Math.max(corner[axis] - fall * z[axis], plates[0][axis]), plates[1][axis])).concat(0));
+        }
+      }
+      const deep = seen[1][2] - seen[0][2];
+      const margin = Math.max(1, 0.05 * deep);
+      const half = [0, 1].map((axis) => Math.max((seen[1][axis] - seen[0][axis]) / 2, 1) * 1.02);
+      const middle = [0, 1].map((axis) => (seen[1][axis] + seen[0][axis]) / 2);
+      // From half the margin before the nearest to half of it behind the farthest.
+      const [near, far] = [seen[1][2] + margin / 2, seen[0][2] - margin / 2];
+      const across = 2 / (near - far);
+      const matrix = new Float32Array([
+        x[0] / half[0], y[0] / half[1], -z[0] * across, 0,
+        x[1] / half[0], y[1] / half[1], -z[1] * across, 0,
+        x[2] / half[0], y[2] / half[1], -z[2] * across, 0,
+        -middle[0] / half[0], -middle[1] / half[1], (near + far) / (near - far), 1,
+      ]);
+      const r = this.renderer;
+      return r.seenByLight(matrix, () => {
+        for (const placing of casting) {
+          for (const piece of this.pieces(placing, true)) {
+            if (piece.kind && piece.kind !== 'part') continue;
+            r.drawFlat(this.meshOf(placing.object), M.multiply(matrix, piece.matrix), [0, 0, 0, 1], undefined, piece.range);
+          }
+        }
+      });
+    }
+
+    // Those shadows on the plates.
+    drawShadows(frame, shade) {
+      const matrix = M.multiply(frame.projection, frame.view);
+      for (const plate of this.plates) if (plate.fill) this.renderer.drawShadow(plate.fill, matrix, PLATE.ground + 0.035, shade);
     }
 
     // The objects: `pass` 0 for what is opaque, 1 for what is seen through.
@@ -570,7 +633,8 @@
           }
           return;
         }
-        for (const piece of this.pieces(placing)) {
+        const slope = this.slopeOf(placing);
+        for (const piece of this.pieces(placing, slope !== null)) {
           r.drawMesh(mesh, frame, piece.matrix, {
             palette: this.palette,
             // A copy that is not to be printed is a shadow of itself.
@@ -579,9 +643,35 @@
             volume,
             range: piece.range,
             clip: this.isolated ? this.isolated.clip : null,
+            slope: piece.kind === 'part' ? slope : null,
           });
         }
       });
+      r.blend(false);
+    }
+
+    // What of a copy faces down enough for automatic supports, as the
+    // normal's z (3DScene.cpp `get_support_normal_z`); null with the
+    // highlight off, or its object not asked about yet.
+    slopeOf(placing) {
+      const angle = this.overhangs ? this.overhangs.get(this.data.objects[placing.object].id) : undefined;
+      return angle === undefined ? null : -Math.cos((Math.min(Math.max(angle, 0), 89) * Math.PI) / 180);
+    }
+
+    // "X-Ray": every object seen through, its surfaces told by how edge-on
+    // they are (GLCanvas3D.cpp `_render_xray_volumes`). Drawn after the bed
+    // and without a depth of its own, so that what lies behind shows.
+    drawXray(frame) {
+      if (!this.data) return;
+      const r = this.renderer;
+      r.blend(true);
+      for (const placing of this.data.placings) {
+        const mesh = this.meshOf(placing.object);
+        if (!mesh) continue;
+        for (const piece of this.pieces(placing)) {
+          r.drawMesh(mesh, frame, piece.matrix, { palette: this.palette, tint: placing.printable ? [0, 0, 0, -1] : UNPRINTABLE, range: piece.range, xray: true });
+        }
+      }
       r.blend(false);
     }
 

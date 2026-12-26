@@ -704,14 +704,16 @@ const PLATE_WIDE: [&str; 4] = [
 /// outside the stages above: its round holes made polyholes
 /// (`crate::holes`), its overhangs made printable (`crate::printable`),
 /// how many layers colour painted on its faces goes through
-/// (`crate::paint::shells`), and whether it takes any, and its resin wells
-/// (`crate::resin_wells`).
-const SHAPED_BY_REGION: [&str; 11] = [
+/// (`crate::paint::shells`), and whether it takes any, its resin wells
+/// (`crate::resin_wells`), and its parts made hollow (`crate::hollow`).
+const SHAPED_BY_REGION: [&str; 13] = [
     "bottom_color_penetration_layers",
     "hole_to_polyhole",
     "hole_to_polyhole_max_edges",
     "hole_to_polyhole_threshold",
     "hole_to_polyhole_twisted",
+    "hollow_interior",
+    "hollow_shell_thickness",
     "make_overhang_printable",
     "override_paint",
     "resin_rim_layers",
@@ -874,6 +876,27 @@ pub(crate) struct OnPart {
     pub(crate) base: usize,
 }
 
+/// Which object something in a region is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Whose {
+    /// One with settings of its own, by its place among those.
+    Own(usize),
+    /// One without, by its place on the plate; none for a body that is no
+    /// object's. Two such objects are two all the same: the reference
+    /// counts the regions of each by itself.
+    Plain(Option<usize>),
+}
+
+impl Whose {
+    /// The object `body` is of.
+    pub(crate) fn of(body: &edge_3mf::Body) -> Self {
+        match body.part {
+            Some((object, _)) => Self::Own(object),
+            None => Self::Plain(body.object),
+        }
+    }
+}
+
 /// Every region of a plate with settings of its own, by key from
 /// [`BASE`]; below it a key is a filament number.
 #[derive(Clone, Debug, Default)]
@@ -886,8 +909,10 @@ pub(crate) struct Regions {
     /// nozzle's process into a region and puts the object's and part's
     /// values back over it (PrintObject.cpp `region_config_from_model_volume`).
     nozzle: Vec<BTreeMap<String, String>>,
-    /// Which objects have something in each region.
-    homes: BTreeMap<usize, BTreeSet<Option<usize>>>,
+    /// Which objects have something in each region, and in which of their
+    /// height ranges: 0 for the layers outside every one, and from 1 for
+    /// those of each.
+    homes: BTreeMap<usize, BTreeSet<(Whose, usize)>>,
     /// The regions something of a painted part is in, each with the object
     /// that part is of: from those alone its paint takes
     /// ([`Self::takes_paint`]).
@@ -1253,8 +1278,7 @@ impl Regions {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             let what = crate::nozzle_process::nozzle_of(plate, filament);
-            let applies = |key: &str| scope(key) == Scope::Region && !SAID_OTHERWISE.contains(&key);
-            note_set(set, plate, &own, applies, &what);
+            note_set(set, plate, &own, |key| scope(key) == Scope::Region, &what);
         }
     }
 
@@ -1343,6 +1367,7 @@ impl Regions {
         plate: &Settings,
         colour: usize,
         own_sparse: bool,
+        object: Option<usize>,
     ) -> usize {
         let settings = self.own(key).map_or(plate, |region| &region.settings);
         if settings.flag("override_paint").ok().flatten() == Some(true) {
@@ -1357,8 +1382,23 @@ impl Regions {
         let splits = self.split.contains(&colour);
         let part = self.pictured(key).map(|on| OnPart { base: colour, ..on });
         let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
-        if let Some(homes) = self.homes.get(&key).cloned() {
-            self.homes.entry(made).or_default().extend(homes);
+        match (object, self.homes.get(&key).cloned()) {
+            // Another object in the same region is not painted for that.
+            (Some(object), homes) => {
+                let of = Whose::Own(object);
+                let ranges: BTreeSet<usize> = (homes.into_iter().flatten())
+                    .filter(|(home, _)| *home == of || *home == Whose::Plain(None))
+                    .map(|(_, range)| range)
+                    .collect();
+                if ranges.is_empty() {
+                    self.met(made, of);
+                }
+                for range in ranges {
+                    self.met_in(made, of, range);
+                }
+            }
+            (None, Some(homes)) => self.homes.entry(made).or_default().extend(homes),
+            (None, None) => {}
         }
         made
     }
@@ -1388,14 +1428,19 @@ impl Regions {
     /// The regions something of `object` (its place on the plate) is in.
     pub(crate) fn met_by(&self, object: usize) -> impl Iterator<Item = usize> + '_ {
         (self.homes.iter())
-            .filter(move |(_, homes)| homes.contains(&Some(object)))
+            .filter(move |(_, homes)| homes.iter().any(|(of, _)| *of == Whose::Own(object)))
             .map(|(key, _)| *key)
     }
 
-    /// Sets down that `object` (its place on the plate; none for what is
-    /// no object's) has something in region `key`.
-    pub(crate) fn met(&mut self, key: usize, object: Option<usize>) {
-        self.homes.entry(key).or_default().insert(object);
+    /// Sets down that an object has something in region `key`.
+    pub(crate) fn met(&mut self, key: usize, object: Whose) {
+        self.met_in(key, object, 0);
+    }
+
+    /// The same of what is in one of the object's height ranges, counted
+    /// from 1.
+    fn met_in(&mut self, key: usize, object: Whose, range: usize) {
+        self.homes.entry(key).or_default().insert((object, range));
     }
 
     /// Whether some object has something in both regions.
@@ -1403,10 +1448,34 @@ impl Regions {
         if self.apart {
             return self.home(a) == self.home(b);
         }
+        let objects = |key: usize| -> Option<BTreeSet<Whose>> {
+            Some(self.homes.get(&key)?.iter().map(|(of, _)| *of).collect())
+        };
+        match (objects(a), objects(b)) {
+            (Some(a), Some(b)) => !a.is_disjoint(&b),
+            _ => true,
+        }
+    }
+
+    /// Whether some object may have something in both regions on one layer:
+    /// not where one of them is a height range's and the other what the
+    /// object is below and above it.
+    fn share_a_layer(&self, a: usize, b: usize) -> bool {
+        if self.apart {
+            return self.home(a) == self.home(b);
+        }
         match (self.homes.get(&a), self.homes.get(&b)) {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
         }
+    }
+
+    /// Whether `object` has something in region `key`, as far as is known:
+    /// what is no object's may be any one's.
+    pub(crate) fn holds(&self, key: usize, object: Whose) -> bool {
+        (self.homes.get(&key)).is_none_or(|homes| {
+            (homes.iter()).any(|(of, _)| *of == object || *of == Whose::Plain(None))
+        })
     }
 
     /// Whether any region has settings of its own.
@@ -1479,10 +1548,6 @@ pub(crate) fn part_overrides(
     features.store(&mut overrides);
     (features.wall, overrides)
 }
-
-/// What is not said of a nozzle's own settings by itself: the shell of a
-/// hollow part, which `hollow_interior` is said for.
-const SAID_OTHERWISE: [&str; 1] = ["hollow_shell_thickness"];
 
 /// How a part is named in what is said of its settings ([`unfollowed`]).
 const PART: &str = "part ";
@@ -1706,6 +1771,10 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("support_ironing", Value::One("1".to_owned()));
             settings.insert("support_interface_interlock", Value::One("1".to_owned()));
             settings.insert("support_interface_filament", Value::One("2".to_owned()));
+            // What stands beside them has settings of its own.
+            for key in crate::beside::ASKED_BY {
+                settings.insert(key, Value::One("auto".to_owned()));
+            }
             settings
         };
         // The older tree styles have branch settings of their own.
@@ -2106,31 +2175,32 @@ const PERIMETER_KEYS: [&str; 44] = [
     "seam_slope_inner_walls",
 ];
 
-/// What an object sets of its walls that the reference has no need to
-/// compare, since only regions of one object meet there: which kind they
-/// are, and what those of changing width are tuned by.
-fn walls_of_an_object() -> &'static [&'static str] {
-    static KEYS: OnceLock<Vec<&'static str>> = OnceLock::new();
-    KEYS.get_or_init(|| {
-        let reads = Reads::default();
-        for generator in ["classic", "arachne"] {
-            let mut settings = edge_config::reference_defaults().clone();
-            settings.insert("wall_generator", Value::One(generator.to_owned()));
-            settings.noted_by(&reads);
-            let _ = edge_perimeter::WallSettings::from_settings(&settings);
-        }
-        let read = reads.keys();
-        (OBJECT_KEYS.into_iter())
-            .filter(|key| read.contains(*key))
-            .collect()
-    })
+/// Whether two objects' walls are laid alike: by everything they are laid
+/// by. The reference has no need to compare more than [`PERIMETER_KEYS`],
+/// since only regions of one object meet there; that leaves out which kind
+/// the walls are and what those of changing width are tuned by, which an
+/// object sets as a whole, and what is just not among the keys, as an extra
+/// wall on every second layer. Fuzzy skin is each piece's own.
+fn walls_laid_alike(a: &Settings, b: &Settings) -> bool {
+    let laid_by = |settings: &Settings| {
+        let walls = edge_perimeter::WallSettings::from_settings(settings).ok()?;
+        Some(edge_perimeter::WallSettings {
+            fuzzy: edge_perimeter::WallSettings::default().fuzzy,
+            // Which leaves the walls alone where none is taken away over a
+            // top surface.
+            top_fill_grows: walls.top_fill_grows && walls.only_one_wall_top,
+            ..walls
+        })
+    };
+    laid_by(a) == laid_by(b)
 }
 
 /// For each region of `keys` (printed in `used`), the first region whose
 /// walls are alike enough to be laid with its own: itself where none
 /// before it is. Regions of the plate's settings, one to a filament, are
-/// never alike. Regions no object has both of, which the reference never
-/// lays together, are alike only where the walls are written alike too.
+/// never alike. Regions no object has both of on one layer, which the
+/// reference never lays together, are alike only where the walls are laid
+/// and written alike too.
 /// `loops` says how many walls one has along a resin well.
 pub(crate) fn wall_groups(
     keys: &[usize],
@@ -2165,10 +2235,10 @@ pub(crate) fn wall_groups(
             && loops(a) == loops(b)
             && regions.walls_turn_alike(keys[a], keys[b])
             && own.outer_wall() == other.outer_wall()
-            && (regions.share_an_object(keys[a], keys[b])
+            && (regions.share_a_layer(keys[a], keys[b])
                 || (written_alike(settings_of(a), settings_of(b))
                     && all_alike(&WALLS_WRITTEN_BY_REGION, settings_of(a), settings_of(b))
-                    && all_alike(walls_of_an_object(), settings_of(a), settings_of(b))))
+                    && walls_laid_alike(settings_of(a), settings_of(b))))
             && all_alike(&PERIMETER_KEYS, settings_of(a), settings_of(b))
             && cuts_inner(settings_of(a)) == cuts_inner(settings_of(b))
             && fine_detail(settings_of(a)) == fine_detail(settings_of(b))
@@ -2379,7 +2449,11 @@ pub(crate) fn lay_over_parts(
         );
         let mut steps: Vec<Step> = Vec::new();
         let mut range_children = Vec::new();
-        for range in &object.ranges {
+        // Which of the object's height ranges each key is met in.
+        let mut within: BTreeMap<usize, BTreeSet<usize>> = (met.iter())
+            .map(|key| (*key, BTreeSet::from([0])))
+            .collect();
+        for (number, range) in (1..).zip(&object.ranges) {
             let label = format!(
                 "height range {}-{} mm of \"{}\"",
                 range.min_z, range.max_z, object.name
@@ -2413,6 +2487,7 @@ pub(crate) fn lay_over_parts(
                 regions.takes_paint_as(child, *key, at);
                 becomes.insert(*key, child);
                 range_children.push(child);
+                within.entry(child).or_default().insert(number);
             }
             ground.range((range.min_z, range.max_z), |key| becomes.get(&key).copied());
             steps.push(Step {
@@ -2461,6 +2536,8 @@ pub(crate) fn lay_over_parts(
                 regions.takes_paint_as(child, *key, at);
                 becomes.insert(*key, child);
                 children.push(child);
+                let from = within.get(key).cloned().unwrap_or_default();
+                within.entry(child).or_default().extend(from);
             }
             meet(&mut met, children);
             laid.push(crate::idle_modifiers::Laid {
@@ -2488,8 +2565,10 @@ pub(crate) fn lay_over_parts(
                 becomes,
             });
         }
-        for key in &met {
-            regions.met(*key, Some(at));
+        for (key, ranges) in &within {
+            for range in ranges {
+                regions.met_in(*key, Whose::Own(at), *range);
+            }
         }
         if steps
             .iter()
@@ -2509,6 +2588,7 @@ pub(crate) fn lay_over_parts(
             .collect();
         let outline = edge_slice::slice_regions(&parts, planes, making)?;
         let single = body_keys.first().copied().unwrap_or(1);
+        let lone = (bodies.iter()).all(|body| body.part.is_some_and(|(of, _)| of == at));
         layers
             .par_iter_mut()
             .zip(outline)
@@ -2518,20 +2598,19 @@ pub(crate) fn lay_over_parts(
                     if outline.regions.is_empty() {
                         return Ok(());
                     }
-                    let lay = |layer: &mut edge_slice::LayerRegions| {
+                    // `alone`: nothing of another object is on the layer.
+                    let lay = |layer: &mut edge_slice::LayerRegions, alone: bool| {
                         for step in &steps {
-                            let z = planes[index];
+                            // As a float, as the reference asks
+                            // (PrintObjectSlice.cpp `slices_to_regions`): a
+                            // layer cut at the very edge of a range is of
+                            // the side it is rounded to.
+                            let z = f64::from(planes[index] as f32);
                             if z < step.span.0 || z >= step.span.1 {
                                 continue;
                             }
-                            let within = match &step.cut {
-                                Some(cut) if cut[index].is_empty() => continue,
-                                Some(cut) => {
-                                    edge_clip::intersection(&cut[index], &outline.regions)?
-                                }
-                                None => outline.regions.clone(),
-                            };
-                            if within.is_empty() {
+                            let cut = step.cut.as_ref().map(|cut| cut[index].as_slice());
+                            if cut.is_some_and(<[_]>::is_empty) {
                                 continue;
                             }
                             let whole = layer.regions.clone();
@@ -2546,12 +2625,35 @@ pub(crate) fn lay_over_parts(
                                     else {
                                         continue;
                                     };
-                                    let inside = edge_clip::intersection(area, &within)?;
-                                    if inside.is_empty() {
-                                        continue;
+                                    let (own, others) = match alone {
+                                        true => (std::mem::take(area), Vec::new()),
+                                        false => {
+                                            of_outline(std::mem::take(area), &outline.regions)?
+                                        }
+                                    };
+                                    *area = others;
+                                    let inside = match cut {
+                                        // A range takes all there is. What it
+                                        // left when the outline was taken off
+                                        // instead, slivers with no area to
+                                        // speak of, grew to walls in the
+                                        // filament beneath once the outline
+                                        // was grown (`xy_contour_compensation`).
+                                        None => own,
+                                        Some(cut) => {
+                                            let inside = edge_clip::intersection(&own, cut)?;
+                                            match inside.is_empty() {
+                                                true => area.extend(own),
+                                                false => {
+                                                    area.extend(edge_clip::difference(&own, cut)?);
+                                                }
+                                            }
+                                            inside
+                                        }
+                                    };
+                                    if !inside.is_empty() {
+                                        moved.push((*child, inside));
                                     }
-                                    *area = edge_clip::difference(area, &within)?;
-                                    moved.push((*child, inside));
                                 }
                                 for (child, inside) in moved {
                                     match shares.iter_mut().find(|(key, _)| *key == child) {
@@ -2571,10 +2673,10 @@ pub(crate) fn lay_over_parts(
                     let Some((owners, at)) =
                         touching.and_then(|owners| Some((owners, owners.at(object.object)?)))
                     else {
-                        return lay(layer);
+                        return lay(layer, lone);
                     };
                     let mut apart = owners.split(layer, index)?;
-                    lay(&mut apart[at])?;
+                    lay(&mut apart[at], true)?;
                     crate::owners::together(layer, apart, single)
                 },
             )?;
@@ -2594,6 +2696,43 @@ pub(crate) fn lay_over_parts(
     Ok(laid)
 }
 
+/// The pieces of `area` that belong to the object whose outline is given,
+/// and the rest: a piece is of the object that has most of it. They are
+/// kept whole, since an outline cut a second time is not the same to the
+/// last nanometre.
+#[allow(clippy::type_complexity)]
+fn of_outline(
+    area: Vec<edge_geom::ExPolygon>,
+    outline: &[edge_geom::ExPolygon],
+) -> Result<(Vec<edge_geom::ExPolygon>, Vec<edge_geom::ExPolygon>), edge_clip::ClipError> {
+    let bounds = |region: &edge_geom::ExPolygon| {
+        (region.contour.points.iter()).fold(
+            [i64::MAX, i64::MAX, i64::MIN, i64::MIN],
+            |[x0, y0, x1, y1], p| [x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)],
+        )
+    };
+    let boxes: Vec<_> = outline.iter().map(bounds).collect();
+    let (mut own, mut others) = (Vec::new(), Vec::new());
+    for piece in area {
+        let [x0, y0, x1, y1] = bounds(&piece);
+        let near: Vec<edge_geom::ExPolygon> = (outline.iter().zip(&boxes))
+            .filter(|(_, [a0, b0, a1, b1])| *a0 <= x1 && *a1 >= x0 && *b0 <= y1 && *b1 >= y0)
+            .map(|(region, _)| region.clone())
+            .collect();
+        let shared: f64 = match near.is_empty() {
+            true => 0.0,
+            false => (edge_clip::intersection(std::slice::from_ref(&piece), &near)?.iter())
+                .map(edge_geom::ExPolygon::area_mm2)
+                .sum(),
+        };
+        match shared > 0.5 * piece.area_mm2() {
+            true => own.push(piece),
+            false => others.push(piece),
+        }
+    }
+    Ok((own, others))
+}
+
 /// Where supports are asked for and kept off on every layer.
 #[derive(Default)]
 pub(crate) struct Annotated {
@@ -2608,13 +2747,16 @@ pub(crate) struct Annotated {
 }
 
 /// What is asked for of supports on the objects at `places`, with one or
-/// none of them all that `own` tells.
+/// none of them all that `own` tells. Where there are to be `anchors`, what
+/// is painted for them has supports as an enforcer has (PrintObject.cpp
+/// `append_anchor_paint_enforcers`).
 pub(crate) fn support_annotations(
     own: &[crate::OwnObject],
     places: &[usize],
     bodies: &[edge_3mf::Body],
     planes: &[f64],
     making: edge_slice::Making,
+    anchors: bool,
 ) -> Result<Annotated, crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
@@ -2623,9 +2765,8 @@ pub(crate) fn support_annotations(
         blockers: vec![Vec::new(); planes.len()],
         bridges: Vec::new(),
         blocking_volumes: vec![Vec::new(); planes.len()],
-        groups: Vec::new(),
-        size: None,
-        printed_in: Vec::new(),
+        painted_blockers: vec![Vec::new(); planes.len()],
+        ..edge_support::Annotations::default()
     };
     let mut found = Annotated {
         by_object: vec![none.clone(); places.len().max(1)],
@@ -2640,6 +2781,7 @@ pub(crate) fn support_annotations(
             },
         };
         let annotations = &mut found.by_object[place];
+        let mut marked = None;
         let over_parts = &mut found.over_parts;
         let volumes: Vec<&crate::OwnVolume> = (object.volumes.iter())
             .filter(|volume| {
@@ -2705,18 +2847,18 @@ pub(crate) fn support_annotations(
                 }
             }
         }
-        for (kind, into, over) in [
-            (
-                edge_3mf::SeamPaint::Enforcer,
-                &mut annotations.enforcers,
-                &mut over_parts.enforcers,
-            ),
-            (
-                edge_3mf::SeamPaint::Blocker,
-                &mut annotations.blockers,
-                &mut over_parts.blockers,
-            ),
+        for kind in [
+            edge_3mf::SupportPaint::Enforcer,
+            edge_3mf::SupportPaint::Blocker,
+            edge_3mf::SupportPaint::Mark(edge_3mf::SupportMark::Anchor),
         ] {
+            let (into, over) = match kind {
+                edge_3mf::SupportPaint::Blocker => {
+                    (&mut annotations.blockers, &mut over_parts.blockers)
+                }
+                edge_3mf::SupportPaint::Mark(_) if !anchors => continue,
+                _ => (&mut annotations.enforcers, &mut over_parts.enforcers),
+            };
             // What faces down of it, up to the plane the layer over it is
             // cut at (PrintObject.cpp `project_and_append_custom_facets`:
             // "Project downward facing painted areas upwards to their
@@ -2732,9 +2874,30 @@ pub(crate) fn support_annotations(
                     false => edge_clip::union(&pieces),
                 })
                 .collect::<Result<Vec<Vec<edge_geom::ExPolygon>>, _>>()?;
+            if kind == edge_3mf::SupportPaint::Blocker {
+                for (layer, areas) in annotations.painted_blockers.iter_mut().zip(&laid) {
+                    layer.extend(areas.iter().cloned());
+                }
+            }
             for ((layer, over), areas) in into.iter_mut().zip(over).zip(laid) {
                 over.extend(areas.iter().cloned());
                 layer.extend(areas);
+            }
+        }
+        for (corners, mark, part) in &object.support_marks {
+            let mark = match mark {
+                edge_3mf::SupportMark::Fin => edge_support::Mark::Fin,
+                edge_3mf::SupportMark::Anchor => edge_support::Mark::Anchor,
+                edge_3mf::SupportMark::Stabilizer => edge_support::Mark::Stabilizer,
+            };
+            // Patches are one part's alone.
+            let of = (mark, *part);
+            if marked != Some(of) {
+                marked = Some(of);
+                annotations.painted.push((mark, Vec::new()));
+            }
+            if let Some((_, triangles)) = annotations.painted.last_mut() {
+                triangles.push(corners.map(|corner| corner.map(f64::from)));
             }
         }
     }
@@ -2939,6 +3102,7 @@ pub(crate) mod tests {
                 ranges,
                 support_paint: Vec::new(),
                 support_paint_cut: Vec::new(),
+                support_marks: Vec::new(),
                 layer_height_profile: None,
                 solid: cube(15.0),
             }],
@@ -2964,10 +3128,15 @@ pub(crate) mod tests {
     /// The same two cubes with nothing set for either: known by their places
     /// on the plate only.
     fn plain_two(cube: &dyn Fn(f32) -> Mesh, process: &str) -> Sliced {
+        plain_two_in([1, 1], cube, process)
+    }
+
+    /// The same, each in a filament of its own.
+    fn plain_two_in(filaments: [usize; 2], cube: &dyn Fn(f32) -> Mesh, process: &str) -> Sliced {
         let body = |x: f32, place: usize| edge_3mf::Body {
             solid: cube(x),
             negative: None,
-            filament: 1,
+            filament: filaments[place],
             given: true,
             of_object: None,
             part: None,
@@ -3016,6 +3185,53 @@ pub(crate) mod tests {
         };
         let job = crate::prepare(loaded, &chosen, &Overrides::default()).unwrap();
         crate::slice(job, &Unwatched).unwrap()
+    }
+
+    /// The reference counts the regions of each object by itself, so that a
+    /// part's shell is the same whatever its neighbour prints in: its own
+    /// walls bound it, not one set of walls about both. It shows where a top
+    /// has one wall alone (`only_one_wall_top`): on the U1 two shallow bowls
+    /// with three walls, one in each of two filaments, have 785.1 mm of solid
+    /// fill in the reference as in one filament; here it was 715.3.
+    #[test]
+    fn a_neighbour_in_another_filament_leaves_a_parts_shell_as_it_is() {
+        let mound = |x: f32| {
+            let steps = (0..10).map(|step| {
+                let (inset, low) = (1.3 * step as f32, 0.2 * step as f32);
+                let far = 30.0 - inset;
+                let low = if step == 0 { 0.0 } else { 1.0 + low };
+                primitives::cuboid(
+                    [3.0 * x + inset, inset, low],
+                    [3.0 * x + far, far, 1.2 + 0.2 * step as f32],
+                )
+            });
+            Mesh::from_triangle_soup(steps.flatten().collect::<Vec<_>>())
+        };
+        let process = r#"{"filament_diameter": ["1.75", "1.75"], "wall_loops": "3",
+            "only_one_wall_top": "1", "top_shell_layers": "4", "bottom_shell_layers": "2", "enable_prime_tower": "0",
+            "ensure_vertical_shell_thickness": "ensure_all", "sparse_infill_density": "15%",
+            "layer_height": "0.2", "initial_layer_print_height": "0.2", "skirt_loops": "0"}"#;
+        // How long the fill of each kind is over the whole plate.
+        let fill = |filaments: [usize; 2]| -> std::collections::BTreeMap<String, f64> {
+            let sliced = plain_two_in(filaments, &mound, process);
+            let mut long = std::collections::BTreeMap::new();
+            for path in sliced.fills_by.iter().flatten().flatten() {
+                *long.entry(format!("{:?}", path.role)).or_default() += path.length_mm();
+            }
+            long
+        };
+        let (alone, beside) = (fill([1, 1]), fill([1, 2]));
+        assert!(alone.len() > 2, "{alone:?}");
+        assert_eq!(
+            alone.keys().collect::<Vec<_>>(),
+            beside.keys().collect::<Vec<_>>()
+        );
+        for (role, long) in &alone {
+            assert!(
+                (beside[role] - long).abs() < 1e-3 * long,
+                "{role}: {alone:?} {beside:?}"
+            );
+        }
     }
 
     /// The walls of the layer `index` that lie in x from `low` to `high`.
@@ -3698,6 +3914,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// What hangs over is judged by how thick the layer below is, not by the
+    /// plate's layer height (SupportOverhangDetect.cpp, `lower_layer->height`):
+    /// a slope the threshold angle lets stand has no supports in a range of
+    /// thicker layers, and a flatter one is held up in one of thinner layers.
+    #[test]
+    fn supports_go_by_the_layers_as_thick_as_they_are() {
+        // How many lines of support a slope of `run` mm out for each up has,
+        // the threshold being 30 degrees and one: 1.66.
+        let held = |run: f32, thick: &str, kind: &str| -> usize {
+            let slope = |x: f32| {
+                let out = 4.0 + 3.0 * run;
+                let side = [[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [out, 5.0], [0.0, 5.0]];
+                let at = |corner: usize, y: f32| [x + side[corner][0], y, side[corner][1]];
+                let mut soup = Vec::new();
+                for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)] {
+                    soup.push([at(a, 0.0), at(b, 0.0), at(b, 10.0)]);
+                    soup.push([at(a, 0.0), at(b, 10.0), at(a, 10.0)]);
+                }
+                for (a, b) in [(0, 1), (1, 2), (2, 3)] {
+                    soup.push([at(4, 0.0), at(b, 0.0), at(a, 0.0)]);
+                    soup.push([at(4, 10.0), at(a, 10.0), at(b, 10.0)]);
+                }
+                Mesh::from_triangle_soup(soup)
+            };
+            let range = edge_3mf::LayerRange {
+                min_z: 0.0,
+                max_z: 10.0,
+                settings: vec![("layer_height".into(), thick.into())],
+            };
+            let plate = format!(
+                r#"{{"enable_support": "1", {kind}, "layer_height": "0.2",
+                    "support_threshold_angle": "30", "support_remove_small_overhang": "0"}}"#
+            );
+            let sliced = two_of(&slope, &[], &[], Vec::new(), vec![range], &plate);
+            supports_within(&sliced, 13.0, 30.0)
+        };
+        for kind in [
+            r#""support_type": "normal(auto)""#,
+            r#""support_type": "tree(auto)", "support_style": "tree_slim""#,
+        ] {
+            assert_eq!(held(1.43, "0.28", kind), 0, "{kind}");
+            assert_eq!(held(1.43, "0.2", kind), 0, "{kind}");
+            assert!(held(1.88, "0.2", kind) > 0, "{kind}");
+            assert!(held(1.88, "0.12", kind) > 0, "{kind}");
+        }
+    }
+
     #[test]
     fn supports_are_each_objects_own() {
         let sliced = |object: &[(&str, &str)], process: &str| {
@@ -4303,6 +4566,7 @@ pub(crate) mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             support_paint_cut: Vec::new(),
+            support_marks: Vec::new(),
             layer_height_profile: profile,
             solid: Mesh::default(),
         };
@@ -4364,6 +4628,38 @@ pub(crate) mod tests {
         for slot in 0..2 {
             assert_eq!(sliced.walls_by[slot][20].loops.len(), 2);
         }
+    }
+
+    #[test]
+    fn an_object_has_an_extra_wall_on_every_second_layer_for_itself() {
+        // The reference leaves the setting out of what it compares two
+        // regions' walls by, which only regions of one object are.
+        let extra = [("alternate_extra_wall", "1")];
+        let sliced = two_cubes(&extra, &[], Vec::new(), Vec::new(), "{}");
+        let loops = |slot: usize, index: usize| sliced.walls_by[slot][index].loops.len();
+        assert_eq!([loops(0, 20), loops(1, 20)], [2, 2]);
+        assert_eq!([loops(0, 21), loops(1, 21)], [2, 3]);
+    }
+
+    #[test]
+    fn a_height_range_has_walls_of_its_own() {
+        // Its region and the rest of the object's are never on one layer, so
+        // that neither lays the other's walls.
+        let range = edge_3mf::LayerRange {
+            min_z: 2.0,
+            max_z: 7.0,
+            settings: vec![("alternate_extra_wall".into(), "1".into())],
+        };
+        let sliced = two_cubes(&[], &[], Vec::new(), vec![range], "{}");
+        let loops = |index: usize| -> Vec<usize> {
+            (sliced.walls_by.iter())
+                .map(|layers| layers[index].loops.len())
+                .collect()
+        };
+        // Both cubes under it, and one beside it.
+        assert_eq!(loops(5), [4, 0]);
+        assert_eq!([loops(20), loops(21)], [[2, 2], [2, 3]]);
+        assert_eq!(loops(45), [4, 0]);
     }
 
     #[test]
@@ -5162,6 +5458,178 @@ pub(crate) mod tests {
         );
     }
 
+    /// A height range takes all of its object on its layers. Cut out by
+    /// the object's outline sliced anew, whose points are not thinned out
+    /// as the layer's are, it left slivers in the object's own filament
+    /// along what curves inwards, which `xy_contour_compensation`
+    /// grew and `detect_thin_wall` laid as walls, with a change of
+    /// filament on every layer.
+    #[test]
+    fn a_height_range_leaves_nothing_of_its_layers_behind() {
+        let notched = |x: f32| {
+            let mut outline = vec![[x, 10.0], [x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0]];
+            outline.extend((0..=250u8).map(|at| {
+                let (sin, cos) = (f32::from(at) * std::f32::consts::PI / 250.0).sin_cos();
+                [x + 5.0 + 4.0 * cos, 10.0 - 4.0 * sin]
+            }));
+            primitives::prism(&[(outline, Vec::new())], 0.0, 3.0).unwrap()
+        };
+        let range = edge_3mf::LayerRange {
+            min_z: 1.0,
+            max_z: 9.0,
+            settings: vec![("extruder".into(), "3".into())],
+        };
+        let plate = r#"{"filament_diameter": ["1.75", "1.75", "1.75"],
+            "xy_contour_compensation": "0.1", "detect_thin_wall": "1"}"#;
+        let sliced = two_of(&notched, &[], &[], Vec::new(), vec![range], plate);
+        assert_eq!(sliced.used, [1, 3]);
+        for (slot, filament) in sliced.slots.iter().enumerate() {
+            for layer in 0..sliced.layers.len() {
+                let walls = &sliced.walls_by[slot][layer];
+                let far = (walls.loops.iter())
+                    .flat_map(|wall| &wall.polygon.points)
+                    .chain(walls.gap_fill.iter().flat_map(|line| &line.points))
+                    .any(|point| edge_geom::unscaled(point.x) > 12.5);
+                let above = sliced.top_of(layer) > 1.1;
+                assert!(!far || (*filament == 3) == above, "{filament} on {layer}");
+            }
+        }
+    }
+
+    /// A layer whose middle is the lower edge of a height range lies below
+    /// it where the middle is a hair less as a float, as the reference has it.
+    #[test]
+    fn a_layer_cut_at_the_edge_of_a_range_goes_by_the_middle_as_a_float() {
+        let range = edge_3mf::LayerRange {
+            min_z: 4.16,
+            max_z: 5.76,
+            settings: vec![("extruder".into(), "3".into())],
+        };
+        let plate = r#"{"filament_diameter": ["1.75", "1.75", "1.75"],
+            "layer_height": "0.08", "initial_layer_print_height": "0.2"}"#;
+        let sliced = two_cubes(&[], &[], Vec::new(), vec![range], plate);
+        let tops: Vec<f64> = (0..sliced.layers.len())
+            .filter(|&layer| {
+                let slot = sliced.slots.iter().position(|slot| *slot == 3).unwrap();
+                !sliced.walls_by[slot][layer].loops.is_empty()
+            })
+            .map(|layer| sliced.top_of(layer))
+            .collect();
+        assert!((tops[0] - 4.28).abs() < 1e-6, "{tops:?}");
+        assert!((tops.last().unwrap() - 5.72).abs() < 1e-6, "{tops:?}");
+    }
+
+    /// Only an object of several regions has one set of walls thought round
+    /// it when its shells are made. A cube of one region, whose every other
+    /// layer has a wall more, keeps the solid ring where that wall is not,
+    /// though the cube beside it, in the same settings, has a modifier.
+    #[test]
+    fn a_modifier_of_one_object_leaves_the_shells_of_another_alone() {
+        let plate = r#"{"wall_loops": "2", "alternate_extra_wall": "1",
+            "sparse_infill_density": "15%", "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let solid = |extra: Vec<OwnVolume>| -> f64 {
+            let sliced = two_cubes(&[], &[], extra, Vec::new(), plate);
+            (sliced.fills_by.iter())
+                .flat_map(|fills| &fills[24])
+                .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                .flat_map(|path| path.points.windows(2))
+                .filter(|ends| edge_geom::unscaled(ends[0].x) < 12.5)
+                .map(|ends| (ends[1].x - ends[0].x).abs() + (ends[1].y - ends[0].y).abs())
+                .map(edge_geom::unscaled)
+                .sum()
+        };
+        let fuzzy = modifier(
+            [14.0, -1.0, 4.0],
+            [27.0, 11.0, 8.0],
+            &[("fuzzy_skin", "external")],
+        );
+        let (alone, beside) = (solid(Vec::new()), solid(vec![fuzzy]));
+        assert!(alone > 20.0, "{alone}");
+        assert!((alone - beside).abs() < 1e-3, "{alone} {beside}");
+    }
+
+    /// The one set of walls round an object in two filaments goes round its
+    /// first layers as modelled, so that what they were shrunk by against
+    /// elephant foot is not a step to be closed above them. One in a single
+    /// filament has the walls that are there, and its step is closed, in the
+    /// reference too (PrintObject.cpp `discover_vertical_shells`).
+    #[test]
+    fn no_solid_ring_over_the_layers_shrunk_against_elephant_foot() {
+        let plate = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "bottom_shell_layers": "3", "bottom_shell_thickness": "0",
+            "elefant_foot_compensation": "0.6", "elefant_foot_compensation_layers": "3",
+            "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        // Of the second cube, which the range is for.
+        let solid = |ranges: Vec<edge_3mf::LayerRange>| -> Vec<usize> {
+            let sliced = two_cubes(&[], &[], Vec::new(), ranges, plate);
+            (3..10)
+                .filter(|layer| {
+                    (sliced.fills_by.iter())
+                        .flat_map(|fills| &fills[*layer])
+                        .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                        .flat_map(|path| &path.points)
+                        .any(|point| edge_geom::unscaled(point.x) > 12.5)
+                })
+                .collect()
+        };
+        let upper = edge_3mf::LayerRange {
+            min_z: 5.0,
+            max_z: 8.0,
+            settings: vec![("extruder".into(), "2".into())],
+        };
+        assert_eq!(solid(vec![upper]), Vec::<usize>::new());
+        assert_eq!(solid(Vec::new()), [3]);
+    }
+
+    /// Fuzzy skin painted on makes a region of its own of what it is on, in
+    /// the same filament too, and the object has the one set of walls round
+    /// it (PrintApply.cpp `fuzzy_skin_painted_regions`). Its neighbour in
+    /// the same settings has not.
+    #[test]
+    fn fuzzy_skin_painted_on_counts_as_a_region_of_its_own() {
+        let plate = r#"{"wall_loops": "2", "sparse_infill_density": "15%",
+            "bottom_shell_layers": "3", "bottom_shell_thickness": "0",
+            "elefant_foot_compensation": "0.6", "elefant_foot_compensation_layers": "3",
+            "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let cube = |x: f32| {
+            Mesh::from_triangle_soup(primitives::cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
+        };
+        // Whether the layer above the shrunk ones has solid fill, in the
+        // first cube and in the second.
+        let solid = |fuzzy: bool| -> [bool; 2] {
+            let mut loaded = loaded_two(&cube, &[], &[], Vec::new(), Vec::new());
+            for (at, body) in loaded.bodies.iter_mut().enumerate() {
+                body.object = Some(at);
+            }
+            if fuzzy {
+                let side = [[25.0, 0.0, 4.0], [25.0, 10.0, 4.0], [25.0, 5.0, 9.0]];
+                loaded.fuzzy_painted.push(edge_3mf::Painted {
+                    name: "cube".into(),
+                    object: Some(1),
+                    negative: None,
+                    facets: vec![edge_3mf::Facet {
+                        corners: side,
+                        filament: 1,
+                    }],
+                    parts: vec![cube(15.0)],
+                    painted_parts: Vec::new(),
+                    part_cuts: Vec::new(),
+                    negative_cut: None,
+                });
+            }
+            let sliced = laid(loaded, plate);
+            [false, true].map(|second| {
+                (sliced.fills_by.iter())
+                    .flat_map(|fills| &fills[3])
+                    .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                    .flat_map(|path| &path.points)
+                    .any(|point| (edge_geom::unscaled(point.x) > 12.5) == second)
+            })
+        };
+        assert_eq!(solid(false), [true, true]);
+        assert_eq!(solid(true), [true, false]);
+    }
+
     /// An enforcer is each object's own and is not cut to its part: tree
     /// supports set their tips from the corners of what hangs over in it,
     /// and cutting it twice makes other corners.
@@ -5193,8 +5661,15 @@ pub(crate) mod tests {
             ..loaded.own[0].clone()
         });
         let making = edge_slice::Making::from(edge_geom::scaled(0.049));
-        let found =
-            support_annotations(&loaded.own, &[0, 1], &loaded.bodies, &[0.5, 1.0], making).unwrap();
+        let found = support_annotations(
+            &loaded.own,
+            &[0, 1],
+            &loaded.bodies,
+            &[0.5, 1.0],
+            making,
+            false,
+        )
+        .unwrap();
         let area = |of: &[edge_geom::ExPolygon]| {
             of.iter().map(edge_geom::ExPolygon::area_mm2).sum::<f64>()
         };
@@ -5218,6 +5693,7 @@ pub(crate) mod tests {
             ranges: Vec::new(),
             support_paint: vec![(triangle, kind)],
             support_paint_cut: Vec::new(),
+            support_marks: Vec::new(),
             layer_height_profile: None,
             solid: Mesh::default(),
         };
@@ -5347,7 +5823,7 @@ pub(crate) mod tests {
         let thin = regions.key(&plate, 5, &BTreeMap::new());
         assert_eq!(density(&regions, thin).as_deref(), Some("15%"));
         assert_eq!((regions.mix(mixed), regions.mix(thin)), (Some(4), Some(5)));
-        let painted = regions.painted(1, &plate, 4, false);
+        let painted = regions.painted(1, &plate, 4, false, None);
         assert_eq!(density(&regions, painted).as_deref(), Some("20%"));
     }
 

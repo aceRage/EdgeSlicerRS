@@ -39,7 +39,7 @@ const AutoSlice = (() => {
     }
     const plate = plateKey();
     if (project.sliced || !sliceable(project).some((held) => held === plate && !heldBack(held))) return;
-    attempt(() => slice(false));
+    attempt(() => slice(false, true));
   }
 
   return { look };

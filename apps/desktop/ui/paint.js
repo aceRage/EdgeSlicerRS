@@ -50,16 +50,29 @@
   const THRESHOLD_ANGLE = { min: 0, max: 90, step: 1 };
   const THRESHOLD_OVERLAP = { min: 0, max: 100, step: 1 };
   // TriangleSelectorGUI::enforcers_color, blockers_color; GLVolume::NEUTRAL_COLOR;
-  // the stabilizer points' (GLGizmoFdmSupports.cpp STABILIZER_POINT_COLOR).
+  // the stabilizer points', the fin spots' and the anchor points'
+  // (GLGizmoFdmSupports.cpp STABILIZER_POINT_COLOR and the two after it).
   const ENFORCER = [0.5, 1, 0.5, 1];
   const BLOCKER = [1, 0.5, 0.5, 1];
   const STABILIZER = [0.62, 0.36, 0.9, 1];
+  const FIN = [0.1, 0.7, 0.66, 1];
+  const ANCHOR = [0.95, 0.55, 0.1, 1];
   const NEUTRAL = [0.8, 0.8, 0.8, 1];
   // GLGizmoPainterBase.hpp: the sphere cursor, held with the left button,
   // the right, or not held.
   const CURSOR = { left: [0, 0, 1, 0.25], right: [1, 0, 0, 0.25], hover: [0, 0, 0, 0.25] };
   // The mark the session gives a piece a fill has marked (paint.rs MARKED).
   const MARKED = 128;
+
+  // What the support tool's brushes paint in place of supports, by the
+  // state it is kept as: the right button erases then
+  // (GLGizmoFdmSupports.hpp `get_left_button_state_type` and what follows).
+  const SPOTS = {
+    4: {
+      name: t('Paint fin spots'), colour: FIN,
+      title: t("Paint spots on a side of the part where a support fin must stand. Left mouse button paints, right mouse button erases. Used when the object's support fins are Auto (on top of the automatic ones) or Painted (only these)."),
+    },
+  };
 
   const ICON = {
     circle: 'M8,1.5a6.5,6.5,0,1,0,0.01,0Z',
@@ -85,7 +98,7 @@
       keys: { c: 'circle', s: 'sphere', f: 'fill', g: 'gap' },
       left: 1, right: 2,
       // GLGizmoFdmSupports.cpp writes these without `_L`.
-      step: (erase, right) => (erase ? 'Unselect all' : right ? 'Block supports' : 'Enforce supports'),
+      step: (erase, right, _, spots) => (erase ? 'Unselect all' : spots ? (right ? t('Erase painting') : SPOTS[spots].name) : right ? 'Block supports' : 'Enforce supports'),
       rows: [[t('Left mouse button'), t('Enforce supports')], [t('Right mouse button'), t('Block supports')], [t('Shift+') + t('Left mouse button'), t('Erase')], [t('Ctrl+') + t('Mouse wheel'), t('Pen size')], [t('Alt+') + t('Mouse wheel'), t('Section view')]],
     },
     seam: {
@@ -168,7 +181,7 @@
       if (!this.kept[kind]) {
         this.kept[kind] = {
           tool: KINDS[kind].tools[0], radius: RADIUS.start, height: HEIGHT.start, angle: ANGLE.start, gap: GAP.start,
-          edge: true, overhangs: false, threshold: 30, overlap: 50, highlight: true, vertical: false, horizontal: false, filament: 1, clip: 0, clipNormal: null,
+          edge: true, overhangs: false, spots: 0, threshold: 30, overlap: 50, highlight: true, vertical: false, horizontal: false, filament: 1, clip: 0, clipNormal: null,
         };
       }
       return this.kept[kind];
@@ -433,7 +446,7 @@
       const filament = (n) => [...GL.Scene.filamentColour(project.colours, Math.max(n, 1)), 1];
       const of = (state) => {
         if (open.kind === 'color') return filament(state);
-        return [NEUTRAL, ENFORCER, BLOCKER, STABILIZER][state] || NEUTRAL;
+        return [NEUTRAL, ENFORCER, BLOCKER, STABILIZER, FIN, ANCHOR][state] || NEUTRAL;
       };
       // TriangleSelectorGUI::get_seed_fill_color: 1.25 times as light.
       const lighter = (colour) => [...colour.slice(0, 3).map((c) => Math.min(c * 1.25, 1)), 1];
@@ -598,13 +611,13 @@
         if (right) return false;
         state = s.filament;
       } else {
-        state = right ? kind.right : kind.left;
+        state = s.spots ? (right ? 0 : s.spots) : right ? kind.right : kind.left;
       }
       if (state === null) return false;
       // Over the object: its triangles drawn alone for the pixel under the
       // pointer, the section view's cut taken away.
       if (!this.over(x, y)) return false;
-      this.stroke = { state, right, name: kind.step(erase, right, s.filament), from: [x, y], first: [x, y], painted: false };
+      this.stroke = { state, right, name: kind.step(erase, right, s.filament, s.spots), from: [x, y], first: [x, y], painted: false };
       this.placeCursor();
       if (s.tool === 'spread') { this.spread(this.stroke, x, y); return true; }
       if (s.tool === 'airbrush') { if (this.filling()) this.pressFill(this.stroke, x, y); else this.spray(this.stroke, x, y); return true; }
@@ -1088,6 +1101,13 @@
       rows.push(el('div', { className: 'paint-row' }, el('span', { className: 'edit-label', textContent: kind.shape }), tools));
       if (open.kind === 'supports') {
         rows.push(check(t('On overhangs only'), 'overhangs', null, fmt(t('Allows painting only on facets selected by: "%1%"'), t('Threshold Angle'))));
+        // One at a time.
+        for (const [state, spots] of Object.entries(SPOTS)) {
+          const box = el('input', { type: 'checkbox', checked: s.spots === Number(state) });
+          box.setAttribute('aria-label', spots.name);
+          box.addEventListener('change', () => { s.spots = box.checked ? Number(state) : 0; this.panel(); });
+          rows.push(el('label', { className: 'edit-check', title: spots.title }, box, ` ${spots.name}`));
+        }
       }
       if (s.tool === 'circle' || s.tool === 'sphere') {
         rows.push(field(kind.size, RADIUS, 'radius', 'mm'));
@@ -1151,7 +1171,7 @@
       if (open.kind === 'seam') rows.push(this.autoSection(field, check));
       // What the buttons and keys do (`show_tooltip_information`).
       const help = el('div', { className: 'paint-help' });
-      for (const [keys, what] of { spread: SPREAD_ROWS, airbrush: this.filling() ? AIR_ROWS.filter((row, at) => at > 1) : AIR_ROWS }[s.tool] || kind.rows) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
+      for (const [keys, what] of { spread: SPREAD_ROWS, airbrush: this.filling() ? AIR_ROWS.filter((row, at) => at > 1) : AIR_ROWS }[s.tool] || (s.spots ? [[t('Left mouse button'), SPOTS[s.spots].name], [t('Right mouse button'), t('Erase')], ...kind.rows.slice(2)] : kind.rows)) help.append(el('span', { className: 'paint-key', textContent: keys }), el('span', { textContent: what }));
       rows.push(help);
       const foot = el('div', { className: 'paint-foot' });
       if (s.tool === 'gap') {
@@ -1536,7 +1556,7 @@
       const s = this.settings(open.kind);
       const r = this.stage.renderer;
       if (s.tool === 'sphere' && this.hit) {
-        const colour = this.stroke ? (this.stroke.state === 0 ? CURSOR.hover : this.stroke.right ? CURSOR.right : CURSOR.left) : CURSOR.hover;
+        const colour = this.stroke ? (this.stroke.state === 0 ? CURSOR.hover : this.stroke.right ? CURSOR.right : s.spots ? [...SPOTS[s.spots].colour.slice(0, 3), 0.25] : CURSOR.left) : CURSOR.hover;
         r.blend(true);
         r.drawMesh(this.sphere(), frame, M.chain(M.translation(...this.hit.point), M.scaling(s.radius, s.radius, s.radius)), { tint: colour });
         r.blend(false);

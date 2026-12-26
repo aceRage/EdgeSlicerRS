@@ -38,6 +38,7 @@ function askThree({ title, text, answers, ticks = null }) {
 // save dialog says. True once it is saved; false when the person changed
 // their mind.
 async function saveProject(id = activeId(), saveAs = false) {
+  if (state.listing.projects.some((project) => project.id === id && project.preview_only)) return false;
   if (!(await window.EdgeGL.svger.beforeSaving(id))) return false;
   const args = { project: id };
   if (saveAs) {

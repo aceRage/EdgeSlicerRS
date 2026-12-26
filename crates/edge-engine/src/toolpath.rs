@@ -207,6 +207,9 @@ pub struct Toolpath {
     /// line of the move that made it. Empty for one that was not read
     /// from a file.
     pub lines: Vec<u32>,
+    /// The filament each move lays, in mm of it; 0 for a move that lays
+    /// none. Empty for a toolpath that was not read from a file.
+    pub laid: Vec<f32>,
     pub fed: Fed,
 }
 
@@ -331,6 +334,7 @@ impl Reader {
             turn: 0.0,
         });
         self.out.lines.push(self.line);
+        self.out.laid.push(0.0);
     }
 
     fn comment(&mut self, text: &str) {
@@ -515,6 +519,11 @@ impl Reader {
             _ => (0.0, 0.0),
         };
         self.push(kind, to, width, height);
+        if kind == MoveKind::Extrude
+            && let Some(laid) = self.out.laid.last_mut()
+        {
+            *laid = e as f32;
+        }
         self.at = to;
     }
 

@@ -1244,6 +1244,7 @@ dependencies = [
  "edge-gcode",
  "edge-geom",
  "edge-group",
+ "edge-head",
  "edge-infill",
  "edge-measure",
  "edge-medial",
@@ -1311,6 +1312,14 @@ version = "0.0.0"
 [[package]]
 name = "edge-group"
 version = "0.0.0"
+
+[[package]]
+name = "edge-head"
+version = "0.0.0"
+dependencies = [
+ "edge-config",
+ "serde_json",
+]
 
 [[package]]
 name = "edge-infill"

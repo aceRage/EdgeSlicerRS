@@ -16,6 +16,7 @@ mod bambu_mixes;
 mod bambu_tower;
 mod bed_marks;
 mod bed_slabs;
+mod beside;
 mod brick;
 mod brim_ground;
 mod brim_groups;
@@ -25,6 +26,7 @@ mod by_flow;
 mod by_object;
 pub mod calib;
 mod clock;
+pub mod compare;
 mod conflicts;
 mod connected;
 mod contour;
@@ -34,6 +36,7 @@ pub mod drawn;
 mod empty_layers;
 mod excluded;
 pub mod export;
+mod far_apart;
 mod features;
 pub mod flexi;
 pub mod flush;
@@ -45,6 +48,7 @@ mod grouping;
 mod heatless_bed;
 mod held;
 mod holes;
+mod hollow;
 mod idle_modifiers;
 mod interface_temperature;
 mod interlocking;
@@ -54,6 +58,7 @@ mod layer_codes;
 mod layer_heights;
 mod layering;
 mod load;
+pub mod mass;
 mod missing_filaments;
 mod mixed;
 mod open_outlines;
@@ -67,10 +72,12 @@ mod nozzle_edits;
 mod nozzle_features;
 mod nozzle_process;
 mod nozzle_set;
+mod nozzle_values;
 mod object_towers;
 mod octrees;
 mod order;
 pub mod orient;
+mod overhangs;
 mod owners;
 mod pace;
 mod paint;
@@ -114,7 +121,9 @@ pub mod tac;
 mod tac_data;
 mod tool_space;
 mod toolpath;
+pub mod tops;
 mod unfollowed;
+mod unknown_names;
 mod warnings;
 
 use std::{error::Error, fmt};
@@ -122,8 +131,10 @@ use std::{error::Error, fmt};
 pub use amf::is_amf;
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use bed_marks::{BedMarks, bed_marks};
+pub use beside::{BesideNotice, Reached};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
+pub use edge_3mf::plate_gcodes;
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, InsidePreset, InsideUnread,
@@ -142,10 +153,14 @@ pub use edge_mesh::boolean::Op as BooleanOp;
 pub use edge_mesh::covering::Covering;
 /// Painting a mesh's triangles, and finding which one a line of sight
 /// meets, for the painting tools of whoever shows a model.
-pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify};
+pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify, touching};
 pub use edge_slice::layering::EditAction;
 pub use edge_support::Hanging;
+/// Making what stands beside an object geometry of the model
+/// ([`Model::bake`]): how, and what comes of it.
+pub use edge_support::{BAKED_GAP, BAKED_WEB_INTO, BAKED_WIDE, Bake, Baking, Beside, RIB_GAP};
 pub use empty_layers::EmptyLayers;
+pub use far_apart::{FarApart, far_apart};
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use gcode_pictures::{Drawing, PictureFormat, PictureWanted, pictures_wanted, with_pictures};
 pub use gltf::is_gltf;
@@ -166,10 +181,11 @@ pub use model::image_fill::{
 };
 pub use model::import_mode::MadeFit;
 pub use model::measure;
+pub use model::printed::settings_in;
 pub use model::sculpted;
 pub use model::textured;
 pub use model::{
-    ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
+    ArrangeOptions, ArrangeScope, Arranged, BakedInto, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutStanding, CutThickness,
     DrawnCut, EAR_RADIUS, FILL_CAP, FIRST_LATER_LAYER, FaceHit, FillLayout, FillOptions, FillPlan,
@@ -191,6 +207,7 @@ pub use nozzle_process::{
 };
 pub use object_towers::{OwnTower, Trouble};
 pub use open_outlines::OpenOutlines;
+pub use overhangs::{Overhangs, Overlay, Places};
 pub use pace::{Accelerated, Made, Pace, Spent, pace};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
