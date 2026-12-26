@@ -1194,6 +1194,8 @@ function showPresetHead() {
   $('preset-title').textContent = filament ? fmt(t('Filament %d'), book.filament) : t('Printer');
   const name = answer.name || (filament ? 'The project names no filament preset.' : 'The project names no printer.');
   $('preset-name').textContent = answer.source === 'project' ? `${name} (the project's own settings)` : name;
+  // On a High Flow nozzle the values are the preset's for that flow.
+  if (answer.reads) $('preset-name').prepend(`${answer.reads} · `);
   $('preset-name').title = $('preset-name').textContent;
   const colours = (state.project && state.project.colours) || [];
   const count = filament ? answer.filaments : 0;

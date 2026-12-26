@@ -1283,14 +1283,27 @@ fn names(book: Book, extruders: usize) -> Vec<(String, &'static str)> {
     found
 }
 
+/// What says which of a filament's values, Standard's or High Flow's, it
+/// prints with.
+const FLOWS_OF_NOZZLES: [&str; 2] = ["nozzle_volume_type", "filament_volume_type"];
+
 /// Each option's value with nothing set by hand: the preset's, or the
 /// project's own, or the reference's default. A filament's of that
-/// filament, an extruder's of that extruder.
+/// filament, for the flow of the nozzle it prints from
+/// ([`FLOWS_OF_NOZZLES`]); an extruder's of that extruder.
 fn preset_values(asked: Asked, choices: &Choices, basis: &Basis) -> BTreeMap<String, String> {
-    let unset = Overrides {
+    let mut unset = Overrides {
         bed_type: choices.bed_type.clone(),
         ..Overrides::default()
     };
+    if asked.book == Book::Filament {
+        let set = overrides(choices, basis).settings;
+        for key in FLOWS_OF_NOZZLES {
+            if let Some(value) = set.get(key) {
+                unset.settings.insert(key, value.clone());
+            }
+        }
+    }
     let settled = edge_engine::settled(&basis.chosen, &unset, basis.project.as_deref()).ok();
     values_in(asked, settled.as_ref())
 }
@@ -1645,6 +1658,10 @@ fn worked_out(
         (Book::Filament, false) => named("filament_settings_id")
             .and_then(|names| names.get(asked.filament).or(names.last()).cloned()),
     };
+    let high = (settled.texts("filament_volume_type"))
+        .and_then(|flows| flows.get(asked.filament))
+        .is_some_and(|flow| flow.trim() == "high_flow");
+    let reads = (asked.book == Book::Filament && high).then(|| tr(flows::Flow::High.label()));
     let mut answer = json!({
         "project": id,
         "kind": asked.book.name(),
@@ -1655,6 +1672,8 @@ fn worked_out(
         "hidden": hidden,
         "off": off,
         "unread": unread,
+        // The flow a filament's values are for, where it is not Standard.
+        "reads": reads,
         "notes": notes,
         "refused": followed.refused,
         "counts": counts,
