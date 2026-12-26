@@ -36,6 +36,17 @@ pub(crate) fn goes_on(layer: &Layer<'_>, next: &Layer<'_>) -> bool {
         && next.support.is_empty()
 }
 
+/// Whether walls of `layer` that are no loops lie in none of its islands, as
+/// where a picture has cut the outer walls of all of them into lines: which
+/// belong together, and before what fill they go, its outline tells.
+pub(crate) fn walls_are_loose(layer: &Layer<'_>, homes: &[usize]) -> bool {
+    !layer.outline.is_empty()
+        && (layer.paths.iter().zip(homes)).any(|(path, home)| {
+            *home == layer.islands.len()
+                && matches!(path.role, Role::ExternalPerimeter | Role::Perimeter)
+        })
+}
+
 /// One region's entry, as [`Writer::regions_together`] takes it.
 pub(crate) struct Entry<'l> {
     pub layer: &'l Layer<'l>,
@@ -265,11 +276,18 @@ impl<'a> Writer<'a> {
                     .copied()
             }));
             let walls = remaining.remove(nearest);
-            walls.held = self.held(&layer.loops[walls.island.clone()], &walls.thin);
+            let loops = &layer.loops[walls.island.clone()];
+            walls.held = self.held(loops, &walls.thin);
             self.lines(&walls.over_air, layer.shelter)?;
             let held = walls.held.as_ref();
-            self.walls(layer, &walls.island, held, false, &mut walls.thin)?;
-            self.lines(&walls.thin, layer.shelter)?;
+            let Some([first, last]) = self.cut_walls(loops, &walls.thin) else {
+                self.walls(layer, &walls.island, held, false, &mut walls.thin)?;
+                self.lines(&walls.thin, layer.shelter)?;
+                continue;
+            };
+            self.lines(&first, layer.shelter)?;
+            self.walls(layer, &walls.island, held, false, &mut Vec::new())?;
+            self.lines(&last, layer.shelter)?;
         }
         Ok(())
     }
@@ -280,6 +298,7 @@ mod tests {
     #![allow(clippy::single_range_in_vec_init)]
     use edge_geom::Polygon;
 
+    use crate::WallOrder;
     use crate::tests::{basic, line, print, wall};
 
     use super::*;
@@ -326,7 +345,8 @@ mod tests {
         };
         let laid = |layers: &[Layer<'_>]| -> Vec<(char, bool)> {
             let (text, _) = print(layers, &basic());
-            let mut kind = ' ';
+            // The layer beneath ended with its fill.
+            let mut kind = 'f';
             let mut x = 0.0;
             let mut laid: Vec<(char, bool)> = Vec::new();
             for line in text.lines() {
@@ -364,5 +384,65 @@ mod tests {
             ..layer
         });
         assert_ne!(laid(&apart), by_island);
+    }
+
+    /// The walls a picture cuts into lines go down in the order asked for, with
+    /// the loops further in where they belong, and before the fill (GCode.cpp
+    /// `process_layer`: "so a layer printed inner-to-outer still is").
+    #[test]
+    fn walls_a_picture_cuts_keep_the_walls_order() {
+        let outline = [ExPolygon {
+            contour: wall(0.0, 0.0, 20.0, 0).polygon,
+            holes: Vec::new(),
+        }];
+        let deep = [wall(2.0, 2.0, 16.0, 2)];
+        // As the pieces come: after the fill, the outer wall's first.
+        let paths = [
+            line((4.0, 10.0), (16.0, 10.0), Role::SparseInfill),
+            line((0.5, 0.5), (19.5, 0.5), Role::ExternalPerimeter),
+            line((1.0, 1.0), (19.0, 1.0), Role::Perimeter),
+        ];
+        let layer = |z: f64| Layer {
+            z,
+            loops: &deep,
+            islands: &[0..1],
+            paths: &paths,
+            outline: &outline,
+            ..Layer::empty(z, 0.2)
+        };
+        // Loop, outer wall, inner wall and fill by where they run.
+        let laid = |order: WallOrder, infill_first: bool| -> String {
+            let mut settings = basic();
+            settings.wall_order = order;
+            settings.infill_first = infill_first;
+            let (text, _) = print(&[layer(0.2), layer(0.4)], &settings);
+            let mut kinds = String::new();
+            // The layer beneath ended with its fill.
+            let mut kind = 'f';
+            for line in text.split(";LAYER_CHANGE").nth(2).unwrap().lines() {
+                match line.strip_prefix(";TYPE:") {
+                    Some("Outer wall") => kind = 'o',
+                    Some("Inner wall") => kind = 'i',
+                    Some(_) => kind = 'f',
+                    None => {}
+                }
+                if !(line.starts_with("G1 X") && line.contains(" E")) || line.contains(" E-") {
+                    continue;
+                }
+                // The loop is 1 mm further in than the inner wall's piece.
+                let laid = match kind {
+                    'i' if !line.contains(" Y1.000") => 'l',
+                    kind => kind,
+                };
+                if !kinds.ends_with(laid) {
+                    kinds.push(laid);
+                }
+            }
+            kinds
+        };
+        assert_eq!(laid(WallOrder::InnerOuter, false), "liof");
+        assert_eq!(laid(WallOrder::OuterInner, false), "oilf");
+        assert_eq!(laid(WallOrder::InnerOuterInner, false), "loif");
+        assert_eq!(laid(WallOrder::InnerOuter, true), "flio");
     }
 }

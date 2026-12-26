@@ -1195,7 +1195,9 @@ Working:
   from where its seam would be, the first wall inside backs the outer one, and
   what the picture leaves bare is in the part's own filament. The pieces count
   as lines of their filaments from there on: the order of tools, the prime
-  tower, flushing, amounts and time follow. A picture is a PNG file of 8 bits
+  tower, flushing, amounts and time follow. In each filament they go down as
+  `wall_sequence` has the walls, and before the fill (the reference means to,
+  but takes the nearest piece first). A picture is a PNG file of 8 bits
   a channel, at most 64 MB and 50 million pixels; what is wrong with one is
   said in a note and the part printed without. Not as the reference: a line
   keeps to the picture however often it changes (there each run is measured
