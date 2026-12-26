@@ -54,6 +54,7 @@ mod shaping;
 mod svg;
 mod texture;
 mod ticks;
+mod touching;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -96,6 +97,8 @@ pub struct Session {
     compared: Mutex<compare::Store>,
     /// What the objects weigh, as it was last summed.
     masses: Mutex<masses::Store>,
+    /// The trees of the meshes last looked at for where they meet.
+    touching: Mutex<touching::Store>,
     /// The painting tool that is open, and what it keeps of each mesh.
     paint: paint::Cache,
     /// "Cut"'s curved previews: the copy's parts made ready for them, the
@@ -1291,6 +1294,7 @@ impl Session {
             scene: scene::Cache::default(),
             compared: Mutex::default(),
             masses: Mutex::default(),
+            touching: Mutex::default(),
             paint: paint::Cache::default(),
             cut_preview: Mutex::default(),
             fonts: Mutex::default(),
@@ -1363,6 +1367,7 @@ impl Session {
         let answer = i18n::with(language, || match name {
             name if scene::BYTES.contains(&name) => self.scene_bytes(name, args),
             name if compare::BYTES.contains(&name) => self.compare_bytes(name, args),
+            name if touching::BYTES.contains(&name) => self.touching_bytes(name, args),
             name if paint::BYTES.contains(&name) => self.paint_bytes(name, args),
             name if edit::BYTES.contains(&name) => self.edit_bytes(name, args),
             name if mesh::BYTES.contains(&name) => self.mesh_bytes(name, args),
@@ -1657,7 +1662,10 @@ impl Session {
             name if compare::JSON.contains(&name) => self.compare_json(name, args),
             name if masses::JSON.contains(&name) => self.masses_call(name, args),
             name if paint::JSON.contains(&name) => self.paint_json(name, args),
-            name if scene::BYTES.contains(&name) || compare::BYTES.contains(&name) => {
+            name if scene::BYTES.contains(&name)
+                || compare::BYTES.contains(&name)
+                || touching::BYTES.contains(&name) =>
+            {
                 Err(format!("{name} answers in bytes, not in JSON"))
             }
             other => Err(format!("there is no call named {other}")),

@@ -169,7 +169,8 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   last slices, or files, against each other: settings, features, and each
   layer line by line. "Show Center of Mass" marks where each plate,
   object and piece balances, of the model and of the print as far as it
-  has got. "Slice plate" or "Slice all", or by itself a while after each
+  has got, and "Show Surface Collision" where the surfaces of two parts
+  touch or cross. "Slice plate" or "Slice all", or by itself a while after each
   change ("Auto slice after changes"); and the print button: "Export
   G-code file", which writes the file the command line writes, or
   "Print", which sends those same bytes to the printer ("Upload" or

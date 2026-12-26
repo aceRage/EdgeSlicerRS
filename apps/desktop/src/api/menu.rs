@@ -154,6 +154,7 @@ pub enum Check {
     Overhang,
     XRay,
     CenterOfMass,
+    SurfaceCollision,
 }
 
 /// One entry.
@@ -658,6 +659,13 @@ static VIEW: &[Node] = &[
         When::Plater,
     )
     .check(Check::CenterOfMass)),
+    I(item(
+        "view.surface_collision",
+        "Show Surface Collision",
+        "Show where the surfaces of two parts touch (blue) or cross into each other (red), like the outline drawn where an object meets the bed. Prepare only.",
+        When::Prepare,
+    )
+    .check(Check::SurfaceCollision)),
     Line,
     I(item(
         "view.compare",
@@ -1068,6 +1076,7 @@ pub struct PageState {
     pub overhang: bool,
     pub xray: bool,
     pub center_of_mass: bool,
+    pub surface_collision: bool,
 }
 
 impl PageState {
@@ -1093,6 +1102,7 @@ impl PageState {
             overhang: flag("overhang"),
             xray: flag("xray"),
             center_of_mass: flag("center_of_mass"),
+            surface_collision: flag("surface_collision"),
         }
     }
 }
@@ -1162,6 +1172,7 @@ fn checked(check: Check, page: &PageState) -> bool {
         Check::Overhang => page.overhang,
         Check::XRay => page.xray,
         Check::CenterOfMass => page.center_of_mass,
+        Check::SurfaceCollision => page.surface_collision,
     }
 }
 

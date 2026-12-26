@@ -166,6 +166,55 @@ impl Tree {
         best.map(|(_, at)| at)
     }
 
+    /// How many triangles there are.
+    pub fn len(&self) -> usize {
+        self.corners.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.corners.is_empty()
+    }
+
+    /// The box round all of it: its least and greatest corners.
+    pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.nodes.first().map(|node| (node.low, node.high))
+    }
+
+    /// The corners of a triangle.
+    pub fn corners(&self, triangle: usize) -> [[f64; 3]; 3] {
+        self.corners[triangle]
+    }
+
+    /// The triangles whose boxes reach into the one from `low` to `high`,
+    /// in order.
+    pub fn reaching(&self, [low, high]: [[f64; 3]; 2]) -> Vec<usize> {
+        let into = |from: [f64; 3], to: [f64; 3]| {
+            (0..3).all(|axis| from[axis] <= high[axis] && low[axis] <= to[axis])
+        };
+        let mut found = Vec::new();
+        let mut stack: Vec<u32> = (0..u32::from(!self.nodes.is_empty())).collect();
+        while let Some(at) = stack.pop() {
+            let node = self.nodes[at as usize];
+            if !into(node.low.map(f64::from), node.high.map(f64::from)) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.extend([node.at, at + 1]);
+                continue;
+            }
+            for &triangle in &self.order[node.at as usize..(node.at + node.count) as usize] {
+                let [a, b, c] = self.corners[triangle as usize];
+                let least = std::array::from_fn(|axis| a[axis].min(b[axis]).min(c[axis]));
+                let most = std::array::from_fn(|axis| a[axis].max(b[axis]).max(c[axis]));
+                if into(least, most) {
+                    found.push(triangle as usize);
+                }
+            }
+        }
+        found.sort_unstable();
+        found
+    }
+
     /// The triangles nearer to a point than `radius`, in order
     /// (`all_triangles_in_radius`).
     pub fn within(&self, point: [f64; 3], radius: f64) -> Vec<usize> {

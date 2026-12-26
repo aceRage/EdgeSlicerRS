@@ -146,7 +146,7 @@ pub use edge_mesh::boolean::Op as BooleanOp;
 pub use edge_mesh::covering::Covering;
 /// Painting a mesh's triangles, and finding which one a line of sight
 /// meets, for the painting tools of whoever shows a model.
-pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify};
+pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify, touching};
 pub use edge_slice::layering::EditAction;
 pub use edge_support::Hanging;
 pub use empty_layers::EmptyLayers;

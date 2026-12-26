@@ -64,6 +64,7 @@ const Menu = (() => {
       overhang: Boolean(scene && scene.overhang),
       xray: Boolean(scene && scene.xray),
       center_of_mass: Boolean(prefs.masses),
+      surface_collision: Boolean(prefs.touching),
     };
   }
 
@@ -482,6 +483,11 @@ const Menu = (() => {
       case 'view.center_of_mass':
         if (!scene || !onPlater()) return false;
         scene.setPref('masses', 'masses', !scene.prefs.masses);
+        refresh(true);
+        return true;
+      case 'view.surface_collision':
+        if (!scene || state.tab !== 'prepare') return false;
+        scene.setPref('touching', 'touching', !scene.prefs.touching);
         refresh(true);
         return true;
       case 'view.overhang':

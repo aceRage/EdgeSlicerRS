@@ -21,6 +21,7 @@ pub mod slicing;
 pub mod split;
 pub mod stl;
 pub mod tidy;
+pub mod touching;
 mod transform;
 
 pub use earcut::filled;

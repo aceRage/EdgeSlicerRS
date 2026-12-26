@@ -72,6 +72,7 @@
         navigator: host.remembered.get('gl.navigator') !== '0',
         labels: host.remembered.get('gl.labels') === '1',
         masses: host.remembered.get('gl.masses') === '1',
+        touching: host.remembered.get('gl.touching') === '1',
         // The G-code window, shown unless it was hidden (the reference
         // starts with it on, `show_gcode_window`).
         gcodeWindow: host.remembered.get('gl.gcode_window') !== '0',
@@ -106,6 +107,7 @@
       this.labels = el('div', { className: 'gl-labels' });
       parent.append(this.labels);
       this.masses = new GL.Masses(this, parent);
+      this.touching = new GL.Touching(this);
       this.readout = el('div', { className: 'gl-readout overlay', hidden: true });
       parent.append(this.readout);
       this.loading = el('div', { className: 'gl-loading overlay', hidden: true });
@@ -165,6 +167,7 @@
         ...(this.model && this.model.tab === 'prepare' ? [
           [t('Show &Overhang').replace('&', ''), () => this.toggleOverhang(), { checked: this.overhang }],
           [t('X-Ray'), () => this.toggleXray(), { checked: this.xray }],
+          [t('Surface Collision'), () => this.setPref('touching', 'touching', !p.touching), { checked: p.touching }],
           [t('Show Center of Mass'), () => this.setPref('masses', 'masses', !p.masses), { checked: p.masses }],
         ] : []),
       ];
@@ -346,6 +349,7 @@
       if (GL.edit) GL.edit.sceneChanged();
       this.wantOverhangs();
       this.masses.changed();
+      this.touching.changed();
       this.frame();
       await Promise.all([this.wantBed(data, turn), this.wantMeshes(data, turn, since, sent)]);
     },
@@ -1331,6 +1335,7 @@
         this.scene.drawBed(frame, { current: plate, all: true, below });
         if (xray) this.scene.drawXray(frame);
         else this.scene.drawObjects(frame, 1);
+        if (this.surfaceFree()) this.touching.draw(frame);
         this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
