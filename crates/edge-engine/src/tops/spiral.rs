@@ -461,7 +461,6 @@ pub(super) fn pieces(line: &[Vertex], wall: &Flow, fill: &Flow, out: &mut Vec<Li
             points,
             flow,
             wall: next.wall,
-            gap: false,
         });
     }
 }

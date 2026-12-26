@@ -28,16 +28,14 @@ pub fn solid_loops(
 
 /// Lines across `area` at `angle` (radians), swept from one side to the
 /// other and joined at the edge, however far apart their ends are there
-/// (`FillMonotonic`). They lie on the grid through the middle of the area's
-/// own box.
+/// (`FillMonotonic`). They lie on the grid through `middle`: that of the
+/// box round all that is filled with it.
 pub fn solid_lines(
     area: &ExPolygon,
     flow: &Flow,
     angle: f64,
+    middle: Point2,
 ) -> Result<Vec<Vec<Point2>>, ClipError> {
-    let Some((low, high)) = area.extents() else {
-        return Ok(Vec::new());
-    };
     let outer = edge_clip::offset(
         std::slice::from_ref(area),
         -scaled(LINES_INSET * flow.spacing),
@@ -45,10 +43,9 @@ pub fn solid_lines(
     )?;
     let inner = edge_clip::offset(&outer, -scaled(TURN_INSET * flow.spacing), Join::MITER)?;
     let pitch = whole_pitch(flow, flow.spacing);
-    let middle = [(low.x + high.x) / 2, (low.y + high.y) / 2].map(|c| c as f64);
     let (sin, cos) = angle.sin_cos();
-    let first =
-        (middle[1] * cos - middle[0] * sin).round() + ((pitch + SCALED_EPSILON) / 2.0).floor();
+    let first = (middle.y as f64 * cos - middle.x as f64 * sin).round()
+        + ((pitch + SCALED_EPSILON) / 2.0).floor();
     let unlimited = edge_geom::Coord::MAX / 4;
     let order = lines::Order::Monotonic;
     Ok(lines::paths_turned(
@@ -88,7 +85,13 @@ mod tests {
         assert!(loops.iter().all(|ring| ring.first() == ring.last()));
         assert!((laid(&loops, &flow) - 144.0).abs() < 3.0);
         for angle in [45.0f64, 135.0] {
-            let lines = solid_lines(&area, &flow, angle.to_radians()).unwrap();
+            let lines = solid_lines(
+                &area,
+                &flow,
+                angle.to_radians(),
+                Point2::from_mm(36.0, 46.0),
+            )
+            .unwrap();
             // Joined at the edge: few lines, not one a row.
             assert!(lines.len() <= 3, "{}", lines.len());
             assert!((laid(&lines, &flow) - 144.0).abs() < 8.0);

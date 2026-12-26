@@ -13,7 +13,7 @@
 use std::{collections::HashMap, io, sync::Arc};
 
 use edge_contour::{LayerProfiles, Profile, speed};
-use edge_extrusion::{Flow, Role};
+use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::Point2;
 
 use crate::{Layer, Writer, address, distance};
@@ -240,8 +240,14 @@ impl Writer<'_> {
         })
     }
 
+    /// Whether a line is one of a curved top's.
+    pub(crate) fn is_curved(&self, path: &ExtrusionPath) -> bool {
+        let kept = self.contoured.get(&address(path));
+        kept.is_some_and(|profile| profile.as_curved().is_some())
+    }
+
     /// The curved top's line being laid, if it is one.
-    fn on_curve(&self) -> Option<Arc<Profile>> {
+    pub(crate) fn on_curve(&self) -> Option<Arc<Profile>> {
         (self.contour_profile()).filter(|profile| profile.as_curved().is_some())
     }
 

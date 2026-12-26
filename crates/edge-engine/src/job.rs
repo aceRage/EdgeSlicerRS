@@ -65,6 +65,9 @@ pub struct Overrides {
     /// The calibration the project was made for, which the slice changes
     /// from layer to layer ([`crate::calib`]); none for any other print.
     pub calibration: Option<crate::calib::CalibParams>,
+    /// What the user accepted of curved tops on a head no curved print has
+    /// checked, and whether a developer's overrides act.
+    pub curved_tops: crate::tops::limits::Accepted,
     /// Where the vendor profiles are (the reference's `resources/profiles`):
     /// on a printer with nozzles of two sizes each nozzle prints with a
     /// process of its own size, picked from them (`crate::nozzle_process`).
@@ -112,6 +115,8 @@ pub struct Job {
     pub remarks: Vec<String>,
     /// [`Overrides::calibration`].
     pub calibration: Option<crate::calib::CalibParams>,
+    /// [`Overrides::curved_tops`].
+    pub(crate) curved_tops: crate::tops::limits::Accepted,
     /// Where filaments are put on other tools than their own ("Print on
     /// nozzle"), the tool of each of the project's filaments, both from 0:
     /// the job's filament numbers are then the tools' (`crate::tool_space`).
@@ -844,6 +849,7 @@ fn prepare_at(
         bed_type,
         remarks,
         calibration: overrides.calibration.clone(),
+        curved_tops: overrides.curved_tops.clone(),
         tools,
         high_flow: None,
         trial: false,

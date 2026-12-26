@@ -49,6 +49,12 @@ const ALL: [Pattern; 3] = [Pattern::Concentric, Pattern::Monotonic, Pattern::Spi
 
 /// Every pattern lays as much as the area holds, and leaves next to nothing
 /// open.
+/// Whether a line lies in what the fill left open: only those are not as
+/// wide as the fill is, or the wall.
+fn gap(line: &Line) -> bool {
+    !line.wall && (line.flow.width - with(Pattern::Spiral).fill.width).abs() > 1e-9
+}
+
 #[test]
 fn a_layer_is_filled_whole_whatever_the_pattern() {
     for area in [disc(12.0, None), disc(12.0, Some(4.0)), wedge()] {
@@ -84,10 +90,14 @@ fn a_spiral_is_one_line_from_the_wall_in() {
     assert_eq!(starts(&whole), 1);
     // One from the edge in and one from the hole out; where they meet
     // there are beads besides.
-    let mut holed = lines(&disc(12.0, Some(4.0)), 0, &with(Pattern::Spiral)).unwrap();
-    assert_eq!(holed.iter().filter(|line| line.wall).count(), 2);
-    holed.retain(|line| !line.gap);
-    assert_eq!(starts(&holed), 2);
+    let holed = lines(&disc(12.0, Some(4.0)), 0, &with(Pattern::Spiral)).unwrap();
+    let walls: Vec<usize> = (0..holed.len()).filter(|at| holed[*at].wall).collect();
+    assert_eq!(walls.len(), 2);
+    for wall in walls {
+        let (wall, next) = (&holed[wall], &holed[wall + 1]);
+        assert_eq!(wall.points.last(), next.points.first());
+        assert!(!next.wall && length(&next.points) > 1.0);
+    }
     let loops = lines(&disc(12.0, None), 0, &with(Pattern::Concentric)).unwrap();
     assert!(starts(&loops) > 20);
     // No two of its turns lie on each other: the spacing is a turn's.
@@ -124,14 +134,14 @@ fn swept_lines_turn_from_layer_to_layer_and_leave_wedges_to_a_strict_head() {
     let area = disc(12.0, None);
     let way = |layer: usize| {
         let lines = lines(&area, layer, &strict).unwrap();
-        assert!(lines.iter().all(|line| !line.gap));
+        assert!(lines.iter().all(|line| !gap(line)));
         let longest = (lines[1].points.windows(2)).max_by(|a, b| length(a).total_cmp(&length(b)));
         let two = longest.unwrap();
         ((two[1].y - two[0].y) as f64 / (two[1].x - two[0].x) as f64).signum()
     };
     assert_eq!((way(0), way(1), way(2)), (1.0, -1.0, 1.0));
     let soft = lines(&area, 0, &with(Pattern::Monotonic)).unwrap();
-    assert!(soft.iter().any(|line| line.gap));
+    assert!(soft.iter().any(gap));
 }
 
 /// A bead beside a line's end goes on from it by a thread; a dab by itself
@@ -139,19 +149,18 @@ fn swept_lines_turn_from_layer_to_layer_and_leave_wedges_to_a_strict_head() {
 #[test]
 fn gap_beads_are_joined_where_they_can_be_and_dabs_are_left_out() {
     let fill = with(Pattern::Concentric).fill;
-    let line = |x0: f64, x1: f64, y: f64, gap: bool| Line {
+    let line = |x0: f64, x1: f64, y: f64| Line {
         points: vec![Point2::from_mm(x0, y), Point2::from_mm(x1, y)],
         flow: fill,
         wall: false,
-        gap,
     };
     let beads = vec![
-        vec![line(10.5, 10.8, 0.0, true)],
-        vec![line(20.0, 20.4, 5.0, true)],
-        vec![line(30.0, 32.0, 5.0, true)],
-        vec![line(-3.0, -0.4, 0.0, true)],
+        vec![line(10.5, 10.8, 0.0)],
+        vec![line(20.0, 20.4, 5.0)],
+        vec![line(30.0, 32.0, 5.0)],
+        vec![line(-3.0, -0.4, 0.0)],
     ];
-    let out = joined(vec![line(0.0, 10.0, 0.0, false)], beads, &fill);
+    let out = joined(vec![line(0.0, 10.0, 0.0)], beads, &fill);
     let run: Vec<(f64, f64)> = (out.iter())
         .map(|line| (line.points[0], line.points[1]))
         .map(|(a, b)| (edge_geom::unscaled(a.x), edge_geom::unscaled(b.x)))

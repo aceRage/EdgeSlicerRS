@@ -28,6 +28,13 @@ pub(super) enum Stop {
     /// In words for the user: the part is printed flat.
     Refused(String),
     Failed(ClipError),
+    Unread(edge_config::ConfigError),
+}
+
+impl From<edge_config::ConfigError> for Stop {
+    fn from(error: edge_config::ConfigError) -> Self {
+        Stop::Unread(error)
+    }
 }
 
 impl From<ClipError> for Stop {

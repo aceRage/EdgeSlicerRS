@@ -207,6 +207,16 @@ struct SliceArgs {
     /// again.
     #[arg(long, num_args = 2, value_names = ["NOZZLE", "KEY=VALUE"])]
     nozzle_set: Vec<String>,
+    /// Let curved tops run on a printer whose print head values no curved
+    /// print has checked: an estimate, or the nozzle protrusion entered in
+    /// the printer settings. Without it such a printer prints flat tops and
+    /// says why. The check for contact still runs, and still stops the file.
+    #[arg(long)]
+    curved_tops_accept_unverified: bool,
+    /// Let the curved_tops_dev_* settings act, which move the limits of
+    /// curved tops. Without it those a project or preset carries are ignored.
+    #[arg(long)]
+    curved_tops_dev_overrides: bool,
     /// Worker threads; defaults to all cores.
     #[arg(long)]
     threads: Option<usize>,
@@ -755,6 +765,11 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         bed_type: args.bed_type.clone(),
         profiles: args.profiles.profiles.clone(),
         nozzle_edits: nozzle_edits(&args.nozzle_set)?,
+        curved_tops: edge_engine::tops::limits::Accepted {
+            any_head: args.curved_tops_accept_unverified,
+            developer: args.curved_tops_dev_overrides,
+            ..Default::default()
+        },
         ..Overrides::default()
     };
     let opened = edge_engine::open_to_slice(

@@ -207,44 +207,6 @@ const SILENT: &[Silent] = &[
             "brim_fin_web_width",
         ],
     ),
-    // Fill.
-    // CurvedTops.cpp: top surfaces bent to follow the model's slope.
-    gate(
-        "curved_tops_enabled",
-        Is("0"),
-        &[
-            "curved_tops_layers",
-            "curved_tops_max_angle",
-            "curved_tops_nozzle_tolerance",
-            "curved_tops_pattern",
-            // HeadClearance.cpp: what of the head may touch the slope.
-            "head_max_surface_angle",
-            "head_nozzle_contact_record",
-            "head_nozzle_protrusion",
-            // Developer overrides of its limits.
-            "curved_tops_dev_allow_by_object",
-            "curved_tops_dev_allow_material_beside",
-            "curved_tops_dev_allow_multi_filament",
-            "curved_tops_dev_allow_multiple_objects",
-            "curved_tops_dev_allow_raft",
-            "curved_tops_dev_allow_supports_in_reach",
-            "curved_tops_dev_allow_tall_skirt",
-            "curved_tops_dev_allow_unverified_head",
-            "curved_tops_dev_allow_variable_layer_height",
-            "curved_tops_dev_allow_z_contouring",
-            "curved_tops_dev_angle_ceiling",
-            "curved_tops_dev_clearance_margin",
-            "curved_tops_dev_contact_warning_only",
-            "curved_tops_dev_flank_margin",
-            "curved_tops_dev_head_lowest_part",
-            "curved_tops_dev_land_tolerance",
-            "curved_tops_dev_nozzle_tolerance_unrecorded",
-            "curved_tops_dev_reach_margin",
-            "curved_tops_dev_safe_lift",
-            "curved_tops_dev_speed_cap",
-            "curved_tops_dev_wipe_speed_cap",
-        ],
-    ),
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.
@@ -516,7 +478,7 @@ mod tests {
         // Turned off in other words, nothing either.
         let off = Settings::from_json(
             r#"{"z_offset": "0.0",
-                "bottom_layer_direction": "-3", "curved_tops_enabled": "false",
+                "bottom_layer_direction": "-3", "brim_fins": "off",
                 "prime_volume_mode": "Saving"}"#,
         )
         .unwrap();
@@ -555,7 +517,7 @@ mod tests {
     #[test]
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
-            r#"{"curved_tops_enabled": "1",
+            r#"{"brim_fins": "auto",
                 "stabilizer_supports": "auto first\nline and second"}"#,
         )
         .unwrap();
@@ -564,7 +526,7 @@ mod tests {
             said,
             [
                 "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
-                "curved_tops_enabled \"1\": not followed; the print is made as if it were \"0\"",
+                "brim_fins \"auto\": not followed; the print is made as if it were \"off\"",
             ]
             .map(String::from),
         );
@@ -575,7 +537,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(followed.notes_on("slow_down").count(), 0);
-        assert_eq!(followed.notes_on("curved_tops_enabled").count(), 1);
+        assert_eq!(followed.notes_on("brim_fins").count(), 1);
         // Looking does not count as reading: what a slice reads is how the
         // desktop app tells a setting that changes nothing.
         let reads = edge_config::Reads::default();
@@ -694,14 +656,14 @@ mod tests {
 
     #[test]
     fn where_set_on_an_object_the_value_that_does_nothing_is_not_said() {
-        assert!(off_where_set("curved_tops_enabled", "0"));
-        assert!(!off_where_set("curved_tops_enabled", "1"));
+        assert!(off_where_set("brim_fins", "off"));
+        assert!(!off_where_set("brim_fins", "auto"));
         // What is said with another setting is not the table's to weigh.
-        assert!(!off_where_set("curved_tops_layers", "0"));
+        assert!(!off_where_set("brim_fin_count", "0"));
         assert_eq!(
-            note_where_set("curved_tops_enabled", "an object").as_deref(),
+            note_where_set("brim_fins", "an object").as_deref(),
             Some(
-                "curved_tops_enabled: set on an object, not followed; the print is made as if it were \"0\""
+                "brim_fins: set on an object, not followed; the print is made as if it were \"off\""
             )
         );
         assert_eq!(note_where_set("wall_loops", "an object"), None);
@@ -857,9 +819,7 @@ mod tests {
     /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 14] = [
-        // Read to say that resin wells turn them off (`crate::resin_wells`).
-        "curved_tops_enabled",
+    const PARTLY: [&str; 13] = [
         "stabilizer_supports",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
         // said on a printer they are not.

@@ -6828,7 +6828,11 @@ impl Writer<'_> {
             for path in fill(island) {
                 match path.role {
                     Role::OverhangPerimeter => over_air.push(path),
-                    Role::ExternalPerimeter | Role::Perimeter => with_walls.push(path),
+                    // The walls of a curved top's layers stay among their
+                    // fill, each on the layer under it.
+                    Role::ExternalPerimeter | Role::Perimeter if !self.is_curved(path) => {
+                        with_walls.push(path);
+                    }
                     Role::Ironing => ironing.push(path),
                     _ => rest.push(path),
                 }
@@ -7308,13 +7312,15 @@ impl Writer<'_> {
             // one by one, and `extrude_infill` chains them all together).
             // Lines laid in turn stay together, gap lines among them
             // too (`insert_gap_fill`), and a support's walls with what is
-            // in them.
+            // in them, and so do a curved top's walls and fill, whose
+            // layers lie on one another.
             let runs: Vec<Vec<&ExtrusionPath>> = stage
                 .chunk_by(|a, b| {
                     b.in_turn
                         && a.area() == b.area()
                         && (a.role == b.role
-                            || a.part != 0 && (a.role == Role::GapFill || b.role == Role::GapFill))
+                            || a.part != 0 && (a.role == Role::GapFill || b.role == Role::GapFill)
+                            || self.is_curved(a) && self.is_curved(b))
                 })
                 .map(|run| {
                     (run.iter().copied())
@@ -7331,7 +7337,8 @@ impl Writer<'_> {
                 if reversed {
                     members.reverse();
                 }
-                let outer = (members.iter()).any(|path| path.role == Role::ExternalPerimeter);
+                let outer = (members.iter())
+                    .any(|path| path.role == Role::ExternalPerimeter && !self.is_curved(path));
                 let lay = |this: &mut Self| this.open_run(&members, reversed, shelter);
                 if outer {
                     self.ramped(false, lay)?;
@@ -8425,7 +8432,10 @@ impl Writer<'_> {
         let bridge = matches!(laid.role, Role::BridgeInfill | Role::InternalBridge);
         // One laid over air from the outset is a wall over air whole.
         let whole = laid.role == Role::OverhangPerimeter;
-        let clear_of = self.clear_of().filter(|_| !bridge && !whole);
+        // Nor does a curved top's wall, which rests on the body lowered
+        // for it, count as over air for the layer beneath being empty.
+        let curved = self.on_curve().is_some();
+        let clear_of = self.clear_of().filter(|_| !bridge && !whole && !curved);
         // The edges the layer beneath is expected to have curled up.
         let curled = (self.state.layer.checked_sub(1))
             .and_then(|beneath| self.curled.get(beneath))

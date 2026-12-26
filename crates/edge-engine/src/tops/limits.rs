@@ -130,47 +130,61 @@ impl Dev {
         };
         for (key, limit, name, unit) in [
             (
-                "angle_ceiling",
+                "curved_tops_dev_angle_ceiling",
                 &mut dev.angle_ceiling,
                 "angle ceiling",
                 " deg",
             ),
             (
-                "head_lowest_part",
+                "curved_tops_dev_head_lowest_part",
                 &mut dev.lowest_part,
                 "lowest head part",
                 " mm",
             ),
             (
-                "clearance_margin",
+                "curved_tops_dev_clearance_margin",
                 &mut dev.clearance_margin,
                 "clearance margin",
                 " mm",
             ),
             (
-                "flank_margin",
+                "curved_tops_dev_flank_margin",
                 &mut dev.flank_margin,
                 "flank margin",
                 " deg",
             ),
             (
-                "land_tolerance",
+                "curved_tops_dev_land_tolerance",
                 &mut dev.land_tolerance,
                 "land tolerance",
                 " mm",
             ),
-            ("reach_margin", &mut dev.reach_margin, "reach margin", " mm"),
-            ("speed_cap", &mut dev.speed_cap, "curved speed cap", " mm/s"),
             (
-                "wipe_speed_cap",
+                "curved_tops_dev_reach_margin",
+                &mut dev.reach_margin,
+                "reach margin",
+                " mm",
+            ),
+            (
+                "curved_tops_dev_speed_cap",
+                &mut dev.speed_cap,
+                "curved speed cap",
+                " mm/s",
+            ),
+            (
+                "curved_tops_dev_wipe_speed_cap",
                 &mut dev.wipe_speed_cap,
                 "wipe speed cap",
                 " mm/s",
             ),
-            ("safe_lift", &mut dev.safe_lift, "travel/exit lift", " mm"),
+            (
+                "curved_tops_dev_safe_lift",
+                &mut dev.safe_lift,
+                "travel/exit lift",
+                " mm",
+            ),
         ] {
-            let key = format!("curved_tops_dev_{key}");
-            let Some(asked) = settings.float(&key)? else {
+            let Some(asked) = settings.float(key)? else {
                 continue;
             };
             if !asked.is_finite() {
@@ -180,7 +194,7 @@ impl Dev {
                 ));
                 continue;
             }
-            let range = range_of(&key);
+            let range = range_of(key);
             let (min, max) = range.map_or((None, None), |range| (range.min, range.max));
             let (min, max) = (min.unwrap_or(f64::MIN), max.unwrap_or(f64::MAX));
             let value = asked.clamp(min, max);
@@ -200,64 +214,64 @@ impl Dev {
         }
         for (key, limit, name) in [
             (
-                "contact_warning_only",
+                "curved_tops_dev_contact_warning_only",
                 &mut dev.contact_warning_only,
                 "head contact is a warning only",
             ),
             (
-                "allow_multiple_objects",
+                "curved_tops_dev_allow_multiple_objects",
                 &mut dev.multiple_objects,
                 "allow several objects or copies",
             ),
             (
-                "allow_by_object",
+                "curved_tops_dev_allow_by_object",
                 &mut dev.by_object,
                 "allow by-object sequence",
             ),
             (
-                "allow_multi_filament",
+                "curved_tops_dev_allow_multi_filament",
                 &mut dev.multi_filament,
                 "allow several filaments or a prime tower",
             ),
             (
-                "allow_supports_in_reach",
+                "curved_tops_dev_allow_supports_in_reach",
                 &mut dev.supports_in_reach,
                 "allow supports within reach",
             ),
             (
-                "allow_material_beside",
+                "curved_tops_dev_allow_material_beside",
                 &mut dev.material_beside,
                 "allow material beside the surface (the lowest curved layers pass through the \
                  walls beside the surface; expect nozzle contact)",
             ),
             (
-                "allow_z_contouring",
+                "curved_tops_dev_allow_z_contouring",
                 &mut dev.z_contouring,
                 "allow Z contouring",
             ),
-            ("allow_raft", &mut dev.raft, "allow raft"),
+            ("curved_tops_dev_allow_raft", &mut dev.raft, "allow raft"),
             (
-                "allow_variable_layer_height",
+                "curved_tops_dev_allow_variable_layer_height",
                 &mut dev.variable_layer_height,
                 "allow variable layer height",
             ),
             (
-                "allow_tall_skirt",
+                "curved_tops_dev_allow_tall_skirt",
                 &mut dev.tall_skirt,
                 "allow draft shield or tall skirt",
             ),
             (
-                "allow_unverified_head",
+                "curved_tops_dev_allow_unverified_head",
                 &mut dev.unverified_head,
                 "allow unverified or missing head data",
             ),
             (
-                "nozzle_tolerance_unrecorded",
+                "curved_tops_dev_nozzle_tolerance_unrecorded",
                 &mut dev.nozzle_tolerance_unrecorded,
                 "apply the nozzle contact tolerance without a printed record",
             ),
         ] {
-            if settings.flag(&format!("curved_tops_dev_{key}"))? == Some(true) {
+            if settings.flag(key)? == Some(true) {
                 *limit = true;
                 set.push(name.to_owned());
             }

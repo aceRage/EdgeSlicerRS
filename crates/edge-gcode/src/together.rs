@@ -81,7 +81,10 @@ struct Walls<'l> {
 impl<'l> Share<'l> {
     fn take(&mut self, path: &'l ExtrusionPath) {
         match path.role {
-            Role::OverhangPerimeter | Role::ExternalPerimeter | Role::Perimeter => {
+            // But for a curved top's, which stay among their fill.
+            Role::OverhangPerimeter | Role::ExternalPerimeter | Role::Perimeter
+                if !path.keeps_way() =>
+            {
                 if self.walls.is_empty() {
                     self.walls.push(Walls::default());
                 }

@@ -68,7 +68,7 @@ fn planned(
     match plan(&model, &flat, &asked) {
         Ok(plan) => Ok(plan),
         Err(Stop::Refused(why)) => Err(why),
-        Err(Stop::Failed(error)) => panic!("{error:?}"),
+        Err(other) => panic!("{other:?}"),
     }
 }
 

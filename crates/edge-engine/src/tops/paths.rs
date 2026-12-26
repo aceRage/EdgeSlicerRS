@@ -46,8 +46,6 @@ pub(super) struct Line {
     pub points: Vec<Point2>,
     pub flow: Flow,
     pub wall: bool,
-    /// Laid in what the fill left open, or a thread to such a bead.
-    pub gap: bool,
 }
 
 /// What a curved layer's lines are laid with.
@@ -76,6 +74,26 @@ impl From<ClipError> for Failure {
     fn from(error: ClipError) -> Self {
         Failure::Clip(error)
     }
+}
+
+/// The middle of the box round regions.
+pub(super) fn middle(of: &[ExPolygon]) -> Point2 {
+    let boxes = of.iter().filter_map(ExPolygon::extents);
+    let round = boxes.reduce(|(a, b), (c, d)| {
+        let low = Point2 {
+            x: a.x.min(c.x),
+            y: a.y.min(c.y),
+        };
+        let high = Point2 {
+            x: b.x.max(d.x),
+            y: b.y.max(d.y),
+        };
+        (low, high)
+    });
+    round.map_or(Point2 { x: 0, y: 0 }, |(low, high)| Point2 {
+        x: (low.x + high.x) / 2,
+        y: (low.y + high.y) / 2,
+    })
 }
 
 /// Where a loop begins on a layer: spread round it from layer to layer and
@@ -136,7 +154,6 @@ pub(super) fn lines(area: &ExPolygon, layer: usize, with: &With) -> Result<Vec<L
             points: from_seam(&ring.points, layer, -*number),
             flow: *wall,
             wall: true,
-            gap: false,
         }
     };
     let walls = edge_clip::offset(own, (-0.5 * wide) as Coord, Join::MITER)?;
@@ -216,7 +233,8 @@ pub(super) fn lines(area: &ExPolygon, layer: usize, with: &With) -> Result<Vec<L
                 } else {
                     135.0
                 };
-                edge_infill::solid_lines(&area, fill, angle.to_radians())?
+                let middle = middle(std::slice::from_ref(&area));
+                edge_infill::solid_lines(&area, fill, angle.to_radians(), middle)?
             } else {
                 (edge_infill::solid_loops(&area, fill, with.middle)?
                     .iter()
@@ -231,7 +249,6 @@ pub(super) fn lines(area: &ExPolygon, layer: usize, with: &With) -> Result<Vec<L
                 points,
                 flow: *fill,
                 wall: false,
-                gap: false,
             }));
         }
         // Beads in the wedges at the ends of swept lines touch what is
@@ -284,7 +301,6 @@ fn beads(
         points,
         flow,
         wall: false,
-        gap: true,
     };
     let mut out = Vec::new();
     for gap in open(area, lines, with)? {
@@ -417,7 +433,6 @@ fn joined(lines: Vec<Line>, mut beads: Vec<Vec<Line>>, fill: &Flow) -> Vec<Line>
         points: vec![a, b],
         flow: fill.with_spacing(THREAD * fill.spacing).unwrap_or(*fill),
         wall: false,
-        gap: true,
     };
     let mut runs: Vec<Vec<Line>> = Vec::new();
     for line in lines.into_iter().filter(|line| !line.points.is_empty()) {
