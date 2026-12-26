@@ -7041,45 +7041,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             first_layer_height: stated_first_layer_height,
             ..ground_with(purge_factor)
         };
-        let obstacles = || -> Result<Vec<Polygon>, edge_clip::ClipError> {
-            let mut obstacles = Vec::with_capacity(meshes.len());
-            for (index, mesh) in meshes.iter().enumerate() {
-                let hull = edge_geom::convex_hull(
-                    (mesh.vertices.iter())
-                        .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
-                );
-                if hull.points.len() < 3 {
-                    continue;
-                }
-                // Its brim, by its own settings where it has them, and a
-                // millimetre (`PartPlate::wipe_tower_obstacles`).
-                let theirs = (own.iter())
-                    .find(|own| own.object == index)
-                    .and_then(|object| crate::regions::object_brim(&settings, object));
-                let brim_of = theirs.as_ref().unwrap_or(&settings);
-                let brim = if brim_of.text("brim_type") == Some("no_brim") {
-                    0.0
-                } else {
-                    brim_of.float("brim_width").ok().flatten().unwrap_or(0.0)
-                };
-                let grown = edge_clip::offset(
-                    &[ExPolygon {
-                        contour: hull,
-                        holes: Vec::new(),
-                    }],
-                    scaled(brim + 1.0),
-                    edge_clip::Join::MITER,
-                )?;
-                obstacles.extend(grown.into_iter().map(|region| region.contour));
-            }
-            Ok(obstacles)
-        };
         if let Some(moved) = edge_tower::relocate(
             &settings,
             &tower_settings,
             &ground,
             crate::model::arrange::skirt_reach(&settings),
-            obstacles,
+            || tower_obstacles(&settings, &meshes, &own),
         )? {
             tower_moved = Some(format!(
                 "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
@@ -8538,6 +8505,60 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ));
         }
     }
+    // A tower that came out larger than its estimate, and hangs over the bed
+    // for it, is planned again where it fits (`edge_tower::relocate_laid`).
+    // Not where passes are shared, which were settled by its distance from
+    // the objects.
+    let may_go = print.bed.filter(|_| tower_on && passes.sharing() == 0);
+    let refit = |tower: &edge_tower::Tower,
+                 at: &TowerSettings|
+     -> Result<Option<edge_tower::Moved>, Failure> {
+        let Some(bed) = may_go else {
+            return Ok(None);
+        };
+        let meshes: Vec<&Mesh> = if objects.is_empty() {
+            bodies.iter().map(|body| &body.solid).collect()
+        } else {
+            objects.iter().collect()
+        };
+        let obstacles = || {
+            let mut obstacles = tower_obstacles(&settings, &meshes, &own)?;
+            // The supports stand by now.
+            for path in supports.first().into_iter().flatten() {
+                let hull = edge_geom::convex_hull(path.points.iter().copied());
+                let grown = edge_clip::offset(
+                    &[ExPolygon {
+                        contour: hull,
+                        holes: Vec::new(),
+                    }],
+                    scaled(1.0),
+                    edge_clip::Join::MITER,
+                )?;
+                obstacles.extend(grown.into_iter().map(|region| region.contour));
+            }
+            Ok(obstacles)
+        };
+        let skirt = crate::model::arrange::skirt_reach(&settings);
+        // Not onto an object: the print is refused then, as off the bed.
+        let moved = edge_tower::relocate_laid(&settings, at, tower, bed, skirt, obstacles)?
+            .filter(|moved| !moved.onto_objects);
+        // Nor onto ground the printer keeps clear.
+        if let (Some(moved), Some([a, b, c, d])) = (moved, tower.footprint) {
+            let (x, y) = (moved.x - at.x, moved.y - at.y);
+            let corners = [(a, b), (c, b), (c, d), (a, d)];
+            let points = corners.map(|(right, back)| Point2::from_mm(right + x, back + y));
+            if crate::excluded::meets(
+                &settings,
+                Polygon {
+                    points: points.to_vec(),
+                },
+            )? {
+                return Ok(None);
+            }
+        }
+        Ok(moved)
+    };
+    let refitted;
     let mut tower = if bambus {
         let start = (orders.first())
             .and_then(|order| order.first())
@@ -8598,19 +8619,27 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             None => None,
         };
-        let laid = crate::bambu_tower::plan(
-            tower_source,
-            plate,
-            &tower_settings,
-            &rams,
-            &in_hand,
-            &tops,
-            &stands,
-            start,
-            nozzles.as_ref(),
-            into_tower.as_deref(),
-            slabs,
-        )?;
+        let lay = |at: &TowerSettings| {
+            crate::bambu_tower::plan(
+                tower_source,
+                plate,
+                at,
+                &rams,
+                &in_hand,
+                &tops,
+                &stands,
+                start,
+                nozzles.as_ref(),
+                into_tower.as_deref(),
+                slabs.clone(),
+            )
+        };
+        let mut laid = lay(&tower_settings)?;
+        refitted = refit(&laid.tower, &tower_settings)?;
+        if let Some(moved) = refitted {
+            (tower_settings.x, tower_settings.y) = (moved.x, moved.y);
+            laid = lay(&tower_settings)?;
+        }
         flushes_zeroed = into_tower.is_some()
             && (settings.text("printer_model"))
                 .is_some_and(edge_tower::flush_into_tower_experimental);
@@ -8627,14 +8656,31 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         laid.tower
     } else {
-        if (stands[..up_to].iter()).all(|stand| *stand == edge_tower::Stand::Own)
-            && mixed_tower.is_none()
-        {
-            edge_tower::plan_changes(&rams, &heights.all(), &tower_settings)?
-        } else {
-            edge_tower::plan_standing(&rams, &tops, &stands, &tower_settings)?
+        let lay = |at: &TowerSettings| {
+            if (stands[..up_to].iter()).all(|stand| *stand == edge_tower::Stand::Own)
+                && mixed_tower.is_none()
+            {
+                edge_tower::plan_changes(&rams, &heights.all(), at)
+            } else {
+                edge_tower::plan_standing(&rams, &tops, &stands, at)
+            }
+        };
+        let mut laid = lay(&tower_settings)?;
+        refitted = refit(&laid, &tower_settings)?;
+        if let Some(moved) = refitted {
+            (tower_settings.x, tower_settings.y) = (moved.x, moved.y);
+            laid = lay(&tower_settings)?;
         }
+        laid
     };
+    if let Some(moved) = refitted {
+        order_notes.push(format!(
+            "wipe_tower_x, wipe_tower_y: the prime tower came out larger than was reckoned and \
+             no longer fits where it was; it is moved to {:.3} x {:.3}",
+            moved.x, moved.y,
+        ));
+        tower_moved_to = Some((plate, moved.x, moved.y));
+    }
     order_notes.extend(thin_tower);
     order_notes.extend(pass_note);
     // Every filament primed along the front of the bed before the first
@@ -10258,6 +10304,45 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         map_mode: None,
         flow_settings,
     })
+}
+
+/// What the prime tower keeps clear of on the bed: each object's outline with
+/// its brim and a millimetre round it (`PartPlate::wipe_tower_obstacles`).
+fn tower_obstacles(
+    settings: &Settings,
+    meshes: &[&Mesh],
+    own: &[crate::OwnObject],
+) -> Result<Vec<Polygon>, edge_clip::ClipError> {
+    let mut obstacles = Vec::with_capacity(meshes.len());
+    for (index, mesh) in meshes.iter().enumerate() {
+        let hull = edge_geom::convex_hull(
+            (mesh.vertices.iter()).map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
+        );
+        if hull.points.len() < 3 {
+            continue;
+        }
+        // Its brim, by its own settings where it has them, and a
+        // millimetre (`PartPlate::wipe_tower_obstacles`).
+        let theirs = (own.iter())
+            .find(|own| own.object == index)
+            .and_then(|object| crate::regions::object_brim(settings, object));
+        let brim_of = theirs.as_ref().unwrap_or(settings);
+        let brim = if brim_of.text("brim_type") == Some("no_brim") {
+            0.0
+        } else {
+            brim_of.float("brim_width").ok().flatten().unwrap_or(0.0)
+        };
+        let grown = edge_clip::offset(
+            &[ExPolygon {
+                contour: hull,
+                holes: Vec::new(),
+            }],
+            scaled(brim + 1.0),
+            edge_clip::Join::MITER,
+        )?;
+        obstacles.extend(grown.into_iter().map(|region| region.contour));
+    }
+    Ok(obstacles)
 }
 
 /// What is said of a prime tower that takes what the changes flush and

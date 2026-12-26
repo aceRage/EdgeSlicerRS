@@ -3332,8 +3332,13 @@ one the nozzle held (four filaments on an H2D: 2264.40, 1874.46, 2479.63,
 filament 1 being filament 3's there). The twotone cube purging in the tower with one
 flush doubled and the multiplier at 0.5 was refused as off the bed; the
 tower is now moved from 15 x 220 to 15 x 192.194, as there, and is the
-reference's length (73.77 m). Still not done: the tower turned end for
-end on alternate layers.
+reference's length (73.77 m). A tower that comes out larger than its
+estimate and hangs over the bed for it is moved once more, now that its
+size is known (four filaments in a picture on an FLSun T1: 60 x 56 mm
+reckoned, 60 x 113 laid); the reference refuses such a plate ("Prime
+Tower is partially outside the printable area"), and so does this where
+no free place is left. Still not done: the tower turned end for end on
+alternate layers.
 
 **The prime tower turned end for end** (2026-11-18, Snapmaker U1 and
 Elegoo Centauri Carbon, WipeTower2's tower). The tower is turned end for
