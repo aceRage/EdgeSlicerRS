@@ -128,6 +128,23 @@ fn every_word_of_the_bar_is_a_message_id_or_listed() {
 }
 
 #[test]
+fn the_ways_the_scene_is_drawn_are_ticked_as_the_page_has_them() {
+    let session = Arc::new(Session::new(None));
+    for (id, page) in [
+        ("view.overhang", "overhang"),
+        ("view.xray", "xray"),
+        ("view.realistic", "realistic"),
+        ("view.center_of_mass", "center_of_mass"),
+        ("view.surface_collision", "surface_collision"),
+    ] {
+        for on in [true, false] {
+            let menus = ask(&session, "menu", json!({ "tab": "prepare", page: on }));
+            assert_eq!(find(&menus, id)["checked"], on, "{id}");
+        }
+    }
+}
+
+#[test]
 fn labels_lose_their_marks_and_keep_their_dots() {
     assert_eq!(shown_label("Show &G-code Window"), "Show G-code Window");
     assert_eq!(

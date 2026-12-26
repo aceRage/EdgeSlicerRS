@@ -17,6 +17,15 @@ Supported overhangs	GUI/GCodeViewer.cpp:4802
 Each layer's overhang areas the support holds up, as the support generator decided them (after blockers, enforcers, bridges and small overhang removal). The layer at the top of the layer slider is shown strongest.	GUI/GCodeViewer.cpp:4804
 Unsupported overhangs	GUI/GCodeViewer.cpp:4807
 Overhang areas the support threshold flags that get no support on their layer: bridges, small overhangs removed, areas over the object with "On build plate only", blocked areas, or all of them when supports are off.	GUI/GCodeViewer.cpp:4809
+# The realistic view (prefs.rs, gl/stage.js).
+Applies SSAO in realistic view.	GUI/Preferences.cpp:2762
+Phong shading	GUI/Preferences.cpp:2712
+Realistic view	GUI/Preferences.cpp:2708
+Renders cast shadows on the plate, other objects, and each object onto itself in realistic view.	GUI/Preferences.cpp:2764
+Renders the objects of the 3D view more realistically, with the options below. Also in View > Realistic View.	GUI/Preferences.cpp:2710
+SSAO ambient occlusion	GUI/Preferences.cpp:2761
+Shadows	GUI/Preferences.cpp:2763
+Uses Phong shading inside realistic view.	GUI/Preferences.cpp:2713
 # Where the centres of mass are (gl/masses.js).
 Assembly center of mass	GUI/GLCanvas3D.cpp:1587
 Bounding box size	GUI/GLCanvas3D.cpp:1613
@@ -1810,7 +1819,6 @@ not yet: the app follows the system's dark or light
 not yet: the app has one window
 not yet: the app keeps no logs
 not yet: the firewall is not checked
-not yet: the scene has one way of shading
 not yet: the sidebar's layout is not reset
 not yet: there are no releases to check for
 not yet: there are no tips

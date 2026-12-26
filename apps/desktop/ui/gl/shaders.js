@@ -31,6 +31,25 @@ vec2 lit(vec3 eye_position, vec3 eye_normal) {
 }
 `;
 
+  // How much of a place the light does not reach, seen from the light:
+  // 5 × 5 samples round it, for a soft edge (phong.fs `shadow_shade`,
+  // printbed_shadow.fs).
+  const shadowed = `
+uniform highp sampler2D u_shadow_map;
+uniform mat4 u_shadow_matrix;
+uniform float u_shadow_texel;
+float shadowed(vec3 world, float bias) {
+  vec4 seen = u_shadow_matrix * vec4(world, 1.0);
+  vec3 at = seen.xyz / seen.w * 0.5 + 0.5;
+  if (any(lessThan(at, vec3(0.0))) || any(greaterThan(at, vec3(1.0)))) return 0.0;
+  float sum = 0.0;
+  for (int x = -2; x <= 2; ++x)
+    for (int y = -2; y <= 2; ++y)
+      sum += at.z - bias > texture(u_shadow_map, at.xy + vec2(float(x), float(y)) * u_shadow_texel).r ? 1.0 : 0.0;
+  return sum / 25.0;
+}
+`;
+
   const S = {};
 
   // Objects, the bed's model, the shells in Preview and the tool marker:
@@ -84,7 +103,7 @@ void main() {
   v_world_nz = normalize(u_model_normal * a_normal).z;
   gl_Position = u_projection * position;
 }`,
-    fragment: `${head}
+    fragment: `${head}${shadowed}
 uniform float u_emission;
 // The print volume the object belongs in: least and greatest corners.
 // Fragments outside it are darker (gouraud.fs, print_volume, rectangle).
@@ -112,6 +131,25 @@ uniform float u_slope;
 // "X-Ray" (xray.fs): each surface a thin layer of its own colour, that
 // covers more the more edge-on it is seen; both its faces are drawn.
 uniform bool u_xray;
+// "Realistic View" (phong.fs): lit pixel by pixel, with a soft round window
+// reflected; and how dark a shadow on it is, 0 for none.
+uniform bool u_phong;
+uniform float u_shadow;
+const vec3 KEY = vec3(-0.4574957, 0.4574957, 0.7624929);
+const vec3 FRONT = vec3(0.6985074, 0.1397015, 0.6985074);
+vec3 phong(vec3 color, vec3 normal, vec3 view) {
+  float diffuse = 0.25 + max(dot(normal, KEY), 0.0) * 0.85 * 0.6 + max(dot(normal, FRONT), 0.0) * 0.35 * 0.6;
+  float specular = 0.35 * 0.6 * pow(max(dot(normal, normalize(KEY + view)), 0.0), 32.0)
+    + 0.12 * 0.6 * pow(max(dot(normal, normalize(FRONT + view)), 0.0), 16.0);
+  // compute_window_reflection
+  vec3 thrown = normalize(reflect(-KEY, normal));
+  vec2 uv = thrown.xy / (1.0 + max(thrown.z, 0.3)) * 2.2;
+  float blur = 0.12 + fwidth(uv).x * 0.8 * 1.5;
+  float window = 1.0 - smoothstep(0.5 - blur, 0.5, length(uv));
+  float fresnel = pow(1.0 - max(dot(normal, view), 0.0), 1.2);
+  window = clamp(window * (0.15 + 0.15 * fresnel) * smoothstep(-0.4, 0.6, thrown.z), 0.0, 0.25);
+  return vec3(specular + window) + color * diffuse;
+}
 in vec3 v_eye;
 in vec3 v_eye_normal;
 in vec2 v_intensity;
@@ -147,7 +185,10 @@ void main() {
     out_color = vec4(color, v_color.a * side_alpha);
     return;
   }
-  out_color = vec4(vec3(v_intensity.y) + color * (v_intensity.x + u_emission), v_color.a * side_alpha);
+  vec3 normal = normalize(v_eye_normal);
+  vec3 shown = u_phong ? phong(color, normal, normalize(-v_eye)) : vec3(v_intensity.y) + color * (v_intensity.x + u_emission);
+  if (u_shadow > 0.0) shown *= 1.0 - u_shadow * shadowed(v_world, mix(0.0004, 0.004, clamp(1.0 - dot(normal, KEY), 0.0, 1.0)));
+  out_color = vec4(clamp(shown, 0.0, 1.0), v_color.a * side_alpha);
 }`,
   };
 
@@ -163,6 +204,95 @@ void main() { gl_Position = u_matrix * vec4(a_position, 1.0); }`,
 uniform vec4 u_color;
 out vec4 out_color;
 void main() { out_color = u_color; }`,
+  };
+
+  // The shadow on a plate: resources/shaders/140/printbed_shadow.vs and
+  // printbed_shadow.fs.
+  S.shadow = {
+    vertex: `${head}
+layout(location = 0) in vec3 a_position;
+uniform mat4 u_matrix;
+uniform float u_up;
+out vec3 v_world;
+void main() {
+  v_world = a_position;
+  gl_Position = u_matrix * vec4(a_position.xy, a_position.z + u_up, 1.0);
+}`,
+    fragment: `${head}${shadowed}
+uniform float u_shadow;
+in vec3 v_world;
+out vec4 out_color;
+void main() {
+  float dark = shadowed(v_world, 0.0004);
+  if (dark <= 0.0) discard;
+  out_color = vec4(0.0, 0.0, 0.0, u_shadow * dark);
+}`,
+  };
+
+  // "SSAO ambient occlusion": the finished scene darkened where its depth
+  // says a surface sits in a crease (resources/shaders/140/ssao.fs), and its
+  // depth put where what is drawn next looks for it.
+  S.creases = {
+    vertex: `${head}
+layout(location = 0) in vec2 a_position;
+void main() { gl_Position = vec4(a_position, 0.0, 1.0); }`,
+    fragment: `${head}
+uniform sampler2D u_scene;
+uniform highp sampler2D u_depth;
+uniform mat4 u_projection;
+uniform float u_far;
+uniform vec3 u_up;
+out vec4 out_color;
+float deep(ivec2 pixel) {
+  return texelFetch(u_depth, clamp(pixel, ivec2(0), textureSize(u_depth, 0) - 1), 0).r;
+}
+// Where a pixel's surface is before the eye.
+vec3 before(ivec2 pixel) {
+  ivec2 size = textureSize(u_depth, 0);
+  vec3 seen = vec3((vec2(clamp(pixel, ivec2(0), size - 1)) + 0.5) / vec2(size), deep(pixel)) * 2.0 - 1.0;
+  bool perspective = u_projection[2][3] < 0.0;
+  float z = perspective ? -u_projection[3][2] / (seen.z + u_projection[2][2]) : (seen.z - u_projection[3][2]) / u_projection[2][2];
+  vec2 across = perspective ? (seen.xy + vec2(u_projection[2][0], u_projection[2][1])) * -z : seen.xy - vec2(u_projection[3][0], u_projection[3][1]);
+  return vec3(across / vec2(u_projection[0][0], u_projection[1][1]), z);
+}
+const float SLOPE_MIN = 0.08;
+const float SLOPE_MAX = 0.60;
+const ivec2 ROUND[12] = ivec2[12](
+  ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+  ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1),
+  ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2));
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  vec3 color = texelFetch(u_scene, pixel, 0).rgb;
+  float depth = deep(pixel);
+  // As deep as the surface gets within the pixel, so that a line laid on
+  // it is not lost in it.
+  float slant = 0.0;
+  for (int axis = 0; axis < 2; axis++) {
+    ivec2 step = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+    slant += min(abs(deep(pixel + step) - depth), abs(depth - deep(pixel - step)));
+  }
+  gl_FragDepth = min(depth + slant, 1.0);
+  if (depth >= 0.9999) {
+    out_color = vec4(color, 1.0);
+    return;
+  }
+  vec3 here = before(pixel);
+  vec3 normal = cross(before(pixel + ivec2(1, 0)) - here, before(pixel + ivec2(0, 1)) - here);
+  float size = length(normal);
+  normal = size > 1e-8 ? normal / size : vec3(0.0, 0.0, 1.0);
+  int radius = int(mix(2.0, 4.0, -here.z / u_far));
+  float hidden = 0.0;
+  for (int i = 0; i < 12; i++) {
+    vec3 way = before(pixel + ROUND[i] * radius) - here;
+    float reach = length(way);
+    float rise = reach > 1e-6 ? dot(way, normal) / reach : 0.0;
+    float part = clamp((rise - SLOPE_MIN) / (SLOPE_MAX - SLOPE_MIN), 0.0, 1.0);
+    hidden += part * part;
+  }
+  float least = mix(0.45, 0.70, clamp(dot(normal, u_up), 0.0, 1.0));
+  out_color = vec4(color * clamp(1.0 - hidden / 12.0 * 0.6, least, 1.0), 1.0);
+}`,
   };
 
   // Lines of a width in pixels, each a quad facing the viewer: what the

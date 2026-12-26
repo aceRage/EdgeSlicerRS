@@ -65,6 +65,7 @@ const Menu = (() => {
       xray: Boolean(scene && scene.xray),
       center_of_mass: Boolean(prefs.masses),
       surface_collision: Boolean(prefs.touching),
+      realistic: Prefs.flag('opengl_realistic_mode'),
     };
   }
 
@@ -484,6 +485,10 @@ const Menu = (() => {
         if (!scene || !onPlater()) return false;
         scene.setPref('masses', 'masses', !scene.prefs.masses);
         refresh(true);
+        return true;
+      case 'view.realistic':
+        if (!scene || !onPlater()) return false;
+        scene.setPref('realistic', 'realistic', !Prefs.flag('opengl_realistic_mode'));
         return true;
       case 'view.surface_collision':
         if (!scene || state.tab !== 'prepare') return false;

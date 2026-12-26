@@ -215,7 +215,7 @@ does with each option.
 | Main toolbar: "Add" [Ctrl+I], "Add plate", "Auto orient all/selected objects" [Q], "Arrange all objects" [A] with its options, "Split to objects", "Split to parts", "Variable layer height", "Assembly View" | `GLCanvas3D::_init_main_toolbar` l.9274 | **added**: "Add", "Add plate", "Auto orient all/selected objects" [Q] and Shift+Q (section 13, "Auto orient": the reference's orienter, ported), "Arrange all objects" with its options (section 13, "Arrange": the reference's arranger, ported), "Split to objects", "Split to parts" and "Variable layer height" (section 13). **not yet**: the assembly view |
 | Gizmos: "Move" [M], "Rotate" [R], "Scale" [S], "Lay on face" [F], "Cut" [C], "Mesh Boolean" [B], "Support Painting" [L], "Seam painting" [P], "Paint-on fuzzy skin" [H], "Color Painting" [N], "Texture displacement", "Emboss" [T], "SVG", "Measure" [U], "Assemble" [Y], "Simplify", "Brim Ears" [E], "Sculpt", "Edit", "Fillet / chamfer (CAD)" | `Gizmos/GLGizmosManager.cpp::init` l.224 | **added**: "Move", "Rotate" and "Scale" with their number fields, and "Lay on face" [F] (section 13); "Support Painting" [L], "Seam painting" [P], "Paint-on fuzzy skin" [H] and "Color Painting" [N] (section 13, "The painting tools"); "Cut" [C]: "Planar" on a flat surface, "Pick face", a part given to the other side, "Dovetail", "Keep cut editable" / "Edit cut..." / "Copy cut to..." (section 13, "Cut"); "Mesh Boolean" [B] (section 13, "Mesh Boolean"); "Simplify", opened from the menus as the reference's is (section 13, "Simplify"). "Emboss" [T] (section 13, "Emboss (the Text tool)"). "Brim Ears" [E] (section 13, "Brim Ears"). "SVG", opened from the menus as the reference's is (section 13, "SVG"). "Measure" [U] and "Assemble" [Y] (section 13, "Measure and Assemble"); "Texture displacement" (section 13, the same name), "Edit" and "Sculpt" (section 13, the same names). **not yet**: "Cut"'s curved and drawn surfaces and connectors (section 13, "Cut"): each waits for the engine to do what it does. "Fillet / chamfer (CAD)" works on an exact CAD body with OpenCASCADE's own fillets; the engine has triangles only, whose edges "Edit" cuts and rounds |
 | Object list: plates, objects, parts, instances, layer ranges; columns "Name", printable, "Fila.", paint marks; the object, part and plate menus | `GUI_ObjectList.cpp`, `GUI_Factories.cpp` | **added**: plates, objects, parts and instances with "Name", printable and "Fila.", and the object's, the part's and the plate's menus (section 13); the mark of an item with settings of its own, "Layers" and its height ranges (eighteenth pass, section 13). **not yet**: the paint marks |
-| View options: "Realistic View", "X-Ray", "Center of Mass", "Show 3D Navigator", Ctrl+0..6 views | `GLCanvas3D.cpp` l.8297, View menu | **added**: the navigator and the views (section 9), "X-Ray" and "Show Overhang" (section 17, the View menu), "Center of Mass" and "Surface Collision" (below). **not yet**: "Realistic View" |
+| View options: "Realistic View", "X-Ray", "Center of Mass", "Show 3D Navigator", Ctrl+0..6 views | `GLCanvas3D.cpp` l.8297, View menu | **added**: the navigator and the views (section 9), "X-Ray" and "Show Overhang" (section 17, the View menu), "Center of Mass", "Surface Collision" and "Realistic View" (below) |
 
 ### Plates
 
@@ -342,6 +342,21 @@ MainFrame.cpp l.4422. Here `crates/edge-mesh/src/touching.rs`,
 | Any other triangles that meet: a line, red where each part reaches more than 0.02 mm into the other there, else blue. The pieces are put together, a stretch of one kind under 1 mm within the other takes its neighbours', and points within 0.002 mm of the line are left out | `test_triangles`, `chain_segments` | **added** |
 | Lines 2.5 pixels wide however near they are looked at | `add_strip` | **added**; corners are not mitred |
 | Nothing drawn while a part is moved, until it is worked out again; nor while a tool works on the surface | `render`, `_render_surface_collision` | **added** |
+
+### Realistic View
+
+Read in full: GLCanvas3D.cpp l.10660–11110 and l.11404–11550,
+Preferences.cpp l.2707, `resources/shaders/140/phong.fs`, `ssao.fs` and
+`printbed_shadow.fs`; MainFrame.cpp l.4399. Here `ui/gl/shaders.js`,
+`renderer.js` (`creases`, `seenByLight`), `scene.js` (`castShadows`).
+
+| What | Where in the C++ | Here |
+| --- | --- | --- |
+| "Realistic View" in the View menu, for Prepare and Preview, and in the Preferences; off until turned on (`opengl_realistic_mode`) | MainFrame.cpp l.4400, Preferences.cpp l.2709 | **added**, in the scene's View menu too |
+| "Phong shading", on: objects lit pixel by pixel, glossier, with a soft round window reflected | `phong.fs` | **added**, with the same lights and strengths |
+| "SSAO ambient occlusion", off: the finished scene, in Preview too, darker in its creases | `ssao.fs`, `_render_ssao_pass` | **added** |
+| "Shadows", off: on the plate, on other objects and on the object itself, from the light over the viewer's shoulder; Prepare alone; what is not printed casts none | `_render_shadows`, `printbed_shadow.fs` | **added**. **differs**: shadows fall on every plate, in the C++ on the one its bed is at; and there are none while a tool works on the surface, where the C++ keeps those on the objects |
+| "Environment map": a studio picture reflected | `phong.fs` `env_reflection` | **not yet** |
 
 ### A G-code file
 
@@ -1447,7 +1462,7 @@ reference's own numbers; each is named in `scene.js` with where it is from.
 | "Show Labels" (Ctrl+E): each object's name over it, a thicker border when selected | GLCanvas3D.cpp l.1120 | **added**, as the page's own text. **differs**: placed by the object's top as it is seen. The C++ placed a label without dividing by depth, so it drifted (listed with the errors found); it divides since aceRage/EdgeSlicer#954. **not yet**: "Sequence#" |
 | "Show 3D Navigator": a cube that turns with the camera, "Front", "Back", "Top", "Bottom", "Left", "Right"; a click on a face goes to that view | `_render_3d_navigator` l.8189 (ImGuizmo) | **added**: a cube of the page's own with the six faces. **not yet**: its edges and corners, the axes' letters |
 | A round "Fit in all view" button beside it | l.8300 | **added** |
-| "View options": "X-Ray", "Realistic View", "Center of Mass"; wireframe; ambient occlusion and FXAA; shadows | l.8300–8445 | "Center of Mass" **added** (section 3, "Center of Mass"); the rest **not yet** |
+| "View options": "X-Ray", "Realistic View", "Center of Mass"; wireframe; ambient occlusion and FXAA; shadows | l.8300–8445 | **added** (section 3; "X-Ray" in section 17), but for the wireframe and FXAA, **not yet** |
 | Contours where an object sinks under the bed: a white band of 0.5 mm on the bed round what is printed of it, drawn over everything while it is dragged | 3DScene.cpp `SinkingContours` l.156 | **added** (`scene.js` `drawSunk`), worked out in the page as the object goes down. **differs**: round each part's own triangles, so parts of one mesh that run into each other show their lines inside too |
 
 ## 10. Preview: the 3D view
@@ -5099,7 +5114,7 @@ its tooltip "not yet: …" saying what it waits for.
 | | "X-Ray" | | built; Prepare: every object seen through, a surface denser the more edge-on it is seen. In the scene's View menu too. Set aside while painting, cutting, Mesh Boolean, Simplify or the layer heights draw the object their own way |
 | | "Show Center of Mass" | | built (`gl/masses.js`, section 3, "Center of Mass") |
 | | "Show Surface Collision" | | built; Prepare (`gl/touching.js`, section 3, "Surface Collision") |
-| | "Realistic View" | | off: it waits for the scene to draw it |
+| | "Realistic View" | | built (section 3, "Realistic View") |
 | | "Compare Slices...", "Compare with Previous Slice" | | built (`compare.js`, section 3, "Compare Slices") |
 | | "Mobile Hub..." (macOS) | | off: there is no Mobile Hub |
 | Calibration | "Temperature" | | built (calibration pass, section 12, "Calibration prints"): on in Prepare; the dialog "Temperature calibration" |
@@ -5276,7 +5291,8 @@ nothing).
 | | "Auto-Drop imported models" (`auto_drop_on_import`, on) | built: off, what is imported keeps its height |
 | | "Auto arrange plate after cloning" (`auto_arrange`, on) | built, under "Extras" > "Slicing": what the window "Clone" opens with |
 | | "Auto slice after changes", "Warn when memory is low during slicing" | not yet |
-| General / Graphics | "MSAA Multiplier", "FXAA post-processing", "FPS cap", "Show FPS overlay", "Smooth normals", "Realistic view", "Phong shading", "SSAO ambient occlusion", "Shadows" | not yet: the 3D view has one way of drawing |
+| General / Graphics | "Realistic view", "Phong shading", "SSAO ambient occlusion", "Shadows" | **added**, under their own heading in General (section 3, "Realistic View") |
+| General / Graphics | "MSAA Multiplier", "FXAA post-processing", "FPS cap", "Show FPS overlay", "Smooth normals", "Environment map" | not yet |
 | General / Presets | "Flushing volumes: Auto-calculate every time the color changed." (`auto_calculate`, on) | built, as above |
 | | "Auto sync user presets…", "Update built-in Presets automatically." | not shown: no cloud, no profile updates |
 | | "Remember printer configuration" (`remember_printer_config`, on) | built: a printer chosen goes back to the process last used with it only while on (Tab.cpp l.9235); its filaments stay the project's, as the fork keeps them |

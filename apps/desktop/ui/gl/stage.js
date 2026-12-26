@@ -21,7 +21,7 @@
 
   // The settings of Preferences the camera takes (Preferences.cpp,
   // GLCanvas3D.cpp `on_mouse`), kept by the session (prefs.js).
-  const PREFERENCES = { zoomToMouse: 'zoom_to_mouse', reverseZoom: 'reverse_mouse_wheel_zoom' };
+  const PREFERENCES = { zoomToMouse: 'zoom_to_mouse', reverseZoom: 'reverse_mouse_wheel_zoom', realistic: 'opengl_realistic_mode' };
   const pref = (key) => typeof Prefs !== 'undefined' && Prefs.flag(key);
   const orbit = () => {
     const mult = typeof Prefs !== 'undefined' ? Number(Prefs.get('camera_orbit_mult')) : 1;
@@ -108,6 +108,7 @@
       parent.append(this.labels);
       this.masses = new GL.Masses(this, parent);
       this.touching = new GL.Touching(this);
+      Prefs.onChange(() => this.frame());
       this.readout = el('div', { className: 'gl-readout overlay', hidden: true });
       parent.append(this.readout);
       this.loading = el('div', { className: 'gl-loading overlay', hidden: true });
@@ -167,6 +168,7 @@
         ...(this.model && this.model.tab === 'prepare' ? [
           [t('Show &Overhang').replace('&', ''), () => this.toggleOverhang(), { checked: this.overhang }],
           [t('X-Ray'), () => this.toggleXray(), { checked: this.xray }],
+          [t('Realistic View'), () => this.setPref('realistic', 'realistic', !pref('opengl_realistic_mode')), { checked: pref('opengl_realistic_mode') }],
           [t('Surface Collision'), () => this.setPref('touching', 'touching', !p.touching), { checked: p.touching }],
           [t('Show Center of Mass'), () => this.setPref('masses', 'masses', !p.masses), { checked: p.masses }],
         ] : []),
@@ -1328,13 +1330,26 @@
       const plate = this.plateId();
       // From under the bed, the bed is seen through (3DBed.cpp, `bottom`).
       const below = this.camera.forward[2] >= 0;
-      r.begin(this.scene.background);
+      const realistic = pref('opengl_realistic_mode');
+      r.begin(this.scene.background, realistic && pref('opengl_phong_ssao'));
       if (model.tab === 'prepare') {
         const xray = this.xrayShown();
-        if (!xray) this.scene.drawObjects(frame, 0);
+        const shade = realistic && pref('opengl_phong_basic_plate_shadows') && !xray && this.surfaceFree() ? this.scene.castShadows(frame) : null;
+        const objects = (pass) => {
+          r.phong = realistic && pref('opengl_realistic_phong');
+          r.shade = shade;
+          this.scene.drawObjects(frame, pass);
+          r.phong = false;
+          r.shade = null;
+        };
+        // With shadows the bed goes first, and they onto it.
+        if (!xray && !shade) objects(0);
         this.scene.drawBed(frame, { current: plate, all: true, below });
+        if (shade && !below) this.scene.drawShadows(frame, shade);
+        if (!xray && shade) objects(0);
         if (xray) this.scene.drawXray(frame);
-        else this.scene.drawObjects(frame, 1);
+        else objects(1);
+        r.creases(frame);
         if (this.surfaceFree()) this.touching.draw(frame);
         this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
@@ -1378,6 +1393,7 @@
           }
         }
       }
+      r.creases(frame);
       this.navigator.update(this.camera);
       this.showLabels(frame);
       this.masses.show(frame);

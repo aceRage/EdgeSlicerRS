@@ -155,6 +155,7 @@ pub enum Check {
     XRay,
     CenterOfMass,
     SurfaceCollision,
+    Realistic,
 }
 
 /// One entry.
@@ -255,7 +256,6 @@ const NO_GCODE_CONFIG: &str = "not yet: settings are not read from a G-code file
 const NO_STEP: &str = "not yet: STEP needs a CAD kernel, which the engine has not";
 const NO_PRESETS: &str = "not yet: a vendor's system profile is not imported";
 const NO_3DCONNEXION: &str = "not yet: 3D mice are not read";
-const NO_REALISTIC: &str = "not yet: the scene has one way of shading";
 const NO_MOBILE_HUB: &str = "not yet: there is no Mobile Hub";
 const NO_THEMES: &str = "not yet: the app follows the system's dark or light";
 const NO_COSTS: &str = "not yet: no prices or rates of your own are kept";
@@ -651,7 +651,7 @@ static VIEW: &[Node] = &[
         "Render objects with Phong shading, and optionally ambient occlusion and cast shadows (Preferences > Graphics).",
         When::Plater,
     )
-    .waits(NO_REALISTIC)),
+    .check(Check::Realistic)),
     I(item(
         "view.center_of_mass",
         "Show Center of Mass",
@@ -1077,6 +1077,7 @@ pub struct PageState {
     pub xray: bool,
     pub center_of_mass: bool,
     pub surface_collision: bool,
+    pub realistic: bool,
 }
 
 impl PageState {
@@ -1103,6 +1104,7 @@ impl PageState {
             xray: flag("xray"),
             center_of_mass: flag("center_of_mass"),
             surface_collision: flag("surface_collision"),
+            realistic: flag("realistic"),
         }
     }
 }
@@ -1173,6 +1175,7 @@ fn checked(check: Check, page: &PageState) -> bool {
         Check::XRay => page.xray,
         Check::CenterOfMass => page.center_of_mass,
         Check::SurfaceCollision => page.surface_collision,
+        Check::Realistic => page.realistic,
     }
 }
 
