@@ -349,6 +349,10 @@ pub struct Sliced {
     /// Where on each layer a move to a line of a support's body needs no
     /// retraction.
     pub support_islands: Vec<Vec<ExPolygon>>,
+    /// What of each layer hangs over the one below, held up by supports or by
+    /// nothing: the "Supported overhangs" and "Unsupported overhangs" of the
+    /// reference's Preview (`support_overhang_overlay`). For looking at alone.
+    pub hanging: Vec<edge_support::Hanging>,
     /// The group of objects each support line is of, and the settings
     /// each group is sliced by where they are not the plate's
     /// (`crate::layering::Layering::groups`, from 1).
@@ -938,6 +942,7 @@ fn supports_by_object(
     let mut supports = edge_support::Supports {
         lines: vec![Vec::new(); under + outlines.len()],
         islands: vec![Vec::new(); under + outlines.len()],
+        hanging: vec![Default::default(); under + outlines.len()],
     };
     let mut lines_of = vec![Vec::new(); supports.lines.len()];
     let mut groups = groups.into_iter();
@@ -970,6 +975,10 @@ fn supports_by_object(
         }
         for (layer, islands) in supports.islands.iter_mut().zip(made.islands) {
             unite(layer, islands)?;
+        }
+        for (layer, own) in supports.hanging.iter_mut().zip(made.hanging) {
+            layer.held.extend(own.held);
+            layer.loose.extend(own.loose);
         }
     }
     Ok((supports, lines_of))
@@ -4283,6 +4292,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             edge_support::Supports {
                 lines: mut supports,
                 islands: support_islands,
+                hanging,
             },
             support_lines_of,
         ) = supports_by_object(
@@ -5682,6 +5692,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             cutting,
             matching,
             support_islands,
+            hanging,
             supports,
             support,
             infill,
@@ -5742,6 +5753,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut contours,
         supports,
         support_islands,
+        hanging,
         support_group,
         mut support_filament,
         mut support_leans,
@@ -9061,6 +9073,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         contours,
         supports,
         support_islands,
+        hanging,
         around,
         skirt_loops,
         skirt_turn,
@@ -9201,6 +9214,7 @@ pub(crate) struct ObjectStage {
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
     pub(crate) supports: Vec<Vec<ExtrusionPath>>,
     pub(crate) support_islands: Vec<Vec<ExPolygon>>,
+    pub(crate) hanging: Vec<edge_support::Hanging>,
     /// The group (`crate::layering::Layering::groups`, from 1; 0 the
     /// plate's) each support line is of. Empty where there is one.
     pub(crate) support_group: Vec<Vec<usize>>,

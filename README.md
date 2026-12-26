@@ -2239,6 +2239,13 @@ Known gap: typed settings (values are text until a stage needs them).
   laid at the start of the first filament that prints any of their objects
   there, like the brims, where the reference lays each just before its
   object.
+- What hangs over, for the Preview (`crates/edge-support/src/hanging.rs`,
+  `Sliced::hanging`; SupportOverhangHighlight.cpp `support_overhang_overlay`):
+  on each layer what the supports hold up and what nothing does, with supports
+  or without. Under a tree that is held which lies on it. Other than there a
+  tree's top is found over the gap also where another beside it goes on higher,
+  and nothing reaches past the layer's own edge. The desktop app does not draw
+  it yet.
 - Supports (`enable_support`), in the reference's two styles. Both hold
   up what overhangs past `support_threshold_angle`, with the reference's
   air gap above, its gaps beside and below the part, and dense layers at
