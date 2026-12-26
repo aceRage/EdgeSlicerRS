@@ -128,6 +128,13 @@ fn the_plain_numbers_are_those_the_reference_declares() {
         let key = piece.split('"').next().unwrap_or_default();
         declared.insert(key.to_owned(), "coFloat".to_owned());
     }
+    // An object's own values for its filaments, added by helpers too.
+    for helper in ["add_float", "add_fan", "add_role_fan"] {
+        for piece in source.split(&format!("{helper}_override(\"")).skip(1) {
+            let key = piece.split('"').next().unwrap_or_default();
+            declared.insert(key.to_owned(), "coFloat".to_owned());
+        }
+    }
     let plain = |kind: &str| matches!(kind, "coFloat" | "coFloats" | "coInt" | "coInts");
     for (key, kind) in &declared {
         assert_eq!(

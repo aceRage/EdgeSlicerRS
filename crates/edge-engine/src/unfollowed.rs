@@ -100,6 +100,41 @@ const SILENT: &[Silent] = &[
     silent("extruder_rack_nozzle_override", Blank),
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
+    // An object's own values in place of its filament's
+    // (GCode/ObjectFilamentOverrides.cpp).
+    silent("obj_z_hop", Is("-1")),
+    silent("obj_retract_lift_above", Is("-1")),
+    silent("obj_retract_lift_below", Is("-1")),
+    silent("obj_retraction_length", Is("-1")),
+    silent("obj_retraction_speed", Is("-1")),
+    silent("obj_deretraction_speed", Is("-1")),
+    silent("obj_retraction_minimum_travel", Is("-1")),
+    silent("obj_wipe_distance", Is("-1")),
+    silent("obj_retract_before_wipe", Is("-1")),
+    silent("obj_filament_max_volumetric_speed", Is("-1")),
+    silent("obj_pressure_advance", Is("-1")),
+    silent("obj_fan_min_speed", Is("-1")),
+    silent("obj_fan_max_speed", Is("-1")),
+    silent("obj_fan_cooling_layer_time", Is("-1")),
+    silent("obj_additional_cooling_fan_speed", Is("-1")),
+    silent("obj_optional_cooling_fan_speed", Is("-1")),
+    silent("obj_overhang_fan_speed", Is("-1")),
+    silent("obj_internal_bridge_fan_speed", Is("-1")),
+    silent("obj_support_material_interface_fan_speed", Is("-1")),
+    silent("obj_ironing_fan_speed", Is("-1")),
+    silent("obj_close_fan_the_first_x_layers", Is("-1")),
+    silent("obj_full_fan_speed_layer", Is("-1")),
+    silent("obj_slow_down_layer_time", Is("-1")),
+    silent("obj_slow_down_min_speed", Is("-1")),
+    silent("obj_z_hop_types", Is("follow")),
+    silent("obj_wipe", Is("follow")),
+    silent("obj_overhang_fan_threshold", Is("follow")),
+    silent("obj_dont_slow_down_outer_wall", Is("follow")),
+    silent("obj_slow_down_for_layer_cooling", Is("follow")),
+    Silent {
+        covers: &["obj_temperature_change_in_layers", "obj_override_filament"],
+        ..silent("obj_nozzle_temperature_delta", Is("0"))
+    },
 ];
 
 /// Two numbers or two texts alike, as the reference would read them.

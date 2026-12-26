@@ -736,6 +736,7 @@ impl Pass<'_> {
             "support_filament",
             "support_interface_filament",
             "brim_filament_id",
+            "obj_override_filament",
         ] {
             if self.whole(key) > self.edit.filaments as i64 {
                 self.set(key, "0");

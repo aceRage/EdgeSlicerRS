@@ -1425,6 +1425,32 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
     // Flushing into objects is set object by object.
     t.line("flush_into_objects", !global);
 
+    // An object's own filament values: for the plate they are every
+    // filament's (Tab.cpp `TabPrint::build`), and those that cannot act
+    // are greyed out. With firmware retraction the printer has the length
+    // and the speeds.
+    t.line("obj_override_filament", !global);
+    t.fields(
+        &[
+            "obj_retraction_length",
+            "obj_retraction_speed",
+            "obj_deretraction_speed",
+        ],
+        !config.on("use_firmware_retraction"),
+    );
+    t.fields(
+        &["obj_wipe_distance", "obj_retract_before_wipe"],
+        !config.is("obj_wipe", "off"),
+    );
+    t.fields(
+        &[
+            "obj_z_hop_types",
+            "obj_retract_lift_above",
+            "obj_retract_lift_below",
+        ],
+        config.number("obj_z_hop") != 0.0,
+    );
+
     t.line(
         "support_interface_not_for_body",
         config.whole("support_interface_filament") != 0 && config.whole("support_filament") == 0,
@@ -2068,5 +2094,24 @@ pub(super) mod tests {
         assert!(toggles(&settings, 2, true).hidden("flush_into_objects"));
         assert!(shown(&toggles(&settings, 2, false), "object_prime_tower"));
         assert!(shown(&toggles(&settings, 2, false), "flush_into_objects"));
+        // The filament an object's own filament values are for is the
+        // object's alone; those that cannot act are greyed out.
+        assert!(toggles(&settings, 2, true).hidden("obj_override_filament"));
+        assert!(shown(
+            &toggles(&settings, 2, false),
+            "obj_override_filament"
+        ));
+        let own = with("{}");
+        for key in [
+            "obj_retraction_length",
+            "obj_wipe_distance",
+            "obj_z_hop_types",
+        ] {
+            assert!(!own.off(key), "{key}");
+        }
+        let firmware = with(r#"{"use_firmware_retraction": "1"}"#);
+        assert!(firmware.off("obj_deretraction_speed") && !firmware.off("obj_wipe_distance"));
+        assert!(with(r#"{"obj_wipe": "off"}"#).off("obj_retract_before_wipe"));
+        assert!(with(r#"{"obj_z_hop": "0"}"#).off("obj_retract_lift_below"));
     }
 }

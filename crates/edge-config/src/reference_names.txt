@@ -47,6 +47,11 @@ locked_skin_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectil
 min_layer_time_pause_park one away|prime_tower|custom
 nozzle_type one undefine|hardened_steel|stainless_steel|brass
 nozzle_volume_type list Standard|High Flow|TPU High Flow|TPU285|Hybrid|E3D High Flow
+obj_dont_slow_down_outer_wall one follow|on|off
+obj_overhang_fan_threshold one follow|0%|10%|25%|50%|75%|95%
+obj_slow_down_for_layer_cooling one follow|on|off
+obj_wipe one follow|on|off
+obj_z_hop_types one follow|Auto Lift|Normal Lift|Slope Lift|Spiral Lift
 overhang_fan_threshold list 0%|10%|25%|50%|75%|95%
 paint_depth_mode one unlimited|walls|millimeters
 prime_tower_side_scrape_face one left_right|front_back

@@ -3149,6 +3149,216 @@
       ]
      }
     ]
+   },
+   {
+    "title": "Filament",
+    "groups": [
+     {
+      "title": "Applies to",
+      "lines": [
+       {
+        "keys": [
+         "obj_override_filament"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Z-hop",
+      "lines": [
+       {
+        "keys": [
+         "obj_z_hop"
+        ]
+       },
+       {
+        "keys": [
+         "obj_z_hop_types"
+        ]
+       },
+       {
+        "keys": [
+         "obj_retract_lift_above"
+        ]
+       },
+       {
+        "keys": [
+         "obj_retract_lift_below"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Retraction",
+      "lines": [
+       {
+        "keys": [
+         "obj_retraction_length"
+        ]
+       },
+       {
+        "keys": [
+         "obj_retraction_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_deretraction_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_retraction_minimum_travel"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Wipe",
+      "lines": [
+       {
+        "keys": [
+         "obj_wipe"
+        ]
+       },
+       {
+        "keys": [
+         "obj_wipe_distance"
+        ]
+       },
+       {
+        "keys": [
+         "obj_retract_before_wipe"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Flow and pressure advance",
+      "lines": [
+       {
+        "keys": [
+         "obj_filament_max_volumetric_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_pressure_advance"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Cooling",
+      "lines": [
+       {
+        "keys": [
+         "obj_fan_min_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_fan_max_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_fan_cooling_layer_time"
+        ]
+       },
+       {
+        "keys": [
+         "obj_additional_cooling_fan_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_optional_cooling_fan_speed"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Role fans and first layers",
+      "lines": [
+       {
+        "keys": [
+         "obj_overhang_fan_threshold"
+        ]
+       },
+       {
+        "keys": [
+         "obj_overhang_fan_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_internal_bridge_fan_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_support_material_interface_fan_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_ironing_fan_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_close_fan_the_first_x_layers"
+        ]
+       },
+       {
+        "keys": [
+         "obj_full_fan_speed_layer"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Layer time slowdown",
+      "lines": [
+       {
+        "keys": [
+         "obj_slow_down_layer_time"
+        ]
+       },
+       {
+        "keys": [
+         "obj_slow_down_min_speed"
+        ]
+       },
+       {
+        "keys": [
+         "obj_dont_slow_down_outer_wall"
+        ]
+       },
+       {
+        "keys": [
+         "obj_slow_down_for_layer_cooling"
+        ]
+       }
+      ]
+     },
+     {
+      "title": "Temperature",
+      "lines": [
+       {
+        "keys": [
+         "obj_nozzle_temperature_delta"
+        ]
+       },
+       {
+        "keys": [
+         "obj_temperature_change_in_layers"
+        ]
+       }
+      ]
+     }
+    ]
    }
   ],
   "options": {
@@ -9210,6 +9420,385 @@
     "full_width": true,
     "height": 25,
     "default": ""
+   },
+   "obj_override_filament": {
+    "label": "Overrides apply to",
+    "type": "int",
+    "tooltip": "The filament the object's filament overrides apply to. \"Default\" means every filament that prints the object. On the Process tab the overrides always apply to every filament.",
+    "min": 0,
+    "open": true,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "obj_z_hop": {
+    "label": "Z-hop height",
+    "type": "float",
+    "full_label": "Z-hop height",
+    "tooltip": "Z-hop height for travels of this object, instead of the filament's. 0 turns z-hop off.\n-1 follows the filament.",
+    "unit": "mm",
+    "min": -1,
+    "max": 5,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_z_hop_types": {
+    "label": "Z-hop type",
+    "type": "enum",
+    "tooltip": "Z-hop type for travels of this object, instead of the filament's.",
+    "values": [
+     "follow",
+     "Auto Lift",
+     "Normal Lift",
+     "Slope Lift",
+     "Spiral Lift"
+    ],
+    "labels": [
+     "Follow filament",
+     "Auto",
+     "Normal",
+     "Slope",
+     "Spiral"
+    ],
+    "mode": "advanced",
+    "default": "follow"
+   },
+   "obj_retract_lift_above": {
+    "label": "Only lift Z above",
+    "type": "float",
+    "full_label": "Only lift Z above",
+    "tooltip": "Only lift Z above this height for travels of this object, instead of the filament's value.\n-1 follows the filament.",
+    "unit": "mm",
+    "min": -1,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_retract_lift_below": {
+    "label": "Only lift Z below",
+    "type": "float",
+    "full_label": "Only lift Z below",
+    "tooltip": "Only lift Z below this height for travels of this object, instead of the filament's value.\n-1 follows the filament.",
+    "unit": "mm",
+    "min": -1,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_retraction_length": {
+    "label": "Length",
+    "type": "float",
+    "full_label": "Retraction Length",
+    "tooltip": "Retraction length for travels of this object, instead of the filament's. Ignored with firmware retraction (the length is set in the printer).\n-1 follows the filament.",
+    "unit": "mm",
+    "min": -1,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_retraction_speed": {
+    "label": "Retraction Speed",
+    "type": "float",
+    "full_label": "Retraction Speed",
+    "tooltip": "Retraction speed for travels of this object, instead of the filament's. Ignored with firmware retraction.\n-1 follows the filament.",
+    "unit": "mm/s",
+    "min": -1,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_deretraction_speed": {
+    "label": "De-retraction Speed",
+    "type": "float",
+    "full_label": "De-retraction Speed",
+    "tooltip": "De-retraction speed for travels of this object, instead of the filament's (0 = the retraction speed). Ignored with firmware retraction.\n-1 follows the filament.",
+    "unit": "mm/s",
+    "min": -1,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_retraction_minimum_travel": {
+    "label": "Travel distance threshold",
+    "type": "float",
+    "full_label": "Travel distance threshold",
+    "tooltip": "Shorter travels of this object are not retracted, instead of the filament's threshold.\n-1 follows the filament.",
+    "unit": "mm",
+    "min": -1,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_wipe": {
+    "label": "Wipe while retracting",
+    "type": "enum",
+    "full_label": "Wipe while retracting",
+    "tooltip": "Wipe while retracting on this object, instead of the filament's setting.",
+    "values": [
+     "follow",
+     "on",
+     "off"
+    ],
+    "labels": [
+     "Follow filament",
+     "On",
+     "Off"
+    ],
+    "mode": "advanced",
+    "default": "follow"
+   },
+   "obj_wipe_distance": {
+    "label": "Wipe Distance",
+    "type": "float",
+    "full_label": "Wipe Distance",
+    "tooltip": "Wipe distance on this object, instead of the filament's.\n-1 follows the filament.",
+    "unit": "mm",
+    "min": -1,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_retract_before_wipe": {
+    "label": "Retract amount before wipe",
+    "type": "percent",
+    "tooltip": "Retract amount before wipe on this object, instead of the filament's.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1%"
+   },
+   "obj_filament_max_volumetric_speed": {
+    "label": "Max volumetric speed",
+    "type": "float",
+    "full_label": "Max volumetric speed",
+    "tooltip": "Max volumetric speed for this object, instead of the filament's. It may be higher or lower than the filament's; 0 means no cap. A lower value also slows this object's outer wall, and the layer-time features never speed this object up past it. The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "mm³/s",
+    "min": -1,
+    "mode": "developer",
+    "default": "-1"
+   },
+   "obj_pressure_advance": {
+    "label": "Pressure advance",
+    "type": "float",
+    "full_label": "Pressure advance",
+    "tooltip": "A fixed pressure advance for this object, instead of the filament's. It is set when the object starts and set back to the filament's value after it; adaptive pressure advance is off while the object prints. Only used with filaments that have \"Enable pressure advance\" on: a printer or filament that keeps pressure advance off (Snapmaker U1, most Bambu presets) never gets a pressure advance command from it.\n-1 follows the filament.",
+    "min": -1,
+    "max": 2,
+    "mode": "developer",
+    "default": "-1"
+   },
+   "obj_fan_min_speed": {
+    "label": "Min part fan speed",
+    "type": "float",
+    "full_label": "Min part cooling fan speed",
+    "tooltip": "Minimum part cooling fan speed for this object, instead of the filament's. It is used when the layer takes longer than the fan speed layer time, or as the lowest speed with \"Keep fan always on\".\nThe fan is set when the object starts and set back to the filament's value after it. The filament's first-layer fan speed still applies, and so do its \"No cooling for the first\" layers unless the object sets its own. The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_fan_max_speed": {
+    "label": "Max part fan speed",
+    "type": "float",
+    "full_label": "Max part cooling fan speed",
+    "tooltip": "Maximum part cooling fan speed for this object, instead of the filament's. It is used when the layer takes less than the slow down layer time.\nThe fan is set when the object starts and set back to the filament's value after it. The filament's first-layer fan speed still applies, and so do its \"No cooling for the first\" layers unless the object sets its own. The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_fan_cooling_layer_time": {
+    "label": "Fan speed layer time",
+    "type": "float",
+    "full_label": "Part fan speed layer time",
+    "tooltip": "Fan speed layer time for this object, instead of the filament's: below it the part fan runs between its min and max speed according to the layer time (the time of the whole layer).\nThe fan is set when the object starts and set back to the filament's value after it. The filament's first-layer fan speed still applies, and so do its \"No cooling for the first\" layers unless the object sets its own. The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "s",
+    "min": -1,
+    "max": 1000,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_additional_cooling_fan_speed": {
+    "label": "Auxiliary fan speed",
+    "type": "float",
+    "full_label": "Auxiliary part cooling fan speed",
+    "tooltip": "Auxiliary part cooling fan speed for this object, instead of the filament's; 0 turns it off. Only for printers with an auxiliary fan. The fan takes a few seconds to change speed and blows over the whole bed: on a by-layer plate with short object visits it never settles, so it works best by object or on long visits.\nThe fan is set when the object starts and set back to the filament's value after it. The filament's first-layer fan speed still applies, and so do its \"No cooling for the first\" layers unless the object sets its own. The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_optional_cooling_fan_speed": {
+    "label": "Optional auxiliary fan speed",
+    "type": "float",
+    "full_label": "Optional auxiliary fan speed",
+    "tooltip": "Optional auxiliary fan speed for this object, instead of the filament's; 0 turns it off. Only for printers with an optional auxiliary fan of their own.\nThe fan is set when the object starts and set back to the filament's value after it. The filament's first-layer fan speed still applies, and so do its \"No cooling for the first\" layers unless the object sets its own. The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_overhang_fan_threshold": {
+    "label": "Overhang cooling activation threshold",
+    "type": "enum",
+    "tooltip": "Overhang share above which this object's walls get the overhang fan speed, instead of the filament's threshold. 0% gives every outer wall the overhang fan speed.\nOnly where the filament writes the role's fan regions (\"Force cooling for overhangs and bridges\" for overhangs and bridges). The wipe tower, tool changes and the plate skirt keep the filament's value.",
+    "values": [
+     "follow",
+     "0%",
+     "10%",
+     "25%",
+     "50%",
+     "75%",
+     "95%"
+    ],
+    "labels": [
+     "Follow filament",
+     "0%",
+     "10%",
+     "25%",
+     "50%",
+     "75%",
+     "95%"
+    ],
+    "mode": "advanced",
+    "default": "follow"
+   },
+   "obj_overhang_fan_speed": {
+    "label": "Overhangs and external bridges fan speed",
+    "type": "float",
+    "full_label": "Overhangs and external bridges fan speed",
+    "tooltip": "Part cooling fan speed for this object's overhangs and external bridges, instead of the filament's. Set it to the object's own fan speed to stop the overhang boost on this object.\nOnly where the filament writes the role's fan regions (\"Force cooling for overhangs and bridges\" for overhangs and bridges). The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_internal_bridge_fan_speed": {
+    "label": "Internal bridges fan speed",
+    "type": "float",
+    "full_label": "Internal bridges fan speed",
+    "tooltip": "Part cooling fan speed for this object's internal bridges, instead of the filament's. Unlike the filament setting, -1 here follows the filament (which may follow the overhang fan speed).\nOnly where the filament writes the role's fan regions (\"Force cooling for overhangs and bridges\" for overhangs and bridges). The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_support_material_interface_fan_speed": {
+    "label": "Support interface fan speed",
+    "type": "float",
+    "full_label": "Support interface fan speed",
+    "tooltip": "Part cooling fan speed for this object's support interfaces, instead of the filament's. -1 follows the filament (which may leave the fan alone).\nOnly where the filament writes the role's fan regions (\"Force cooling for overhangs and bridges\" for overhangs and bridges). The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_ironing_fan_speed": {
+    "label": "Ironing fan speed",
+    "type": "float",
+    "full_label": "Ironing fan speed",
+    "tooltip": "Part cooling fan speed while this object is ironed, instead of the filament's. -1 follows the filament (which may leave the fan alone).\nOnly where the filament writes the role's fan regions (\"Force cooling for overhangs and bridges\" for overhangs and bridges). The wipe tower, tool changes and the plate skirt keep the filament's value.\n-1 follows the filament.",
+    "unit": "%",
+    "min": -1,
+    "max": 100,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_close_fan_the_first_x_layers": {
+    "label": "No cooling for the first",
+    "type": "float",
+    "full_label": "No cooling for the first layers",
+    "tooltip": "The part cooling fan is off for this many first layers while this object prints, instead of the filament's count.\nCounted in plate layers: an object that starts above the bed still counts from the plate's first layer.\n-1 follows the filament.",
+    "unit": "layers",
+    "min": -1,
+    "max": 1000,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_full_fan_speed_layer": {
+    "label": "Full fan speed at layer",
+    "type": "float",
+    "full_label": "Full fan speed at layer",
+    "tooltip": "The part cooling fan ramps up to full speed at this layer while this object prints, instead of the filament's layer.\nCounted in plate layers: an object that starts above the bed still counts from the plate's first layer.\n-1 follows the filament.",
+    "unit": "layer",
+    "min": -1,
+    "max": 1000,
+    "mode": "advanced",
+    "default": "-1"
+   },
+   "obj_slow_down_layer_time": {
+    "label": "Min layer time",
+    "type": "float",
+    "full_label": "Slowdown minimum layer time",
+    "tooltip": "Minimum layer time for this object, instead of the filament's: the layer is slowed down until it takes this long. It is also the layer time below which the part fan runs at its max speed.\nThe layer time is still the time of the whole layer: a longer time here slows only this object's moves further. Ignored while consistent layer time is on.\n-1 follows the filament.",
+    "unit": "s",
+    "min": -1,
+    "max": 1000,
+    "mode": "developer",
+    "default": "-1"
+   },
+   "obj_slow_down_min_speed": {
+    "label": "Min print speed",
+    "type": "float",
+    "full_label": "Min print speed",
+    "tooltip": "The slowdown never prints this object slower than this, instead of the filament's minimum print speed.\nThe layer time is still the time of the whole layer: a longer time here slows only this object's moves further. Ignored while consistent layer time is on.\n-1 follows the filament.",
+    "unit": "mm/s",
+    "min": -1,
+    "mode": "developer",
+    "default": "-1"
+   },
+   "obj_dont_slow_down_outer_wall": {
+    "label": "Don't slow down outer walls",
+    "type": "enum",
+    "full_label": "Don't slow down outer walls",
+    "tooltip": "Whether the slowdown may slow this object's outer walls, instead of the filament's setting.\nThe layer time is still the time of the whole layer: a longer time here slows only this object's moves further. Ignored while consistent layer time is on.",
+    "values": [
+     "follow",
+     "on",
+     "off"
+    ],
+    "labels": [
+     "Follow filament",
+     "On",
+     "Off"
+    ],
+    "mode": "developer",
+    "default": "follow"
+   },
+   "obj_slow_down_for_layer_cooling": {
+    "label": "Slow printing down for better layer cooling",
+    "type": "enum",
+    "full_label": "Slow printing down for better layer cooling",
+    "tooltip": "Whether this object's moves may be slowed down for layer cooling, instead of the filament's setting. Off: this object keeps its speeds, the other objects of the layer are slowed to reach the layer time.\nThe layer time is still the time of the whole layer: a longer time here slows only this object's moves further. Ignored while consistent layer time is on.",
+    "values": [
+     "follow",
+     "on",
+     "off"
+    ],
+    "labels": [
+     "Follow filament",
+     "On",
+     "Off"
+    ],
+    "mode": "developer",
+    "default": "follow"
+   },
+   "obj_nozzle_temperature_delta": {
+    "label": "Nozzle temperature change",
+    "type": "int",
+    "tooltip": "Degrees added to the filament's nozzle temperatures (first layer and other layers) while this object prints, kept inside the filament's recommended range. 0 = the filament's own temperatures.\nIt applies when every object that filament prints asks for the same change (the filament's temperature is then changed for the whole plate: prime tower, pre-heat and estimate included), and in print by object, where the nozzle waits for the object's temperature before the object starts. On a by-layer plate where the filament also prints objects with another change it is ignored, unless \"Change temperature inside layers\" is on. A support interface temperature set for the filament wins over it.",
+    "unit": "°C",
+    "min": -100,
+    "max": 100,
+    "mode": "advanced",
+    "default": "0"
+   },
+   "obj_temperature_change_in_layers": {
+    "label": "Change temperature inside layers",
+    "type": "bool",
+    "tooltip": "Lets this object's nozzle temperature change apply on a by-layer plate where its filament also prints other objects: the temperature is set when the object starts printing in a layer and set back after it, without waiting for it to be reached, so on short visits the nozzle only gets part of the way. Ignored while consistent layer time is on.",
+    "mode": "developer",
+    "default": "0"
    }
   },
   "items": {
@@ -9647,7 +10236,39 @@
     "fuzzy_skin_ripples_per_layer",
     "fuzzy_skin_ripple_offset",
     "fuzzy_skin_layers_between_ripple_offset",
-    "fuzzy_skin_first_layer"
+    "fuzzy_skin_first_layer",
+    "obj_override_filament",
+    "obj_z_hop",
+    "obj_z_hop_types",
+    "obj_retract_lift_above",
+    "obj_retract_lift_below",
+    "obj_retraction_length",
+    "obj_retraction_speed",
+    "obj_deretraction_speed",
+    "obj_retraction_minimum_travel",
+    "obj_wipe",
+    "obj_wipe_distance",
+    "obj_retract_before_wipe",
+    "obj_filament_max_volumetric_speed",
+    "obj_pressure_advance",
+    "obj_fan_min_speed",
+    "obj_fan_max_speed",
+    "obj_fan_cooling_layer_time",
+    "obj_additional_cooling_fan_speed",
+    "obj_optional_cooling_fan_speed",
+    "obj_overhang_fan_threshold",
+    "obj_overhang_fan_speed",
+    "obj_internal_bridge_fan_speed",
+    "obj_support_material_interface_fan_speed",
+    "obj_ironing_fan_speed",
+    "obj_close_fan_the_first_x_layers",
+    "obj_full_fan_speed_layer",
+    "obj_slow_down_layer_time",
+    "obj_slow_down_min_speed",
+    "obj_dont_slow_down_outer_wall",
+    "obj_slow_down_for_layer_cooling",
+    "obj_nozzle_temperature_delta",
+    "obj_temperature_change_in_layers"
    ],
    "part": [
     "outer_wall_line_width",

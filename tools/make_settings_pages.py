@@ -184,7 +184,9 @@ def arguments(source, at):
 def helpers_written_out(source, named):
     """`source` with each lambda whose name `named` matches (`auto name =
     [page](const wxString &title, ...) { ... };`) written out where it is
-    called, its parameters replaced by what the call gives."""
+    called, its parameters replaced by what the call gives. One that gives
+    something back (`return d;`) to a variable (`def = name(...)`) is
+    followed by `def = d`."""
     while True:
         made = re.search(rf"auto\s+({named})\s*=\s*\[[^\]]*\]\s*(?=\()", source)
         if not made:
@@ -196,13 +198,17 @@ def helpers_written_out(source, named):
         end = source.index(";", source.index(body, end) + len(body)) + 1
         source = source[:made.start()] + source[end:]
         count = 0
-        while call := re.search(rf"(?:\w+\s*=\s*)?\b{name}(?=\()", source):
+        gives = re.search(r"\breturn\s+(\w+)\s*;\s*$", body)
+        if gives:
+            body = body[:gives.start()]
+        while call := re.search(rf"(?:(?:ConfigOptionDef\s*\*\s*)?(\w+)\s*=\s*)?\b{name}(?=\()", source):
             values, end = arguments(source, call.end())
             if len(values) != len(parameters):
                 sys.exit(f"{name}: {len(values)} values for {len(parameters)} parameters")
             of = dict(zip(parameters, values))
             text = re.sub(rf"(?<!->)(?<!\.)\b({'|'.join(parameters)})\b", lambda found: of[found.group(1)], body)
-            source = source[:call.start()] + "{" + text + "}" + source[end:]
+            kept = f" {call.group(1)} = {gives.group(1)}" if gives and call.group(1) else ""
+            source = source[:call.start()] + "{" + text + "}" + kept + source[end:]
             count += 1
         if not count:
             sys.exit(f"{name}: never called")
@@ -336,11 +342,25 @@ def counted_lists(source):
     return COUNTED_LIST.sub(expand, source)
 
 
+def notes_written_out(source):
+    """`source` with the texts several tooltips end with (`const std::string
+    fan_note = L("...");`) written where they are named."""
+    note = re.compile(r"const\s+(?:char\s*\*|std::string\s+)\s*(\w+_note)\s*=\s*(L\((?:\s*\"(?:[^\"\\]|\\.)*\")+\s*\))\s*;")
+    texts = dict(note.findall(source))
+    if not texts:
+        return source
+    return re.sub(rf"\b({'|'.join(texts)})\b", lambda found: texts[found.group(1)], note.sub("", source))
+
+
 def options(source):
     """Every option `PrintConfigDef` defines, by key. The machine limits
     are made in a loop over the axes (`"machine_max_speed_" + axis.name`),
     an option for each axis, `%1%` in their texts being the axis."""
-    source = helpers_written_out(counted_lists(without_comments(source)), r"dev_\w+")
+    source = helpers_written_out(counted_lists(without_comments(source)), r"dev_\w+|add_\w+_override")
+    source = notes_written_out(source)
+    # `if (base->max < FLT_MAX) d->max = base->max;`: a limit it does not
+    # have is not copied anyway.
+    source = re.sub(r"if\s*\(\w+->max\s*<\s*FLT_MAX\)", "", source)
     found = {}
     by_variable = {}
     # The axes' names, from the list the loop goes through.
@@ -362,6 +382,15 @@ def options(source):
             for variable in re.findall(r"\w+", variables):
                 by_variable[variable] = made
             continue
+        # `const ConfigOptionDef *base = this->get("key")`, and `def = d`.
+        got = re.match(r"(?:const\s+)?ConfigOptionDef\s*\*\s*(\w+)\s*=\s*this->get\(\s*\"([^\"]+)\"\s*\)$", statement)
+        if got:
+            by_variable[got.group(1)] = [(found[got.group(2)], None)]
+            continue
+        same = re.match(r"(\w+)\s*=\s*(\w+)$", statement)
+        if same and same.group(2) in by_variable:
+            by_variable[same.group(1)] = by_variable[same.group(2)]
+            continue
         field = re.match(r"(\w+)->(\w+)(?:\.(push_back|emplace_back|insert)\((.*)\)|\s*=\s*(.*))$", statement, re.S)
         if not field or field.group(1) not in by_variable:
             continue
@@ -374,6 +403,12 @@ def options(source):
                     option.setdefault(name, []).insert(at, text_of(pushed))
                 continue
             # `def->sidetext = other->sidetext`: the other option's own.
+            # `base->full_label.empty() ? base->label : base->full_label`.
+            either = re.match(r"(\w+)->full_label\.empty\(\)\s*\?\s*\1->label\s*:\s*\1->full_label$", value.strip())
+            if either and either.group(1) in by_variable:
+                other = by_variable[either.group(1)][0][0]
+                option[name] = other.get("full_label") or other.get("label")
+                continue
             copied = re.match(r"(\w+)->(\w+)$", value.strip())
             if copied and copied.group(1) in by_variable:
                 held = {"enum_keys_map": "names"}
