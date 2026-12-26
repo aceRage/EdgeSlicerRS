@@ -215,7 +215,9 @@ pub use nozzle_process::{
     plate_replacement,
 };
 pub use object_towers::{OwnTower, Trouble};
-pub use older_project::{OwnCode, Replaced, changed_from_parent, own_code, vendor_versions};
+pub use older_project::{
+    OwnCode, Replaced, changed_from_parent, own_code, vendor_versions, vendors_own,
+};
 pub use open_outlines::OpenOutlines;
 pub use overhangs::{Overhangs, Overlay, Places};
 pub use pace::{Accelerated, Made, Pace, Spent, pace};
@@ -223,7 +225,7 @@ pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
-pub use rack::{RackPlace, rack_places, rack_text};
+pub use rack::{HeightLimits, RackPlace, height_limits, rack_places, rack_text};
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};

@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use edge_config::Settings;
 
+use super::bed_leveling;
 use super::filament_rules::entry;
 use super::needs::Question;
 use super::{tr, unescaped};
@@ -52,6 +53,11 @@ pub(super) struct Edit<'a> {
     /// What the slice would get with the edit made, over the reference's
     /// defaults.
     pub settled: &'a Settings,
+    /// The name of the vendors' printer the one chosen is or comes from,
+    /// and its start G-code, as the page shows one.
+    pub vendors_start: Option<(String, String)>,
+    /// The printer's start G-code, as the page shows it.
+    pub start: String,
 }
 
 type Changes = BTreeMap<String, String>;
@@ -90,6 +96,18 @@ impl Pass<'_> {
                 text,
                 yes: tr("OK"),
                 no: None,
+            }),
+        }
+    }
+
+    fn ask(&mut self, title: &str, text: String, yes: String) -> Result<bool, Question> {
+        match self.answers.next() {
+            Some(answer) => Ok(*answer),
+            None => Err(Question {
+                title: title.to_owned(),
+                text,
+                yes,
+                no: Some(tr("Cancel")),
             }),
         }
     }
@@ -288,6 +306,11 @@ pub(super) fn printer(edit: Edit<'_>, answers: &[bool]) -> Result<Changes, Quest
                 pass.set("input_shaping_type", shapers[0].to_owned());
             }
         }
+        "bed_leveling_tool" if pass.whole(key).is_some_and(|tool| tool != 0) => {
+            if let Some(start) = leveling_start(&mut pass)? {
+                pass.changes.insert("machine_start_gcode".to_owned(), start);
+            }
+        }
         // The flush reaches the tower through the printer's own G-code
         // (GCode/RequiredPlaceholders.cpp).
         "wipe_tower_type"
@@ -316,9 +339,42 @@ pub(super) fn printer(edit: Edit<'_>, answers: &[bool]) -> Result<Changes, Quest
     Ok(pass.changes)
 }
 
+/// The start G-code that levels the bed with the tool chosen, when the
+/// printer's own does not and the person wants it put in (Tab.cpp
+/// `on_bed_leveling_tool_changed`).
+fn leveling_start(pass: &mut Pass<'_>) -> Result<Option<String>, Question> {
+    let uses = bed_leveling::uses_placeholder;
+    let title = tr("Bed leveling tool");
+    if uses(&pass.edit.start) {
+        return Ok(None);
+    }
+    let vendors = pass.edit.vendors_start.take();
+    let Some((name, vendors)) = vendors.filter(|(_, start)| uses(start)) else {
+        pass.tell(&title, tr("This printer's start G-code does not use the bed_leveling_extruder placeholder, so Bed leveling tool has no effect: the bed is leveled with the first tool. The Snapmaker U1 profiles show how a start G-code uses it."))?;
+        return Ok(None);
+    };
+    let updated = bed_leveling::updated_blocks(&pass.edit.start, &vendors);
+    let (text, yes) = match updated {
+        Some(_) => (
+            tr(
+                "This printer's start G-code is customised and does not use the bed leveling tool yet, so the bed would still be leveled with the first tool.\n\nEdgeSlicer can update only the bed leveling blocks (rough home, nozzle clean, Z home, bed mesh and the switch back to the first tool) from \"%1%\" and keep every other edit of yours.",
+            ),
+            tr("Update the bed leveling blocks from %1%"),
+        ),
+        None => (
+            tr(
+                "This printer's start G-code is customised and does not use the bed leveling tool, so the bed would still be leveled with the first tool. Its leveling blocks differ from the stock ones, so EdgeSlicer cannot update them safely.\n\nYou can use the start G-code of \"%1%\" instead. This replaces your custom start G-code: your edits to it are lost.",
+            ),
+            tr("Use %1%'s start G-code"),
+        ),
+    };
+    let wanted = pass.ask(&title, fill(&text, &[&name]), fill(&yes, &[&name]))?;
+    Ok(wanted.then(|| updated.unwrap_or(vendors)))
+}
+
 /// The input shapers a kind of firmware has (Tab.cpp
 /// `input_shaper_types_for_flavor`), the one to begin with first.
-fn shapers(flavor: &str) -> &'static [&'static str] {
+pub(super) fn shapers(flavor: &str) -> &'static [&'static str] {
     match flavor {
         "klipper" => &[
             "Default", "ZV", "MZV", "ZVD", "EI", "2HUMP_EI", "3HUMP_EI", "Disable",

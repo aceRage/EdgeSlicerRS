@@ -25,10 +25,6 @@
 //!   its `Print::validate` refuses with a vase, and Yes turns them off;
 //! - the question about turning a fill ends once with "Are you sure you
 //!   want to enable this option?", not twice.
-//!
-//! Left out:
-//! the layer height limits of a rack's nozzle and of the nozzles a plate
-//! prints with where their sizes differ: the limits of all of them hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,6 +85,16 @@ pub(super) fn adaptive(file: Option<&crate::api::File>) -> bool {
     })
 }
 
+/// The filaments the plate shown prints with these settings.
+pub(super) fn prints(
+    file: Option<&crate::api::File>,
+    plate: Option<u32>,
+    settled: &Settings,
+) -> Vec<usize> {
+    file.map(|file| file.model.filaments_printed(plate, settled))
+        .unwrap_or_default()
+}
+
 /// An interface filament and the print's: a pair the top Z distance was
 /// kept for (`TopZZeroPromptMemory`), not asked about again.
 pub(crate) type Pair = (i64, i64);
@@ -107,6 +113,10 @@ pub(super) struct Edit<'a> {
     /// Whether an object has layers of its own heights ("Variable layer
     /// height").
     pub adaptive: bool,
+    /// The filaments the plate shown prints, by number from 1: a layer
+    /// height is held to the finest of their nozzles. None known: to the
+    /// limits of all of the printer's.
+    pub prints: Vec<usize>,
 }
 
 /// What becomes of an edit once every question is answered.
@@ -537,16 +547,10 @@ impl Pass<'_> {
     fn layer_height(&mut self) -> Asked {
         let key = self.edit.key;
         let first = key == "initial_layer_print_height";
-        let limits = |key: &str| -> Vec<f64> {
-            (self.edit.settled.texts(key).unwrap_or_default().iter())
-                .filter_map(|text| text.trim().parse().ok())
-                .collect()
-        };
-        let least = limits("min_layer_height").into_iter().reduce(f64::min);
-        let most = limits("max_layer_height").into_iter().reduce(f64::max);
-        let (Some(least), Some(most)) = (least, most) else {
+        let Some(limits) = edge_engine::height_limits(&self.edit.settled, &self.edit.prints) else {
             return Ok(());
         };
+        let (least, most) = (limits.least, limits.most);
         let height = self.number(key);
         let warning = tr("Warning");
         if least > EPSILON && height < EPSILON {
@@ -566,7 +570,24 @@ impl Pass<'_> {
         } else {
             return Ok(());
         };
-        let outside = if first {
+        let outside = if let Some((size, filament)) = limits.rack {
+            // The limit is the rack nozzle's, which the printer's settings
+            // do not list.
+            let nozzle = fill(
+                &tr("the %g mm rack nozzle of filament %u"),
+                &[&short(size), &filament],
+            );
+            let said = if first {
+                tr(
+                    "Initial layer height is outside what %s can print, this may cause printing quality issues.",
+                )
+            } else {
+                tr(
+                    "Layer height is outside what %s can print, this may cause printing quality issues.",
+                )
+            };
+            fill(&said, &[&nozzle])
+        } else if first {
             tr(
                 "Initial layer height is outside the limits set in Printer Settings -> Extruder -> Layer height limits, this may cause printing quality issues.",
             )
@@ -838,40 +859,10 @@ impl Pass<'_> {
     /// Vase mode and the settings that do not suit a vase
     /// (`show_spiral_mode_settings_dialog`).
     fn vase(&mut self) -> Asked {
-        /// What a vase has, each as Yes sets it.
-        const VASE: [(&str, &str); 14] = [
-            ("wall_loops", "1"),
-            ("top_shell_layers", "0"),
-            ("sparse_infill_density", "0%"),
-            ("enable_support", "0"),
-            ("enforce_support_layers", "0"),
-            ("detect_thin_wall", "0"),
-            ("fine_detail", "off"),
-            ("overhang_reverse", "0"),
-            ("stabilizer_supports", "off"),
-            ("support_fins", "off"),
-            ("support_fin_walls", "off"),
-            ("brim_fins", "off"),
-            ("wall_direction", "auto"),
-            ("timelapse_type", "0"),
-        ];
-        let suits = |(key, value): &(&str, &str)| match value.trim_end_matches('%').parse::<f64>() {
-            Ok(number) => self.number(key) == number && (number != 0.0 || !self.on(key)),
-            Err(_) => self.is(key, value),
-        };
-        if !self.on("spiral_mode") || VASE.iter().all(suits) {
+        if !self.on("spiral_mode") || vase_misfits(&self.edit.settled).is_empty() {
             return Ok(());
         }
-        let mut text = tr(
-            "Spiral mode only works when wall loops is 1, support is disabled, top shell layers is 0, sparse infill density is 0 and timelapse type is traditional.",
-        );
-        text.push(' ');
-        text.push_str(&tr("Side stabilizers and support fins must be off too."));
-        if self.is("printer_structure", "i3") {
-            text.push_str(&tr(
-                " But machines with I3 structure will not generate timelapse videos.",
-            ));
-        }
+        let mut text = vase_words(&self.edit.settled);
         let warning = tr("Warning");
         let yes = if self.edit.scope == Scope::Global {
             text.push_str("\n\n");
@@ -892,6 +883,50 @@ impl Pass<'_> {
         }
         Ok(())
     }
+}
+
+/// What a vase has, each as Yes sets it
+/// (`show_spiral_mode_settings_dialog`).
+const VASE: [(&str, &str); 14] = [
+    ("wall_loops", "1"),
+    ("top_shell_layers", "0"),
+    ("sparse_infill_density", "0%"),
+    ("enable_support", "0"),
+    ("enforce_support_layers", "0"),
+    ("detect_thin_wall", "0"),
+    ("fine_detail", "off"),
+    ("overhang_reverse", "0"),
+    ("stabilizer_supports", "off"),
+    ("support_fins", "off"),
+    ("support_fin_walls", "off"),
+    ("brim_fins", "off"),
+    ("wall_direction", "auto"),
+    ("timelapse_type", "0"),
+];
+
+/// What of [`VASE`] these settings have otherwise, as a vase has it.
+pub(super) fn vase_misfits(settled: &Settings) -> Vec<(&'static str, &'static str)> {
+    let config = Config(settled);
+    let suits = |(key, value): &(&str, &str)| match value.trim_end_matches('%').parse::<f64>() {
+        Ok(number) => config.number(key) == number && (number != 0.0 || !config.on(key)),
+        Err(_) => config.is(key, value),
+    };
+    (VASE.into_iter()).filter(|pair| !suits(pair)).collect()
+}
+
+/// What a vase needs, in the words of the dialog.
+pub(super) fn vase_words(settled: &Settings) -> String {
+    let mut text = tr(
+        "Spiral mode only works when wall loops is 1, support is disabled, top shell layers is 0, sparse infill density is 0 and timelapse type is traditional.",
+    );
+    text.push(' ');
+    text.push_str(&tr("Side stabilizers and support fins must be off too."));
+    if Config(settled).is("printer_structure", "i3") {
+        text.push_str(&tr(
+            " But machines with I3 structure will not generate timelapse videos.",
+        ));
+    }
+    text
 }
 
 /// The answers a call brings: `answers`, "yes" or "no" for each question

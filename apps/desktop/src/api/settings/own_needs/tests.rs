@@ -12,6 +12,8 @@ fn filament_edit(json: &str, key: &str, answers: usize) -> Result<Changes, Strin
         key,
         index: 1,
         settled: &settled,
+        vendors_start: None,
+        start: String::new(),
     };
     filament(edit, &vec![true; answers]).map_err(|question| {
         assert!(question.no.is_none(), "a notice");
@@ -25,6 +27,8 @@ fn printer_edit(json: &str, key: &str, answers: usize) -> Result<Changes, String
         key,
         index: 0,
         settled: &settled,
+        vendors_start: None,
+        start: String::new(),
     };
     printer(edit, &vec![true; answers]).map_err(|question| question.text)
 }

@@ -1659,6 +1659,7 @@ impl Session {
             name if settings::support_sets::JSON.contains(&name) => {
                 self.support_sets_json(name, args)
             }
+            "tower_defaults" => self.tower_defaults(args),
             name if edit::JSON.contains(&name) => self.edit_json(name, args),
             name if mesh::JSON.contains(&name) => self.mesh_json(name, args),
             name if step::JSON.contains(&name) => self.step_json(name, args),

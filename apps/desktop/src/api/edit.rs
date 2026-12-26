@@ -30,7 +30,7 @@ use super::{
     filaments::FilamentChoices,
     lock, needed, reloading,
     scene::{Stage, kind_of},
-    settings::{color_pattern, items, support_groups},
+    settings::{color_pattern, items, plate_vase, support_groups},
     text, whole,
 };
 
@@ -39,7 +39,8 @@ mod fill_bed;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 19] = [
+pub(super) const JSON: [&str; 20] = [
+    "plate_vase_asks",
     "split_asks",
     "scene_edit",
     "reload_files",
@@ -2029,6 +2030,7 @@ impl Session {
             "undo" | "redo" => self.step(args, name == "undo"),
             "scene_faces" => self.scene_faces(args),
             "split_asks" => self.split_asks(args),
+            "plate_vase_asks" => self.plate_vase_asks(args),
             "cut_section" => self.cut_section(args),
             "cut_pick" => self.cut_pick(args),
             "cut_parts" => self.cut_parts(args),
@@ -2226,6 +2228,26 @@ impl Session {
                 answer["notice"] = notice;
             }
             return self.edited(stage.id, answer);
+        }
+        // A plate that is a vase by a setting of its own has its objects
+        // print as one: those on it once the person said yes, and each
+        // that comes onto it.
+        let was = stage.file.as_ref().map(|file| &file.model);
+        let vase = op == "plate_settings";
+        let asked = vase && args.get("vase").and_then(Value::as_bool) == Some(true);
+        if (asked || !vase && plate_vase::brought(was, &model))
+            && let Ok(global) = self.items_global(stage.id)
+        {
+            let named = (args.get("plate").and_then(Value::as_u64))
+                .and_then(|plate| u32::try_from(plate).ok())
+                .or(stage.plate);
+            if let Some(plate) = named.filter(|_| asked) {
+                plate_vase::suit_plate(&mut model, bed.as_ref(), &global, plate)?;
+            } else if let Some(told) =
+                plate_vase::suit_arrivals(was, &mut model, bed.as_ref(), &global)?
+            {
+                notice.get_or_insert(told);
+            }
         }
         let next = Arc::new(File::of(model));
         {

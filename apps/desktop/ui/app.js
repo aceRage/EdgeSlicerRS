@@ -2581,6 +2581,8 @@ window.EdgeGL.plateTools.init({
   project: () => state.project,
   settled: () => state.settled,
   plate: (id) => attempt(() => selectPlate(id)),
+  call,
+  say,
 });
 window.EdgeGL.objectList.init({
   el,

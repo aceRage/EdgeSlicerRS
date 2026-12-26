@@ -276,11 +276,13 @@ function settingsControl(book, option, id, commit, gcode = false) {
     input.setAttribute('aria-label', option.label);
     input.addEventListener('change', () => commit(input.value));
     field.append(input);
-    show = (value) => {
-      const values = [...option.values];
-      const labels = [...option.labels];
+    // `among`: the values offered, where the other settings leave out some.
+    show = (value, preset, among) => {
+      const values = among || [...option.values];
+      const label = (each) => option.labels[option.values.indexOf(each)] || each;
       // A value the list does not have is shown as it is named.
-      if (!values.includes(value)) { values.push(value); labels.push(value); }
+      const labels = values.map(label);
+      if (!values.includes(value)) { values.push(value); labels.push(label(value)); }
       if (input.options.length !== values.length || !values.every((each, index) => input.options[index].value === each)) fill(input, values, value, labels);
       input.value = value;
       // The list's closed face follows what is done to the <select>'s
@@ -420,7 +422,8 @@ function showSettingsRow(book, name, { force = false, row: given = null } = {}) 
   const input = row.control.input;
   const typing = document.activeElement === input && input.type !== 'checkbox' && input.value !== row.shown;
   if (force || !typing) {
-    row.control.show(value, preset === 'nil' ? '' : preset);
+    const among = answer.among && answer.among[key];
+    row.control.show(value, preset === 'nil' ? '' : preset, among && [...among]);
     row.shown = input.value;
   }
   row.node.classList.toggle('set', own);
@@ -518,6 +521,24 @@ function showGroupHead(book, group) {
   group.count.title = set === 1 ? '1 setting changed' : `${set} settings changed`;
 }
 
+// "Use Bambu defaults" under "Enable prime tower" (Tab.cpp
+// `tower_defaults_create_widget`): on a Bambu Lab printer while its tower
+// is on, and not on one nozzle's own process.
+let towerDefaultsNode = null;
+function towerDefaultsRow() {
+  const button = el('button', { type: 'button', textContent: t('Use Bambu defaults') });
+  button.addEventListener('click', () => attempt(async () => {
+    const book = processPages;
+    const order = ++book.asked;
+    const answer = await answered((answers) => call('tower_defaults', { project: activeId(), ...flowArgs(book), answers }));
+    if (!answer) return;
+    if (answer.told) await inform(answer.told.title, answer.told.text);
+    if (answer.settings) await settingsPut(book, answer.settings, order);
+  }));
+  towerDefaultsNode = el('div', { className: 'tower-defaults', hidden: true }, button);
+  return towerDefaultsNode;
+}
+
 // A page's groups and rows, built when the page is first opened.
 function buildSettingsPage(book, page) {
   const options = book.data.options;
@@ -554,6 +575,7 @@ function buildSettingsPage(book, page) {
         box = el('div', { className: 'opt-line' }, title, ...rows.map((row) => row.node));
       }
       body.append(box);
+      if (book === processPages && line.keys[0] === 'enable_prime_tower') body.append(towerDefaultsRow());
       return { node: box, rows, title, label: line.label, first: line.keys[0] };
     });
     node.append(head, body);
@@ -605,6 +627,7 @@ function showSettingsPage(book) {
   }
   $(`${prefix}-none`).hidden = shown !== 0;
   if (book === processPages && page.title === 'Support') SupportSets.show(Boolean(shownTool()));
+  if (book === processPages && towerDefaultsNode) towerDefaultsNode.hidden = !answer.bambu_tower;
   // Put in only when it is another page's turn: taking a page out and in
   // again would take the keys from the field they are in.
   if (built.node.parentNode !== $(`${prefix}-page`)) $(`${prefix}-page`).replaceChildren(built.node);

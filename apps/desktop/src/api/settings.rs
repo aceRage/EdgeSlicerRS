@@ -35,6 +35,7 @@
 //!   `TabFilament::toggle_options` in [`filament_rules`],
 //!   `TabPrinter::toggle_options` in [`printer_rules`]).
 
+mod bed_leveling;
 pub(super) mod color_pattern;
 mod filament_rules;
 pub(super) mod flow_curves;
@@ -45,10 +46,12 @@ pub(super) mod kept;
 mod needs;
 mod nozzle_page;
 mod own_needs;
+pub(crate) mod plate_vase;
 mod printer_rules;
 mod rules;
 pub(super) mod support_groups;
 pub(super) mod support_sets;
+mod tower_defaults;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -892,7 +895,7 @@ impl Session {
         if let Some(nozzle) = Self::asked(args, book, usize::MAX)?.tool {
             return self.nozzle_process_set(args, nozzle);
         }
-        let (id, mut choices, file, filaments, declined) = {
+        let (id, mut choices, file, filaments, declined, plate) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             (
@@ -901,6 +904,7 @@ impl Session {
                 project.file.clone(),
                 project.filament_count(),
                 project.kept_gaps.clone(),
+                project.plate,
             )
         };
         // A No to the offer of no gap under the support's interface.
@@ -1029,6 +1033,7 @@ impl Session {
                             process_edit(name, option, &value, seen, &choices, &basis)
                         });
                         if let Some((settled, preset_style)) = edit {
+                            let prints = needs::prints(file.as_deref(), plate, &settled);
                             let edit = needs::Edit {
                                 key: name,
                                 settled,
@@ -1037,6 +1042,7 @@ impl Session {
                                 preset_style,
                                 declined: &declined,
                                 adaptive: needs::adaptive(file.as_deref()),
+                                prints,
                             };
                             match needs::settle(edit, &answers) {
                                 Ok(outcome) => {
@@ -1216,10 +1222,26 @@ fn own_edit(
     if shown_now(&was) == shown_now(&now) {
         return Ok(BTreeMap::new());
     }
+    // The start G-code goes with the tool that levels the bed.
+    let start = |settings: &Settings| -> Option<String> {
+        let option = pages(Book::Printer).options.get("machine_start_gcode")?;
+        Some(shown_text(option, settings.text("machine_start_gcode")?))
+    };
+    let vendors_start = (key == "bed_leveling_tool")
+        .then(|| {
+            let (name, preset) = basis.chosen.machine.as_ref()?;
+            let profiles = basis.profiles.as_deref()?;
+            let kind = edge_config::Kind::Machine;
+            let (name, vendors) = edge_engine::vendors_own(name, preset, kind, profiles)?;
+            Some((name, start(&vendors)?))
+        })
+        .flatten();
     let edit = own_needs::Edit {
         key,
         index,
         settled: &now,
+        vendors_start,
+        start: start(&now).unwrap_or_default(),
     };
     match book {
         Book::Filament => own_needs::filament(edit, answers),
@@ -1646,6 +1668,16 @@ fn worked_out(
         && let Some(answer) = answer.as_object_mut()
     {
         answer.insert("flows".into(), flows);
+        // Where the prime tower can be put to Bambu Studio's defaults.
+        let bambu = match choices.from_presets {
+            true => choices.vendor.as_deref() == Some("BBL"),
+            false => {
+                (settled.text("printer_model")).is_some_and(|model| model.starts_with("Bambu Lab"))
+            }
+        };
+        let on = matches!(settled.text("enable_prime_tower"), Some("1" | "true"));
+        let tower = bambu && on && asked.tool.is_none();
+        answer.insert("bambu_tower".into(), tower.into());
         answer.insert("tool".into(), tool.unwrap_or_default());
     }
     if asked.book != Book::Process {
@@ -1658,6 +1690,10 @@ fn worked_out(
             "labels": labels,
             "fallback": fallback,
             "fixed": book.options.iter().filter_map(|(key, option)| Some((key.as_str(), option.fixed?))).collect::<BTreeMap<_, _>>(),
+            // The lists that hold fewer than all of an option's values.
+            "among": (asked.book == Book::Printer).then(|| json!({
+                "input_shaping_type": own_needs::shapers(flavor),
+            })),
             "gcode_flavor": flavor,
         });
         if let (Some(answer), Value::Object(extra)) = (answer.as_object_mut(), extra) {

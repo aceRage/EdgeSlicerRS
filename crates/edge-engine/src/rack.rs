@@ -382,6 +382,63 @@ pub(crate) fn filament_size(
         .map_or(own, |nozzle| nozzle.diameter)
 }
 
+/// The layer heights a printer lays, and the rack nozzle they are of when
+/// it is one of another size than its extruder carries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeightLimits {
+    pub least: f64,
+    pub most: f64,
+    /// The rack nozzle's size and its filament, by number from 1.
+    pub rack: Option<(f64, usize)>,
+}
+
+/// The layer heights the filaments `used` (from 1) can be laid at with
+/// these settings: the limits of the printer's extruders; where those are
+/// of different sizes, of the finest one that prints; and the window of a
+/// rack nozzle, when that is the finest and its extruder's limits are not
+/// of its size (NozzleProcess.cpp `layer_height_limits_for_nozzles`,
+/// AdaptiveLayerMerge.cpp `rack_nozzle_layer_height_limits`). None where
+/// the printer names no limits.
+pub fn height_limits(settings: &Settings, used: &[usize]) -> Option<HeightLimits> {
+    let (mins, maxs) = (
+        numbers(settings, "min_layer_height"),
+        numbers(settings, "max_layer_height"),
+    );
+    let mut limits = HeightLimits {
+        least: mins.iter().copied().reduce(f64::min)?,
+        most: maxs.iter().copied().reduce(f64::max)?,
+        rack: None,
+    };
+    let nozzles = numbers(settings, "nozzle_diameter");
+    let racks = racks(settings);
+    // The first of the finest: its size, its filament and its extruder.
+    let finest = (used.iter())
+        .filter_map(|filament| {
+            let at = filament.checked_sub(1)?;
+            let size = filament_size(settings, &racks, at);
+            (size > 0.0).then(|| (size, *filament, extruder_of(settings, at)))
+        })
+        .reduce(
+            |finest, next| match next.0 < finest.0 && !same(next.0, finest.0) {
+                true => next,
+                false => finest,
+            },
+        );
+    let Some((size, filament, extruder)) = finest else {
+        return Some(limits);
+    };
+    let of = |values: &[f64]| values.get(extruder).or(values.first()).copied();
+    if nozzles.get(extruder).is_some_and(|own| !same(*own, size)) {
+        (limits.least, limits.most) = crate::nozzle_process::nozzle_range(size);
+        limits.rack = Some((size, filament));
+    } else if nozzles.iter().any(|own| !same(*own, nozzles[0]))
+        && let (Some(least), Some(most)) = (of(&mins), of(&maxs))
+    {
+        (limits.least, limits.most) = (least, most);
+    }
+    Some(limits)
+}
+
 /// "Left", "Right" on Bambu's two-extruder printers, else "T2"
 /// (`rack_slot_name`'s side).
 fn side_name(extruders: usize, extruder: usize) -> String {
@@ -1298,6 +1355,41 @@ mod tests {
             said.contains("filament 1 is set to print on the left"),
             "{said}"
         );
+    }
+
+    /// The layer heights go by the finest nozzle that prints, and by a rack
+    /// nozzle's own window.
+    #[test]
+    fn the_layer_heights_are_the_finest_nozzles_that_prints() {
+        let mut settings = Settings::default();
+        settings.insert("nozzle_diameter", many(&["0.4", "0.2", "0.4"]));
+        settings.insert("filament_diameter", many(&["1.75", "1.75", "1.75"]));
+        settings.insert("min_layer_height", many(&["0.08", "0.04", "0.08"]));
+        settings.insert("max_layer_height", many(&["0.28", "0.14", "0.28"]));
+        let of = |settings: &Settings, used: &[usize]| {
+            let limits = height_limits(settings, used).unwrap();
+            (limits.least, limits.most, limits.rack)
+        };
+        assert_eq!(of(&settings, &[1, 2]), (0.04, 0.14, None));
+        assert_eq!(of(&settings, &[1, 3]), (0.08, 0.28, None));
+        // Nothing known of the plate: all of them.
+        assert_eq!(of(&settings, &[]), (0.04, 0.28, None));
+        assert_eq!(height_limits(&Settings::default(), &[1]), None);
+
+        let mut settings = h2c();
+        settings.insert("min_layer_height", many(&["0.08", "0.08"]));
+        settings.insert("max_layer_height", many(&["0.28", "0.28"]));
+        assert_eq!(of(&settings, &[3]), (0.08, 0.28, None));
+        settings.insert(
+            "extruder_rack_nozzle_override",
+            many(&["", "0.4,0.6,0.4,0.6"]),
+        );
+        settings.insert("filament_rack_nozzle_diameter", many(&["0.6", "0.4", "0"]));
+        settings.insert("filament_map", many(&["2", "2", "2"]));
+        let (least, most, rack) = of(&settings, &[1]);
+        assert_eq!(rack, Some((0.6, 1)));
+        assert!((least - 0.12).abs() < 1e-9 && (most - 0.42).abs() < 1e-9);
+        assert_eq!(of(&settings, &[1, 2]), (0.08, 0.28, None));
     }
 
     /// Rule P2 (RULE.md, with review change R2): an extruder its FORCED

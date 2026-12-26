@@ -319,6 +319,25 @@ fn caught_up(project: &Settings, profiles: &Path) -> (Settings, Vec<Replaced>) {
     (settings, replaced)
 }
 
+/// The vendors' preset a preset is or inherits, with its name
+/// (`PresetCollection::get_selected_preset_parent`).
+pub fn vendors_own(
+    name: &str,
+    preset: &Settings,
+    kind: Kind,
+    profiles: &Path,
+) -> Option<(String, Settings)> {
+    let parent = preset.text("inherits").unwrap_or_default().trim();
+    let system = preset.text("instantiation").is_some() || preset.text("from") == Some("system");
+    let name = if parent.is_empty() || system {
+        name
+    } else {
+        parent
+    };
+    let (_, found) = find(profiles, kind, name)?;
+    Some((name.to_owned(), found))
+}
+
 /// What of a preset differs from the vendors' preset it inherits, which a
 /// project names in `different_settings_to_system` beside what was set by
 /// hand (PresetBundle.cpp `full_fff_config`): without it a person's own

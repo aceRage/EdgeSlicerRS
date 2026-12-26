@@ -112,6 +112,24 @@ The project's own values are kept (on its own printer); the presets show them as
 Filament %1% (%2%)	GUI/Plater.cpp:13291
 and %1% more	GUI/Plater.cpp:13294
 %1% project value(s) were replaced by the system presets' values on open.	GUI/Plater.cpp:13297
+the %g mm rack nozzle of filament %u	GUI/ConfigManipulation.cpp:294
+Initial layer height is outside what %s can print, this may cause printing quality issues.	GUI/ConfigManipulation.cpp:349
+Layer height is outside what %s can print, this may cause printing quality issues.	GUI/ConfigManipulation.cpp:350
+Bed leveling tool	GUI/Tab.cpp:9621
+This printer's start G-code does not use the bed_leveling_extruder placeholder, so Bed leveling tool has no effect: the bed is leveled with the first tool. The Snapmaker U1 profiles show how a start G-code uses it.	GUI/Tab.cpp:9618
+This printer's start G-code is customised and does not use the bed leveling tool yet, so the bed would still be leveled with the first tool.\n\nEdgeSlicer can update only the bed leveling blocks (rough home, nozzle clean, Z home, bed mesh and the switch back to the first tool) from "%1%" and keep every other edit of yours.	GUI/Tab.cpp:9631
+Update the bed leveling blocks from %1%	GUI/Tab.cpp:9638
+This printer's start G-code is customised and does not use the bed leveling tool, so the bed would still be leveled with the first tool. Its leveling blocks differ from the stock ones, so EdgeSlicer cannot update them safely.\n\nYou can use the start G-code of "%1%" instead. This replaces your custom start G-code: your edits to it are lost.	GUI/Tab.cpp:9644
+Use %1%'s start G-code	GUI/Tab.cpp:9651
+Use Bambu defaults	GUI/Tab.cpp:5383
+The prime tower already uses Bambu's defaults.	GUI/Tab.cpp:5385
+Set the prime tower to Bambu Studio's defaults for this printer, taken from "%1%"?	GUI/Tab.cpp:5389
+These process settings will change:	GUI/Tab.cpp:5391
+Wall type becomes Rib, Bambu Studio's default: the tower gets four ribs and a nearly square cross-section, so its shape and its footprint on the plate change.	GUI/Tab.cpp:5401
+Filament settings (for example the tower interface temperature and the prime volume) are not changed.	GUI/Tab.cpp:5403
+There is no undo: each changed setting gets a revert arrow, and discarding the process changes goes back too.	GUI/Tab.cpp:5404
+Not available while a nozzle's own process is shown. Show the plate's process first.	GUI/Tab.cpp:5344
+No Bambu system process was found for this preset or printer, so there are no defaults to apply.	GUI/Tab.cpp:5346
 Keep project values	GUI/Plater.cpp:13298
 The project's values can no longer be kept here (the printer changed since it was opened). Open the project again to keep them.	GUI/Plater.cpp:13315
 Suggestion	GUI/ConfigManipulation.cpp:1984

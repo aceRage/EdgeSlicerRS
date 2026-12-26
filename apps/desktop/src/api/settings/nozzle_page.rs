@@ -275,6 +275,7 @@ impl Session {
                             preset_style,
                             declined: &declined,
                             adaptive: needs::adaptive(file.as_deref()),
+                            prints: Vec::new(),
                         };
                         match needs::settle(edit, &answers) {
                             Ok(outcome) => {
