@@ -596,8 +596,6 @@ dependencies = [
 [[package]]
 name = "clipper2-rs"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcec664eb44f858cb6f8de11061eff20e50a8d2f32b0a84045c66e6c54d06e7e"
 
 [[package]]
 name = "clipper2-rust"

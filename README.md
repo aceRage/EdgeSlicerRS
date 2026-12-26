@@ -54,6 +54,7 @@ replaces it until output matches on the printers we care about.
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
 | `vendor/cpp_map` | A copy of the `cpp_map` crate (MIT or Apache-2.0), the skip list under the Voronoi library, changed so that a list is the same shape on every run; patched in for the published crate by both workspaces. Its README says what was changed. Not a member of the workspace, and kept in its own formatting |
 | `vendor/boostvoronoi` | A copy of `boostvoronoi` 0.12.1 (Boost Software License), the Voronoi library itself, with quicker sums and products of the long integers it settles close cases with, which was more than half of a diagram's time. The numbers are the same to the last chunk and the diagrams to the last bit. Patched in like `vendor/cpp_map`, and its README says what was changed |
+| `vendor/clipper2-rs` | A copy of `clipper2-rs` 0.3.0 (Boost Software License), the clipping library, changed so that the point where two edges cross is the nearest unit, as the reference's library has it, and not cut off toward zero. Only `edge-clip` uses it. Patched in like `vendor/cpp_map`, and its README says what was changed |
 | `apps/desktop` | The desktop app (Tauri): several projects open at once, each prepared, sliced, looked through layer by layer and exported, in the C++ application's tabs. A workspace of its own |
 
 ## Build and run
@@ -4357,9 +4358,11 @@ corners that turn inward up to 0.05 µm along their side. That is nothing in
 a print, but decides which points of a round outline are left out when it is
 simplified and so which ends of its sparse lines are joined: a 27 mm cylinder on
 the U1 took 1986.6 mm of filament for its grid against the reference's 1974.5,
-and takes 1974.2 now. What the clipping rounds itself is still a unit
-(nanometre) off here and there: two of that cylinder's 127 layers join a line
-otherwise. The ground round open lines is clipper2-rs's.
+and takes 1974.2 now. Where two edges cross, the crate as published cut the
+point off toward zero; `vendor/clipper2-rs` is a copy that rounds it as the
+reference's does, and of 4 454 random unions, differences and intersections all
+come out the same as the reference's library in every coordinate, where 229 did.
+The ground round open lines is clipper2-rs's.
 A line's width and spacing are counted in whole nanometres as the reference
 counts them, in floats and with what is over dropped (0.42 mm is 419999), and
 the walls are moved in by halves of those. That settles the same ties: with

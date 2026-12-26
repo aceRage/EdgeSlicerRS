@@ -111,6 +111,10 @@ cpp_map = { path = "vendor/cpp_map" }
 # The library itself with quicker long integers, which half of its time goes
 # into (the README in `vendor/boostvoronoi` says what was changed).
 boostvoronoi = { path = "vendor/boostvoronoi" }
+# The clipping library as published cuts the point where two edges cross
+# off toward zero; the reference's Clipper2 rounds it (the README in
+# `vendor/clipper2-rs` says what was changed).
+clipper2-rs = { path = "vendor/clipper2-rs" }
 
 # Light optimisation for this workspace's own code as well: the tests that
 # run whole projects spend their time in it.

@@ -740,7 +740,9 @@ mod tests {
             );
             before = (printed, given_up);
         }
-        assert!(before.1.abs() < 1e-6, "the thin end is as modelled");
+        // To the unit: both widths are measured between two rounded points.
+        let off = before.1.abs();
+        assert!(off < 2.5e-6, "the thin end is {off} mm off what it was");
     }
 
     #[test]
