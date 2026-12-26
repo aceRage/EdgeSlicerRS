@@ -882,6 +882,10 @@ fn slice_layer(
     }
 
     let whole = pieces.is_empty();
+    debug_assert!(
+        !whole || agrees_with_cuts(mesh, z, triangles, frame, &polygons),
+        "the outlines at z {z} hold another area than the triangles bound"
+    );
     let open_chains = match whole {
         true => 0,
         false => open::join(pieces, edges.flat(), &mut polygons),
@@ -892,6 +896,42 @@ fn slice_layer(
         open_chains,
     };
     (layer, whole)
+}
+
+/// Whether closed contours hold what the cuts through the triangles bound,
+/// whichever way these were put together: both areas are the same sum round
+/// the outline, but for the points left out on flat faces, which lie within
+/// a unit or two of the line past them. Only debug builds ask.
+fn agrees_with_cuts(
+    mesh: &Mesh,
+    z: f64,
+    triangles: &[u32],
+    frame: Option<[i64; 2]>,
+    polygons: &[Polygon],
+) -> bool {
+    // About a corner of the outline, or small parts far off lose their digits.
+    let about = polygons.first().map_or(Point2::default(), |p| p.points[0]);
+    let mut length = 0.0;
+    let mut under = |a: Point2, b: Point2| {
+        let [ax, ay] = [(a.x - about.x) as f64, (a.y - about.y) as f64];
+        let [bx, by] = [(b.x - about.x) as f64, (b.y - about.y) as f64];
+        length += (bx - ax).hypot(by - ay);
+        (ax * by - ay * bx) / 2.0
+    };
+    let cuts: f64 = (triangles.iter())
+        .map(|&triangle| {
+            let [(_, from), (_, to)] = cross(mesh, z, triangle, frame);
+            under(from, to)
+        })
+        .sum();
+    let held: f64 = (polygons.iter())
+        .flat_map(|p| {
+            (0..p.points.len()).map(|i| (p.points[i], p.points[(i + 1) % p.points.len()]))
+        })
+        .map(|(a, b)| under(a, b))
+        .sum();
+    // Two units all along, and what contours of less than three points held.
+    (cuts - held).abs() <= 2.0 * length + 1e3
 }
 
 /// Where a triangle that crosses the plane is cut, each point with its
@@ -1164,6 +1204,22 @@ mod tests {
             assert_eq!(layer.open_chains, 0);
             assert_eq!(areas(layer), vec![100.0], "z = {}", layer.z);
         }
+    }
+
+    #[test]
+    fn an_outline_that_lost_a_corner_does_not_agree_with_the_cuts() {
+        let mesh = Mesh::from_triangle_soup(cube(-1.0, 1.0));
+        let all: Vec<u32> = (0..12)
+            .filter(|&t| {
+                let up = mesh.triangle(t as usize).map(|corner| corner[2] > 0.0);
+                up.contains(&true) && up.contains(&false)
+            })
+            .collect();
+        let mut polygons = slice(&mesh, &[0.5])[0].polygons.clone();
+        assert!(agrees_with_cuts(&mesh, 0.5, &all, None, &polygons));
+        polygons[0].points.remove(2);
+        assert!(!agrees_with_cuts(&mesh, 0.5, &all, None, &polygons));
+        assert!(!agrees_with_cuts(&mesh, 0.5, &all, None, &[]));
     }
 
     #[test]
