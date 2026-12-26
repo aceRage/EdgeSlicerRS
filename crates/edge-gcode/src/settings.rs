@@ -111,6 +111,16 @@ pub struct ObjectCooling {
     pub slows: Vec<(String, String)>,
 }
 
+impl ObjectCooling {
+    /// The speeds of the auxiliary fans among it.
+    pub(crate) fn auxiliary(&self) -> Vec<&str> {
+        (self.fans.iter())
+            .filter(|(key, _)| key.ends_with("_cooling_fan_speed"))
+            .map(|(_, speed)| speed.as_str())
+            .collect()
+    }
+}
+
 /// The settings G-code export depends on, read once per print. Defaults
 /// are the reference's (PrintConfig.cpp). Speeds are in mm/s, lengths in mm,
 /// temperatures in °C.
@@ -267,6 +277,9 @@ pub struct PrintSettings {
     /// layer (`obj_temperature_change_in_layers`) is laid at: on the first
     /// layer and on the others.
     pub object_nozzle: Option<[f64; 2]>,
+    /// The object's own volumetric limit in mm³/s, 0 for none, where it
+    /// sets one.
+    pub object_flow: Option<f64>,
     /// How fast each nozzle cools and heats (`hotend_cooling_rate`,
     /// `hotend_heating_rate`), in degrees a second.
     pub nozzle_rates: [Vec<f64>; 2],
@@ -961,6 +974,7 @@ impl Default for PrintSettings {
             object_travels: false,
             object_advance: None,
             object_nozzle: None,
+            object_flow: None,
             nozzle_rates: Default::default(),
             object_cooling: None,
             object_round: None,
@@ -1965,6 +1979,7 @@ impl PrintSettings {
             object_travels: false,
             object_advance: None,
             object_nozzle: None,
+            object_flow: None,
             nozzle_rates: {
                 let rates = |key: &str| -> Result<Vec<f64>, ConfigError> {
                     Ok((settings.floats(key)?.unwrap_or_default().into_iter())

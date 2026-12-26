@@ -2812,7 +2812,9 @@ fn summary(done: &Done, plate: Option<u32>, vibrates: bool) -> Value {
             // What the reference shows once a plate is sliced
             // (`SlicingPreciseSeamWarning`, `SlicingHeadCollision`,
             // `SlicingCurvedTopsHeadCheck`).
-            edge_engine::Warning::PreciseSeam(_) | edge_engine::Warning::Head(_) => {
+            edge_engine::Warning::PreciseSeam(_)
+            | edge_engine::Warning::Head(_)
+            | edge_engine::Warning::ShortFanVisits(_) => {
                 problems.push(said);
             }
             // The reference's window finds the others out and does not show

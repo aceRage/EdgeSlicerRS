@@ -76,6 +76,53 @@ pub(crate) struct Running {
     auxiliary: Vec<(u8, u8)>,
 }
 
+/// How often the head comes to objects with auxiliary fan speeds of their
+/// own, and how long it stays (CoolingBuffer.cpp `m_obj_aux_visits`,
+/// `m_obj_aux_visit_time`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FanVisits {
+    count: usize,
+    seconds: f64,
+    /// Whose cooling the last line was laid with.
+    last: Option<usize>,
+}
+
+impl FanVisits {
+    /// How long a visit is, in seconds; none without any.
+    pub fn average(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.seconds / self.count as f64)
+    }
+
+    /// Counts those of a layer, of which each line takes `times`. `own` has
+    /// the speeds an object sets, by whose cooling it is. One goes on until
+    /// something is laid with others: ours sets them back where a copy's
+    /// block ends, the reference with the next thing laid.
+    pub(crate) fn count<'a>(
+        &mut self,
+        text: &[u8],
+        times: &[f64],
+        tools: Tools<'_>,
+        own: &dyn Fn(usize) -> Option<Vec<&'a str>>,
+    ) {
+        let mut at = tools.cooled().fans;
+        let mut now = own(at);
+        let lines = text.split_inclusive(|byte| *byte == b'\n');
+        for (line, seconds) in lines.zip(times) {
+            if let Some(cooling) = tools.cooling(line) {
+                at = cooling.fans;
+                now = own(at);
+            }
+            if lays(line) && self.last != Some(at) {
+                let before = self.last.replace(at).and_then(own);
+                self.count += usize::from(now.is_some() && now != before);
+            }
+            if now.is_some() {
+                self.seconds += seconds;
+            }
+        }
+    }
+}
+
 /// The layer's filaments: the one it starts with, how many there are, and
 /// what the command that takes one up starts with.
 #[derive(Clone, Copy, Debug)]

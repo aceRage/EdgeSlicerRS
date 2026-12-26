@@ -10810,6 +10810,9 @@ impl Sliced {
             warnings: (softened.into_iter())
                 .chain(headroom)
                 .chain(vibrates.then_some(crate::warnings::Warning::Vibrates(summary.vibrates)))
+                .chain(crate::warnings::Warning::short_fan_visits(
+                    summary.fan_visits,
+                ))
                 .chain(
                     (summary.seam_troubles.any())
                         .then_some(crate::warnings::Warning::PreciseSeam(summary.seam_troubles)),
@@ -11025,6 +11028,12 @@ impl Sliced {
                 if own.iter().any(|(key, _)| &**key == "obj_pressure_advance") {
                     print.object_advance = print.pressure_advance;
                     print.adaptive_advance = None;
+                }
+                if own
+                    .iter()
+                    .any(|(key, _)| &**key == "obj_filament_max_volumetric_speed")
+                {
+                    print.object_flow = Some(print.filament_max_volumetric_speed);
                 }
                 print.object_nozzle = self.object_temperature.inside(settings, filament);
                 print.object_own |= print.object_nozzle.is_some();

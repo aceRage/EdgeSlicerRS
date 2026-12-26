@@ -59,6 +59,20 @@ impl LayerTimes {
     }
 }
 
+/// Before the lines of an object with a volumetric limit of its own, and
+/// after them without a number; left out of the file (ObjectFilamentOverrides.hpp `MAX_VOLUMETRIC_SPEED_TAG`).
+pub(crate) const OBJECT_FLOW: &str = ";_OBJECT_FLOW:";
+
+/// The mark for a limit in mm³/s, or for the filament's.
+pub(crate) fn flow_mark(flow: Option<f64>) -> String {
+    let flow = flow.map(|flow| flow.to_string()).unwrap_or_default();
+    format!("{OBJECT_FLOW}{flow}\n")
+}
+
+fn marked_flow(mark: &[u8]) -> Option<f64> {
+    std::str::from_utf8(mark).ok()?.trim().parse().ok()
+}
+
 /// What a filament has to say about how fast its lines may go.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Limits {
@@ -186,6 +200,8 @@ struct Line {
     ours: bool,
     says_speed: bool,
     filament: usize,
+    /// The object's own volumetric limit in place of the filament's.
+    flow: Option<f64>,
     seconds: f64,
 }
 
@@ -201,6 +217,7 @@ struct Reader {
     kind: bool,
     wipe: bool,
     template: bool,
+    flow: Option<f64>,
 }
 
 /// A layer held back.
@@ -234,6 +251,8 @@ pub(crate) struct LayerTimer {
     travel_speed: f64,
     /// The tool in use where the layers held begin.
     tool: usize,
+    /// An object's own volumetric limit in force there.
+    flow: Option<f64>,
     held: Vec<Held>,
 }
 
@@ -252,6 +271,7 @@ impl LayerTimer {
             skipped: slow_down_layers.max(1),
             travel_speed: travel_speed * 60.0,
             tool: 0,
+            flow: None,
             held: Vec::new(),
         }
     }
@@ -264,8 +284,14 @@ impl LayerTimer {
     /// (LayerTimeSpeedSmoothingFilter.cpp `ParseState`, `extruder = 0`), so
     /// that until the first change on a layer every line goes by the first
     /// filament's limits, and may be sped up past its own.
-    pub(crate) fn starts_with(&mut self, tool: usize) {
+    /// `before` is what is written there.
+    pub(crate) fn starts_with(&mut self, tool: usize, before: &[u8]) {
         self.tool = tool;
+        let mut marked = (before.rsplit(|byte| *byte == b'\n'))
+            .filter_map(|line| line.strip_prefix(OBJECT_FLOW.as_bytes()));
+        if let Some(flow) = marked.next() {
+            self.flow = marked_flow(flow);
+        }
     }
 
     pub(crate) fn hold(&mut self, layer: LaidLayer, text: Vec<u8>) {
@@ -292,6 +318,7 @@ impl LayerTimer {
             kind: true,
             wipe: false,
             template: false,
+            flow: self.flow,
         }
     }
 
@@ -302,6 +329,7 @@ impl LayerTimer {
         let layers: Vec<Vec<Line>> = (held.iter())
             .map(|layer| self.read(&mut reader, &layer.text))
             .collect();
+        self.flow = reader.flow;
         // Those that count as one: each with nothing of an object on it, and
         // the next that has.
         let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
@@ -381,8 +409,9 @@ impl LayerTimer {
     fn scaled(&self, line: &Line, factor: f64) -> f64 {
         let limits = self.filament(line.filament);
         let mut speed = line.speed * factor;
-        if limits.volumetric > 0.0 && line.section > 0.0 {
-            speed = speed.min(60.0 * limits.volumetric / line.section);
+        let volumetric = line.flow.unwrap_or(limits.volumetric);
+        if volumetric > 0.0 && line.section > 0.0 {
+            speed = speed.min(60.0 * volumetric / line.section);
         }
         // Neither of these slows a line laid faster than it.
         let table = (limits.table.at(line.height).filter(|_| line.section > 0.0))
@@ -484,11 +513,16 @@ impl LayerTimer {
             ours: false,
             says_speed: false,
             filament: reader.tool,
+            flow: reader.flow,
             seconds: 0.0,
         };
         let number = |word: &[u8]| std::str::from_utf8(word).ok()?.parse::<f64>().ok();
         if raw == TEMPLATE_START || raw == TEMPLATE_END {
             reader.template = raw == TEMPLATE_START;
+            return line;
+        }
+        if let Some(flow) = raw.strip_prefix(OBJECT_FLOW.as_bytes()) {
+            reader.flow = marked_flow(flow);
             return line;
         }
         if text.first() == Some(&b';') {
@@ -801,6 +835,38 @@ mod tests {
                 said || (laid_at == 6000 && text.contains("G1 X0 E1 F6000")),
                 "{text}"
             );
+        }
+    }
+
+    /// The same with a limit of the object's, 0 for none, in the place of a
+    /// filament's of 0.14 mm³/s; it holds until the filament's is said again,
+    /// and where layers are let out in between.
+    #[test]
+    fn an_objects_own_limit_stands_for_its_filaments() {
+        for (mark, laid_at) in [
+            ("", 8400),
+            (";_OBJECT_FLOW:0.12\n", 7200),
+            (";_OBJECT_FLOW:0\n", 12000),
+            (";_OBJECT_FLOW:0.12\n;_OBJECT_FLOW:\n", 8400),
+        ] {
+            for outside in [false, true] {
+                let mut timer = timer(LayerTimeMode::SpeedUpExcludeOuter, 2.0);
+                timer.filaments[0].volumetric = 0.14;
+                if outside {
+                    timer.starts_with(0, mark.as_bytes());
+                }
+                for (index, length) in [100.0, 100.0, 1000.0].into_iter().enumerate() {
+                    let mut text = Vec::new();
+                    if index == 0 && !outside {
+                        text.extend(mark.as_bytes());
+                    }
+                    text.extend(layer(length));
+                    timer.hold(laid(index, false), text);
+                }
+                let text = String::from_utf8(timer.rest()[2].text.clone()).unwrap();
+                let wanted = format!("F{laid_at}\n");
+                assert!(text.contains(&wanted), "{mark} {laid_at}: {text}");
+            }
         }
     }
 

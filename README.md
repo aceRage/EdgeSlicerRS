@@ -666,9 +666,9 @@ Working:
   it prints asks for the same, a copy's own printing object by object, where
   the printer waits for it, and otherwise only made inside the layers where
   `obj_temperature_change_in_layers` asks for that, without waiting; a note
-  says where it is not used. Not followed yet: in the smoothing of layer
-  times, the object's volumetric limit; and no note says that visits are too
-  short for the auxiliary fan.
+  says where it is not used, and another that visits to such objects are too
+  short for the auxiliary fan to follow. The object's volumetric limit holds
+  in the smoothing of layer times too.
 - A precise outer wall (`precise_outer_wall`, with inner walls laid
   first, as the reference has it): the outer wall keeps clear of the
   wall behind it by their widths, not their spacings, so the wall behind

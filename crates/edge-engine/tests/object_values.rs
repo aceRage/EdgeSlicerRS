@@ -14,7 +14,7 @@ fn reference(path: &str) -> PathBuf {
 }
 
 /// Two blocks an object each, 40 mm apart, of which the right sets `own`:
-/// the G-code of an X1 Carbon and the notes.
+/// the G-code of an X1 Carbon, and the notes and warnings.
 fn sliced(own: &[(&str, &str)], set: &str) -> (String, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("blocks.stl");
@@ -52,8 +52,9 @@ fn sliced(own: &[(&str, &str)], set: &str) -> (String, Vec<String>) {
     };
     let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
-    let notes = sliced.notes().cloned().collect();
+    let mut notes: Vec<String> = sliced.notes().cloned().collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    notes.extend(gcode.warnings.iter().map(ToString::to_string));
     (String::from_utf8(gcode.text).unwrap(), notes)
 }
 
@@ -265,4 +266,26 @@ fn what_is_not_used_is_said() {
             "{part}: {notes:?}"
         );
     }
+}
+
+/// ObjectFilamentOverrides.cpp `OBJECT_AUX_FAN_SHORT_VISIT_S`: an auxiliary
+/// fan takes seconds to change speed.
+#[test]
+fn visits_too_short_for_an_auxiliary_fan_are_said() {
+    let own = [("obj_additional_cooling_fan_speed", "30")];
+    let thin = r#"{"wall_loops": "1", "sparse_infill_density": "0%", "top_shell_layers": "0",
+        "bottom_shell_layers": "0", "slow_down_for_layer_cooling": ["0"]}"#;
+    let said = |own: &[(&str, &str)], set: &str| {
+        (sliced(own, set).1.iter()).any(|note| note.contains("fan for object visits of"))
+    };
+    assert!(said(&own, thin));
+    // Nothing where the visits are long, or where the object is printed in
+    // one go.
+    assert!(!said(&own, "{}"));
+    let by_object = thin.replace('{', r#"{"print_sequence": "by object", "#);
+    assert!(!said(&own, &by_object));
+    // Nor where the filament's own speed holds, or without such a fan.
+    assert!(!said(&[("obj_fan_max_speed", "30")], thin));
+    let without = thin.replace('{', r#"{"auxiliary_fan": "0", "#);
+    assert!(!said(&own, &without));
 }

@@ -519,6 +519,8 @@ pub struct Summary {
     pub tool_changes: usize,
     /// Sparse infill laid so fast that the printer may vibrate.
     pub vibrates: Vibrates,
+    /// Of the objects with auxiliary fan speeds of their own.
+    pub fan_visits: FanVisits,
     /// What stood in the way of the parts that place seams
     /// (`precise_seam.rs`).
     pub seam_troubles: SeamTroubles,
@@ -526,6 +528,7 @@ pub struct Summary {
 
 pub use cooling::AuxiliaryFan;
 pub use edge_time::Model as TimeModel;
+pub use fans::FanVisits;
 pub use height::HeightSlowdown;
 pub use vibration::{ShortTurns, VIBRATES_FROM, Vibrates};
 
@@ -2144,7 +2147,7 @@ impl Output {
     /// leaves `tool` in use. What works on the layers goes by it.
     fn outside(&mut self, text: &[u8], tool: usize) {
         if let Some(timer) = &mut self.timer {
-            timer.starts_with(tool);
+            timer.starts_with(tool, text);
         }
         if let Some(advancer) = &mut self.advancer {
             advancer.pass(text);
@@ -2160,6 +2163,9 @@ impl Output {
         let out = counted.as_deref().unwrap_or(out);
         for line in out.split_inclusive(|byte| *byte == b'\n') {
             if line == absolute::TEMPLATE_START || line == absolute::TEMPLATE_END {
+                continue;
+            }
+            if line.starts_with(layer_time::OBJECT_FLOW.as_bytes()) {
                 continue;
             }
             if line == SPREAD_MARK {
@@ -3007,6 +3013,9 @@ struct State {
     /// The nozzle temperature an object has set of its own inside a layer,
     /// with the tool it is for.
     object_heat: Option<(usize, f64)>,
+    /// The object's own volumetric limit, where the layers are to be
+    /// retimed.
+    object_flow: Option<f64>,
     /// Whether the layer being written is its object's first.
     on_bed: bool,
     /// Whose cooling is in force where it is an object's own.
@@ -4034,6 +4043,8 @@ impl<'a> Writer<'a> {
     /// `object_override_visit_state`).
     fn object_state(&mut self) -> io::Result<()> {
         self.object_cooling();
+        let retimed = self.settings.layer_times.is_some() && self.even.is_none();
+        self.object_flow(self.settings.object_flow.filter(|_| retimed));
         let wanted = self.wanted_advance();
         if wanted != self.state.object_advance {
             match wanted {
@@ -4068,6 +4079,7 @@ impl<'a> Writer<'a> {
             let mark = fans::Cooling::of(self.state.tool).mark();
             self.out.extend_from_slice(mark.as_bytes());
         }
+        self.object_flow(None);
         self.filament_heat();
         self.filament_advance()
     }
@@ -4099,6 +4111,15 @@ impl<'a> Writer<'a> {
             let mark = wanted.unwrap_or(fans::Cooling::of(self.state.tool)).mark();
             self.out.extend_from_slice(mark.as_bytes());
             self.state.object_cooling = wanted;
+        }
+    }
+
+    /// Notes a change of the volumetric limit the retimed lines keep.
+    fn object_flow(&mut self, wanted: Option<f64>) {
+        if wanted != self.state.object_flow {
+            self.out
+                .extend_from_slice(layer_time::flow_mark(wanted).as_bytes());
+            self.state.object_flow = wanted;
         }
     }
 
@@ -5764,6 +5785,19 @@ impl<'a> Writer<'a> {
                 _ => fans::Speeds::of(s, number, fanned),
             }
         };
+        // How long the auxiliary fans have to follow an object's own speeds.
+        let own_fans = |tool: usize| {
+            let own = regions.get(tool.checked_sub(all.len())?)?;
+            let set = own.object_cooling.as_ref()?.auxiliary();
+            (!own.auxiliary_fans.is_empty() && !set.is_empty()).then_some(set)
+        };
+        if (all.len()..all.len() + regions.len()).any(|at| own_fans(at).is_some()) {
+            let times = match times.is_empty() {
+                true => self.clock.lines(start, &self.out),
+                false => times.clone(),
+            };
+            (self.state.summary.fan_visits).count(&self.out, &times, tools, &own_fans);
+        }
         let mut text = std::mem::take(&mut self.out);
         if let Some(said) = said {
             text.splice(0..0, said.into_bytes());
