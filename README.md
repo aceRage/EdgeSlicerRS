@@ -1059,6 +1059,9 @@ Working:
     and one with a filament of its own prints what it takes in it.
     Height ranges (`Metadata/layer_config_ranges.xml`) give the object's
     parts their settings on the ranges' layers, before the modifiers.
+    A range takes all of its object there: till 2026-12-26 it left slivers
+    in the object's own filament, laid as walls, with a change of filament
+    on every layer, where `xy_contour_compensation` made the outlines larger.
     Those a "Color Pattern..." made (bands of the object by height) are
     ranges like any other; the record of what they were made from
     (`Metadata/edgeslicer_height_patterns.json`) is kept with the object.
