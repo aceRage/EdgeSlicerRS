@@ -16,6 +16,7 @@ mod bambu_mixes;
 mod bambu_tower;
 mod bed_marks;
 mod bed_slabs;
+mod beside;
 mod brick;
 mod brim_ground;
 mod brim_groups;
@@ -125,6 +126,7 @@ use std::{error::Error, fmt};
 pub use amf::is_amf;
 pub use arrange_to_slice::{Arrange, ArrangedToSlice, ToSlice, open_to_slice};
 pub use bed_marks::{BedMarks, bed_marks};
+pub use beside::{BesideNotice, Reached};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::plate_gcodes;
@@ -149,6 +151,9 @@ pub use edge_mesh::covering::Covering;
 pub use edge_mesh::{Mesh, airbrush, raycast, remesh, selector, simplify, touching};
 pub use edge_slice::layering::EditAction;
 pub use edge_support::Hanging;
+/// Making what stands beside an object geometry of the model
+/// ([`Model::bake`]): how, and what comes of it.
+pub use edge_support::{BAKED_GAP, BAKED_WEB_INTO, BAKED_WIDE, Bake, Baking, Beside, RIB_GAP};
 pub use empty_layers::EmptyLayers;
 pub use followed::{Followed, followed, followed_in, settled, with_flows};
 pub use gcode_pictures::{Drawing, PictureFormat, PictureWanted, pictures_wanted, with_pictures};
@@ -174,7 +179,7 @@ pub use model::printed::settings_in;
 pub use model::sculpted;
 pub use model::textured;
 pub use model::{
-    ArrangeOptions, ArrangeScope, Arranged, Bed, BooleanFailure, BrimEar, BrimEars,
+    ArrangeOptions, ArrangeScope, Arranged, BakedInto, Bed, BooleanFailure, BrimEar, BrimEars,
     CONNECTOR_HOLE_OVERLAP, CUT_THICKNESS_MAX, Changed, Connector, ConnectorKind, ConnectorShape,
     ConnectorStyle, CutDone, CutEdit, CutOptions, CutPieces, CutSection, CutStanding, CutThickness,
     DrawnCut, EAR_RADIUS, FILL_CAP, FIRST_LATER_LAYER, FaceHit, FillLayout, FillOptions, FillPlan,

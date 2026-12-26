@@ -92,7 +92,15 @@ pub(crate) fn build(
     }
     let mut volumes = volumes::Volumes::new(job.slices, &config)?;
     volumes.anti_overhang = (0..count)
-        .map(|layer| job.annotations.blocking_volume(layer).to_vec())
+        .map(|layer| {
+            // Nor through what walls hold, or the walls themselves
+            // (`append_fin_wall_blockers`, `append_fin_wall_obstacles`).
+            let mut kept_off = job.annotations.blocking_volume(layer).to_vec();
+            if let Some(planned) = &job.annotations.planned {
+                kept_off.extend(planned.walled(layer).cloned());
+            }
+            kept_off
+        })
         .collect();
     volumes.precalculate(&config, max_layer)?;
     clock.lap("volumes");

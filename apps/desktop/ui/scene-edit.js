@@ -862,6 +862,9 @@
         // (`create_extra_object_menu`; the part menu shown,
         // `create_bbl_part_menu`, has none).
         [t('Mesh boolean'), () => this.commit({ op: 'mesh_boolean_object', object: object.id }), { disabled: !object || !object.split.objects, title: t('Mesh boolean operations including union and subtraction') }],
+        // GUI_Factories.cpp `create_extra_object_menu`: bake.js.
+        [t('Bake stabilizers...'), () => attempt(() => window.Baking.show(object.id, 'stabilizers')), { disabled: !object, title: t('Turn this object\'s side stabilizers into real geometry, as a separate object or a part, so they print in any slicer') }],
+        [t('Bake fins...'), () => attempt(() => window.Baking.show(object.id, 'fins')), { disabled: !object, title: t('Turn this object\'s support fins, fin walls and brim fins into real geometry, as a part of the object or a separate object, so they print in any slicer') }],
         ...adding,
         // GUI_Factories.cpp `append_menu_item_layers_editing`, and "Edit
         // Process Settings" (`append_menu_item_edit_process`): objsettings.js.

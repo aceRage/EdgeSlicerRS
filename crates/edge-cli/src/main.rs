@@ -41,6 +41,10 @@ enum Command {
     /// with --command-line, measure each object as the reference's
     /// `--orient 1` does instead and say what it found.
     Orient(Box<OrientArgs>),
+    /// Make what stands beside a project's objects geometry of them, as "Bake
+    /// fins..." and "Bake stabilizers..." do, and save it as a project file:
+    /// any slicer then prints it.
+    Bake(Box<BakeArgs>),
     /// Write where each object of a project stands, plate by plate, as
     /// JSON: its outline on the bed and its transform.
     Layout {
@@ -104,6 +108,27 @@ struct OrientArgs {
     /// fastest, to time it.
     #[arg(long, default_value_t = 1)]
     runs: usize,
+}
+
+#[derive(Args)]
+struct BakeArgs {
+    /// 3MF file, a project with settings of its own.
+    project: PathBuf,
+    /// The project file to write.
+    #[arg(long)]
+    out: PathBuf,
+    /// Side stabilizers, instead of support fins, fin walls and brim fins.
+    #[arg(long)]
+    stabilizers: bool,
+    /// As objects of their own, instead of as parts of the objects.
+    #[arg(long)]
+    apart: bool,
+    /// Tines of one line, instead of wide ones that every slicer prints.
+    #[arg(long)]
+    one_line: bool,
+    /// Turn the brim ears of an object with brim fins off.
+    #[arg(long)]
+    ears_off: bool,
 }
 
 #[derive(Args)]
@@ -261,6 +286,7 @@ fn main() -> ExitCode {
         Command::Save(args) => save(*args),
         Command::Arrange(args) => arrange(*args),
         Command::Orient(args) => orient(*args),
+        Command::Bake(args) => bake(*args),
         Command::Layout { project, json } => {
             edge_engine::Model::open(&project).and_then(|model| write_layout(&model, &json))
         }
@@ -436,6 +462,45 @@ fn save(args: SaveArgs) -> Result<(), Failure> {
         saved.bytes,
         saved.entries.len()
     );
+    Ok(())
+}
+
+/// Bakes every object that has what is asked for, with the project's own
+/// settings.
+fn bake(args: BakeArgs) -> Result<(), Failure> {
+    let mut model = edge_engine::Model::open(&args.project)?;
+    let how = edge_engine::Bake {
+        what: match args.stabilizers {
+            true => edge_engine::Baking::Stabilizers,
+            false => edge_engine::Baking::Fins,
+        },
+        apart: args.apart,
+        wide: !args.one_line,
+    };
+    let objects: Vec<(u64, String)> = (model.objects().iter())
+        .map(|object| (object.id(), object.name().to_owned()))
+        .collect();
+    let mut baked = 0;
+    for (object, name) in objects {
+        let with = (&Chosen::default(), &Overrides::default());
+        let started = Instant::now();
+        match model.bake(object, how, args.ears_off, with, &Unwatched) {
+            Ok(made) => {
+                baked += 1;
+                println!(
+                    "{name}: {}, {} triangles, {:.0} ms",
+                    made.name,
+                    made.triangles,
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Err(why) => println!("{name}: {why}"),
+        }
+    }
+    if baked == 0 {
+        return Err("nothing was baked; no file was written".into());
+    }
+    model.save(&args.out, &edge_engine::Saving::Own, None)?;
     Ok(())
 }
 
@@ -943,7 +1008,7 @@ fn slice(args: SliceArgs) -> Result<(), Failure> {
         paths().map(ExtrusionPath::length_mm).sum::<f64>() / 1e3,
         paths().map(ExtrusionPath::volume_mm3).sum::<f64>() / 1e3,
     );
-    if support.enabled {
+    if support.lays() {
         let lines = || sliced.supports.iter().flatten();
         let dense = lines().filter(|line| line.role == Role::SupportInterface);
         println!(

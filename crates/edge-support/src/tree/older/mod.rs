@@ -90,7 +90,13 @@ pub(crate) fn build(
         slices,
         rules.heights.iter().map(|height| height * lean).collect(),
         settings.xy_distance,
-    )?;
+    )?
+    .round_walls(match &job.annotations.planned {
+        Some(planned) => (0..count)
+            .map(|layer| planned.in_the_way(ground + layer).to_vec())
+            .collect(),
+        None => Vec::new(),
+    });
     // Nothing for a part no thicker than the gap.
     let made_for = held.iter().map(|held| held.areas.clone()).collect();
     if count <= gap_layers(job) + 2 {

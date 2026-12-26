@@ -49,6 +49,11 @@ pub enum Warning {
         name: String,
         gap: f64,
     },
+    /// What is laid as support beside the object called `name`, or is not.
+    Beside {
+        name: String,
+        what: crate::BesideNotice,
+    },
     /// `modifiers`, each in quotes, of the object called `name` do nothing
     /// ([`crate::Idle`]).
     IdleModifiers {
@@ -128,6 +133,7 @@ impl Warning {
             | Self::SupportInside { name, .. }
             | Self::NeedsSupport { name, .. }
             | Self::Floats { name, .. }
+            | Self::Beside { name, .. }
             | Self::IdleModifiers { name, .. }
             | Self::Crossing { name }
             | Self::OwnTower { name, .. } => *name = other,
@@ -243,6 +249,15 @@ impl Warning {
                 ),
                 &[name, &format!("{gap:.2}")],
             ),
+            Self::Beside { name, what } => {
+                let (words, more) = what.text();
+                let word = what.word().map(tr);
+                let all: Vec<&str> = std::iter::once(name.as_str())
+                    .chain(more.iter().map(String::as_str))
+                    .chain(word.as_deref())
+                    .collect();
+                fill(&tr(words), &all)
+            }
             Self::IdleModifiers {
                 name,
                 modifiers,

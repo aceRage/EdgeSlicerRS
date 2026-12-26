@@ -11,11 +11,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use edge_3mf::Body;
+use edge_adhesion::Ear;
 use edge_extrusion::{ExtrusionPath, Landing};
 use edge_geom::{ExPolygon, Point2, Polygon};
 use edge_perimeter::Perimeters;
 
 use crate::OwnObject;
+use crate::beside::BrimFeet;
 use crate::pipeline::{FirstLayerMade, ObjectStage, OverRaft};
 
 /// Objects that go through the stages together, by their place on the plate,
@@ -39,10 +41,12 @@ pub(crate) struct Copy {
 /// then each that has copies. `first` says of each which one before it is the
 /// same ([`edge_3mf::InstanceParts::first`]), `middles` where its middle is,
 /// and `own` and `bodies` are looked at once more, for what was changed since
-/// they were read.
+/// they were read. Two whose brim `ears` are not the same are not either, as
+/// brim fins stand at those; the reference does not ask.
 pub(crate) fn sets(
     first: &[usize],
     middles: &[Point2],
+    ears: &[Vec<Ear>],
     own: &[OwnObject],
     bodies: &[Body],
 ) -> Vec<Set> {
@@ -65,8 +69,17 @@ pub(crate) fn sets(
             _ => false,
         };
         let by = far(one, other);
+        let ears_at = |place: usize| ears.get(place).map_or(&[][..], Vec::as_slice);
+        // To some nm: each is placed by itself.
+        let same_ear = |(a, b): (&Ear, &Ear)| {
+            let (x, y) = (b.at.x - a.at.x - by.x, b.at.y - a.at.y - by.y);
+            x.abs() <= 20 && y.abs() <= 20 && a.radius == b.radius
+        };
+        let (own_ears, other_ears) = (ears_at(one), ears_at(other));
         let (a, b) = (bodies_at(one), bodies_at(other));
         settings
+            && own_ears.len() == other_ears.len()
+            && own_ears.iter().zip(other_ears).all(same_ear)
             && a.len() == b.len()
             && a.iter().zip(&b).all(|(a, b)| {
                 a.filament == b.filament
@@ -202,6 +215,11 @@ impl ObjectStage {
         again(&mut self.warnings, copies, |(_, warning), _, copy| {
             let (object, name) = label(copy.place);
             (object, warning.clone().of(name))
+        });
+        again(&mut self.brim_feet, copies, |one, _, copy| BrimFeet {
+            object: label(copy.place),
+            foot: one.foot.iter().map(|foot| area(foot, copy.by)).collect(),
+            own: one.own.iter().map(|own| area(own, copy.by)).collect(),
         });
         for made in &mut self.first_layers {
             if made.as_cut.contains(&sliced) {

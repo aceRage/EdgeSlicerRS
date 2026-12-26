@@ -82,6 +82,10 @@ cargo run --release -p edge-cli -- arrange reference/EdgeSlicer/tests/mcbrim_tes
 # Every copy turned the way up the reference's "Auto orient" turns it (or one plate's, --plate N);
 # with --command-line, what the reference's --orient 1 finds for each object, in its own lines
 cargo run --release -p edge-cli -- orient reference/EdgeSlicer/resources/handy_models/3DBenchy.3mf --command-line
+# What stands beside the parts made geometry of them, for any slicer: support fins, fin walls and brim
+# fins, or with --stabilizers those; --apart makes objects of their own, --one-line tines one line wide,
+# --ears-off turns brim ears off with brim fins
+cargo run --release -p edge-cli -- bake project.3mf --out baked.3mf
 # A model or project saved as a project file the reference opens as its own: a 3MF keeps its own
 # settings, an STL is saved without any; --vendor/--machine/--process/--filament save it with presets.
 # What the file holds that would not be kept is listed and nothing is written, unless --accept-losses.
@@ -1096,6 +1100,59 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - Support fins (`support_fins` and `support_fin_*`, the plate's or an
+    object's; `edge-support`'s `fins`, Fins.cpp): thin upright walls beside
+    a part that stands on an edge or leans, on the build plate and a gap
+    off it, held to it by single lines ("tines") on layers of the part's
+    own. By themselves, along the sides it could fall to, and where the
+    part is painted for them (`paint_supports` states of the reference's
+    own), with supports or without. The supports give way to them, they to
+    support blockers; none stand on a raft or with spiral vase. A long
+    painted face has one per `support_fin_spacing` also where it is two
+    triangles, which the reference has two fins at most for.
+  - Fin walls (`support_fin_walls`, `support_fin_wall_spacing`,
+    `support_fin_wall_cutouts` and the fins' own thickness, gap and tines;
+    `fins::walls`, FinWalls.cpp): upright walls under what hangs over, a gap
+    of whole layers below it and one line thick at their top. Under a level
+    underside they run along its free edge with rows across it; under a
+    slope they run down it, held to the part at their low end by tines;
+    under a cone they fan out round it. `auto` stands them on the build
+    plate, `full` on the part too, but never in a hole under 6 mm;
+    `diamond` cuts windows with steep roofs into them. A fin spot painted
+    on a face that looks down asks for one there. What they hold gets no
+    other support, supports are cut back from them and trees grow round
+    them, and what they do not hold is said where supports are off.
+  - Brim fins (`brim_fins` and `brim_fin_*`; `fins::brim`,
+    BrimFins.cpp): low cones on the build plate at the corners of a part's
+    first layer, sharp or rounded a little, that hold it down where it
+    lifts first, a gap off it and tied to it on every layer by lines into
+    the corner's tip, square to its sides, or both. `auto` has one at each
+    corner that is sharp enough, and at each brim ear put by hand, one of
+    that ear's size; `painted` at the ears alone. They give way to all
+    other support, a brim stops at their feet, and what a foot reaches that
+    is not to be under it, another object, the bed's edge or the prime
+    tower, is said (`beside::brim_fins_reach`).
+  - Side stabilizers (`stabilizer_supports` and `stabilizer_*`, the plate's
+    or an object's; `edge-support`'s `stabilizers`, Stabilizers.cpp): what
+    keeps a tall, thin part from swaying while it is printed. Rings of thin
+    struts that touch it every `stabilizer_ring_spacing` up, each from a
+    post on the build plate, round or a rounded bar that may have walls and
+    infill, and braced to its neighbours where it is long; or ribs, upright
+    walls square to the part that hold it with tines. `auto` puts them
+    round every island narrow enough, and where they are painted
+    (`paint_supports`' own state); `manual` there alone. With supports or
+    without, and out of the way of those; none on a raft, where the
+    reference lays the posts partly beside it. What no strut or rib gets to
+    is said.
+  - Support anchors (`support_anchors` and `support_anchor_*`, the plate's
+    or an object's; `edge-support`'s `anchors`, SupportAnchors.cpp): tines
+    of the dense layers' filament over the gap between a support and the
+    part, so that a part the bed does not hold is laid onto something it
+    touches: dots under its lowest points, spread as far as they go, lines
+    from a support beside a wall to that wall, or both. `auto` has them
+    under a part that hangs over the bed or stands on next to nothing of
+    it, and where they are painted, which also asks for the support they
+    stand on; `painted` there alone. They change nothing of the supports.
   - Supports in the filament of what they touch
     (`support_filament_matching`, the plate's or an object's;
     `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):
@@ -7589,7 +7646,7 @@ not slice in the reference from the command line (`override_paint_*`,
 `post_process_project`), stop here on a printer template variable not
 yet known (`auto_pa_line_*`), or set nothing this engine follows
 (EdgeSlicer support groups in `support_corpus`, noted; `stabilizer_v1`,
-stabilizers): their output is what it was. One of them,
+stabilizers, followed since): their output is what it was. One of them,
 `support_corpus/twopart_groups_oversupport.3mf`, has a part that sets
 `over_support_*`, region-level, so the part is a region of its own: its
 walls are now the reference's on every layer (3.82% apart before, 0.00%

@@ -568,6 +568,25 @@
     </div>
   </form>
 </dialog>
+<dialog id="bake-dialog" aria-labelledby="bake-title">
+  <form id="bake-form" method="dialog">
+    <h2 id="bake-title">Bake fins</h2>
+    <p id="bake-intro"></p>
+    <div class="card">
+      <label class="card-row"><span>Placement</span><select id="bake-place" class="bare" aria-label="Placement"></select></label>
+      <label class="card-row"><span id="bake-tines-name">Tines</span><select id="bake-tines" class="bare" aria-labelledby="bake-tines-name"><option value="wide">Wide (any slicer)</option><option value="line">One line (Arachne walls)</option></select></label>
+      <div id="bake-gaps"></div>
+    </div>
+    <div id="bake-notes" class="bake-notes"></div>
+    <label class="tick" title="The object's brim is mouse ears or painted ears. Baked fins are model geometry, so ears would also be placed round the fins' feet and corners. On: the object's brim type is set to No brim."><input type="checkbox" id="bake-ears" checked><span>Turn the brim ears off</span></label>
+    <p id="bake-error" class="error" role="alert"></p>
+    <div class="row end">
+      <span id="bake-state" class="hint grow" role="status"></span>
+      <button type="submit" id="bake-ok" class="primary">Bake</button>
+      <button type="button" id="bake-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="fill-dialog" aria-labelledby="fill-title">
   <form id="fill-form" method="dialog">
     <h2 id="fill-title">Fill bed with copies</h2>

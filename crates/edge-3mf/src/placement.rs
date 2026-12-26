@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use edge_mesh::slicing::{about, centred};
 use edge_mesh::{Mesh, SlicingMesh, Transform};
 
-use crate::paint::{Facet, split_at_neighbours};
-use crate::{Instance, Object, PartKind, SeamPaint, new_scale};
+use crate::paint::split_at_neighbours;
+use crate::{Instance, Object, PartKind, SupportPaint, new_scale};
 
 /// One copy of an object as the reference places it for cutting.
 pub struct Placement {
@@ -54,24 +54,19 @@ impl Placement {
         (!cut.mesh.triangles.is_empty()).then_some(cut)
     }
 
-    /// What `object`'s printed parts have painted as `kind` for supports,
+    /// What `object`'s printed parts have painted for supports in the state
+    /// `painted` (`EnforcerBlockerType`),
     /// moved for cutting with them; none where nothing is. Its corners are
     /// numbered as the reference numbers them, the part's own first and as
     /// they are in the part (TriangleSelector.cpp `get_facets_strict`): an
     /// edge is cut from the end with the higher number.
-    pub fn cut_support_paint(&self, object: &Object, kind: SeamPaint) -> Option<SlicingMesh> {
+    pub fn cut_support_paint(&self, object: &Object, as_what: SupportPaint) -> Option<SlicingMesh> {
         let mut cut = SlicingMesh::at(self.shift);
         for (part, (local, to_object)) in object.parts.iter().zip(&self.parts) {
             if part.kind != PartKind::Normal {
                 continue;
             }
-            let painted: Vec<Facet> = (part.support_paint().into_iter())
-                .filter(|facet| facet.kind == kind)
-                .map(|facet| Facet {
-                    corners: facet.corners,
-                    filament: 0,
-                })
-                .collect();
+            let painted = part.support_painted(as_what);
             if painted.is_empty() {
                 continue;
             }
@@ -426,7 +421,7 @@ mod tests {
         let placement = placement(&block, &block.instances[0]);
         let own = placement.cut(0).mesh;
         let painted = placement
-            .cut_support_paint(&block, SeamPaint::Enforcer)
+            .cut_support_paint(&block, SupportPaint::Enforcer)
             .unwrap()
             .mesh;
         assert_eq!(painted.vertices[..own.vertices.len()], own.vertices[..]);
@@ -437,7 +432,7 @@ mod tests {
             .count();
         assert_eq!(new, 2);
         assert!(
-            (placement.cut_support_paint(&block, SeamPaint::Blocker)).is_none(),
+            (placement.cut_support_paint(&block, SupportPaint::Blocker)).is_none(),
             "nothing keeps supports off"
         );
     }

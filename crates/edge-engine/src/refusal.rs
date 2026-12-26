@@ -500,10 +500,16 @@ pub(crate) fn check_object(
     }
     let whole = |key: &str| settings.integer(key).map(|number| number.unwrap_or(0));
     let material = settings.flag("enable_support")? == Some(true) || whole("raft_layers")? > 0;
-    if !material && whole("enforce_support_layers")? <= 0 {
+    let supported = material || whole("enforce_support_layers")? > 0;
+    if !supported && !crate::beside::asked(settings) {
         return Ok(());
     }
-    let filaments = ["support_filament", "support_interface_filament"].map(whole);
+    // What stands beside a part with no supports is laid in their body's.
+    let dense = match supported {
+        true => "support_interface_filament",
+        false => "support_filament",
+    };
+    let filaments = ["support_filament", dense].map(whole);
     let [base, interface] = [
         filaments[0].as_ref().map_or(0, |own| *own),
         filaments[1].as_ref().map_or(0, |own| *own),

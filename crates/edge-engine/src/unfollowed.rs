@@ -132,84 +132,6 @@ const SILENT: &[Silent] = &[
     silent("filament_rack_nozzle_diameter", Blank),
     silent("filament_rack_nozzle_slot", Blank),
     // Support.
-    // Stabilizers.cpp: read here only to keep vase mode and arranging
-    // right; no stabilizer is built.
-    gate(
-        "stabilizer_supports",
-        Is("off"),
-        &[
-            "stabilizer_brace_max_span",
-            "stabilizer_brace_max_unbraced",
-            "stabilizer_bracing",
-            "stabilizer_column_length",
-            "stabilizer_column_min_height",
-            "stabilizer_column_shape",
-            "stabilizer_column_width",
-            "stabilizer_infill_density",
-            "stabilizer_infill_pattern",
-            "stabilizer_max_island_width",
-            "stabilizer_pillar_base_diameter",
-            "stabilizer_pillar_diameter",
-            "stabilizer_points_per_ring",
-            "stabilizer_rib_grip_from",
-            "stabilizer_rib_tine_spacing",
-            "stabilizer_ring_spacing",
-            "stabilizer_tip_diameter",
-            "stabilizer_tip_gap",
-            "stabilizer_wall_loops",
-        ],
-    ),
-    // Fins.cpp, FinWalls.cpp, SupportAnchors.cpp: thin fins, fin walls and
-    // anchor points as support.
-    gate(
-        "support_fins",
-        Is("off"),
-        &[
-            "support_fin_depth",
-            "support_fin_gap",
-            "support_fin_height",
-            "support_fin_lean_side_only",
-            "support_fin_spacing",
-            "support_fin_thickness",
-            "support_fin_tine_base_rows",
-            "support_fin_tine_depth",
-            "support_fin_tine_spacing",
-        ],
-    ),
-    gate(
-        "support_fin_walls",
-        Is("off"),
-        &["support_fin_wall_cutouts", "support_fin_wall_spacing"],
-    ),
-    gate(
-        "support_anchors",
-        Is("off"),
-        &[
-            "support_anchor_count",
-            "support_anchor_direction",
-            "support_anchor_gap",
-            "support_anchor_spacing",
-            "support_anchor_tip_diameter",
-        ],
-    ),
-    // Brim and adhesion.
-    // BrimFins.cpp.
-    gate(
-        "brim_fins",
-        Is("off"),
-        &[
-            "brim_fin_corner_angle",
-            "brim_fin_corner_radius",
-            "brim_fin_count",
-            "brim_fin_gap",
-            "brim_fin_height",
-            "brim_fin_radius",
-            "brim_fin_web_gap",
-            "brim_fin_web_layout",
-            "brim_fin_web_offset",
-            "brim_fin_web_width",
-        ],
-    ),
     // Fill.
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
     gate(
@@ -559,7 +481,7 @@ mod tests {
     fn settings_nothing_reads_are_said_when_they_change_the_print() {
         let on = Settings::from_json(
             r#"{"hollow_interior": "1",
-                "stabilizer_supports": "auto first\nline and second"}"#,
+                "post_process": "first\nline and second"}"#,
         )
         .unwrap();
         let said = notes(&on, 2);
@@ -567,7 +489,7 @@ mod tests {
             said,
             [
                 "hollow_interior \"1\": not followed; the print is made as if it were \"0\"",
-                "stabilizer_supports \"auto first…\": not followed; the print is made as if it were \"off\"",
+                "post_process \"first…\": post-processing scripts are not run; the file is as it was before them",
             ]
             .map(String::from),
         );
@@ -860,10 +782,9 @@ mod tests {
     /// table though a stage names them. The rack's nozzles and the filaments' rack
     /// pins are followed where filaments are grouped onto nozzles
     /// (`crate::rack`).
-    const PARTLY: [&str; 14] = [
+    const PARTLY: [&str; 13] = [
         // Read to say that resin wells turn them off (`crate::resin_wells`).
         "curved_tops_enabled",
-        "stabilizer_supports",
         // Followed where filaments are grouped onto nozzles (`crate::rack`),
         // said on a printer they are not.
         "extruder_rack_nozzle_diameter",

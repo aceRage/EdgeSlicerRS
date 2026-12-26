@@ -75,7 +75,9 @@ pub use settings::{
     ExtraBridgeLayer, InfillSettings, Pattern, extra_solid_layer, steady_direction,
 };
 pub use support_base::{support_lines, swept_lines};
-pub use support_dense::{DensePattern, iron_support, support_cells, support_pattern};
+pub use support_dense::{
+    DensePattern, iron_support, support_cells, support_pattern, support_waves,
+};
 pub use surfaces::{
     Anchoring, Beneath, Ensure, Faces, ObjectOf, OverSupport, Shells, Surface, SurfaceKind,
     WallsAround, anchor, classify, classify_over, inside_walls, internal, make_solid, shell_depths,

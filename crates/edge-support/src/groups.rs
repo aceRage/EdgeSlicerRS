@@ -5,9 +5,10 @@
 //! holds up, or the part it stands on, and is laid by that part's settings.
 
 use edge_clip::Join;
-use edge_geom::{ExPolygon, scaled};
+use edge_geom::{ExPolygon, Point2, scaled};
 use rayon::prelude::*;
 
+use crate::tree::geometry::contains;
 use crate::{SupportError, SupportSettings, settings::Style};
 
 /// The parts of an object that agree in their supports' settings.
@@ -152,6 +153,17 @@ impl Claims {
     /// Whether some parts have settings of their own.
     pub fn split(&self) -> bool {
         self.settings.len() > 1
+    }
+
+    /// The filament a tine at `at` under layer `layer` is laid in: that of the
+    /// dense layers of the parts whose it is, 0 where that is the object's.
+    pub fn filament_at(&self, at: Point2, layer: usize) -> usize {
+        let object = &self.settings[0];
+        (self.claims.iter().zip(&self.settings).skip(1))
+            .rfind(|(claim, _)| (claim.get(layer)).is_some_and(|area| contains(area, at)))
+            .map(|(_, own)| own.interface_filament)
+            .filter(|own| *own != object.interface_filament)
+            .unwrap_or(0)
     }
 
     /// What of `area`, there for the part's layer `layer`, is `group`'s

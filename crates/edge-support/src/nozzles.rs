@@ -292,6 +292,23 @@ fn plain(settings: &SupportSettings, height: f64, first: bool) -> Result<Line, S
     })
 }
 
+/// The line of a tine on the part's layer `layer`, laid with its dense layers
+/// in `filament`, or in whichever those are in for 0.
+pub(crate) fn tine_line(
+    nozzles: Option<&Nozzles>,
+    layer: usize,
+    height: f64,
+    filament: usize,
+    settings: &SupportSettings,
+) -> Result<Line, SupportError> {
+    let Some(nozzles) = nozzles else {
+        return plain(settings, height, false);
+    };
+    let own = (nozzles.all.iter()).position(|nozzle| filament > 0 && nozzle.filament == filament);
+    let at = nozzles.thin(Some(layer), height, own.or(nozzles.dense));
+    nozzles.line(at, height, false, settings)
+}
+
 /// The lines of a raft's layer `height` mm high.
 pub(crate) fn raft_line(
     nozzles: Option<&Nozzles>,

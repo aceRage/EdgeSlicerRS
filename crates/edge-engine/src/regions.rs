@@ -1706,6 +1706,10 @@ fn support_keys() -> &'static BTreeSet<String> {
             settings.insert("support_ironing", Value::One("1".to_owned()));
             settings.insert("support_interface_interlock", Value::One("1".to_owned()));
             settings.insert("support_interface_filament", Value::One("2".to_owned()));
+            // What stands beside them has settings of its own.
+            for key in crate::beside::ASKED_BY {
+                settings.insert(key, Value::One("auto".to_owned()));
+            }
             settings
         };
         // The older tree styles have branch settings of their own.
@@ -2608,13 +2612,16 @@ pub(crate) struct Annotated {
 }
 
 /// What is asked for of supports on the objects at `places`, with one or
-/// none of them all that `own` tells.
+/// none of them all that `own` tells. Where there are to be `anchors`, what
+/// is painted for them has supports as an enforcer has (PrintObject.cpp
+/// `append_anchor_paint_enforcers`).
 pub(crate) fn support_annotations(
     own: &[crate::OwnObject],
     places: &[usize],
     bodies: &[edge_3mf::Body],
     planes: &[f64],
     making: edge_slice::Making,
+    anchors: bool,
 ) -> Result<Annotated, crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
@@ -2623,9 +2630,8 @@ pub(crate) fn support_annotations(
         blockers: vec![Vec::new(); planes.len()],
         bridges: Vec::new(),
         blocking_volumes: vec![Vec::new(); planes.len()],
-        groups: Vec::new(),
-        size: None,
-        printed_in: Vec::new(),
+        painted_blockers: vec![Vec::new(); planes.len()],
+        ..edge_support::Annotations::default()
     };
     let mut found = Annotated {
         by_object: vec![none.clone(); places.len().max(1)],
@@ -2640,6 +2646,7 @@ pub(crate) fn support_annotations(
             },
         };
         let annotations = &mut found.by_object[place];
+        let mut marked = None;
         let over_parts = &mut found.over_parts;
         let volumes: Vec<&crate::OwnVolume> = (object.volumes.iter())
             .filter(|volume| {
@@ -2705,18 +2712,18 @@ pub(crate) fn support_annotations(
                 }
             }
         }
-        for (kind, into, over) in [
-            (
-                edge_3mf::SeamPaint::Enforcer,
-                &mut annotations.enforcers,
-                &mut over_parts.enforcers,
-            ),
-            (
-                edge_3mf::SeamPaint::Blocker,
-                &mut annotations.blockers,
-                &mut over_parts.blockers,
-            ),
+        for kind in [
+            edge_3mf::SupportPaint::Enforcer,
+            edge_3mf::SupportPaint::Blocker,
+            edge_3mf::SupportPaint::Mark(edge_3mf::SupportMark::Anchor),
         ] {
+            let (into, over) = match kind {
+                edge_3mf::SupportPaint::Blocker => {
+                    (&mut annotations.blockers, &mut over_parts.blockers)
+                }
+                edge_3mf::SupportPaint::Mark(_) if !anchors => continue,
+                _ => (&mut annotations.enforcers, &mut over_parts.enforcers),
+            };
             // What faces down of it, up to the plane the layer over it is
             // cut at (PrintObject.cpp `project_and_append_custom_facets`:
             // "Project downward facing painted areas upwards to their
@@ -2732,9 +2739,30 @@ pub(crate) fn support_annotations(
                     false => edge_clip::union(&pieces),
                 })
                 .collect::<Result<Vec<Vec<edge_geom::ExPolygon>>, _>>()?;
+            if kind == edge_3mf::SupportPaint::Blocker {
+                for (layer, areas) in annotations.painted_blockers.iter_mut().zip(&laid) {
+                    layer.extend(areas.iter().cloned());
+                }
+            }
             for ((layer, over), areas) in into.iter_mut().zip(over).zip(laid) {
                 over.extend(areas.iter().cloned());
                 layer.extend(areas);
+            }
+        }
+        for (corners, mark, part) in &object.support_marks {
+            let mark = match mark {
+                edge_3mf::SupportMark::Fin => edge_support::Mark::Fin,
+                edge_3mf::SupportMark::Anchor => edge_support::Mark::Anchor,
+                edge_3mf::SupportMark::Stabilizer => edge_support::Mark::Stabilizer,
+            };
+            // Patches are one part's alone.
+            let of = (mark, *part);
+            if marked != Some(of) {
+                marked = Some(of);
+                annotations.painted.push((mark, Vec::new()));
+            }
+            if let Some((_, triangles)) = annotations.painted.last_mut() {
+                triangles.push(corners.map(|corner| corner.map(f64::from)));
             }
         }
     }
@@ -2939,6 +2967,7 @@ pub(crate) mod tests {
                 ranges,
                 support_paint: Vec::new(),
                 support_paint_cut: Vec::new(),
+                support_marks: Vec::new(),
                 layer_height_profile: None,
                 solid: cube(15.0),
             }],
@@ -4303,6 +4332,7 @@ pub(crate) mod tests {
             ranges: Vec::new(),
             support_paint: Vec::new(),
             support_paint_cut: Vec::new(),
+            support_marks: Vec::new(),
             layer_height_profile: profile,
             solid: Mesh::default(),
         };
@@ -5193,8 +5223,15 @@ pub(crate) mod tests {
             ..loaded.own[0].clone()
         });
         let making = edge_slice::Making::from(edge_geom::scaled(0.049));
-        let found =
-            support_annotations(&loaded.own, &[0, 1], &loaded.bodies, &[0.5, 1.0], making).unwrap();
+        let found = support_annotations(
+            &loaded.own,
+            &[0, 1],
+            &loaded.bodies,
+            &[0.5, 1.0],
+            making,
+            false,
+        )
+        .unwrap();
         let area = |of: &[edge_geom::ExPolygon]| {
             of.iter().map(edge_geom::ExPolygon::area_mm2).sum::<f64>()
         };
@@ -5218,6 +5255,7 @@ pub(crate) mod tests {
             ranges: Vec::new(),
             support_paint: vec![(triangle, kind)],
             support_paint_cut: Vec::new(),
+            support_marks: Vec::new(),
             layer_height_profile: None,
             solid: Mesh::default(),
         };

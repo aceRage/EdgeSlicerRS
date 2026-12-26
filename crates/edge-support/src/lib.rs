@@ -28,7 +28,11 @@
 //!
 //! Not done: bridges left unsupported.
 
+mod along;
+mod anchors;
+mod beside;
 mod dense;
+mod fins;
 mod grid;
 mod groups;
 mod hanging;
@@ -40,8 +44,11 @@ mod outline;
 mod raft;
 mod settings;
 mod smooth;
+mod stabilizers;
 mod tails;
 mod tree;
+
+use std::sync::Arc;
 
 use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role};
@@ -53,7 +60,16 @@ use outline::Outline;
 use raft::Reaching;
 use rayon::prelude::*;
 
+pub use anchors::AnchorSettings;
+pub use beside::bake::{
+    Bake, Baked, Baking, LEAST_GAP as BAKED_GAP, Unbaked, WEB_INTO as BAKED_WEB_INTO,
+    WIDE as BAKED_WIDE,
+};
+pub use beside::{AnchorReport, Beside, Mark, Planned};
 pub use dense::{InterfacePattern, SupportIroning};
+pub use fins::brim::{BrimFinReport, BrimFinSettings};
+pub use fins::walls::{WallReport, WallSettings};
+pub use fins::{FinReport, FinSettings};
 pub use groups::PartGroup;
 pub use hanging::Hanging;
 pub use interlock::Interlock;
@@ -61,6 +77,8 @@ pub use need::{Need, needed};
 pub use nozzles::{Nozzle, Nozzles};
 pub use raft::Raft;
 pub use settings::{OlderTree, Pattern, Style, SupportSettings};
+pub use stabilizers::ribs::LEAST_GAP as RIB_GAP;
+pub use stabilizers::{Filled, StabilizerReport, StabilizerSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupportError {
@@ -426,9 +444,16 @@ pub struct Supports {
     /// `generate_support_toolpaths`). None on the layers of a raft under
     /// its contact layer, as there.
     pub islands: Vec<Vec<ExPolygon>>,
+    /// All a tree of an older style covers, by layer: its dense layers are
+    /// no part of `islands` (`tree_support_areas`). Empty for any other.
+    pub dense: Vec<Vec<ExPolygon>>,
     /// What of each layer hangs over the one below, held up or not, whether
     /// there are supports or none.
     pub hanging: Vec<Hanging>,
+    /// What is laid as support beside the supports themselves, by layer:
+    /// fins. The islands cover it too.
+    pub added: Vec<Vec<ExtrusionPath>>,
+    pub beside: Beside,
 }
 
 /// The support for every layer of a part. `slices` are the part's layers
@@ -480,11 +505,29 @@ pub struct Annotations {
     /// The parts whose dense layers have settings of their own, first those
     /// that go by the object's; none where all do.
     pub groups: Vec<PartGroup>,
+    /// Of the blockers, what is painted alone, without the volumes: it
+    /// takes away whole fins (`fin_blockers`).
+    pub painted_blockers: Vec<Vec<ExPolygon>>,
+    /// What each printed part is painted with for the things that stand
+    /// beside it, by the triangle, in mm.
+    pub painted: Vec<(Mark, Vec<[[f64; 3]; 3]>)>,
+    /// Whether the part hangs over the bed on purpose, its lowest point off
+    /// it (`floating_gap`).
+    pub lifted: bool,
+    /// The brim ears put on the part by hand, for brim fins: each a place on
+    /// the bed and a radius, in mm.
+    pub ears: Vec<([f64; 2], f64)>,
+    /// How thick each of the part's layers is, where that is known better
+    /// than by the first's and the others' heights.
+    pub heights: Vec<f64>,
     /// How far the part's model reaches along the bed, which may be further
     /// than any of its layers does (`PrintObject::size`), where known.
     pub size: Option<Point2>,
     /// The filaments the part itself is printed in, from 1, where known.
     pub printed_in: Vec<usize>,
+    /// What is to stand beside the part, where that is planned already
+    /// ([`plan_beside`]).
+    pub planned: Option<Arc<Planned>>,
 }
 
 impl Annotations {
@@ -517,6 +560,7 @@ impl Annotations {
             .chain(&self.blockers)
             .chain(&self.bridges)
             .chain(&self.blocking_volumes)
+            .chain(&self.painted_blockers)
             .all(Vec::is_empty)
             && self.groups.len() < 2
     }
@@ -568,6 +612,184 @@ pub fn is_stripe(part: u32) -> bool {
     part == WOVEN || (part < 2 * LEANS && part & STRIPE != 0)
 }
 
+/// `polygon` as it lies about `centre`.
+fn moved(polygon: &Polygon, centre: Point2) -> Polygon {
+    let about = |point: &Point2| Point2 {
+        x: point.x - centre.x,
+        y: point.y - centre.y,
+    };
+    Polygon {
+        points: polygon.points.iter().map(about).collect(),
+    }
+}
+
+/// A part's layers about its middle, how thick each is, and what is asked
+/// for on them, with `under` empty layers of a raft first.
+struct Local {
+    slices: Vec<Vec<ExPolygon>>,
+    heights: Vec<f64>,
+    annotations: Annotations,
+}
+
+fn about_middle(
+    slices: &[&[ExPolygon]],
+    centre: Point2,
+    first_layer_height: f64,
+    layer_height: f64,
+    annotations: &Annotations,
+    under: usize,
+) -> Local {
+    let moved = |polygon: &Polygon| moved(polygon, centre);
+    // Layers under a part on a raft have nothing of it on them.
+    let local: Vec<Vec<ExPolygon>> = std::iter::repeat_n(&[][..], under)
+        .chain(slices.iter().copied())
+        .map(|layer| {
+            layer
+                .iter()
+                .map(|region| ExPolygon {
+                    contour: moved(&region.contour),
+                    holes: region.holes.iter().map(moved).collect(),
+                })
+                .collect()
+        })
+        .collect();
+    let shift = |layers: &Vec<Vec<ExPolygon>>| -> Vec<Vec<ExPolygon>> {
+        if layers.is_empty() {
+            return Vec::new();
+        }
+        let none = Vec::new();
+        std::iter::repeat_n(&none, under)
+            .chain(layers)
+            .map(|layer| {
+                layer
+                    .iter()
+                    .map(|region| ExPolygon {
+                        contour: moved(&region.contour),
+                        holes: region.holes.iter().map(moved).collect(),
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let about = |painted: &Vec<(Mark, Vec<[[f64; 3]; 3]>)>| {
+        let (x, y) = (unscaled(centre.x), unscaled(centre.y));
+        let moved = |corner: [f64; 3]| [corner[0] - x, corner[1] - y, corner[2]];
+        (painted.iter())
+            .map(|(mark, triangles)| {
+                let triangles = triangles.iter().map(|corners| corners.map(moved));
+                (*mark, triangles.collect())
+            })
+            .collect::<Vec<_>>()
+    };
+    // As thick as they are on the plate, not as supports are laid out for.
+    let heights: Vec<f64> = (0..local.len())
+        .map(|index| {
+            match index
+                .checked_sub(under)
+                .and_then(|at| annotations.heights.get(at))
+            {
+                Some(height) => *height,
+                None if index == 0 => first_layer_height,
+                None => layer_height,
+            }
+        })
+        .collect();
+    let (x, y) = (unscaled(centre.x), unscaled(centre.y));
+    let own = Annotations {
+        size: annotations.size,
+        lifted: annotations.lifted,
+        ears: (annotations.ears.iter())
+            .map(|(at, radius)| ([at[0] - x, at[1] - y], *radius))
+            .collect(),
+        printed_in: annotations.printed_in.clone(),
+        painted: about(&annotations.painted),
+        planned: annotations.planned.clone(),
+        ..Annotations::default()
+    };
+    let annotations = if annotations.is_empty() {
+        own
+    } else {
+        Annotations {
+            enforcers: shift(&annotations.enforcers),
+            blockers: shift(&annotations.blockers),
+            blocking_volumes: shift(&annotations.blocking_volumes),
+            painted_blockers: shift(&annotations.painted_blockers),
+            bridges: shift(&annotations.bridges),
+            groups: (annotations.groups.iter())
+                .map(|group| PartGroup {
+                    settings: group.settings.clone(),
+                    mask: shift(&group.mask),
+                })
+                .collect(),
+            ..own
+        }
+    };
+    Local {
+        slices: local,
+        heights,
+        annotations,
+    }
+}
+
+/// What is to stand beside a part, planned before its supports are made and
+/// before it is known what of it lies on them, for [`Annotations::planned`]:
+/// none that is to stand there on a raft. The part is given as to
+/// [`generate_with`], which plans it for itself where that was not done.
+pub fn plan_beside(
+    slices: &[&[ExPolygon]],
+    centre: Point2,
+    first_layer_height: f64,
+    layer_height: f64,
+    settings: &SupportSettings,
+    annotations: &Annotations,
+) -> Result<Planned, SupportError> {
+    let local = about_middle(
+        slices,
+        centre,
+        first_layer_height,
+        layer_height,
+        annotations,
+        0,
+    );
+    let slices: Vec<&[ExPolygon]> = local.slices.iter().map(Vec::as_slice).collect();
+    beside::plan(&slices, &local.heights, settings, &local.annotations)
+}
+
+/// Makes what stands beside a part a solid, about the part's middle, for a
+/// model that is to have it as geometry, and says what is in it. The part is
+/// given as to [`generate_with`]; none on a raft can be made.
+pub fn bake(
+    slices: &[&[ExPolygon]],
+    centre: Point2,
+    [first_layer_height, layer_height]: [f64; 2],
+    settings: &SupportSettings,
+    annotations: &Annotations,
+    how: Bake,
+) -> Result<(Result<Baked, Unbaked>, Beside), SupportError> {
+    let mut beside = Beside::default();
+    if slices.len() < 2 {
+        return Ok((Err("the object is not sliced"), beside));
+    }
+    let local = about_middle(
+        slices,
+        centre,
+        first_layer_height,
+        layer_height,
+        annotations,
+        0,
+    );
+    let slices: Vec<&[ExPolygon]> = local.slices.iter().map(Vec::as_slice).collect();
+    let made = beside::bake::bake(
+        &slices,
+        &local.heights,
+        settings,
+        &local.annotations,
+        how,
+        &mut beside,
+    )?;
+    Ok((made, beside))
+}
+
 /// No annotations, for a [`Job`] made without any.
 #[cfg(test)]
 pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
@@ -576,8 +798,14 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     blocking_volumes: Vec::new(),
     bridges: Vec::new(),
     groups: Vec::new(),
+    painted_blockers: Vec::new(),
+    painted: Vec::new(),
+    lifted: false,
+    ears: Vec::new(),
+    heights: Vec::new(),
     size: None,
     printed_in: Vec::new(),
+    planned: None,
 };
 
 /// [`generate`], with support enforcers and blockers and parts that have
@@ -610,72 +838,31 @@ pub fn generate_with(
             lines: vec![Vec::new(); under],
             islands: vec![Vec::new(); under],
             hanging: vec![Hanging::default(); under],
+            added: vec![Vec::new(); under],
+            ..Supports::default()
         });
     }
-    let moved = |polygon: &Polygon| Polygon {
-        points: polygon
-            .points
-            .iter()
-            .map(|p| Point2 {
-                x: p.x - centre.x,
-                y: p.y - centre.y,
-            })
-            .collect(),
-    };
-    // Layers under a part on a raft have nothing of it on them.
-    let local: Vec<Vec<ExPolygon>> = std::iter::repeat_n(&[][..], under)
-        .chain(slices.iter().copied())
-        .map(|layer| {
-            layer
-                .iter()
-                .map(|region| ExPolygon {
-                    contour: moved(&region.contour),
-                    holes: region.holes.iter().map(moved).collect(),
-                })
-                .collect()
-        })
-        .collect();
+    let Local {
+        slices: local,
+        heights,
+        mut annotations,
+    } = about_middle(
+        slices,
+        centre,
+        first_layer_height,
+        layer_height,
+        annotations,
+        under,
+    );
     let local: Vec<&[ExPolygon]> = local.iter().map(Vec::as_slice).collect();
-    let shift = |layers: &Vec<Vec<ExPolygon>>| -> Vec<Vec<ExPolygon>> {
-        if layers.is_empty() {
-            return Vec::new();
-        }
-        let none = Vec::new();
-        std::iter::repeat_n(&none, under)
-            .chain(layers)
-            .map(|layer| {
-                layer
-                    .iter()
-                    .map(|region| ExPolygon {
-                        contour: moved(&region.contour),
-                        holes: region.holes.iter().map(moved).collect(),
-                    })
-                    .collect()
-            })
-            .collect()
+    let moved = |polygon: &Polygon| moved(polygon, centre);
+    let planned = match annotations.planned.take() {
+        Some(planned) => planned,
+        None if under > 0 => Arc::default(),
+        None => Arc::new(beside::plan(&local, &heights, settings, &annotations)?),
     };
-    let annotations = if annotations.is_empty() {
-        Annotations {
-            size: annotations.size,
-            printed_in: annotations.printed_in.clone(),
-            ..Annotations::default()
-        }
-    } else {
-        Annotations {
-            size: annotations.size,
-            printed_in: annotations.printed_in.clone(),
-            enforcers: shift(&annotations.enforcers),
-            blockers: shift(&annotations.blockers),
-            blocking_volumes: shift(&annotations.blocking_volumes),
-            bridges: shift(&annotations.bridges),
-            groups: (annotations.groups.iter())
-                .map(|group| PartGroup {
-                    settings: group.settings.clone(),
-                    mask: shift(&group.mask),
-                })
-                .collect(),
-        }
-    };
+    planned.keep_supports_off(&mut annotations);
+    annotations.planned = Some(Arc::clone(&planned));
     let bed = (settings.bed.len() >= 3).then(|| ExPolygon {
         contour: moved(&Polygon {
             points: settings
@@ -709,7 +896,19 @@ pub fn generate_with(
         raft,
         moved_nozzles.as_ref(),
     )?;
-    for path in supports.lines.iter_mut().flatten() {
+    supports.beside = beside::lay(
+        &local,
+        &heights,
+        settings,
+        &annotations,
+        &planned,
+        layer_height,
+        under,
+        moved_nozzles.as_ref(),
+        &mut supports,
+    )?;
+    let lines = supports.lines.iter_mut().chain(&mut supports.added);
+    for path in lines.flatten() {
         let round = round(path.part);
         if path.part == round {
             path.part |= match path.role {
@@ -725,10 +924,16 @@ pub fn generate_with(
             path.part = settings.filament as u32;
         }
     }
-    let lines = (supports.lines.iter_mut().flatten()).flat_map(|path| &mut path.points);
+    let lines = (supports.lines.iter_mut().chain(&mut supports.added))
+        .flatten()
+        .flat_map(|path| &mut path.points);
+    let feet = (supports.beside.brim_fins.iter_mut()).flat_map(|fins| &mut fins.foot);
     let hanging =
         (supports.hanging.iter_mut()).flat_map(|of| of.held.iter_mut().chain(&mut of.loose));
-    let islands = (supports.islands.iter_mut().flatten().chain(hanging))
+    let islands = (supports.islands.iter_mut().chain(&mut supports.dense))
+        .flatten()
+        .chain(feet)
+        .chain(hanging)
         .flat_map(|island| std::iter::once(&mut island.contour).chain(&mut island.holes))
         .flat_map(|ring| &mut ring.points);
     for point in lines.chain(islands) {
@@ -959,7 +1164,9 @@ fn about_origin(
     Ok(Supports {
         lines,
         islands,
+        dense: reaching.covers,
         hanging,
+        ..Supports::default()
     })
 }
 

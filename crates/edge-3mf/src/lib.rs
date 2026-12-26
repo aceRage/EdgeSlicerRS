@@ -56,7 +56,7 @@ pub use kept::{
 use model::{ModelFile, RawObject, Shape};
 use model_settings::{ByComponent, ModelSettings, ObjectSettings};
 use package::Package;
-pub use paint::{Facet, PaintKind, SeamFacet, SeamPaint};
+pub use paint::{Facet, PaintKind, SeamFacet, SeamPaint, SupportMark, SupportPaint};
 pub use recipe::{
     CutRecipe, RECIPE_VERSION, RecipeConnector, RecipeDrawn, RecipeGroove, RecipeKind, RecipeSheet,
     mesh_blob, mesh_of_blob, sha256,
@@ -253,6 +253,40 @@ impl Part {
             }
         }
         facets
+    }
+
+    /// The pieces of the part's triangles painted for supports as `as_what`,
+    /// numbered 0, in the part's own coordinates.
+    pub(crate) fn support_painted(&self, as_what: SupportPaint) -> Vec<Facet> {
+        let mut facets = Vec::new();
+        for (triangle, code) in self.paint_codes(PaintKind::Supports) {
+            if (triangle as usize) < self.mesh.triangles.len() {
+                paint::decode(&code, self.mesh.triangle(triangle as usize), &mut facets);
+            }
+        }
+        facets.retain(|facet| facet.filament == as_what.state());
+        for facet in &mut facets {
+            facet.filament = 0;
+        }
+        facets
+    }
+
+    /// The pieces of the part's triangles painted to have something stand
+    /// beside the part there, in the part's own coordinates, from the same
+    /// `paint_supports` as [`Self::support_paint`].
+    pub fn support_marks(&self) -> Vec<(edge_mesh::Triangle, SupportMark)> {
+        let mut facets = Vec::new();
+        for (triangle, code) in self.paint_codes(PaintKind::Supports) {
+            if (triangle as usize) < self.mesh.triangles.len() {
+                paint::decode(&code, self.mesh.triangle(triangle as usize), &mut facets);
+            }
+        }
+        // Pieces side by side share both ends of the edge between them, so
+        // that a patch stays one (`get_facets_strict`).
+        facets.retain(|facet| SupportMark::of(facet.filament as u32).is_some());
+        (paint::split_at_neighbours(facets).into_iter())
+            .filter_map(|facet| Some((facet.corners, SupportMark::of(facet.filament as u32)?)))
+            .collect()
     }
 
     /// The part's own settings as its file carries them, in the file's
