@@ -3797,6 +3797,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// What hangs over is judged by how thick the layer below is, not by the
+    /// plate's layer height (SupportOverhangDetect.cpp, `lower_layer->height`):
+    /// a slope the threshold angle lets stand has no supports in a range of
+    /// thicker layers, and a flatter one is held up in one of thinner layers.
+    #[test]
+    fn supports_go_by_the_layers_as_thick_as_they_are() {
+        // How many lines of support a slope of `run` mm out for each up has,
+        // the threshold being 30 degrees and one: 1.66.
+        let held = |run: f32, thick: &str, kind: &str| -> usize {
+            let slope = |x: f32| {
+                let out = 4.0 + 3.0 * run;
+                let side = [[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [out, 5.0], [0.0, 5.0]];
+                let at = |corner: usize, y: f32| [x + side[corner][0], y, side[corner][1]];
+                let mut soup = Vec::new();
+                for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)] {
+                    soup.push([at(a, 0.0), at(b, 0.0), at(b, 10.0)]);
+                    soup.push([at(a, 0.0), at(b, 10.0), at(a, 10.0)]);
+                }
+                for (a, b) in [(0, 1), (1, 2), (2, 3)] {
+                    soup.push([at(4, 0.0), at(b, 0.0), at(a, 0.0)]);
+                    soup.push([at(4, 10.0), at(a, 10.0), at(b, 10.0)]);
+                }
+                Mesh::from_triangle_soup(soup)
+            };
+            let range = edge_3mf::LayerRange {
+                min_z: 0.0,
+                max_z: 10.0,
+                settings: vec![("layer_height".into(), thick.into())],
+            };
+            let plate = format!(
+                r#"{{"enable_support": "1", {kind}, "layer_height": "0.2",
+                    "support_threshold_angle": "30", "support_remove_small_overhang": "0"}}"#
+            );
+            let sliced = two_of(&slope, &[], &[], Vec::new(), vec![range], &plate);
+            supports_within(&sliced, 13.0, 30.0)
+        };
+        for kind in [
+            r#""support_type": "normal(auto)""#,
+            r#""support_type": "tree(auto)", "support_style": "tree_slim""#,
+        ] {
+            assert_eq!(held(1.43, "0.28", kind), 0, "{kind}");
+            assert_eq!(held(1.43, "0.2", kind), 0, "{kind}");
+            assert!(held(1.88, "0.2", kind) > 0, "{kind}");
+            assert!(held(1.88, "0.12", kind) > 0, "{kind}");
+        }
+    }
+
     #[test]
     fn supports_are_each_objects_own() {
         let sliced = |object: &[(&str, &str)], process: &str| {

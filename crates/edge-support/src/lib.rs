@@ -704,6 +704,7 @@ fn about_middle(
         printed_in: annotations.printed_in.clone(),
         painted: about(&annotations.painted),
         planned: annotations.planned.clone(),
+        heights: annotations.heights.clone(),
         ..Annotations::default()
     };
     let annotations = if annotations.is_empty() {
@@ -975,6 +976,15 @@ impl Job<'_> {
         }
     }
 
+    /// How thick a layer is on the plate: other than [`Job::height_of`], by
+    /// which its lines are laid out, where the part has layers of several
+    /// heights. What hangs over is found by it (Layer::height).
+    pub fn thickness_of(&self, index: usize) -> f64 {
+        (index.checked_sub(self.ground()))
+            .and_then(|at| self.annotations.heights.get(at).copied())
+            .unwrap_or_else(|| self.height_of(index))
+    }
+
     /// How far apart the lines of a body are, laid with `flow`: by a layer
     /// as thick as the part's whatever that one is, so that they lie over
     /// one another (SupportCommon.cpp `generate_support_toolpaths`).
@@ -1182,7 +1192,7 @@ fn overhangs(job: &Job<'_>) -> Result<(Layers, Layers), SupportError> {
     let ground = job.ground();
     let wall_width = settings.wall_width(job.layer_height)?;
     let reach = |index: usize| {
-        let lower = job.height_of(index - 1);
+        let lower = job.thickness_of(index - 1);
         unsupported(lower, settings, wall_width, job.enforced(index))
     };
     let detect = |index: usize, covered: Option<&[ExPolygon]>| {

@@ -3999,7 +3999,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map(|ear| ([unscaled(ear.at.x), unscaled(ear.at.y)], ear.radius))
                     .collect();
             }
-            if support.stands_beside() || support.anchors.is_some() {
+            // A part with thinner or thicker layers in it hangs over by those.
+            let several =
+                (1..layers.len()).any(|at| (heights.height_of(at) - layer_height).abs() > 1e-6);
+            if several || support.stands_beside() || support.anchors.is_some() {
                 annotations.heights = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             }
             if support.anchors.is_some() {
