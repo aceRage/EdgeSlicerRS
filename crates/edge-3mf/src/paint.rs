@@ -62,6 +62,26 @@ impl SupportMark {
     }
 }
 
+/// All that `paint_supports` may say of a piece (`EnforcerBlockerType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupportPaint {
+    Enforcer,
+    Blocker,
+    Mark(SupportMark),
+}
+
+impl SupportPaint {
+    pub(crate) fn state(self) -> u8 {
+        match self {
+            Self::Enforcer => 1,
+            Self::Blocker => 2,
+            Self::Mark(SupportMark::Stabilizer) => 3,
+            Self::Mark(SupportMark::Fin) => 4,
+            Self::Mark(SupportMark::Anchor) => 5,
+        }
+    }
+}
+
 /// Adds to `out` the painted pieces of a triangle whose `paint_seam` is
 /// `code`; a code that cannot be read adds nothing, as in the reference.
 pub(crate) fn decode_seam(code: &str, corners: Triangle, out: &mut Vec<SeamFacet>) {

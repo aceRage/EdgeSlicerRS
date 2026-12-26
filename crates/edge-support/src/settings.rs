@@ -1,6 +1,7 @@
 use edge_config::{ConfigError, FloatOrPercent, Settings};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, LineWidths};
 
+use crate::anchors::AnchorSettings;
 use crate::fins::FinSettings;
 use crate::fins::brim::BrimFinSettings;
 use crate::fins::walls::WallSettings;
@@ -72,6 +73,9 @@ pub struct SupportSettings {
     /// The fins there are to be at the corners of the first layer, likewise
     /// (`brim_fins`).
     pub brim_fins: Option<BrimFinSettings>,
+    /// Tines from the supports to the part, where there are to be any
+    /// (`support_anchors`).
+    pub anchors: Option<AnchorSettings>,
     pub style: Style,
     /// Normal supports keep to the outline of what they hold up instead of
     /// being squared off to a grid (`support_style` "snug").
@@ -199,6 +203,7 @@ impl Default for SupportSettings {
             fins: None,
             walls: None,
             brim_fins: None,
+            anchors: None,
             style: Style::Normal,
             snug: false,
             interface_pattern: InterfacePattern::Auto,
@@ -473,6 +478,10 @@ impl SupportSettings {
             },
             walls: WallSettings::from_settings(settings)?,
             brim_fins: BrimFinSettings::from_settings(settings)?,
+            anchors: match wanted {
+                true => AnchorSettings::from_settings(settings)?,
+                false => None,
+            },
             style,
             snug: style == Style::Normal && settings.text("support_style") == Some("snug"),
             interface_pattern,

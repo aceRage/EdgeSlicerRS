@@ -1,6 +1,7 @@
-//! Support fins beside a part, fin walls under one and brim fins at its
-//! corners, sliced whole (test_support_fins.cpp, test_fin_walls.cpp,
-//! test_brim_fins.cpp), with figures from the reference where one is named.
+//! Support fins beside a part, fin walls under one, brim fins at its corners
+//! and anchors from its supports to it, sliced whole (test_support_fins.cpp,
+//! test_fin_walls.cpp, test_brim_fins.cpp, test_support_anchors.cpp), with
+//! figures from the reference where one is named.
 
 use std::path::Path;
 
@@ -64,13 +65,20 @@ fn posts(count: usize, tall: f32) -> Model {
 /// Paints the side of the only object furthest along x with the mark of
 /// fins.
 fn painted_far_side(model: &mut Model) {
+    let shape = model.objects()[0].shape().clone();
+    let far = shape.parts()[0].mesh.bounds().unwrap().1[0];
+    painted_face(model, "1C", |at| at[0] >= far);
+}
+
+/// Paints the one face of the only object whose corners all are where
+/// `within` says with the mark `code`.
+fn painted_face(model: &mut Model, code: &str, within: impl Fn([f32; 3]) -> bool) {
     let object = model.objects()[0].id();
     let shape = model.objects()[0].shape().clone();
     let mesh = &shape.parts()[0].mesh;
-    let far = mesh.bounds().unwrap().1[0];
     let side: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
-        .filter(|(_, corners)| (corners.iter()).all(|at| mesh.vertices[*at as usize][0] >= far))
-        .map(|(at, _)| (at as u32, "1C".to_owned()))
+        .filter(|(_, corners)| (corners.iter()).all(|at| within(mesh.vertices[*at as usize])))
+        .map(|(at, _)| (at as u32, code.to_owned()))
         .collect();
     assert_eq!(side.len(), 2);
     let part = shape.part_ids()[0];
@@ -414,4 +422,63 @@ fn what_is_in_the_way_of_brim_fins_is_said() {
         _ => false,
     };
     assert!(said.len() == 2 && said.iter().all(beyond), "{said:?}");
+}
+
+/// A slab of 30 x 30 x 3 mm on a foot of 4 x 4 x 1 mm.
+fn stool() -> Model {
+    made_of(&[
+        [[113.0, 113.0, 0.0], [117.0, 117.0, 1.05]],
+        [[100.0, 100.0, 1.0], [130.0, 130.0, 4.0]],
+    ])
+}
+
+#[test]
+fn anchors_tie_a_part_that_hardly_stands_to_its_supports() {
+    let model = stool();
+    let supports = r#""enable_support": "1", "support_type": "normal(auto)""#;
+    let bare = laid(&model, 1, supports);
+    // Where they are painted, and nothing is: the same file.
+    let none = laid(
+        &model,
+        1,
+        &format!(r#"{supports}, "support_anchors": "painted""#),
+    );
+    assert_eq!(bare.rest, none.rest);
+    let with = format!(r#"{supports}, "support_anchors": "auto""#);
+    let on = laid(&model, 1, &with);
+    // The reference's file has 211.0 mm of them, and 0.22 mm more with anchors.
+    assert!((bare.filament() - 211.0).abs() < 0.5, "{}", bare.filament());
+    let more = on.filament() - bare.filament();
+    assert!((more - 0.22).abs() < 0.02, "{more}");
+    assert!(on.notes.is_empty() && on.said.is_empty(), "{:?}", on.notes);
+    // Their own is the dense layers' filament.
+    let named = format!(r#"{with}, "support_interface_filament": "2", "support_filament": "1""#);
+    assert_eq!(laid(&model, 2, &named).tools, [0, 1].into());
+    // With nothing to stand on there are none.
+    assert_eq!(
+        laid(&model, 1, r#""support_anchors": "auto""#).filament(),
+        0.0
+    );
+}
+
+#[test]
+fn what_is_painted_for_anchors_has_a_support_under_it() {
+    let mut model = ledge();
+    let manual = r#""enable_support": "1", "support_type": "normal(manual)""#;
+    let plain = laid(&model, 1, manual);
+    let under = |at: [f32; 3]| at[2] == 12.0;
+    painted_face(&mut model, "2C", under);
+    // The paint is for nothing with anchors off.
+    let off = laid(&model, 1, manual);
+    assert_eq!((off.filament(), plain.filament()), (0.0, 0.0));
+    let on = laid(
+        &model,
+        1,
+        &format!(r#"{manual}, "support_anchors": "painted""#),
+    );
+    // As much as where a support is painted, and the anchors.
+    painted_face(&mut model, "4", under);
+    let enforced = laid(&model, 1, manual).filament();
+    let more = on.filament() - enforced;
+    assert!(enforced > 100.0 && (0.05..5.0).contains(&more), "{more}");
 }

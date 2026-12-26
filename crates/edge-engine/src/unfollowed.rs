@@ -159,19 +159,6 @@ const SILENT: &[Silent] = &[
             "stabilizer_wall_loops",
         ],
     ),
-    // SupportAnchors.cpp: anchor points as support.
-    gate(
-        "support_anchors",
-        Is("off"),
-        &[
-            "support_anchor_count",
-            "support_anchor_direction",
-            "support_anchor_gap",
-            "support_anchor_spacing",
-            "support_anchor_tip_diameter",
-        ],
-    ),
-    // Brim and adhesion.
     // Fill.
     // CurvedTops.cpp: top surfaces bent to follow the model's slope.
     gate(

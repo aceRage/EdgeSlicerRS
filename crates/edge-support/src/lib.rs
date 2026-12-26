@@ -29,6 +29,7 @@
 //! Not done: bridges left unsupported.
 
 mod along;
+mod anchors;
 mod beside;
 mod dense;
 mod fins;
@@ -58,7 +59,8 @@ use outline::Outline;
 use raft::Reaching;
 use rayon::prelude::*;
 
-pub use beside::{Beside, Mark, Planned};
+pub use anchors::AnchorSettings;
+pub use beside::{AnchorReport, Beside, Mark, Planned};
 pub use dense::{InterfacePattern, SupportIroning};
 pub use fins::brim::{BrimFinReport, BrimFinSettings};
 pub use fins::walls::{WallReport, WallSettings};
@@ -435,6 +437,9 @@ pub struct Supports {
     /// `generate_support_toolpaths`). None on the layers of a raft under
     /// its contact layer, as there.
     pub islands: Vec<Vec<ExPolygon>>,
+    /// All a tree of an older style covers, by layer: its dense layers are
+    /// no part of `islands` (`tree_support_areas`). Empty for any other.
+    pub dense: Vec<Vec<ExPolygon>>,
     /// What of each layer hangs over the one below, held up or not, whether
     /// there are supports or none.
     pub hanging: Vec<Hanging>,
@@ -499,6 +504,9 @@ pub struct Annotations {
     /// What each printed part is painted with for the things that stand
     /// beside it, by the triangle, in mm.
     pub painted: Vec<(Mark, Vec<[[f64; 3]; 3]>)>,
+    /// Whether the part hangs over the bed on purpose, its lowest point off
+    /// it (`floating_gap`).
+    pub lifted: bool,
     /// The brim ears put on the part by hand, for brim fins: each a place on
     /// the bed and a radius, in mm.
     pub ears: Vec<([f64; 2], f64)>,
@@ -668,15 +676,21 @@ fn about_middle(
     };
     // As thick as they are on the plate, not as supports are laid out for.
     let heights: Vec<f64> = (0..local.len())
-        .map(|index| match annotations.heights.get(index) {
-            Some(height) => *height,
-            None if index == 0 => first_layer_height,
-            None => layer_height,
+        .map(|index| {
+            match index
+                .checked_sub(under)
+                .and_then(|at| annotations.heights.get(at))
+            {
+                Some(height) => *height,
+                None if index == 0 => first_layer_height,
+                None => layer_height,
+            }
         })
         .collect();
     let (x, y) = (unscaled(centre.x), unscaled(centre.y));
     let own = Annotations {
         size: annotations.size,
+        lifted: annotations.lifted,
         ears: (annotations.ears.iter())
             .map(|(at, radius)| ([at[0] - x, at[1] - y], *radius))
             .collect(),
@@ -744,6 +758,7 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     groups: Vec::new(),
     painted_blockers: Vec::new(),
     painted: Vec::new(),
+    lifted: false,
     ears: Vec::new(),
     heights: Vec::new(),
     size: None,
@@ -782,7 +797,7 @@ pub fn generate_with(
             islands: vec![Vec::new(); under],
             hanging: vec![Hanging::default(); under],
             added: vec![Vec::new(); under],
-            beside: Beside::default(),
+            ..Supports::default()
         });
     }
     let Local {
@@ -846,7 +861,8 @@ pub fn generate_with(
         &annotations,
         &planned,
         layer_height,
-        under > 0,
+        under,
+        moved_nozzles.as_ref(),
         &mut supports,
     )?;
     let lines = supports.lines.iter_mut().chain(&mut supports.added);
@@ -872,7 +888,8 @@ pub fn generate_with(
     let feet = (supports.beside.brim_fins.iter_mut()).flat_map(|fins| &mut fins.foot);
     let hanging =
         (supports.hanging.iter_mut()).flat_map(|of| of.held.iter_mut().chain(&mut of.loose));
-    let islands = (supports.islands.iter_mut().flatten())
+    let islands = (supports.islands.iter_mut().chain(&mut supports.dense))
+        .flatten()
         .chain(feet)
         .chain(hanging)
         .flat_map(|island| std::iter::once(&mut island.contour).chain(&mut island.holes))
@@ -1105,6 +1122,7 @@ fn about_origin(
     Ok(Supports {
         lines,
         islands,
+        dense: reaching.covers,
         hanging,
         ..Supports::default()
     })

@@ -56,7 +56,7 @@ pub use kept::{
 use model::{ModelFile, RawObject, Shape};
 use model_settings::{ByComponent, ModelSettings, ObjectSettings};
 use package::Package;
-pub use paint::{Facet, PaintKind, SeamFacet, SeamPaint, SupportMark};
+pub use paint::{Facet, PaintKind, SeamFacet, SeamPaint, SupportMark, SupportPaint};
 pub use recipe::{
     CutRecipe, RECIPE_VERSION, RecipeConnector, RecipeDrawn, RecipeGroove, RecipeKind, RecipeSheet,
     mesh_blob, mesh_of_blob, sha256,
@@ -251,6 +251,22 @@ impl Part {
             if (triangle as usize) < self.mesh.triangles.len() {
                 paint::decode_seam(&code, self.mesh.triangle(triangle as usize), &mut facets);
             }
+        }
+        facets
+    }
+
+    /// The pieces of the part's triangles painted for supports as `as_what`,
+    /// numbered 0, in the part's own coordinates.
+    pub(crate) fn support_painted(&self, as_what: SupportPaint) -> Vec<Facet> {
+        let mut facets = Vec::new();
+        for (triangle, code) in self.paint_codes(PaintKind::Supports) {
+            if (triangle as usize) < self.mesh.triangles.len() {
+                paint::decode(&code, self.mesh.triangle(triangle as usize), &mut facets);
+            }
+        }
+        facets.retain(|facet| facet.filament == as_what.state());
+        for facet in &mut facets {
+            facet.filament = 0;
         }
         facets
     }

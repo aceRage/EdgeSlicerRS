@@ -3951,7 +3951,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         )
                     })
             }) {
-            crate::regions::support_annotations(&own, places, bodies, &planes, making)?
+            let anchors = support.anchors.is_some();
+            crate::regions::support_annotations(&own, places, bodies, &planes, making, anchors)?
         } else {
             crate::regions::Annotated::default()
         };
@@ -3967,8 +3968,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map(|ear| ([unscaled(ear.at.x), unscaled(ear.at.y)], ear.radius))
                     .collect();
             }
-            if support.stands_beside() {
+            if support.stands_beside() || support.anchors.is_some() {
                 annotations.heights = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            }
+            if support.anchors.is_some() {
+                annotations.lifted = crate::beside::hangs(match places {
+                    [] | [_] => own.first(),
+                    _ => own.iter().find(|own| places[at] == own.object),
+                });
             }
         }
         if support.enabled

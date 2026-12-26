@@ -1,7 +1,8 @@
 //! What is laid as support beside the supports themselves, on the part's own
 //! layers and whether or not there are supports: fins (`fins`), walls under
 //! overhangs (`fins::walls`), and fins at the corners of the first layer
-//! (`fins::brim`). A port of the end of the reference's
+//! (`fins::brim`); and, with supports, tines from those to the part
+//! (`anchors`). A port of the end of the reference's
 //! `PrintObject::generate_support_material` and of
 //! `displace_supports_for_fins` and `emit_fin_slices` (Support/Fins.cpp).
 //!
@@ -10,13 +11,18 @@
 //! they are ([`lay`]). Fins at the corners give way to all of it, and are
 //! planned then.
 
+use std::collections::BTreeMap;
+
 use edge_clip::Join;
 use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{ExPolygon, Point2, unscaled};
 
+use crate::anchors::{self, AnchorSettings};
 use crate::fins::brim::{self, BrimFinReport};
 use crate::fins::walls::{self, WallReport};
 use crate::fins::{self, EPSILON, FinReport, Layer, distance, whole};
+use crate::groups::Claims;
+use crate::nozzles::{Nozzles, tine_line};
 use crate::{Annotations, SupportError, SupportSettings, Supports};
 
 /// What a part is painted with for the things laid beside its supports
@@ -25,6 +31,16 @@ use crate::{Annotations, SupportError, SupportSettings, Supports};
 pub enum Mark {
     /// A fin here (`SUPPORT_FIN`), or a wall where that looks down.
     Fin,
+    /// A tine from the supports to the part (`ANCHOR`).
+    Anchor,
+}
+
+/// What there is of tines from the supports to the part (`AnchorReport`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnchorReport {
+    /// Those under it, and those beside it.
+    pub dots: usize,
+    pub beads: usize,
 }
 
 /// What came of what is laid beside the supports.
@@ -36,6 +52,8 @@ pub struct Beside {
     pub walls: Option<WallReport>,
     /// Of the fins at the corners of the first layer, likewise.
     pub brim_fins: Option<BrimFinReport>,
+    /// Of the tines from the supports to the part, likewise.
+    pub anchors: Option<AnchorReport>,
 }
 
 /// The fins of a part with nothing else about them (`FinStepPlan`).
@@ -125,6 +143,8 @@ struct Stand<'a> {
     annotations: &'a Annotations,
     /// How wide a line of them is, in mm.
     line_width: f64,
+    /// How many layers of a raft there are under the part's.
+    under: usize,
 }
 
 impl<'a> Stand<'a> {
@@ -152,6 +172,7 @@ impl<'a> Stand<'a> {
             line_width: settings
                 .flow(*heights.get(1).unwrap_or(&heights[0]), false)?
                 .width,
+            under: 0,
         })
     }
 
@@ -231,10 +252,46 @@ pub(crate) fn plan(
 }
 
 /// Lays what is `planned` beside the supports in `supports`, whose layers
-/// are those of `slices`, and cuts them back where it is to stand.
-/// `heights` are the layers'.
+/// are those of `slices`, `under` empty ones for a raft's first, and cuts
+/// them back where it is to stand. `heights` are the layers'.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lay(
+    slices: &[&[ExPolygon]],
+    heights: &[f64],
+    settings: &SupportSettings,
+    annotations: &Annotations,
+    planned: &Planned,
+    layer_height: f64,
+    under: usize,
+    nozzles: Option<&Nozzles>,
+    supports: &mut Supports,
+) -> Result<Beside, SupportError> {
+    supports.added.resize(slices.len(), Vec::new());
+    let mut report = add_ons(
+        slices,
+        heights,
+        settings,
+        annotations,
+        planned,
+        layer_height,
+        under > 0,
+        supports,
+    )?;
+    // After all else, to keep out of its way; on a raft as well, as they
+    // stand on supports.
+    if let Some(own) = settings.anchors.as_ref().filter(|_| settings.enabled)
+        && slices.len() >= under + 2
+    {
+        let mut stand = Stand::new(&slices[under..], &heights[under..], settings, annotations)?;
+        stand.under = under;
+        report.anchors = Some(stand.anchors(own, layer_height, nozzles, supports)?);
+    }
+    Ok(report)
+}
+
+/// Those of them that need no supports.
+#[allow(clippy::too_many_arguments)]
+fn add_ons(
     slices: &[&[ExPolygon]],
     heights: &[f64],
     settings: &SupportSettings,
@@ -245,7 +302,6 @@ pub(crate) fn lay(
     supports: &mut Supports,
 ) -> Result<Beside, SupportError> {
     let mut report = Beside::default();
-    supports.added.resize(slices.len(), Vec::new());
     // On a raft they would stand on it and not on the bed, and their tines
     // would not be where they are planned: none, and that is said.
     if on_raft {
@@ -430,6 +486,97 @@ impl Stand<'_> {
         Ok(report)
     }
 
+    /// Lays tines from the supports to the part, out of the way of all that
+    /// is laid already (`generate_support_anchors`).
+    fn anchors(
+        &self,
+        settings: &AnchorSettings,
+        layer_height: f64,
+        nozzles: Option<&Nozzles>,
+        supports: &mut Supports,
+    ) -> Result<AnchorReport, SupportError> {
+        let line = |layer: usize, filament: usize| {
+            tine_line(
+                nozzles,
+                layer,
+                self.layers[layer].height,
+                filament,
+                self.settings,
+            )
+        };
+        let lines = (0..self.layers.len())
+            .map(|layer| Ok(line(layer, 0)?.flow))
+            .collect::<Result<Vec<_>, SupportError>>()?;
+        let tines = anchors::plan(
+            &anchors::Part {
+                layers: &self.layers,
+                covered: &self.covered(supports)?,
+                lines: &lines,
+                beside: self.settings.xy_distance,
+                under: self.settings.top_z_distance,
+                lifted: self.annotations.lifted,
+                painted: &painted(self.annotations, Mark::Anchor),
+            },
+            settings,
+        )?;
+        let groups = &self.annotations.groups;
+        let claims = match groups.len() > 1 && !tines.is_empty() {
+            true => Some(Claims::new(groups, layer_height, self.under)?),
+            false => None,
+        };
+        let filament = |tine: &anchors::Tine| {
+            (claims.as_ref()).map_or(0, |claims| {
+                claims.filament_at(tine.at, self.under + tine.layer)
+            })
+        };
+        // By layer and filament: tines that run into one another are one.
+        let mut slabs: BTreeMap<(usize, usize), Vec<ExPolygon>> = BTreeMap::new();
+        let mut beads: BTreeMap<(usize, usize), Vec<[Point2; 2]>> = BTreeMap::new();
+        for tine in &tines {
+            let filament = filament(tine);
+            for (layer, slab) in &tine.slabs {
+                let own = slabs.entry((*layer, filament)).or_default();
+                own.extend(slab.iter().cloned());
+            }
+            if !tine.beads.is_empty() {
+                let own = (tine.layer, filament);
+                beads.entry(own).or_default().extend(&tine.beads);
+                slabs.entry(own).or_default();
+            }
+        }
+        for ((layer, filament), area) in slabs {
+            let beads = beads.remove(&(layer, filament)).unwrap_or_default();
+            let own = line(layer, filament)?;
+            let area = whole(area)?;
+            let mut lines: Vec<ExtrusionPath> = (anchors::dots(&area, &own.flow)?.into_iter())
+                .map(|dot| (dot.points, dot.flow, dot.round))
+                .chain(beads.iter().map(|bead| (bead.to_vec(), own.flow, false)))
+                .map(|(points, flow, round)| ExtrusionPath {
+                    points,
+                    role: Role::SupportInterface,
+                    flow,
+                    in_turn: false,
+                    part: filament as u32 | if round { ExtrusionPath::ROUND } else { 0 },
+                })
+                .collect();
+            if lines.is_empty() {
+                continue;
+            }
+            own.ask(&mut lines);
+            let at = self.under + layer;
+            supports.lines[at].extend(lines);
+            let islands = &mut supports.islands[at];
+            islands.extend(area);
+            islands.extend((beads.into_iter()).map(|bead| anchors::footprint(bead, &own.flow)));
+            *islands = whole(std::mem::take(islands))?;
+        }
+        let beads = tines.iter().filter(|tine| !tine.beads.is_empty()).count();
+        Ok(AnchorReport {
+            dots: tines.len() - beads,
+            beads,
+        })
+    }
+
     /// What is `covered` on each layer, with what is kept off supports.
     fn obstacles(
         &self,
@@ -457,7 +604,8 @@ impl Stand<'_> {
     /// layers at once (`support_layer_bottom`).
     fn reach(&self, index: usize, supports: &Supports) -> (f64, f64) {
         let layer = &self.layers[index];
-        let height = (supports.lines[index].iter().chain(&supports.added[index]))
+        let at = self.under + index;
+        let height = (supports.lines[at].iter().chain(&supports.added[at]))
             .map(|line| line.flow.height)
             .fold(layer.height, f64::max);
         (layer.top - height, layer.top)
@@ -472,11 +620,13 @@ impl Stand<'_> {
         (self.layers.iter())
             .map(|layer| {
                 let bottom = layer.top - layer.height;
-                let beside = (reach.iter().zip(&supports.islands))
-                    .filter(|((from, to), islands)| {
-                        !islands.is_empty() && *to > bottom + EPSILON && *from < layer.top - EPSILON
-                    })
-                    .flat_map(|(_, islands)| islands.iter().cloned());
+                let beside = (reach.iter().enumerate())
+                    .filter(|(_, (from, to))| *to > bottom + EPSILON && *from < layer.top - EPSILON)
+                    .flat_map(|(index, _)| {
+                        let at = self.under + index;
+                        let dense = supports.dense.get(at).into_iter().flatten();
+                        supports.islands[at].iter().chain(dense).cloned()
+                    });
                 whole(beside.collect())
             })
             .collect()
@@ -552,6 +702,11 @@ impl Stand<'_> {
                 if !islands.is_empty() && !edge_clip::intersection(islands, &mask)?.is_empty() {
                     *islands = edge_clip::difference(islands, &mask)?;
                 }
+                if let Some(dense) = supports.dense.get_mut(index)
+                    && !dense.is_empty()
+                {
+                    *dense = edge_clip::difference(dense, &mask)?;
+                }
             }
             let islands = &supports.islands[index];
             if let Some([was, is]) = &before {
@@ -617,7 +772,7 @@ impl Stand<'_> {
 }
 
 /// `island` filled with rings, from the outside in, each closed.
-fn rings(island: &ExPolygon, flow: &Flow) -> Result<Vec<Vec<Point2>>, SupportError> {
+pub(crate) fn rings(island: &ExPolygon, flow: &Flow) -> Result<Vec<Vec<Point2>>, SupportError> {
     let half = f64::from(0.5 * flow.scaled_width() as f32);
     let apart = f64::from(flow.scaled_spacing() as f32);
     let mut found = Vec::new();

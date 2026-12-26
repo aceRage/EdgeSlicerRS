@@ -25,6 +25,12 @@ pub(crate) fn any(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
     })
 }
 
+/// Whether an object hangs over the bed on purpose and does not lie on it,
+/// its lowest point off it (AutoDrop.hpp `AUTO_DROP_FLOATING_Z`).
+pub(crate) fn hangs(own: Option<&crate::OwnObject>) -> bool {
+    (own.and_then(|own| own.solid.bounds())).is_some_and(|(low, _)| low[2] >= 0.05)
+}
+
 /// Whether one of them says so.
 fn is_on(value: &str) -> bool {
     !matches!(value.trim(), "" | "0" | "off")

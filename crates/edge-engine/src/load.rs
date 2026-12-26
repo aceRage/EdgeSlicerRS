@@ -175,7 +175,7 @@ pub struct OwnObject {
     /// out of the part.
     pub support_paint: Vec<(edge_mesh::Triangle, edge_3mf::SeamPaint)>,
     /// The same as the reference cuts it with the layers, by kind.
-    pub support_paint_cut: Vec<(edge_3mf::SeamPaint, edge_mesh::SlicingMesh)>,
+    pub support_paint_cut: Vec<(edge_3mf::SupportPaint, edge_mesh::SlicingMesh)>,
     /// The pieces painted to have something stand beside the part there, as
     /// `support_paint`, each with which of the printed parts it is of.
     pub support_marks: Vec<(edge_mesh::Triangle, edge_3mf::SupportMark, usize)>,
@@ -425,10 +425,14 @@ fn own_objects(project: &Project, plate: Option<usize>) -> (Vec<OwnObject>, Vec<
             settings: object.settings(),
             volumes,
             support_paint,
-            support_paint_cut: [edge_3mf::SeamPaint::Enforcer, edge_3mf::SeamPaint::Blocker]
-                .into_iter()
-                .filter_map(|kind| Some((kind, placement.cut_support_paint(object, kind)?)))
-                .collect(),
+            support_paint_cut: [
+                edge_3mf::SupportPaint::Enforcer,
+                edge_3mf::SupportPaint::Blocker,
+                edge_3mf::SupportPaint::Mark(edge_3mf::SupportMark::Anchor),
+            ]
+            .into_iter()
+            .filter_map(|kind| Some((kind, placement.cut_support_paint(object, kind)?)))
+            .collect(),
             support_marks,
             layer_height_profile: object.layer_height_profile(),
             solid,

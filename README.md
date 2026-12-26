@@ -1095,6 +1095,15 @@ Working:
     other support, a brim stops at their feet, and what a foot reaches that
     is not to be under it, another object, the bed's edge or the prime
     tower, is said (`beside::brim_fins_reach`).
+  - Support anchors (`support_anchors` and `support_anchor_*`, the plate's
+    or an object's; `edge-support`'s `anchors`, SupportAnchors.cpp): tines
+    of the dense layers' filament over the gap between a support and the
+    part, so that a part the bed does not hold is laid onto something it
+    touches: dots under its lowest points, spread as far as they go, lines
+    from a support beside a wall to that wall, or both. `auto` has them
+    under a part that hangs over the bed or stands on next to nothing of
+    it, and where they are painted, which also asks for the support they
+    stand on; `painted` there alone. They change nothing of the supports.
   - Supports in the filament of what they touch
     (`support_filament_matching`, the plate's or an object's;
     `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):

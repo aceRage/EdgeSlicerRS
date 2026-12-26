@@ -51,13 +51,13 @@ impl Spot {
 /// A painted triangle: its corners, which way it looks and its area.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Painted {
-    corners: [Vec3; 3],
-    normal: Vec3,
-    area: f64,
+    pub(crate) corners: [Vec3; 3],
+    pub(crate) normal: Vec3,
+    pub(crate) area: f64,
 }
 
 impl Painted {
-    fn middle(&self) -> Vec3 {
+    pub(crate) fn middle(&self) -> Vec3 {
         let [a, b, c] = self.corners;
         times(plus(plus(a, b), c), 1.0 / 3.0)
     }

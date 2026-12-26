@@ -2607,13 +2607,16 @@ pub(crate) struct Annotated {
 }
 
 /// What is asked for of supports on the objects at `places`, with one or
-/// none of them all that `own` tells.
+/// none of them all that `own` tells. Where there are to be `anchors`, what
+/// is painted for them has supports as an enforcer has (PrintObject.cpp
+/// `append_anchor_paint_enforcers`).
 pub(crate) fn support_annotations(
     own: &[crate::OwnObject],
     places: &[usize],
     bodies: &[edge_3mf::Body],
     planes: &[f64],
     making: edge_slice::Making,
+    anchors: bool,
 ) -> Result<Annotated, crate::Failure> {
     use crate::PartKind;
     use rayon::prelude::*;
@@ -2704,18 +2707,18 @@ pub(crate) fn support_annotations(
                 }
             }
         }
-        for (kind, into, over) in [
-            (
-                edge_3mf::SeamPaint::Enforcer,
-                &mut annotations.enforcers,
-                &mut over_parts.enforcers,
-            ),
-            (
-                edge_3mf::SeamPaint::Blocker,
-                &mut annotations.blockers,
-                &mut over_parts.blockers,
-            ),
+        for kind in [
+            edge_3mf::SupportPaint::Enforcer,
+            edge_3mf::SupportPaint::Blocker,
+            edge_3mf::SupportPaint::Mark(edge_3mf::SupportMark::Anchor),
         ] {
+            let (into, over) = match kind {
+                edge_3mf::SupportPaint::Blocker => {
+                    (&mut annotations.blockers, &mut over_parts.blockers)
+                }
+                edge_3mf::SupportPaint::Mark(_) if !anchors => continue,
+                _ => (&mut annotations.enforcers, &mut over_parts.enforcers),
+            };
             // What faces down of it, up to the plane the layer over it is
             // cut at (PrintObject.cpp `project_and_append_custom_facets`:
             // "Project downward facing painted areas upwards to their
@@ -2731,7 +2734,7 @@ pub(crate) fn support_annotations(
                     false => edge_clip::union(&pieces),
                 })
                 .collect::<Result<Vec<Vec<edge_geom::ExPolygon>>, _>>()?;
-            if kind == edge_3mf::SeamPaint::Blocker {
+            if kind == edge_3mf::SupportPaint::Blocker {
                 for (layer, areas) in annotations.painted_blockers.iter_mut().zip(&laid) {
                     layer.extend(areas.iter().cloned());
                 }
@@ -2744,7 +2747,8 @@ pub(crate) fn support_annotations(
         for (corners, mark, part) in &object.support_marks {
             let mark = match mark {
                 edge_3mf::SupportMark::Fin => edge_support::Mark::Fin,
-                edge_3mf::SupportMark::Stabilizer | edge_3mf::SupportMark::Anchor => continue,
+                edge_3mf::SupportMark::Anchor => edge_support::Mark::Anchor,
+                edge_3mf::SupportMark::Stabilizer => continue,
             };
             // Patches are one part's alone.
             let of = (mark, *part);
@@ -5216,8 +5220,15 @@ pub(crate) mod tests {
             ..loaded.own[0].clone()
         });
         let making = edge_slice::Making::from(edge_geom::scaled(0.049));
-        let found =
-            support_annotations(&loaded.own, &[0, 1], &loaded.bodies, &[0.5, 1.0], making).unwrap();
+        let found = support_annotations(
+            &loaded.own,
+            &[0, 1],
+            &loaded.bodies,
+            &[0.5, 1.0],
+            making,
+            false,
+        )
+        .unwrap();
         let area = |of: &[edge_geom::ExPolygon]| {
             of.iter().map(edge_geom::ExPolygon::area_mm2).sum::<f64>()
         };
