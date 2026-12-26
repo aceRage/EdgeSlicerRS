@@ -134,7 +134,11 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
             .unwrap();
             // What is ironed lies inside the layer, half a nozzle from
             // its edge.
-            let within = edge_clip::offset(slices[index], -scaled(0.199), Join::MITER).unwrap();
+            // The inset itself and a micrometre more: a spike may be left
+            // by an inset of 0.2 and not by one of 0.199.
+            let within =
+                edge_clip::offset2(slices[index], -scaled(0.2), scaled(0.001), Join::MITER)
+                    .unwrap();
             let outside: f64 = edge_clip::difference(&areas, &within)
                 .unwrap()
                 .iter()

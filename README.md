@@ -2368,7 +2368,7 @@ Known gap: typed settings (values are text until a stage needs them).
     | slim, default | 327 / 327 | 346 / 346 | 345 / 345 |
     | slim, rectilinear | 420 / 420 | 441 / 441 | 437 / 437 |
     | slim, honeycomb | 354 / 354 | 373 / 373 | 366 / 366 |
-    | strong, default | 584 / 585 | 618 / 618 | 587 / 587 |
+    | strong, default | 585 / 585 | 618 / 618 | 587 / 587 |
     | strong, rectilinear | 643 / 643 | 701 / 701 | 660 / 660 |
     | strong, honeycomb | 612 / 612 | 658 / 658 | 630 / 630 |
     | hybrid, lines | 630 / 630 | 670 / 670 | 650 / 650 |
@@ -2377,17 +2377,18 @@ Known gap: typed settings (values are text until a stage needs them).
     | hybrid, lightning | 656 / 657 | 697 / 698 | 676 / 678 |
 
     Which neighbour a branch joins hangs on the last nanometre, as tips lie
-    on grids of even steps, and the clipping library here cuts where two
-    edges cross toward zero while the reference's rounds it. So on a part
-    with many tips just as far apart (a cone, a round funnel) branches can
-    join in another order than there: the U1's worst were 3.5 % of an
-    organic tree's filament and 0.4 % of a slim one's. With that one
-    function rounding as well, every organic tip of 54 test slices lay to
-    the nanometre where the reference has it, and that funnel's 316.5 mm
-    of support came to the reference's 302. Of what the reference does by
-    a slip and this engine does not, two show: a branch here is
-    pushed clear of the part below it as well as beside it, and an area
-    is grown in steps no wider than the wall it must not cross.
+    on grids of even steps. The clipping library here rounds where two
+    edges cross, as the reference's does ("Clipping:" below), and with that
+    every organic tip of 54 test slices lay to the nanometre where the
+    reference has it. An outline is still a nanometre off here and there,
+    so on a part with many tips just as far apart (a cone, a round funnel)
+    branches can join in another order than there. Of 1 214 test slices
+    with trees 876 have each kind of support line within 0.5 mm of
+    filament of the reference's, all layers together; 813 had with the
+    library as published. Of what the reference does by a slip and this
+    engine does not, two show: a branch here is pushed clear of the part
+    below it as well as beside it, and an area is grown in steps no wider
+    than the wall it must not cross.
     Lightning's branches come within 0.3 % of the reference's there, and
     with its slips in them mended ("Infill" names them) every layer of them
     is as it is here.
