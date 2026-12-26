@@ -1023,7 +1023,7 @@ async function putSettings(book, args) {
   const asked = ++book.asked;
   const answer = await answered((answers) => (book.kind === 'process'
     ? call('process_set', { project: project.id, ...args, answers })
-    : call('settings_set', { project: project.id, ...askFor(book), ...args })));
+    : call('settings_set', { project: project.id, ...askFor(book), ...args, answers })));
   if (answer) await settingsPut(book, answer, asked);
 }
 

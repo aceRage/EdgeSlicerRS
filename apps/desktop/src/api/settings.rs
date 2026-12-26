@@ -44,6 +44,7 @@ pub(super) mod items;
 pub(super) mod kept;
 mod needs;
 mod nozzle_page;
+mod own_needs;
 mod printer_rules;
 mod rules;
 pub(super) mod support_groups;
@@ -1048,6 +1049,17 @@ impl Session {
                             }
                         }
                     }
+                    if book != Book::Process {
+                        let answers = needs::answers(args)?;
+                        match own_edit(
+                            book, name, option, &value, &choices, &basis, asked, &answers,
+                        ) {
+                            Ok(changes) => brought = changes,
+                            Err(question) => {
+                                return Ok(json!({ "question": question.json(name) }));
+                            }
+                        }
+                    }
                     // Set to what the preset has, it is the preset's again.
                     let preset = preset_values(asked, &choices, &basis);
                     let options = &pages(book).options;
@@ -1155,6 +1167,64 @@ fn process_edit(
         .ok()
         .and_then(|preset| preset.text("support_style").map(str::to_owned));
     Some((complete, style))
+}
+
+/// What an edit of a filament's or a printer's page brings with it, by the
+/// names the page has for it, or what [`own_needs`] says first. Nothing
+/// where the value is what it was.
+#[allow(clippy::too_many_arguments)]
+fn own_edit(
+    book: Book,
+    name: &str,
+    option: &Described,
+    value: &str,
+    choices: &Choices,
+    basis: &Basis,
+    asked: Asked,
+    answers: &[bool],
+) -> Result<BTreeMap<String, String>, needs::Question> {
+    let settled = |choices: &Choices| {
+        let settled = edge_engine::settled(
+            &basis.chosen,
+            &overrides(choices, basis),
+            basis.project.as_deref(),
+        )
+        .ok()?;
+        let mut complete = edge_config::reference_defaults().clone();
+        complete.overlay(&settled);
+        Some(complete)
+    };
+    let mut next = choices.clone();
+    let own = over_mut(&mut next, book, asked.filament);
+    if own.insert(name.to_owned(), value.to_owned()).as_deref() == Some(value) {
+        return Ok(BTreeMap::new());
+    }
+    let (key, extruder) = address(name);
+    let index = match book {
+        Book::Filament => asked.filament,
+        _ => extruder.unwrap_or(0),
+    };
+    let shown_now = |settings: &Settings| {
+        settings
+            .get(key)
+            .map(|value| shown_at(option, value, index))
+    };
+    // What cannot be put together is said by the engine, further on.
+    let (Some(was), Some(now)) = (settled(choices), settled(&next)) else {
+        return Ok(BTreeMap::new());
+    };
+    if shown_now(&was) == shown_now(&now) {
+        return Ok(BTreeMap::new());
+    }
+    let edit = own_needs::Edit {
+        key,
+        index,
+        settled: &now,
+    };
+    match book {
+        Book::Filament => own_needs::filament(edit, answers),
+        _ => own_needs::printer(edit, answers),
+    }
 }
 
 /// The names the pages give a book's options: an extruder's own once for

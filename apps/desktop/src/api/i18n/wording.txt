@@ -87,6 +87,14 @@ Load Geometry With Object Settings	GUI/Preferences.cpp:2780
 Erase painting	GUI/Gizmos/GLGizmoFdmSupports.cpp:1375
 Paint fin spots	GUI/Gizmos/GLGizmoFdmSupports.cpp:142
 Paint spots on a side of the part where a support fin must stand. Left mouse button paints, right mouse button erases. Used when the object's support fins are Auto (on top of the automatic ones) or Painted (only these).	GUI/Gizmos/GLGizmoFdmSupports.cpp:356
+# A filament's or a printer's value, looked at as it is typed
+# (src/api/settings/own_needs.rs).
+Adaptive Pressure Advance model validation failed:\n	GUI/ConfigManipulation.cpp:154
+The minimal chamber temperature (%d℃) is higher than the target chamber temperature (%d℃). The minimal value is the threshold at which printing starts while the chamber keeps heating toward the target, so it should not exceed it. It will be clamped to the target.	GUI/ConfigManipulation.cpp:242
+Wipe tower type	PrintConfig.cpp:9866
+%1%: this printer's %2% does not use the %3% placeholder, so %4%.	GUI/Tab.cpp:2811
+Type 1 purges only the prime volume at a filament change and colours may bleed	GCode/RequiredPlaceholders.cpp
+Add the placeholder to that G-code, or compare it with the system printer's in Machine G-code (Compare with system, and Review update when one is offered).	GUI/Tab.cpp:2814
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
 Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707

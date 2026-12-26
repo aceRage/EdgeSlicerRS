@@ -5,11 +5,9 @@
 //! group of `build_unregular_pages` keeps for itself: "Enable pressure
 //! change when wiping" turns its value on and off.
 //!
-//! Left out, each where it stands: the values the reference changes by
-//! itself while it toggles (`manual_filament_change` turned off without
-//! single extruder multi-material, and the question that turns wiping off
-//! under firmware retraction); the input shaper's list being cut to what
-//! the G-code flavor takes (`update_input_shaper_menu`).
+//! The values the reference changes by itself while it toggles are in
+//! [`super::own_needs`]. Left out: the input shaper's list being cut to
+//! what the G-code flavor takes (`update_input_shaper_menu`).
 
 use edge_config::Settings;
 

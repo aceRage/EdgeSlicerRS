@@ -4223,12 +4223,21 @@ and `update_filament_overrides_page`; `printer_rules.rs` ports
 and the "Wipe tower" group's own rule ("Enable pressure change when
 wiping"). The U1's plates are named its way ("Cool Steel Plate", "Smooth
 PEI Plate") and only its plates are shown, as the rules have it.
-**not yet**: what the reference changes by itself while it toggles
-(`initial_layer_fan_speed` to -1, `manual_filament_change` off, the
-question that turns wiping off under firmware retraction), the input
-shaper's list cut to the flavor, the checks run as a value is typed
-(`check_nozzle_temperature_range`, `check_chamber_minimal_temperature`,
-`check_adaptive_pressure_advance_model`: questions); "Motion ability" for
+`src/api/settings/own_needs.rs` ports what a value brings with it as it
+is typed (`ConfigManipulation`'s checks, `Tab::on_value_change`): a nozzle
+temperature outside the filament's own range, such a range itself, a
+chamber too warm for the filament or its least above its target (put down
+to it), a volumetric speed under 0.5 (put up to it) and a pressure advance
+model that cannot be read are told; "No cooling for the first" takes the
+first layer's fan speed back, a pellet flow and a diameter follow each
+other, a printer of several nozzles loses "Manual Filament Change" and
+"Purge in prime tower", a flavor without the input shaper chosen takes its
+first, and a Type 1 tower without `flush_length` in the printer's G-code is
+told. A value is changed with an edit alone: the reference also does so
+when a page is only shown.
+**not yet**: the input shaper's list cut to the flavor, the bed leveling
+tool's offer to mend a start G-code of one's own (the slice says that it
+does nothing), the number of extruders; "Motion ability" for
 another flavor than those named is hidden, and the pages keep their order.
 
 ### What the engine does with them

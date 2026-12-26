@@ -657,3 +657,38 @@ fn a_gcode_is_kept_as_it_is_typed() {
     let own = set(Value::Null);
     assert_eq!(own["set"], json!({}));
 }
+
+/// What is typed on a filament's or a printer's page is looked at before
+/// it is kept: a notice first, then the value with what it brings.
+#[test]
+fn a_filaments_value_is_looked_at_as_it_is_typed() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |key: &str, value: &str, answers: Value| {
+        let args = json!({
+            "project": id, "kind": "filament", "filament": 1, "key": key, "value": value,
+            "answers": answers,
+        });
+        ask(&session, "settings_set", args)
+    };
+    let shown = |key: &str| {
+        let args = json!({ "project": id, "kind": "filament", "filament": 1 });
+        ask(&session, "settings", args)["set"][key].clone()
+    };
+    let told = set("nozzle_temperature", "350", json!([]));
+    assert!(told["question"]["no"].is_null(), "{told}");
+    assert!(shown("nozzle_temperature").is_null(), "nothing yet");
+    set("nozzle_temperature", "350", json!(["yes"]));
+    assert_eq!(shown("nozzle_temperature"), "350");
+    // The same value once more says nothing.
+    assert!(set("nozzle_temperature", "350", json!([]))["question"].is_null());
+    set("filament_max_volumetric_speed", "0.1", json!(["yes"]));
+    assert_eq!(shown("filament_max_volumetric_speed"), "0.5");
+    let told = set(
+        "adaptive_pressure_advance_model",
+        "0.04,3,3000\n0.03,3",
+        json!([]),
+    );
+    let text = told["question"]["text"].as_str().unwrap();
+    assert!(text.contains("Line 2: must contain exactly 3"), "{text}");
+}
