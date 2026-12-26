@@ -224,3 +224,61 @@ fn paint_on_the_sides_alone_is_a_band_along_them() {
     // A top painted is no side.
     assert!(on(5).iter().all(Vec::is_empty));
 }
+
+/// What a painted slope claims of a layer from above and what it claims
+/// from the side meet along lines that rounding puts some nanometres
+/// apart. They are one area all the same (MultiMaterialSegmentation.cpp
+/// `merge_segmented_layers`, `offset2_ex` by `SCALED_EPSILON`), which a
+/// hairline would give an outer wall for each piece: 30 by 20 mm that rise
+/// from 4 mm to 8, painted at the high end, had 90 mm of filament in the
+/// paint's outer walls for the 79 mm of the C++.
+#[test]
+fn a_painted_slope_is_one_piece_with_the_side_it_ends_at() {
+    let [low, high, wide, deep] = [4.0f32, 8.0, 30.0, 20.0];
+    let corner = |x: f32, y: f32, top: bool| {
+        let rise = low + (high - low) * x / wide;
+        [x, y, if top { rise } else { 0.0 }]
+    };
+    let round = [(0.0, 0.0), (wide, 0.0), (wide, deep), (0.0, deep)];
+    let [a, b, c, d] = round.map(|(x, y)| corner(x, y, true));
+    let [e, f, g, h] = round.map(|(x, y)| corner(x, y, false));
+    let facets: Vec<Facet> = [
+        ([a, b, c], 1),
+        ([a, c, d], 0),
+        ([e, g, f], 1),
+        ([e, h, g], 0),
+        ([e, f, b], 1),
+        ([e, b, a], 0),
+        ([f, g, c], 1),
+        ([f, c, b], 1),
+        ([g, h, d], 0),
+        ([g, d, c], 1),
+        ([h, e, a], 0),
+        ([h, a, d], 0),
+    ]
+    .map(|(corners, filament)| Facet { corners, filament })
+    .to_vec();
+    let planes: Vec<f64> = (0..40).map(|layer| 0.1 + 0.2 * f64::from(layer)).collect();
+    let outlines: Vec<Vec<ExPolygon>> = (planes.iter())
+        .map(|plane| {
+            let [wide, deep] = [f64::from(wide), f64::from(deep)];
+            let from = ((plane - f64::from(low)) / f64::from(high - low) * wide).max(0.0);
+            vec![ExPolygon {
+                contour: Polygon {
+                    points: [(from, 0.0), (wide, 0.0), (wide, deep), (from, deep)]
+                        .map(|(x, y)| Point2::from_mm(x, y))
+                        .to_vec(),
+                },
+                holes: Vec::new(),
+            }]
+        })
+        .collect();
+    let outlines: Vec<&[ExPolygon]> = outlines.iter().map(Vec::as_slice).collect();
+    let claims = segment(&outlines, &planes, &z(40, 0.2), &facets, &settings(5, 3)).unwrap();
+    for (layer, claims) in claims.iter().enumerate() {
+        for (_, own) in claims {
+            let joined = edge_clip::closing(own, 100, edge_clip::Join::MITER).unwrap();
+            assert_eq!(own.len(), joined.len(), "layer {layer}");
+        }
+    }
+}

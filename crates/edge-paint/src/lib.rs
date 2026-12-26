@@ -230,8 +230,16 @@ pub fn segment(
                     edge_clip::difference(&sides[layer][colour], &claimed)?
                 };
                 if !faces[layer][colour].is_empty() {
+                    let both = !own.is_empty();
                     own.extend(faces[layer][colour].iter().cloned());
-                    own = edge_clip::intersection(&edge_clip::union_ex(&own)?, outlines[layer])?;
+                    own = edge_clip::union_ex(&own)?;
+                    if both {
+                        // The two meet along lines that are off by some
+                        // nanometres, which must not part them: by
+                        // `SCALED_EPSILON`, as the reference closes them.
+                        own = edge_clip::closing(&own, 100, edge_clip::Join::MITER)?;
+                    }
+                    own = edge_clip::intersection(&own, outlines[layer])?;
                 }
                 merged[colour] = own;
             }

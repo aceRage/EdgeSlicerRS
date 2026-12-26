@@ -407,7 +407,8 @@ pub struct Sliced {
     /// round; empty with one skirt round everything.
     pub(crate) own_skirts: Vec<Vec<ExtrusionLoop>>,
     /// By label, what each copy's object sets in its filament's place
-    /// (`edge_config::object_own`); empty where none sets anything.
+    /// (`edge_config::object_own`), and the speed of its skirt; empty where
+    /// none sets anything.
     pub(crate) objects_own: Vec<Vec<(String, String)>>,
     /// Whether each was cut for the nozzle of its turn, on nozzles of two
     /// sizes.
@@ -10691,14 +10692,20 @@ fn brim_flows(
     })
 }
 
+/// What a skirt or a brim is laid at where the plate sets no speed for it,
+/// an object's own at the object's (GCode.cpp `generate_skirt`, after
+/// `m_config.apply(print_object.config())`).
+const SKIRT_SPEED: &str = "support_speed";
+
 /// By label as [`brim_flows`] has them, what each copy's object sets in the
-/// place of its filament's settings; empty where none does.
+/// place of its filament's settings, and how fast its own skirt goes
+/// (`support_speed`); empty where none does.
 fn own_values(labelled: &[usize], own: &[crate::OwnObject]) -> Vec<Vec<(String, String)>> {
     let of: Vec<Vec<(String, String)>> = (labelled.iter())
         .map(|at| {
             (own.iter().find(|own| own.object == *at)).map_or(Vec::new(), |own| {
                 (own.settings.iter())
-                    .filter(|(key, _)| edge_config::object_own::is_one(key))
+                    .filter(|(key, _)| edge_config::object_own::is_one(key) || key == SKIRT_SPEED)
                     .cloned()
                     .collect()
             })
@@ -11364,7 +11371,11 @@ impl Sliced {
             print.own_heights = self.states_heights();
             print.line_heights = line_heights;
             print.own_layers.clone_from(&self.own_layers);
-            print.over_raft = over_raft(&|raft| raft.group == 0);
+            // And of an object that has but its layers for itself, which is
+            // a group of its own though it is laid by the plate's settings.
+            print.over_raft = over_raft(&|raft| {
+                raft.group == 0 || (raft.keys.iter()).any(|key| self.regions.own(*key).is_none())
+            });
             for (key, value) in &mut print.config {
                 if let Some(own) = self.own_temperatures.get(key) {
                     value.clone_from(own);
@@ -11579,7 +11590,8 @@ impl Sliced {
                     settings.insert(key, edge_config::Value::One(value.clone()));
                 }
                 let mut print = print_of_object(&settings, filament - 1)?;
-                if !print.object_own {
+                let paced = theirs(copies[0]).iter().any(|(key, _)| key == SKIRT_SPEED);
+                if !print.object_own && !paced {
                     continue;
                 }
                 print.produced_at = Some(produced_at.to_owned());

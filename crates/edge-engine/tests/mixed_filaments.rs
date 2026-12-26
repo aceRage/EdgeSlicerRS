@@ -731,6 +731,34 @@ fn a_part_in_a_gradient_of_several_is_laid_in_thinner_layers() {
     assert!(laid.iter().any(|own| own.len() == 2), "{laid:?}");
 }
 
+/// In a height range the gradient goes from the first of its layers to the
+/// last (PrintObjectSlice.cpp `gradient_t_for_row`), also where none of them
+/// is split: here it went by the whole object's height, so that a range in
+/// its middle never came to filament 3.
+#[test]
+fn a_gradient_in_a_height_range_goes_from_its_first_layer_to_its_last() {
+    let mut model = blocks(&[15.0], "1,2,1,1,50,0,sm3,rs1:0:0.2_2:0.4:0.6_3:0.8:1");
+    let block = ids(&model)[0];
+    let range = edge_engine::LayerRange {
+        min_z: 3.75,
+        max_z: 9.0,
+        settings: vec![("extruder".into(), "4".into())],
+    };
+    model
+        .set_height_ranges(Some(&BED), block, vec![range])
+        .unwrap();
+    let (gcode, _) = sliced(&model, "{}");
+    let laid: String = (steps(&gcode).iter())
+        .map(|own| {
+            assert_eq!(own.len(), 1, "{own:?}");
+            own[0].0.to_string()
+        })
+        .collect();
+    let laid = laid.trim_start_matches('1');
+    // As the reference has it on a U1.
+    assert_eq!(laid.trim_end_matches('1'), "21222222222323333333");
+}
+
 /// The plastic after each `;TYPE:` of a file, in mm of filament.
 fn plastic(gcode: &str) -> std::collections::BTreeMap<String, f64> {
     let mut all = std::collections::BTreeMap::new();

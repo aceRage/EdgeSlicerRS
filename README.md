@@ -1329,7 +1329,8 @@ Working:
   the filament whose turn it is: by ratio, by a pattern (also wall by
   wall; which filament a layer starts with is then worked out, not the
   outermost wall's as in the reference, and noted), by height, or as a
-  gradient over the object's height. Adding or
+  gradient over the object's height (one of several filaments, or in thinner
+  layers, over the layers that are in it). Adding or
   deleting a filament moves the rows and what prints in them. "Color Mixing
   Match" (`mixed/matching.rs`, ColorSolver.cpp) finds the mix of two or three
   that comes nearest to a colour. With
@@ -2476,7 +2477,8 @@ Known gap: typed settings (values are text until a stage needs them).
   first layer where the `skirt_start_angle` of the object it goes round
   says (of several, or of all, the first on the plate), and up to the
   top of the print as a wall against draughts with `draft_shield` (at
-  `support_speed` above the first layer where `skirt_speed` is 0); and a
+  `support_speed` above the first layer where `skirt_speed` is 0, an
+  object's own skirt at the object's); and a
   brim round
   each part, in its holes or both, of the width asked for or, with
   `brim_type` `auto_brim` (the default), round the outside as wide as the
@@ -2964,6 +2966,7 @@ Known gap: typed settings (values are text until a stage needs them).
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor
+    into stabilizers, fins and fin walls that stand without supports, nor
     into a support's slabs and dense layers planned for one of two nozzle
     sizes, nor into the body on a layer where it is woven into the dense layers, nor
     into the supports of an object with `support_filament_matching`.
