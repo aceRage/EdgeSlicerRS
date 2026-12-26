@@ -1056,6 +1056,16 @@ Working:
     `support_interface_filament`), the plate's or an object's: those lines
     take their turn with that filament, and those any will do for go on in
     the tool in hand (`support_filaments`).
+  - Support fins (`support_fins` and `support_fin_*`, the plate's or an
+    object's; `edge-support`'s `fins`, Fins.cpp): thin upright walls beside
+    a part that stands on an edge or leans, on the build plate and a gap
+    off it, held to it by single lines ("tines") on layers of the part's
+    own. By themselves, along the sides it could fall to, and where the
+    part is painted for them (`paint_supports` states of the reference's
+    own), with supports or without. The supports give way to them, they to
+    support blockers; none stand on a raft or with spiral vase. A long
+    painted face has one per `support_fin_spacing` also where it is two
+    triangles, which the reference has two fins at most for.
   - Supports in the filament of what they touch
     (`support_filament_matching`, the plate's or an object's;
     `support_matching`, Print.cpp `chameleon_assign_support_interfaces`):

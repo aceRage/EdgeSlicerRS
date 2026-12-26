@@ -191,6 +191,26 @@ fn supports_painted_go_into_the_model() {
         args(json!({ "op": "commit", "name": "Block supports" })),
     );
     assert_eq!(done["done"], "Block supports");
+    // Fin spots over it are kept as what they are, and read back.
+    event(
+        &session,
+        args(json!({ "op": "paint", "rays": [ray], "state": 4, "tool": "fill", "angle": 30.0 })),
+    );
+    let (done, _) = event(
+        &session,
+        args(json!({ "op": "commit", "name": "Paint fin spots" })),
+    );
+    assert_eq!(done["done"], "Paint fin spots");
+    let painted: Vec<String> = {
+        let state = lock(&session.state);
+        let file = state.projects[0].file.as_ref().unwrap();
+        (file.model.objects().iter())
+            .flat_map(|object| object.shape().parts().to_vec())
+            .flat_map(|part| part.paint_codes(PaintKind::Supports))
+            .map(|(_, code)| code)
+            .collect()
+    };
+    assert!(!painted.is_empty() && painted.iter().all(|code| code == "1C"), "{painted:?}");
     // A state the tool does not paint is refused.
     assert!(
         session

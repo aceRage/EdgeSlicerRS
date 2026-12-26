@@ -548,14 +548,15 @@ impl Session {
             .ok_or_else(|| format!("there is no copy {copy}"))?;
         // The states each tool knows (the `max_ebt` each gizmo's
         // `update_from_model_object` reads with): supports also keep the
-        // stabilizer points (3), colours as many filaments as there are.
+        // stabilizer points (3), the fin spots (4) and the anchor points
+        // (5), colours as many filaments as there are.
         let filaments = args
             .get("filaments")
             .and_then(Value::as_u64)
             .unwrap_or(1)
             .clamp(1, 127) as u8;
         let max_state = match kind {
-            PaintKind::Supports => 3,
+            PaintKind::Supports => 5,
             PaintKind::Seam => 2,
             PaintKind::FuzzySkin | PaintKind::Texture(_) => 1,
             PaintKind::Color => filaments,

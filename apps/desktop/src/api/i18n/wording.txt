@@ -22,6 +22,10 @@ Post-processing scripts and similar settings from "%1%" were removed.	GUI/Plater
 "%1%" uses filament %2%, but this project has %3% filament(s). Everything assigned to a missing filament now uses filament 1.	GUI/Plater.cpp:15992
 Should printer/filament/process settings be loaded when opening a .3mf? "Load Geometry Only" adds the models without their object settings; "Load Geometry With Object Settings" adds the models and keeps the settings set on each object, part and modifier.	GUI/Preferences.cpp:2782
 Load Geometry With Object Settings	GUI/Preferences.cpp:2780
+# What the support painting tool paints beside supports (ui/paint.js).
+Erase painting	GUI/Gizmos/GLGizmoFdmSupports.cpp:1375
+Paint fin spots	GUI/Gizmos/GLGizmoFdmSupports.cpp:142
+Paint spots on a side of the part where a support fin must stand. Left mouse button paints, right mouse button erases. Used when the object's support fins are Auto (on top of the automatic ones) or Painted (only these).	GUI/Gizmos/GLGizmoFdmSupports.cpp:356
 # The settings that need one another (src/api/settings/needs.rs).
 Configuration Conflict	GUI/Tab.cpp:2842
 Line widths and layer heights follow the new nozzle size.	GUI/Tab.cpp:10707
