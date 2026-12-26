@@ -1343,6 +1343,7 @@ impl Regions {
         plate: &Settings,
         colour: usize,
         own_sparse: bool,
+        object: Option<usize>,
     ) -> usize {
         let settings = self.own(key).map_or(plate, |region| &region.settings);
         if settings.flag("override_paint").ok().flatten() == Some(true) {
@@ -1357,8 +1358,11 @@ impl Regions {
         let splits = self.split.contains(&colour);
         let part = self.pictured(key).map(|on| OnPart { base: colour, ..on });
         let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
-        if let Some(homes) = self.homes.get(&key).cloned() {
-            self.homes.entry(made).or_default().extend(homes);
+        match (object, self.homes.get(&key).cloned()) {
+            // Another object in the same region is not painted for that.
+            (Some(_), _) => self.met(made, object),
+            (None, Some(homes)) => self.homes.entry(made).or_default().extend(homes),
+            (None, None) => {}
         }
         made
     }
@@ -1407,6 +1411,12 @@ impl Regions {
             (Some(a), Some(b)) => !a.is_disjoint(b),
             _ => true,
         }
+    }
+
+    /// Whether `object` has something in region `key`, as far as is known: an
+    /// object with nothing set on it has what no other is known to have.
+    pub(crate) fn holds(&self, key: usize, object: Option<usize>) -> bool {
+        (self.homes.get(&key)).is_none_or(|homes| homes.contains(&object) || homes.contains(&None))
     }
 
     /// Whether any region has settings of its own.
@@ -5313,6 +5323,35 @@ pub(crate) mod tests {
         assert!((tops.last().unwrap() - 5.72).abs() < 1e-6, "{tops:?}");
     }
 
+    /// Only an object of several regions has one set of walls thought round
+    /// it when its shells are made. A cube of one region, whose every other
+    /// layer has a wall more, keeps the solid ring where that wall is not,
+    /// though the cube beside it, in the same settings, has a modifier.
+    #[test]
+    fn a_modifier_of_one_object_leaves_the_shells_of_another_alone() {
+        let plate = r#"{"wall_loops": "2", "alternate_extra_wall": "1",
+            "sparse_infill_density": "15%", "ensure_vertical_shell_thickness": "ensure_all"}"#;
+        let solid = |extra: Vec<OwnVolume>| -> f64 {
+            let sliced = two_cubes(&[], &[], extra, Vec::new(), plate);
+            (sliced.fills_by.iter())
+                .flat_map(|fills| &fills[24])
+                .filter(|path| path.role == edge_extrusion::Role::SolidInfill)
+                .flat_map(|path| path.points.windows(2))
+                .filter(|ends| edge_geom::unscaled(ends[0].x) < 12.5)
+                .map(|ends| (ends[1].x - ends[0].x).abs() + (ends[1].y - ends[0].y).abs())
+                .map(edge_geom::unscaled)
+                .sum()
+        };
+        let fuzzy = modifier(
+            [14.0, -1.0, 4.0],
+            [27.0, 11.0, 8.0],
+            &[("fuzzy_skin", "external")],
+        );
+        let (alone, beside) = (solid(Vec::new()), solid(vec![fuzzy]));
+        assert!(alone > 20.0, "{alone}");
+        assert!((alone - beside).abs() < 1e-3, "{alone} {beside}");
+    }
+
     /// An enforcer is each object's own and is not cut to its part: tree
     /// supports set their tips from the corners of what hangs over in it,
     /// and cutting it twice makes other corners.
@@ -5506,7 +5545,7 @@ pub(crate) mod tests {
         let thin = regions.key(&plate, 5, &BTreeMap::new());
         assert_eq!(density(&regions, thin).as_deref(), Some("15%"));
         assert_eq!((regions.mix(mixed), regions.mix(thin)), (Some(4), Some(5)));
-        let painted = regions.painted(1, &plate, 4, false);
+        let painted = regions.painted(1, &plate, 4, false, None);
         assert_eq!(density(&regions, painted).as_deref(), Some("20%"));
     }
 

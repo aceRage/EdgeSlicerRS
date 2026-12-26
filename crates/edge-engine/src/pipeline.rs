@@ -2559,6 +2559,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             plate_settings,
                             colour,
                             own_sparse || keeps_fill,
+                            place,
                         );
                         if key != colour {
                             becomes.insert((under, colour), key);
@@ -4169,11 +4170,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .iter()
             .map(|layer| layer.regions.as_slice())
             .collect();
-        let around = if used.len() > 1 {
-            infill.walls_around(layer_height)?
-        } else {
-            None
-        };
         // The one region of its object is told apart from nothing: the
         // reference counts regions object by object.
         let mates = |slot: usize| -> Vec<usize> {
@@ -4183,39 +4179,78 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
                 .collect()
         };
-        // With regions of their own settings, as deep as the deepest walls of
-        // those of the object, and spaced as the closest: of all it has, on
-        // the layer or not, as the reference has every region on every layer
-        // (PrintObject.cpp `discover_vertical_shells`). One set as deep as
-        // the walls that are there reaches into thin places where they are
-        // not, and the shell over a slope would be left open there.
-        let by_object = !interfaces && regions.any() && used.len() > 1;
+        // Round an object of several regions goes one set of walls, as deep
+        // as the deepest of its regions' and spaced as the closest: of all it
+        // has, on the layer or not, as the reference has every region on every
+        // layer (PrintObject.cpp `discover_vertical_shells`). One set as deep
+        // as the walls that are there reaches into thin places where they are
+        // not, and the shell over a slope would be left open there. An object
+        // of one region has none, whatever stands beside it, and with a shell
+        // for each share no object has.
+        let by_object = !interfaces && used.len() > 1;
         let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
-        let inside_all: std::collections::BTreeMap<&[usize], _> = if by_object {
+        let mut walled = Vec::new();
+        if by_object {
             let own_around: Vec<Option<edge_infill::WallsAround>> = (stages.iter())
                 .map(|own| own.infill.walls_around(layer_height))
                 .collect::<Result<_, _>>()?;
+            let apart = regions_ref.are_apart();
+            let mut by = match middles.len() > 1 && !apart {
+                true => islands_by_object(&printed, &middles, grown),
+                false => Vec::new(),
+            };
+            for at in 0..middles.len().max(1) {
+                let place = (places.get(at))
+                    .and_then(|place| own.iter().position(|own| own.object == *place));
+                let slots: Vec<usize> = (0..used.len())
+                    .filter(|slot| middles.len() < 2 || regions_ref.holds(keys[*slot], place))
+                    .collect();
+                let deepest = (slots.iter())
+                    .filter_map(|slot| own_around[*slot])
+                    .reduce(|a, b| edge_infill::WallsAround {
+                        depth: a.depth.max(b.depth),
+                        spacing: a.spacing.min(b.spacing),
+                    });
+                let Some(deepest) = deepest.filter(|_| slots.len() > 1) else {
+                    continue;
+                };
+                let islands: Vec<Vec<ExPolygon>> = match by.get_mut(at) {
+                    Some(own) => std::mem::take(own),
+                    // Kept apart, each has its shares to itself.
+                    None if apart && middles.len() > 1 => (0..layers.len())
+                        .map(|index| {
+                            (slots.iter())
+                                .flat_map(|slot| share(*slot, index).iter().cloned())
+                                .collect()
+                        })
+                        .collect(),
+                    None => printed.iter().map(|layer| layer.to_vec()).collect(),
+                };
+                walled.push((slots, deepest, islands));
+            }
+        }
+        let inside_round = |mates: Option<&[usize]>| {
+            let round: Vec<edge_infill::Walled<'_>> = (walled.iter())
+                .filter(|(slots, _, _)| {
+                    mates.is_none_or(|mates| slots.iter().any(|slot| mates.contains(slot)))
+                })
+                .map(|(_, walls, islands)| edge_infill::Walled {
+                    walls: *walls,
+                    islands,
+                })
+                .collect();
+            edge_infill::inside_walls(&inside_by, layers.len(), &round)
+        };
+        let inside_all: std::collections::BTreeMap<&[usize], _> = if by_object {
             (mates_of.iter().map(Vec::as_slice))
                 .filter(|mates| mates.len() > 1)
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
-                .map(|mates| {
-                    let deepest =
-                        (mates.iter())
-                            .filter_map(|slot| own_around[*slot])
-                            .reduce(|a, b| edge_infill::WallsAround {
-                                depth: a.depth.max(b.depth),
-                                spacing: a.spacing.min(b.spacing),
-                            });
-                    let inside = edge_infill::inside_walls(&inside_by, &printed, deepest);
-                    Ok((mates, inside?))
-                })
+                .map(|mates| Ok((mates, inside_round(Some(mates))?)))
                 .collect::<Result<_, edge_clip::ClipError>>()?
         } else {
             // Each share a shell of its own: no one set of walls round it all.
-            let around = around.filter(|_| !interfaces);
-            let inside = edge_infill::inside_walls(&inside_by, &printed, around)?;
-            [(&[][..], inside)].into()
+            [(&[][..], inside_round(None)?)].into()
         };
         let mut anchored_by = Vec::with_capacity(used.len());
         let mut shelter: Vec<Vec<ExPolygon>> = vec![Vec::new(); layers.len()];
@@ -4283,8 +4318,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     Some(
                         edge_infill::inside_walls(
                             std::slice::from_ref(inside_walls),
-                            &slices,
-                            None,
+                            layers.len(),
+                            &[],
                         )
                         .map_err(|e| e.to_string())?,
                     )
@@ -5519,6 +5554,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             let solid = fill_turns[filament].solid.as_ref();
                             let own = own.turned_with(solid.map(|solid| solid[index]));
                             let ends_here = |point: Point2| ends.at(point, index);
+                            let object_of = |piece: &ExPolygon| {
+                                crate::owners::of_island(&middles, piece, grown)
+                            };
                             let landed = match &over_support_of[filament] {
                                 Some(over) if index > 0 => {
                                     over.split(index, &faces[index].1)
@@ -5544,10 +5582,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     }),
                                     laid_above: (combined_by[filament].iter().enumerate())
                                         .skip(index + 1)
-                                        .any(|(top, own)| {
-                                            (own.as_ref())
-                                                .is_some_and(|own| index + own.layers > top)
-                                        }),
+                                        .filter_map(|(top, own)| {
+                                            (own.as_ref()).filter(|own| index + own.layers > top)
+                                        })
+                                        .flat_map(|own| &own.areas)
+                                        .collect(),
                                     // As modelled: the reference keeps a layer
                                     // shrunk against elephant foot its outline
                                     // from before (PrintObjectSlice.cpp,
@@ -5555,6 +5594,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                                     // and ironing is kept back from that.
                                     outline: outlines[index],
                                     ends_here: &ends_here,
+                                    object_of: (middles.len() > 1).then_some(&object_of),
                                     well_floors: (wells.on(index))
                                         .map_or(&[], |wells| &wells.floors),
                                 },

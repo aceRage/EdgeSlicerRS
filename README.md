@@ -1068,6 +1068,12 @@ Working:
     Those a "Color Pattern..." made (bands of the object by height) are
     ranges like any other; the record of what they were made from
     (`Metadata/edgeslicer_height_patterns.json`) is kept with the object.
+    What the reference asks of one object is asked of each by itself here
+    too, though objects in the same settings share their regions: whether its
+    walls are thought as one set when its shells are made (only with a
+    modifier, a part or paint in settings of its own; PrintObject.cpp
+    `discover_vertical_shells`), and whether a layer of it is solid right
+    through (`ironing_type` `solid`; Fill.cpp `make_ironing`).
   - Support blockers and enforcers, and supports painted on or off
     (`paint_supports`, the downward faces projected onto the layers they
     hang over): normal supports take blockers out of the overhangs and

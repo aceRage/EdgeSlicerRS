@@ -96,7 +96,7 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
             .map(|layer| layer.infill.as_slice())
             .collect();
         let inside_all =
-            edge_infill::inside_walls(std::slice::from_ref(&inside), &slices, None).unwrap();
+            edge_infill::inside_walls(std::slice::from_ref(&inside), slices.len(), &[]).unwrap();
         let shells = infill.shells(0.2).unwrap();
         let surfaces = edge_infill::classify(
             &slices,
@@ -122,7 +122,8 @@ fn every_solid_layer_is_ironed_inside_its_outline() {
                     landed: &[],
                     surfaces: &surfaces[index],
                     thick: None,
-                    laid_above: false,
+                    laid_above: Vec::new(),
+                    object_of: None,
                     outline: slices[index],
                     ends_here: &|_| index == last,
                 },
