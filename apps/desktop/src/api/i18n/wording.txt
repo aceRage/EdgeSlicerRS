@@ -106,6 +106,14 @@ Smooth timelapse needs a prime tower on every layer, which is not compatible wit
 The support interface uses a different filament. Set the top Z distance to 0 for a soluble/breakaway-style interface?	GUI/ConfigManipulation.cpp:1977
 The interface filament is a support material, so 0 interface spacing, the interlaced rectilinear pattern and no independent support layer height are set as well.	GUI/ConfigManipulation.cpp:1980
 Yes - Set the top Z distance to 0\nNo  - Keep the current distance (not asked again for these filaments)	GUI/ConfigManipulation.cpp:1982
+Object with floating parts was detected	GUI/Plater.cpp:17667
+Disable Auto-Drop to preserve Z positioning?\n	GUI/Plater.cpp:17666
+The project's own values are kept (on its own printer); the presets show them as changes.	GUI/Plater.cpp:13334
+Filament %1% (%2%)	GUI/Plater.cpp:13291
+and %1% more	GUI/Plater.cpp:13294
+%1% project value(s) were replaced by the system presets' values on open.	GUI/Plater.cpp:13297
+Keep project values	GUI/Plater.cpp:13298
+The project's values can no longer be kept here (the printer changed since it was opened). Open the project again to keep them.	GUI/Plater.cpp:13315
 Suggestion	GUI/ConfigManipulation.cpp:1984
 Interlock and support filament matching cannot run together. Turn off matching and keep interlock?	GUI/ConfigManipulation.cpp:1919
 Yes - Turn off support filament matching and keep interlock\nNo  - Keep support filament matching and turn interlock off	GUI/ConfigManipulation.cpp:1922

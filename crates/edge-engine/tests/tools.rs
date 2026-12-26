@@ -251,6 +251,18 @@ fn split_pieces_left_in_the_air_come_down_to_the_bed() {
     );
     let mut model = Model::open(&path).unwrap();
     let object = model.objects()[0].id();
+    // Which is asked about first: they can stay at their height.
+    assert!(model.split_drops(Some(&BED), object));
+    let mut kept = model.clone();
+    let (made, _) = kept.split_in_place(Some(&BED), object).unwrap();
+    let slab = reach(&kept, made[1]);
+    assert_eq!((slab[0][2], slab[1][2]), (5.0, 9.0));
+    assert!(kept.objects().iter().all(|object| !object.auto_drop()));
+    // Not where it does not come down on its own.
+    let mut still = model.clone();
+    still.set_auto_drop(Some(&BED), &[object], false).unwrap();
+    assert!(!still.split_drops(Some(&BED), object));
+
     let (made, _) = model.split_to_objects(Some(&BED), object).unwrap();
     let names: Vec<&str> = model.objects().iter().map(|object| object.name()).collect();
     assert_eq!(names, ["float.stl_1", "float.stl_2"]);

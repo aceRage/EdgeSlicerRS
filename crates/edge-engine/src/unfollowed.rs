@@ -935,10 +935,12 @@ mod tests {
     /// list or carry settings, or built from one at run time.
     fn named_by_a_stage() -> BTreeSet<String> {
         const CARRIERS: [&str; 4] = ["edge-config", "edge-parity", "edge-3mf", "edge-cli"];
-        const LISTS: [&str; 7] = [
+        const LISTS: [&str; 8] = [
             "calib",
             // Looks up which filaments a plate names, and slices nothing.
             "plate_filaments",
+            // Which of an older project's values follow the presets.
+            "older_project",
             "regions",
             "followed",
             "unfollowed",

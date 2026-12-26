@@ -23,7 +23,7 @@ use edge_config::{
 /// (ProjectConfigFill.hpp `project_config_fill_skip_keys`; the rest of
 /// those are not a preset's, [`preset_options`]): how the lists by extruder
 /// are laid out, which nozzles are fitted, and where a printer is reached.
-const NOT_TAKEN: [&str; 21] = [
+pub(crate) const NOT_TAKEN: [&str; 21] = [
     "extruder_variant_list",
     "physical_extruder_map",
     "print_extruder_id",
@@ -47,7 +47,7 @@ const NOT_TAKEN: [&str; 21] = [
     "flashforge_serial_number",
 ];
 
-fn entries(value: &Value) -> Vec<String> {
+pub(crate) fn entries(value: &Value) -> Vec<String> {
     match value {
         Value::One(one) => vec![one.clone()],
         Value::Many(list) => list.clone(),
@@ -71,7 +71,7 @@ fn is_default(key: &str, value: &Value) -> bool {
 
 /// Which extruder and which of its nozzles each entry of a preset's lists
 /// is for.
-fn slots(settings: &Settings, of: &str) -> Vec<(String, String)> {
+pub(crate) fn slots(settings: &Settings, of: &str) -> Vec<(String, String)> {
     let texts = |key: String| (settings.unnoted(&key)).map_or_else(Vec::new, entries);
     let ids = texts(format!("{of}_extruder_id"));
     let variants = texts(format!("{of}_extruder_variant"));
@@ -87,7 +87,7 @@ fn slots(settings: &Settings, of: &str) -> Vec<(String, String)> {
 ///
 /// The reference copies the list as it is, so that the entries fall to
 /// other nozzles where the two layouts are not the same.
-fn laid_out(
+pub(crate) fn laid_out(
     list: &[String],
     theirs: &[(String, String)],
     ours: &[(String, String)],
@@ -111,9 +111,10 @@ fn laid_out(
         .collect()
 }
 
-/// Whether a vendor's index names `preset` at all (as
-/// `nozzle_process::lists`: opening a vendor reads far more).
-fn find(profiles: &Path, kind: Kind, preset: &str) -> Option<Settings> {
+/// The vendor that has `preset`, and the preset. Whether a vendor's index
+/// names it at all is looked at first (as `nozzle_process::lists`: opening
+/// a vendor reads far more).
+pub(crate) fn find(profiles: &Path, kind: Kind, preset: &str) -> Option<(Vendor, Settings)> {
     for vendor in Vendor::list(profiles).ok()? {
         if !crate::nozzle_process::lists(profiles, &vendor, preset) {
             continue;
@@ -122,7 +123,8 @@ fn find(profiles: &Path, kind: Kind, preset: &str) -> Option<Settings> {
             continue;
         };
         if vendor.has(kind, preset) {
-            return vendor.resolve(kind, preset).ok();
+            let settings = vendor.resolve(kind, preset).ok()?;
+            return Some((vendor, settings));
         }
     }
     None
@@ -173,7 +175,7 @@ pub(crate) fn fill(
         let Some(name) = vendors_own(project, kind) else {
             continue;
         };
-        let Some(preset) = find(profiles, kind, &name) else {
+        let Some((_, preset)) = find(profiles, kind, &name) else {
             continue;
         };
         let (theirs, ours) = (slots(&preset, of), slots(project, of));

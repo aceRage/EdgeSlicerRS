@@ -619,6 +619,44 @@ fn objects_whose_paths_cross_are_named() {
     }
 }
 
+/// A piece in the air is asked about before the object is split
+/// (Plater.cpp `split_object`), and stays there when it is wanted to.
+#[test]
+fn a_floating_piece_is_asked_about_before_a_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = boxes(
+        &dir.path().join("float.stl"),
+        &[
+            ([0.0; 3], [10.0, 10.0, 10.0]),
+            ([20.0, 0.0, 5.0], [10.0, 10.0, 4.0]),
+        ],
+    );
+    let session = Arc::new(Session::new(None));
+    stl_project(&session, &path);
+    let object = ask(&session, "scene", json!({}))["objects"][0]["id"].clone();
+    let asked = ask(&session, "split_asks", json!({ "object": object }));
+    assert_eq!(asked["title"], "Object with floating parts was detected");
+    assert_eq!(
+        asked["text"],
+        "Disable Auto-Drop to preserve Z positioning?"
+    );
+    let drops = |keep: bool| -> Vec<Value> {
+        let op = json!({ "op": "split_objects", "object": object, "keep_heights": keep });
+        edit(&session, op);
+        let scene = ask(&session, "scene", json!({}));
+        ask(&session, "undo", json!({}));
+        (scene["objects"].as_array().unwrap().iter())
+            .map(|object| object["auto_drop"].clone())
+            .collect()
+    };
+    assert_eq!(drops(true), [false, false]);
+    assert_eq!(drops(false), [true, true]);
+    let off = json!({ "op": "auto_drop", "objects": [object], "value": false });
+    edit(&session, off);
+    let asked = ask(&session, "split_asks", json!({ "object": object }));
+    assert_eq!(asked, Value::Null);
+}
+
 /// The rows of the object list dragged about (GUI_ObjectList.cpp
 /// `OnDrop`): objects printed one after another go by the list, and one
 /// Undo puts them back.

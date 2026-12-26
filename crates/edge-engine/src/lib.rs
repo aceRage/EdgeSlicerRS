@@ -63,6 +63,7 @@ mod load;
 pub mod mass;
 mod missing_filaments;
 mod mixed;
+mod older_project;
 mod open_outlines;
 pub use mixed::kinds as filament_kinds;
 mod amf;
@@ -214,6 +215,7 @@ pub use nozzle_process::{
     plate_replacement,
 };
 pub use object_towers::{OwnTower, Trouble};
+pub use older_project::{OwnCode, Replaced, changed_from_parent, own_code, vendor_versions};
 pub use open_outlines::OpenOutlines;
 pub use overhangs::{Overhangs, Overlay, Places};
 pub use pace::{Accelerated, Made, Pace, Spent, pace};

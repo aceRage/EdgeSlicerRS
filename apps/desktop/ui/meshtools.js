@@ -584,8 +584,8 @@
     showNotices() {
       const { el } = this.host;
       if (!this.noticeNode) {
-        this.noticeNode = el('div', { className: 'simplify-notices overlay', hidden: true });
-        this.host.stageNode.append(this.noticeNode);
+        this.noticeNode = el('div', { className: 'stage-notices-part', hidden: true });
+        document.getElementById('stage-notices').append(this.noticeNode);
       }
       const project = this.host.project();
       const here = (this.notices || []).filter((notice) => project && notice.project === project.id);
@@ -604,7 +604,7 @@
         });
         const shut = el('button', { type: 'button', className: 'icon tool', textContent: '✕', title: t('Close') });
         shut.addEventListener('click', () => this.forget(notice.object));
-        return el('div', { className: 'simplify-notice', role: 'status' }, el('span', { textContent: `${text} ` }), link, shut);
+        return el('div', { className: 'simplify-notice overlay', role: 'status' }, el('span', { textContent: `${text} ` }), link, shut);
       }));
     },
   };

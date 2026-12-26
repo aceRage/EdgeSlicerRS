@@ -42,6 +42,7 @@ mod menu;
 mod mesh;
 mod mixed;
 mod nozzles;
+mod older_projects;
 mod paint;
 mod prefs;
 mod preset_files;
@@ -239,6 +240,9 @@ struct Project {
     /// The plate's process last put in the place of one made for another
     /// nozzle size: told while the project is on it.
     replaced: Option<nozzles::Replaced>,
+    /// The values of its file that were put to the installed presets' when
+    /// it was opened, until they are kept or it is opened anew.
+    put_back: Option<older_projects::PutBack>,
     /// The process settings the last change of printer took along.
     taken: printers::taken::Taken,
     /// The bed its model is laid out for: the printer's, from when it is
@@ -700,6 +704,7 @@ impl Project {
             kept_gaps: BTreeSet::new(),
             dropped: Vec::new(),
             replaced: None,
+            put_back: None,
             taken: printers::taken::Taken::default(),
             bed: None,
         }
@@ -862,6 +867,8 @@ impl Project {
                 .iter()
                 .filter(|plate| self.results.contains_key(&slot(**plate)))
                 .count(),
+            // What was put to the presets' values as it was opened.
+            "put_back": self.put_back.as_ref().map(older_projects::PutBack::said),
         })
     }
 
@@ -1549,6 +1556,7 @@ impl Session {
                 Ok(answer)
             }
             "unsaved" => Ok(self.unsaved()),
+            "project_keep_values" => self.keep_values(args),
             "project_set" => {
                 let before = {
                     let state = lock(&self.state);
@@ -1851,6 +1859,13 @@ impl Session {
         if !printed.is_empty() {
             return self.gcode_place(path, model, printed);
         }
+        // Only for a person looking at it, who is told and can keep them.
+        let told = args.get("brought").is_some()
+            || args.get("questions").and_then(Value::as_bool) == Some(true);
+        let (model, put_back) = match told {
+            true => self.caught_up(model),
+            false => (model, None),
+        };
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
@@ -1865,6 +1880,7 @@ impl Session {
         };
         state.projects[at].load(file);
         let id = state.projects[at].id;
+        state.projects[at].put_back = put_back;
         if changed {
             state.projects[at].opened = None;
         }

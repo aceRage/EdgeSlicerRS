@@ -39,7 +39,8 @@ mod fill_bed;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 18] = [
+pub(super) const JSON: [&str; 19] = [
+    "split_asks",
     "scene_edit",
     "reload_files",
     "fill_bed",
@@ -1637,8 +1638,12 @@ impl Session {
                 outcome.name = "Mirror Object".into();
             }
             "split_objects" => {
-                let (made, dropped) = model
-                    .split_to_objects(bed, whole(args, "object")?)
+                let object = whole(args, "object")?;
+                let (made, dropped) =
+                    match args.get("keep_heights").and_then(Value::as_bool) == Some(true) {
+                        true => model.split_in_place(bed, object),
+                        false => model.split_to_objects(bed, object),
+                    }
                     .map_err(failed)?;
                 outcome.made = made;
                 // The reference leaves its modifiers and negative parts
@@ -2023,6 +2028,7 @@ impl Session {
             "reload_files" => self.reload_files(args),
             "undo" | "redo" => self.step(args, name == "undo"),
             "scene_faces" => self.scene_faces(args),
+            "split_asks" => self.split_asks(args),
             "cut_section" => self.cut_section(args),
             "cut_pick" => self.cut_pick(args),
             "cut_parts" => self.cut_parts(args),
@@ -2435,6 +2441,25 @@ impl Session {
     /// with its outward normal in the object's own coordinates (what
     /// `lay_on_face` takes), its area at the printed size, and the outline
     /// to draw over it, also in the object's own coordinates.
+    /// What to ask before an `object` is split into objects: `title` and
+    /// `text`, null where no piece of it stands in the air. Yes is
+    /// `split_objects` with `keep_heights`.
+    fn split_asks(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let object = whole(args, "object")?;
+        let bed = stage.bed();
+        let asks =
+            (stage.file.as_ref()).is_some_and(|file| file.model.split_drops(bed.as_ref(), object));
+        let tr = super::i18n::tr;
+        Ok(match asks {
+            true => json!({
+                "title": tr("Object with floating parts was detected"),
+                "text": tr("Disable Auto-Drop to preserve Z positioning?\n").trim_end(),
+            }),
+            false => Value::Null,
+        })
+    }
+
     fn scene_faces(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let copy = whole(args, "copy")?;

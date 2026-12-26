@@ -318,6 +318,12 @@ pub static GENERAL: [(&str, &[Pref]); 6] = [
                 true,
             ),
             flag(
+                "no_warn_when_modified_gcodes",
+                "No warnings when loading 3MF with modified G-code",
+                "No warnings when loading 3MF with modified G-code",
+                false,
+            ),
+            flag(
                 "backup_switch",
                 "Auto-Backup",
                 "Backup your project periodically for restoring from the occasional crash.",

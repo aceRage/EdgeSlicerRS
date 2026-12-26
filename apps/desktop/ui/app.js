@@ -1442,6 +1442,7 @@ function renderStrip(force = false) {
   const seen = JSON.stringify([listing, strip, [...state.kept].map(([id, mine]) => [id, mine.thumbKey])]);
   if (!force && seen === stripSeen) return;
   stripSeen = seen;
+  window.OlderProjects.show(listing);
   $('projects').replaceChildren(...listing.projects.map((tile) => {
     const active = tile.id === listing.active;
     const sliced = tile.plates_with_objects > 0 && tile.plates_sliced >= tile.plates_with_objects;
