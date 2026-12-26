@@ -1166,6 +1166,7 @@ fn compensate_size(
 ) -> Result<(), edge_clip::ClipError> {
     use edge_clip::Join;
     let (grow, shrink) = (contour.max(hole), contour.min(hole));
+    let rank = |key: &usize| order.iter().position(|of| of == key).unwrap_or(usize::MAX);
     if layer.by_filament.len() <= 1 {
         if grow > 0 {
             layer.regions = shrink_contour_holes(contour.max(0), hole.max(0), &layer.regions)?;
@@ -1183,7 +1184,7 @@ fn compensate_size(
         let mut taken: Vec<ExPolygon> = Vec::new();
         let last = layer.by_filament.len() - 1;
         let mut shares: Vec<_> = layer.by_filament.iter_mut().collect();
-        shares.sort_by_key(|(key, _)| order.iter().position(|of| of == key).unwrap_or(usize::MAX));
+        shares.sort_by_key(|(key, _)| rank(key));
         for (at, (_, own)) in shares.into_iter().enumerate() {
             let mut reached = edge_clip::intersection(
                 &edge_clip::offset(own, grow, Join::MITER)?,
@@ -1199,8 +1200,25 @@ fn compensate_size(
         }
     }
     if shrink < 0 {
-        layer.regions = shrink_contour_holes(contour.min(0), hole.min(0), &layer.regions)?;
-        for (_, own) in &mut layer.by_filament {
+        let before = std::mem::take(&mut layer.regions);
+        layer.regions = shrink_contour_holes(contour.min(0), hole.min(0), &before)?;
+        // A hole made smaller is filled by the shares round it; the seams
+        // between them stay where they are beside it. The reference only
+        // trims the shares here, and so leaves the holes of an object of
+        // several regions as they were.
+        let mut free = match hole < 0 {
+            true => edge_clip::difference(&layer.regions, &before)?,
+            false => Vec::new(),
+        };
+        let mut shares: Vec<_> = layer.by_filament.iter_mut().collect();
+        shares.sort_by_key(|(key, _)| rank(key));
+        for (_, own) in shares {
+            if !free.is_empty() {
+                let reach = edge_clip::offset(own, -hole + 1, Join::MITER)?;
+                own.extend(edge_clip::intersection(&reach, &free)?);
+                *own = edge_clip::union_ex(own)?;
+                free = edge_clip::difference(&free, own)?;
+            }
             *own = edge_clip::intersection(own, &layer.regions)?;
         }
     }
@@ -7839,6 +7857,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
     order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    // The plate's own word counts where an object sets nothing itself.
+    let plain = (own.len() < objects.len().max(1)).then_some(&[][..]);
+    order_notes.extend(crate::unfollowed::stabilizer_notes(
+        &settings,
+        (plain.into_iter()).chain(own.iter().map(|object| &object.settings[..])),
+    ));
     order_notes.extend(edge_config::bambu::without_counterpart(
         &settings,
         tools.len(),
@@ -8164,8 +8188,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // are made, has one.
     let mut on: Vec<(f64, bool)> = (tops.iter().enumerate())
         .map(|(index, top)| {
+            // An object is there where it has walls or fill (`has_object`):
+            // a tip too fine for a line has neither, and a layer of tower
+            // for it would only make the next one thin, and with it the
+            // whole tower deep.
+            let lays = !ground.is_empty() || (0..used.len()).any(|slot| on_layer(slot, index));
             let printed = index < under
-                || !(layers[index].regions.is_empty() || in_slabs[index])
+                || !(layers[index].regions.is_empty() || in_slabs[index]) && lays
                 || !rams[index].is_empty();
             let begins = passes.anchor(index) == index;
             (*top, Some(index) <= last && begins && printed)
@@ -11304,9 +11333,19 @@ impl Sliced {
                         ))
                     }))
             });
+            // Round beds and those with a corner cut off have an edge inside
+            // their box.
+            let edge = crate::bed_edge::Edge::in_settings(&self.settings);
+            let mut furthest = (0.0, [0.0; 2]);
             let mut reach: Option<[f64; 4]> = None;
             for point in points {
                 let (x, y) = (unscaled(point.x), unscaled(point.y));
+                if let Some(edge) = &edge {
+                    let over = edge.beyond([x, y]);
+                    if over > furthest.0 {
+                        furthest = (over, [x, y]);
+                    }
+                }
                 let [a, b, c, d] = reach.unwrap_or([x, y, x, y]);
                 reach = Some([a.min(x), b.min(y), c.max(x), d.max(y)]);
             }
@@ -11324,6 +11363,9 @@ impl Sliced {
                      from {min_x} x {min_y} to {max_x} x {max_y} mm; no G-code was written"
                 )
                 .into());
+            }
+            if let Some(off) = edge.and_then(|edge| edge.refusal(furthest)) {
+                return Err(off.into());
             }
         }
         // Nor a nozzle where it does not reach.
@@ -12273,6 +12315,48 @@ mod tests {
 
     /// An automatic brim goes by what each object is made of where it
     /// stands on the bed, not by the first filament.
+    /// The reference leaves them as they were (PrintObjectSlice.cpp: a
+    /// negative value only trims there).
+    #[test]
+    fn a_hole_between_two_regions_is_made_smaller() {
+        let square = |left: f64, right: f64, half: f64| {
+            let corners = [(left, -half), (right, -half), (right, half), (left, half)];
+            let points = corners.map(|(x, y)| Point2::from_mm(x, y));
+            ExPolygon {
+                contour: Polygon {
+                    points: points.to_vec(),
+                },
+                holes: Vec::new(),
+            }
+        };
+        // A frame 20 mm across round a hole of 10, one region left of its
+        // middle and one right of it.
+        let hole = [square(-5.0, 5.0, 5.0)];
+        let part =
+            |left, right| edge_clip::difference(&[square(left, right, 10.0)], &hole).unwrap();
+        let resized = |contour: f64, hole: f64| {
+            let mut layer = edge_slice::LayerRegions {
+                regions: part(-10.0, 10.0),
+                by_filament: vec![(1, part(-10.0, 0.0)), (2, part(0.0, 10.0))],
+                z: 0.0,
+                cut_by_filament: Vec::new(),
+                open_chains: 0,
+            };
+            compensate_size(&mut layer, scaled(contour), scaled(hole), &[1, 2]).unwrap();
+            let area = |of: &[ExPolygon]| {
+                let of: f64 = of.iter().map(ExPolygon::area_mm2).sum();
+                (of * 100.0).round() / 100.0
+            };
+            let own = |at: usize| area(&layer.by_filament[at].1);
+            (area(&layer.regions), own(0), own(1))
+        };
+        assert_eq!(resized(0.0, 0.0), (300.0, 150.0, 150.0));
+        // The first has the two corners of 0.5 by 0.5 mm both reach.
+        assert_eq!(resized(0.0, -0.5), (319.0, 160.0, 159.0));
+        assert_eq!(resized(-0.5, -0.5), (280.0, 140.5, 139.5));
+        assert_eq!(resized(-0.5, 0.0), (261.0, 130.5, 130.5));
+    }
+
     #[test]
     fn an_object_is_made_of_what_its_parts_on_the_bed_are() {
         let plate = Settings::from_json(r#"{"filament_type": ["PLA", "PETG", "ABS"]}"#).unwrap();

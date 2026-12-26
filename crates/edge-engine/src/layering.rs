@@ -867,14 +867,19 @@ fn differ(objects: &[Object]) -> bool {
     // A profile is pairs of a height above the bed and a layer height. Its
     // last height is the object's own top, which says nothing of its
     // layers: the reference compares that too, and takes a short and a
-    // tall object of the same layers for different ones.
+    // tall object of the same layers for different ones. They are where the
+    // shorter's last five are tuned to its height (`precise_z_height`).
+    let tuned = |object: &Object| {
+        let layers = |tuned| layering::object_layers(&object.params, &object.profile, tuned);
+        object.precise_z && !agree(&layers(true), &layers(false))
+    };
     let eps = 0.5 * EPSILON;
     let tallest = &objects[tallest].profile;
     objects.iter().any(|object| {
         let top = object.profile.len() - 2;
         (object.profile.iter().zip(tallest).enumerate()).any(|(at, (own, other))| {
             if at == top {
-                own - other > eps
+                own - other > eps || other - own > eps && tuned(object)
             } else {
                 (own - other).abs() > eps
             }
@@ -1818,10 +1823,23 @@ mod tests {
         let local = mixed(&[own(1, &[], vec![range.clone()])]).unwrap();
         assert_eq!((local.finest, local.local), (0.2, true));
         // The same range on both: their layers do not differ.
-        assert_eq!(
-            mixed(&[own(0, &[], vec![range.clone()]), own(1, &[], vec![range])]),
-            None
-        );
+        let both = [
+            own(0, &[], vec![range.clone()]),
+            own(1, &[], vec![range.clone()]),
+        ];
+        assert_eq!(mixed(&both), None);
+        // They do where the shorter's last five are tuned to its height.
+        let tuned = Settings::from_json(
+            r#"{"enable_prime_tower": "1", "filament_diameter": ["1.75", "1.75"],
+                "precise_z_height": "1"}"#,
+        )
+        .unwrap();
+        let of = |short: f64| {
+            let heights = [10.0, short];
+            settle(&plate(&tuned, &heights), &both).unwrap().mixed
+        };
+        assert_eq!(of(5.0), None);
+        assert!(of(5.05).is_some());
     }
 
     #[test]

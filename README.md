@@ -703,7 +703,9 @@ Working:
   and smaller, growing first and shrinking after, as the reference does
   it (`_shrink_contour_holes`). On a layer in several filaments the layer
   is resized as a whole and each filament keeps its share of it, the
-  object's first part what two would both grow over. Not
+  object's first part what two would both grow over. Holes made smaller
+  are so in an object of several regions too (since 2026-12-26 on all its
+  layers); the reference leaves those as they were. Not
   used on an object with colour painted on it, and a note says so, as in
   the reference; the others on its plate are resized. A brim lies against
   the outline so resized.
@@ -726,7 +728,10 @@ Working:
   plate is printed (`load.rs`; Model.cpp `calc_print_volume_state`, and
   `BuildVolume::object_state`). The reference does so without a word; here
   a note names each. One that is partly on the bed is refused, as there,
-  and so is a plate with nothing on the bed. Of a project whose object
+  and so is a plate with nothing on the bed. A round bed, or one with a
+  corner cut off, ends at its own edge and not at the box round it
+  (`bed_edge.rs`, since 2026-12-26: 14 printers, most of them deltas; the
+  desktop app says so when the plate is sliced). Of a project whose object
   stands off the bed the filament comes to 148.30 mm on the U1, 239.48 on
   the X1 Carbon and 369.85 on the Centauri Carbon, on both sides; with
   more on the plate 714.92 against 714.95, 801.88 against 801.90 and
@@ -1189,8 +1194,10 @@ Working:
     keeps a tall, thin part from swaying while it is printed. Rings of thin
     struts that touch it every `stabilizer_ring_spacing` up, each from a
     post on the build plate, round or a rounded bar that may have walls and
-    infill, and braced to its neighbours where it is long; or ribs, upright
-    walls square to the part that hold it with tines. `auto` puts them
+    infill (straight lines, a grid, honeycomb or gyroid; any other pattern a
+    file names is said, and straight lines are laid), and braced to its
+    neighbours where it is long; or ribs, upright walls square to the part
+    that hold it with tines. `auto` puts them
     round every island narrow enough, and where they are painted
     (`paint_supports`' own state); `manual` there alone. With supports or
     without, and out of the way of those; none on a raft, where the
@@ -1427,7 +1434,9 @@ Working:
   timelapse, combined sparse layers, Local-Z or a mixed filament in use,
   by object), and only where the plate has a tower: a plate in one filament
   prints, and one whose supports are in another is refused once there are
-  supports (`wipe_tower_certain_before_slicing`). Layers of
+  supports (`wipe_tower_certain_before_slicing`). With a height range on the
+  plate, objects whose last five layers `precise_z_height` tunes to heights
+  of their own are such a plate too (since 2026-12-26). Layers of
   different objects less than the finest layer height apart print in one
   pass of each filament and share their tool changes
   (`mixed_layering_shared_pass`, with a tower or without; `edge-tower`
@@ -3009,7 +3018,9 @@ Known gap: typed settings (values are text until a stage needs them).
     purpose: a layer whose every change is to a soluble or support
     filament lays its frame and wall after its first block, where the
     reference lays them before the change with the nozzle put away.
-  - A prime tower, on every layer up to the last tool change: a wall, a
+  - A prime tower, on every layer up to the last tool change where an
+    object has walls or fill (since 2026-12-26 not for a tip too fine for a
+    line: the thin layer after it made the whole tower deep): a wall, a
     block for each change where the new nozzle lays down `prime_volume`,
     a frame and lines across the depth no change uses, a solid first
     layer and a brim. The skirt goes round it and no part's brim is laid
