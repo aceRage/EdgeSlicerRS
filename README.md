@@ -4132,6 +4132,11 @@ taken up to the highest layer printed so far and across to the middle of
 the next copy's box, then `printing_by_object_gcode` and the first layer's
 temperatures; layers are numbered on through the copies, and first-layer
 speeds, fans and the second layer's temperatures go by each copy's own.
+The filaments of a copy's layers go in the order the reference works out for
+that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
+first copy begins with the one whose smallest piece of that copy is largest,
+each after it with the one in hand, and above the first layer they go in the
+order that costs least.
 A skirt round everything goes with the first copy, one round each copy
 with that copy and needs room between them (Print.cpp
 `object_skirt_offset`); each brim with its own. Vase mode

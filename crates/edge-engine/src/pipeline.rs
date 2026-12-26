@@ -418,6 +418,9 @@ pub struct Sliced {
     /// (`crate::object_towers`).
     pub(crate) own_towers: bool,
     pub(crate) object_towers: Vec<crate::object_towers::ObjectTower>,
+    /// The turns of each copy, in the order they are printed one after
+    /// another.
+    pub(crate) copy_turns: Vec<crate::object_towers::CopyTurns>,
     /// What the profile asks of the order of tools that is not followed.
     pub(crate) order_notes: Vec<String>,
     /// What the profile asks of painted colours that is not followed.
@@ -6393,7 +6396,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .floats("nozzle_diameter")?
             .and_then(|nozzles| nozzles.first().copied().flatten())
             .unwrap_or(0.4);
-        let line = match settings.float_or_percent("initial_layer_line_width")? {
+        // One copy after another the first of them says, by its own pieces
+        // alone; those after it start with the filament in hand
+        // (`generate_first_layer_tool_order` of an object, which leaves out
+        // what is too slight for a line of any layer, not of the first).
+        let begins = (sequence.as_ref().and_then(|order| order.first()))
+            .and_then(|label| copies_at.get(*label).copied())
+            .filter(|_| middles.len() > 1);
+        let of_it = |region: &&ExPolygon| match (begins, region.contour.points.first()) {
+            (Some(begins), Some(at)) => owner_of(&middles, *at) == begins,
+            _ => true,
+        };
+        let line = match settings.float_or_percent(match begins {
+            Some(_) => "line_width",
+            None => "initial_layer_line_width",
+        })? {
             Some(FloatOrPercent::Value(width)) => width,
             Some(FloatOrPercent::Percent(percent)) => percent / 100.0 * nozzle,
             None => 0.0,
@@ -6416,7 +6433,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .flat_map(|(slot, at)| match shares.get(slot) {
                     Some(own) => own[at].as_slice(),
                     None => layers[at].regions.as_slice(),
-                });
+                })
+                .filter(of_it);
             let mut smallest = f64::INFINITY;
             for region in kept {
                 let shrunk = edge_clip::offset(
@@ -8461,7 +8479,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 };
                 order.iter().copied().find(washes)
             };
-            crate::by_object::turns_of(&copies, &fixed, &washes)
+            let costs = crate::by_object::Costs {
+                number: &|filament| names.of(filament + 1) as u32,
+                change: &|old, new| match &nozzles {
+                    Some(map) => {
+                        tower_settings.change_cost_on(old, new, map.extruder(new), filament_count)
+                    }
+                    None => tower_settings.change_cost(old, new),
+                },
+            };
+            crate::by_object::turns_of(&copies, &fixed, &washes, &costs)
         }
     };
     // The filament each object begins with there: its brim is cut for it.
@@ -8531,7 +8558,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .unwrap_or(0)
                 },
             };
-            for (label, turns) in sequence.iter().flatten().zip(copy_turns) {
+            for (label, turns) in sequence.iter().flatten().zip(copy_turns.iter().cloned()) {
                 let placed = plan.towers.iter().find(|tower| tower.copy == *label);
                 let Some((placed, at)) = placed.and_then(|own| Some((own, own.at?))) else {
                     continue;
@@ -9459,6 +9486,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_settings,
         own_towers: own_towers.is_some(),
         object_towers,
+        copy_turns,
         centred,
         elephant_foot,
         elephant_layers,
@@ -10965,6 +10993,7 @@ impl Sliced {
                         (self.settings.texts("filament_diameter")).map_or(0, <[String]>::len),
                         crate::Names::new(self.tools.as_deref()),
                     )?,
+                    &self.copy_turns,
                     &self.object_towers,
                 )?)
             }
