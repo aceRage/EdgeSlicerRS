@@ -64,6 +64,21 @@ pub(crate) struct OutRec {
     pub bounds: Rect64,
     pub path: Path64,
     pub is_open: bool,
+    // EdgeSlicerRS: from here on as in 3.0.0.
+    /// A loop split off as a twist lies inside its owner, and is pending until judged.
+    pub is_twist: bool,
+    pub is_pending: bool,
+    /// The sweep's type for a ring it closed, until a split or redirect makes it stale.
+    pub is_sweep_ring: bool,
+    pub is_sweep_outer: bool,
+    /// Placed where the sweep nests it, so rings the sweep put beside it can share its parent.
+    pub nests_as_sweep: bool,
+    /// Joined into its owner before closing: the sweep nests rings beside it as beside its owner.
+    pub is_joined: bool,
+    /// Emptied other than by a join, so its owner does not stand in for it.
+    pub is_disposed: bool,
+    /// Whether its polygon in the tree is a hole.
+    pub is_hole: bool,
 }
 
 /// The AEL/SEL links of every edge, one array per link: following a link is then a single

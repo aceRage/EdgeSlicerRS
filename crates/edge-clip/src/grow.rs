@@ -157,18 +157,20 @@ impl Mover {
         self.normals
             .extend((0..count).map(|at| normal(path[at], path[(at + 1) % count])));
         self.out = Vec::with_capacity(count);
-        // Growing with arcs, and shrinking, a corner is made from the
-        // crossing wherever its two sides are long enough for it.
-        let round = matches!(self.corner, Corner::Round { .. });
-        let growing = round && self.delta > 0.0 && self.steps_per_rad * std::f64::consts::PI >= 2.0;
-        if !growing && self.delta > 0.0 {
+        // Shrinking, a corner is made from the crossing wherever its two
+        // sides are long enough for it. Growing with arcs Clipper2 does so
+        // too, but only when told that no outline runs the wrong way
+        // (`NonNegativeInput`), which the reference never says: there a
+        // corner that closes is left to the union, whose crossing of the
+        // rounded sides may lie a unit from the one worked out here.
+        if self.delta > 0.0 {
             for at in 0..count {
                 self.point(path, at, (at + count - 1) % count);
             }
             return std::mem::take(&mut self.out);
         }
-        let first = self.reach(0, count - 1, growing);
-        let mut reach_before = self.reach(count - 1, count - 2, growing);
+        let first = self.reach(0, count - 1);
+        let mut reach_before = self.reach(count - 1, count - 2);
         let mut reach = first;
         for at in 0..count {
             let before = (at + count - 1) % count;
@@ -176,7 +178,7 @@ impl Mover {
             let reach_next = if next == 0 {
                 first
             } else {
-                self.reach(next, at, growing)
+                self.reach(next, at)
             };
             if reach > 0.0
                 && reach_before + reach <= distance_sq(path[before], path[at]).sqrt()
@@ -194,14 +196,13 @@ impl Mover {
 
     /// How far each side must reach past corner `at` for the corner to be
     /// made from the crossing of the moved sides; 0 where it is not.
-    fn reach(&self, at: usize, before: usize, growing: bool) -> f64 {
+    fn reach(&self, at: usize, before: usize) -> f64 {
         let (sin, cos) = turn(self.normals[at], self.normals[before]);
         if sin * self.delta >= 0.0 || cos < 0.0 {
             return 0.0;
         }
-        // Shrinking, only where rounding can move a tip across the other
-        // side.
-        if !growing && self.delta.abs() * (1.0 - cos) >= 2.0 {
+        // Only where rounding can move a tip across the other side.
+        if self.delta.abs() * (1.0 - cos) >= 2.0 {
             return 0.0;
         }
         (self.delta * sin).abs() + 1.0
@@ -391,6 +392,33 @@ mod tests {
         (regions.iter().flat_map(ExPolygon::rings))
             .map(|ring| ring.points.iter().map(|p| (p.x, p.y)).collect())
             .collect()
+    }
+
+    /// Growing, a corner that turns inward is left to the union: its two
+    /// rounded sides cross at (876302, 935439), a unit from where the sides
+    /// themselves do, which is where Clipper2 puts it only when told that
+    /// no outline runs the wrong way.
+    #[test]
+    fn a_hollow_corner_grown_round_lies_where_the_references_does() {
+        let hook = region(&[
+            (0, 0),
+            (1323360, 35590),
+            (1310952, 496967),
+            (438564, 473506),
+            (415382, 1335488),
+            (-35590, 1323360),
+        ]);
+        let round = offset(&[hook], 449_999, Join::Round { tolerance: 12_500 }).unwrap();
+        let ring = rings(&round).remove(0);
+        assert_eq!(
+            ring[6..10],
+            [
+                (1564633, 868646),
+                (1298855, 946803),
+                (876302, 935439),
+                (865218, 1347586),
+            ]
+        );
     }
 
     /// What the reference's own Clipper2 makes of the same outlines, to

@@ -56,7 +56,7 @@ replaces it until output matches on the printers we care about.
 | `reference/EdgeSlicer` | Pinned submodule of the C++ slicer: profiles, test models, behaviour to match. Read-only here |
 | `vendor/cpp_map` | A copy of the `cpp_map` crate (MIT or Apache-2.0), the skip list under the Voronoi library, changed so that a list is the same shape on every run; patched in for the published crate by both workspaces. Its README says what was changed. Not a member of the workspace, and kept in its own formatting |
 | `vendor/boostvoronoi` | A copy of `boostvoronoi` 0.12.1 (Boost Software License), the Voronoi library itself, with quicker sums and products of the long integers it settles close cases with, which was more than half of a diagram's time. The numbers are the same to the last chunk and the diagrams to the last bit. Patched in like `vendor/cpp_map`, and its README says what was changed |
-| `vendor/clipper2-rs` | A copy of `clipper2-rs` 0.3.0 (Boost Software License), the clipping library, changed so that the point where two edges cross is the nearest unit, as the reference's library has it, and not cut off toward zero. Only `edge-clip` uses it. Patched in like `vendor/cpp_map`, and its README says what was changed |
+| `vendor/clipper2-rs` | A copy of `clipper2-rs` 0.3.0 (Boost Software License), the clipping library, changed so that its unions, differences and intersections are those of the reference's later version in every coordinate. Only `edge-clip` uses it. Patched in like `vendor/cpp_map`, and its README says what was changed |
 | `apps/desktop` | The desktop app (Tauri): several projects open at once, each prepared, sliced, looked through layer by layer and exported, in the C++ application's tabs. A workspace of its own |
 
 ## Build and run
@@ -4632,10 +4632,13 @@ corners that turn inward up to 0.05 µm along their side. That is nothing in
 a print, but decides which points of a round outline are left out when it is
 simplified and so which ends of its sparse lines are joined: a 27 mm cylinder on
 the U1 took 1986.6 mm of filament for its grid against the reference's 1974.5,
-and takes 1974.2 now. Where two edges cross, the crate as published cut the
-point off toward zero; `vendor/clipper2-rs` is a copy that rounds it as the
-reference's does, and of 4 454 random unions, differences and intersections all
-come out the same as the reference's library in every coordinate, where 229 did.
+and takes 1974.2 now. `vendor/clipper2-rs` is a copy of the crate with what
+3.0.0 does otherwise in its booleans: a crossing goes to the nearest unit, two
+lines that leave one point are put in order there, and a hole or an island that
+rounding twists over stays where the input shows one. Of 45 957 random unions,
+differences and intersections all come out as the reference's library has them
+in every coordinate. Rings thinner than a nanometre, which the reference keeps,
+are then left out here as rounding residue.
 The ground round open lines is clipper2-rs's.
 A line's width and spacing are counted in whole nanometres as the reference
 counts them, in floats and with what is over dropped (0.42 mm is 419999), and
@@ -4650,18 +4653,34 @@ are left out under a part that starts in mid-air, and what hangs one layer
 over the bed gets its support beside it instead of under it). Tree supports
 are a port of the reference's organic trees and of its older styles, read
 against them line by line on 2026-12-25.
-What still differs in the older ones: where two branches run into one can
-be elsewhere, by the last nanometre; they are laid on the part's
-layers alone; and points painted to be held up on a wall get no branch of
-their own. What still differs in the organic ones, besides that nanometre:
-the sharp corners between branches are filled as the
-reference fills them, but for a notch with one long side, where it moves
-the wrong end of the cut; and a second overhang on a layer joining a
-cluster is supported, as in the reference since aceRage/EdgeSlicer#984
-(TreeSupport.cpp `detect_overhangs`; before it, never). The smoothing pushes a ball clear of the part by the
-square of the distance, as the reference does (it reads like a slip,
-but moved the distance itself the balls swing back and forth instead of
-settling, and the support comes no further from the part).
+What still differs in the older ones: on a raft the body under their
+feet is a line wider, which the reference means and does by a nanometre
+(TreeSupport.cpp, `offset_ex(first_non_raft_base, ...)` in mm); they are
+laid on the part's layers alone; and points painted to be held up on a
+wall get no branch of their own. In all of them an enforcer over an
+upright wall holds up only what hangs over: the reference also takes
+slivers of no area there, where two layers' outlines were rounded apart,
+and lays branches to them. The outline of an object in several regions
+(a modifier, a height range, paint) lies ten nanometres outside its
+walls' own, as `Layer::make_slices` leaves it: small, but trees stand by
+it, and a plate of one with a modifier went from 1.2 % off to 0.03 %.
+The organic ones are the reference's to the unit through the tips, the
+way down, the branches' tubes and their slices (in the reference's
+single precision, where it has that): over 63 prints of 21 kinds the
+filament of the supports is within 0.17 % on average and 1.2 % at most.
+What still differs there is on purpose, three slips of the reference
+that are not copied: a smallest feature size given in per cent is read
+as so many mm; the smoothing of the branches never sees what of the part
+lies below a ball; and of a notch between branches with one long side it
+moves the wrong end of the cut. (With the three copied, for a trial,
+0.04 % were left.)
+A second overhang on a layer joining a cluster is supported, as in the
+reference since aceRage/EdgeSlicer#984 (TreeSupport.cpp
+`detect_overhangs`; before it, never). The smoothing pushes a ball clear
+of the part by the square of the distance, as the reference does (it
+reads like a slip, but moved the distance itself the balls swing back
+and forth instead of settling, and the support comes no further from the
+part).
 
 ## Comparing with the reference
 

@@ -391,6 +391,7 @@ impl ClipperBase {
 
             if or1 == or2 {
                 // the 'join' is really a split
+                self.orm(or1).is_sweep_ring = false;
                 or2 = self.new_out_rec();
                 self.orm(or2).pts = op1b;
                 self.fix_out_rec_pts(or2);
@@ -417,6 +418,12 @@ impl ClipperBase {
                     self.orm(or2).owner = or1;
                 }
             } else {
+                let (a, b) = (self.or(or1), self.or(or2));
+                if !b.is_sweep_ring || a.is_sweep_outer != b.is_sweep_outer {
+                    self.orm(or1).is_sweep_ring = false;
+                }
+                // The sweep's side of or2 says nothing of or1.
+                self.orm(or2).is_sweep_ring = false;
                 self.orm(or2).pts = NONE;
                 if self.using_polytree {
                     self.set_owner(or2, or1);

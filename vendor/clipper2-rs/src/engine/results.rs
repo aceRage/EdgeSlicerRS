@@ -42,15 +42,11 @@ impl ClipperBase {
 
     /// `BuildPath64`: `None` when the ring is degenerate.
     pub(crate) fn build_path64(&self, op: Idx, reverse: bool, is_open: bool) -> Option<Path64> {
-        let (path, end) = self.walk_ring(op, reverse, is_open)?;
-        if !is_open && path.len() == 3 && self.is_very_small_triangle(end) {
-            None
-        } else {
-            Some(path)
-        }
+        // EdgeSlicerRS: `clean_collinear` has judged the small ones, as in 3.0.0.
+        self.walk_ring(op, reverse, is_open).map(|(path, _)| path)
     }
 
-    /// `BuildPathD`. Unlike `BuildPath64` it drops very small triangles of open paths too.
+    /// `BuildPathD`. Unlike `BuildPath64` it drops very small triangles of open paths.
     pub(crate) fn build_path_d(
         &self,
         op: Idx,
@@ -59,7 +55,7 @@ impl ClipperBase {
         inv_scale: f64,
     ) -> Option<PathD> {
         let (path, end) = self.walk_ring(op, reverse, is_open)?;
-        if path.len() == 3 && self.is_very_small_triangle(end) {
+        if is_open && path.len() == 3 && self.is_very_small_triangle(end) {
             return None;
         }
         Some(
@@ -89,84 +85,6 @@ impl ClipperBase {
             }
             None => false,
         }
-    }
-
-    fn check_split_owner(&mut self, outrec: Idx, splits: &[Idx]) -> bool {
-        for &s in splits {
-            let mut split = s;
-            if self.or(split).pts == NONE {
-                if let Some(inner) = self.or(split).splits.clone() {
-                    if self.or(split).recursive_split == outrec {
-                        continue;
-                    }
-                    // emptied OutRecs can reference each other
-                    self.orm(split).recursive_split = outrec;
-                    if self.check_split_owner(outrec, &inner) {
-                        return true; // #942
-                    }
-                }
-            }
-            split = self.get_real_out_rec(split);
-            if split == NONE || split == outrec || self.or(split).recursive_split == outrec {
-                continue;
-            }
-            self.orm(split).recursive_split = outrec; // prevents infinite loops
-            if let Some(inner) = self.or(split).splits.clone() {
-                if self.check_split_owner(outrec, &inner) {
-                    return true;
-                }
-            }
-            if !self.check_bounds(split)
-                || !self.or(split).bounds.contains_rect(&self.or(outrec).bounds)
-                || !self.path2_contains_path1_op(self.or(outrec).pts, self.or(split).pts)
-            {
-                continue;
-            }
-            if !self.is_valid_owner(outrec, split) {
-                // split is owned by outrec (#957)
-                let o = self.or(outrec).owner;
-                self.orm(split).owner = o;
-            }
-            self.orm(outrec).owner = split;
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn recursive_check_owners(&mut self, outrec: Idx, tree: &mut PolyTree64) {
-        if self.or(outrec).polypath != NONE || self.or(outrec).bounds.is_empty() {
-            return;
-        }
-        while self.or(outrec).owner != NONE {
-            let owner = self.or(outrec).owner;
-            if let Some(splits) = self.or(owner).splits.clone() {
-                if self.check_split_owner(outrec, &splits) {
-                    break;
-                }
-            }
-            let owner = self.or(outrec).owner;
-            if self.or(owner).pts != NONE
-                && self.check_bounds(owner)
-                && self.or(owner).bounds.contains_rect(&self.or(outrec).bounds)
-                && self.path2_contains_path1_op(self.or(outrec).pts, self.or(owner).pts)
-            {
-                break;
-            }
-            let next = self.or(owner).owner;
-            self.orm(outrec).owner = next;
-        }
-        let owner = self.or(outrec).owner;
-        let path = self.or(outrec).path.clone();
-        let node = if owner != NONE {
-            if self.or(owner).polypath == NONE {
-                self.recursive_check_owners(owner, tree);
-            }
-            let parent = self.or(owner).polypath as usize;
-            tree.add_child(Some(parent), path)
-        } else {
-            tree.add_child(None, path)
-        };
-        self.orm(outrec).polypath = node as Idx;
     }
 
     /// `BuildPaths64`.

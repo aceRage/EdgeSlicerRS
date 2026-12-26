@@ -3,7 +3,7 @@
 > published crate through `[patch.crates-io]` in `Cargo.toml` and
 > `apps/desktop/Cargo.toml`. Only `edge-clip` depends on it.
 >
-> **What was changed:** where two edges cross.
+> **What was changed:** its booleans do what those of Clipper2 3.0.0 do.
 > - `get_line_intersect_pt` in `src/core.rs` rounds the crossing point to
 >   the nearest whole unit, a tie to the even one, where it cut it off
 >   toward zero; and it reckons from the lower end of each edge, so that
@@ -12,26 +12,39 @@
 > - `add_new_intersect_node` in `src/engine/intersect.rs`: a point that
 >   falls outside the strip the sweep is in is moved onto the flatter of
 >   the two edges within that strip, not anywhere along it.
+> - `update_edge_into_ael` in `src/engine/ael.rs`: two edges that leave one
+>   point and lie the wrong way round, being rounded, are put in order
+>   there and not crossed further on.
+> - `check_join_left` and `check_join_right` in `src/engine/output.rs`: the
+>   point at which a filled strip between two edges ends is kept.
+> - `do_split_op` and `clean_collinear` there, and `src/engine/twist.rs`: a
+>   small loop that rounding twists over, and a very small triangle, stay
+>   where the input shows a region or a hole there (`IsTwistARegion`), and
+>   are dropped elsewhere. All were dropped.
+> - `src/engine/sweep_owner.rs`: which ring lies in which goes by where the
+>   sweep closed them when they overlap by less than a unit.
 >
-> Both are marked `EdgeSlicerRS` where they were changed. Left out of the
+> All are marked `EdgeSlicerRS` where they were changed. Left out of the
 > copy: the examples.
 >
 > **Why:** this crate is a port of Clipper2 2.0.1. The reference slicer
-> has Clipper2 3.0.0, which does both (`GetLineIntersectPt` in
-> clipper.core.h, `AddNewIntersectNode` in clipper.engine.cpp). Cut off, a
+> has Clipper2 3.0.0, which does all of it (`GetLineIntersectPt` in
+> clipper.core.h, the rest in clipper.engine.cpp). Cut off, a
 > point is up to a unit from where it belongs, always to the same side,
 > and outlines that go through several steps drift a few units: enough
 > for a tree support to join another branch than the reference's, or for
 > two blocks that meet at a corner to come apart. Against the reference's
-> own library, on 4 454 random unions, differences and intersections: 229
-> came out the same in every coordinate, and all of them do now.
+> own library all of these come out the same in every coordinate and from
+> the same first point: 14 000 random operations on outlines, 26 000 unions,
+> differences and intersections of shapes cut along almost the same lines,
+> and 19 957 unions of tiles whose corners were a unit off. That is with
+> every ring kept. `edge-clip` leaves out those thinner than a unit, which
+> the reference keeps; of the tiles' unions 23 % have one.
 >
-> What else 3.0.0 does is not here. An offset of closed outlines turns a
-> hollow corner otherwise; `edge-clip` has a port of that of its own
-> (`grow.rs`). And a hole of three corners, one of them twisted over by
-> the rounding, is dropped here where 3.0.0 asks the input about it
-> (`IsTwistARegion`): some 80 of 40 000 unions of tiles whose corners were
-> a unit off.
+> What else 3.0.0 does is not here: an offset of closed outlines turns a
+> hollow corner otherwise, and `edge-clip` has a port of that of its own
+> (`grow.rs`); and its index for telling whether one large ring lies in
+> another, which is only quicker.
 >
 > Licence unchanged: the Boost Software License 1.0, beside this file.
 

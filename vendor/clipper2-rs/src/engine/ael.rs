@@ -499,6 +499,33 @@ impl ClipperBase {
         }
         let (top_y, bot) = (self.e(e).top.y, self.e(e).bot);
         self.insert_scanline(top_y);
+        // EdgeSlicerRS: 3.0.0. A rounded `top_x` can hide a wrong order between edges that leave
+        // a shared vertex; the order is mended here, not by a crossing further on.
+        let top = self.e(e).top;
+        loop {
+            let prev = self.links.prev_ael[e as usize];
+            if prev == NONE
+                || self.e(prev).bot != bot
+                || self.is_horizontal(prev)
+                || cps(self.e(prev).top, bot, top) <= 0
+            {
+                break;
+            }
+            self.intersect_edges(prev, e, bot);
+            self.swap_positions_in_ael(prev, e);
+        }
+        loop {
+            let next = self.links.next_ael[e as usize];
+            if next == NONE
+                || self.e(next).bot != bot
+                || self.is_horizontal(next)
+                || cps(self.e(next).top, bot, top) >= 0
+            {
+                break;
+            }
+            self.intersect_edges(e, next, bot);
+            self.swap_positions_in_ael(e, next);
+        }
         self.check_join_left(e, bot, false);
         self.check_join_right(e, bot, true);
     }

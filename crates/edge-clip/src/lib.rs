@@ -3,8 +3,10 @@
 //! This is the only crate that knows which clipping library does the work
 //! (clipper2-rs, a port of Clipper2), so replacing it touches nothing else.
 //! The reference slicer uses a later Clipper2. How it moves closed outlines
-//! is ported from it ([`grow`]); its booleans and the ground round open
-//! lines agree in area and shape, not always vertex for vertex.
+//! is ported from it ([`grow`]), and so is what differs in its booleans
+//! (`vendor/clipper2-rs`): both come out the same in every coordinate. The
+//! ground round open lines agrees in area and shape, not always vertex for
+//! vertex.
 
 use clipper2_rs::{
     ClipType, Clipper64, ClipperOffset, EndType, FillRule, JoinType, Path64, Paths64, Point64,
@@ -99,8 +101,8 @@ pub fn intersection(a: &[ExPolygon], b: &[ExPolygon]) -> Result<Vec<ExPolygon>, 
     boolean(ClipType::Intersection, rings(a), rings(b))
 }
 
-/// [`difference`] with `clip` first cut down to the box round `subject`
-/// grown by `margin`, which gives the same regions inside that box and is
+/// [`difference`] with what of `clip` is far from the box round `subject`
+/// grown by `margin` left out first, which gives the same regions and is
 /// much quicker when `clip` is large and `subject` small (the reference's
 /// `diff_clipped`).
 pub fn difference_near(
@@ -120,8 +122,8 @@ pub fn difference_near(
     Ok(regions_of(&tree))
 }
 
-/// [`intersection`] with `b` cut down to the box round `a` grown by
-/// `margin` (the reference's `intersection_clipped`).
+/// [`intersection`] without what of `b` is far from the box round `a` grown
+/// by `margin` (the reference's `intersection_clipped`).
 pub fn intersection_near(
     a: &[ExPolygon],
     b: &[ExPolygon],
@@ -307,29 +309,45 @@ pub fn within(
     Ok(kept)
 }
 
-/// The rings of the regions that reach into `window`, cut to it; a region
-/// wholly inside is taken as it is.
+/// The rings of the regions without the points far from `window`: a point is
+/// left out where it and both its neighbours lie beyond the same side. What
+/// is left winds round everything in the window as the whole ring does, and
+/// its lines there are the ring's own. Cut to the window they would end in
+/// points rounded to it, and cross other lines a unit elsewhere (the
+/// reference's `clip_clipper_polygon_with_subject_bbox`).
 fn near(regions: &[ExPolygon], window: &Rect64) -> Paths64 {
+    let beyond = |p: &Point2| {
+        u8::from(p.x < window.left)
+            | u8::from(p.x > window.right) << 1
+            | u8::from(p.y < window.top) << 2
+            | u8::from(p.y > window.bottom) << 3
+    };
     let mut out = Paths64::new();
-    for region in regions {
-        let points = &region.contour.points;
-        let Some(first) = points.first() else {
+    for ring in rings(regions) {
+        let points = &ring.points;
+        let ([first, .., last], true) = (points.as_slice(), points.len() > 2) else {
             continue;
         };
-        let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
-        for p in points {
-            (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+        let mut kept = Path64::new();
+        // The side of the last point kept, not of the one just before.
+        let mut before = beyond(last);
+        let mut this = beyond(first);
+        for (at, p) in points.iter().enumerate() {
+            let next = match points.get(at + 1) {
+                Some(next) => beyond(next),
+                None => match kept.first() {
+                    Some(p) => beyond(&Point2 { x: p.x, y: p.y }),
+                    None => break,
+                },
+            };
+            if this == 0 || before & this & next == 0 {
+                kept.push(Point64::new(p.x, p.y));
+                before = this;
+            }
+            this = next;
         }
-        if x0 > window.right || x1 < window.left || y0 > window.bottom || y1 < window.top {
-            continue;
-        }
-        let inside =
-            x0 >= window.left && x1 <= window.right && y0 >= window.top && y1 <= window.bottom;
-        let rings = paths(region.rings());
-        if inside {
-            out.extend(rings);
-        } else {
-            out.extend(rect_clip(window, &rings));
+        if !kept.is_empty() {
+            out.push(kept);
         }
     }
     out
@@ -1285,6 +1303,39 @@ mod tests {
         }
     }
 
+    /// Leaving out what is far away moves no line, so not one crossing
+    /// lies elsewhere. Cut to the box, the large shape's sides ended on it
+    /// in rounded points, and 60 of these squares came out a unit off.
+    #[test]
+    fn a_clipped_difference_is_the_difference_to_the_unit() {
+        let point = |(x, y): (Coord, Coord)| Point2 { x, y };
+        let region = |points: &[(Coord, Coord)]| ExPolygon {
+            contour: Polygon {
+                points: points.iter().copied().map(point).collect(),
+            },
+            holes: Vec::new(),
+        };
+        let large = [region(&[
+            (-31_000_003, -20_000_017),
+            (40_000_019, -13_000_001),
+            (23_000_029, 37_000_011),
+        ])];
+        for i in 0..100 {
+            // Along the side from the first corner to the second.
+            let (x, y) = (-28_000_000 + i * 650_007, -19_700_000 + i * 64_091);
+            let small = [region(&[
+                (x, y - 300_001),
+                (x + 401_003, y - 20_011),
+                (x + 90_001, y + 380_007),
+                (x - 310_009, y + 99_991),
+            ])];
+            let near = difference_near(&small, &large, 100).unwrap();
+            assert_eq!(near, difference(&small, &large).unwrap(), "{i}");
+            let near = intersection_near(&small, &large, 100).unwrap();
+            assert_eq!(near, intersection(&small, &large).unwrap(), "{i}");
+        }
+    }
+
     fn area(regions: &[ExPolygon]) -> f64 {
         regions.iter().map(ExPolygon::area_mm2).sum()
     }
@@ -1576,6 +1627,81 @@ mod tests {
         let empty: Vec<&Polygon> = joined.iter().flat_map(|region| &region.holes).collect();
         assert_eq!(empty.len(), 1);
         assert!((empty[0].signed_area_mm2() + 100.0).abs() < 0.1);
+    }
+
+    fn united(outlines: &[&[(Coord, Coord)]]) -> Vec<Vec<(Coord, Coord)>> {
+        let outlines: Vec<ExPolygon> = (outlines.iter())
+            .map(|outline| ExPolygon {
+                contour: Polygon {
+                    points: outline.iter().map(|&(x, y)| Point2 { x, y }).collect(),
+                },
+                holes: Vec::new(),
+            })
+            .collect();
+        (union_ex(&outlines).unwrap().iter())
+            .flat_map(ExPolygon::rings)
+            .map(|ring| ring.points.iter().map(|p| (p.x, p.y)).collect())
+            .collect()
+    }
+
+    /// Two lines that leave one point, so nearly alike that rounded to
+    /// whole units they lie the wrong way round. The reference's Clipper2
+    /// puts them right at that point; the crate as published crossed them
+    /// further on, and kept a corner (-5277224, 5610004) that is not one.
+    #[test]
+    fn lines_that_leave_one_point_are_put_in_order_there() {
+        let found = united(&[
+            &[
+                (-5_375_552, 5_713_403),
+                (-5_326_582, 5_643_289),
+                (-5_277_224, 5_610_004),
+            ],
+            &[
+                (-5_016_547, 5_964_263),
+                (-5_326_582, 5_643_289),
+                (-5_277_217, 5_609_999),
+            ],
+        ]);
+        assert_eq!(
+            found,
+            [[
+                (-5_016_547, 5_964_263),
+                (-5_317_660, 5_652_526),
+                (-5_375_552, 5_713_403),
+                (-5_326_582, 5_643_289),
+                (-5_277_217, 5_609_999),
+            ]]
+        );
+    }
+
+    /// Four tiles round a hole of three corners, one of them twisted over
+    /// where rounding pinches the hole's neck. The input says it is a hole,
+    /// so the reference's Clipper2 keeps it; the crate as published filled it.
+    #[test]
+    fn a_hole_twisted_over_by_rounding_stays_open() {
+        let found = united(&[
+            &[
+                (5_386_499, 2_005_803),
+                (10_772_999, 4_011_603),
+                (9_922_641, 6_295_210),
+            ],
+            &[
+                (4_536_140, 4_289_406),
+                (9_922_640, 6_295_209),
+                (9_072_281, 8_578_814),
+            ],
+            &[(-1, 1), (4_536_140, 4_289_407), (-850_360, 2_283_604)],
+            &[(0, 1), (5_386_501, 2_005_801), (4_536_142, 4_289_407)],
+        ]);
+        assert_eq!(found.len(), 3);
+        assert_eq!(
+            found[1],
+            [
+                (5_386_500, 2_005_804),
+                (4_536_142, 4_289_407),
+                (9_922_640, 6_295_209),
+            ]
+        );
     }
 
     /// Worked out with the reference's own Clipper2 3.0.0. The crate as
