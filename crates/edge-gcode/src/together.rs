@@ -18,6 +18,7 @@ use crate::{GcodeError, Layer, PrintSettings, Writer, inside, unsupported};
 pub(crate) fn goes_on(layer: &Layer<'_>, next: &Layer<'_>) -> bool {
     let same = |a: &[ExPolygon], b: &[ExPolygon]| std::ptr::eq(a.as_ptr(), b.as_ptr());
     next.filament == layer.filament
+        && next.ahead == layer.ahead
         && (next.z, next.height, next.slabs) == (layer.z, layer.height, layer.slabs)
         && next.pass == layer.pass
         && same(next.below, layer.below)

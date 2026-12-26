@@ -951,6 +951,7 @@ pub(crate) fn lay(
                 layer: *layer,
                 filament: (laying.slot)(filament),
                 flushes: false,
+                ahead: false,
                 lines: part.lines,
                 before: part.before,
                 first_speed: part.first_speed,

@@ -2683,7 +2683,10 @@ Known gap: typed settings (values are text until a stage needs them).
     an object that is there for it (`flush_into_objects`), then the sparse
     infill of any whose walls are down by then (`flush_into_infill`;
     `edge-engine` `flush_into_objects.rs`, ToolOrdering.cpp
-    `WipingExtrusions`). What may take one asks for no filament: a layer
+    `WipingExtrusions`). Those of every copy are laid right after the
+    change, before anything else in the new filament. In a mix the walls
+    that are to be down are looked for in the layer's own filament. What
+    may take a flush asks for no filament: a layer
     that needs only one is printed in it without a change, and with
     `flush_into_objects` on every object the print has one filament and no
     prime tower. Beside a tower, what no change was flushed into is laid in

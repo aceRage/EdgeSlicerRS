@@ -393,8 +393,9 @@ impl Pieces {
                     // The reference has the second condition within the first
                     // one's brackets, so that it asks for filament 1, or 0,
                     // whichever is last.
-                    false => (goes_before(order, wall, last) || !order.contains(&sparse))
-                        .then_some(last),
+                    false => {
+                        (goes_before(order, wall, last) || !order.contains(&sparse)).then_some(last)
+                    }
                 };
             }
         }
@@ -735,6 +736,37 @@ mod tests {
         let into = process.replacen('{', r#"{"flush_into_infill": "1", "#, 1);
         for (first, second, last) in said(&into) {
             assert_eq!((first, second), (vec![last], vec![last]));
+        }
+    }
+
+    /// What a change is flushed into has a turn ahead of the rest its filament
+    /// prints there, whichever cube is first on the plate (GCode.cpp
+    /// `process_layer`, `print_wipe_extrusions`).
+    #[test]
+    fn what_a_change_is_flushed_into_has_a_turn_ahead() {
+        let process = PROCESS.replace(
+            r#""enable_prime_tower": "0""#,
+            r#""enable_prime_tower": "1", "flush_into_infill": "1",
+                "wipe_tower_x": "60", "wipe_tower_y": "60""#,
+        );
+        let sliced = two_cubes(&[], &SECOND, Vec::new(), Vec::new(), &process);
+        for layer in 18..24 {
+            let turns: Vec<_> = (sliced.entries.iter())
+                .filter(|entry| entry.layer == layer)
+                .map(|entry| {
+                    let walls = sliced.walls_by[entry.filament][layer].loops.len();
+                    (sliced.slots[entry.filament], entry.ahead, walls > 0)
+                })
+                .collect();
+            let [
+                (first, false, true),
+                (second, true, false),
+                (last, false, true),
+            ] = turns[..]
+            else {
+                panic!("layer {layer}: {turns:?}");
+            };
+            assert!(first != second && second == last);
         }
     }
 

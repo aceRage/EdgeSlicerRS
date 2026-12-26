@@ -298,6 +298,10 @@ pub struct Layer<'a> {
     pub visits: &'a [TowerVisit],
     /// Loops laid before the part on this layer, in order: skirt and brim.
     pub around: &'a [ExtrusionLoop],
+    /// Whether it is walls and infill a change is flushed into, which every
+    /// copy has laid before the rest of what the filament prints there
+    /// (GCode.cpp `process_layer`, `print_wipe_extrusions`).
+    pub ahead: bool,
     /// Support lines, printed before the part so it has them to rest on.
     pub support: &'a [ExtrusionPath],
     /// The settings each of `support`'s lines is laid with, where an
@@ -378,6 +382,7 @@ impl Layer<'static> {
             z,
             height,
             filament: 0,
+            ahead: false,
             ram: None,
             enter: &[],
             before: None,

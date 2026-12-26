@@ -158,6 +158,9 @@ pub(crate) struct Entry {
     /// Whether it lays only the supports the change to it is flushed into,
     /// and a turn in the same filament the rest of the layer after it.
     pub(crate) flushes: bool,
+    /// Whether it lays the walls and infill a change is flushed into, the
+    /// rest of the filament's coming after it.
+    pub(crate) ahead: bool,
     /// What it lays on the prime tower.
     pub(crate) lines: Vec<ExtrusionPath>,
     /// What the tool before it lays there first of all.
@@ -189,6 +192,7 @@ impl Entry {
             layer,
             filament,
             flushes: false,
+            ahead: false,
             lines: Vec::new(),
             before: Vec::new(),
             first_speed: (false, false),
@@ -7830,11 +7834,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         .filter(|slot| level_of(*slot, index) == level)
                         .collect();
                     mine.sort_by_key(|slot| goes[*slot]);
-                    let printing: Vec<usize> = (mine.iter().copied())
+                    let mut printing: Vec<usize> = (mine.iter().copied())
                         .filter(|filament| index < layers.len() && prints_on(*filament, index))
                         .collect();
-                    // One that lays only supports there has its turn too.
+                    // One that lays only supports there has its turn too, as
+                    // has one that lays them after what is flushed into.
                     let lays_supports = support_tools.lays(index, tools[*tool], false);
+                    if lays_supports
+                        && !printing.is_empty()
+                        && printing.iter().all(|slot| goes[*slot].is_lt())
+                    {
+                        printing.extend(mine.iter().find(|slot| goes[**slot].is_ge()));
+                    }
                     if printing.is_empty() && !alone && !lays_supports {
                         Vec::new()
                     } else if printing.is_empty() {
@@ -8718,6 +8729,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 layer: *layer,
                 filament: *filament,
                 flushes: *flushes,
+                ahead: !*flushes && goes[*filament].is_lt() && prints_on(*filament, *layer),
                 lines: part.lines,
                 before: part.before,
                 first_speed: part.first_speed,
@@ -8764,7 +8776,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let support_turn = support_tools.turns(
         &supports,
         &(entries.iter())
-            .map(|entry| (entry.layer, used[entry.filament], entry.flushes))
+            .map(|entry| {
+                let first = entry.flushes || entry.ahead;
+                (entry.layer, used[entry.filament], first)
+            })
             .collect::<Vec<_>>(),
         &(entries.iter()).map(own_height).collect::<Vec<_>>(),
     );
@@ -10388,6 +10403,7 @@ impl Sliced {
                     support_own: &support_own[entry],
                     support_of: &support_of[entry],
                     support_islands: &self.support_islands[index],
+                    ahead: turn.ahead,
                     loops: if turn.flushes { &[] } else { &own.loops },
                     islands: if turn.flushes { &[] } else { &own.islands },
                     paths: match turn.flushes {

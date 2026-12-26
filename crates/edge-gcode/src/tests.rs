@@ -90,6 +90,7 @@ pub(crate) fn one_layer<'a>(
         support_own: &[],
         support_of: &[],
         support_islands: &[],
+        ahead: false,
         loops,
         islands,
         paths,
@@ -869,6 +870,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             support_own: &[],
             support_of: &[],
             support_islands: &[],
+            ahead: false,
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -900,6 +902,7 @@ fn speeds_follow_role_layer_and_the_melt_limit() {
             support_own: &[],
             support_of: &[],
             support_islands: &[],
+            ahead: false,
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -991,6 +994,7 @@ fn temperatures_change_after_the_first_layer() {
         support_own: &[],
         support_of: &[],
         support_islands: &[],
+        ahead: false,
         loops: &loops,
         islands: &[0..1],
         paths: &[],
@@ -1117,6 +1121,7 @@ fn moves_inside_the_shelter_can_skip_retraction() {
         support_own: &[],
         support_of: &[],
         support_islands: &[],
+        ahead: false,
         loops: &[],
         islands: &[],
         paths: &fill,
@@ -1645,6 +1650,7 @@ fn printed_with_summary(count: usize, settings: &PrintSettings) -> (String, Summ
             support_own: &[],
             support_of: &[],
             support_islands: &[],
+            ahead: false,
             loops: &loops,
             islands: &[0..1],
             paths: &fill,
@@ -4222,6 +4228,7 @@ fn wall_over(
         support_own: &[],
         support_of: &[],
         support_islands: &[],
+        ahead: false,
         loops,
         islands: &[0..1],
         paths: &[],
@@ -5958,6 +5965,7 @@ fn round_wall_over_a_round_plate(settings: &PrintSettings, out: f64) -> (usize, 
         support_own: &[],
         support_of: &[],
         support_islands: &[],
+        ahead: false,
         loops,
         islands: &[0..1],
         paths: &[],
@@ -6056,6 +6064,7 @@ fn a_speed_within_one_mm_a_second_of_the_last_is_not_written() {
         support_own: &[],
         support_of: &[],
         support_islands: &[],
+        ahead: false,
         loops,
         islands: &[0..1],
         paths: &[],
@@ -7106,6 +7115,44 @@ fn each_copy_is_labelled_round_its_own_islands() {
     let marlin = labelled(Some(Labelling::Marlin), false);
     assert!(marlin.contains("M486 S0\nM486 Aa_b_id_0_copy_0\nM486 S-1\n"));
     assert_eq!(marlin.matches("M486 S-1\n").count(), 4);
+}
+
+/// The loop over `print_wipe_extrusions` in GCode.cpp `process_layer`: what a
+/// change is flushed into goes first, of whichever copy, so that no other
+/// copy's walls take the old colour.
+#[test]
+fn what_a_change_is_flushed_into_goes_before_every_copys_own() {
+    // The infill of the first copy, and the walls of the second, which
+    // prints before it.
+    let outline = [square(0.0, 0.0, 10.0), square(30.0, 0.0, 10.0)].concat();
+    let infill = [line((2.0, 5.0), (8.0, 5.0), Role::SparseInfill)];
+    let walls = [wall(30.0, 0.0, 10.0, 0)];
+    let mut settings = basic();
+    settings.plate.labels = vec![copy_at("a", 0, 7, 0.0), copy_at("c", 1, 3, 30.0)];
+    for labels in [None, Some(Labelling::Klipper)] {
+        settings.labels = labels;
+        let first = |ahead: bool| {
+            let own = one_layer(&walls, &[0..1], &[]);
+            let own = Layer {
+                outline: &outline,
+                ..own.into_iter().next().unwrap()
+            };
+            let flushed = Layer {
+                loops: &[],
+                islands: &[],
+                paths: &infill,
+                ahead,
+                ..own
+            };
+            let text = print(&[flushed, own], &settings).0;
+            (moves(&text).find(|line| word(line, 'E').is_some_and(|e| e > 0.0)))
+                .and_then(|line| word(line, 'X'))
+                .unwrap()
+        };
+        assert!(first(true) < 10.0);
+        // Two regions laid in one turn are taken together.
+        assert!(first(false) > 20.0);
+    }
 }
 
 #[test]
