@@ -139,11 +139,42 @@ pub(crate) fn apply(
             settings.insert(key, Value::Many(all));
         }
     }
+    keep_first_layers(settings, &mut own);
     Ok(Applied {
         own,
         notes,
         warnings,
     })
+}
+
+/// A filament whose "Other layers" temperature is 0 keeps the first
+/// layer's: written as it is, the 0 would turn its heater off (GCode.cpp
+/// `other_layers_nozzle_temperature`, `WipeTower::set_extruder`,
+/// PreCoolingInjector.cpp `make_plan`). Put in here once, for the tower, the
+/// tool changes, the waiting nozzles and every custom G-code alike; the
+/// file's settings still say 0. Where the first layer has 0 too it stays
+/// (a printer without a heater).
+fn keep_first_layers(settings: &mut Settings, own: &mut BTreeMap<String, String>) {
+    const KEY: &str = "nozzle_temperature";
+    let (Some(other), Some(first)) = (
+        settings.texts(KEY),
+        settings.texts("nozzle_temperature_initial_layer"),
+    ) else {
+        return;
+    };
+    let kept: Vec<String> = (other.iter().enumerate())
+        .map(|(filament, value)| match value.trim().parse::<i64>() {
+            Ok(0) => (first.get(filament).or(first.first()))
+                .unwrap_or(value)
+                .clone(),
+            _ => value.clone(),
+        })
+        .collect();
+    if kept != other {
+        let joined = other.join(",");
+        own.entry(KEY.to_owned()).or_insert(joined);
+        settings.insert(KEY, Value::Many(kept));
+    }
 }
 
 #[cfg(test)]
@@ -262,5 +293,26 @@ mod tests {
         .unwrap();
         assert_eq!(settings.texts("nozzle_temperature").unwrap()[1], "240");
         assert!(notes.len() == 1 && notes[0].contains("250 of \"cube 1\""));
+    }
+
+    /// Filament 2's other layers at 0 keep its first layer's temperature,
+    /// and the file's settings still say 0; 0 on both stays 0.
+    #[test]
+    fn a_later_layers_temperature_of_0_keeps_the_first_layers() {
+        let mut settings = Settings::from_json(
+            r#"{"nozzle_temperature": ["220", "0", "0"],
+                "nozzle_temperature_initial_layer": ["225", "250", "0"]}"#,
+        )
+        .unwrap();
+        let none = BTreeSet::new();
+        let own = apply(&mut settings, &[], &none, Names::default())
+            .unwrap()
+            .own;
+        assert_eq!(
+            settings.texts("nozzle_temperature").unwrap(),
+            ["220", "250", "0"]
+        );
+        assert_eq!(own["nozzle_temperature"], "220,0,0");
+        assert_eq!(own.len(), 1);
     }
 }

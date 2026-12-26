@@ -24,9 +24,8 @@
 //!   no two objects' supports are looked at. So an object on a raft counts as
 //!   if it stood on the bed for its neighbour's raft and supports. Rafts whose
 //!   edges alone run into one another pass, there as here.
-//! - It checks a tower by its brim, and a rib wall's outline, so a part that
-//!   stands inside one and touches neither passes. Here every line the tower
-//!   lays counts.
+//! - A part whose first layer stands on the brim of a Bambu tower of plain
+//!   rectangles passes there. Here every line the tower lays counts.
 //! - It leaves plates with a variable layer height unchecked, for a tower
 //!   once taken to have layers of one height; the tower's are its own here.
 

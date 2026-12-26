@@ -239,6 +239,11 @@ pub struct Settings {
     /// `speed_override_backup`, `speed_override_restore`, which the
     /// reference writes only on rack printers).
     pub speed_backup: bool,
+    /// Marlin G-code: each change sets the speed override to 100%
+    /// (`M220 S100`; WipeTower.cpp `speed_override`). Elsewhere nothing
+    /// takes up again what was set on the printer's screen, so it is left
+    /// alone.
+    pub speed_reset: bool,
     /// Each extruder's nozzle diameter (`nozzle_diameter`), and its
     /// physical extruder, the one a temperature line names
     /// (`physical_extruder_map`).
@@ -784,6 +789,10 @@ impl Settings {
                 None => 1.0,
             },
         };
+        let marlin = matches!(
+            config.text("gcode_flavor").unwrap_or("marlin"),
+            "marlin" | "marlin2"
+        );
         let mut settings = Self {
             x: placed("wipe_tower_x", 15.0)? as f32,
             y: placed("wipe_tower_y", 220.0)? as f32,
@@ -839,13 +848,11 @@ impl Settings {
                 .min(first_of("machine_max_speed_y", 500.0)?) as f32
                 * 60.0,
             cooling_rates: (0..extruders).map(cooling_rate).collect(),
+            speed_reset: marlin,
             speed_backup: list("extruder_max_nozzle_count")?
                 .iter()
                 .any(|count| count.is_some_and(|count| count > 1.0))
-                && matches!(
-                    config.text("gcode_flavor").unwrap_or("marlin"),
-                    "marlin" | "marlin2"
-                ),
+                && marlin,
             nozzle_diameters,
             physical_extruders,
             shared_bed,
