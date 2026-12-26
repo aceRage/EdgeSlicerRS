@@ -36,6 +36,15 @@
 //! only the file's name (`file_name`). A project's text is matched to a
 //! font here by that descriptor's PostScript name, then the face name
 //! with its weight and style, then the file's name.
+//!
+//! A file with several fonts (a collection, `.ttc`). The reference finds
+//! the file by the descriptor and then draws with the font of it that
+//! `collection` numbers, the first without one, whatever face the
+//! descriptor names (`WxFontUtils::create_font_file`, Emboss.cpp's
+//! `font_index`); there the person picks the number by hand
+//! ("Collection"). Here a face is picked by its name, and its number is
+//! written with it, so that the reference draws the same face; and a text
+//! read is drawn with the font its number names, as it was made.
 
 use std::{
     collections::HashMap,
@@ -319,8 +328,32 @@ fn descriptor_postscript(descriptor: &str) -> Option<String> {
 
 impl FontList {
     /// The font a project's text was written with, when it is here
-    /// (`get_installed_face_name`, `load_wxFont`).
+    /// (`get_installed_face_name`, `load_wxFont`): the file by its
+    /// descriptor, then the font of it the text's `collection` numbers.
     fn find(&self, config: &TextConfiguration) -> Option<usize> {
+        let at = self.find_described(config)?;
+        let index = config.collection.unwrap_or(0);
+        let path = &self.faces[at].path;
+        let numbered =
+            (self.faces.iter()).position(|face| face.index == index && face.path == *path);
+        // A number the file has no font for, or one that is not listed:
+        // the font the descriptor names.
+        Some(numbered.unwrap_or(at))
+    }
+
+    /// The numbers that tell the faces' files apart, for each face.
+    fn files(&self) -> Vec<usize> {
+        let mut seen: HashMap<&Path, usize> = HashMap::new();
+        (self.faces.iter())
+            .map(|face| {
+                let next = seen.len();
+                *seen.entry(&face.path).or_insert(next)
+            })
+            .collect()
+    }
+
+    /// The face a project's text describes.
+    fn find_described(&self, config: &TextConfiguration) -> Option<usize> {
         if config.descriptor_type == edge_engine::DescriptorType::Mac
             && let Some(postscript) = descriptor_postscript(&config.font_descriptor)
             && let Some(at) = self
@@ -427,7 +460,8 @@ fn configuration(
         _ => edge_engine::VerticalAlign::Center,
     };
     config.per_glyph = style.get("per_glyph").and_then(Value::as_bool) == Some(true);
-    config.collection = None;
+    // The first is written as none (`draw_advanced`).
+    config.collection = (face.index > 0).then_some(face.index);
     config.face_name = Some(face.info.family.clone());
     config.style = face.info.italic.then(|| "italic".to_owned());
     config.weight = wx_weight(face.info.weight).map(str::to_owned);
@@ -619,6 +653,7 @@ impl Session {
     /// fonts were left out.
     fn text_fonts(&self) -> Result<Value, String> {
         let list = self.font_list();
+        let files = list.files();
         let mut families: Vec<Value> = Vec::new();
         let mut current: Option<(String, bool)> = None;
         for (at, face) in list.faces.iter().enumerate() {
@@ -635,6 +670,9 @@ impl Session {
             {
                 faces.push(json!({
                     "id": at,
+                    "file": files[at],
+                    "number": face.index,
+                    "full": face.info.full,
                     "style": face.info.style,
                     "weight": face.info.weight,
                     "italic": face.info.italic,
@@ -852,6 +890,21 @@ impl Session {
                 let use_surface =
                     use_surface && !model.is_only_printed_part(object, part).map_err(fail)?;
                 let mut frame = model.emboss_frame(object, part).map_err(fail)?;
+                // "Mirror", about the text's own middle: what the
+                // reference's `GLGizmoEmboss::do_mirror` is for, which
+                // nothing there calls (its part menu mirrors the solid as
+                // it is, also here).
+                let flip = match text(args, "mirror") {
+                    Some("x") => Some([-1.0, 1.0]),
+                    Some("y") => Some([1.0, -1.0]),
+                    Some(other) => return Err(format!("there is no mirroring {other}")),
+                    None => None,
+                };
+                if let Some([x, y]) = flip {
+                    let mut mirror = Transform::IDENTITY;
+                    (mirror.rows[0][0], mirror.rows[1][1]) = (x, y);
+                    frame = mirror.then(&frame);
+                }
                 // "Rotation" and "From surface": the part turned about and
                 // moved along its own Z (`do_local_z_rotate`,
                 // `do_local_z_move`).
@@ -929,7 +982,12 @@ impl Session {
                 model
                     .set_emboss(bed.as_ref(), object, part, text, Some(frame), kind)
                     .map_err(fail)?;
-                ("Emboss attribute change", Some(part), None)
+                let name = if flip.is_some() {
+                    "Set Mirror"
+                } else {
+                    "Emboss attribute change"
+                };
+                (name, Some(part), None)
             }
             other => return Err(format!("there is no text edit {other}")),
         };

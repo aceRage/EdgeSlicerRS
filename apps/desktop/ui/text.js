@@ -394,6 +394,24 @@
       this.changed(true);
     },
 
+    // "Mirror" about the text's middle, along its own X or Y. The panel's
+    // turn is read again, as a mirrored text is turned the other way.
+    async mirror(axis) {
+      const o = this.open;
+      if (!o || o.unknown !== null || o.notYet) return;
+      // Its own step of the history.
+      o.merge = false;
+      await this.flush({ mirror: axis });
+      if (this.open === o && !o.error) this.reread();
+    },
+
+    // The fonts of the file the chosen one is of, by their numbers.
+    collection() {
+      const face = this.face();
+      if (!face) return [];
+      return [...this.faces.values()].filter((each) => each.file === face.file).sort((a, b) => a.number - b.number);
+    },
+
     // "Set text to face camera" (`face_selected_volume_to_camera`).
     faceCamera() {
       const camera = this.stage.camera;
@@ -520,6 +538,29 @@
       const away = s.distance ?? 0;
       advanced.append(this.slider(s, 'distance', t('From surface'), [-2 * depth, 2 * depth], 0.01, 'mm', t('Distance of the center of the text to the model surface.'), locked || o.onlyPart || s.use_surface, away));
       advanced.append(this.slider(s, 'angle', t('Rotation'), LIMITS.angle, 0.01, '°', t('Rotate text Clock-wise.'), locked));
+      // "Mirror", the SVG tool's.
+      const flip = (axis, label, path) => {
+        const button = el('button', { type: 'button', className: 'icon tool', title: label, disabled: locked || Boolean(o.notYet) });
+        button.setAttribute('aria-label', label);
+        button.append(icon(path));
+        button.addEventListener('click', () => this.mirror(axis));
+        return button;
+      };
+      advanced.append(this.row(t('Mirror'), [
+        flip('x', t('Mirror vertically'), 'M8,1.5v13M6,4v8h-4.5ZM10,4v8h4.5Z'),
+        flip('y', t('Mirror horizontally'), 'M1.5,8h13M4,6h8v-4.5ZM4,10h8v4.5Z'),
+      ]));
+      // "Collection": the fonts of a file that holds several, each by its
+      // number there, as the reference lists them, and its name.
+      const collection = this.collection();
+      if (collection.length > 1) {
+        const pick = el('select', { className: 'text-face wide', disabled: locked, title: t('Select from True Type Collection.') });
+        pick.setAttribute('aria-label', t('Collection'));
+        for (const each of collection) pick.append(new Option(`${each.number} · ${each.full || each.style}`, String(each.id)));
+        pick.value = String(face.id);
+        pick.addEventListener('change', () => this.chooseFace(Number(pick.value)));
+        advanced.append(this.row(t('Collection'), [pick]));
+      }
       // "Keep up" (the lock) and "Set text to face camera".
       const keep = el('input', { type: 'checkbox', checked: this.keepUp !== false, disabled: locked || o.onlyPart });
       keep.addEventListener('change', () => { this.keepUp = keep.checked; });

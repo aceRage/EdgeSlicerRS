@@ -361,3 +361,127 @@ fn a_text_turns_as_asked_on_a_scaled_and_mirrored_copy() {
         assert!((angle - wanted).abs() < 1e-3, "{angle} for {wanted}");
     }
 }
+
+/// Two fonts put into one file, as a collection is made: a head with where
+/// each starts, then the fonts, their tables' places counted from the
+/// file's start.
+fn collection_of(fonts: [Vec<u8>; 2]) -> Vec<u8> {
+    let mut out = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
+    let first = 20u32;
+    let second = first + (fonts[0].len() as u32).next_multiple_of(4);
+    for start in [first, second] {
+        out.extend(start.to_be_bytes());
+    }
+    for (mut font, start) in fonts.into_iter().zip([first, second]) {
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        for at in 0..tables {
+            let place = 12 + 16 * at + 8;
+            let was = u32::from_be_bytes(font[place..place + 4].try_into().unwrap());
+            font[place..place + 4].copy_from_slice(&(was + start).to_be_bytes());
+        }
+        out.resize(start as usize, 0);
+        out.extend(font);
+    }
+    out
+}
+
+#[test]
+fn a_font_of_a_collection_is_written_and_found_by_its_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |name: &str| std::fs::read(reference(&format!("resources/fonts/{name}"))).unwrap();
+    let both = collection_of([
+        read("NanumGothic-Regular.ttf"),
+        read("NanumGothic-Bold.ttf"),
+    ]);
+    std::fs::write(dir.path().join("Both.ttc"), both).unwrap();
+    let list = find_fonts(&[dir.path().to_owned()], None);
+    let numbers: Vec<u32> = list.faces.iter().map(|face| face.index).collect();
+    assert_eq!(numbers, [0, 1], "{:?}", list.skipped);
+    assert_eq!(list.files(), [0, 0]);
+
+    let page = style(&json!(0), "Hello");
+    let regular = configuration(&page, &list.faces[0], None).unwrap();
+    assert_eq!(regular.collection, None);
+    let bold = configuration(&page, &list.faces[1], Some(&regular)).unwrap();
+    assert_eq!(bold.collection, Some(1));
+    assert_eq!(list.find(&regular), Some(0));
+    assert_eq!(list.find(&bold), Some(1));
+    // Back to the first, the number goes.
+    let again = configuration(&page, &list.faces[0], Some(&bold)).unwrap();
+    assert_eq!(again.collection, None);
+
+    // As the reference writes one: the face by its name, the number by
+    // hand. The number says what the text was drawn with.
+    let mut named = regular.clone();
+    named.descriptor_type = edge_engine::DescriptorType::Mac;
+    named.font_descriptor = mac_descriptor(&list.faces[1].info.postscript, 10.0);
+    assert_eq!(list.find(&named), Some(0));
+    named.collection = Some(1);
+    assert_eq!(list.find(&named), Some(1));
+    // A number the file has no font for: the face named.
+    named.collection = Some(7);
+    assert_eq!(list.find(&named), Some(1));
+}
+
+#[test]
+fn a_text_is_mirrored_about_its_middle_and_stays_a_text() {
+    let session = session();
+    ask(&session, "project_open", json!({ "path": reference(BARE) }));
+    let scene = ask(&session, "scene", json!({}));
+    let object = scene["objects"][0]["id"].clone();
+    let copy = scene["placings"][0]["id"].clone();
+    let reach = &scene["placings"][0]["box"];
+    let middle = |i: usize| (reach[0][i].as_f64().unwrap() + reach[1][i].as_f64().unwrap()) / 2.0;
+    let added = ask(
+        &session,
+        "text_edit",
+        json!({
+            "op": "add", "object": object, "copy": copy, "kind": "part",
+            "origin": [middle(0), -500.0, middle(2)], "direction": [0.0, 1.0, 0.0],
+            "style": style(&json!(0), "Hello"),
+        }),
+    );
+    let part = added["part"].as_u64().unwrap();
+    let placed = || {
+        let state = lock(&session.state);
+        let model = &state.projects[0].file.as_ref().unwrap().model;
+        model.emboss_frame(object.as_u64().unwrap(), part).unwrap()
+    };
+    let was = placed();
+    for (axis, row) in [("x", 0), ("y", 1)] {
+        let before = placed();
+        let set = ask(
+            &session,
+            "text_edit",
+            json!({ "op": "set", "object": object, "part": part, "copy": copy, "kind": "part",
+                "style": style(&json!(0), "Hello"), "mirror": axis }),
+        );
+        assert_eq!(set["done"], "Set Mirror");
+        let after = placed();
+        assert!((after.determinant() + before.determinant()).abs() < 1e-9);
+        for i in 0..4 {
+            for k in 0..3 {
+                let sign = if i == row { -1.0 } else { 1.0 };
+                assert!((after.rows[i][k] - sign * before.rows[i][k]).abs() < 1e-9);
+            }
+        }
+        // Its text can be changed as before, where it stands.
+        ask(
+            &session,
+            "text_edit",
+            json!({ "op": "set", "object": object, "part": part, "copy": copy, "kind": "part",
+                "style": style(&json!(0), "Hallo") }),
+        );
+        assert_eq!(placed().rows, after.rows);
+    }
+    // Both ways is half a turn.
+    assert!((placed().determinant() - was.determinant()).abs() < 1e-9);
+    let error = session
+        .call(
+            "text_edit",
+            &json!({ "op": "set", "object": object, "part": part, "copy": copy, "kind": "part",
+                "style": style(&json!(0), "Hello"), "mirror": "z" }),
+        )
+        .unwrap_err();
+    assert!(error.contains("mirroring z"), "{error}");
+}
