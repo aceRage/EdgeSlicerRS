@@ -1048,6 +1048,14 @@ impl Session {
                                 Ok(outcome) => {
                                     brought = outcome.changes;
                                     declines = outcome.declined;
+                                    // With the advanced settings hidden the
+                                    // style is out of sight: another type
+                                    // starts with its own (Tab.cpp
+                                    // `on_value_change`, `comSimple`).
+                                    if name == "support_type" && args["simple"] == json!(true) {
+                                        let style = ("support_style".into(), "default".into());
+                                        brought.extend([style]);
+                                    }
                                 }
                                 Err(question) => {
                                     return Ok(json!({ "question": question.json(name) }));

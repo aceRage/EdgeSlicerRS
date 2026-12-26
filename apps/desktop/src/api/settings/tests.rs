@@ -553,6 +553,36 @@ fn options_are_shown_and_greyed_by_the_references_rules() {
     }
 }
 
+/// With the advanced settings hidden, another type of support starts with
+/// its own style; shown, the style that suits it stays.
+#[test]
+fn another_support_type_starts_with_its_own_style_in_simple_mode() {
+    for (simple, style) in [(true, "default"), (false, "tree_slim")] {
+        let session = Arc::new(Session::new(None));
+        on_presets(&session);
+        let set = |key: &str, value: Value| {
+            let args = json!({ "key": key, "value": value, "simple": simple });
+            ask(&session, "process_set", args)
+        };
+        set("enable_support", json!(true));
+        set("support_type", json!("tree(auto)"));
+        set("support_style", json!("tree_slim"));
+        let answer = set("support_type", json!("tree(manual)"));
+        // What is set, else the preset's.
+        let shown = |key: &str| {
+            let set = &answer["set"][key];
+            (if set.is_null() {
+                &answer["values"][key]
+            } else {
+                set
+            })
+            .clone()
+        };
+        assert_eq!(shown("support_type"), "tree(manual)");
+        assert_eq!(shown("support_style"), style, "simple: {simple}");
+    }
+}
+
 #[test]
 fn what_was_set_stays_through_a_change_of_preset_and_of_printer() {
     let session = Arc::new(Session::new(None));
