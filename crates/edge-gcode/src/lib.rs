@@ -7268,11 +7268,12 @@ impl Writer<'_> {
             // append` hands the lines of a collection that `can_sort` on
             // one by one, and `extrude_infill` chains them all together).
             // Lines laid in turn stay together, gap lines among them
-            // too (`insert_gap_fill`).
+            // too (`insert_gap_fill`), and a support's walls with what is
+            // in them.
             let runs: Vec<Vec<&ExtrusionPath>> = stage
                 .chunk_by(|a, b| {
                     b.in_turn
-                        && a.part == b.part
+                        && a.area() == b.area()
                         && (a.role == b.role
                             || a.part != 0 && (a.role == Role::GapFill || b.role == Role::GapFill))
                 })
@@ -7316,6 +7317,21 @@ impl Writer<'_> {
             if reversed {
                 points.reverse();
             }
+            // One that goes round begins where the nozzle is nearest and
+            // stops short of there (GCode.cpp `extrude_loop`).
+            let round = path.goes_round() && points.len() > 3;
+            let mut begun = None;
+            if round {
+                points.pop();
+                let from = self.state.position.unwrap_or(points[0]);
+                let (edge, start) = seam::project(&points, from);
+                points = seam::open_at(&points, edge, start);
+                seam::clip_end(&mut points, self.settings.seam_gap);
+                if points.len() < 2 {
+                    continue;
+                }
+                begun = Some(start);
+            }
             // By the way the move takes, where it is routed
             // (GCode.cpp `travel_to` asks `needs_retraction`
             // again of the travel it planned).
@@ -7350,16 +7366,22 @@ impl Writer<'_> {
                     if reversed {
                         fitted.reverse();
                     }
-                    self.path_parts(
-                        &fitted.points,
-                        Some(&fitted.parts),
-                        path.role,
-                        &path.flow,
-                        sheltered,
-                        false,
-                    )?;
+                    if let Some(start) = begun {
+                        fitted.start_at(start);
+                        fitted.clip_end(arc::tolerance(self.settings.seam_gap));
+                    }
+                    if fitted.points.len() >= 2 {
+                        self.path_parts(
+                            &fitted.points,
+                            Some(&fitted.parts),
+                            path.role,
+                            &path.flow,
+                            sheltered,
+                            round,
+                        )?;
+                    }
                 }
-                None => self.path(&points, path.role, &path.flow, sheltered, false)?,
+                None => self.path(&points, path.role, &path.flow, sheltered, round)?,
             }
             self.state.short_lines = false;
             self.state.waves = false;
@@ -10837,7 +10859,10 @@ fn run_ends(run: &[&ExtrusionPath]) -> [Point2; 2] {
 /// ironing is `no_sort`, Fill.cpp `make_ironing`).
 fn run_reversible(run: &[&ExtrusionPath]) -> bool {
     let [path] = run else { return false };
-    if matches!(path.role, Role::Ironing | Role::SupportIroning) || path.keeps_way() {
+    if matches!(path.role, Role::Ironing | Role::SupportIroning)
+        || path.keeps_way()
+        || path.goes_round()
+    {
         return false;
     }
     let [head, tail] = run_ends(run);

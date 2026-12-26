@@ -51,11 +51,13 @@ fn the_dialog_is_described_with_the_references_defaults() {
     assert_eq!(values["preview_default_view_type"], "auto");
     assert_eq!(values["camera_orbit_mult"], "1.0");
     // Every word the page puts through `t` is a message id of the
-    // reference's catalog, or listed as newer than it (wording.txt).
+    // reference's catalog, or listed as newer than it or as this app's
+    // own (wording.txt).
     let ids = crate::api::i18n::tests::message_ids();
-    let (newer, _) = crate::api::i18n::tests::listed();
-    let known =
-        |text: &str| text.is_empty() || ids.contains(text) || newer.iter().any(|one| one == text);
+    let (newer, own) = crate::api::i18n::tests::listed();
+    let known = |text: &str| {
+        text.is_empty() || ids.contains(text) || newer.iter().chain(&own).any(|one| one == text)
+    };
     let mut unknown = Vec::new();
     for page in prefs["pages"].as_array().unwrap() {
         let mut words = vec![page["title"].as_str().unwrap()];

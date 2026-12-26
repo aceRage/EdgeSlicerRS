@@ -8,6 +8,7 @@
 //! and everything about a plate except which instances are on it.
 
 mod airbrush;
+mod amf;
 mod bambu;
 mod custom_gcode;
 mod height_pattern;
@@ -43,6 +44,7 @@ use edge_config::Settings;
 use edge_mesh::{Mesh, SlicingMesh, Transform};
 use rayon::prelude::*;
 
+pub use amf::{Amf, AmfError, load as load_amf};
 pub use bambu::write_bambu;
 pub use custom_gcode::{CustomGcode, CustomItem, CustomKind, CustomMode};
 pub use height_pattern::{Band, Gap, GapUse, HeightPattern};
@@ -979,6 +981,18 @@ impl Project {
                     .any(|part| part.kind == PartKind::Normal && !part.mesh.triangles.is_empty())
             })
             .map(|(object, instance)| placement::placement(object, instance).shift)
+            .collect()
+    }
+
+    /// How far each of those instances reaches across the bed, in coordinate
+    /// units, cut off as the middles are (`PrintObject::size`).
+    pub fn instance_sizes(&self, plate: Option<usize>) -> Vec<[i64; 2]> {
+        self.printable(plate)
+            .filter(|(object, _)| {
+                (object.parts.iter())
+                    .any(|part| part.kind == PartKind::Normal && !part.mesh.triangles.is_empty())
+            })
+            .map(|(object, instance)| placement(object, instance).size)
             .collect()
     }
 

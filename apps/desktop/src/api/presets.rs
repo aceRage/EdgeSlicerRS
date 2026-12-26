@@ -357,7 +357,11 @@ impl Session {
         };
         parent.is_some_and(|parent| match kind {
             Kind::Process => shelf.processes_for(&base).contains(&parent.as_str()),
-            _ => shelf.filaments_for(&base).contains(&parent.as_str()),
+            _ => {
+                shelf.filaments_for(&base).contains(&parent.as_str())
+                    || (shelf.is_shared(&parent)
+                        && shelf.shared_filaments_for(&base).contains(&parent.as_str()))
+            }
         })
     }
 
@@ -382,6 +386,36 @@ impl Session {
                 .map(|preset| preset.name.clone())
                 .collect()
         };
+        let user_filaments = mine(Kind::Filament);
+        let filaments: Vec<String> = match &shown {
+            // With nothing ticked yet every one is shown; for a printer its
+            // vendor has none for, those of the shared library's hundreds
+            // it usually prints with, and for one of the person's own with
+            // filaments made for it, those alone.
+            None if !shelf.has_filaments_for(&base) => {
+                let theirs = shelf.machines().contains(&base);
+                match theirs || user_filaments.is_empty() {
+                    true => self.usual_filaments(shelf, shelf.vendor(), &base),
+                    false => Vec::new(),
+                }
+            }
+            None => (shelf.filaments_for(&base).into_iter())
+                .map(str::to_owned)
+                .collect(),
+            Some(shown) => {
+                let mut on = shelf.filaments_for(&base);
+                // The library's go with any printer, once ticked for one.
+                if shown.iter().any(|name| shelf.is_shared(name)) {
+                    for name in shelf.shared_filaments_for(&base) {
+                        if !on.contains(&name) {
+                            on.push(name);
+                        }
+                    }
+                }
+                on.retain(|name| shown.contains(*name));
+                on.into_iter().map(str::to_owned).collect()
+            }
+        };
         Offered {
             // A vendor's process hidden in the Process manager is not
             // offered, unless an open project is on it (Preset.cpp
@@ -392,14 +426,9 @@ impl Session {
                 .filter(|name| !hidden.contains(*name))
                 .map(str::to_owned)
                 .collect(),
-            filaments: shelf
-                .filaments_for(&base)
-                .into_iter()
-                .filter(|name| shown.as_ref().is_none_or(|shown| shown.contains(*name)))
-                .map(str::to_owned)
-                .collect(),
+            filaments,
             user_processes: mine(Kind::Process),
-            user_filaments: mine(Kind::Filament),
+            user_filaments,
             inside_processes: Vec::new(),
             inside_filaments: Vec::new(),
         }

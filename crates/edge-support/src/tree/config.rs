@@ -13,11 +13,15 @@ pub(crate) const EPSILON: f64 = 1e-4;
 /// `SCALED_EPSILON`.
 pub(crate) const SCALED_EPSILON: Coord = 100;
 
+/// `scaled<coord_t>`: what is over a whole unit is dropped.
+fn whole(mm: f64) -> Coord {
+    (mm / 0.000_001) as Coord
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TreeConfig {
-    /// Width of a support line, and of a roof's.
+    /// Width of a support line.
     pub line_width: Coord,
-    pub roof_line_width: Coord,
     pub layer_height: Coord,
     /// A branch's radius once it has left its tip, and the tip's.
     pub branch_radius: Coord,
@@ -52,50 +56,59 @@ pub(crate) struct TreeConfig {
     pub roof_line_distance: Coord,
     /// Smallest roof worth printing, in scaled units squared.
     pub minimum_roof_area: f64,
-    /// `support_line_width` as a spacing, and the roof's.
-    pub line_spacing: Coord,
     /// The body is filled with honeycomb, on whose lines tips are set too.
     pub honeycomb: bool,
-    pub roof_line_spacing: Coord,
+    /// The body is filled with plain straight lines: it is solid, or its
+    /// branches have walls of their own (SupportParameters.hpp
+    /// `base_fill_pattern`).
+    pub swept: bool,
+    /// The gap between a roof's lines, in mm.
+    pub roof_gap: f64,
+    /// `Flow::spacing` as the reference's floats have it, in mm.
+    pub spacing_mm: f64,
 }
 
 impl TreeConfig {
     pub fn new(job: &Job<'_>) -> Result<Self, SupportError> {
         let s = job.settings;
         let flow = s.flow(job.layer_height, false)?;
-        let layer_height = scaled(job.layer_height);
-        let line_width = scaled(flow.width);
+        let layer_height = whole(job.layer_height);
+        let line_width = flow.scaled_width();
         let external_perimeter_width = s.wall_width(job.layer_height)?;
         let top_gap = s.top_z_distance.max(0.0);
         let bottom_gap = s.bottom_z_distance.max(0.0);
         // Slicing.cpp: a gap of zero under an interface is a soluble one.
         let zero_top = top_gap == 0.0 && s.interface_top_layers > 0;
-        let mut xy_distance = scaled(s.xy_distance);
+        let mut xy_distance = whole(s.xy_distance);
         if s.top_z_overrides_xy {
-            xy_distance = xy_distance.min(scaled(top_gap).max(scaled(0.2)));
+            // The gap over it as it is left, in whole layers (Slicing.cpp,
+            // `gap_support_object`).
+            let left = whole(job.gap_above as f64 * job.layer_height);
+            xy_distance = xy_distance.min(left.max(whole(0.2)));
         }
-        let xy_overhang = xy_distance.min(scaled(0.5 * external_perimeter_width));
+        let xy_overhang = xy_distance.min(whole(0.5 * f64::from(external_perimeter_width as f32)));
         let mut xy_min_distance = xy_distance.min(xy_overhang);
         if zero_top {
             // TreeSupportSettings: with no gap above, the smaller
             // distance has to be a little more than nothing.
-            xy_min_distance = xy_min_distance.max(scaled(0.1));
+            xy_min_distance = xy_min_distance.max(whole(0.1));
             xy_distance = xy_distance.max(xy_min_distance);
         }
-        let clamp_angle = |degrees: f64, most: f64| (degrees.to_radians()).clamp(0.0, most);
+        let clamp_angle =
+            |degrees: f64, most: f64| (degrees * std::f64::consts::PI / 180.0).clamp(0.0, most);
         let angle = clamp_angle(s.tree_branch_angle, 0.5 * std::f64::consts::PI - EPSILON);
         let angle_slow = clamp_angle(s.tree_angle_slow, angle - EPSILON);
         let diameter_angle = clamp_angle(
             s.tree_branch_diameter_angle,
             0.5 * std::f64::consts::PI - EPSILON,
         );
-        let branch_diameter = scaled(s.tree_branch_diameter);
+        let branch_diameter = whole(s.tree_branch_diameter);
         let branch_radius = branch_diameter / 2;
-        let min_radius = scaled(s.tree_tip_diameter).clamp(0, branch_diameter) / 2;
+        let min_radius = whole(s.tree_tip_diameter).clamp(0, branch_diameter) / 2;
         let tip_layers = ((branch_radius - min_radius) / (line_width / 3).max(1))
             .max(branch_radius / layer_height.max(1))
             .max(1) as usize;
-        let bp_radius = scaled(7.5) / 2;
+        let bp_radius = whole(7.5) / 2;
         let bp_radius_increase_per_layer =
             (0.7_f64.tan() * layer_height as f64).min(0.5 * line_width as f64);
         let increase_radius_until_radius = branch_diameter / 2;
@@ -104,12 +117,11 @@ impl TreeConfig {
         } else {
             0
         };
-        let layers_in = |gap: f64| (scaled(gap) as f64 / layer_height as f64).round() as usize;
+        let layers_in = |gap: f64| (whole(gap) as f64 / layer_height as f64).round() as usize;
         let nozzle = s.nozzle_diameter;
-        let roof_line_width = line_width;
+        let spacing_mm = f64::from(flow.float_spacing());
         Ok(Self {
             line_width,
-            roof_line_width,
             layer_height,
             branch_radius,
             min_radius,
@@ -117,8 +129,8 @@ impl TreeConfig {
             max_move_slow: (angle_slow.tan() * layer_height as f64) as Coord,
             tip_layers,
             branch_radius_increase_per_layer: diameter_angle.tan() * layer_height as f64,
-            max_to_model_radius_increase: scaled(1.0) / 2,
-            min_dtt_to_model: round_up_divide(scaled(1.0), layer_height) as usize,
+            max_to_model_radius_increase: whole(1.0) / 2,
+            min_dtt_to_model: round_up_divide(whole(1.0), layer_height) as usize,
             increase_radius_until_radius,
             increase_radius_until_layer,
             rests_on_model: !s.on_build_plate_only,
@@ -129,17 +141,18 @@ impl TreeConfig {
                 / bp_radius_increase_per_layer) as i64,
             z_distance_top_layers: if zero_top { 0 } else { layers_in(top_gap) },
             z_distance_bottom_layers: layers_in(bottom_gap),
-            resolution: scaled(s.resolution.max(0.0)),
-            min_feature_size: scaled(s.min_feature_size.resolve(nozzle).max(0.0)),
-            branch_distance: scaled(s.tree_branch_distance.max(0.0)),
+            resolution: whole(s.resolution.max(0.0)),
+            min_feature_size: whole(s.min_feature_size.resolve(nozzle).max(0.0)),
+            branch_distance: whole(s.tree_branch_distance.max(0.0)),
             top_rate: (s.tree_top_rate * 100.0).max(1.0),
             roof_layers: s.interface_top_layers,
             floor_layers: s.interface_bottom_layers,
-            roof_line_distance: scaled(s.top_gap()) + roof_line_width,
-            minimum_roof_area: (scaled(1.0) as f64).powi(2),
-            line_spacing: flow.scaled_spacing(),
+            roof_line_distance: whole(s.top_gap()) + line_width,
+            minimum_roof_area: (whole(1.0) as f64).powi(2),
             honeycomb: s.base_pattern == crate::settings::Pattern::Honeycomb,
-            roof_line_spacing: flow.scaled_spacing(),
+            swept: s.tree_wall_count > 0 || spacing_mm / (s.base_spacing + spacing_mm) > 0.95,
+            roof_gap: s.top_gap(),
+            spacing_mm,
         })
     }
 
@@ -210,6 +223,31 @@ mod tests {
     use crate::SupportSettings;
     use edge_geom::unscaled;
 
+    /// `support_xy_distance`: no more than the gap over it, in whole layers.
+    #[test]
+    fn the_gap_beside_a_branch_goes_by_the_one_left_over_it() {
+        let settings = SupportSettings {
+            xy_distance: 0.5,
+            top_z_distance: 0.2,
+            top_z_overrides_xy: true,
+            ..SupportSettings::default()
+        };
+        let job = Job {
+            slices: &[],
+            first_layer_height: 0.2,
+            layer_height: 0.28,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            bed: None,
+            annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
+            nozzles: None,
+        };
+        let config = TreeConfig::new(&job).unwrap();
+        assert_eq!(config.xy_distance, scaled(0.28));
+    }
+
     #[test]
     fn a_branch_grows_as_the_reference_has_it() {
         let settings = SupportSettings {
@@ -233,6 +271,9 @@ mod tests {
         assert_eq!(config.tip_layers, 5);
         assert_eq!(config.increase_radius_until_layer, 5);
         assert_eq!(config.min_dtt_to_model, 5);
+        // A width is a float there, and what is over a whole unit dropped.
+        assert_eq!(config.line_width, 419_999);
+        assert_eq!(config.connect_length(), 1_779_997);
         assert_eq!(
             config.max_move_slow,
             (25f64.to_radians().tan() * 2e5) as Coord

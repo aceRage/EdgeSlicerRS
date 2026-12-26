@@ -4,15 +4,22 @@
 //! object's box; and where that middle stands on the bed, in whole
 //! coordinate units ([`edge_mesh::slicing`]).
 
-use edge_mesh::{Mesh, SlicingMesh, Transform, slicing::centred};
+use std::collections::HashMap;
 
-use crate::{Instance, Object, PartKind, new_scale};
+use edge_mesh::slicing::{about, centred};
+use edge_mesh::{Mesh, SlicingMesh, Transform};
+
+use crate::paint::{Facet, split_at_neighbours};
+use crate::{Instance, Object, PartKind, SeamPaint, new_scale};
 
 /// One copy of an object as the reference places it for cutting.
 pub struct Placement {
     /// Where the middle of the object's box stands for this copy, in
     /// coordinate units from the project's origin (`PrintInstance::shift`).
     pub shift: [i64; 2],
+    /// How far that box reaches across the bed, in coordinate units
+    /// (`PrintObject::size`).
+    pub size: [i64; 2],
     /// For each of the object's parts, in its order: the part's mesh
     /// about the middle of its own box, and its map from there to the
     /// object's frame of cutting (`trafo_centered() * volume matrix`).
@@ -43,6 +50,52 @@ impl Placement {
             if part.kind == kind {
                 cut.append(local, to_object);
             }
+        }
+        (!cut.mesh.triangles.is_empty()).then_some(cut)
+    }
+
+    /// What `object`'s printed parts have painted as `kind` for supports,
+    /// moved for cutting with them; none where nothing is. Its corners are
+    /// numbered as the reference numbers them, the part's own first and as
+    /// they are in the part (TriangleSelector.cpp `get_facets_strict`): an
+    /// edge is cut from the end with the higher number.
+    pub fn cut_support_paint(&self, object: &Object, kind: SeamPaint) -> Option<SlicingMesh> {
+        let mut cut = SlicingMesh::at(self.shift);
+        for (part, (local, to_object)) in object.parts.iter().zip(&self.parts) {
+            if part.kind != PartKind::Normal {
+                continue;
+            }
+            let painted: Vec<Facet> = (part.support_paint().into_iter())
+                .filter(|facet| facet.kind == kind)
+                .map(|facet| Facet {
+                    corners: facet.corners,
+                    filament: 0,
+                })
+                .collect();
+            if painted.is_empty() {
+                continue;
+            }
+            let (_, middle) = centred(&part.mesh);
+            let bits = |corner: [f32; 3]| corner.map(|c| (c + 0.0).to_bits());
+            let mut numbers: HashMap<[u32; 3], usize> = HashMap::new();
+            for (at, corner) in local.vertices.iter().enumerate() {
+                numbers.entry(bits(*corner)).or_insert(at);
+            }
+            let mut mesh = Mesh {
+                vertices: local.vertices.clone(),
+                triangles: Vec::new(),
+            };
+            for facet in split_at_neighbours(painted) {
+                mesh.triangles.push(facet.corners.map(|corner| {
+                    let corner = about(corner, middle);
+                    let at = *numbers.entry(bits(corner)).or_insert_with(|| {
+                        mesh.vertices.push(corner);
+                        mesh.vertices.len() - 1
+                    });
+                    u32::try_from(at).expect("mesh exceeds u32 vertex indices")
+                }));
+            }
+            cut.append(&mesh, to_object);
         }
         (!cut.mesh.triangles.is_empty()).then_some(cut)
     }
@@ -210,9 +263,11 @@ pub fn placement(object: &Object, instance: &Instance) -> Placement {
             }
         }
     }
+    let mut size = [0, 0];
     let middle = if lo[0] > hi[0] {
         [0, 0]
     } else {
+        let (mut wide, mut deep) = (hi[0] - lo[0], hi[1] - lo[1]);
         let (mut x, mut y) = ((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5);
         // How far this copy is turned about Z from the first: the turn
         // that takes the first's linear map to this one's. Copies that
@@ -227,8 +282,12 @@ pub fn placement(object: &Object, instance: &Instance) -> Placement {
             if angle.abs() > 1e-4 {
                 let (sin, cos) = angle.sin_cos();
                 (x, y) = (cos * x - sin * y, sin * x + cos * y);
+                // The box round the turned box (`BoundingBoxf3::transformed`).
+                let (cos, sin) = (cos.abs(), sin.abs());
+                (wide, deep) = (cos * wide + sin * deep, sin * wide + cos * deep);
             }
         }
+        size = [new_scale(wide), new_scale(deep)];
         [new_scale(x), new_scale(y)]
     };
     // The copy's map without its offset across the bed, then the middle
@@ -251,6 +310,7 @@ pub fn placement(object: &Object, instance: &Instance) -> Placement {
             new_scale(offset[0]) + middle[0],
             new_scale(offset[1]) + middle[1],
         ],
+        size,
         parts,
     }
 }
@@ -346,5 +406,39 @@ mod tests {
         assert_eq!(placement.shift, [new_scale(middle), 55_000_000]);
         let (low, high) = across(&placement, 0);
         assert_eq!(low, -high);
+    }
+
+    /// What is painted for supports is cut as the part is: its corners are
+    /// the part's own, to the last bit and by the same numbers, and those of
+    /// a triangle painted in pieces come after them.
+    #[test]
+    fn paint_for_supports_is_cut_with_the_parts_own_corners() {
+        // A triangle painted whole, and one split in four with one painted.
+        let codes = [(1, "4".to_owned()), (3, "40003".to_owned())];
+        let block = part([0.1, 0.0, 0.0], [10.3, 7.7, 2.0], 1);
+        let mut block = object(
+            vec![block.with_paint(crate::PaintKind::Supports, &codes)],
+            [100.0, 50.0, 0.0],
+        );
+        block
+            .parts
+            .push(part([20.0, 0.0, 0.0], [30.0, 7.7, 2.0], 1));
+        let placement = placement(&block, &block.instances[0]);
+        let own = placement.cut(0).mesh;
+        let painted = placement
+            .cut_support_paint(&block, SeamPaint::Enforcer)
+            .unwrap()
+            .mesh;
+        assert_eq!(painted.vertices[..own.vertices.len()], own.vertices[..]);
+        assert_eq!(painted.triangles[0], own.triangles[1]);
+        assert_eq!(painted.triangles.len(), 2);
+        let new = (painted.triangles[1].iter())
+            .filter(|at| **at as usize >= own.vertices.len())
+            .count();
+        assert_eq!(new, 2);
+        assert!(
+            (placement.cut_support_paint(&block, SeamPaint::Blocker)).is_none(),
+            "nothing keeps supports off"
+        );
     }
 }

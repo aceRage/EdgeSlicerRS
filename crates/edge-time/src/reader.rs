@@ -27,6 +27,8 @@ pub(crate) enum Set {
     MinTravelRate(f64),
     /// What E feed rates are multiplied by (M221).
     ExtrudeFactor(f64),
+    /// The pressure advance, which no planner minds.
+    PressureAdvance(f64),
 }
 
 /// Extended commands that do not make Klipper finish the moves it has
@@ -750,6 +752,20 @@ pub(crate) fn read_pieces<P: Planner, T: AsRef<str>>(
                             }
                             Some(_) => {}
                         }
+                    }
+                }
+                // Nothing here plans by it: for the preview's view of it
+                // (`process_M900`, `process_M572`,
+                // `process_SET_PRESSURE_ADVANCE`), whichever extruder's.
+                "M900" | "M572" => {
+                    let letter = if &*command == "M900" { 'K' } else { 'S' };
+                    if let Some(value) = word(&words, letter) {
+                        planner.set(Set::PressureAdvance(value.max(0.0)));
+                    }
+                }
+                "SET_PRESSURE_ADVANCE" => {
+                    if let Some(value) = named(&words, "ADVANCE") {
+                        planner.set(Set::PressureAdvance(value.max(0.0)));
                     }
                 }
                 "SET_VELOCITY_LIMIT" => {

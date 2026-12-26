@@ -392,6 +392,11 @@ impl ExtrusionPath {
     pub const WAVES: u32 = 1 << 29;
     /// All that may be set on a part number.
     pub const PART_FLAGS: u32 = Self::LOOPED | Self::KEPT_WAY | Self::WAVES;
+    /// Set on the part number of a support line that goes once round and is
+    /// begun wherever the nozzle is nearest, short of its end by the seam gap
+    /// (the reference's `ExtrusionLoop`). By itself once the line's filament
+    /// is known, which the rest of the number says until then.
+    pub const ROUND: u32 = 1 << 27;
 
     /// Whether the path is one of the loops an area is filled with
     /// ([`Self::LOOPED`]).
@@ -408,6 +413,18 @@ impl ExtrusionPath {
     /// of its area are ordered ([`Self::KEPT_WAY`]).
     pub fn keeps_way(&self) -> bool {
         self.part & Self::KEPT_WAY != 0
+    }
+
+    /// Which area of its layer the path helps to fill ([`Self::part`]),
+    /// wherever it begins.
+    pub fn area(&self) -> u32 {
+        self.part & !Self::ROUND
+    }
+
+    /// Whether the path is a support line begun anywhere on it
+    /// ([`Self::ROUND`]).
+    pub fn goes_round(&self) -> bool {
+        self.part == Self::ROUND
     }
 
     /// Whether the path is a line of a bridge laid in waves

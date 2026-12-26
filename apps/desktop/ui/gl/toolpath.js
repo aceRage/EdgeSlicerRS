@@ -8,6 +8,7 @@
 (function (GL) {
   const M = GL.math;
   const MOVE = 32;
+  const PACE = 16;
   const KIND = { start: 0, travel: 1, line: 2, wipe: 3, retract: 4, unretract: 5, seam: 6, toolChange: 7 };
 
   // libvgcode ViewerImpl.cpp DEFAULT_EXTRUSION_ROLES_COLORS, by the
@@ -42,20 +43,29 @@
   // `update_by_mode`), with the legend's title and how many decimals it
   // shows (`render_legend`). `needs` a print read back from its G-code;
   // `paced`, one whose printer's firmware is known, so that its moves can
-  // be timed (`index.pace`); `log`, a range in even steps of the logarithm.
+  // be timed (`index.pace`); `made`, how each of them is made, which is
+  // asked for when such a view is first shown (`toolpath_paces`); `log`, a
+  // range in even steps of the logarithm.
   const VIEWS = [
     { name: 'Line Type', id: 0 },
     { name: 'Filament', id: 1 },
     { name: 'Speed', id: 2, title: 'Speed (mm/s)', decimals: 0, needs: true },
+    { name: 'Actual Speed', id: 11, title: 'Actual Speed (mm/s)', decimals: 0, needs: true, paced: true, made: true },
     { name: 'Acceleration', id: 8, title: 'Acceleration (mm/s²)', decimals: 0, needs: true, paced: true },
+    { name: 'Jerk', id: 12, title: 'Jerk (mm/s)', decimals: 1, needs: true, paced: true, made: true },
     { name: 'Layer Height', id: 3, title: 'Layer Height (mm)', decimals: 2 },
     { name: 'Line Width', id: 4, title: 'Line Width (mm)', decimals: 2 },
     { name: 'Flow', id: 5, title: 'Volumetric flow rate (mm³/s)', decimals: 2, needs: true },
+    { name: 'Actual Flow', id: 13, title: 'Actual volumetric flow rate (mm³/s)', decimals: 2, needs: true, paced: true, made: true },
     { name: 'Layer Time', id: 9, title: 'Layer Time', decimals: 1, needs: true, paced: true },
     { name: 'Layer Time (log)', id: 10, title: 'Layer Time (log)', decimals: 1, needs: true, paced: true, log: true },
     { name: 'Fan Speed', id: 6, title: 'Fan Speed (%)', decimals: 0, needs: true },
     { name: 'Temperature', id: 7, title: 'Temperature (℃)', decimals: 0, needs: true },
+    { name: 'Pressure Advance', id: 14, title: 'Pressure Advance', decimals: 3, needs: true, paced: true, made: true },
   ];
+  // The views that show the moves between lines too, and wipes, in the
+  // colour of their value (ViewerImpl.cpp `get_vertex_color`).
+  const OF_ALL_MOVES = new Set([2, 8, 11, 12]);
 
   // libvgcode ViewerImpl.cpp `round_to_bin`: two digits are enough to
   // tell values apart.
@@ -134,7 +144,7 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
       gl.bufferData(gl.ARRAY_BUFFER, Math.max(this.total * MOVE, MOVE), gl.STATIC_DRAW);
       renderer.bytes += this.total * MOVE;
-      for (let location = 1; location <= 8; location += 1) {
+      for (const location of [1, 2, 3, 4, 5, 6, 7, 8, 12]) {
         gl.enableVertexAttribArray(location);
         gl.vertexAttribDivisor(location, 1);
       }
@@ -147,6 +157,12 @@
       this.valuesDone = 0;
       this.valueBuffer = null;
       this.valueBound = -1;
+      // How each move is really made, once a view has asked for it, and
+      // how many have come.
+      this.paces = null;
+      this.pacesLoaded = 0;
+      this.paceBuffer = null;
+      this.paceBound = -1;
 
       // The marks: where each is, the height and width of the line it is
       // on, and what it is; and which move each one is.
@@ -161,7 +177,7 @@
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
       this.markBuffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.markBuffer);
-      for (let location = 2; location <= 4; location += 1) {
+      for (let location = 2; location <= 5; location += 1) {
         gl.enableVertexAttribArray(location);
         gl.vertexAttribDivisor(location, 1);
       }
@@ -194,6 +210,7 @@
         this.marks.push(
           view.getFloat32(at * MOVE, true), view.getFloat32(at * MOVE + 4, true), view.getFloat32(at * MOVE + 8, true),
           view.getUint16(at * MOVE + 16, true) / 1000, view.getUint16(at * MOVE + 18, true) / 1000, kind,
+          view.getUint32(at * MOVE + 24, true),
         );
         this.markMoves.push(at);
       }
@@ -203,6 +220,45 @@
     }
 
     get complete() { return this.loaded >= this.total; }
+    get paced() { return this.pacesLoaded >= this.total; }
+
+    // Takes a stretch of paces as `toolpath_paces` answered it.
+    appendPaces(bytes) {
+      const header = new DataView(bytes, 0, 24);
+      const magic = String.fromCharCode(...new Uint8Array(bytes, 0, 4));
+      const [from, count] = [header.getUint32(8, true), header.getUint32(12, true)];
+      if (magic !== 'EDGP' || header.getUint32(20, true) !== PACE || from !== this.pacesLoaded || from + count > this.total) {
+        throw new Error('those are not the paces of the moves');
+      }
+      const gl = this.renderer.gl;
+      if (!this.paces) {
+        this.paces = new DataView(new ArrayBuffer(this.total * PACE));
+        this.paceBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.paceBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, Math.max(this.total * PACE, 4), gl.STATIC_DRAW);
+        this.renderer.bytes += this.total * PACE;
+      }
+      const paces = new Uint8Array(bytes, 24, count * PACE);
+      new Uint8Array(this.paces.buffer).set(paces, from * PACE);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.paceBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, from * PACE, paces);
+      this.pacesLoaded = from + count;
+      this.ranges.clear();
+      return count;
+    }
+
+    // How a move is made (`pace_bytes` in api/scene.rs), speeds in mm/s.
+    pace(at) {
+      if (at >= this.pacesLoaded) return null;
+      const [paces, from] = [this.paces, at * PACE];
+      return {
+        entry: paces.getUint16(from, true) / 10,
+        cruise: paces.getUint16(from + 2, true) / 10,
+        exit: paces.getUint16(from + 4, true) / 10,
+        jerk: paces.getFloat32(from + 8, true),
+        advance: paces.getFloat32(from + 12, true),
+      };
+    }
 
     // The first move of a layer, and the one past its last.
     layerStart(layer) { return this.layers.first[Math.max(0, Math.min(layer, this.layers.first.length - 1))]; }
@@ -231,7 +287,7 @@
     // Works out and sends the values of the moves that are in, for the
     // view shown.
     sendValues(view) {
-      const of = view === 8 ? 'acceleration' : 'time';
+      const of = { 8: 'acceleration', 12: 'jerk', 14: 'advance' }[view] || 'time';
       const gl = this.renderer.gl;
       if (!this.valueBuffer) {
         this.values = new Float32Array(this.total);
@@ -244,8 +300,13 @@
       }
       if (this.valuesOf !== of) [this.valuesOf, this.valuesDone] = [of, 0];
       const from = this.valuesDone;
-      if (from >= this.loaded) return;
-      if (of === 'time') {
+      const made = of === 'jerk' || of === 'advance';
+      const until = made ? Math.min(this.loaded, this.pacesLoaded) : this.loaded;
+      if (from >= until) return;
+      if (made) {
+        const field = of === 'jerk' ? 8 : 12;
+        for (let at = from; at < until; at += 1) this.values[at] = this.paces.getFloat32(at * PACE + field, true);
+      } else if (of === 'time') {
         for (let at = from; at < this.loaded; at += 1) this.values[at] = this.layerSeconds(this.view.getUint32(at * MOVE + 24, true));
       } else {
         const runs = this.index.pace.accelerations;
@@ -257,8 +318,8 @@
         }
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, this.valueBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, from * 4, this.values, from, this.loaded - from);
-      this.valuesDone = this.loaded;
+      gl.bufferSubData(gl.ARRAY_BUFFER, from * 4, this.values, from, until - from);
+      this.valuesDone = until;
     }
 
     // A move's own numbers.
@@ -287,7 +348,7 @@
     // reference's way (ViewerImpl.cpp `update_color_ranges`,
     // ColorRange.cpp `update`): [least, greatest, count].
     range(view, hiddenFeatures, travels, wipes) {
-      const key = `${view}|${[...hiddenFeatures].sort()}|${travels}|${wipes}|${this.loaded}`;
+      const key = `${view}|${[...hiddenFeatures].sort()}|${travels}|${wipes}|${this.loaded}|${this.pacesLoaded}`;
       if (this.ranges.has(key)) return this.ranges.get(key);
       let [least, most, count] = [Infinity, -Infinity, 0];
       const add = (value) => {
@@ -299,13 +360,24 @@
       // The layers' times, whatever is shown of them. One that takes none
       // has no logarithm (the reference takes one of nothing there).
       if (view === 9 || view === 10) this.index.pace.layers.forEach((seconds) => { if (view === 9 || seconds > 0) add(Math.fround(seconds)); });
-      for (let at = 0; at < this.loaded && view < 9; at += 1) {
+      const byLayer = view === 9 || view === 10;
+      const until = byLayer ? 0 : view > 10 ? Math.min(this.loaded, this.pacesLoaded) : this.loaded;
+      const paces = this.paces;
+      for (let at = 0; at < until; at += 1) {
         const from = at * MOVE;
         const kind = records[from + 28];
         const feature = records[from + 29];
         const line = kind === KIND.line && !hiddenFeatures.has(feature);
-        if (view === 2 || view === 8) {
-          if (line || (kind === KIND.travel && travels) || (kind === KIND.wipe && wipes)) add(view === 2 ? this.view.getFloat32(from + 12, true) : this.acceleration(at));
+        if (OF_ALL_MOVES.has(view)) {
+          if (!line && !(kind === KIND.travel && travels) && !(kind === KIND.wipe && wipes)) continue;
+          if (view === 2) add(this.view.getFloat32(from + 12, true));
+          else if (view === 8) add(this.acceleration(at));
+          else if (view === 12) add(paces.getFloat32(at * PACE + 8, true));
+          else {
+            // As fast as it gets, and as it ends.
+            add(paces.getUint16(at * PACE + 2, true) / 10);
+            add(paces.getUint16(at * PACE + 4, true) / 10);
+          }
         } else if (line) {
           const height = this.view.getUint16(from + 16, true) / 1000;
           const width = this.view.getUint16(from + 18, true) / 1000;
@@ -316,6 +388,11 @@
           else if (view === 5) add(roundToBin(this.view.getFloat32(from + 12, true) * (height * (width - height) + 0.7853982 * height * height)));
           else if (view === 6) add(roundToBin(records[from + 31]));
           else if (view === 7) add(roundToBin(this.view.getUint16(from + 22, true)));
+          else if (view === 13) {
+            const section = height * (width - height) + 0.7853982 * height * height;
+            add(roundToBin((paces.getUint16(at * PACE + 2, true) / 10) * section));
+            add(roundToBin((paces.getUint16(at * PACE + 4, true) / 10) * section));
+          } else if (view === 14) add(paces.getFloat32(at * PACE + 12, true));
         }
       }
       const range = count ? [least, most, count] : [0, 0, 0];
@@ -376,8 +453,14 @@
       gl.uniformMatrix4fv(u.u_projection, false, frame.projection);
       gl.uniform3fv(u.u_camera, frame.eye);
       gl.uniform3fv(u.u_origin, origin);
-      gl.uniform1i(u.u_view_type, show.view);
+      // Until it is known how the moves are made, they have the colours of
+      // their lines.
+      const view = show.view > 10 && !this.paced ? 0 : show.view;
+      gl.uniform1i(u.u_view_type, view);
       gl.uniform3fv(u.u_range, show.range);
+      const dim = show.dim;
+      gl.uniform2i(u.u_lit_layers, dim ? dim.lit[0] : -1, dim ? dim.lit[1] : -1);
+      gl.uniform1f(u.u_dim, dim ? dim.brightness : -1);
       let features = 0;
       for (let feature = 0; feature < FEATURES.length; feature += 1) if (!show.hiddenFeatures.has(feature)) features |= 1 << feature;
       gl.uniform1i(u.u_features, features);
@@ -406,9 +489,20 @@
         gl.vertexAttribPointer(6, 1, gl.SHORT, false, MOVE, here + 20);
         gl.vertexAttribPointer(7, 1, gl.UNSIGNED_SHORT, false, MOVE, here + 22);
         gl.vertexAttribPointer(8, 4, gl.UNSIGNED_BYTE, false, MOVE, here + 28);
+        gl.vertexAttribPointer(12, 1, gl.UNSIGNED_INT, false, MOVE, here + 24);
         this.bound = first;
       }
-      if (show.view >= 8) this.sendValues(show.view);
+      if (view >= 8 && view !== 11 && view !== 13) this.sendValues(view);
+      if (this.paceBuffer && this.paceBound !== first) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.paceBuffer);
+        for (const location of [10, 11]) {
+          gl.enableVertexAttribArray(location);
+          gl.vertexAttribDivisor(location, 1);
+        }
+        gl.vertexAttribPointer(10, 3, gl.UNSIGNED_SHORT, false, PACE, first * PACE);
+        gl.vertexAttribPointer(11, 2, gl.UNSIGNED_BYTE, true, PACE, first * PACE + 6);
+        this.paceBound = first;
+      }
       if (this.valueBuffer && this.valueBound !== first) {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.valueBuffer);
         gl.vertexAttribPointer(9, 1, gl.FLOAT, false, 4, first * 4);
@@ -445,9 +539,10 @@
         this.markBound = -1;
       }
       if (this.markBound !== first) {
-        gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 24, first * 24);
-        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 24, first * 24 + 12);
-        gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 24, first * 24 + 20);
+        gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 28, first * 28);
+        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 28, first * 28 + 12);
+        gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 28, first * 28 + 20);
+        gl.vertexAttribPointer(5, 1, gl.FLOAT, false, 28, first * 28 + 24);
         this.markBound = first;
       }
       const u = r.use('options');
@@ -457,6 +552,8 @@
       // libvgcode Shaders.hpp: 0.75 on a Mac, 1.5 elsewhere.
       gl.uniform1f(u.u_scaling, /Mac|iPhone|iPad/.test(navigator.platform || '') ? 0.75 : 1.5);
       gl.uniform1i(u.u_kinds, kinds);
+      gl.uniform2i(u.u_lit_layers, show.dim ? show.dim.lit[0] : -1, show.dim ? show.dim.lit[1] : -1);
+      gl.uniform1f(u.u_dim, show.dim ? show.dim.brightness : -1);
       const colours = new Float32Array(24);
       for (const option of OPTIONS) colours.set(option.colour.map((part) => part / 255), option.kind * 3);
       gl.uniform3fv(u.u_colors, colours);
@@ -474,6 +571,10 @@
         gl.deleteBuffer(this.valueBuffer);
         this.renderer.bytes -= this.values.byteLength;
       }
+      if (this.paceBuffer) {
+        gl.deleteBuffer(this.paceBuffer);
+        this.renderer.bytes -= this.total * PACE;
+      }
       gl.deleteVertexArray(this.vao);
       gl.deleteVertexArray(this.markVao);
       gl.deleteTexture(this.palette.texture);
@@ -487,6 +588,7 @@
   Toolpath.KIND = KIND;
   Toolpath.arrow = arrow;
   Toolpath.moveSize = MOVE;
+  Toolpath.ofAllMoves = OF_ALL_MOVES;
   GL.Toolpath = Toolpath;
   void M;
 })(window.EdgeGL);

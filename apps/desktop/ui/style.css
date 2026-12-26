@@ -1277,6 +1277,8 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   padding: var(--space-2) var(--space-3) var(--space-3) var(--space-2);
   font-size: var(--size-label);
 }
+/* With a figure for each line type it takes a third more. */
+#stage:has(#legend:not([hidden]):not(.folded) td.figure) { --legend-width: 412px; }
 #legend-head { display: flex; align-items: center; gap: var(--space-1); }
 #legend-head select { height: var(--control-s); font-size: var(--size-label); }
 #legend-fold svg { transition: transform var(--time) var(--ease); }
@@ -1295,16 +1297,23 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 }
 #legend-rows tr:first-child th { padding-top: 0; }
 #legend-rows th:last-child:not(:first-child), #legend-rows td:last-child:not(:first-child) { text-align: right; }
-#legend-rows td { height: 22px; padding: 0; white-space: nowrap; }
+#legend-rows td { height: 22px; padding: 0; white-space: nowrap; vertical-align: middle; }
 #legend-rows td:first-child, #legend-rows th:first-child { width: 100%; padding-right: var(--space-4); }
 #legend-rows td .swatch { margin-right: var(--space-2); vertical-align: -1px; }
-#legend-rows tr.row { cursor: pointer; }
+#legend-rows td.figure { padding-right: var(--space-3); text-align: right; font-family: var(--font-mono); font-size: var(--size-small); font-variant-numeric: tabular-nums; color: var(--text-2); }
+#legend-rows th:not(:first-child):not(:last-child) { padding-right: var(--space-3); text-align: right; }
+/* A long name gives way to the figures beside it. */
+#legend-rows:has(td.figure) td:first-child { max-width: 0; padding-right: var(--space-2); overflow: hidden; text-overflow: ellipsis; }
+#legend-rows tr.off td.figure { color: var(--text-off); }
+/* A row of the table, not of a form (`.row`), so that the columns line up. */
+#legend-rows tr.row { display: table-row; cursor: pointer; }
+#legend-rows .eye { display: grid; margin-left: auto; }
 #legend-rows tr.row:hover td { background: var(--fill-hover); }
 #legend-rows tr.off td:first-child { color: var(--text-off); }
 #legend-rows tr.off .swatch { opacity: 0.4; }
 /* Shown or hidden: a dot, or a ring. The character the code writes is
    for the reader of the page's text; the picture is drawn here. */
-.eye { display: inline-grid; place-items: center; width: var(--control-s); height: 20px; padding: 0; border: 0; background: none; font-size: 0; vertical-align: middle; }
+.eye { display: inline-grid; place-items: center; place-content: center; width: var(--control-s); height: 20px; padding: 0; border: 0; background: none; font-size: 0; line-height: 0; vertical-align: middle; }
 .eye::before { content: ""; width: 8px; height: 8px; border: 1.5px solid var(--text-3); border-radius: 50%; }
 .eye[aria-pressed="true"]::before { border-color: var(--text-1); background: var(--text-1); }
 .eye:hover:not(:disabled) { background: none; }

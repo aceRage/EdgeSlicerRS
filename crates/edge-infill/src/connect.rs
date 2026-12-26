@@ -130,14 +130,14 @@ pub(crate) fn as_f(p: Point2) -> (f64, f64) {
     (p.x as f64, p.y as f64)
 }
 
-/// libslic3r `lerp` of two points, rounded back to whole units the way
-/// `Point(Vec2d)` does (to nearest).
+/// libslic3r `lerp` of two points, cut back to whole units (Point.hpp,
+/// `.cast<coord_t>()`), not rounded.
 pub(crate) fn lerp(a: Point2, b: Point2, t: f64) -> Point2 {
     let (ax, ay) = as_f(a);
     let (bx, by) = as_f(b);
     Point2 {
-        x: (ax * (1.0 - t) + bx * t).round() as Coord,
-        y: (ay * (1.0 - t) + by * t).round() as Coord,
+        x: ((1.0 - t) * ax + t * bx) as Coord,
+        y: ((1.0 - t) * ay + t * by) as Coord,
     }
 }
 
@@ -1089,6 +1089,13 @@ pub(crate) fn take_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_on_the_way_is_cut_to_whole_units() {
+        let (a, b) = (Point2 { x: 0, y: 0 }, Point2 { x: 10, y: -10 });
+        let on = lerp(a, b, 0.19);
+        assert_eq!((on.x, on.y), (1, -1));
+    }
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::from_mm(x, y)

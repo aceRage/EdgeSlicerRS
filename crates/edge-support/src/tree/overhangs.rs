@@ -11,7 +11,7 @@ use edge_clip::Join;
 use edge_geom::{Coord, ExPolygon, Point2, scaled};
 use rayon::prelude::*;
 
-use super::geometry::{Polys, diff, extent, intersection, offset, union};
+use super::geometry::{Polys, diff, extent, grown, intersection, offset, union};
 use crate::{Job, SupportError};
 
 /// SupportOverhangDetect.cpp `tree_support_extrudable`: the part of a layer
@@ -20,6 +20,10 @@ pub(crate) fn extrudable(slices: &[ExPolygon], width: Coord) -> Result<Polys, Su
     let wide = edge_clip::offset2(slices, -width / 2, width, Join::MITER)?;
     intersection(slices, &wide)
 }
+
+/// How far what an enforcer asks for is grown, in mm (`detect_overhangs`,
+/// `enforcer_overhang_offset`).
+const ENFORCED: f64 = 0.8;
 
 fn overlaps(a: &[ExPolygon], b: &[ExPolygon]) -> Result<bool, SupportError> {
     Ok(!intersection(a, b)?.is_empty())
@@ -60,10 +64,8 @@ pub(crate) fn threshold(angle: f64) -> f64 {
 
 /// A group of overhangs that touch from layer to layer.
 struct Cluster {
-    /// Every overhang in it, with its layer. The reference keeps one a
-    /// layer (a `std::map` keyed by layer) and so drops the second of two
-    /// overhangs on one layer that join the same cluster: that one is
-    /// never supported. Here all are kept.
+    /// Every overhang in it, with its layer; there may be more than one on
+    /// a layer.
     members: Vec<(usize, usize)>,
     merged: Polys,
     bounds: [Coord; 4],
@@ -77,6 +79,9 @@ struct Cluster {
 pub(crate) struct Overhangs {
     pub areas: Polys,
     pub tails_from: usize,
+    /// The slices of the part that are a sharp tail here, held up or not:
+    /// they begin in mid-air or narrow on the bed, and are narrow still.
+    pub narrow: Polys,
 }
 
 /// The overhangs organic trees hold up, layer by layer; the sharp tails
@@ -87,8 +92,9 @@ pub(crate) fn detect(job: &Job<'_>) -> Result<Vec<Polys>, SupportError> {
         .into_iter()
         .map(|mut held| {
             let tails = held.areas.split_off(held.tails_from);
-            if !tails.is_empty() {
-                held.areas.extend(offset(&tails, scaled(0.2), Join::MITER)?);
+            for tail in &tails {
+                let one = std::slice::from_ref(tail);
+                held.areas.extend(offset(one, scaled(0.2), Join::MITER)?);
             }
             Ok(held.areas)
         })
@@ -105,7 +111,9 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
     let width_scaled = scaled(width);
     let threshold = threshold(settings.threshold_angle);
     let length_well_supported = scaled(6.0);
-    let sharp_tail_max_height = 16.0;
+    // The heights of tails are floats, as in the reference: which layers get
+    // tips goes by how their sums round.
+    let sharp_tail_max_height = 16.0f32;
 
     let printable: Vec<Polys> = job
         .slices
@@ -115,7 +123,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
     struct Found {
         overhangs: Polys,
         cantilevers: Polys,
-        sharp_tails: Vec<(ExPolygon, f64)>,
+        sharp_tails: Vec<(ExPolygon, f32)>,
     }
     let found: Vec<Found> = (0..count)
         .into_par_iter()
@@ -129,7 +137,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
                         let (x, y) = size(std::slice::from_ref(slice));
                         !(x > length_well_supported && y > length_well_supported)
                     })
-                    .map(|slice| (slice.clone(), job.height_of(layer)))
+                    .map(|slice| (slice.clone(), job.height_of(layer) as f32))
                     .collect();
                 return Ok(Found {
                     overhangs: Vec::new(),
@@ -158,9 +166,9 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
             let reach = if enforced {
                 0.0
             } else {
-                job.height_of(layer - 1) / threshold.tan()
+                f64::from(job.height_of(layer - 1) as f32) / threshold.tan()
             };
-            let lower_grown = offset(lower, scaled(reach), Join::Square)?;
+            let lower_grown = grown(lower, reach, Join::Square)?;
             let overhangs = diff(current, &lower_grown)?;
             let mut sharp_tails = Vec::new();
             {
@@ -180,11 +188,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
             let boundary_area = if overhangs.is_empty() {
                 Vec::new()
             } else {
-                offset(
-                    &lower_grown,
-                    scaled((width - reach).max(0.0) + 0.1),
-                    Join::MITER,
-                )?
+                grown(&lower_grown, (width - reach).max(0.0) + 0.1, Join::MITER)?
             };
             let mut cantilevers = Vec::new();
             for overhang in &overhangs {
@@ -247,7 +251,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
         })
         .collect::<Result<_, _>>()?;
     // Tails by layer, as the slices they are and their heights.
-    let mut tails_at: Vec<Vec<(usize, f64)>> = vec![Vec::new(); count];
+    let mut tails_at: Vec<Vec<(usize, f32)>> = vec![Vec::new(); count];
     for (layer, layer_found) in found.iter().enumerate() {
         for (tail, height) in &layer_found.sharp_tails {
             if let Some(index) = printable[layer].iter().position(|slice| slice == tail) {
@@ -280,7 +284,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
             if x1 - x0 > length_well_supported && y1 - y0 > length_well_supported {
                 continue;
             }
-            let mut height = job.height_of(layer);
+            let mut height = job.height_of(layer) as f32;
             if let Some((_, tail_height)) = tails_at[layer - 1]
                 .iter()
                 .find(|(t, _)| met.iter().any(|(j, _)| j == t))
@@ -300,7 +304,7 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
         }
         tails_at[layer].extend(fresh_tails);
     }
-    let sharp_tails: Vec<Vec<(ExPolygon, f64)>> = tails_at
+    let sharp_tails: Vec<Vec<(ExPolygon, f32)>> = tails_at
         .iter()
         .enumerate()
         .map(|(layer, tails)| {
@@ -435,15 +439,15 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
                 out = diff(&out, &bridged)?;
             }
             // Enforcers hold up what of the layer within them the layer
-            // below does not, grown by a tip's diameter (TreeSupport.cpp
-            // `detect_overhangs`: "a hack to make enforcers work on steep
-            // overhangs", STUDIO-7538).
+            // below does not, grown by 0.8 mm, whatever a tip is wide
+            // (TreeSupport.cpp `detect_overhangs`: "a hack to make enforcers
+            // work on steep overhangs", STUDIO-7538).
             let enforcer = job.annotations.enforcer(layer);
             if layer > ground && !enforcer.is_empty() {
                 let enforced =
                     intersection(&diff(&printable[layer], &printable[layer - 1])?, enforcer)?;
                 if !enforced.is_empty() {
-                    let grown = offset(&enforced, scaled(settings.tree_tip_diameter), Join::MITER)?;
+                    let grown = offset(&enforced, scaled(ENFORCED), Join::MITER)?;
                     out.extend(diff(&grown, &printable[layer - 1])?);
                 }
             }
@@ -477,11 +481,161 @@ pub(crate) fn detect_typed(job: &Job<'_>) -> Result<Vec<Overhangs>, SupportError
             };
             let tails_from = out.len();
             out.extend(tails);
+            // With "(manual)" supports those on the bed alone.
+            let narrow = match settings.auto || layer > ground {
+                true => &sharp_tails[layer],
+                false => &found[layer].sharp_tails,
+            };
             Ok(Overhangs {
                 areas: out,
                 tails_from,
+                narrow: narrow.iter().map(|(slice, _)| slice.clone()).collect(),
             })
         })
         .collect::<Result<_, _>>()?;
     Ok(overhangs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SupportSettings;
+    use crate::tree::geometry::rectangle;
+
+    /// How far the layer below holds up what is over it is no whole number of
+    /// units: 0.416 069 87 mm at 0.25 mm and 30 degrees, which count as 31.
+    #[test]
+    fn what_a_layer_holds_up_ends_on_part_of_a_unit() {
+        let corner = |turn: i32| {
+            let angle = std::f64::consts::TAU * f64::from(turn) / 24.0;
+            Point2::from_mm(10.0 * angle.cos(), 10.0 * angle.sin())
+        };
+        let round = vec![ExPolygon {
+            contour: edge_geom::Polygon {
+                points: (0..24).map(corner).collect(),
+            },
+            holes: Vec::new(),
+        }];
+        let cap = vec![rectangle(
+            scaled(-20.0),
+            scaled(-20.0),
+            scaled(20.0),
+            scaled(20.0),
+        )];
+        let slices: Vec<&[ExPolygon]> = vec![&round, &round, &cap];
+        let settings = SupportSettings {
+            enabled: true,
+            style: crate::Style::Tree,
+            threshold_angle: 30.0,
+            max_bridge_length: 0.0,
+            ..SupportSettings::default()
+        };
+        let job = Job {
+            slices: &slices,
+            first_layer_height: 0.25,
+            layer_height: 0.25,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            bed: None,
+            annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
+            nozzles: None,
+        };
+        let held = detect_typed(&job).unwrap();
+        let sorted = |ring: &edge_geom::Polygon| {
+            let mut points: Vec<_> = ring.points.iter().map(|p| (p.x, p.y)).collect();
+            points.sort_unstable();
+            points
+        };
+        let reach = |by: f64| {
+            let grown = edge_clip::offset_by(&round, by, Join::Square).unwrap();
+            sorted(&grown[0].contour)
+        };
+        assert_ne!(reach(416_069.87), reach(416_070.0));
+        assert_eq!(sorted(&held[2].areas[0].holes[0]), reach(416_069.87));
+    }
+
+    /// What an enforcer asks for is grown by 0.8 mm, however wide the tips
+    /// of an organic tree are.
+    #[test]
+    fn what_an_enforcer_asks_for_is_grown_by_as_much_for_any_tip() {
+        let slab = |right: f64| vec![rectangle(0, 0, scaled(10.0 + right), scaled(10.0))];
+        let layers = [slab(0.0), slab(0.0), slab(1.0)];
+        let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+        let annotations = crate::Annotations {
+            enforcers: vec![Vec::new(), Vec::new(), slab(5.0)],
+            ..crate::Annotations::default()
+        };
+        for tip in [0.8, 2.0] {
+            let settings = SupportSettings {
+                enabled: true,
+                auto: false,
+                style: crate::Style::Tree,
+                tree_tip_diameter: tip,
+                ..SupportSettings::default()
+            };
+            let job = Job {
+                slices: &slices,
+                first_layer_height: 0.2,
+                layer_height: 0.2,
+                settings: &settings,
+                gap_above: 1,
+                gap_below: 1,
+                bed: None,
+                annotations: &annotations,
+                raft: None,
+                nozzles: None,
+            };
+            let held = detect_typed(&job).unwrap();
+            assert_eq!(
+                extent(&held[2].areas),
+                Some([scaled(9.2), scaled(-0.8), scaled(11.8), scaled(10.8)])
+            );
+        }
+    }
+
+    #[test]
+    fn a_sharp_tail_gets_tips_on_the_layers_the_reference_gives_it() {
+        // A block, and beside it a needle that starts in mid-air on layer
+        // 10, each layer 0.05 mm wider all round than the one below.
+        let layers: Vec<Vec<ExPolygon>> = (0..60)
+            .map(|layer| {
+                let mut slices = vec![rectangle(0, 0, scaled(20.0), scaled(20.0))];
+                if layer >= 10 {
+                    let wide = scaled(0.6 + 0.05 * f64::from(layer - 10));
+                    let (x, y) = (scaled(30.0), scaled(10.0));
+                    slices.push(rectangle(x - wide, y - wide, x + wide, y + wide));
+                }
+                slices
+            })
+            .collect();
+        let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+        let settings = SupportSettings {
+            enabled: true,
+            style: crate::Style::Tree,
+            ..SupportSettings::default()
+        };
+        let job = Job {
+            slices: &slices,
+            first_layer_height: 0.2,
+            layer_height: 0.2,
+            settings: &settings,
+            gap_above: 1,
+            gap_below: 1,
+            bed: None,
+            annotations: &crate::NO_ANNOTATIONS,
+            raft: None,
+            nozzles: None,
+        };
+        let held: Vec<usize> = (detect_typed(&job).unwrap().iter().enumerate())
+            .filter(|(_, held)| held.areas.len() > held.tails_from)
+            .map(|(layer, _)| layer)
+            .collect();
+        // Where it starts, and then on every fifth layer, until 0.2 added
+        // up in floats comes to a hair under 5 mm: that turn passes, and
+        // from 5.6 mm on it is every fifth again. In doubles the third
+        // would come at 1.6 mm.
+        assert_eq!(held, [10, 15, 20, 25, 30, 38, 43, 48, 53, 58]);
+    }
 }

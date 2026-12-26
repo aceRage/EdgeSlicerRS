@@ -684,6 +684,11 @@ fn instance_middles_are_the_reference_instance_shifts() {
             [20_000_000 - 5_000_000, 30_000_000 + 7_000_000],
         ]
     );
+    // And how far that box reaches.
+    assert_eq!(
+        project.instance_sizes(None),
+        [[14_000_000, 10_000_000], [10_000_000, 14_000_000]]
+    );
     assert_eq!(
         project.instance_turns(None),
         [0.0, std::f64::consts::FRAC_PI_2]

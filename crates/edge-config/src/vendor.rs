@@ -244,6 +244,12 @@ impl Vendor {
         }
     }
 
+    /// The shared filament library beside the vendor's own presets; none
+    /// for the library itself, or where the profiles have none.
+    pub fn library(&self) -> Option<&Vendor> {
+        self.library.as_deref()
+    }
+
     /// Whether the vendor (or, for filaments, the shared library) has a
     /// preset of this name, current or former; one only there to inherit
     /// from included.

@@ -110,7 +110,7 @@ impl Line {
     pub(crate) fn ask(&self, lines: &mut [ExtrusionPath]) {
         if let Some(filament) = self.filament {
             for line in lines {
-                line.part = filament | self.mark;
+                line.part = filament | self.mark | crate::round(line.part);
             }
         }
     }
@@ -341,6 +341,21 @@ pub(crate) struct Level {
     /// Woven ([`crate::interlock`]), so laid by itself and in no slab
     /// (Support/SupportMergePlan.cpp `frozen`).
     pub woven: bool,
+}
+
+impl Level {
+    /// Whether anything of the support is on the layer.
+    pub(crate) fn is_laid(&self) -> bool {
+        [
+            &self.feet,
+            &self.contact,
+            &self.dense,
+            &self.body,
+            &self.slab,
+        ]
+        .into_iter()
+        .any(|piece| !piece.areas.is_empty())
+    }
 }
 
 /// How the stripes of a woven layer are laid.

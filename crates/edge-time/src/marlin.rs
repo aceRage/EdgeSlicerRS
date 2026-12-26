@@ -2,7 +2,7 @@
 //! (`process_G1`'s time section, `TimeBlock`, `TimeMachine::calculate_time`
 //! and the planner kernels it has from Marlin by way of PrusaSlicer).
 
-use crate::{Flavor, Limits, Planner, reader::Set};
+use crate::{Flavor, Limits, Planner, Stretch, reader::Set};
 
 // What the reference assumes of a machine that gives no limit.
 const DEFAULT_ACCELERATION: f64 = 1500.0;
@@ -129,6 +129,18 @@ impl Block {
         self.decelerate_after = accelerate + cruise;
     }
 
+    fn stretch(&self) -> Stretch {
+        Stretch {
+            line: self.line as u32 + 1,
+            distance: self.distance as f32,
+            entry: self.entry as f32,
+            cruise: self.cruise_feedrate as f32,
+            exit: self.exit as f32,
+            reached: self.accelerate_until as f32,
+            slowing: self.decelerate_after as f32,
+        }
+    }
+
     fn time(&self) -> f64 {
         let cruise = if self.cruise_feedrate != 0.0 {
             (self.decelerate_after - self.accelerate_until) / self.cruise_feedrate
@@ -145,7 +157,7 @@ impl Block {
     }
 }
 
-pub(crate) struct Marlin {
+pub(crate) struct Marlin<'a> {
     limits: Limits,
     acceleration: f64,
     travel_acceleration: f64,
@@ -154,9 +166,11 @@ pub(crate) struct Marlin {
     prev: State,
     blocks: Vec<Block>,
     times: Vec<f64>,
+    /// Where each move is told of as it is settled, if anywhere.
+    told: Option<&'a mut Vec<Stretch>>,
 }
 
-impl Marlin {
+impl<'a> Marlin<'a> {
     pub(crate) fn new(limits: &Limits) -> Self {
         let [acceleration, travel_acceleration, retract_acceleration] = at_first(limits);
         Self {
@@ -168,6 +182,15 @@ impl Marlin {
             prev: State::default(),
             blocks: Vec::new(),
             times: Vec::new(),
+            told: None,
+        }
+    }
+
+    /// One that tells how fast it makes each move.
+    pub(crate) fn telling(limits: &Limits, told: Option<&'a mut Vec<Stretch>>) -> Self {
+        Self {
+            told,
+            ..Self::new(limits)
         }
     }
 
@@ -397,6 +420,9 @@ impl Marlin {
             .iter()
             .map(|block| (block.line, block.time()))
             .collect();
+        if let Some(told) = &mut self.told {
+            told.extend(self.blocks[..settled].iter().map(Block::stretch));
+        }
         self.blocks.drain(..settled);
         for (line, seconds) in done {
             self.spend(line, seconds);
@@ -404,7 +430,7 @@ impl Marlin {
     }
 }
 
-impl Planner for Marlin {
+impl Planner for Marlin<'_> {
     fn go(&mut self, line: usize, delta: [f64; 4], feed: f64) {
         let across = sqr(delta[0]) + sqr(delta[1]) + sqr(delta[2]);
         let distance = if across > 0.0 {
@@ -574,6 +600,7 @@ impl Planner for Marlin {
             Set::MinExtrudingRate(value) => self.limits.min_extruding_rate = value,
             Set::MinTravelRate(value) => self.limits.min_travel_rate = value,
             Set::ExtrudeFactor(value) => self.extrude_factor = value,
+            Set::PressureAdvance(_) => {}
         }
     }
 

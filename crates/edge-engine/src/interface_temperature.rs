@@ -243,6 +243,7 @@ mod tests {
             volumes: Vec::new(),
             ranges: Vec::new(),
             support_paint: Vec::new(),
+            support_paint_cut: Vec::new(),
             layer_height_profile: None,
             solid: edge_mesh::Mesh::default(),
         };
