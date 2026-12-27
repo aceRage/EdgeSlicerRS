@@ -2723,7 +2723,9 @@ Known gap: typed settings (values are text until a stage needs them).
   - Tools are taken in the reference's order (ToolOrdering.cpp). On the
     first layer the tool whose smallest piece is largest goes first, or
     the plate's own order where it sets one
-    (`first_layer_print_sequence`). After that each layer starts with
+    (`first_layer_print_sequence`). Scraps with no room for a wall, left
+    where narrow paint went to what is beside it, are no pieces there
+    (2026-12-27). After that each layer starts with
     the tool in hand and takes the rest as the reference's solver does,
     but where the order is set: by the plate for ranges of layers
     (`other_layers_print_sequence`), or one for all of them with cyclic

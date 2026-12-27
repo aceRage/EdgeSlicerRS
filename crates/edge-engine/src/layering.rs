@@ -1637,6 +1637,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         together,
         laying_remarks,
         beds,
+        shared_anew: stages.iter().any(|stage| stage.shared_anew),
         paint_notes,
         code_notes,
         times,
