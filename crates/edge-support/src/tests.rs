@@ -3120,6 +3120,7 @@ fn two_nozzles(own: usize, count: usize) -> Nozzles {
         heights: vec![0.2; count],
         slabs: vec![Vec::new(); count],
         beside: vec![Some(1); count],
+        planned_only: false,
     }
 }
 

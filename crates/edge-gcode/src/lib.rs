@@ -6438,7 +6438,10 @@ impl<'a> Writer<'a> {
                 self.cut_skirt(layer)?;
                 self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
-                if regions.len() > 1 || together::walls_are_loose(layer, &homes) {
+                if regions.len() > 1
+                    || together::walls_are_loose(layer, &homes)
+                    || together::in_pieces(layer, &islands)
+                {
                     let homes: Vec<Vec<usize>> = regions.iter().map(self::homes).collect();
                     let entries: Vec<together::Entry<'_>> = (regions.iter().zip(&homes))
                         .map(|(layer, homes)| together::Entry {
@@ -6532,6 +6535,7 @@ impl<'a> Writer<'a> {
                     .collect();
                 if let [alone] = &entries[..]
                     && !together::walls_are_loose(layer, &homes)
+                    && !together::in_pieces(layer, &alone.islands)
                 {
                     let loose = alone.loose.as_deref();
                     self.part_islands(layer, &homes, &alone.islands, loose, ironing_fan, picture)?;

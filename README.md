@@ -1125,7 +1125,8 @@ Working:
   the block's fill was down before the walls in a modifier with walls of
   its own were laid against it, and a copy was begun once for each region
   (`EXCLUDE_OBJECT_START`: 60 times on a U1 part with two modifiers, 19
-  in the reference and now).
+  in the reference and now). So are the pieces paint cuts one region in: the walls of all of
+  them on an island, then their fill.
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's
     settings over its own, a later modifier laid over an earlier where
@@ -1336,7 +1337,8 @@ Working:
   (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
   (PrintObjectSlice.cpp `compute_slice_z`); not as the reference, one with
-  a variable layer height profile, which neither contours, is then cut
+  a variable layer height profile, or with thinner layers for its mixes,
+  which neither contours, is then cut
   through its layers' middles, and a modifier that only turns contouring
   on or off has the top surface it shares with its part filled apart,
   where the reference fills both as one and contours all of it or none.
@@ -1366,7 +1368,12 @@ Working:
   parts too, only the walls or with `dithering_local_z_infill` the fill.
   Other than there the first layer stays whole, bridges keep their plastic
   where the fill is split, and the whole fill of a painted gradient follows
-  the gradient. Whole layers can go by the mix painted on an object too
+  the gradient. All of it holds printing object by object too, each copy's
+  layers from the lowest up, beside nozzles of two sizes and on a printer
+  with a rack of nozzles. Not done yet, and said, is splitting what a wider
+  nozzle lays several layers of together (`adapt_local_z_ratio_plan_to_merge_bands`):
+  whole layers are laid in turns there. An object with thinner layers is not
+  contoured (`need_z_contouring`), one beside it is. Whole layers can go by the mix painted on an object too
   (`crates/edge-engine/src/mixed_heights.rs`, PrintObject.cpp
   `update_layer_height_profile`): all as thin as `dithering_z_step_size`,
   there or with `dithering_step_painted_zones_only` off everywhere, or with

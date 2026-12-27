@@ -24,6 +24,9 @@
 //! on the layer, or a change is flushed there, another lays it. The
 //! reference leaves those lines to whichever filament the layer starts
 //! with, as wide as the first extruder's nozzle asks, whichever lays them.
+//! So does this one where no nozzle takes layers together and nothing is
+//! chosen for the supports ([`Nozzles::planned_only`]): only dense layers are
+//! planned there, for the finest of the part's own.
 
 use edge_clip::Join;
 use edge_config::FloatOrPercent;
@@ -87,6 +90,9 @@ pub struct Nozzles {
     /// By layer, the finest nozzle's filament that prints something on the
     /// plate there.
     pub beside: Vec<Option<usize>>,
+    /// Lines nothing is planned for are laid as on a plate of one nozzle
+    /// size: in any filament, as wide as the settings say.
+    pub planned_only: bool,
 }
 
 /// What a line is part of.
@@ -304,6 +310,9 @@ pub(crate) fn tine_line(
     let Some(nozzles) = nozzles else {
         return plain(settings, height, false);
     };
+    if nozzles.planned_only {
+        return plain(settings, height, false);
+    }
     let own = (nozzles.all.iter()).position(|nozzle| filament > 0 && nozzle.filament == filament);
     let at = nozzles.thin(Some(layer), height, own.or(nozzles.dense));
     nozzles.line(at, height, false, settings)
@@ -446,6 +455,9 @@ impl Job<'_> {
             }
             None => nozzles.chosen(kind),
         };
+        if nozzles.planned_only && planned.or(chosen).is_none() {
+            return plain(self.settings, self.height_of(index), first_layer);
+        }
         let at = planned.unwrap_or_else(|| nozzles.thin(Some(layer), height, chosen));
         Ok(Line {
             mark: match planned {
