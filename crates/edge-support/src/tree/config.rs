@@ -74,7 +74,7 @@ impl TreeConfig {
         let flow = s.flow(job.layer_height, false)?;
         let layer_height = whole(job.layer_height);
         let line_width = flow.scaled_width();
-        let external_perimeter_width = s.wall_width(job.layer_height)?;
+        let external_perimeter_width = job.widest_wall()?;
         let top_gap = s.top_z_distance.max(0.0);
         let bottom_gap = s.bottom_z_distance.max(0.0);
         // Slicing.cpp: a gap of zero under an interface is a soluble one.
@@ -246,6 +246,43 @@ mod tests {
         };
         let config = TreeConfig::new(&job).unwrap();
         assert_eq!(config.xy_distance, scaled(0.28));
+    }
+
+    /// `support_xy_distance_overhang`: half the widest outer wall of the
+    /// part's regions, whichever nozzle each is printed with.
+    #[test]
+    fn a_tip_keeps_half_the_part_s_widest_wall_off_it() {
+        let settings = SupportSettings {
+            xy_distance: 0.35,
+            outer_wall_line_width: edge_config::FloatOrPercent::Percent(105.0),
+            ..SupportSettings::default()
+        };
+        let beside = |walls: &[f64]| {
+            let annotations = crate::Annotations {
+                walls: walls.to_vec(),
+                ..crate::Annotations::default()
+            };
+            let job = Job {
+                slices: &[],
+                first_layer_height: 0.2,
+                layer_height: 0.2,
+                settings: &settings,
+                gap_above: 1,
+                gap_below: 1,
+                bed: None,
+                annotations: &annotations,
+                raft: None,
+                nozzles: None,
+            };
+            unscaled(TreeConfig::new(&job).unwrap().xy_min_distance)
+        };
+        let near = |distance: f64, asked: f64| (distance - asked).abs() < 2e-6;
+        // As the settings and the first nozzle have it where nothing is said.
+        assert!(near(beside(&[]), 0.21));
+        assert!(near(beside(&[0.42, 0.63]), 0.315));
+        assert!(near(beside(&[0.63, 0.42]), 0.315));
+        // No more than the distance asked for.
+        assert!(near(beside(&[0.84]), 0.35));
     }
 
     #[test]

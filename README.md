@@ -4096,7 +4096,10 @@ two sizes, and so does this. Supports and rafts on such a plate
 `slabs.rs`; SupportMergePlan.cpp) are laid by the object's own nozzle, or by
 the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
-dense layers of normal and organic supports too. A line too thin for it (the
+dense layers of normal and organic supports too. What hangs over, and how
+near an organic branch comes to what it holds up (half the part's widest
+outer wall), goes by the walls the object's own nozzles lay, not by the
+first nozzle's (TreeSupportCommon.hpp). A line too thin for it (the
 top of a support that ends inside a slab, what a slab leaves beside it) is
 made for the finest nozzle that prints something on that layer. Lines of a
 body no slab was planned for ask for no filament (2026-12-23): their own
@@ -4796,7 +4799,11 @@ them is the nearest number of whole layers, and one where
 0.5 mm layers (2026-12-26). Tree supports
 are a port of the reference's organic trees and of its older styles, read
 against them line by line on 2026-12-25.
-What still differs in the older ones: on a raft the body under their
+What still differs in the older ones: a branch that moves by more than half
+a line on a layer has a second wall there whatever way the support line's
+width is given; the reference reads one in per cent as so many mm and then
+never lays it (TreeSupport.cpp l.2415; the U1's 105 %: 1 to 2 % of a small
+print, 0.00 % apart with 0.42 mm); on a raft the body under their
 feet is a line wider, which the reference means and does by a nanometre
 (TreeSupport.cpp, `offset_ex(first_non_raft_base, ...)` in mm); they are
 laid on the part's layers alone; and points painted to be held up on a
@@ -4816,7 +4823,12 @@ that are not copied: a smallest feature size given in per cent is read
 as so many mm; the smoothing of the branches never sees what of the part
 lies below a ball; and of a notch between branches with one long side it
 moves the wrong end of the cut. (With the three copied, for a trial,
-0.04 % were left.)
+0.04 % were left.) Layer by layer, 2026-12-27, the differences of every
+layer added up: the 3DBenchy, the Stanford bunny and the Voron cube on
+the U1 4.3, 0.34 and 0.84 %, the 3DBenchy and the cube on the X1 Carbon
+0.20 and 1.0 %; with the three copied 0.01, 0.03, 0.16, 0.01 and 0.27 %.
+Nearly all of the 3DBenchy's is the first of them, one branch that goes
+another way round, and most of the cube's the second.
 A second overhang on a layer joining a cluster is supported, as in the
 reference since aceRage/EdgeSlicer#984 (TreeSupport.cpp
 `detect_overhangs`; before it, never). The smoothing pushes a ball clear
