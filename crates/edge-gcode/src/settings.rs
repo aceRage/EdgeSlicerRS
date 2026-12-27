@@ -643,6 +643,11 @@ pub struct PrintSettings {
     /// The firmware pulls the filament back and gives it back by itself
     /// (`use_firmware_retraction`): the two commands for it.
     pub firmware_retraction: Option<[&'static str; 2]>,
+    /// Whether the printer has more tools than heads and picks the head of
+    /// each at its change (the U1 with multiACE; PrintConfig.cpp
+    /// `has_virtual_tools`): only the tool in use is ever given a
+    /// temperature, as another's could go to the head that prints.
+    pub any_head: bool,
     /// What a tool waiting its turn is cooled by, when the profile keeps
     /// idle nozzles from oozing (0: not cooled, only switched off once it
     /// is not needed again); and how long before its turn it is heated
@@ -1119,6 +1124,7 @@ impl Default for PrintSettings {
             retract_length_toolchange: 10.0,
             change_in_shared_hotend: None,
             firmware_retraction: None,
+            any_head: false,
             standby_temperature_delta: None,
             idle_temperature: None,
             preheat_time: 30.0,
@@ -2366,6 +2372,7 @@ impl PrintSettings {
                 (true, Some("machinekit")) => Some(["G22 ; retract", "G23 ; unretract"]),
                 (true, _) => Some(["G10 ; retract", "G11 ; unretract"]),
             },
+            any_head: crate::tower_cool::any_head(settings)?,
             standby_temperature_delta: match ooze_prevention {
                 true => Some(settings.float("standby_temperature_delta")?.unwrap_or(-5.0)),
                 false => None,

@@ -1859,8 +1859,11 @@ fn pass(
         };
         for (index, (change, tool, temperature)) in changes.iter().enumerate() {
             let wanted = &settings[*tool];
+            // Nor where the printer picks the head: the tool to come may
+            // get the one that prints (`backtrace_enabled`).
             if (wanted.standby_temperature_delta.is_none() && wanted.idle_temperature.is_none())
                 || wanted.preheat_time <= 0.0
+                || wanted.any_head
             {
                 continue;
             }
@@ -2973,8 +2976,9 @@ struct State {
     restart_extra: f64,
     /// `restart_extra` is a change's, not yet pushed on.
     extra_of_change: bool,
-    /// The retraction is one a template says it left (`e_retracted`),
-    /// which may be less than the next travel wants.
+    /// The retraction is one a template says it left (`e_retracted`) or
+    /// a change of filament made, which may be less than the next travel
+    /// wants.
     retraction_set: bool,
     /// The change being made leaves the wait for its tool to the prime
     /// tower (`tower_wait.rs`).
@@ -3186,6 +3190,8 @@ impl<'a> Writer<'a> {
             .filter(|tool| *tool < self.all.len() && !self.settings.single_nozzle)
             // The other of two nozzles is heated at its own change.
             .filter(|_| self.settings.plate.nozzles.is_none())
+            // Several tools share a head: each is heated at its change.
+            .filter(|_| !self.settings.any_head)
             .filter(|tool| *tool != active)
             .map(|tool| {
                 let own = &self.all[tool];
@@ -3554,11 +3560,11 @@ impl<'a> Writer<'a> {
         }
         let change = self.change_retraction();
         let before = self.state.blocks.start_retracted - self.state.blocks.start_extra;
-        if before + 1e-4 < change {
-            self.retract(false)?;
-        } else {
-            self.retract_for_change(change)?;
-        }
+        let back = |writer: &mut Self| match before + 1e-4 < change {
+            true => writer.retract(false),
+            false => writer.retract_for_change(change),
+        };
+        self.back_to_tower(back)?;
         self.flush_labels()?;
         self.end_object_retraction()?;
         self.filament_state()
@@ -4826,7 +4832,18 @@ impl<'a> Writer<'a> {
                             self.cool_at_tower(from, cooling)?;
                         }
                     }
-                    self.travel(line.points[0], false, None)?;
+                    // From one row to the next is the tower's own move, as
+                    // it is between its strokes: however far apart the rows
+                    // are, the filament is not pulled back in the middle of
+                    // being pushed out (`toolchange_Unload`,
+                    // `writer.travel(..., 7200)`).
+                    if index == 0 {
+                        self.travel(line.points[0], false, None)?;
+                    } else {
+                        let next = line.points[0];
+                        let length = self.state.position.map_or(0.0, |at| distance(at, next));
+                        self.go(next, None, TOWER_MERGE_SPEED, length)?;
+                    }
                     if index == 0
                         && let Some(tower) = low
                     {
@@ -4951,7 +4968,12 @@ impl<'a> Writer<'a> {
                 // after; on Bambu's tower too (`append_tcr`).
                 self.retract_for_change(length)?;
             } else {
-                self.retract(false)?;
+                // The change's alone after a ram, over what the ram laid
+                // (WipeTower2.cpp: "We don't want wiping on the ramming
+                // lines"): a filament put away already is not pulled out
+                // of its park by a whole retraction.
+                self.state.wipe_path.clear();
+                self.retract_for_change(length)?;
             }
             let more = length - self.state.retracted_length;
             if more > 0.0 {
@@ -4960,6 +4982,10 @@ impl<'a> Writer<'a> {
                 self.state.retracted_length = length;
             }
             self.owe_change_extra();
+            // It may be less than the filament's own, which the travel off
+            // to the part still asks for (Extruder.cpp `retract`); not of a
+            // tool that is yet to get hot.
+            self.state.retraction_set = !self.state.waits_at_tower;
         }
         if let Some(template) = &s.filament_end_gcode {
             // Told which filament it ends (GCode.cpp `set_extruder`).
@@ -5440,6 +5466,7 @@ impl<'a> Writer<'a> {
         let kept_hot = s.standby_temperature_delta.is_none()
             && s.idle_temperature.is_none()
             && !s.single_nozzle
+            && !s.any_head
             && !s.bambu
             && !grid;
         if own == 1 {
@@ -6090,21 +6117,29 @@ impl<'a> Writer<'a> {
             // before the change are part of that copy and are skipped
             // with it. With no tower on the plate the change itself may be
             // part of the copy, printing object by object (`leave_block`).
-            if layer.filament != self.state.tool {
+            // Off to the tower before the change, to finish what the old
+            // filament lays there (`is_finish_first`), it is pulled back,
+            // wiped and lifted as before any travel: what the change pulls
+            // back, which may be nothing, comes after.
+            let finishes = layer.visits.first().is_some_and(|visit| visit.finish_first);
+            if layer.filament != self.state.tool && !finishes {
                 let blocks = &mut self.state.blocks;
                 let first = (blocks.unused.get_mut(layer.filament)).is_some_and(std::mem::take);
                 let inside = !first
                     && (self.object_layer).is_some_and(|(number, _)| number < blocks.outside_from);
                 self.leave_block(inside)?;
             } else {
-                // Off to the tower with no change: pulled back within the
-                // block, as before any travel (GCode.cpp `append_tcr`).
+                // Off to the tower with no change yet: pulled back within
+                // the block, as before any travel (GCode.cpp `append_tcr`).
+                // On to the next copy with the same filament it is the
+                // travel there that pulls back, wipes and lifts, and writes
+                // the stop between the two (GCode.cpp `travel_to`).
                 let to_tower = !layer.tower.is_empty() || !layer.visits.is_empty();
-                if to_tower && self.state.label_end.is_some() {
-                    self.retract(false)?;
-                }
-                self.flush_labels()?;
                 if to_tower {
+                    if self.state.label_end.is_some() {
+                        self.back_to_tower(|writer| writer.retract(false))?;
+                    }
+                    self.flush_labels()?;
                     self.end_object_retraction()?;
                     self.filament_state()?;
                 }
@@ -6117,6 +6152,9 @@ impl<'a> Writer<'a> {
             let towered = layer.filament != self.state.tool
                 || !layer.tower.is_empty()
                 || !layer.visits.is_empty();
+            // What the part's last line was laid at, for the way back from
+            // the reference's own tower.
+            let part_acceleration = self.state.acceleration;
             let own_only = layer.time_tower.is_some() && !self.on_smooth();
             if own_only {
                 self.out.extend_from_slice(clock::ONLY_START);
@@ -6278,6 +6316,12 @@ impl<'a> Writer<'a> {
             self.state.tower_first = layer.tower_first;
             self.tower_lines(layer.tower, low, layer.wipe.is_some())?;
             self.state.tower_first = false;
+            // With no acceleration of its own a travel goes at what is set:
+            // off the tower at the part's again, not at the tower's (GCode.cpp
+            // `append_tcr2`, `prev_print_accel`).
+            if towered && !self.settings.bambu_tower && self.settings.travel_acceleration <= 0.0 {
+                self.accelerate(part_acceleration)?;
+            }
             // Straight up off the tower before going anywhere.
             if !self.pass_leaves_tower() {
                 self.leave_tower()?;
@@ -7910,7 +7954,7 @@ impl<'a> Writer<'a> {
             // A wipe would drag the nozzle back along a soft line
             // that hangs in the air, after a line of a bridge laid
             // in a set order (GCode.cpp `extrude_infill`).
-            if path.role == Role::BridgeInfill && path.keeps_way() {
+            if path.role == Role::BridgeInfill && path.hangs() {
                 self.state.wipe_path.clear();
             }
         }
@@ -12153,3 +12197,5 @@ mod ironing_tests;
 mod scarf_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod told_tests;
