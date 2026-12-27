@@ -4207,6 +4207,102 @@ mod tests {
         }
     }
 
+    /// A plate on a tool only multiACE can load (T4 and up) has no toolhead
+    /// to be mapped to; it goes to the changer's inbox as it was sliced.
+    #[test]
+    fn a_plate_for_multiace_goes_to_its_inbox_as_sliced() {
+        use crate::hosts::mock::{Got, Printer, U1Setup, u1};
+        let (printer, shared) = u1(U1Setup::default());
+        let inbox = Printer::start(
+            Box::new(|_: &Got, _: &[Got]| (200, r#"{"ok":true}"#.into())),
+            None,
+        );
+        let session = Arc::new(Session::new(None));
+        let id = open(&session, SMALL);
+        let machine = "Snapmaker U1 (0.4 nozzle) multiACE";
+        let presets = ask(
+            &session,
+            "presets",
+            json!({ "vendor": "Snapmaker", "machine": machine }),
+        );
+        ask(
+            &session,
+            "project_set",
+            json!({
+                "project": id, "source": "presets", "vendor": "Snapmaker",
+                "machine": machine, "process": presets["processes"][0],
+                "filaments": vec![presets["filaments"][0].clone(); 5], "initial": true,
+            }),
+        );
+        let object = ask(&session, "scene", json!({}))["objects"][0].clone();
+        ask(
+            &session,
+            "scene_edit",
+            json!({ "op": "part_filament", "object": object["id"],
+                "parts": [object["part_list"][0]["id"]], "filament": 5 }),
+        );
+        ask(&session, "slice", json!({}));
+        assert_eq!(wait(&session, id)["state"], "done");
+        ask(
+            &session,
+            "print_host_set",
+            json!({ "host_type": "octoprint", "print_host": printer.address() }),
+        );
+        assert_eq!(ask(&session, "print_host", json!({}))["multiace"], true);
+        let send = |more: Value| {
+            let mut args = json!({ "name": "part.gcode" });
+            for (key, value) in more.as_object().unwrap() {
+                args[key] = value.clone();
+            }
+            args
+        };
+        let said = refused(&session, "print_send", send(json!({ "start": true })));
+        assert_eq!(
+            said,
+            "Filament 5 prints on tool T4, which only multiACE can load: use \"Send to multiACE\"."
+        );
+        ask(
+            &session,
+            "print_send",
+            send(json!({ "multiace": inbox.address() })),
+        );
+        let job = queue_done(&session)["jobs"][0].clone();
+        assert_eq!(job["said"], "Completed", "{job}");
+        assert!(job["page"].as_str().unwrap().ends_with("/multiace/"));
+        let file = inbox.got()[1].form().remove(0).2;
+        assert!(String::from_utf8_lossy(&file).contains("\nT4\n"));
+        assert!(shared.lock().unwrap().scripts.is_empty());
+    }
+
+    /// A toolhead whose nozzle the plate was not sliced for is sent nothing,
+    /// also not "all the same".
+    #[test]
+    fn a_u1_with_another_nozzle_is_sent_nothing() {
+        use crate::hosts::mock::U1Setup;
+        let (session, _printer, shared) = u1_session(
+            U1Setup {
+                nozzles: [(0.4, ""), (0.4, ""), (0.6, ""), (0.4, "")],
+                ..U1Setup::default()
+            },
+            None,
+        );
+        let heads = ask(&session, "printer_toolheads", json!({}));
+        assert_eq!(heads["toolheads"][2]["nozzle"], 0.6);
+        assert_eq!(heads["problem"], Value::Null, "{heads}");
+        assert_ne!(heads["mapping"][0], 2);
+        let said = refused(
+            &session,
+            "print_send",
+            json!({ "name": "a", "start": true, "options": { "mapping": [2], "force": true } }),
+        );
+        assert!(
+            said.starts_with("Filament 1 was sliced for a 0.4 mm nozzle, but toolhead 3 has a 0.6"),
+            "{said}"
+        );
+        assert!(shared.lock().unwrap().scripts.is_empty());
+        assert_eq!(ask(&session, "print_queue", json!({}))["jobs"], json!([]));
+    }
+
     #[test]
     fn a_plate_goes_to_a_u1_and_prints_to_the_end() {
         use crate::hosts::mock::U1Setup;

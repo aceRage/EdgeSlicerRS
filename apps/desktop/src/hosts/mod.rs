@@ -41,6 +41,7 @@ pub mod kept;
 #[cfg(test)]
 pub mod mock;
 pub mod moonraker;
+pub mod multiace;
 pub mod octoprint;
 pub mod queue;
 pub mod sdcp_files;
@@ -172,6 +173,12 @@ pub struct Toolhead {
     pub official: bool,
     /// `extruder<N>.nozzle_diameter`, 0 when not given.
     pub nozzle: f64,
+    /// Whether `nozzle` is only what the file's printer preset says, for a
+    /// toolhead whose size the printer does not report.
+    pub nozzle_from_preset: bool,
+    /// `extruder<N>.nozzle_volume_type` (`standard`, `high_flow`), empty
+    /// when not given.
+    pub flow: String,
 }
 
 /// What a printer is doing, as the Device tab shows it (SnapmakerLan.hpp
@@ -337,6 +344,12 @@ pub trait Host: Send + Sync {
     /// The bytes of a preview picture at `path` (`Stored::thumbnail`).
     fn thumbnail(&self, _path: &str) -> Option<Result<Vec<u8>, String>> {
         None
+    }
+
+    /// What to say of a file this host has just taken, and the page to go
+    /// on in, if there is one.
+    fn uploaded(&self) -> (String, Option<String>) {
+        (String::new(), None)
     }
     /// The printer's toolheads and what each holds, when this host says.
     fn toolheads(&self) -> Option<Result<Vec<Toolhead>, String>> {

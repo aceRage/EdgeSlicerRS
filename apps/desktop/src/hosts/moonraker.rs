@@ -85,6 +85,11 @@ pub fn toolheads_of(status: &Value) -> Vec<Toolhead> {
             loaded: flag_at(&config["filament_exist"], i),
             official: flag_at(&config["filament_official"], i),
             nozzle: number(&status[extruder_key(i)]["nozzle_diameter"]).unwrap_or(0.0),
+            nozzle_from_preset: false,
+            flow: status[extruder_key(i)]["nozzle_volume_type"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
         })
         .collect()
 }
