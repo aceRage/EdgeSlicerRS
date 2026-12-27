@@ -293,6 +293,9 @@ pub(crate) struct Printed<'a> {
     /// The top layer of the slab it lays on the bed, where it does
     /// ([`straight_up`], [`bed_slab_top`]).
     pub bed: Option<usize>,
+    /// The area of that slab where it is not the first layer's outline
+    /// ([`nearly_straight`]).
+    pub bed_area: Option<&'a [ExPolygon]>,
     /// How many layers from the bed up it stands straight ([`straight_up`]):
     /// so far up that slab may take what is too thin above it.
     pub stands: usize,
@@ -330,6 +333,58 @@ fn straight_up(slices: &[Vec<&[ExPolygon]>], at: usize, diameter: f64) -> Result
         }
     }
     Ok(slices[at].len())
+}
+
+/// The most of a region's ground on the bed, of 1, that a slab may leave out
+/// or grow by where it does not stand straight ([`nearly_straight`]).
+const JITTER: f64 = 0.15;
+
+/// The slab region `at` lays on the bed where it does not stand straight but
+/// nearly so: paint ends a little further in on one layer than on the next.
+/// Its top layer, and its area: the region there without what other nozzles
+/// have on any of its layers, as the reference has it. None where more than
+/// [`JITTER`] of its ground changes: the first layer is then laid as thin as
+/// it is, and that is told of ([`crate::bed_slabs`]).
+fn nearly_straight(
+    slices: &[Vec<&[ExPolygon]>],
+    at: usize,
+    laying: &Laying,
+    heights: &[f64],
+) -> Result<Option<(usize, Vec<ExPolygon>)>, ClipError> {
+    let own = &slices[at];
+    let stands = own.iter().take_while(|layer| !layer.is_empty()).count();
+    let Some(top) = bed_slab_top(&heights[..stands], laying.nozzle, laying.range.max) else {
+        return Ok(None);
+    };
+    // What another lays over it from a layer in the slab on would lie on
+    // nothing until the slab is laid.
+    for (_, slices) in (slices.iter().enumerate()).filter(|(other, _)| *other != at) {
+        for island in slices[1..=top].iter().flat_map(|layer| layer.iter()) {
+            let island = std::slice::from_ref(island);
+            if edge_clip::intersection(island, slices[0])?.is_empty()
+                && !edge_clip::intersection(island, own[0])?.is_empty()
+            {
+                return Ok(None);
+            }
+        }
+    }
+    let others: Vec<ExPolygon> = (slices.iter().enumerate())
+        .filter(|(other, _)| *other != at)
+        .flat_map(|(_, slices)| &slices[..=top])
+        .flat_map(|layer| layer.iter().cloned())
+        .collect();
+    let area = edge_clip::difference(own[top], &edge_clip::union_ex(&others)?)?;
+    let area = printable(area, laying.nozzle)?;
+    let size = |areas: &[ExPolygon]| areas.iter().map(ExPolygon::area_mm2).sum::<f64>();
+    let most = JITTER * size(own[0]);
+    for layer in &own[..=top] {
+        if size(&edge_clip::difference(layer, &area)?) > most
+            || size(&edge_clip::difference(&area, layer)?) > most
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some((top, area)))
 }
 
 /// An area laid once for several layers, on the last of them.
@@ -609,8 +664,9 @@ pub(crate) fn plan(
             continue;
         }
         let (bands, bed) = bands_of(region, printed, heights, &mut orphans)?;
+        let on_bed = (printed.bed_area.filter(|_| bed.is_some())).unwrap_or(printed.slices[0]);
         for layer in 0..=bed.unwrap_or(0) {
-            occupy(&mut occupied, layer, printed.slices[0])?;
+            occupy(&mut occupied, layer, on_bed)?;
         }
         if let Some(top) = bed {
             planned.push(Planned {
@@ -620,7 +676,7 @@ pub(crate) fn plan(
                     bottom: 0,
                     top,
                     height: total(heights, 0, top),
-                    area: printed.slices[0].to_vec(),
+                    area: on_bed.to_vec(),
                 },
             });
         }
@@ -989,6 +1045,7 @@ pub(crate) fn of_plate<'a>(
     // `plate_bed_slab_nozzles`).
     let mut beds: Vec<Option<usize>> = vec![None; layings.len()];
     let mut stands = vec![0; layings.len()];
+    let mut near: Vec<Option<Vec<ExPolygon>>> = vec![None; layings.len()];
     let first = heights.first().copied().unwrap_or(0.0);
     let thin = |laying: &Laying| laying.size > 1 && first < Range::of(laying.nozzle).min - EPSILON;
     if from_bed && layings.iter().any(thin) {
@@ -1012,6 +1069,11 @@ pub(crate) fn of_plate<'a>(
                 let up = straight_up(&slices, at, laying.nozzle)?;
                 stands[*slot] = up;
                 beds[*slot] = bed_slab_top(&heights[..up], laying.nozzle, laying.range.max);
+                if beds[*slot].is_none()
+                    && let Some((top, area)) = nearly_straight(&slices, at, laying, heights)?
+                {
+                    (beds[*slot], near[*slot]) = (Some(top), Some(area));
+                }
             }
         }
         // The plate has a first layer: something has to be laid on it.
@@ -1035,6 +1097,7 @@ pub(crate) fn of_plate<'a>(
                 size: layings[*slot].size,
                 slices: (0..count).map(|layer| share(*slot, layer)).collect(),
                 bed: beds[*slot],
+                bed_area: near[*slot].as_deref(),
                 stands: stands[*slot],
                 from_bed: from_bed(layings[*slot].nozzle),
             })
@@ -1390,6 +1453,7 @@ mod tests {
                 _ => fine.iter().map(Vec::as_slice).collect(),
             },
             bed: None,
+            bed_area: None,
             stands: 0,
             from_bed: None,
         };
@@ -1526,6 +1590,52 @@ mod tests {
     }
 
     #[test]
+    fn paint_that_ends_further_in_above_the_bed_still_gets_a_slab() {
+        // The colours meet at 10 mm on the first layer and at `edge` above.
+        let painted = |edge: f64, begins: bool| {
+            let mut coarse = vec![block(0.0, edge); 12];
+            coarse[0] = block(0.0, 10.0);
+            let mut fine = vec![block(edge, 20.0); 12];
+            fine[0] = block(10.0, 20.0);
+            if begins {
+                // Its own ground lies apart, and it begins over the other's.
+                fine[0] = block(30.0, 40.0);
+                fine[1..].fill([block(edge, 10.0), block(30.0, 40.0)].concat());
+            }
+            (coarse, fine)
+        };
+        let (coarse, fine) = painted(9.0, false);
+        assert_eq!(on_the_bed(&coarse, &fine, 1.0, true).0, Some(3));
+        // In what is the larger nozzle's on every layer of it.
+        let layings = [(0.8, 4), (0.2, 1)].map(|(nozzle, size)| Laying {
+            nozzle,
+            range: Range::of(nozzle),
+            size,
+        });
+        let slices = [&coarse, &fine];
+        let all: Vec<Vec<ExPolygon>> = (0..12)
+            .map(|layer| slices.map(|own| own[layer].clone()).concat())
+            .collect();
+        let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
+        let share = |slot: usize, layer: usize| slices[slot][layer].as_slice();
+        let plan = of_plate(&layings, &|_| None, &[0.1; 12], &outlines, &share, true).unwrap();
+        let laid: f64 = (plan.at(0, 3).unwrap().slabs.iter())
+            .flat_map(|slab| &slab.area)
+            .map(ExPolygon::area_mm2)
+            .sum();
+        assert!(
+            (laid / coarse[1][0].area_mm2() - 1.0).abs() < 1e-3,
+            "{laid}"
+        );
+        // Not where more of the ground would be left bare, nor under what
+        // begins over it before the slab is laid.
+        for (edge, begins) in [(8.0, false), (9.0, true)] {
+            let (coarse, fine) = painted(edge, begins);
+            assert_eq!(on_the_bed(&coarse, &fine, 1.0, true).0, None, "{edge}");
+        }
+    }
+
+    #[test]
     fn a_block_keeps_its_volume_whatever_its_height() {
         for count in 2..30 {
             let (plan, laid) = planned(&vec![block(0.0, 10.0); count], &vec![Vec::new(); count]);
@@ -1591,6 +1701,7 @@ mod tests {
                     size: 2,
                     slices: coarse.iter().map(Vec::as_slice).collect(),
                     bed: None,
+                    bed_area: None,
                     stands: 0,
                     from_bed: None,
                 },
@@ -1600,6 +1711,7 @@ mod tests {
                     size: 1,
                     slices: fine.iter().map(Vec::as_slice).collect(),
                     bed: None,
+                    bed_area: None,
                     stands: 0,
                     from_bed: None,
                 },

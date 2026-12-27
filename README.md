@@ -4012,9 +4012,17 @@ reference's, kind by kind, to 0.1 mm of filament. Layers left over it that
 are too thin for that nozzle are laid with it, as the reference does, and what
 could be laid by nothing is told of by height (2026-12-25). The slab goes no
 higher than its part stands straight and clear of the other nozzle's: the
-reference leaves out a rim one layer high there. Where no slab fits, on supports of the
-larger nozzle and printing object by object the thin layer is printed as it
-is, with a note. On either kind of plate Bambu's tower is laid in slabs too
+reference leaves out a rim one layer high there. A painted part, whose colours
+end a little further in on one layer than on the next, gets the slab all the
+same while no more than 15 % of its ground changes (2026-12-27). Where no slab
+fits, and on supports of the larger nozzle, the thin layer is printed as it
+is, with a note that says what to change.
+Printing object by object, an object of the larger nozzle begins with the
+slab (2026-12-27): its brim and its skirt are laid with it, by the same
+nozzle and as high. The reference leaves such a brim out, or lays brim and
+skirt 0.25 mm wide and 0.1 mm high from the 0.8 mm nozzle. On 20 plates of
+two to four objects each nozzle's lines are otherwise the reference's, layer
+by layer, but for what the two differ in by layer too. On either kind of plate Bambu's tower is laid in slabs too
 (2026-12-24; `crates/edge-tower/src/type1/merge.rs`, WipeTower.cpp
 `set_multi_diameter_print`): each nozzle purges into blocks of its own, as
 high at a time as it lays its parts and over empty layers left for it, and
