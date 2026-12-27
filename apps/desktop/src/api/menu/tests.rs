@@ -619,3 +619,28 @@ fn the_user_presets_calls_are_found_and_their_entries_on() {
             .exists()
     );
 }
+
+/// A key that does its work is not dimmed in the list: the menu bar's own
+/// keys by what the menu says of them, and those the page reads itself.
+#[test]
+fn the_shortcuts_window_dims_only_what_is_missing() {
+    for mac in [false, true] {
+        for (_, rows) in sections(mac) {
+            for row in rows {
+                if let Keyed::Entry(id) = row.key {
+                    let built = entries()
+                        .iter()
+                        .any(|(_, item)| item.id == id && item.waits.is_none());
+                    assert_eq!(row.built, built, "{id}");
+                }
+                // scene-edit.js `digit`, stage.js `clicked`.
+                if row.does.contains("filament for object/part")
+                    || row.does == "Set extruder number for the objects and parts"
+                    || row.does == "Select a part"
+                {
+                    assert!(row.built, "{}", row.does);
+                }
+            }
+        }
+    }
+}
