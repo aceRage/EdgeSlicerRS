@@ -586,6 +586,31 @@ function towerDefaultsRow() {
   return towerDefaultsNode;
 }
 
+// "Nozzles in this project", under an extruder's size: what this project
+// has on it, and the window that sets it for every extruder (Tab.cpp
+// `build_unregular_pages`). `at` is the extruder's place, from 0.
+const nozzleLines = [];
+function projectNozzleRow(at) {
+  const held = el('span', { className: 'held' });
+  const button = el('button', { type: 'button', textContent: `${t('Extruder settings')}…` });
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.addEventListener('click', () => attempt(extruderSettings));
+  const title = t('The nozzle size and type each extruder carries in the current project, and the nozzles in a nozzle rack. The printer preset is not changed. Saved with the project and remembered for this printer model. Also in the Prepare sidebar\'s nozzle strip, or synced from a connected printer.');
+  const node = el('div', { className: 'project-nozzle', hidden: true, title },
+    el('span', { textContent: t('Nozzles in this project') }), held, button);
+  nozzleLines.push({ node, held, at });
+  return node;
+}
+function showProjectNozzles() {
+  const fitted = state.settled && state.settled.nozzles;
+  for (const { node, held, at } of nozzleLines) {
+    const tile = fitted && fitted.tiles[at];
+    node.hidden = !tile;
+    held.textContent = tile ? `${tile.size} mm, ${flowName(tile.flow)}` : '';
+    held.classList.toggle('own', Boolean(tile && tile.own));
+  }
+}
+
 // A page's groups and rows, built when the page is first opened.
 function buildSettingsPage(book, page) {
   const options = book.data.options;
@@ -623,6 +648,7 @@ function buildSettingsPage(book, page) {
       }
       body.append(box);
       if (book === processPages && line.keys[0] === 'enable_prime_tower') body.append(towerDefaultsRow());
+      if (book === printerPages && line.keys[0] === 'nozzle_diameter' && page.extruder !== null) body.append(projectNozzleRow(page.extruder));
       return { node: box, rows, title, label: line.label, first: line.keys[0] };
     });
     node.append(head, body);
@@ -675,6 +701,7 @@ function showSettingsPage(book) {
   $(`${prefix}-none`).hidden = shown !== 0;
   if (book === processPages && page.title === 'Support') SupportSets.show(Boolean(shownTool()));
   if (book === processPages && towerDefaultsNode) towerDefaultsNode.hidden = !answer.bambu_tower;
+  if (book === printerPages) showProjectNozzles();
   // Put in only when it is another page's turn: taking a page out and in
   // again would take the keys from the field they are in.
   if (built.node.parentNode !== $(`${prefix}-page`)) $(`${prefix}-page`).replaceChildren(built.node);

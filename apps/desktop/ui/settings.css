@@ -372,7 +372,12 @@ button.opt-reset svg { width: 13px; height: 13px; fill: none; stroke: currentCol
 .printer-head > button.tool + button.tool { margin-left: calc(-1 * var(--space-1)); }
 
 .tower-defaults { display: flex; justify-content: flex-end; }
-.tower-defaults[hidden] { display: none; }
+.project-nozzle { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: var(--size-label); }
+.project-nozzle > :first-child { color: var(--text-2); }
+.project-nozzle .held { flex: 1; font: 600 var(--size-label) var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.project-nozzle .held.own { color: var(--accent); }
+.project-nozzle button { flex: none; padding: 3px 10px; font-size: var(--size-label); }
+.project-nozzle[hidden], .tower-defaults[hidden] { display: none; }
 
 /* ---- support sets (support-sets.js) ---- */
 .set-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) 2px; min-width: 0; }
