@@ -224,7 +224,8 @@ pub(crate) fn fixed_note(settings: &edge_config::Settings) -> Option<String> {
 /// on PrintConfig.cpp `support_different_extruders`): a printer of one or
 /// two extruders whose `extruder_variant_list` names more than one
 /// variant (the H2S, P2S and two-nozzle Bambu Lab printers), unless a
-/// printer of one extruder prints more than one object one after another;
+/// printer of one extruder prints more than one object one after another
+/// (one whose rack hotends count as extruders is grouped then too);
 /// on two the reference groups those by the plate's own map (GCode.cpp
 /// `_do_export`, `group_by_plate_map`). Such a print's file
 /// marks its first filament after the start G-code (`;VT<filament> H-1`,

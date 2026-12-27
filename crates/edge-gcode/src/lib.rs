@@ -3882,8 +3882,14 @@ impl<'a> Writer<'a> {
         }
         // The first filament, where the reference groups filaments by
         // nozzle (GCode.cpp `_do_export`).
+        // Rack hotends that count as extruders are grouped object by object
+        // too, and the first of them cools from here on.
+        let in_turn = match s.plate.nozzles.as_ref().is_some_and(|map| map.hotends) {
+            true => 1,
+            false => s.plate.by_object.len(),
+        };
         if s.machine_start_gcode.is_some()
-            && bambu_vars::nozzle_grouping(&self.variables, s.plate.by_object.len())
+            && bambu_vars::nozzle_grouping(&self.variables, in_turn)
         {
             writeln!(self.out, ";VT{} H-1", self.state.tool)?;
         }
