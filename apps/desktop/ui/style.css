@@ -801,7 +801,11 @@ dialog .row button { min-width: 84px; }
   background: var(--surface-float);
   box-shadow: var(--shadow-float);
   animation: float-in var(--time) var(--ease);
+  /* A long one (an object's) scrolls in a low window. */
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
 }
+#menu > *, .menu > * { flex: none; }
 #menu button, .menu button { position: relative; padding: 6px 12px 6px 28px; border: 0; border-radius: var(--radius-m); background: none; text-align: left; }
 #menu button:hover:not(:disabled), #menu button:focus-visible, .menu button:hover:not(:disabled), .menu button:focus-visible, #menu button[aria-expanded="true"], .menu button[aria-expanded="true"] { background: var(--fill-active); outline: none; }
 /* An entry that opens a menu of its own: a chevron at its end. */
@@ -1241,6 +1245,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   padding: var(--space-3) var(--space-4);
   color: var(--text-2);
   text-align: center;
+  white-space: pre-line;
   pointer-events: none;
 }
 #empty:empty { display: none; }

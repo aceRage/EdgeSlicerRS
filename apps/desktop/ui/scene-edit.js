@@ -218,7 +218,9 @@
       const gap = () => el('span', { className: 'toolbar-gap' });
       this.buttons = {
         add: button('add', t('Add'), `${t('Add')} [Ctrl+I]`, ICONS.add, () => this.add()),
-        addPlate: button('add-plate', t('Add plate'), t('Add plate'), ICONS.addPlate, () => this.commit({ op: 'add_plate' })),
+        addPlate: button('add-plate', t('Add plate'), t('Add plate'), ICONS.addPlate, async () => {
+          if (await this.commit({ op: 'add_plate' })) this.stage.fit('plates');
+        }),
         // A click opens the options beside it, as the reference's toolbar
         // item does (GLCanvas3D.cpp `_render_arrange_menu`); their
         // "Arrange" and the A key arrange.

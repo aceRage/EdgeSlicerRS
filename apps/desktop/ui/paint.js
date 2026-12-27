@@ -226,7 +226,7 @@
         if (kind === 'supports') await this.thresholds(open, true);
         open.max = opened.max_state;
         // Opened anew after a bake, which has said what it made.
-        if (kind !== 'texture') this.host.say(`${KINDS[kind].name}: ${Math.round(opened.ms)} ms`, false);
+        this.host.say('', false);
         if (!await this.body(open)) return false;
         open.palette = this.stage.renderer.palette(1);
         this.colours();

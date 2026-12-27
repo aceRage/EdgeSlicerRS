@@ -268,6 +268,20 @@ function menuButtons(items, depth) {
     return button;
   });
 }
+// Up, Down, Home and End go through a menu's entries.
+function walkMenu(event) {
+  const rows = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+  const at = rows.indexOf(document.activeElement);
+  const to = {
+    ArrowDown: (at + 1) % rows.length,
+    ArrowUp: (Math.max(at, 0) + rows.length - 1) % rows.length,
+    Home: 0,
+    End: rows.length - 1,
+  }[event.key];
+  if (to === undefined || !rows.length) return;
+  event.preventDefault();
+  rows[to].focus();
+}
 function showMenu(x, y, items) {
   const menu = $('menu');
   hideSubmenus();
@@ -287,6 +301,7 @@ function submenu(depth) {
     node = el('div', { className: 'menu', hidden: true });
     submenus[depth] = node;
     node.setAttribute('role', 'menu');
+    node.addEventListener('keydown', walkMenu);
     node.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowLeft' || event.key === 'Escape') {
         event.preventDefault();
@@ -327,6 +342,7 @@ function hideSubmenus(depth = 0) {
   }
 }
 function hideMenu() { hideSubmenus(); $('menu').hidden = true; }
+$('menu').addEventListener('keydown', walkMenu);
 document.addEventListener('pointerdown', (event) => {
   const inside = [$('menu'), ...submenus].some((menu) => menu.contains(event.target));
   if (!$('menu').hidden && !inside) hideMenu();

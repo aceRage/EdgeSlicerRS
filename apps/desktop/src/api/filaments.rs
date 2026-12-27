@@ -123,6 +123,9 @@ impl FilamentChoices {
                 None => {}
             }
         }
+        if project.choices.filaments != self.presets {
+            project.taken.forget_filaments();
+        }
         project.choices.filaments = self.presets;
         project.choices.filament_over = self.over;
         was
