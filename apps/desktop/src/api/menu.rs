@@ -1314,6 +1314,9 @@ enum Keyed {
     /// Words (a message id), a key with the command key, or Shift.
     Words(&'static str),
     Command(&'static str),
+    /// With Control on a Mac too, whose Cmd+Tab goes round the
+    /// applications.
+    Control(&'static str),
     Shift(&'static str),
     Alt(&'static str),
 }
@@ -1323,7 +1326,7 @@ const fn row(key: Keyed, does: &'static str, built: bool) -> Shortcut {
 }
 
 fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
-    use Keyed::{Alt, Command, Entry, Key as K, Shift, Words};
+    use Keyed::{Alt, Command, Control, Entry, Key as K, Shift, Words};
     let delete = if mac {
         K(plain("Delete"))
     } else {
@@ -1362,7 +1365,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                     "Show/Hide 3Dconnexion devices settings dialog",
                     false,
                 ),
-                row(Command("Tab"), "Switch table page", false),
+                row(Control("Tab"), "Switch table page", true),
                 row(Command("PgDn"), "Next open project", true),
                 row(Command("PgUp"), "Previous open project", true),
                 row(delete, "Delete selected", true),
@@ -1391,8 +1394,8 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                     "Auto orients all objects on the active plate.",
                     true,
                 ),
-                row(Shift("Tab"), "Collapse/Expand the sidebar", false),
-                row(Command("Any arrow"), "Movement in camera space", false),
+                row(Shift("Tab"), "Collapse/Expand the sidebar", true),
+                row(Command("Any arrow"), "Movement in camera space", true),
                 row(Alt("Left mouse button"), "Select a part", true),
                 row(
                     Command("Left mouse button"),
@@ -1402,7 +1405,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 row(
                     Shift("Left mouse button"),
                     "Select objects by rectangle",
-                    false,
+                    true,
                 ),
                 row(
                     Words("Arrow Up"),
@@ -1468,7 +1471,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
             "Gizmo",
             vec![
                 row(Words("Esc"), "Deselect all", true),
-                row(Shift(""), "Move: press to snap by 1mm", false),
+                row(Shift(""), "Move: press to snap by 1mm", true),
                 // The painting tools (paint.js `wheel`).
                 row(
                     Command("Mouse wheel"),
@@ -1531,7 +1534,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 row(
                     Words("Space"),
                     "Select the object/part and press space to change the name",
-                    false,
+                    true,
                 ),
                 row(
                     Words("Mouse click"),
@@ -1628,6 +1631,8 @@ pub fn shortcuts(mac: bool) -> Value {
                         Keyed::Key(key) => key_text(&key, mac),
                         Keyed::Words(words) => tr(words),
                         Keyed::Command(words) => prefix(true, false, false) + &tr(words),
+                        Keyed::Control(words) if mac => format!("⌃{}", tr(words)),
+                        Keyed::Control(words) => prefix(true, false, false) + &tr(words),
                         Keyed::Shift(words) => {
                             let shift = prefix(false, true, false);
                             if words.is_empty() {

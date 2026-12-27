@@ -382,6 +382,14 @@ fn the_shortcuts_window_lists_the_references_keys() {
     assert_eq!(sections[0]["rows"][0]["key"], "Ctrl+N");
     let mac = i18n::with(i18n::english(), || shortcuts(true));
     assert_eq!(mac["sections"][0]["rows"][3]["key"], "⇧⌘S");
+    let tabs = |lists: &Value| {
+        let rows = lists["sections"][0]["rows"].as_array().unwrap().clone();
+        let row = rows
+            .into_iter()
+            .find(|row| row["does"] == "Switch table page");
+        row.unwrap()["key"].clone()
+    };
+    assert_eq!([tabs(&lists), tabs(&mac)], ["Ctrl+Tab", "⌃Tab"]);
     // The words of the window are message ids or listed.
     let ids = i18n::tests::message_ids();
     let (newer, _) = i18n::tests::listed();
@@ -403,6 +411,7 @@ fn sections_of_both() -> Vec<(&'static str, Vec<&'static str>)> {
             for row in &rows {
                 if let Keyed::Words(words_of)
                 | Keyed::Command(words_of)
+                | Keyed::Control(words_of)
                 | Keyed::Shift(words_of)
                 | Keyed::Alt(words_of) = row.key
                     && words_of.chars().count() > 1

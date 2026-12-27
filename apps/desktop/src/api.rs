@@ -1207,7 +1207,9 @@ fn slice_plate(
     let mut unread: Vec<(String, String)> = overrides
         .settings
         .iter()
-        .filter(|(key, _)| !read.contains(*key))
+        // What is said for the file alone (`save.rs` `different_settings`)
+        // is no setting of the person's.
+        .filter(|(key, _)| !read.contains(*key) && *key != "different_settings_to_system")
         .map(|(key, value)| (key.to_owned(), edge_config::serialized(key, value)))
         .collect();
     // A filament's or an extruder's own, named with whose it is.
@@ -2583,6 +2585,9 @@ impl Session {
         }
         let mut overrides = settings::overrides(&choices, &basis);
         overrides.curved_tops = accepted;
+        if let Some(different) = self.different_settings(&choices, Some(&file))? {
+            (overrides.settings).insert("different_settings_to_system", different);
+        }
         // The ironing flow test named after its filament (`calib.rs`).
         let file = self.name_ironing_tests(
             id,

@@ -75,6 +75,7 @@
   font-size: var(--size-small);
   white-space: nowrap;
 }
+.gl-rectangle { position: absolute; border: 1px solid var(--accent); border-radius: 2px; background: var(--accent-soft); pointer-events: none; }
 .gl-labels span.selected { border: 3px solid rgb(193, 103, 55); }
 
 /* The sliders: a track on the overlay surface, the part shown filled

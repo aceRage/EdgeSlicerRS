@@ -1066,10 +1066,14 @@
         // the object under it, which a drag then moves (GLCanvas3D.cpp
         // `on_mouse`); anywhere else it turns the view.
         if (!painter && event.button === 0 && this.model.tab === 'prepare' && GL.edit) press.grab = GL.edit.grab(x, y, event);
+        // Shift and a drag draw a rectangle round what to select, over an
+        // object as beside it, but for the tools that have Shift
+        // themselves (`gizmo_allows_shift_rectangle_selection`).
+        press.rectangle = event.button === 0 && event.shiftKey && !event.altKey && !press.grab && !painter && Boolean(GL.edit) && GL.edit.rectangles();
         // "Swap pan and rotate mouse buttons": the right button turns.
         const turns = pref('swap_mouse_buttons') ? 2 : 0;
         press.turns = turns;
-        if (event.button === turns && !press.grab && !press.paint) {
+        if (event.button === turns && !press.grab && !press.paint && !press.rectangle) {
           // With Ctrl or Cmd, about the point of the bed in the middle
           // of the view.
           const centre = event.ctrlKey || event.metaKey ? this.camera.onGround(this.camera.viewport[0] / 2, this.camera.viewport[1] / 2) : null;
@@ -1093,6 +1097,8 @@
         press.y = y;
         if (press.grab) {
           GL.edit.drag(press.grab, x, y, event);
+        } else if (press.rectangle) {
+          this.showRectangle(press.from, [x, y]);
         } else if (press.button === press.turns) {
           // The left button turns the view (the right, swapped).
           this.turn(dx, dy, press.pivot);
@@ -1108,6 +1114,12 @@
         press = null;
         canvas.classList.remove('dragging');
         if (done.paint) { done.paint.release(event.type === 'pointerup'); return; }
+        if (done.rectangle && done.moved) {
+          this.showRectangle(null);
+          // Let go without Shift, it selects nothing, as the reference's.
+          if (event.type === 'pointerup' && event.shiftKey) this.selectWithin(done.from, at(event), event.ctrlKey || event.metaKey);
+          return;
+        }
         if (done.grab && done.moved) GL.edit.drop(done.grab, event.type === 'pointerup');
         // A press that is a tool's own when it is let go where it was
         // ("Cut": a click on its plane flips it).
@@ -1250,6 +1262,32 @@
         this.select([]);
       }
       this.frame();
+    },
+
+    // The rectangle drawn round what to select, from corner to corner.
+    showRectangle(from, to) {
+      if (!this.rectangleNode) {
+        this.rectangleNode = el('div', { className: 'gl-rectangle', hidden: true });
+        this.host.stage.append(this.rectangleNode);
+      }
+      const { style } = this.rectangleNode;
+      this.rectangleNode.hidden = !from;
+      if (!from) return;
+      style.left = `${this.canvas.offsetLeft + Math.min(from[0], to[0])}px`;
+      style.top = `${this.canvas.offsetTop + Math.min(from[1], to[1])}px`;
+      style.width = `${Math.abs(to[0] - from[0])}px`;
+      style.height = `${Math.abs(to[1] - from[1])}px`;
+    },
+
+    // Selects what is seen in the rectangle; with Ctrl or Cmd beside what
+    // is selected (GLCanvas3D.cpp `_update_selection_from_hover`).
+    selectWithin(from, to, more) {
+      const [width, height] = this.camera.viewport;
+      const within = (value, most) => Math.max(0, Math.min(most, value));
+      const xs = [from[0], to[0]].map((x) => within(x, width));
+      const ys = [from[1], to[1]].map((y) => within(y, height));
+      const found = this.scene.pickWithin(this.matrices(), [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+      this.select(more ? [...this.selection(), ...found] : found);
     },
 
     // What is selected: copies of objects, by their `id` in the scene.

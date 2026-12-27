@@ -563,6 +563,7 @@ impl Session {
             if state.users.dir.as_ref() != Some(&dir) {
                 return Err("the data folder changed meanwhile".into());
             }
+            let before = state.users.presets.clone();
             let presets = Arc::make_mut(&mut state.users.presets);
             for preset in &ordered {
                 let kind = preset.kind;
@@ -603,6 +604,7 @@ impl Session {
                     .or_default()
                     .push(preset.name.clone());
             }
+            state.forget_overtaken(&before);
         }
         let listing = self.presets_reload();
         let count = ordered.len() as u64;
