@@ -19,7 +19,9 @@ pub fn load(path: impl AsRef<Path>) -> Result<Mesh, StlError> {
     parse(&fs::read(path)?)
 }
 
-/// Triangles that face the wrong way are turned ([`crate::orient`]).
+/// Corners a hair apart are joined and stray triangles left out
+/// ([`crate::seams`]), then triangles that face the wrong way are turned
+/// ([`crate::orient`]).
 ///
 /// A triangle with a corner that is not a number is left out, as the
 /// reference leaves it out (admesh `stl_read`); so is one with a corner at
@@ -34,6 +36,7 @@ pub fn parse(bytes: &[u8]) -> Result<Mesh, StlError> {
     // A triangle that is only a point, as a tail of zeros reads, is no part
     // of the object's size.
     mesh.drop_unused_vertices();
+    crate::seams::mend(&mut mesh);
     crate::orient::orient(&mut mesh);
     Ok(mesh)
 }

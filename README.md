@@ -372,9 +372,19 @@ Working:
   for two shells overlapping with one inside out (+0.5 %, sparse infill)
   and a triangle standing by itself, which it takes out of an STL (-1.0 %,
   the part stands elsewhere). What a hole 2 mm wide or wider leaves open is
-  not printed there either; here the object and the heights are named. The
-  corners the reference moves together on reading an STL, up to the mesh's
-  shortest edge apart, are left where they are.
+  not printed there either; here the object and the heights are named. An
+  STL's corners that lie a hair apart (a 2000th of the part's size, at most
+  0.05 mm) along edges that meet nothing else are made one as it is read, a
+  triangle written twice is kept once and one that touches nothing is left
+  out (`seams`), so such a part splits, cuts and is measured as one; the
+  reference takes the mesh's shortest edge for a hair. Of 42 broken files
+  (three solids with corners up to 0.005 mm off, a crack of 0.01 mm,
+  triangles missing, doubled or turned, binary and ASCII) 40 print the same
+  as the sound part in both, or are refused by both; on a ring of 15,120
+  triangles with every corner off by up to 0.005 mm the reference lays 23 %
+  too much, solid layers inside the part, and this what the sound part
+  takes; and a cube of 14 triangles with some missing, turned and doubled
+  prints up to its hole here (it says so) and not at all there.
   A binary STL whose count of triangles is 0, -1 or wrong is read by its
   size, as there; a few bytes after its last triangle are passed over
   (there the file is refused), a triangle with a corner that is no number
