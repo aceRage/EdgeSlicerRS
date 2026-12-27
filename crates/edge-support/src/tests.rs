@@ -3214,10 +3214,10 @@ fn a_support_begins_with_a_slab_on_the_bed() {
     let mut nozzles = two_nozzles(0, 15);
     nozzles.all[0].bands = Some((0..14).step_by(2).map(|low| (low, low + 1)).collect());
     let mut widths = Vec::new();
-    for spread in [0.0, 2.0] {
+    for (base, spread) in [(on(), 0.0), (on(), 2.0), (tree(), 0.0), (tree(), 2.0)] {
         let settings = SupportSettings {
             first_layer_expansion: spread,
-            ..on()
+            ..base
         };
         let plain = supports(&mushroom(), &settings);
         let folded = by_nozzles(&mushroom(), &settings, &nozzles);
@@ -3234,12 +3234,13 @@ fn a_support_begins_with_a_slab_on_the_bed() {
             edge_geom::unscaled(ends.map(|point| point.x).max().unwrap())
         };
         // As far out as the thin first layer, but for half of what the lines
-        // are wider.
+        // are wider and what a branch leans from there to the slab's top.
         let (own, thin) = (reach(&folded[1]), reach(&plain[0]));
-        assert!((own - thin).abs() < 0.3, "{spread}: {own} for {thin}");
+        assert!((own - thin).abs() < 0.4, "{spread}: {own} for {thin}");
         widths.push(own);
-        // Denser than the layers over it.
-        assert!(plastic(&folded[1..2]) > 1.5 * plastic(&folded[3..4]));
+        // Denser than the layers over it (a bare trunk is walls alone).
+        let more = if spread > 0.0 { 1.5 } else { 1.0 };
+        assert!(plastic(&folded[1..2]) > more * plastic(&folded[3..4]));
         // The part's own ground stays free over the slab's whole height.
         for part in &mushroom()[..2] {
             for line in &folded[1] {
@@ -3257,7 +3258,9 @@ fn a_support_begins_with_a_slab_on_the_bed() {
             }
         }
     }
-    assert!((widths[1] - widths[0] - 2.0).abs() < 0.2, "{widths:?}");
+    for own in widths.chunks(2) {
+        assert!((own[1] - own[0] - 2.0).abs() < 0.2, "{widths:?}");
+    }
 }
 
 #[test]

@@ -497,8 +497,7 @@ fn chosen_supports_keep_their_filament_object_by_object() {
 
 /// Supports from the larger nozzle begin with a slab where the first layer is
 /// too thin for it, beside a part of the finer one that begins with that
-/// layer, by layer and object by object; on trees they begin with the thin
-/// layer still, which is told.
+/// layer, by layer and object by object, normal ones and trees of each style.
 #[test]
 fn chosen_supports_begin_with_a_slab_on_the_bed() {
     let dir = tempfile::tempdir().unwrap();
@@ -515,6 +514,13 @@ fn chosen_supports_begin_with_a_slab_on_the_bed() {
     for more in [
         r#""support_type": "normal(auto)""#,
         r#""support_type": "normal(auto)", "print_sequence": "by object""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_slim""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_strong""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid""#,
+        r#""support_type": "tree(auto)", "support_style": "organic",
+            "tree_support_tip_diameter": "1.2""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid",
+            "print_sequence": "by object""#,
     ] {
         let (text, notes) = on(more);
         assert!(!thin(&notes), "{notes:?}");
@@ -534,9 +540,6 @@ fn chosen_supports_begin_with_a_slab_on_the_bed() {
             .fold(f64::MAX, f64::min);
         assert!(next > 0.55, "{found:?}");
     }
-    let (text, notes) = on(r#""support_type": "tree(auto)""#);
-    assert!(thin(&notes), "{notes:?}");
-    assert!((supports_of(&text)[0].0 - 0.1).abs() < 1e-6);
 }
 
 /// Layers of 0.1 mm from the bed up, too thin for the 0.8 mm nozzle, with a

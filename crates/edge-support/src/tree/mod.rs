@@ -550,6 +550,10 @@ fn toolpaths(
         let laid = settings.body_laid(Laid::Swept);
         sheathed(areas, (open, angle), flow, laid, false, paths)
     };
+    let slabs_on_bed = match levels {
+        Some(levels) if job.ground() == 0 => crate::nozzles::slabs_on_bed(levels),
+        _ => Vec::new(),
+    };
     (0..count)
         .into_par_iter()
         .map(|layer| -> Result<_, SupportError> {
@@ -576,7 +580,11 @@ fn toolpaths(
                 let inflate = scaled(settings.first_layer_expansion) - scaled(EPSILON);
                 if !base.is_empty() {
                     let part = job.slices.first().copied().unwrap_or(&[]);
-                    let trimming = offset(part, scaled(settings.first_layer_gap), Join::Square)?;
+                    let mut trimming =
+                        offset(part, scaled(settings.first_layer_gap), Join::Square)?;
+                    if !slabs_on_bed.is_empty() {
+                        trimming = geometry::union2(&trimming, &slabs_on_bed)?;
+                    }
                     base = spread_out(base, inflate, &flow, &trimming)?;
                     if !dense.is_empty() {
                         base = diff(&base, &dense)?;
@@ -605,7 +613,14 @@ fn toolpaths(
             if let Some(slab) = slab.filter(|slab| !slab.areas.is_empty()) {
                 let from = paths.len();
                 let line = job.line(Kind::Body, layer, slab.down, level, None)?;
-                body(&slab.areas, &line.flow, under[layer], &mut paths)?;
+                if slab.down == layer {
+                    // On the bed, as the first layer is.
+                    let open = line.flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
+                    let how = (open, settings.angle + 90.0);
+                    sheathed(&slab.areas, how, &line.flow, Laid::Swept, true, &mut paths)?;
+                } else {
+                    body(&slab.areas, &line.flow, under[layer], &mut paths)?;
+                }
                 line.ask(&mut paths[from..]);
                 base.extend(slab.areas.iter().cloned());
             }

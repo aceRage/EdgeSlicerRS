@@ -418,7 +418,6 @@ fn toolpaths(
     let turns = plan.turns[layer];
     let settings = job.settings;
     let whole = layer + job.ground();
-    let first = whole == 0;
     let level = slab.map(|slab| &slab.level);
     let mut out = Vec::new();
     let bodies = std::iter::once((&drawn.base, 0))
@@ -430,7 +429,8 @@ fn toolpaths(
         let flow = line.flow;
         for body in bodies {
             let from = out.len();
-            if first {
+            // A slab on the bed is a first layer too.
+            if whole == down {
                 sheathed(
                     &with_strays(&body.area)?,
                     (

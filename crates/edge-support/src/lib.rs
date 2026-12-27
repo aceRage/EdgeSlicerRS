@@ -1838,13 +1838,7 @@ fn normal(
                         interfaces[0].clone_from(&levels[0].dense.areas);
                         area = levels[0].covered()?;
                     }
-                    (levels.iter().enumerate().skip(1))
-                        .flat_map(|(top, level)| {
-                            [&level.slab, &level.dense].map(|piece| (piece.down == top, piece))
-                        })
-                        .filter(|(on_bed, _)| *on_bed)
-                        .flat_map(|(_, piece)| piece.areas.iter().cloned())
-                        .collect()
+                    nozzles::slabs_on_bed(levels)
                 }
                 _ => Vec::new(),
             };

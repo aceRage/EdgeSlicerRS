@@ -261,9 +261,8 @@ impl Plate<'_> {
         // A nozzle that lays a slab on the bed, a part's or supports it is
         // chosen for, has one ladder for all it lays (Print.cpp
         // `plate_bed_slab_nozzles`, SupportMergePlan.cpp `ensure_fixed_grid`).
-        // Branches of trees begin with the thin layer still.
         let mut slabbed: Vec<f64> = Vec::new();
-        if self.on_bed && !support.style.is_tree() {
+        if self.on_bed {
             slabbed.extend(body.map(|at| layings[at].nozzle));
             for (slot, region) in printed.iter().enumerate() {
                 if slabs.bed(slot).is_some() {

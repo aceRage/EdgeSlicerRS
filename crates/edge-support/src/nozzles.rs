@@ -359,6 +359,19 @@ pub(crate) struct Piece {
     pub down: usize,
 }
 
+/// What of `levels` is laid in a slab that lies on the bed, on every layer
+/// but the first.
+pub(crate) fn slabs_on_bed(levels: &[Level]) -> Vec<ExPolygon> {
+    (levels.iter().enumerate().skip(1))
+        .flat_map(|(top, level)| {
+            [&level.slab, &level.contact, &level.dense]
+                .into_iter()
+                .filter(move |piece| piece.down == top)
+        })
+        .flat_map(|piece| piece.areas.iter().cloned())
+        .collect()
+}
+
 /// What of a support is on one layer.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Level {
@@ -565,6 +578,7 @@ impl Job<'_> {
             nozzles,
             near,
             floor: usize::from(!nozzles.slab_on_bed()),
+            spread_out: !tops,
         };
         if tops {
             fold.tops(levels)?;
@@ -584,6 +598,9 @@ struct Fold<'a> {
     near: Vec<Vec<ExPolygon>>,
     /// The lowest layer that is folded with others.
     floor: usize,
+    /// Whether the first layer is spread out already, as the older trees'
+    /// is where they are drawn.
+    spread_out: bool,
 }
 
 fn minus(area: &[ExPolygon], taken: &[ExPolygon]) -> Result<Vec<ExPolygon>, SupportError> {
@@ -862,7 +879,7 @@ impl Fold<'_> {
     ) -> Result<Vec<ExPolygon>, SupportError> {
         let settings = self.job.settings;
         let spread = scaled(settings.first_layer_expansion).max(0);
-        if spread == 0 {
+        if spread == 0 && !self.spread_out {
             return Ok(wide);
         }
         let mut off = dense;
@@ -873,15 +890,25 @@ impl Fold<'_> {
         )?);
         off.extend(self.near[1..=top.min(self.near.len() - 1)].concat());
         off.extend(self.gap_over(top)?);
-        for level in &levels[..top] {
+        let mut foot = wide.clone();
+        for (layer, level) in levels[..top].iter().enumerate() {
             for island in edge_clip::union_ex(&level.body.areas)? {
                 if edge_clip::intersection(std::slice::from_ref(&island), &wide)?.is_empty() {
                     off.push(island);
+                } else if layer == 0 && self.spread_out {
+                    foot.push(island);
                 }
             }
         }
-        let grown =
-            crate::raft::spread_out(wide.clone(), spread, flow, &edge_clip::union_ex(&off)?)?;
+        let off = edge_clip::union_ex(&off)?;
+        let foot = edge_clip::union_ex(&foot)?;
+        let mut grown = match self.spread_out {
+            true => minus(&foot, &off)?,
+            false => crate::raft::spread_out(foot, spread, flow, &off)?,
+        };
+        if let Some(bed) = &self.job.bed {
+            grown = edge_clip::intersection(&grown, std::slice::from_ref(bed))?;
+        }
         Ok(edge_clip::union_ex(&[wide, grown].concat())?)
     }
 
