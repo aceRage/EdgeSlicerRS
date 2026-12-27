@@ -4392,15 +4392,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             })
             .collect();
-        // Supports are laid out for layers of one height: on an object of
-        // layers of varying heights the gaps above and below them are
-        // counted in layers of its layer height.
+        // Organic trees are laid out for layers of one height, in the
+        // reference too, which refuses them on a height profile but not on
+        // height ranges: the gaps above and below them are counted in
+        // layers of the object's layer height.
         let varying =
             (1..layers.len()).any(|index| (heights.height_of(index) - layer_height).abs() > 1e-9);
-        if own_layers.is_some() && support.enabled && varying {
+        let organic = support.style == edge_support::Style::Tree;
+        if own_layers.is_some() && support.enabled && organic && varying {
             quality_notes.push(
                 "enable_support: on an object of varying layer heights, the gaps above and below \
-                 supports are counted in layers of its layer_height"
+                 organic trees are counted in layers of its layer_height, as in the reference"
                     .to_owned(),
             );
         }

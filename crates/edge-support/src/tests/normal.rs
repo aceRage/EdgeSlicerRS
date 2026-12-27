@@ -21,6 +21,7 @@ fn within<T>(
         settings,
         gap_above: 1,
         gap_below: 1,
+        air: crate::air::Air::default(),
         bed: None,
         annotations,
         raft: None,
@@ -475,4 +476,60 @@ fn nothing_is_laid_between_two_dense_areas_on_the_bed() {
     let bed = &supports(&layers, &settings)[0];
     assert!(right(bed, Role::SupportInterface) > 8.5);
     assert!(bed.iter().all(|path| path.role == Role::SupportInterface));
+}
+
+/// Where a part's layers vary, the gaps go by how thick the layers there are
+/// (`sync_gap_with_object_layer`): 0.2 mm of air is two layers of 0.1 mm
+/// under one cap and one of 0.28 mm under the other, and over the wider cap
+/// that the second's support stands on.
+#[test]
+fn gaps_go_by_height_where_layers_vary() {
+    // A post with a wide cap on layers 10 and 11 and one from layer 20 on.
+    let post = || vec![rect(-3.0, -3.0, 3.0, 3.0)];
+    let cap = || vec![rect(-10.0, -10.0, 10.0, 10.0)];
+    let layers: Vec<Vec<ExPolygon>> = (0..24)
+        .map(|index| match index {
+            10 | 11 => vec![rect(-20.0, -20.0, 20.0, 20.0)],
+            20.. => cap(),
+            _ => post(),
+        })
+        .collect();
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let settings = SupportSettings {
+        top_z_distance: 0.2,
+        bottom_z_distance: 0.2,
+        interface_bottom_layers: 2,
+        ..on()
+    };
+    let laid = |heights: Vec<f64>| -> Vec<usize> {
+        let annotations = Annotations {
+            heights,
+            ..Annotations::default()
+        };
+        let middle = Point2 { x: 0, y: 0 };
+        let made = generate_with(
+            &slices,
+            middle,
+            0.2,
+            0.2,
+            &settings,
+            &annotations,
+            None,
+            None,
+        )
+        .unwrap();
+        (0..24)
+            .filter(|layer| !made.lines[*layer].is_empty())
+            .collect()
+    };
+    let even: Vec<usize> = (0..9).chain(13..19).collect();
+    assert_eq!(laid(vec![0.2; 24]), even);
+    let mut heights = vec![0.1; 12];
+    heights[0] = 0.2;
+    heights.extend([0.28; 12]);
+    let varied: Vec<usize> = (0..8).chain(13..19).collect();
+    assert_eq!(laid(heights), varied);
+    let thin = [vec![0.2], vec![0.1; 23]].concat();
+    let thin_all: Vec<usize> = (0..8).chain(14..18).collect();
+    assert_eq!(laid(thin), thin_all);
 }
