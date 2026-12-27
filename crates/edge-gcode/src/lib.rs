@@ -2973,8 +2973,9 @@ struct State {
     restart_extra: f64,
     /// `restart_extra` is a change's, not yet pushed on.
     extra_of_change: bool,
-    /// The retraction is one a template says it left (`e_retracted`),
-    /// which may be less than the next travel wants.
+    /// The retraction is one a template says it left (`e_retracted`) or
+    /// a change of filament made, which may be less than the next travel
+    /// wants.
     retraction_set: bool,
     /// The change being made leaves the wait for its tool to the prime
     /// tower (`tower_wait.rs`).
@@ -4962,7 +4963,12 @@ impl<'a> Writer<'a> {
                 // after; on Bambu's tower too (`append_tcr`).
                 self.retract_for_change(length)?;
             } else {
-                self.retract(false)?;
+                // The change's alone after a ram, over what the ram laid
+                // (WipeTower2.cpp: "We don't want wiping on the ramming
+                // lines"): a filament put away already is not pulled out
+                // of its park by a whole retraction.
+                self.state.wipe_path.clear();
+                self.retract_for_change(length)?;
             }
             let more = length - self.state.retracted_length;
             if more > 0.0 {
@@ -4971,6 +4977,10 @@ impl<'a> Writer<'a> {
                 self.state.retracted_length = length;
             }
             self.owe_change_extra();
+            // It may be less than the filament's own, which the travel off
+            // to the part still asks for (Extruder.cpp `retract`); not of a
+            // tool that is yet to get hot.
+            self.state.retraction_set = !self.state.waits_at_tower;
         }
         if let Some(template) = &s.filament_end_gcode {
             // Told which filament it ends (GCode.cpp `set_extruder`).

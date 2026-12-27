@@ -3112,7 +3112,10 @@ Known gap: typed settings (values are text until a stage needs them).
     stopped (`toolchange_Unload`, `set_toolchange`), pushed out at
     `ramming_pressure_advance_value` where `enable_change_pressure_when_wiping`
     asks (`SET_PRESSURE_ADVANCE`, `M572` or `M900` by the firmware, not
-    set back by the tower, as there). On one nozzle with
+    set back by the tower, as there). After a ram the change pulls back
+    `retract_length_toolchange` alone and with no wipe, and after any
+    change the way off to the part tops that up to the filament's own
+    (Extruder.cpp `retract`). On one nozzle with
     `enable_filament_ramming` (neither the U1's nor the Centauri Carbon's
     profiles, but many others') the old filament is rammed at the speeds of
     `filament_ramming_parameters`, a quarter of a second each, drawn up

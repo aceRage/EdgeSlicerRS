@@ -173,3 +173,46 @@ fn the_rows_of_a_ram_are_laid_without_pulling_the_filament_back() {
     );
     assert!(between.contains("G1 X50.000 Y43.000 F7200"), "{between}");
 }
+
+/// After a ram the filament is pulled back by what the change asks, over no
+/// wipe (WipeTower2.cpp: no wiping on the ramming lines), and the way to the
+/// part tops it up to the filament's own (Extruder.cpp `retract`).
+#[test]
+fn after_a_ram_the_change_pulls_back_no_more_than_it_asks_for() {
+    let mut settings = [wiping(), wiping()];
+    for own in &mut settings {
+        own.prime_tower = true;
+        own.change_filament_gcode = Some("; change\nT[next_extruder]".into());
+        own.retraction_length = 2.0;
+        own.retract_length_toolchange = 0.5;
+    }
+    let walls = [wall(0.0, 0.0, 10.0, 0)];
+    let rows = [line((40.0, 40.0), (50.0, 40.0), Role::PrimeTower)];
+    let first = one_layer(&walls, &[0..1], &[])[0];
+    let layers = [
+        first,
+        Layer {
+            filament: 1,
+            ram: Some(Ram {
+                lines: &rows,
+                speed: 100.0,
+                moves: &[],
+                park: Point2::from_mm(40.0, 44.0),
+            }),
+            ..first
+        },
+    ];
+    let text = tools(&layers, &settings);
+    let from = text.find("G1 X50.000 Y40.000 E").expect(&text);
+    let (before, after) = text[from..].split_once("; change\n").expect(&text);
+    let back = |text: &str| -> f64 {
+        (text.split(" E-").skip(1))
+            .filter_map(|rest| rest.split_whitespace().next()?.parse::<f64>().ok())
+            .sum()
+    };
+    assert!((back(before) - 0.5).abs() < 1e-6, "{before}");
+    assert!(!before.contains("WIPE_START"), "{before}");
+    let way = &after[..after.find(";TYPE:").expect(after)];
+    assert!((back(way) - 1.5).abs() < 1e-6, "{way}");
+    assert!(way.contains("G1 E2.00000"), "{way}");
+}
