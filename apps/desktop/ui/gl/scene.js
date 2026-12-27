@@ -840,15 +840,28 @@
             if (plate.fill) r.drawFlat(plate.fill, matrix, GL.Renderer.pickColour(0x800000 + index));
           });
         }
-        this.data.placings.forEach((placing, index) => {
-          const mesh = this.meshOf(placing.object);
-          if (this.isolated && placing.id !== this.isolated.copy) return;
-          if (mesh) r.drawFlat(mesh, M.multiply(matrix, placing.matrix), GL.Renderer.pickColour(index + 1));
-        });
+        this.drawPicked(matrix);
       });
       if (!hit) return null;
       if (hit >= 0x800000) return { plate: this.plates[hit - 0x800000] };
       return { placing: hit - 1 };
+    }
+
+    // Every copy in the colour of its number.
+    drawPicked(matrix) {
+      this.data.placings.forEach((placing, index) => {
+        const mesh = this.meshOf(placing.object);
+        if (this.isolated && placing.id !== this.isolated.copy) return;
+        if (mesh) this.renderer.drawFlat(mesh, M.multiply(matrix, placing.matrix), GL.Renderer.pickColour(index + 1));
+      });
+    }
+
+    // The copies something is seen of in a rectangle of the view, by their
+    // `id` (GLCanvas3D.cpp `_picking_pass` with a rectangle).
+    pickWithin(frame, rectangle) {
+      if (!this.data) return [];
+      const seen = this.renderer.pickAll(rectangle, frame.projection, (projection) => this.drawPicked(M.multiply(projection, frame.view)));
+      return this.data.placings.filter((_, index) => seen.has(index + 1)).map((placing) => placing.id);
     }
 
     // Which part of a copy is under a pixel, by its place in the object's

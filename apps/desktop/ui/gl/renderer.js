@@ -687,6 +687,42 @@
     }
   }
 
+  // The numbers drawn anywhere in a rectangle of the view (left, top,
+  // right, bottom in CSS pixels), what is hidden left out.
+  Renderer.prototype.pickAll = function pickAll([left, top, right, bottom], projection, draw) {
+    const gl = this.gl;
+    const [width, height] = this.css;
+    const [w, h] = [Math.max(1, Math.round(right - left)), Math.max(1, Math.round(bottom - top))];
+    const [nx, ny] = [(left + right) / width - 1, 1 - (top + bottom) / height];
+    const one = M.multiply(M.scaling(width / w, height / h, 1), M.translation(-nx, -ny, 0));
+    const frame = gl.createFramebuffer();
+    const buffers = [gl.createRenderbuffer(), gl.createRenderbuffer()];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    [[gl.RGBA8, gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT16, gl.DEPTH_ATTACHMENT]].forEach(([format, at], index) => {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, buffers[index]);
+      gl.renderbufferStorage(gl.RENDERBUFFER, format, w, h);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, buffers[index]);
+    });
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    draw(M.multiply(one, projection));
+    const pixels = new Uint8Array(4 * w * h);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    gl.deleteFramebuffer(frame);
+    for (const buffer of buffers) gl.deleteRenderbuffer(buffer);
+    gl.viewport(0, 0, this.size[0], this.size[1]);
+    const found = new Set();
+    for (let at = 0; at < pixels.length; at += 4) found.add(pixels[at] | (pixels[at + 1] << 8) | (pixels[at + 2] << 16));
+    found.delete(0);
+    return found;
+  };
+
   // The colour a number is drawn in for picking.
   Renderer.pickColour = (number) => [(number & 255) / 255, ((number >> 8) & 255) / 255, ((number >> 16) & 255) / 255, 1];
 

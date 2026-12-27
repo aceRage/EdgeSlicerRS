@@ -1833,6 +1833,19 @@ const sideWidth = { width: null, min: 300, max: 640, stage: 420, drag: null };
   }
 }
 
+// The sidebar put away and brought back: Shift+Tab, or the button that
+// stands at the stage's edge while it is away. Kept while the app runs.
+const SIDE_KEY = 'edge.side-off';
+function showSide(on) {
+  $('plater').classList.toggle('side-off', !on);
+  $('side-back').hidden = on;
+  try {
+    if (on) sessionStorage.removeItem(SIDE_KEY); else sessionStorage.setItem(SIDE_KEY, '1');
+  } catch { /* kept by the page alone */ }
+}
+$('side-back').addEventListener('click', () => showSide(true));
+try { if (sessionStorage.getItem(SIDE_KEY)) showSide(false); } catch { /* shown */ }
+
 // The least and the most the sidebar can be now, in this window.
 function sideLimits() {
   const room = $('plater').clientWidth - sideWidth.stage;
@@ -2973,6 +2986,15 @@ document.addEventListener('keydown', (event) => {
     attempt(() => cycleProject(key === 'PageDown' ? 1 : -1));
     return;
   }
+  // "Switch table page": Ctrl+Tab goes round the tabs, with Shift the
+  // other way (Tabbook.hpp `OnNavigationKey`); on a Mac too, whose
+  // Cmd+Tab goes round the applications.
+  if (event.ctrlKey && !event.altKey && key === 'Tab') {
+    event.preventDefault();
+    const pages = ['prepare', 'preview', 'device'];
+    attempt(() => selectTab(pages[(pages.indexOf(state.tab) + (event.shiftKey ? 2 : 1)) % 3]));
+    return;
+  }
   // Slice plate.
   if (command && !event.shiftKey && !event.altKey && key === 'r') {
     event.preventDefault();
@@ -2985,6 +3007,12 @@ document.addEventListener('keydown', (event) => {
   if (key === 'Tab' && !event.shiftKey && (event.target === canvas || event.target === $('view3d'))) {
     event.preventDefault();
     attempt(() => selectTab(state.tab === 'prepare' ? 'preview' : 'prepare'));
+    return;
+  }
+  // "Collapse/Expand the sidebar", as Tab.
+  if (key === 'Tab' && event.shiftKey && (event.target === canvas || event.target === $('view3d'))) {
+    event.preventDefault();
+    showSide($('plater').classList.contains('side-off'));
     return;
   }
   if (state.tab !== 'preview' || !here().summary) return;

@@ -1216,8 +1216,21 @@
         if (this.stage.selection().size) take(() => this.remove());
         return;
       }
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
       if (command) {
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
+        // "Movement in camera space": as far, the way the arrow points in
+        // the view.
+        else if (arrows[key] && this.chosen()) {
+          const by = event.shiftKey ? 1 : 10;
+          take(() => this.nudge(...this.inView(arrows[key]).map((step) => step * by)));
+        }
+        return;
+      }
+      // "Select the object/part and press space to change the name". On a
+      // button or a link Space is theirs, but for the list's own names.
+      if (key === ' ' && !event.shiftKey && !event.target.closest('button:not(.obj-name), a, summary, [role="button"]')) {
+        if (this.renameChosen()) event.preventDefault();
         return;
       }
       // "keyboard 1-9: set filament for object/part".
@@ -1229,7 +1242,6 @@
       }
       // The arrows move what is selected: 10 mm, or 1 mm with Shift
       // (KBShortcutsDialog.cpp, "Move selection 10 mm in positive X direction").
-      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
       if (arrows[key] && this.chosen()) {
         const by = event.shiftKey ? 1 : 10;
         take(() => this.nudge(arrows[key][0] * by, arrows[key][1] * by));
@@ -1281,6 +1293,40 @@
       const spun = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, 0, 0, 0, 1];
       const about = M.chain(M.translation(...middle), spun, M.translation(...middle.map((at) => -at)));
       this.place('Tool Rotate', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(about, copy.matrix) })));
+    },
+
+    // A step of one across the bed, the way an arrow points in the view.
+    // The reference drops the step's height and moves by what is left of
+    // it (GLCanvas3D.cpp `on_key`), so the less the lower one looks, and
+    // up and down not at all from the front; here it is always a whole
+    // step, away from the viewer where the view's up is the bed's.
+    inView([across, up]) {
+      const { camera } = this.stage;
+      const flat = (way, other) => {
+        const [x, y] = Math.hypot(way[0], way[1]) > 0.05 ? way : other;
+        const long = Math.hypot(x, y) || 1;
+        return [x / long, y / long];
+      };
+      const [right, away] = [flat(camera.right, camera.up), flat(camera.up, camera.forward)];
+      return [0, 1].map((axis) => across * right[axis] + up * away[axis]);
+    },
+
+    // The one object or part selected gets its name changed in the list.
+    renameChosen() {
+      const data = this.data();
+      if (!data || !GL.objects) return false;
+      if (!document.getElementById('side').offsetParent) window.showSide(true);
+      if (this.partMode()) {
+        const items = this.partItems();
+        if (items.length !== 1) return false;
+        GL.objects.renamePart(items[0].objectId, items[0].id);
+        return true;
+      }
+      const selection = this.stage.selection();
+      const objects = new Set(data.placings.filter((placing) => selection.has(placing.id)).map((placing) => data.objects[placing.object].id));
+      if (objects.size !== 1) return false;
+      GL.objects.rename([...objects][0]);
+      return true;
     },
 
     // Moves what is selected across the bed by this much. A key pressed
@@ -1561,6 +1607,12 @@
         if (part) return { kind: 'object', id: placing.id, part: part.id, x, y };
       }
       return { kind: 'object', id: placing.id, x, y };
+    },
+
+    // Whether Shift and a drag select by a rectangle: not where a tool has
+    // Shift itself (GizmoRectangleSelection.hpp).
+    rectangles() {
+      return this.editing() && !(this.tool && (['cut', 'boolean', 'ears', 'shape'].includes(this.tool) || TOOLS[this.tool].measure));
     },
 
     // A drag begins: where everything selected stands is noted.
