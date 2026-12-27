@@ -3616,6 +3616,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|anchored| std::mem::replace(&mut shares, anchored)),
             false => None,
         };
+        if let Some(layings) = layings.as_ref().filter(|_| raft.is_none()) {
+            let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            crate::slabs::give_ground(
+                layings,
+                &|slot| regions.home(keys[slot]),
+                &all,
+                &mut shares,
+                (first_laid_by.iter()).any(|place| !places.contains(place)),
+            )?;
+        }
         let share = |filament: usize, layer: usize| -> &[ExPolygon] {
             match shares.get(filament) {
                 Some(own) => &own[layer],

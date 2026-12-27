@@ -4018,7 +4018,11 @@ could be laid by nothing is told of by height (2026-12-25). The slab goes no
 higher than its part stands straight and clear of the other nozzle's: the
 reference leaves out a rim one layer high there. A painted part, whose colours
 end a little further in on one layer than on the next, gets the slab all the
-same while no more than 15 % of its ground changes (2026-12-27). Where no slab
+same while no more than 15 % of its ground changes (2026-12-27). The strip of
+that ground which the finer nozzle's paint reaches on any of the slab's layers
+is laid by the finer nozzle from the bed up, up to two of the larger's
+diameters wide and at the edge of the ground alone; the reference leaves it
+bare (2026-12-27). Where no slab
 fits, the thin layer is printed as it
 is, with a note that says what to change.
 So does an object whose layers have heights of their own beside one of the finer

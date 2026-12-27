@@ -1010,6 +1010,115 @@ pub(crate) struct Fill {
     pub surfaces: Vec<Surface>,
 }
 
+/// The widest strip of its ground, in diameters of its nozzle, that a slab on
+/// the bed leaves to a finer nozzle ([`give_ground`]).
+const GIVEN: f64 = 2.0;
+
+/// Where a nozzle the first layer is too thin for would lay a slab on the
+/// bed, but paint of a finer nozzle reaches further in, or begins, on one of
+/// the slab's layers: gives that strip of its ground to the finer nozzle,
+/// from the bed up to the slab's top, so that the rest stands straight.
+///
+/// The reference lays the slab without the strip as well, but nobody lays the
+/// strip then (PrintObject.cpp `compute_adaptive_merge_groups`): the part
+/// begins above the bed there. A strip wider than [`GIVEN`], or one in the
+/// middle of the ground, would show as another colour from below, so the
+/// ground stays as it is there, and so it does where nothing else lies on
+/// the bed; `elsewhere` is whether an object sliced apart from these does.
+pub(crate) fn give_ground(
+    layings: &[Laying],
+    home: &dyn Fn(usize) -> Option<usize>,
+    heights: &[f64],
+    shares: &mut [Vec<Vec<ExPolygon>>],
+    elsewhere: bool,
+) -> Result<(), ClipError> {
+    let first = heights.first().copied().unwrap_or(0.0);
+    let thin = |laying: &Laying| laying.size > 1 && first < Range::of(laying.nozzle).min - EPSILON;
+    if shares.len() != layings.len() {
+        return Ok(());
+    }
+    // Strips alone are no first layer: something else has to be laid on it,
+    // as in [`of_plate`].
+    let laid = |slot: usize| !thin(&layings[slot]) && !shares[slot][0].is_empty();
+    if !elsewhere && !(0..layings.len()).any(laid) {
+        return Ok(());
+    }
+    for slot in (0..layings.len()).filter(|slot| thin(&layings[*slot])) {
+        let laying = &layings[slot];
+        let up = (shares[slot].iter())
+            .take_while(|own| !own.is_empty())
+            .count();
+        let Some(top) = bed_slab_top(&heights[..up], laying.nozzle, laying.range.max) else {
+            continue;
+        };
+        // The finest first: what two of them reach is its.
+        let mut others: Vec<usize> = (0..layings.len())
+            .filter(|other| *other != slot && home(*other) == home(slot))
+            .filter(|other| !thin(&layings[*other]))
+            .collect();
+        others.sort_by(|a, b| layings[*a].nozzle.total_cmp(&layings[*b].nozzle));
+        let ground = shares[slot][0].clone();
+        let mut own: Vec<Vec<ExPolygon>> = shares[slot][..=top].to_vec();
+        let mut given: Vec<(usize, Vec<Vec<ExPolygon>>)> = Vec::new();
+        let mut patch = false;
+        for other in others {
+            let reach: Vec<ExPolygon> = (shares[other][..=top].iter())
+                .flat_map(|layer| layer.iter().cloned())
+                .collect();
+            let reach = edge_clip::union_ex(&reach)?;
+            let mut strips = Vec::with_capacity(top + 1);
+            for layer in &mut own {
+                strips.push(edge_clip::intersection(layer, &reach)?);
+                *layer = edge_clip::difference(layer, &reach)?;
+            }
+            // A strip as thin as this is where two outlines meet.
+            let on_bed = edge_clip::opening(&strips[0], scaled(0.05), Join::MITER)?;
+            if on_bed.is_empty() {
+                continue;
+            }
+            // What begins over the middle of the ground would show from
+            // below as a patch in it.
+            for strip in &on_bed {
+                let round =
+                    edge_clip::offset(std::slice::from_ref(strip), scaled(0.1), Join::MITER)?;
+                patch = patch || edge_clip::difference(&round, &ground)?.is_empty();
+            }
+            given.push((other, strips));
+        }
+        let wide = |strips: &[Vec<ExPolygon>]| -> Result<bool, ClipError> {
+            let most = scaled(GIVEN * laying.nozzle / 2.0);
+            for strip in strips {
+                if !edge_clip::opening(strip, most, Join::MITER)?.is_empty() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        if patch || given.is_empty() || own.iter().any(Vec::is_empty) {
+            continue;
+        }
+        let mut too_wide = false;
+        for (_, strips) in &given {
+            too_wide = too_wide || wide(strips)?;
+        }
+        let alone: Vec<Vec<&[ExPolygon]>> = vec![own.iter().map(Vec::as_slice).collect()];
+        if too_wide || straight_up(&alone, 0, laying.nozzle)? <= top {
+            continue;
+        }
+        for (other, strips) in given {
+            for (layer, strip) in shares[other].iter_mut().zip(strips) {
+                if !strip.is_empty() {
+                    *layer = edge_clip::union_ex(&[&layer[..], &strip[..]].concat())?;
+                }
+            }
+        }
+        for (layer, own) in shares[slot].iter_mut().zip(own) {
+            *layer = own;
+        }
+    }
+    Ok(())
+}
+
 /// The slabs of each region, those of one object (`home`) settled together
 /// over the layers it has. `share` is a region's area on a layer, `outlines`
 /// the plate's. `from_bed` is whether a nozzle the first layer is too thin for
@@ -1663,6 +1772,72 @@ mod tests {
             let (coarse, fine) = painted(edge, begins);
             assert_eq!(on_the_bed(&coarse, &fine, 1.0, true).0, None, "{edge}");
         }
+    }
+
+    /// The shares on layers of 0.1 mm of a 0.8 mm nozzle and a 0.2 mm one
+    /// after [`give_ground`].
+    fn shared(
+        coarse: &[Vec<ExPolygon>],
+        fine: &[Vec<ExPolygon>],
+        elsewhere: bool,
+    ) -> [Vec<Vec<ExPolygon>>; 2] {
+        let layings = [(0.8, 4), (0.2, 1)].map(|(nozzle, size)| Laying {
+            nozzle,
+            range: Range::of(nozzle),
+            size,
+        });
+        let mut shares = [coarse.to_vec(), fine.to_vec()];
+        give_ground(&layings, &|_| None, &[0.1; 12], &mut shares, elsewhere).unwrap();
+        shares
+    }
+
+    #[test]
+    fn a_finer_nozzle_lays_the_strip_its_paint_takes_of_a_slabs_ground() {
+        // The colours meet at 10 mm on the first layer and at 8.45 above:
+        // more than a slab may leave bare.
+        let mut coarse = vec![block(0.0, 8.45); 12];
+        coarse[0] = block(0.0, 10.0);
+        let mut fine = vec![block(8.45, 20.0); 12];
+        fine[0] = block(10.0, 20.0);
+        let near = |of: &[ExPolygon], size: &[ExPolygon]| (area(of) - area(size)).abs() < 1e-3;
+        assert_eq!(on_the_bed(&coarse, &fine, 1.0, true).0, None);
+        let [slab, strip] = shared(&coarse, &fine, false);
+        assert!(near(&slab[0], &block(0.0, 8.45)));
+        assert!(near(&strip[0], &block(8.45, 20.0)));
+        assert_eq!(on_the_bed(&slab, &strip, 1.0, true).0, Some(3));
+        // Nothing changes over the slab, nor where all stands straight.
+        assert_eq!((&slab[4..], &strip[4..]), (&coarse[4..], &fine[4..]));
+        let straight = [vec![block(0.0, 10.0); 12], vec![block(10.0, 20.0); 12]];
+        assert_eq!(shared(&straight[0], &straight[1], false), straight);
+
+        // Not a strip as wide as this, which shows from below.
+        let mut wide = coarse.clone();
+        wide[1..].fill(block(0.0, 8.0));
+        let mut over = fine.clone();
+        over[1..].fill(block(8.0, 20.0));
+        assert_eq!(shared(&wide, &over, false), [wide, over]);
+
+        // What begins over the edge of the ground gets it from the bed up.
+        let mut begins = fine.clone();
+        begins[0] = block(30.0, 40.0);
+        begins[1..].fill([block(8.45, 10.0), block(30.0, 40.0)].concat());
+        let [slab, strip] = shared(&coarse, &begins, false);
+        assert!(near(&strip[0], &begins[1]));
+        assert_eq!(on_the_bed(&slab, &strip, 1.0, true).0, Some(3));
+        // Not where it would be all there is on the bed, unless another
+        // object lies there.
+        begins[0].clear();
+        begins[1..].fill(block(8.45, 10.0));
+        let same = [coarse.clone(), begins.clone()];
+        assert_eq!(shared(&coarse, &begins, false), same);
+        assert_ne!(shared(&coarse, &begins, true), same);
+        // Nor in the middle of the ground.
+        let middle = edge_clip::offset(&block(3.0, 7.0), -scaled(1.5), Join::MITER).unwrap();
+        let mut cut = coarse.clone();
+        cut[1..].fill(edge_clip::difference(&coarse[0], &middle).unwrap());
+        let mut patch = fine.clone();
+        patch[1..].fill([&middle[..], &fine[0][..]].concat());
+        assert_eq!(shared(&cut, &patch, false), [cut, patch]);
     }
 
     #[test]
