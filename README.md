@@ -3923,7 +3923,9 @@ plate's process has to be one for the finest nozzle, whose layer height is
 every nozzle's: one made for another size is replaced, and that is said, by
 one of the same layer height made for that nozzle, else by the usual one of
 the printer's preset for it. (The reference does so in its window; its
-command line refuses the layers or lines, or lays them as they are.) One
+command line refuses the layers or lines, or lays them as they are.) Its
+line widths in mm are that finest nozzle's, and each other nozzle's are
+scaled from them. One
 made for both sizes (the U1's 0.4+0.6) is every nozzle's, with widths that
 are shares of the nozzle each filament prints from. A
 nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the

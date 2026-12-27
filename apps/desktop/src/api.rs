@@ -4303,6 +4303,41 @@ mod tests {
         assert_eq!(ask(&session, "print_queue", json!({}))["jobs"], json!([]));
     }
 
+    /// The nozzles set in the project are the ones the printer has to have:
+    /// a filament sliced for a 0.6 mm nozzle over a 0.4 mm preset goes to
+    /// the toolhead with one.
+    #[test]
+    fn a_nozzle_of_the_projects_own_is_looked_for_on_the_u1() {
+        use crate::hosts::mock::U1Setup;
+        let (session, _printer, shared) = u1_session(
+            U1Setup {
+                nozzles: [(0.4, ""), (0.4, ""), (0.6, ""), (0.4, "")],
+                ..U1Setup::default()
+            },
+            None,
+        );
+        let id = ask(&session, "projects", json!({}))["active"]
+            .as_u64()
+            .unwrap();
+        let sizes = ["0.6", "0.4", "0.4", "0.4"].map(|size| json!({ "size": size }));
+        ask(&session, "nozzle_set", json!({ "nozzles": sizes }));
+        ask(&session, "slice", json!({}));
+        assert_eq!(wait(&session, id)["state"], "done");
+        let heads = ask(&session, "printer_toolheads", json!({}));
+        assert_eq!(heads["mapping"][0], 2, "{heads}");
+        assert_eq!(heads["problem"], Value::Null, "{heads}");
+        let said = refused(
+            &session,
+            "print_send",
+            json!({ "name": "a", "start": true, "options": { "mapping": [0], "force": true } }),
+        );
+        assert!(
+            said.starts_with("Filament 1 was sliced for a 0.6 mm nozzle, but toolhead 1 has a 0.4"),
+            "{said}"
+        );
+        assert!(shared.lock().unwrap().scripts.is_empty());
+    }
+
     #[test]
     fn a_plate_goes_to_a_u1_and_prints_to_the_end() {
         use crate::hosts::mock::U1Setup;
