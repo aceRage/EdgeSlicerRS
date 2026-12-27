@@ -189,6 +189,34 @@ fn walls_and_features_take_their_own_turns() {
     assert_eq!((&layers[8], &layers[9]), (&[1, 2].into(), &[2, 3].into()));
 }
 
+/// The outside of a part so thin that its outer wall is one line and no loop is
+/// in the outer wall's filament all the same (GCode.cpp
+/// `split_extrusion_collection_for_multi_perimeter_pattern`).
+#[test]
+fn a_thin_part_shows_the_outer_walls_filament() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block0.stl");
+    let mesh = Mesh::from_triangle_soup(cuboid([100.0, 100.0, 0.0], [120.0, 100.6, 2.0]));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    // Filament 1 outside and 2 inside.
+    let mut model = blended(Model::open(&path).unwrap(), "1,2,1,1,50,0,1,2");
+    let fin = ids(&model)[0];
+    model.set_filament(None, fin, 4).unwrap();
+    for thin in [
+        r#"{"wall_generator": "arachne"}"#,
+        r#"{"wall_generator": "classic", "detect_thin_wall": "1"}"#,
+    ] {
+        let (gcode, said) = sliced(&model, thin);
+        let layers = &layers(&gcode)[0];
+        assert!(layers.len() > 5);
+        assert!(
+            layers.iter().all(|layer| *layer == [1].into()),
+            "{thin}: {layers:?}"
+        );
+        assert_eq!(said, Vec::<String>::new());
+    }
+}
+
 /// Beside a part in one filament the first layer begins as the parts of the
 /// object come: with the outermost wall of a mix that is the first of them
 /// (PrintApply.cpp `generate_print_object_regions`).
