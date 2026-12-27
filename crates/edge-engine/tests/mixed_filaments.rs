@@ -1076,6 +1076,50 @@ fn what_keeps_layers_from_being_laid_thinner_is_said() {
     assert_eq!(said, Vec::<String>::new());
 }
 
+/// Beside a finer nozzle a 0.6 mm nozzle lays layers of 0.08 mm two at a time:
+/// each two are one turn. Counted layer by layer, only every second turn would
+/// be seen, and an even mix would be all in one filament.
+#[test]
+fn layers_a_wide_nozzle_lays_as_one_are_one_turn() {
+    // The first two filaments are the wide nozzles'.
+    let set = r#"{"layer_height": "0.08", "nozzle_diameter": ["0.6", "0.6", "0.4", "0.4"]}"#;
+    let laid = |model: &Model, at: usize| -> Vec<Vec<usize>> {
+        let (gcode, _) = sliced_on(U1_TWO_SIZES, model, set);
+        (layers(&gcode).swap_remove(at).into_iter())
+            .map(|layer| layer.into_iter().filter(|own| *own != 3).collect())
+            .filter(|layer: &Vec<usize>| !layer.is_empty())
+            .collect()
+    };
+    for (row, turns) in [
+        ("1,2,1,50", [[1].as_slice(), &[2], &[1], &[2], &[1], &[2]]),
+        ("1,2,1,25", [&[1], &[1], &[1], &[2], &[1], &[1]]),
+        (
+            "1,2,1,1,50,0,112,221",
+            [&[1, 2], &[1, 2], &[1, 2], &[1, 2], &[1, 2], &[1, 2]],
+        ),
+    ] {
+        let mut model = blocks(&[2.0, 2.0], row);
+        let [left, right] = ids(&model)[..] else {
+            panic!()
+        };
+        model.set_filament(None, left, 4).unwrap();
+        model.set_filament(None, right, 3).unwrap();
+        let own = laid(&model, 0);
+        assert!(own.len() < 15, "{row}: two layers at a time: {own:?}");
+        assert_eq!(own[..6], turns, "{row}");
+    }
+    // Where it is painted as well, from where the paint begins.
+    let mut model = painted_block("1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 3).unwrap();
+    let own = laid(&model, 0);
+    let turns: Vec<usize> = own.concat();
+    assert!(
+        turns.len() > 6 && turns.windows(2).all(|two| two[0] != two[1]),
+        "{own:?}"
+    );
+}
+
 /// One object after another, each is laid as it is alone.
 #[test]
 fn thinner_layers_are_laid_object_by_object_too() {
