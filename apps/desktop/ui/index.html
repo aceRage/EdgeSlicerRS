@@ -783,6 +783,14 @@
     <label for="send-name">Upload to Printer Host with the following filename:</label>
     <input id="send-name" type="text" autocomplete="off" spellcheck="false">
     <p class="quiet">Please do not include the special characters #, *, ;, \, /, :, ", &lt;, &gt;, or | in filenames.</p>
+    <!-- A U1 with multiACE: the plate to its inbox (GUI/MultiAceSendDialog.cpp). -->
+    <div id="send-multiace" class="send-options" hidden>
+      <p>The plate goes to the multiACE inbox on the printer. multiACE matches the filaments to the loaded spools and plans the swaps in its preflight; nothing prints until you start it there.</p>
+      <label for="send-ace-address">Printer address</label>
+      <input id="send-ace-address" type="text" autocomplete="off" spellcheck="false">
+      <p class="quiet">Only one file waits at a time; a new upload replaces it.</p>
+      <p class="quiet">Snapmaker print dialog: no multiACE preflight, tools T0-T3 only.</p>
+    </div>
     <label class="tick" id="send-unload-row" hidden title="The printer unloads the toolheads this print used once it has finished, skipping any that holds a flexible filament. The printer preset sets the default; this box changes it for this print only."><input type="checkbox" id="send-unload"> Unload filaments after print</label>
     <div id="send-elegoo" class="send-options" hidden>
       <label class="tick"><input type="checkbox" id="send-timelapse"> Time-lapse</label>
@@ -804,7 +812,9 @@
     <label class="tick"><input type="checkbox" id="send-device"> Switch to Device tab after upload.</label>
     <p id="send-to" class="quiet"></p>
     <div class="row end">
-      <button type="submit" value="upload" class="primary">Upload</button>
+      <button type="submit" value="multiace" id="send-ace" class="primary" hidden>Send to multiACE</button>
+      <button type="button" id="send-snapmaker" hidden>Snapmaker print dialog</button>
+      <button type="submit" value="upload" id="send-upload" class="primary">Upload</button>
       <button type="submit" value="print" id="send-print">Upload and Print</button>
       <button type="submit" value="cancel" formnovalidate>Cancel</button>
     </div>

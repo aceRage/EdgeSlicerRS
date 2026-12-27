@@ -55,6 +55,8 @@ struct Job {
     state: State,
     progress: Arc<Progress>,
     message: String,
+    /// The page to go on in once it is sent (multiACE's preflight).
+    page: Option<String>,
 }
 
 /// A job to send, with the language of the call that queued it, in which
@@ -100,6 +102,7 @@ impl Queue {
             state: State::Queued,
             progress: progress.clone(),
             message: String::new(),
+            page: None,
         });
         let mut worker = lock(&self.worker);
         let sender = worker.get_or_insert_with(|| {
@@ -146,7 +149,7 @@ impl Queue {
     }
 
     /// Every job, oldest first: `{ id, name, host, printer, size, start,
-    /// state, said, progress (0–100), stage, message }`.
+    /// state, said, progress (0–100), stage, message, page }`.
     pub fn listing(&self) -> Value {
         let jobs = lock(&self.jobs);
         let list: Vec<Value> = jobs
@@ -171,6 +174,7 @@ impl Queue {
                     "progress": percent,
                     "stage": lock(&job.progress.stage).clone(),
                     "message": job.message,
+                    "page": job.page,
                 })
             })
             .collect();
@@ -197,10 +201,12 @@ fn run(jobs: &Mutex<Vec<Job>>, id: u32, host: &dyn Host, upload: &Upload, progre
     match result {
         Ok(()) => {
             job.state = State::Completed;
+            let (said, page) = host.uploaded();
+            job.page = page;
             job.message = if upload.start {
                 "The print was started.".into()
             } else {
-                String::new()
+                said
             };
         }
         Err(_) if progress.cancelled() => job.state = State::Canceled,

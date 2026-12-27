@@ -41,6 +41,7 @@ pub mod kept;
 #[cfg(test)]
 pub mod mock;
 pub mod moonraker;
+pub mod multiace;
 pub mod octoprint;
 pub mod queue;
 pub mod sdcp_files;
@@ -343,6 +344,12 @@ pub trait Host: Send + Sync {
     /// The bytes of a preview picture at `path` (`Stored::thumbnail`).
     fn thumbnail(&self, _path: &str) -> Option<Result<Vec<u8>, String>> {
         None
+    }
+
+    /// What to say of a file this host has just taken, and the page to go
+    /// on in, if there is one.
+    fn uploaded(&self) -> (String, Option<String>) {
+        (String::new(), None)
     }
     /// The printer's toolheads and what each holds, when this host says.
     fn toolheads(&self) -> Option<Result<Vec<Toolhead>, String>> {

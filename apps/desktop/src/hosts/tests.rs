@@ -1094,3 +1094,94 @@ fn an_octoprint_that_is_not_a_moonraker_has_no_storage() {
     let error = host.files().unwrap().unwrap_err();
     assert!(error.starts_with("HTTP 404"), "{error}");
 }
+
+/// A stand-in for multiACE's slicer inbox: what waits in it, and what it
+/// answers an upload.
+fn inbox(waiting: &'static str, upload: (u16, &'static str)) -> Printer {
+    Printer::start(
+        Box::new(
+            move |got: &Got, _: &[Got]| match (got.method.as_str(), got.url.as_str()) {
+                ("GET", "/multiace/api/preflight/inbox") if waiting == "none" => {
+                    (404, r#"{"detail":"Not Found"}"#.into())
+                }
+                ("GET", "/multiace/api/preflight/inbox") => (200, waiting.into()),
+                ("POST", "/multiace/api/preflight/inbox") => (upload.0, upload.1.into()),
+                _ => (500, String::new()),
+            },
+        ),
+        None,
+    )
+}
+
+/// "Send to multiACE": asked first, then the file alone under `file`, no key;
+/// what it answers in the reference's words (MultiAceSend.cpp).
+#[test]
+fn a_plate_goes_to_the_multiace_inbox() {
+    use super::multiace::{MultiAce, inbox_name, origin};
+    let send = |printer: &Printer| {
+        let host = MultiAce::new(&printer.address(), "", quick()).unwrap();
+        let upload = Upload {
+            name: "dir/part.gcode.3mf".into(),
+            data: mock::gcode(2000),
+            ..Upload::default()
+        };
+        let sent = host.upload(&upload, &Progress::default());
+        (sent, host.uploaded())
+    };
+    let taken = inbox(
+        r#"{"pending":true,"name":"old.gcode"}"#,
+        (200, r#"{"ok":true,"name":"part.gcode","size":2000}"#),
+    );
+    let (sent, (said, page)) = send(&taken);
+    assert!(sent.is_ok());
+    assert!(
+        said.starts_with("Sent part.gcode to multiACE. It replaced old.gcode, which was waiting."),
+        "{said}"
+    );
+    assert!(page.unwrap().ends_with("/multiace/"));
+    let got = taken.got();
+    assert_eq!(got.len(), 2);
+    let form = got[1].form();
+    assert_eq!(form.len(), 1);
+    assert_eq!(
+        (form[0].0.as_str(), form[0].1.as_deref(), form[0].2.len()),
+        ("file", Some("part.gcode"), mock::gcode(2000).len())
+    );
+    assert_eq!(got[1].header("x-api-key"), None);
+
+    let refused = |printer: &Printer, start: &str, end: &str| match send(printer).0 {
+        Err(Failure::Error(said)) => {
+            assert!(said.starts_with(start) && said.ends_with(end), "{said}");
+        }
+        _ => panic!("taken"),
+    };
+    // Without an inbox the file is not sent at all.
+    let none = inbox("none", (200, "{}"));
+    refused(&none, "There is no multiACE slicer inbox at", "Not Found");
+    assert_eq!(none.got().len(), 1);
+    let before = inbox("{}", (409, r#"{"detail":"already processed"}"#));
+    refused(
+        &before,
+        "multiACE has already processed",
+        "multiACE says: already processed",
+    );
+    refused(
+        &inbox("{}", (413, "<html></html>")),
+        "The file is too large",
+        "on the printer.",
+    );
+
+    for (typed, is) in [
+        ("192.168.1.50", "http://192.168.1.50"),
+        ("192.168.1.50:7125", "http://192.168.1.50"),
+        ("http://u1.local:8080/x", "http://u1.local:8080"),
+    ] {
+        assert_eq!(origin(typed).as_deref(), Ok(is));
+    }
+    for bad in ["", "ftp://a", "a b", ":80"] {
+        assert!(origin(bad).is_err(), "{bad}");
+    }
+    assert_eq!(inbox_name("a/b.GCO"), "b.GCO");
+    assert_eq!(inbox_name("..."), "plate_1.gcode");
+    assert_eq!(inbox_name("part"), "part.gcode");
+}

@@ -96,6 +96,17 @@ pub(super) fn printed_in(sliced: &edge_engine::Sliced) -> Vec<usize> {
     slots
 }
 
+/// A plate that prints on T4 or up: no toolhead map reaches those tools
+/// (Plater.cpp: the Snapmaker print dialog knows "tools T0-T3 only"), so it
+/// is refused here, where the reference's own dialog leaves it to the person.
+fn past_the_toolheads(file: &[FileFilament]) -> Option<String> {
+    let past = (file.iter()).find(|f| f.used && f.index >= snapmaker::TOOLHEADS)?;
+    Some(format!(
+        "Filament {} prints on tool T{}, which only multiACE can load: use \"Send to multiACE\".",
+        past.number, past.index
+    ))
+}
+
 /// Why a mapping cannot be sent, in the reference's order: a filament
 /// without a toolhead or on one the printer has not got, a nozzle it was not
 /// sliced for (which `force` does not cover), an empty toolhead.
@@ -107,7 +118,8 @@ fn send_problem(
     force: bool,
 ) -> Option<String> {
     let problem = |force| snapmaker::mapping_problem(file, mapping, heads, printer, force);
-    problem(true)
+    past_the_toolheads(file)
+        .or_else(|| problem(true))
         .or_else(|| snapmaker::nozzle_problem(file, mapping, heads))
         .or_else(|| problem(force))
 }
@@ -215,7 +227,7 @@ impl Session {
         Ok((host, shown))
     }
 
-    /// `{ printer, model, from ("kept", "preset"), connection { host_type,
+    /// `{ multiace, printer, model, from ("kept", "preset"), connection { host_type,
     /// print_host, print_host_webui, printhost_cafile, has_api_key },
     /// host_types [{ value, label, built }], built, can_send, can_start,
     /// device_url, route, offers { elegoo, unload }, bed_in_force, problem }`.
@@ -258,7 +270,13 @@ impl Session {
         let unload = (route == "snapmaker").then(|| {
             json!({ "default": printer.settings.flag("unload_filaments_at_end").ok().flatten().unwrap_or(false) })
         });
+        // Tools that multiACE feeds: the plate goes to its inbox first
+        // (Plater.cpp `send_gcode_legacy`, `has_virtual_tools`).
+        let tools = |key: &str| printer.settings.texts(key).map_or(0, <[_]>::len);
+        let multiace =
+            route == "snapmaker" && tools("physical_extruder_map") > tools("nozzle_diameter");
         Ok(json!({
+            "multiace": multiace,
             "printer": printer.name,
             "model": model,
             "from": from,
@@ -433,13 +451,28 @@ impl Session {
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;
         let (connection, _) = self.connection(&printer);
-        let host = hosts::make(&connection, self.hosts.timeouts)?;
+        // "Send to multiACE": the plate as sliced, to the changer's inbox at
+        // the address given, whose own page starts the print.
+        let inbox = args["multiace"].as_str();
+        let host: Box<dyn hosts::Host> = match inbox {
+            Some(typed) => Box::new(hosts::multiace::MultiAce::new(
+                typed,
+                &connection.printhost_cafile,
+                self.hosts.timeouts,
+            )?),
+            None => hosts::make(&connection, self.hosts.timeouts)?,
+        };
         if start && !host.can_start() {
             return Err("This printer cannot be started from here.".into());
         }
-        let shown = hosts::Address::parse(&connection.print_host)?
-            .shown()
-            .to_owned();
+        let (name, address) = match inbox {
+            Some(typed) => (
+                hosts::multiace::inbox_name(&name),
+                hosts::multiace::origin(typed)?,
+            ),
+            None => (name, connection.print_host.clone()),
+        };
+        let shown = hosts::Address::parse(&address)?.shown().to_owned();
         let flag = |key: &str| args["options"][key].as_bool().unwrap_or(false);
         let filaments = printed_in(&done.sliced);
         // "Upload and Print" to a U1: the toolhead of each filament, as
