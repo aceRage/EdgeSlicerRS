@@ -1416,6 +1416,11 @@ pub struct FinalPurge {
     /// the print ([`purge_drop_clears`]); without it the filament is
     /// unloaded where the nozzle is, at the print's height.
     pub ram: Option<Rammed>,
+    /// On a printer of one nozzle that rams, the same with nothing laid:
+    /// the filament only drawn up, cooled and parked, for where the nozzle
+    /// stays at the print's height (`toolchange_Unload`,
+    /// `m_suppress_ramming`).
+    pub still: Option<Rammed>,
     /// The tower's layer it sits on, and how thick its own is.
     pub layer: usize,
     pub height: f64,
@@ -3816,6 +3821,7 @@ pub fn plan_changes(
             let at = |x: f64, y: f64| place_turned(last, lift, x, y + lift);
             // With bands, on the last filament's own.
             let cursor = banded.as_ref().map_or(0.0, |b| f64::from(b.last_band()));
+            let mut still = None;
             let ram = match (rammed, &settings.swapping) {
                 (None, _) => None,
                 (Some(_), Some(swapping)) => {
@@ -3823,27 +3829,26 @@ pub fn plan_changes(
                     let spacing = wide * settings.ram_step(Some(filament));
                     let pitch = spacing * settings.extra_spacing;
                     let flow = Flow::new(wide, height, settings.nozzle_diameter)?;
-                    let out = swapping.unload(
-                        filament,
-                        &unload::Site {
-                            left: 1.5 * line,
-                            right: span - 1.5 * line,
-                            y: line / 2.0 + cursor + pitch / 2.0,
-                            line,
-                            flow,
-                            pitch,
-                            spacing,
-                            lead: 0.0,
-                            lead_flow: flow,
-                            at: &at,
-                        },
-                    );
-                    Some(Rammed {
+                    let site = unload::Site {
+                        left: 1.5 * line,
+                        right: span - 1.5 * line,
+                        y: line / 2.0 + cursor + pitch / 2.0,
+                        line,
+                        flow,
+                        pitch,
+                        spacing,
+                        lead: 0.0,
+                        lead_flow: flow,
+                        at: &at,
+                    };
+                    let put_away = |out: unload::Unloaded| Rammed {
                         lines: out.lines,
                         speed: 0.0,
                         moves: out.moves,
                         park: at(out.x, out.y + line),
-                    })
+                    };
+                    still = Some(put_away(swapping.without_rams().unload(filament, &site)));
+                    Some(put_away(swapping.unload(filament, &site)))
                 }
                 (Some(ram), None) => {
                     let wide = settings.beads(Some(filament), filament).ram;
@@ -3893,6 +3898,7 @@ pub fn plan_changes(
             tower.layers[last].final_purge = Some(FinalPurge {
                 start: at(line / 2.0, line / 2.0 + cursor),
                 ram,
+                still,
                 height,
                 layer: last,
             });

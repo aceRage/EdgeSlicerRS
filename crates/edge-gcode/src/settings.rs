@@ -4959,6 +4959,18 @@ pub struct FinalPurge {
     /// Down onto the tower to ram the filament there, where it clears the
     /// print; none to unload where the nozzle is, at the print's height.
     pub drop: Option<PurgeDrop>,
+    /// Without a drop, how a printer of one nozzle that rams puts the
+    /// filament away there: as after a ram, with nothing rammed.
+    pub still: Option<PutAway>,
+}
+
+/// A filament drawn up out of the nozzle, cooled and parked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PutAway {
+    pub from: Point2,
+    pub moves: Vec<edge_extrusion::SwapMove>,
+    /// Where the nozzle then waits.
+    pub park: Point2,
 }
 
 /// The final purge's ram on the tower.

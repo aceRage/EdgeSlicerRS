@@ -118,7 +118,7 @@ pub use seam_plan::{
 pub use settings::{
     AccelerationForm, FinalPurge, Labelling, Lift, LiftOver, NozzleMap, ObjectCooling, ObjectLabel,
     ObjectRound, ObjectRun, OverAirWidth, OverhangFan, OwnLayers, OwnTower, Plate, PrintSettings,
-    PurgeDrop, Timelapse, TowerInterface, WallDirection, WallOrder, gcode_template,
+    PurgeDrop, PutAway, Timelapse, TowerInterface, WallDirection, WallOrder, gcode_template,
     own_speed_limit,
 };
 pub use shared_pass::Pass;
@@ -5016,7 +5016,8 @@ impl<'a> Writer<'a> {
     /// Dropped onto the tower, the nozzle goes over it at the height it is
     /// at, down to the purge's layer, rams the filament and waits clear of
     /// the ram; otherwise it comes round the tower to its corner and
-    /// unloads there at the height it is at. Either way the unload ends
+    /// unloads there at the height it is at, a printer of one nozzle that
+    /// rams with all but the ram ([`PutAway`]). Either way the unload ends
     /// with the planner's queue run empty, and the nozzle goes back up.
     fn final_purge(&mut self) -> Result<(), GcodeError> {
         let s = self.settings;
@@ -5063,6 +5064,24 @@ impl<'a> Writer<'a> {
                 self.tower_route(purge.start, self.state.position)?;
                 self.travel(purge.start, false, None)?;
                 self.prime()?;
+                if let Some(away) = &purge.still {
+                    // Nothing is laid that would say what this is.
+                    let named = self.state.role.map(role_name);
+                    if named != Some(role_name(Role::PrimeTower)) {
+                        let feature = self.tags().feature;
+                        writeln!(self.out, "{feature}{}", role_name(Role::PrimeTower))?;
+                    }
+                    self.state.role = Some(Role::PrimeTower);
+                    self.travel(away.from, false, None)?;
+                    self.swap_current(true)?;
+                    self.swap_moves(&away.moves, None, 1)?;
+                    self.swap_current(false)?;
+                    let length = self
+                        .state
+                        .position
+                        .map_or(0.0, |at| distance(at, away.park));
+                    self.go(away.park, None, RAM_PARK_SPEED, length)?;
+                }
             }
         }
         self.sync_planner()?;

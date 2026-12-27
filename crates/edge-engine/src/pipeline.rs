@@ -11456,6 +11456,13 @@ impl Sliced {
                     moves: ram.moves.clone(),
                     park: ram.park,
                 }),
+                still: purge.still.as_ref().and_then(|still| {
+                    Some(edge_gcode::PutAway {
+                        from: *still.lines.first()?.points.first()?,
+                        moves: still.moves.clone(),
+                        park: still.park,
+                    })
+                }),
             })
         });
         // A rack of mixed sizes: the file lists every nozzle, the rack's

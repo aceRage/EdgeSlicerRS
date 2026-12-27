@@ -8328,6 +8328,7 @@ fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
             moves: Vec::new(),
             park: Point2::from_mm(43.35, 41.6),
         }),
+        still: None,
     };
     let settings = PrintSettings {
         final_purge: Some(dropped.clone()),
@@ -8382,6 +8383,42 @@ fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
             .iter()
             .all(|line| !line.starts_with("G1 Z0.400"))
     );
+    // A printer of one nozzle draws the filament up there and parks it.
+    let away = PrintSettings {
+        final_purge: Some(FinalPurge {
+            drop: None,
+            still: Some(PutAway {
+                from: Point2::from_mm(40.75, 40.85),
+                moves: vec![
+                    SwapMove::Push(-15.0, 100.0),
+                    SwapMove::Ride(Point2::from_mm(43.35, 40.85), 5.0, 20.0),
+                    SwapMove::Ride(Point2::from_mm(40.75, 40.85), -5.0, 20.0),
+                ],
+                park: Point2::from_mm(40.75, 41.6),
+            }),
+            ..stay.final_purge.clone().unwrap()
+        }),
+        ..stay
+    };
+    let mut out = Vec::new();
+    write(&mut out, &plan, &away).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("G1 Z0.400"));
+    let mut at = 0;
+    for wanted in [
+        ";TYPE:Prime tower",
+        "G1 X40.750 Y40.850",
+        "G1 E-15.00000 F6000",
+        "G1 X43.350 Y40.850 E5.00000 F1200",
+        "G1 X40.750 Y40.850 E-5.00000",
+        "G1 X40.750 Y41.600 F2400",
+        "M400",
+        "M104 S0",
+    ] {
+        at += text[at..]
+            .find(wanted)
+            .unwrap_or_else(|| panic!("{wanted}: {text}"));
+    }
 }
 
 /// Three filaments on a Bambu Lab printer of two nozzles (the H2D), 0 and

@@ -163,6 +163,15 @@ impl Swapping {
         self.filaments.get(filament).or(self.filaments.first())
     }
 
+    /// The same with nothing pushed out before a filament is put away.
+    pub(crate) fn without_rams(&self) -> Self {
+        let mut own = self.clone();
+        for filament in &mut own.filaments {
+            filament.ram.clear();
+        }
+        own
+    }
+
     /// `filament` rammed out at `site`, drawn up the tube, cooled there and
     /// parked (`toolchange_Unload`).
     pub(crate) fn unload(&self, filament: usize, site: &Site<'_>) -> Unloaded {
@@ -501,6 +510,45 @@ mod tests {
                 at: &|x, y| Point2::from_mm(x, y),
             },
         )
+    }
+
+    /// With no ram the filament is put away from where the ram would have
+    /// begun, and nothing is laid.
+    #[test]
+    fn a_filament_is_put_away_without_its_ram() {
+        let mut one = defaults();
+        assert!(!one.filaments[0].ram.is_empty());
+        one = one.without_rams();
+        let out = one.unload(
+            0,
+            &Site {
+                left: 17.776,
+                right: 44.776,
+                y: 156.202,
+                line: 0.5,
+                flow: Flow::new(0.6, 0.2, 0.4).unwrap(),
+                pitch: 0.6,
+                spacing: 0.6,
+                lead: 0.0,
+                lead_flow: Flow::new(0.6, 0.2, 0.4).unwrap(),
+                at: &|x, y| Point2::from_mm(x, y),
+            },
+        );
+        let moves = written(&out.moves);
+        assert!(moves.iter().all(|step| !step.starts_with("lay")));
+        assert_eq!(
+            moves[1..8],
+            [
+                "E-15.0000 F6000",
+                "E-55.3000 F5400",
+                "E-15.8000 F2700",
+                "E-7.9000 F1620",
+                "Heat(false)",
+                "go X17.776 Y156.802",
+                "X44.776 E5.0000 F713",
+            ]
+        );
+        assert_eq!(out.lines[0].points[0], Point2::from_mm(17.776, 156.202));
     }
 
     fn defaults() -> Swapping {

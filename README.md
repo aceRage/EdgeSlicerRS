@@ -4371,7 +4371,8 @@ layer of the tower changes to that filament, which lays its wall. The tower is
 turned end for end on alternate layers, as the reference's is, and once the
 print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and
-the print leaves room, otherwise at the print's height). A filament with no tool of its own (the fifth on a
+the print leaves room, otherwise at the print's height, where a printer of
+one nozzle still draws the filament out and parks it). A filament with no tool of its own (the fifth on a
 four-tool printer) is written as the reference writes it, with a warning.
 
 Painted colours are a first working version. A project's `paint_color`
