@@ -107,37 +107,58 @@ impl Beds {
     }
 
     /// What the person is told of a first layer `first` mm high, `supports`
-    /// being the filaments its supports are laid in.
-    pub(crate) fn note(
+    /// being the filaments its supports are laid in: of the parts and of the
+    /// supports the one from the largest nozzle each, and what to change.
+    pub(crate) fn notes(
         &self,
         settings: &Settings,
         supports: &BTreeSet<usize>,
         first: f64,
         names: Names,
-    ) -> Result<Option<String>, Failure> {
+    ) -> Result<Vec<String>, Failure> {
         let Some(tools) = crate::nozzle_process::mixed(settings)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let size = |filament: usize| tools.size_of(filament);
-        let widest = (self.thin.iter().chain(supports).copied())
-            .filter(|filament| *filament > 0 && too_thin(first, size(*filament)))
-            .reduce(|best, own| {
-                if size(own) > size(best) + 1e-4 {
-                    own
-                } else {
-                    best
-                }
-            });
-        Ok(widest.map(|filament| {
+        let widest = |among: &BTreeSet<usize>| {
+            (among.iter().copied())
+                .filter(|filament| *filament > 0 && too_thin(first, size(*filament)))
+                .reduce(|best, own| {
+                    if size(own) > size(best) + 1e-4 {
+                        own
+                    } else {
+                        best
+                    }
+                })
+        };
+        let text = crate::nozzle_process::size_text;
+        let says = |filament: usize, what: &str, change: &str| {
             format!(
-                "Filament {} prints the {} mm first layer from a {} mm nozzle, which is too thin \
-                 for that nozzle to stick well, and no thicker slab fits in its place there. Print \
-                 the bottom of the model from one nozzle size, or set a thicker first layer.",
+                "Filament {} prints the {} mm first layer {what}from a {} mm nozzle, which is too \
+                 thin for that nozzle to stick well{change}, or set a first layer of at least {} \
+                 mm.",
                 names.of(filament),
-                crate::nozzle_process::size_text(first),
-                crate::nozzle_process::size_text(size(filament))
+                text(first),
+                text(size(filament)),
+                text(Range::of(size(filament)).min),
             )
-        }))
+        };
+        let part = widest(&self.thin).map(|filament| {
+            says(
+                filament,
+                "",
+                ", and no thicker slab fits in its place there. Print the bottom of the model \
+                 from one nozzle size",
+            )
+        });
+        let held = widest(supports).map(|filament| {
+            says(
+                filament,
+                "of the supports ",
+                ". Choose a filament on a finer nozzle for \"Support/raft base\"",
+            )
+        });
+        Ok(part.into_iter().chain(held).collect())
     }
 }
 
@@ -182,14 +203,27 @@ mod tests {
         );
         let note = |beds: &Beds, supports: &[usize]| {
             let supports = supports.iter().copied().collect();
-            (beds.note(&settings, &supports, 0.1, Names::default())).unwrap()
+            (beds.notes(&settings, &supports, 0.1, Names::default())).unwrap()
         };
+        let part = note(&thin, &[]);
         assert!(
-            note(&thin, &[])
-                .unwrap()
-                .starts_with("Filament 1 prints the 0.1")
+            part.len() == 1
+                && part[0].starts_with("Filament 1 prints the 0.1 mm first layer from a 0.8 mm")
+                && part[0].contains("bottom of the model")
+                && part[0].ends_with("or set a first layer of at least 0.16 mm."),
+            "{part:?}"
         );
-        assert!(note(&of([Some(0.4), None, Some(0.4)]), &[2, 0]).is_none());
-        assert!(note(&of([Some(0.4), None, Some(0.4)]), &[3]).is_some());
+        // Of supports it says what to choose for them, beside the parts'.
+        let slabs = of([Some(0.4), None, Some(0.4)]);
+        assert!(note(&slabs, &[2, 0]).is_empty());
+        let held = note(&slabs, &[3]);
+        assert!(
+            held.len() == 1
+                && held[0].starts_with("Filament 3 prints the 0.1 mm first layer of the supports")
+                && held[0].contains("finer nozzle for \"Support/raft base\"")
+                && !held[0].contains("bottom of the model"),
+            "{held:?}"
+        );
+        assert_eq!(note(&thin, &[3]).len(), 2);
     }
 }

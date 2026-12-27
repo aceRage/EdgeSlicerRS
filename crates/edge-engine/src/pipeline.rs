@@ -8366,7 +8366,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let on_bed = (support_filament.first().into_iter().flatten())
             .copied()
             .collect();
-        remarks.extend(beds.note(&settings, &on_bed, first_layer_height, names)?);
+        remarks.extend(beds.notes(&settings, &on_bed, first_layer_height, names)?);
     }
     remarks.extend(beds.left_out_notes(&settings, names)?);
     order_notes.extend(tower_moved);
