@@ -169,15 +169,33 @@ pub(crate) fn nozzle_flows<'a>(
     if !supported || !edge_config::variants::offers_high_flow(texts("extruder_variant_list")) {
         return None;
     }
-    let kinds = texts("nozzle_volume_type");
-    let flow = |nozzle: usize| match kinds.get(nozzle).is_some_and(|kind| is_high_flow(kind)) {
+    // The places of a rack each have a flow of their own (`crate::rack`).
+    let mut fitted = Settings::default();
+    for key in [
+        "nozzle_diameter",
+        "nozzle_volume_type",
+        "default_nozzle_volume_type",
+        "extruder_max_nozzle_count",
+        "extruder_nozzle_stats",
+        "extruder_rack_nozzle_diameter",
+        "extruder_rack_nozzle_override",
+    ] {
+        fitted.insert(key, Value::Many(texts(key).to_vec()));
+    }
+    let mut places = crate::rack::flows(&fitted);
+    if places.is_empty() {
+        let first = texts("nozzle_volume_type").first();
+        places.push(vec![first.is_some_and(|kind| is_high_flow(kind))]);
+    }
+    let flow = |nozzle: usize| match places.get(nozzle).is_some_and(|flows| flows[0]) {
         true => Flow::HighFlow,
         false => Flow::Standard,
     };
-    let nozzles = texts("nozzle_diameter").len().max(1);
-    let one = (1..nozzles).all(|nozzle| flow(nozzle) == flow(0));
+    let one = (1..places.len()).all(|nozzle| flow(nozzle) == flow(0));
     let mode = texts("filament_map_mode").first();
-    let flows = if one {
+    let flows = if (places.iter()).any(|flows| flows.contains(&!flows[0])) {
+        return Some(NozzleFlows::SharedOut);
+    } else if one {
         vec![flow(0); filaments]
     } else if mode.is_some_and(|mode| crate::rack::hand_set(mode)) {
         let map = texts("filament_map");
@@ -363,6 +381,23 @@ mod tests {
             })
         };
         let high = Some(vec![HIGH; 3]);
+        // A rack with places of both flows: known once a filament has its
+        // place, on a map set by hand too. One whose places are all alike is
+        // known by them.
+        let rack = |places: &str| {
+            let of = format!(
+                r#""nozzle_volume_type": ["Standard", "Standard"],
+                    "extruder_max_nozzle_count": ["1", "3"], "filament_map_mode": "Manual",
+                    "filament_map": ["1", "2", "2"],
+                    "extruder_rack_nozzle_override": ["", "{places}"]"#
+            );
+            flows(H2D, &of)
+        };
+        assert_eq!(rack("0.4,0.4,0.4:high_flow"), Some(vec![SHARED]));
+        assert_eq!(
+            rack("0.4:high_flow,0.4:high_flow"),
+            Some(vec![STANDARD, HIGH, HIGH])
+        );
         // One nozzle, whatever the file says of the filaments.
         assert_eq!(flows(P2S, r#""nozzle_volume_type": ["High Flow"]"#), high);
         assert_eq!(

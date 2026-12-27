@@ -3761,9 +3761,13 @@ rack hotends, racks set by hand (the project's
 `extruder_rack_nozzle_override` over the printer's
 `extruder_rack_nozzle_diameter` over the machine's own) and filaments
 pinned to a rack size or slot (`crates/edge-engine/src/rack.rs`); a
-rack of mixed nozzle kinds is refused, except for a nozzle for 2.85 mm
-filament (`0.4:tpu285`, the H3C's eighth place), which no other filament is
-put on and none may be set to. Filaments set to a rack nozzle of another
+rack may hold Standard and High Flow nozzles together
+(`0.4,0.4:high_flow`, or a "Hybrid" extruder's counts), and each filament
+prints with the process and filament values of the nozzle it lands on or is
+kept to (`filament_volume_map`), where the reference goes by the
+extruder's flow whatever the place holds, on purpose. A nozzle for 2.85 mm
+filament (`0.4:tpu285`, the H3C's eighth place) takes no other filament and
+none may be set to it. Filaments set to a rack nozzle of another
 size than the extruder's print with the process for that size, on an H3C or
 P3C as on the H2C; two sizes on one plate are refused. The H3C and P3C have one extruder,
 each hotend of whose rack keeps its filament and counts as an extruder

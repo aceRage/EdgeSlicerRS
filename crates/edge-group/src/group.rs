@@ -96,6 +96,9 @@ pub struct Input {
     /// For each filament what it prints and its diameter (0 unknown).
     pub usage: Vec<Usage>,
     pub diameters: Vec<f32>,
+    /// For each filament the one kind of nozzle it is to print from
+    /// (`filament_volume_map`; none, and none past the end: any).
+    pub kinds: Vec<Option<VolumeType>>,
     /// For each extruder, the filaments it cannot print because of where
     /// or how high they print (`geometric_unprintables`).
     pub geometric: Vec<BTreeSet<i32>>,
@@ -398,9 +401,8 @@ impl Context<'_> {
     }
 
     /// For each used filament (by place) the nozzles it cannot go to
-    /// (`rebuild_nozzle_unprintables`; every filament takes any kind of
-    /// nozzle in the automatic modes, and no nozzle kind is refused a
-    /// filament here).
+    /// (`rebuild_nozzle_unprintables`; no nozzle kind is refused a filament
+    /// that is not kept to another).
     fn nozzle_unprintables(&self, used: &[u32]) -> BTreeMap<usize, Vec<i32>> {
         let extruder_limits = unprintable_limit_indices(&self.unprintable, used);
         let nozzles = &self.machine.nozzles;
@@ -409,9 +411,11 @@ impl Context<'_> {
         for (place, filament) in used.iter().enumerate() {
             let unexpected = extruder_limits.get(&place).cloned().unwrap_or_default();
             let diameter = self.input.diameters.get(*filament as usize).copied();
+            let kind = self.input.kinds.get(*filament as usize).copied().flatten();
             let mut refused: Vec<i32> = (nozzles.iter().enumerate())
                 .filter(|(_, nozzle)| {
                     unexpected.contains(&nozzle.extruder_id)
+                        || kind.is_some_and(|kind| kind != nozzle.volume_type)
                         || diameter
                             .is_some_and(|d| !diameter_matches(d, nozzle.volume_type, has_tpu285))
                 })
@@ -722,6 +726,7 @@ mod tests {
             flush: vec![matrix.clone(), matrix],
             usage: vec![Usage::ModelOnly; filaments],
             diameters: vec![0.0; filaments],
+            kinds: Vec::new(),
             geometric: vec![BTreeSet::new(); 2],
             sequences: Vec::new(),
             times: ChangeTimes::default(),

@@ -187,7 +187,7 @@ pub use model::SettingChange;
 pub use model::clipboard::Copied;
 pub use model::edited;
 pub use model::emboss;
-pub use model::filament_nozzles::{NozzleChoice, rack_pins, set_nozzles};
+pub use model::filament_nozzles::{NozzleChoice, kind_pins, rack_pins, set_nozzles};
 pub use model::file_colours::{ColourGroups, Decoded, Looks, colours_of, covered, coverings_of};
 pub use model::image_fill::{
     ImageFill, ImageFillNow, ImageFillPreview, ImageFilled, Picture, Projecting,
@@ -234,7 +234,8 @@ pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
 pub use rack::{
-    HeightLimits, RackPlace, has_thick_places, height_limits, rack_place, rack_places, rack_text,
+    HeightLimits, RackPlace, has_thick_places, height_limits, rack_kinds, rack_place, rack_places,
+    rack_text,
 };
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
