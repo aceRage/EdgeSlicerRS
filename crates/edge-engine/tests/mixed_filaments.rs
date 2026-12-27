@@ -35,7 +35,11 @@ fn blocks(heights: &[f32], rows: &str) -> Model {
             None => model = Some(block),
         }
     }
-    let mut model = model.unwrap();
+    blended(model.unwrap(), rows)
+}
+
+/// The model with three filaments and the mixes of `rows`.
+fn blended(mut model: Model, rows: &str) -> Model {
     for colour in ["#E02020", "#2020E0"] {
         model
             .add_filament(None, colour, &FlushBasis::default())
@@ -1015,21 +1019,142 @@ fn thinner_layers_beside_an_object_of_other_layer_heights_stay_as_they_are() {
     }
 }
 
+/// The 0.4 and 0.6 mm nozzles of a U1 with two sizes, two of each.
+const U1_TWO_SIZES: On = [
+    "Snapmaker",
+    "Snapmaker U1 (0.4+0.6 nozzle)",
+    "0.20mm Standard @Snapmaker U1 (0.4+0.6 nozzle)",
+    "Generic PLA @U1 0.4 nozzle",
+];
+
 #[test]
 fn what_keeps_layers_from_being_laid_thinner_is_said() {
+    // The third filament is the wide nozzle's.
+    let mut model = blocks(&[1.0, 1.0], "1,2,1,50;1,3,1,50");
+    let [left, right] = ids(&model)[..] else {
+        panic!()
+    };
+    model.set_filament(None, left, 4).unwrap();
+    model.set_filament(None, right, 3).unwrap();
+    // As thick as both lay them, the layers are split.
+    let (gcode, said) = sliced_on(U1_TWO_SIZES, &model, WHOLE_PARTS);
+    assert_eq!(said, Vec::<String>::new());
+    let (laid, _) = first_object(&gcode);
+    assert_eq!(laid[1..3], [(1, 35), (2, 45)], "{laid:?}");
+    // A wide nozzle lays 0.08 mm layers two at a time; it is in no mix here.
+    let thin = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                   "layer_height": "0.08"}"#;
+    let (_, said) = sliced_on(U1_TWO_SIZES, &model, thin);
+    assert_eq!(said, Vec::<String>::new());
+}
+
+/// One object after another, each is laid as it is alone.
+#[test]
+fn thinner_layers_are_laid_object_by_object_too() {
+    for (rows, set) in [
+        ("1,2,1,50", r#""enable_mixed_color_sublayer": "1""#),
+        ("1,2,1,25", r#""dithering_local_z_mode": "1""#),
+    ] {
+        let set = |more: &str| {
+            format!(
+                r#"{{{set}, "dithering_local_z_whole_objects": "1", "enable_prime_tower": "0"{more}}}"#
+            )
+        };
+        let mut alone = blocks(&[2.0], rows);
+        let block = ids(&alone)[0];
+        alone.set_filament(None, block, 4).unwrap();
+        let (gcode, _) = sliced(&alone, &set(""));
+        let alone = steps(&gcode);
+        let mut both = blocks(&[2.0, 2.0], rows);
+        for block in ids(&both) {
+            both.set_filament(None, block, 4).unwrap();
+        }
+        let (gcode, said) = sliced(&both, &set(r#", "print_sequence": "by object""#));
+        assert_eq!(said, Vec::<String>::new());
+        let laid = steps(&gcode);
+        assert_eq!(laid.len(), 2 * alone.len());
+        assert_eq!(laid[..alone.len()], alone);
+        // The second begins in the filament in hand; its layers are no less
+        // thin and go from the lowest up.
+        let tops = |layers: &[Vec<(usize, i64)>]| -> Vec<Vec<i64>> {
+            (layers.iter())
+                .map(|own| own.iter().map(|(_, z)| *z).collect())
+                .collect()
+        };
+        assert_eq!(tops(&laid[alone.len()..]), tops(&alone));
+    }
+}
+
+/// What a part has beside its split walls on the layer's own height goes after
+/// them on each copy, whatever filament the copy before ended with.
+#[test]
+fn a_copys_thinner_layers_go_from_the_lowest_up() {
+    let mut model = painted_block("1,2,1,25");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 2).unwrap();
+    let set = r#"{"dithering_local_z_mode": "1", "print_sequence": "by object"}"#;
+    let (gcode, said) = sliced(&model, set);
+    assert_eq!(said, Vec::<String>::new());
+    let laid = steps(&gcode);
+    assert!(laid.iter().any(|own| own.len() > 2), "{laid:?}");
+    for (layer, own) in laid.iter().enumerate() {
+        assert!(own.is_sorted_by_key(|(_, z)| *z), "layer {layer}: {own:?}");
+    }
+}
+
+/// An object with thinner layers is not contoured, and its layers are cut
+/// through their middle; one beside it is contoured
+/// (PrintObject.cpp `need_z_contouring`).
+#[test]
+fn an_object_with_thinner_layers_is_not_contoured() {
+    // A slope 12 mm long that rises by 0.6 mm.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block0.stl");
+    let mut slope = cuboid([100.0, 100.0, 0.0], [112.0, 112.0, 1.6]);
+    for corner in slope.iter_mut().flatten() {
+        if corner[2] > 1.0 && corner[0] < 105.0 {
+            corner[2] = 1.0;
+        }
+    }
+    let mesh = Mesh::from_triangle_soup(slope);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = blended(Model::open(&path).unwrap(), "1,2,1,50");
+    let block = ids(&model)[0];
+    // Lines that change height as they go.
+    let sloped = |gcode: &str| {
+        (gcode.lines())
+            .filter(|line| line.starts_with("G1 X") && line.contains(" Z") && line.contains(" E"))
+            .count()
+    };
+    let on = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                 "zaa_enabled": "1", "z_hop": "0"}"#;
+    model.set_filament(None, block, 1).unwrap();
+    let (gcode, _) = sliced(&model, on);
+    assert!(sloped(&gcode) > 10);
+    model.set_filament(None, block, 4).unwrap();
+    let (thin, said) = sliced(&model, on);
+    assert_eq!(said, Vec::<String>::new());
+    assert_eq!(sloped(&thin), 0);
+    let off = on.replace(r#""zaa_enabled": "1""#, r#""zaa_enabled": "0""#);
+    let (flat, _) = sliced(&model, &off);
+    assert_eq!(steps(&thin), steps(&flat));
+    assert!(steps(&thin)[1].len() > 1);
+}
+
+/// Layers too thin to be split go by what each filament is owed as well, from
+/// the second on, so that they begin with the first of the mix.
+#[test]
+fn layers_too_thin_to_split_go_by_what_each_filament_is_owed() {
     let mut model = blocks(&[1.0], "1,2,1,50");
     let block = ids(&model)[0];
     model.set_filament(None, block, 4).unwrap();
     let set = r#"{"enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
-                  "zaa_enabled": "1"}"#;
-    let (gcode, said) = sliced(&model, set);
-    assert!(steps(&gcode).iter().all(|own| own.len() == 1));
-    assert!(
-        said.iter()
-            .any(|said| said.starts_with("mixed filament 4 (of 1, 2)")
-                && said.contains("with contoured surfaces (zaa_enabled)")),
-        "{said:?}"
-    );
+                  "layer_height": "0.12"}"#;
+    let (gcode, _) = sliced(&model, set);
+    let laid: Vec<Vec<usize>> = (steps(&gcode).iter())
+        .map(|own| own.iter().map(|(tool, _)| *tool).collect())
+        .collect();
+    assert_eq!(laid[..6], [[1], [1], [2], [1], [2], [1]]);
 }
 
 #[test]

@@ -1897,6 +1897,26 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
         .collect();
     let by_mixes = crate::mixed_heights::Heights::of(&settings, &painted)?;
+    let mixed = crate::mixed::read(&settings)?;
+    let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
+    // Mixes laid as a thinner layer of each filament in every layer.
+    let mut thinner = crate::sublayers::Asked::of(&settings, &mixed, &mixed_used)?;
+    let own_heights: Vec<f64> = (own.iter().flat_map(|own| &own.settings))
+        .filter(|(key, _)| key == "layer_height")
+        .filter_map(|(_, height)| height.trim().parse().ok())
+        .collect();
+    let not_thinner = crate::sublayers::hindered(
+        &settings,
+        &thinner,
+        &mixed,
+        &on_plate,
+        &own_heights,
+        layer_height,
+    )?;
+    if not_thinner.is_some() {
+        thinner = crate::sublayers::Asked::default();
+    }
+    let thinned = crate::sublayers::Thinned::new(&thinner, &mixed, &painted);
     let plate_layers = crate::layering::PlateLayers {
         settings: &settings,
         layer_height,
@@ -1906,6 +1926,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         walls: &walls_in,
         support_widths: support_widths.unwrap_or_default(),
         mixed: &by_mixes,
+        thinned: &thinned,
     };
     // Whether the printer is high enough, before anything is cut. A bare
     // model is one object.
@@ -2008,9 +2029,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let all_bodies = bodies.len();
     let mut regions = crate::regions::Regions::default();
-    let mixed = crate::mixed::read(&settings)?;
     regions.set_mixed(mixed.clone());
-    let mixed_used = mixed_in_use(&mixed, &settings, &own, &bodies, &painted);
     if !mixed_used.is_empty() {
         layering.with_a_mixed_filament(&settings)?;
     }
@@ -2066,13 +2085,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(move |filament| crate::support_nozzles::Span { filament, from, to })
         })
         .collect();
-    // Mixes laid as a thinner layer of each filament in every layer.
-    let mut thinner = crate::sublayers::Asked::of(&settings, &mixed, &mixed_used)?;
-    let not_thinner = crate::sublayers::hindered(&settings, &own, sequence.is_some(), two_nozzles)?
-        .filter(|_| !thinner.is_empty());
-    if not_thinner.is_some() {
-        thinner = crate::sublayers::Asked::default();
-    }
     let uneven_mixes = with_uneven_mixes(
         &settings,
         &each_with_own(objects.len(), &own, &instance_labels),
@@ -12176,6 +12188,10 @@ impl Sliced {
                     (0..labels.len()).collect()
                 };
                 let layer_of: Vec<usize> = self.entries.iter().map(|turn| turn.layer).collect();
+                let levels: Vec<i64> = (self.entries.iter())
+                    .filter(|_| self.thin_passes)
+                    .map(|turn| crate::sublayers::level(turn.rise))
+                    .collect();
                 let lines_in: Vec<Vec<usize>> = (0..self.entries.len())
                     .map(|entry| self.support_lines_in(entry).collect())
                     .collect();
@@ -12192,6 +12208,7 @@ impl Sliced {
                 Some(crate::by_object::Split::new(
                     &base,
                     &layer_of,
+                    &levels,
                     &order,
                     labels,
                     &base_profiles,
