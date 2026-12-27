@@ -1845,9 +1845,13 @@ fn pass(
     // `ExportLines::insert_lines`): looking back from the change no
     // further than the last time the tool was taken up (its own `T`
     // line) or the start of the print (`G28`, `G29`, `PRINT_START`,
-    // `START_PRINT`), where it is not told at all; a cooldown of the tool
-    // between there and the change is taken out (`; removed M104`), so
-    // a tool wanted again within `preheat_time` is not cooled at all.
+    // `START_PRINT`); a cooldown of the tool between there and the change is
+    // taken out (`; removed M104`), so a tool wanted again within
+    // `preheat_time` is not cooled at all. A tool wanted sooner than that
+    // after the start is told as soon as the start G-code no longer waits
+    // for a heater. The reference says there that it tells such a tool
+    // nothing, but takes the change's own seconds for time before it, by
+    // which it does tell it on a U1.
     let mut cut: Vec<(usize, usize)> = Vec::new();
     if let (Some(Timed { elapsed, ends, .. }), Some(text)) = (&timed, text) {
         let line_at = |index: usize| {
@@ -1926,10 +1930,19 @@ fn pass(
                     }
                     line -= 1;
                 }
-                // Back as far as the tool was last taken up, or the start:
-                // not told.
-                if line == 0 || stops(line_at(line - 1)) {
+                // Back as far as the tool was last taken up: not told.
+                let start = line == 0 || stops(line_at(line - 1));
+                if start && (line == 0 || command(line_at(line - 1)) == own || told_at.is_some()) {
                     break;
+                }
+                // Back as far as the start: once, after the last wait there,
+                // whose length no estimate knows (probing the bed comes
+                // before it).
+                if start {
+                    let waits = |index: &usize| {
+                        ["M109", "M190", "M116"].contains(&command(line_at(*index)).as_str())
+                    };
+                    line = (line..last).rev().find(waits).map_or(line, |wait| wait + 1);
                 }
                 // Never twice at one time.
                 if line == from || told_at == Some(elapsed[line - 1]) {
@@ -1951,7 +1964,7 @@ fn pass(
                     format!("{word} S{temperature:.0} {named} ; preheat T{tool} time: {lead:.0}s\n")
                 };
                 slipped.push((at, told));
-                if early {
+                if early || start {
                     break;
                 }
             }

@@ -2739,7 +2739,8 @@ Known gap: typed settings (values are text until a stage needs them).
     (`ACE_SET_PURGE`, GCode/MultiAcePurge.cpp). The next tool starts warming
     `preheat_time`
     ahead by the file's own timing, looking back no further than the last
-    time that tool was taken up, or the start of the print, by
+    time that tool was taken up, or at the start of the print as soon as
+    its G-code no longer waits for a heater, by
     `delta_temperature` more or less than it prints at, in
     `preheat_steps` lines, the last ones nearer the change; on a Prusa XL
     (by its printer notes) they are its own `M104.1 T P S`, with the
