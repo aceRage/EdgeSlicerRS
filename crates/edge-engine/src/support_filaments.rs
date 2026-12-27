@@ -775,6 +775,7 @@ mod tests {
             &supports,
             &entries.map(|(layer, own)| (layer, own, false)),
             &[],
+            false,
         );
         assert_eq!(turns, [vec![], vec![1, 3], vec![2, 4]]);
     }
@@ -838,6 +839,7 @@ mod tests {
             &supports,
             &entries.map(|(layer, own)| (layer, own, false)),
             &[],
+            false,
         );
         assert_eq!(turns, [[2, 0], [3, 1]]);
     }
