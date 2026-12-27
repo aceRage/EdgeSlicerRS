@@ -54,9 +54,27 @@ fn stands_on(choices: &Choices, saved: Option<&Settings>) -> (Option<String>, Ve
 impl Session {
     /// Puts a project just opened (`project?`) on the person's own printer
     /// where that is wanted, its process settings going along, and in the
-    /// middle of the bed what would reach over a smaller one: the listing,
-    /// with `said` why it stays on its own where it does.
+    /// middle of the bed what would reach over a smaller one; and on the
+    /// presets it was saved with where it stays on its own
+    /// ([`Session::stand_on_presets`]): the listing, with `said` why it
+    /// stays on its own where it does.
     pub(in crate::api) fn kept_printer(&self, args: &Value) -> Result<Value, String> {
+        let id = {
+            let state = lock(&self.state);
+            state.projects[state.target(args)?].id
+        };
+        let mut listing = self.on_the_kept_printer(args)?;
+        if self.stand_on_presets(id)? {
+            let said = listing["said"].take();
+            listing = lock(&self.state).listing();
+            if !said.is_null() {
+                listing["said"] = said;
+            }
+        }
+        Ok(listing)
+    }
+
+    fn on_the_kept_printer(&self, args: &Value) -> Result<Value, String> {
         let (id, choices, saved, last) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
@@ -248,7 +266,8 @@ mod tests {
         let plain = saved(dir.path(), false);
         let id = open(&session, &plain);
         prefer(false);
-        assert_eq!(kept(id).1["source"], "project");
+        let (_, choices) = kept(id);
+        assert_eq!(choices["machine"], "Snapmaker U1 (0.4 nozzle)", "{choices}");
         // On unless it is turned off; its process goes along with what is
         // set in it.
         prefer(true);
@@ -262,9 +281,25 @@ mod tests {
         // One with a process of its own that the other cannot use stays.
         let id = open(&session, &saved(dir.path(), true));
         let (said, choices) = kept(id);
-        assert_eq!(choices["source"], "project");
+        assert_eq!(choices["machine"], "Snapmaker U1 (0.4 nozzle)", "{choices}");
         let said = said.as_str().unwrap();
         assert!(said.contains("Snapmaker U1 (0.4 nozzle)."), "{said}");
+        // Saved from there, it keeps the process it carries.
+        let path = dir.path().join("again.3mf");
+        let answer = ask(
+            &session,
+            "project_save",
+            json!({ "project": id, "path": path }),
+        );
+        assert_eq!(answer["saved"], true, "{answer}");
+        let names = |path: &std::path::Path| {
+            let mut file = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+            (0..file.len())
+                .map(|at| file.by_index(at).unwrap().name().unwrap().into_owned())
+                .filter(|name| name.contains("process_settings_"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&path), ["Metadata/process_settings_1.config"]);
     }
 
     #[test]

@@ -704,7 +704,10 @@ impl Session {
             Some(settings) => settings.text("printer_settings_id").map(str::to_owned),
             None => current.machine.clone(),
         };
-        let leaving = (along && printer_now.as_deref() != Some(machine))
+        // A project on its own settings leaves them for the preset's even on
+        // the same printer: what its process had goes along there too.
+        let leaves = printer_now.as_deref() != Some(machine) || saved.is_some();
+        let leaving = (along && leaves)
             .then(|| {
                 let process = process_now.as_deref();
                 self.leaving(&current, file.as_deref(), process, printer_now, &taken)
@@ -1336,6 +1339,7 @@ impl Session {
 }
 
 pub(super) mod keeping;
+mod standing;
 pub(super) mod taken;
 
 #[cfg(test)]

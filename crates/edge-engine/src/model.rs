@@ -1030,6 +1030,9 @@ impl Model {
         if self.bare {
             let mesh = self.objects[0].shape.parts[0].mesh.as_ref().clone();
             let mut loaded = load::lone(&path, mesh)?;
+            // The name it has where that is no longer its file's: saved as a
+            // project, it is still what it was.
+            loaded.labels[0].name = self.name_of(0);
             // Its filaments' colours and flushing volumes, which a printer
             // brings without anything being done to it.
             loaded.settings = self.underlying().map(|settings| (**settings).clone());
@@ -1623,7 +1626,7 @@ impl Model {
     /// The name an object goes by: its own, else its file's (an STL's
     /// object has none of its own, and the reference names it after the
     /// file).
-    fn name_of(&self, at: usize) -> String {
+    pub(crate) fn name_of(&self, at: usize) -> String {
         let own = &self.objects[at].name;
         if !own.is_empty() {
             return own.clone();
