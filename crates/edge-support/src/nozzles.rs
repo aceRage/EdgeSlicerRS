@@ -464,7 +464,7 @@ impl Job<'_> {
             Kind::Dense => index == 0 && self.ground() > 0,
         };
         let Some(nozzles) = self.nozzles else {
-            return plain(self.settings, self.height_of(index), first_layer);
+            return plain(self.settings, self.laid_by(index), first_layer);
         };
         let Some(layer) = index.checked_sub(self.ground()) else {
             return nozzles.of_raft(kind, self.height_of(index), first_layer, self.settings);
@@ -483,7 +483,7 @@ impl Job<'_> {
             None => nozzles.chosen(kind),
         };
         if nozzles.planned_only && planned.or(chosen).is_none() {
-            return plain(self.settings, self.height_of(index), first_layer);
+            return plain(self.settings, self.laid_by(index), first_layer);
         }
         let at = planned.unwrap_or_else(|| nozzles.thin(Some(layer), height, chosen));
         Ok(Line {
@@ -539,7 +539,7 @@ impl Job<'_> {
                 .copied();
             if let Some(at) = (here.chain(0..nozzles.all.len())).find(|at| nozzles.weaves(*at, own))
             {
-                body = nozzles.line(at, self.height_of(index), index == 0, self.settings)?;
+                body = nozzles.line(at, self.laid_by(index), index == 0, self.settings)?;
             }
         }
         // They are asked for in their own filament: no change is flushed into

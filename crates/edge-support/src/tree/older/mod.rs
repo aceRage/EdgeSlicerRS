@@ -427,6 +427,10 @@ fn toolpaths(
         let from = out.len();
         let line = job.line(Kind::Body, whole, down, level, None)?;
         let flow = line.flow;
+        // Lines in a body have their distance from one another in the layer
+        // they are in (`support_spacing`), in a slab by its topmost.
+        let open = Flow::new(flow.width, job.laid_by(whole), flow.nozzle_diameter)?.spacing
+            + settings.base_spacing;
         for body in bodies {
             let from = out.len();
             // A slab on the bed is a first layer too.
@@ -444,7 +448,7 @@ fn toolpaths(
                 )?;
             } else if filled == Filled::All || (filled == Filled::Wide && body.wide) {
                 let own = std::slice::from_ref(&body.area);
-                infilled(own, settings, job.open(&flow)?, &flow, &mut out)?;
+                infilled(own, settings, open, &flow, &mut out)?;
             } else {
                 let double_over = if body.leans && settings.tree_wall_count == 0 {
                     0.0

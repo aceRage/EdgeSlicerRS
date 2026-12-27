@@ -550,3 +550,104 @@ fn gaps_come_nearest_to_the_distance_asked_for() {
     let nearest: Vec<usize> = (0..6).chain(13..16).collect();
     assert_eq!(laid_under_caps(&settings, thin), nearest);
 }
+
+/// How far apart most of a role's lines next to each other are, on each
+/// layer from the first under a wide cap down: on layers of `height`, where
+/// the object's `layer_height` is 0.2 mm.
+fn between_lines(style: Style, role: Role, gap: f64, height: f64) -> Vec<f64> {
+    let mut layers = vec![vec![rect(-3.0, -3.0, 3.0, 3.0)]; 20];
+    layers.extend(vec![vec![rect(-15.0, -15.0, 15.0, 15.0)]; 3]);
+    let slices: Vec<&[ExPolygon]> = layers.iter().map(Vec::as_slice).collect();
+    let settings = SupportSettings {
+        style,
+        interface_spacing: gap,
+        base_spacing: gap,
+        interface_top_layers: 3,
+        ..on()
+    };
+    let mut heights = vec![0.2];
+    heights.resize(layers.len(), height);
+    let annotations = Annotations {
+        heights,
+        ..Annotations::default()
+    };
+    let middle = Point2 { x: 0, y: 0 };
+    let made = generate_with(
+        &slices,
+        middle,
+        0.2,
+        0.2,
+        &settings,
+        &annotations,
+        None,
+        None,
+    )
+    .unwrap();
+    (made.lines.iter().rev())
+        .filter_map(|lines| {
+            // Dense lines run along y and are at one x from end to end, but
+            // for a few units; those of a body the other way round.
+            let turned = |at: Point2| match role {
+                Role::SupportInterface => (at.x, at.y),
+                _ => (at.y, at.x),
+            };
+            let mut across: Vec<i64> = (lines.iter())
+                .filter(|line| line.role == role)
+                .flat_map(|line| line.points.windows(2))
+                .map(|ends| (turned(ends[0]), turned(ends[1])))
+                .filter(|(a, b)| (a.0 - b.0).abs() < 100 && (a.1 - b.1).abs() > 5_000_000)
+                .map(|(a, _)| a.0)
+                .collect();
+            across.sort_unstable();
+            across.dedup_by_key(|at| *at / 1_000);
+            let mut steps: Vec<i64> = across.windows(2).map(|two| two[1] - two[0]).collect();
+            steps.sort_unstable();
+            (steps.len() > 5).then(|| unscaled(steps[steps.len() / 2]))
+        })
+        .collect()
+}
+
+/// Slim, strong and hybrid trees lay their dense lines by the layer they are
+/// in (TreeSupport.cpp `generate_toolpaths`, `ts_layer->height`): what is
+/// asked for lies between them in a thin and in a thick layer, and nothing
+/// where they are to be solid. Normal supports go by `layer_height` in all.
+#[test]
+fn older_trees_space_their_dense_lines_by_the_layer_they_are_in() {
+    let styles = [OlderTree::Slim, OlderTree::Strong, OlderTree::Hybrid].map(Style::OlderTree);
+    for gap in [0.0, 0.5] {
+        for height in [0.08, 0.2, 0.28] {
+            let by = |height: f64| on().flow(height, false).unwrap().spacing + gap;
+            for (style, apart) in
+                (styles.iter().map(|style| (*style, by(height)))).chain([(Style::Normal, by(0.2))])
+            {
+                let found = between_lines(style, Role::SupportInterface, gap, height);
+                assert!(!found.is_empty(), "{style:?} {gap} {height}");
+                for step in &found {
+                    let off = (step - apart).abs();
+                    assert!(
+                        off < 0.004,
+                        "{style:?} {gap} {height}: {found:?} for {apart}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The same for the lines in a hybrid support's body, `support_spacing` apart.
+#[test]
+fn a_hybrid_body_is_filled_by_the_layer_it_is_in() {
+    let hybrid = Style::OlderTree(OlderTree::Hybrid);
+    for height in [0.08, 0.2, 0.28] {
+        let apart = on().flow(height, false).unwrap().spacing + 2.5;
+        let found = between_lines(hybrid, Role::Support, 2.5, height);
+        assert!(found.len() > 5, "{height}: {found:?}");
+        // Not the layer on the bed.
+        for step in &found[..found.len() - 1] {
+            assert!(
+                (step - apart).abs() < 0.004,
+                "{height}: {found:?} for {apart}"
+            );
+        }
+    }
+}
