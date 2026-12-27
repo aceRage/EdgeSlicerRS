@@ -7654,7 +7654,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut lists = Vec::new();
         for label in sequence {
             let place = copies_at.get(*label).copied().unwrap_or(*label);
-            let object = (instance_labels.get(place)).map_or(place, |label| label.object as usize);
+            let object = (instance_labels.get(place)).map_or(place, |label| label.object);
             if !seen.insert(object) {
                 continue;
             }
