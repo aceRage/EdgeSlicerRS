@@ -3105,7 +3105,9 @@ Known gap: typed settings (values are text until a stage needs them).
     of the U1's are) is, by the tool being put away and before the
     change: a line `ramming_line_width_ratio` tower lines wide holding
     `filament_multitool_ramming_volume`, laid at
-    `filament_multitool_ramming_flow`, after which that tool waits just
+    `filament_multitool_ramming_flow`, its rows one after the other with
+    no retraction between them however far apart they are
+    (`wipe_tower_extra_spacing`), after which that tool waits just
     clear of it and the new tool's first line carries on from where it
     stopped (`toolchange_Unload`, `set_toolchange`), pushed out at
     `ramming_pressure_advance_value` where `enable_change_pressure_when_wiping`

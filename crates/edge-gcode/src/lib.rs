@@ -4826,7 +4826,18 @@ impl<'a> Writer<'a> {
                             self.cool_at_tower(from, cooling)?;
                         }
                     }
-                    self.travel(line.points[0], false, None)?;
+                    // From one row to the next is the tower's own move, as
+                    // it is between its strokes: however far apart the rows
+                    // are, the filament is not pulled back in the middle of
+                    // being pushed out (`toolchange_Unload`,
+                    // `writer.travel(..., 7200)`).
+                    if index == 0 {
+                        self.travel(line.points[0], false, None)?;
+                    } else {
+                        let next = line.points[0];
+                        let length = self.state.position.map_or(0.0, |at| distance(at, next));
+                        self.go(next, None, TOWER_MERGE_SPEED, length)?;
+                    }
                     if index == 0
                         && let Some(tower) = low
                     {

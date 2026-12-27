@@ -8,7 +8,7 @@ use edge_extrusion::Role;
 use edge_geom::Point2;
 
 use crate::tests::{basic, line, one_layer, wall};
-use crate::{Labelling, Layer, ObjectLabel, PrintSettings, TowerVisit, write_tools};
+use crate::{Labelling, Layer, ObjectLabel, PrintSettings, Ram, TowerVisit, write_tools};
 
 /// A copy labelled for cancelling, a 10 mm square at `x`.
 fn copy_at(object: usize, x: f64) -> ObjectLabel {
@@ -131,4 +131,45 @@ fn to_the_tower_before_a_change_the_nozzle_goes_up_first() {
     let between = &text[laid..there];
     assert!(between.contains("; WIPE_START"), "{between}");
     assert!(between.contains("\nG1 Z0.800 "), "{between}");
+}
+
+/// The rows of a ram are laid in one go, however far apart they are
+/// (WipeTower2.cpp `toolchange_Unload`): the filament is not pulled back
+/// between two of them.
+#[test]
+fn the_rows_of_a_ram_are_laid_without_pulling_the_filament_back() {
+    let mut settings = [wiping(), wiping()];
+    for own in &mut settings {
+        own.prime_tower = true;
+        own.change_filament_gcode = Some("; change\nT[next_extruder]".into());
+        own.retraction_minimum_travel = 1.0;
+    }
+    let walls = [wall(0.0, 0.0, 10.0, 0)];
+    let rows = [
+        line((40.0, 40.0), (50.0, 40.0), Role::PrimeTower),
+        line((50.0, 43.0), (40.0, 43.0), Role::PrimeTower),
+    ];
+    let first = one_layer(&walls, &[0..1], &[])[0];
+    let layers = [
+        first,
+        Layer {
+            filament: 1,
+            ram: Some(Ram {
+                lines: &rows,
+                speed: 100.0,
+                moves: &[],
+                park: Point2::from_mm(40.0, 44.0),
+            }),
+            ..first
+        },
+    ];
+    let text = tools(&layers, &settings);
+    let from = text.find("G1 X50.000 Y40.000 E").expect(&text);
+    let to = text.find("G1 X40.000 Y43.000 E").expect(&text);
+    let between = &text[from..to];
+    assert!(
+        !between.contains(" E-") && !between.contains("G1 Z"),
+        "{between}"
+    );
+    assert!(between.contains("G1 X50.000 Y43.000 F7200"), "{between}");
 }
