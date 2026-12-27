@@ -400,6 +400,7 @@ mod tests {
             unique: copy,
             identify: 0,
             centre: [0.0; 2],
+            shift: None,
             hull: Vec::new(),
             bounds: [0.0; 6],
         };

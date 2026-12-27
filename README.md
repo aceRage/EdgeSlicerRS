@@ -3451,7 +3451,9 @@ copies on a layer come in the reference's order (2026-11-16,
 `chain_points.rs`): their middles chained as ShortestPath.cpp
 `chain_print_object_instances` chains them, its k-d tree and heap ported
 for the ties and, with no prime tower, for which end the chain starts
-from. And the copies a tool prints on a layer with a prime tower are
+from. The middles are the project's to the unit (since 2026-12-27; those of
+the boxes, a unit or so off for a turned object, now and then turned the
+order round). And the copies a tool prints on a layer with a prime tower are
 chained from the tower, as the reference does since
 aceRage/EdgeSlicer#1041 (GCode.cpp `process_layer`, `wt_pos` scaled and
 with the plate's origin; before it, the chain started from the first

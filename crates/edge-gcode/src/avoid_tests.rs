@@ -569,6 +569,7 @@ fn the_way_to_another_copy_goes_straight_over_the_walls_of_both() {
         unique: object,
         identify: 0,
         centre: [x + 5.0, 5.0],
+        shift: None,
         hull: rect(x, 0.0, x + 10.0, 10.0).points,
         bounds: [x, 0.0, 0.0, x + 10.0, 10.0, 0.2],
     };
