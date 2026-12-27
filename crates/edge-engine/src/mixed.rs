@@ -116,17 +116,99 @@ impl Cut<'_> {
     }
 }
 
+/// The mixes whose nozzle lays several layers as one beside a finer one
+/// (`crate::slabs`): those layers are one turn, by number and by object.
+///
+/// Not as the reference, which counts the turns layer by layer. What is
+/// painted in a mix of two then has the same filament on top of every two
+/// layers and is all in that one, without a word; a part in a mix it takes for
+/// the first nozzle's, so that a 0.6 mm nozzle lays every layer of 0.08 mm by
+/// itself (AdaptiveLayerMerge.cpp `adaptive_layer_height_range_for_nozzle`
+/// calls that the failure it is).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Together(BTreeMap<(usize, Option<usize>), Vec<Place>>);
+
+impl Together {
+    /// Mix `number` on `object`, laid as `laying` has it in layers as high as
+    /// `heights`, each printed at `tops`.
+    pub(crate) fn add(
+        &mut self,
+        (number, object): (usize, Option<usize>),
+        laying: &crate::nozzle_process::Laying,
+        tops: &[f64],
+        heights: &[f64],
+    ) {
+        if laying.size < 2 {
+            return;
+        }
+        // The first layer is one of its own, unless it is too thin for the
+        // nozzle.
+        let bed = crate::slabs::bed_slab_top(heights, laying.nozzle, laying.range.max);
+        let bands = crate::slabs::ladder(heights, laying.size, laying.range, bed, None);
+        let mut places: Vec<Place> = Vec::with_capacity(heights.len());
+        let mut turn = 0;
+        while places.len() < heights.len() {
+            let first = places.len();
+            let last = (bands.iter())
+                .find(|band| band.bottom == first)
+                .map_or(first, |band| band.top.min(heights.len() - 1));
+            let place = Place {
+                layer: turn,
+                print_z: tops[last],
+                height: heights[first..=last].iter().sum(),
+            };
+            places.resize(last + 1, place);
+            turn += 1;
+        }
+        self.0.entry((number, object)).or_insert(places);
+    }
+
+    /// Takes over those of objects with layers of their own: `own` says which
+    /// of them each of the plate's layers is, if any.
+    pub(crate) fn join(&mut self, theirs: &Self, own: &[Option<usize>]) {
+        for (mix, places) in &theirs.0 {
+            let on = |layer: &Option<usize>| {
+                (layer.and_then(|layer| places.get(layer)).copied()).unwrap_or(Place {
+                    layer: 0,
+                    print_z: 0.0,
+                    height: 0.0,
+                })
+            };
+            let joined = own.iter().map(on).collect();
+            self.0.entry(*mix).or_insert(joined);
+        }
+    }
+
+    /// Where `layer` is for mix `number` on `object`, if it isn't a turn by
+    /// itself.
+    pub(crate) fn place(
+        &self,
+        number: usize,
+        object: Option<usize>,
+        layer: usize,
+    ) -> Option<Place> {
+        self.0.get(&(number, object))?.get(layer).copied()
+    }
+}
+
 /// Which loaded filament each line of an object's layers is laid in.
 pub(crate) struct Turns<'a> {
     mixed: &'a Mixed,
     places: Vec<Place>,
+    together: &'a Together,
     /// The filaments of a gradient's layers, by its number and the object.
     gradients: BTreeMap<(usize, Option<usize>), Vec<usize>>,
 }
 
 impl<'a> Turns<'a> {
-    /// For layers as high as `heights`, each printed at `tops`.
-    pub(crate) fn new(mixed: &'a Mixed, tops: &[f64], heights: &[f64]) -> Self {
+    /// For layers as high as `heights`, each printed at `tops`, but for those
+    /// laid `together`.
+    pub(crate) fn new(
+        mixed: &'a Mixed,
+        together: &'a Together,
+        tops: &[f64],
+        heights: &[f64],
+    ) -> Self {
         let places = (tops.iter().zip(heights).enumerate())
             .map(|(layer, (print_z, height))| Place {
                 layer,
@@ -137,8 +219,13 @@ impl<'a> Turns<'a> {
         Self {
             mixed,
             places,
+            together,
             gradients: BTreeMap::new(),
         }
+    }
+
+    fn place(&self, filament: usize, object: Option<usize>, layer: usize) -> Place {
+        (self.together.place(filament, object, layer)).unwrap_or(self.places[layer])
     }
 
     /// Takes a gradient over the layers of `object`, which has `count` of them,
@@ -152,17 +239,31 @@ impl<'a> Turns<'a> {
         count: usize,
         runs: &Runs,
     ) {
-        let heights: Vec<f64> = (self.places.iter().take(count))
-            .map(|place| place.height)
+        // Turn by turn, which most often are layers.
+        let turn_of: Vec<Place> = (0..count.min(self.places.len()))
+            .map(|layer| self.place(filament, object, layer))
             .collect();
+        let mut heights: Vec<f64> = Vec::new();
+        for place in &turn_of {
+            if place.layer == heights.len() {
+                heights.push(place.height);
+            }
+        }
+        let count = heights.len();
         let Some(mut layers) = self.mixed.over_layers(filament, &heights) else {
             return;
         };
         if self.mixed.row(filament).is_some_and(|row| row.each_part) {
             let whole = (0, count.saturating_sub(1));
             let mut own: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-            for (layer, laid) in layers.iter_mut().enumerate() {
-                let run = runs.at(layer, whole);
+            let last = turn_of.len().saturating_sub(1);
+            let turn = |layer: usize| turn_of.get(layer).map_or(0, |place| place.layer);
+            for (at, laid) in layers.iter_mut().enumerate() {
+                let Some(layer) = turn_of.iter().position(|place| place.layer == at) else {
+                    continue;
+                };
+                let (first, end) = runs.at(layer, (0, last));
+                let run = (turn(first), turn(end));
                 if run == whole {
                     continue;
                 }
@@ -170,11 +271,12 @@ impl<'a> Turns<'a> {
                     let heights = heights.get(run.0..=run.1).unwrap_or_default();
                     (self.mixed.over_layers(filament, heights)).unwrap_or_default()
                 });
-                if let Some(filament) = part.get(layer - run.0) {
+                if let Some(filament) = part.get(at - run.0) {
                     *laid = *filament;
                 }
             }
         }
+        let layers = turn_of.iter().map(|place| layers[place.layer]).collect();
         self.gradients.insert((filament, object), layers);
     }
 
@@ -206,7 +308,7 @@ impl<'a> Turns<'a> {
     /// of its own.
     pub(crate) fn at(&self, filament: usize, object: Option<usize>, layer: usize) -> usize {
         self.gradient(filament, object, layer)
-            .unwrap_or_else(|| self.mixed.at(filament, self.places[layer]))
+            .unwrap_or_else(|| (self.mixed).at(filament, self.place(filament, object, layer)))
     }
 
     /// The filaments, from 0, that `wall` and `sparse` stand for on each layer
@@ -240,8 +342,9 @@ impl<'a> Turns<'a> {
         layer: usize,
         depth: usize,
     ) -> usize {
-        self.gradient(filament, object, layer)
-            .unwrap_or_else(|| self.mixed.at_wall(filament, self.places[layer], depth))
+        self.gradient(filament, object, layer).unwrap_or_else(|| {
+            (self.mixed).at_wall(filament, self.place(filament, object, layer), depth)
+        })
     }
 }
 
@@ -250,9 +353,11 @@ impl<'a> Turns<'a> {
 /// that holds none of the same colour under it. A pattern with a group for each
 /// wall and a gradient are left for [`Turns`], which know the walls and the
 /// object's height, and what is laid in `thinner` layers for
-/// [`crate::sublayers`].
+/// [`crate::sublayers`]. Layers laid `together` (of no object here) count as
+/// one.
 pub(crate) fn give_over(
     mixed: &Mixed,
+    together: &Together,
     thinner: &crate::sublayers::Asked,
     layers: &mut [Vec<Share>],
     tops: &[f64],
@@ -280,16 +385,20 @@ pub(crate) fn give_over(
                 let into = if whole {
                     colour
                 } else {
-                    let mut start = layer;
+                    let place = together.place(number, None, layer).unwrap_or(Place {
+                        layer,
+                        print_z: tops[layer],
+                        height: heights[layer],
+                    });
+                    let mut start = place.layer;
                     for (other, began) in below.get(&colour).into_iter().flatten() {
                         if *began < start && overlap(other, &patch)? {
                             start = *began;
                         }
                     }
                     let place = Place {
-                        layer: layer - start,
-                        print_z: tops[layer],
-                        height: heights[layer],
+                        layer: place.layer - start,
+                        ..place
                     };
                     // What rounding leaves of paint that ends at a layer lays
                     // nothing, and is not where the patch begins.
@@ -578,7 +687,8 @@ mod tests {
                 .collect();
             let (tops, heights) = ([0.2, 0.4, 0.6, 0.8], [0.2; 4]);
             let thinner = crate::sublayers::Asked::default();
-            give_over(&mixed, &thinner, &mut layers, &tops, &heights).unwrap();
+            let together = Together::default();
+            give_over(&mixed, &together, &thinner, &mut layers, &tops, &heights).unwrap();
             (layers[1..].iter()).map(|shares| shares[0].0).collect()
         };
         assert_eq!(laid(None), [1, 2, 1]);

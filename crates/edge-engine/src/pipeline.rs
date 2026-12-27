@@ -2781,6 +2781,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             let (tops, thick): (Vec<f64>, Vec<f64>) = (0..planes.len())
                 .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
                 .unzip();
+            // The paint of a wider nozzle goes several layers at a time.
+            let mut together = crate::mixed::Together::default();
+            for number in &mixed_used {
+                let made_of: Vec<usize> = mixed.made_of(*number).into_iter().take(1).collect();
+                let laid =
+                    crate::nozzle_process::merging(settings, &on_plate, &made_of, layer_height)?;
+                if let Some(laying) = laid.as_ref().and_then(|own| own.first()) {
+                    together.add((*number, None), laying, &tops, &thick);
+                }
+            }
             // Worked out side by side, then applied in the order given.
             let shares = painted
                 .par_iter()
@@ -2834,8 +2844,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         && edge_paint::refit(&outlines, &mut shares, least, same, &beside)
                             .map_err(|e| e.to_string())?;
                     if patch_by_patch {
-                        crate::mixed::give_over(&mixed, &thinner, &mut shares, &tops, &thick)
-                            .map_err(|e| e.to_string())?;
+                        crate::mixed::give_over(
+                            &mixed,
+                            &together,
+                            &thinner,
+                            &mut shares,
+                            &tops,
+                            &thick,
+                        )
+                        .map_err(|e| e.to_string())?;
                     }
                     Ok(((shares, refitted), own))
                 })
@@ -5966,7 +5983,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let (tops, thick): (Vec<f64>, Vec<f64>) = (0..layers.len())
             .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
             .unzip();
-        let mut turns = crate::mixed::Turns::new(&mixed, &tops, &thick);
+        let mut together = crate::mixed::Together::default();
+        for (key, laying) in keys.iter().zip(layings.iter().flatten()) {
+            let laid = regions.laid(*key);
+            for number in laid.used().iter().filter(|own| mixed.row(**own).is_some()) {
+                together.add((*number, regions.home(*key)), laying, &tops, &thick);
+            }
+        }
+        let mut turns = crate::mixed::Turns::new(&mixed, &together, &tops, &thick);
         let cut = crate::mixed::Cut {
             planes: &planes,
             heights: &thick,
@@ -6390,6 +6414,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             object_filaments,
             quality_notes,
             size_notes,
+            together,
             laying_remarks,
             beds,
             paint_notes,
@@ -6460,6 +6485,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         object_filaments,
         mut quality_notes,
         size_notes,
+        together,
         laying_remarks,
         beds,
         paint_notes,
@@ -7390,8 +7416,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let Some(number) = own_turns[slot].filter(|_| walled()) else {
             return false;
         };
+        let home = regions.home(keys[slot]);
+        let turn = (together.place(number, home, layer)).map_or(layer, |place| place.layer);
         let place = edge_config::mixed::Place {
-            layer,
+            layer: turn,
             print_z: 0.0,
             height: 0.0,
         };
@@ -10807,6 +10835,8 @@ pub(crate) struct ObjectStage {
     pub(crate) object_filaments: Vec<usize>,
     pub(crate) quality_notes: Vec<String>,
     pub(crate) size_notes: Vec<String>,
+    /// The mixes that go several layers at a time.
+    pub(crate) together: crate::mixed::Together,
     /// What was settled of how parts are hollowed, of how high those from
     /// two nozzles are laid, and of the curved tops.
     pub(crate) laying_remarks: Vec<String>,
