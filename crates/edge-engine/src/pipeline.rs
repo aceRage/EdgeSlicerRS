@@ -2660,6 +2660,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let place = (bodies.get(first))
                     .and_then(|body| body.part)
                     .map(|(place, _)| place);
+                // Whose paint it is, with settings of its own or without: one
+                // beside it in the same filament has no region for it.
+                let whose =
+                    (bodies.get(first).filter(|body| its(body))).map(crate::regions::Whose::of);
                 for (under, own_sparse) in under {
                     // A part without paint keeps what it has.
                     let takes = on.iter().any(|&at| body_keys[at] == under)
@@ -2674,7 +2678,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             plate_settings,
                             colour,
                             own_sparse || keeps_fill,
-                            place,
+                            whose,
                         );
                         if key != colour {
                             becomes.insert((under, colour), key);

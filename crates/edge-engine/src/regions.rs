@@ -1408,7 +1408,7 @@ impl Regions {
         plate: &Settings,
         colour: usize,
         own_sparse: bool,
-        object: Option<usize>,
+        object: Option<Whose>,
     ) -> usize {
         let settings = self.own(key).map_or(plate, |region| &region.settings);
         if settings.flag("override_paint").ok().flatten() == Some(true) {
@@ -1425,8 +1425,7 @@ impl Regions {
         let made = self.key_of(plate, features.wall, &overrides, home, splits, part);
         match (object, self.homes.get(&key).cloned()) {
             // Another object in the same region is not painted for that.
-            (Some(object), homes) => {
-                let of = Whose::Own(object);
+            (Some(of), homes) => {
                 let ranges: BTreeSet<usize> = (homes.into_iter().flatten())
                     .filter(|(home, _)| *home == of || *home == Whose::Plain(None))
                     .map(|(_, range)| range)
@@ -5968,6 +5967,22 @@ pub(crate) mod tests {
         assert_eq!((regions.mix(mixed), regions.mix(thin)), (Some(4), Some(5)));
         let painted = regions.painted(1, &plate, 4, false, None);
         assert_eq!(density(&regions, painted).as_deref(), Some("20%"));
+    }
+
+    /// Of two objects without settings of their own in one filament, the
+    /// one that is painted alone has the paint's region.
+    #[test]
+    fn paint_on_one_object_is_no_region_of_the_one_beside_it() {
+        let plate = Settings::from_json("{}").unwrap();
+        let mut regions = Regions::default();
+        let [painted, beside] = [0, 1].map(|at| Whose::Plain(Some(at)));
+        regions.met(1, painted);
+        regions.met(1, beside);
+        let made = regions.painted(1, &plate, 2, false, Some(painted));
+        assert_ne!(made, 1);
+        assert!(regions.holds(made, painted) && !regions.holds(made, beside));
+        assert!(regions.several(painted) && !regions.several(beside));
+        assert!(regions.holds(1, beside));
     }
 
     #[test]
