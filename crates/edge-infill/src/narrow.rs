@@ -365,13 +365,7 @@ pub(crate) fn split(
             one,
             &edge_clip::offset2(one, -2 * spacing, 3 * spacing, Join::MITER)?,
         )?;
-        // The shell round sparse fill is two lines wide, so where the last
-        // column runs into it the stroke is a spacing long to within
-        // rounding. The hair more counts it as one. (In the reference
-        // rounding says, and so how the part is turned: without the stroke a
-        // line of loops is laid along the solid part, over half of its last
-        // straight one.)
-        let core = edge_clip::offset(&core, HAIR - spacing / 2, Join::MITER)?;
+        let core = edge_clip::offset(&core, -(spacing / 2), Join::MITER)?;
         let Some((left, right)) = area
             .contour
             .points
@@ -416,7 +410,14 @@ pub(crate) fn split(
                     .0
                     .iter()
                     .map(|pair| (pair[0].round() as Coord, pair[1].round() as Coord))
-                    .filter(|(low, high)| high - low > spacing)
+                    // The shell round sparse fill is two lines wide, so
+                    // where the last column runs into it the stroke is a
+                    // spacing long to within rounding, and counts. (In the
+                    // reference rounding says, and so how the part is
+                    // turned: without the stroke a line of loops is laid
+                    // along the solid part, over half of its last straight
+                    // one.)
+                    .filter(|(low, high)| high - low > spacing - HAIR)
                     .map(|(low, high)| Stroke {
                         low,
                         high,
