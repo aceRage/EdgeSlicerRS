@@ -346,7 +346,10 @@ function showToolheads() {
   const answer = hostsState.toolheads;
   if (!answer) return;
   const heads = answer.toolheads;
-  const label = (head) => `${head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}`;
+  // The nozzles are named where they are not all alike.
+  const nozzle = (head) => (head.nozzle ? ` · ${head.nozzle} mm${head.flow === 'high_flow' ? ` ${t('High Flow')}` : ''}` : '');
+  const unlike = new Set(heads.map(nozzle)).size > 1;
+  const label = (head) => `${head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}${unlike ? nozzle(head) : ''}`;
   $('send-map').replaceChildren(...answer.filaments.filter((filament) => filament.used).map((filament) => {
     const select = el('select', { ariaLabel: `Toolhead for filament ${filament.number}` });
     fill(select, heads.map((head) => String(head.index)), String(hostsState.mapping[filament.index]), heads.map(label));

@@ -172,6 +172,12 @@ pub struct Toolhead {
     pub official: bool,
     /// `extruder<N>.nozzle_diameter`, 0 when not given.
     pub nozzle: f64,
+    /// Whether `nozzle` is only what the file's printer preset says, for a
+    /// toolhead whose size the printer does not report.
+    pub nozzle_from_preset: bool,
+    /// `extruder<N>.nozzle_volume_type` (`standard`, `high_flow`), empty
+    /// when not given.
+    pub flow: String,
 }
 
 /// What a printer is doing, as the Device tab shows it (SnapmakerLan.hpp

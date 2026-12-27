@@ -4133,6 +4133,35 @@ mod tests {
         }
     }
 
+    /// A toolhead whose nozzle the plate was not sliced for is sent nothing,
+    /// also not "all the same".
+    #[test]
+    fn a_u1_with_another_nozzle_is_sent_nothing() {
+        use crate::hosts::mock::U1Setup;
+        let (session, _printer, shared) = u1_session(
+            U1Setup {
+                nozzles: [(0.4, ""), (0.4, ""), (0.6, ""), (0.4, "")],
+                ..U1Setup::default()
+            },
+            None,
+        );
+        let heads = ask(&session, "printer_toolheads", json!({}));
+        assert_eq!(heads["toolheads"][2]["nozzle"], 0.6);
+        assert_eq!(heads["problem"], Value::Null, "{heads}");
+        assert_ne!(heads["mapping"][0], 2);
+        let said = refused(
+            &session,
+            "print_send",
+            json!({ "name": "a", "start": true, "options": { "mapping": [2], "force": true } }),
+        );
+        assert!(
+            said.starts_with("Filament 1 was sliced for a 0.4 mm nozzle, but toolhead 3 has a 0.6"),
+            "{said}"
+        );
+        assert!(shared.lock().unwrap().scripts.is_empty());
+        assert_eq!(ask(&session, "print_queue", json!({}))["jobs"], json!([]));
+    }
+
     #[test]
     fn a_plate_goes_to_a_u1_and_prints_to_the_end() {
         use crate::hosts::mock::U1Setup;
