@@ -1100,7 +1100,12 @@ fn read(path: &Path) -> Result<File, String> {
 
 /// What stands on a plate, seen from above, where the model has it.
 fn footprints(file: &File, plate: Option<u32>) -> Result<Vec<Footprint>, String> {
-    if file.model.objects().is_empty() {
+    // An empty plate has nothing standing on it, which is no fault.
+    let empty = |id| {
+        let plates = file.model.plate_list();
+        (plates.iter()).any(|plate| plate.id == id && plate.objects.is_empty())
+    };
+    if file.model.objects().is_empty() || plate.is_some_and(empty) {
         return Ok(Vec::new());
     }
     let loaded = match file.model.place(plate) {
@@ -1903,7 +1908,8 @@ impl Session {
 
     /// A backup opened as a project of its own (Preferences' "Auto-Backup"):
     /// named as it was, its changes unsaved, the project file it was
-    /// opened from (if any) the one it is saved to.
+    /// opened from (if any) the one it is saved to; on the presets it was
+    /// on, as any project opened again.
     fn open_backup(
         &self,
         backup: &Path,
@@ -1933,7 +1939,11 @@ impl Session {
         if !name.is_empty() {
             project.name = name;
         }
-        Ok(project.id)
+        let id = project.id;
+        drop(state);
+        // Where it cannot, it is still back, on its own settings.
+        let _ = self.stand_on_presets(id);
+        Ok(id)
     }
 
     /// Closes a project (ProjectStrip.cpp `close_project`). One with

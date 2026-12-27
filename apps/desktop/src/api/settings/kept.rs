@@ -112,6 +112,63 @@ pub(in crate::api) fn set_over(
         .collect()
 }
 
+/// What to set by hand over a project's presets for it to have the values
+/// it was saved with: `was` its settings settled as its file has them,
+/// `there` those of the presets with nothing set over them.
+pub(in crate::api) struct SetOver {
+    pub(in crate::api) process: BTreeMap<String, String>,
+    pub(in crate::api) filaments: Vec<BTreeMap<String, String>>,
+    pub(in crate::api) printer: BTreeMap<String, String>,
+}
+
+pub(in crate::api) fn set_over_presets(
+    was: &Settings,
+    there: &Settings,
+    filaments: usize,
+) -> SetOver {
+    let own = |book: Book, filament: usize| {
+        let asked = Asked {
+            book,
+            filament,
+            view: View::default(),
+            tool: None,
+            nozzles: Default::default(),
+        };
+        let presets = values_in(asked, Some(there));
+        let layout = match book {
+            Book::Process => Layout::of(there),
+            _ => Layout::default(),
+        };
+        (values_in(asked, Some(was)).into_iter())
+            .filter(|(name, value)| {
+                let (key, place) = split(name);
+                // A file may hold the break between two lines with either,
+                // and written out.
+                let lines = |text: &str| -> Vec<String> {
+                    let text = text.replace("\\n", "\n");
+                    let lines = text.lines().map(str::trim);
+                    (lines.filter(|line| !line.is_empty()).map(str::to_owned)).collect()
+                };
+                let differs = match presets.get(name) {
+                    Some(preset) => lines(preset) != lines(value),
+                    // "nil" is as much as not saying.
+                    None => value != "nil",
+                };
+                differs && (place.is_some() || !layout.holds(key))
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut each: Vec<_> = (0..filaments).map(|at| own(Book::Filament, at)).collect();
+    while each.last().is_some_and(BTreeMap::is_empty) {
+        each.pop();
+    }
+    SetOver {
+        process: own(Book::Process, 0),
+        filaments: each,
+        printer: own(Book::Printer, 0),
+    }
+}
+
 /// Whether a setting is one of this kind of preset's: on its pages, or
 /// one of the settings that say which printers and processes it goes
 /// with.

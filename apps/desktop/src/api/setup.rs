@@ -520,6 +520,32 @@ impl Session {
                 entry.models.insert(format!("[{model}++{variant}]"));
             }
         }
+        // A vendor's name is one however it is spelled ("snapmaker"), and
+        // a preset that says none (the U1's for its 0.4 nozzle) has that
+        // of its like.
+        let mut spelled: BTreeMap<String, String> = BTreeMap::new();
+        let mut like: BTreeMap<(String, String), String> = BTreeMap::new();
+        for group in by_name.values().filter(|group| !group.vendor.is_empty()) {
+            let spelling = spelled
+                .entry(group.vendor.to_lowercase())
+                .or_insert_with(|| group.vendor.clone());
+            // "Snapmaker" is before "snapmaker".
+            if group.vendor < *spelling {
+                spelling.clone_from(&group.vendor);
+            }
+            like.entry((group.kind.clone(), group.name.clone()))
+                .or_insert_with(|| group.vendor.clone());
+        }
+        for group in by_name.values_mut() {
+            if group.vendor.is_empty()
+                && let Some(vendor) = like.get(&(group.kind.clone(), group.name.clone()))
+            {
+                group.vendor.clone_from(vendor);
+            }
+            if let Some(vendor) = spelled.get(&group.vendor.to_lowercase()) {
+                group.vendor.clone_from(vendor);
+            }
+        }
         // Then one entry for each vendor, type and short name.
         let mut groups: BTreeMap<(String, String, String), Group> = BTreeMap::new();
         for (_, group) in by_name {

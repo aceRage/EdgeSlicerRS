@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::super::settings::{flows::SEPARATE, kept::set_over, overrides};
 use super::super::{Choices, File, Session, i18n, presets::Offered};
+use super::alias;
 
 /// What the last change of printer took along in a project
 /// (`m_print_carry_*`).
@@ -34,9 +35,64 @@ pub(in crate::api) struct Taken {
     /// What was set over the project's own settings when it left them for a
     /// printer of the list: set again when it goes back to them.
     own: Option<BTreeMap<String, String>>,
+    /// The filaments a printer has nothing of the name of: for each slot
+    /// what it had and what it was put on instead, and the printer.
+    replaced: Vec<Option<(String, String)>>,
+    replaced_on: String,
 }
 
 impl Taken {
+    /// The filaments a project has as it goes to another printer: one put
+    /// in the place of another by the last change of printer, and not
+    /// changed since, is that other again, so that going back to a printer
+    /// that has it brings it back.
+    pub(super) fn first_of(&self, filaments: &[String]) -> Vec<String> {
+        (filaments.iter().enumerate())
+            .map(|(slot, now)| match self.replaced.get(slot) {
+                Some(Some((first, instead))) if instead == now => first.clone(),
+                _ => now.clone(),
+            })
+            .collect()
+    }
+
+    /// Keeps which filaments were put in the place of others.
+    pub(super) fn put_instead(&mut self, printer: &str, had: &[String], now: &[String]) {
+        let instead = |(slot, now): (usize, &String)| {
+            let had = had.get(slot)?;
+            (alias(had) != alias(now)).then(|| (had.clone(), now.clone()))
+        };
+        self.replaced = now.iter().enumerate().map(instead).collect();
+        self.replaced_on = printer.to_owned();
+    }
+
+    /// A filament taken away: the slots are others now.
+    pub(in crate::api) fn forget_filaments(&mut self) {
+        self.replaced.clear();
+    }
+
+    /// A sentence for each filament another stands in for, while it does.
+    /// The reference says so where that is one of the generic library's
+    /// (`filament_generic_fallbacks`), and changes the others unsaid.
+    fn filaments_said(&self, choices: &Choices) -> Vec<String> {
+        if choices.machine.as_deref() != Some(self.replaced_on.as_str()) {
+            return Vec::new();
+        }
+        (self.replaced.iter().zip(&choices.filaments).enumerate())
+            .filter_map(|(slot, (replaced, now))| {
+                let (had, instead) = replaced.as_ref().filter(|(_, instead)| instead == now)?;
+                Some(i18n::fill(
+                    "Filament %1% now uses \"%2%\": there is no \"%3%\" for %4%.",
+                    &[
+                        &(slot + 1).to_string(),
+                        instead,
+                        &alias(had),
+                        &self.replaced_on,
+                    ],
+                ))
+            })
+            .collect()
+    }
+
     pub(in crate::api) fn own(&self) -> Option<&BTreeMap<String, String>> {
         self.own.as_ref()
     }
@@ -45,10 +101,17 @@ impl Taken {
     /// `Tab::select_preset`), while the project is on the process they were
     /// set over.
     pub(in crate::api) fn json(&self, choices: &Choices) -> Value {
+        let mut said = Vec::from_iter(self.process_said(choices));
+        said.extend(self.filaments_said(choices));
+        match said.is_empty() {
+            true => Value::Null,
+            false => said.join("\n").into(),
+        }
+    }
+
+    fn process_said(&self, choices: &Choices) -> Option<String> {
         let on = self.onto.is_some() && self.onto == choices.process;
-        let Some((count, from, other_size)) = self.said.as_ref().filter(|_| on) else {
-            return Value::Null;
-        };
+        let (count, from, other_size) = self.said.as_ref().filter(|_| on)?;
         let mut said = match count {
             1 => i18n::fill(
                 &i18n::tr("Kept 1 process setting from \"%1%\" (revertable)."),
@@ -63,7 +126,7 @@ impl Taken {
             said.push(' ');
             said += &i18n::tr("Line widths and layer heights follow the new nozzle size.");
         }
-        said.into()
+        Some(said)
     }
 }
 

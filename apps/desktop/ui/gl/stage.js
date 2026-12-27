@@ -692,8 +692,11 @@
         const right = stage.clientWidth - legend.offsetLeft - legend.offsetWidth;
         place = { top: legend.offsetTop + legend.offsetHeight + 6, right };
         // Where a long legend leaves too little under it for eight
-        // lines, the window stands beside it instead, at its left.
-        if (stage.clientHeight - bottomFor(right) - place.top < 8 * 17) place = { top: legend.offsetTop, right: right + legend.offsetWidth + 8 };
+        // lines, the window stands beside it instead, at its left, if a
+        // line can be read there.
+        const under = stage.clientHeight - bottomFor(right) - place.top;
+        const beside = stage.clientWidth - right - legend.offsetWidth - 20;
+        if (under < 8 * 17 && (beside >= 260 || under < 3 * 17)) place = { top: legend.offsetTop, right: right + legend.offsetWidth + 8 };
       }
       place.bottom = bottomFor(place.right);
       const plate = this.plateId();
@@ -1004,6 +1007,22 @@
         this.view('default');
         return;
       }
+      // Every plate in sight, seen from where it is (GLCanvas3D.cpp
+      // `zoom_to_plate`, REQUIRES_ZOOM_TO_ALL_PLATE).
+      if (what === 'plates') {
+        this.sized();
+        const boxes = this.scene.plates.map((plate) => this.scene.plateBox(plate.id)).filter(Boolean);
+        if (!boxes.length) return;
+        const all = boxes.reduce((most, box) => [
+          most[0].map((side, axis) => Math.min(side, box[0][axis])),
+          most[1].map((side, axis) => Math.max(side, box[1][axis])),
+        ]);
+        camera.zoomToBox(all, MARGIN.bed);
+        const origin = this.plateOrigin();
+        if (origin) this.mine().plateAt = origin.slice();
+        this.frame();
+        return;
+      }
       this.sized();
       camera.selectView('plate', this.prefs.autoPerspective);
       const mine = this.mine();
@@ -1266,7 +1285,7 @@
 
     key(event) {
       if (!this.active || !this.model || this.model.tab === 'device' || document.querySelector('dialog[open]')) return;
-      if (event.target.matches('input, select, textarea') || event.altKey) return;
+      if (event.target.matches('input, select, textarea') || event.altKey || forList(event)) return;
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       const done = () => { event.preventDefault(); this.frame(); };

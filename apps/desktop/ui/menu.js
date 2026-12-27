@@ -563,6 +563,7 @@ const Menu = (() => {
     if (document.querySelector('dialog[open]')) return;
     // A menu that is open takes Escape first.
     if (event.key === 'Escape' && (!$('menu').hidden || openMenu)) return;
+    if (forList(event)) return;
     const item = keyed(event);
     if (!item) return;
     // In the window the system's menu holds this key, and sends its id.

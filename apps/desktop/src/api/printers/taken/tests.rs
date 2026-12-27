@@ -139,3 +139,41 @@ fn what_does_not_go_together_waits_for_a_printer_where_it_does() {
     let (_, over) = to(&session, U1, "0.4");
     assert_eq!(over["max_volumetric_extrusion_rate_slope"], "300");
 }
+
+/// A filament the new nozzle has nothing of the name of is another's until
+/// the project is back, and that is said.
+#[test]
+fn a_filament_another_stands_in_for_is_said_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path(), STANDARD);
+    to(&session, U1, "0.4");
+    let had = json!([
+        "Generic PLA @U1 0.4 nozzle",
+        "Snapmaker PLA @U1",
+        "Generic PETG @U1 0.4 nozzle"
+    ]);
+    ask(&session, "project_set", json!({ "filaments": had }));
+    let filaments = || ask(&session, "project", json!({}))["choices"]["filaments"].clone();
+    let said = || ask(&session, "process", json!({}))["taken"].clone();
+    to(&session, U1, "0.2");
+    assert_eq!(filaments()[1], "Generic PLA @U1 0.2 nozzle");
+    let line = "Filament 2 now uses \"Generic PLA @U1 0.2 nozzle\": there is no \
+                \"Snapmaker PLA\" for Snapmaker U1 (0.2 nozzle).";
+    let text = said().as_str().unwrap().to_owned();
+    assert!(text.ends_with(line), "{text}");
+    assert_eq!(text.matches("Filament ").count(), 1, "{text}");
+    to(&session, U1, "0.4");
+    // (A fourth came for the fourth nozzle.)
+    assert_eq!(filaments()[1], "Snapmaker PLA @U1");
+    assert!(!said().to_string().contains("Filament "));
+    // One picked by hand in its place stays.
+    to(&session, U1, "0.2");
+    let picked = json!([
+        "Generic PLA @U1 0.2 nozzle",
+        "Generic PETG @U1 0.2 nozzle",
+        "Generic PETG @U1 0.2 nozzle"
+    ]);
+    ask(&session, "project_set", json!({ "filaments": picked }));
+    to(&session, U1, "0.4");
+    assert_eq!(filaments()[1], "Generic PETG @U1 0.4 nozzle");
+}

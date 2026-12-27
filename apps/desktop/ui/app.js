@@ -268,6 +268,20 @@ function menuButtons(items, depth) {
     return button;
   });
 }
+// Up, Down, Home and End go through a menu's entries.
+function walkMenu(event) {
+  const rows = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+  const at = rows.indexOf(document.activeElement);
+  const to = {
+    ArrowDown: (at + 1) % rows.length,
+    ArrowUp: (Math.max(at, 0) + rows.length - 1) % rows.length,
+    Home: 0,
+    End: rows.length - 1,
+  }[event.key];
+  if (to === undefined || !rows.length) return;
+  event.preventDefault();
+  rows[to].focus();
+}
 function showMenu(x, y, items) {
   const menu = $('menu');
   hideSubmenus();
@@ -287,6 +301,7 @@ function submenu(depth) {
     node = el('div', { className: 'menu', hidden: true });
     submenus[depth] = node;
     node.setAttribute('role', 'menu');
+    node.addEventListener('keydown', walkMenu);
     node.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowLeft' || event.key === 'Escape') {
         event.preventDefault();
@@ -327,6 +342,7 @@ function hideSubmenus(depth = 0) {
   }
 }
 function hideMenu() { hideSubmenus(); $('menu').hidden = true; }
+$('menu').addEventListener('keydown', walkMenu);
 document.addEventListener('pointerdown', (event) => {
   const inside = [$('menu'), ...submenus].some((menu) => menu.contains(event.target));
   if (!$('menu').hidden && !inside) hideMenu();
@@ -893,7 +909,8 @@ async function showSidebar() {
     if (printer.bed) {
       const size = [printer.bed[2] - printer.bed[0], printer.bed[3] - printer.bed[1]];
       if (printer.height) size.push(printer.height);
-      facts.push(`${size.map((side) => Math.round(side)).join(' × ')} mm`);
+      // Thin spaces: all of it fits the narrow sidebar.
+      facts.push(`${size.map((side) => Math.round(side)).join('\u200a×\u200a')} mm`);
     }
   }
   $('printer-info').textContent = facts.join(' · ');
@@ -1320,10 +1337,8 @@ async function exportGcode() {
   if (!project || !project.sliced) return;
   const crossing = await crossingAsked({ project: project.id, plate: project.plate ?? undefined });
   if (crossing === null) return;
-  const summary = here().summaries.get(plateKey());
-  const stem = (summary && summary.summary.stem) || project.name || 'print';
-  const name = project.plates.length > 1 ? `${stem}_plate_${project.plate}` : stem;
-  const path = await pick('gcode', `${name}.gcode`);
+  const { name } = await call('print_send_name', { project: project.id, plate: project.plate ?? undefined, export: true });
+  const path = await pick('gcode', name);
   if (!path) return;
   const exported = $('exported');
   try {
@@ -2036,7 +2051,7 @@ async function showStage({ entering = false } = {}) {
 }
 
 function emptyText(project, preview) {
-  if (project.empty) return 'The project is empty. Open a model: an STL or a 3MF project.';
+  if (project.empty) return 'The project is empty. Open a model (STL, OBJ, STEP…) or a 3MF project.';
   if (!preview) return '';
   if (project.sliced || slicingNow()) return '';
   if (project.failed) return project.failed;
@@ -2931,9 +2946,22 @@ async function tick() {
 
 // ---- keys ----
 
+// Whether a key without Ctrl or Command is for the list or the menu that
+// has the keys: one that is open takes them all, a closed one those that
+// open it. Such a key does nothing to the models or the preview.
+const LIST_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ']);
+function forList(event) {
+  if (event.ctrlKey || event.metaKey || !(event.target instanceof Element)) return false;
+  if (event.target.closest('[role="listbox"], [role="menu"], [role="menubar"]')) return true;
+  const face = event.target.closest('[role="combobox"]');
+  // One just closed by the key itself has said so (`defaultPrevented`).
+  return Boolean(face) && (face.getAttribute('aria-expanded') === 'true' || event.defaultPrevented || LIST_KEYS.has(event.key));
+}
+
 document.addEventListener('keydown', (event) => {
   if (document.querySelector('dialog[open]')) return;
   if (event.key === 'Escape' && !$('menu').hidden) { hideMenu(); return; }
+  if (forList(event)) return;
   const command = event.ctrlKey || event.metaKey;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const typing = event.target.matches('input, select, textarea');

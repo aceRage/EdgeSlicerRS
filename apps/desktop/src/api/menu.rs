@@ -1345,7 +1345,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 row(
                     Entry("export.plate_sliced"),
                     "Export plate sliced file",
-                    false,
+                    true,
                 ),
                 row(K(command("R")), "Slice plate", true),
                 row(K(command_shift("G")), "Print plate", false),
@@ -1393,7 +1393,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 ),
                 row(Shift("Tab"), "Collapse/Expand the sidebar", false),
                 row(Command("Any arrow"), "Movement in camera space", false),
-                row(Alt("Left mouse button"), "Select a part", false),
+                row(Alt("Left mouse button"), "Select a part", true),
                 row(
                     Command("Left mouse button"),
                     "Select multiple objects",
@@ -1429,7 +1429,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 row(
                     K(plain("1-9")),
                     "keyboard 1-9: set filament for object/part",
-                    false,
+                    true,
                 ),
                 row(Entry("view.default"), "Camera view - Default", true),
                 row(Entry("view.top"), "Camera view - Top", true),
@@ -1517,7 +1517,7 @@ fn sections(mac: bool) -> Vec<(&'static str, Vec<Shortcut>)> {
                 row(
                     K(plain("1-9")),
                     "Set extruder number for the objects and parts",
-                    false,
+                    true,
                 ),
                 row(Words("Del"), "Delete objects, parts, modifiers", true),
                 row(Words("Esc"), "Deselect all", true),
