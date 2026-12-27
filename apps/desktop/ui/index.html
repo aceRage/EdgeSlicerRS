@@ -130,7 +130,7 @@
         </section>
 
         <section class="fold" id="s-filament">
-          <h2><button type="button" class="fold-title" title="Click to collapse / expand" aria-expanded="true">Filament Management</button></h2>
+          <h2 class="with-tools"><button type="button" class="fold-title" title="Click to collapse / expand" aria-expanded="true">Filament Management</button><button type="button" id="filament-sync" class="icon tool" title="Sync Filament Information" aria-label="Sync Filament Information" hidden></button></h2>
           <div class="fold-body">
             <!-- The list of filaments (filaments.js): its head with what adds and takes away, a row for each. -->
             <div class="filaments-head">
@@ -643,6 +643,26 @@
     <div class="row end">
       <button type="submit" value="ok" id="crossing-ok"></button>
       <button type="submit" value="cancel" class="primary" id="crossing-cancel" autofocus></button>
+    </div>
+  </form>
+</dialog>
+
+<!-- "Sync Filament Information": the project's filaments from a U1's toolheads (SyncFilamentColorDialog.cpp). -->
+<dialog id="filament-sync-dialog">
+  <form method="dialog">
+    <h2 id="sync-title">Sync Filament Information</h2>
+    <p id="sync-note" class="quiet"></p>
+    <div class="joined segmented" id="sync-mode" role="group" aria-labelledby="sync-title">
+      <button type="button" data-mode="match" id="sync-match"></button>
+      <button type="button" data-mode="override" id="sync-override"></button>
+    </div>
+    <table class="sync-map"><tbody id="sync-map"></tbody></table>
+    <label class="tick" id="sync-rest-row"><input type="checkbox" id="sync-rest"><span id="sync-rest-label"></span></label>
+    <p id="sync-warn" class="warn" hidden></p>
+    <div class="row end">
+      <button type="button" id="sync-reset"></button>
+      <button type="submit" value="cancel" id="sync-cancel"></button>
+      <button type="submit" value="ok" class="primary" id="sync-ok"></button>
     </div>
   </form>
 </dialog>

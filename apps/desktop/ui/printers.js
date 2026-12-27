@@ -113,6 +113,9 @@ function showPrinterBlock() {
   // The picture of the model the project is on, where it is known.
   const onModel = selected && selected.vendor && selected.model ? selected : null;
   showCover($('printer-cover'), onModel ? onModel.vendor : '', onModel ? onModel.model : '');
+  // The one printer whose toolheads say what they hold (Plater.cpp
+  // `m_bpButton_sync_filament`).
+  $('filament-sync').hidden = !(onModel && onModel.model === 'Snapmaker U1');
 
   // Nozzles: the sizes the model has presets for, which pick among them;
   // on a printer with several nozzles, each of them as the preset has it.

@@ -186,7 +186,7 @@ impl Session {
     }
 
     /// The host for the project's printer, and its address as shown.
-    fn host(&self, args: &Value) -> Result<(Box<dyn hosts::Host>, String), String> {
+    pub(super) fn host(&self, args: &Value) -> Result<(Box<dyn hosts::Host>, String), String> {
         let printer = self
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;

@@ -1117,30 +1117,45 @@ fn a_painted_mix_is_split_as_if_the_parts_mix_were_not_there() {
     }
 }
 
+/// How thick each layer over the first is, in hundredths of a millimetre.
+fn thick(model: &Model, set: &str) -> Vec<i64> {
+    let (gcode, said) = sliced(model, set);
+    for key in ["dithering_z_step_size: ", "mixed_filament_gradient_mode: "] {
+        assert!(!said.iter().any(|said| said.starts_with(key)), "{said:?}");
+    }
+    let tops: Vec<i64> = (gcode.lines())
+        .filter_map(|line| line.strip_prefix(";Z:"))
+        .map(|top| (top.parse::<f64>().unwrap() * 100.0).round() as i64)
+        .collect();
+    tops.windows(2).map(|two| two[1] - two[0]).collect()
+}
+
 #[test]
-fn layer_heights_a_mix_asks_for_are_said_to_stay() {
-    let painted = painted_block("1,2,1,50");
-    let plain = blocks(&[1.0], "1,2,1,50");
-    let said = |model: &Model, set: &str, key: &str| {
-        let (_, said) = sliced(model, set);
-        said.iter().filter(|said| said.starts_with(key)).count()
-    };
+fn layers_are_as_thick_as_a_painted_mix_asks_for() {
+    let painted = painted_block("1,2,1,25");
+    let plain = blocks(&[1.0], "1,2,1,25");
+    let all = |thick: Vec<i64>, one: i64| !thick.is_empty() && thick.iter().all(|own| *own == one);
     let step = r#"{"dithering_z_step_size": "0.1"}"#;
-    let key = "dithering_z_step_size: ";
-    assert_eq!(said(&painted, step, key), 1);
-    assert_eq!(said(&plain, step, key), 0);
+    // It is painted from 0.6 mm up: under that the layers stay.
+    let own = thick(&painted, step);
+    assert_eq!(own[..2], [20, 20]);
+    assert!(own[2..].iter().all(|own| *own == 10), "{own:?}");
+    assert!(all(thick(&plain, step), 20));
     let everywhere =
         r#"{"dithering_z_step_size": "0.1", "dithering_step_painted_zones_only": "0"}"#;
-    assert_eq!(said(&plain, everywhere, key), 1);
+    let own = thick(&plain, everywhere);
+    assert!(own[1..].iter().all(|own| *own == 10), "{own:?}");
     // Split layers go before it, as in the reference.
     let split = r#"{"dithering_z_step_size": "0.1", "dithering_local_z_mode": "1"}"#;
-    assert_eq!(said(&painted, split, key), 0);
+    assert!(!thick(&painted, split).contains(&10));
+    // A quarter of the second between 0.04 and 0.16 mm.
     let by_height = r#"{"mixed_filament_gradient_mode": "1"}"#;
-    assert_eq!(
-        said(&painted, by_height, "mixed_filament_gradient_mode: "),
-        1
+    let own = thick(&painted, by_height);
+    assert!(
+        own.windows(2).any(|two| *two == [13, 7]) && own.windows(2).any(|two| *two == [7, 13]),
+        "{own:?}"
     );
-    assert_eq!(said(&plain, by_height, "mixed_filament_gradient_mode: "), 0);
+    assert!(all(thick(&plain, by_height), 20));
 }
 
 #[test]
