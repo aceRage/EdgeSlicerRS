@@ -3170,7 +3170,10 @@ Known gap: typed settings (values are text until a stage needs them).
     tower's lines lay their own cross-section, no flow ratio applied, as
     the reference's tower writes them, at `initial_layer_acceleration` on
     the first layer and `prime_tower_acceleration` above it, or
-    `default_acceleration` where that is 0. A tower whose saved place no
+    `default_acceleration` where that is 0. With `travel_acceleration` 0
+    (the Centauri Carbon's profiles) the way off it is gone at what the
+    part was laid at before it (GCode.cpp `append_tcr2`,
+    `prev_print_accel`). A tower whose saved place no
     longer fits it is moved onto the bed as the reference's command line
     moves it (`estimate_wipe_tower_polygon`; by the first layer the
     project states, not one raised for its nozzle), and said in a note.

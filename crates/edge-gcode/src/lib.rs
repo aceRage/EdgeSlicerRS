@@ -6146,6 +6146,9 @@ impl<'a> Writer<'a> {
             let towered = layer.filament != self.state.tool
                 || !layer.tower.is_empty()
                 || !layer.visits.is_empty();
+            // What the part's last line was laid at, for the way back from
+            // the reference's own tower.
+            let part_acceleration = self.state.acceleration;
             let own_only = layer.time_tower.is_some() && !self.on_smooth();
             if own_only {
                 self.out.extend_from_slice(clock::ONLY_START);
@@ -6307,6 +6310,12 @@ impl<'a> Writer<'a> {
             self.state.tower_first = layer.tower_first;
             self.tower_lines(layer.tower, low, layer.wipe.is_some())?;
             self.state.tower_first = false;
+            // With no acceleration of its own a travel goes at what is set:
+            // off the tower at the part's again, not at the tower's (GCode.cpp
+            // `append_tcr2`, `prev_print_accel`).
+            if towered && !self.settings.bambu_tower && self.settings.travel_acceleration <= 0.0 {
+                self.accelerate(part_acceleration)?;
+            }
             // Straight up off the tower before going anywhere.
             if !self.pass_leaves_tower() {
                 self.leave_tower()?;

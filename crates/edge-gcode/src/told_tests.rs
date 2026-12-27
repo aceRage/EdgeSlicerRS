@@ -7,8 +7,10 @@
 use edge_extrusion::Role;
 use edge_geom::Point2;
 
-use crate::tests::{basic, line, one_layer, wall};
-use crate::{Labelling, Layer, ObjectLabel, PrintSettings, Ram, TowerVisit, write_tools};
+use crate::tests::{basic, line, one_layer, print, wall};
+use crate::{
+    AccelerationForm, Labelling, Layer, ObjectLabel, PrintSettings, Ram, TowerVisit, write_tools,
+};
 
 /// A copy labelled for cancelling, a 10 mm square at `x`.
 fn copy_at(object: usize, x: f64) -> ObjectLabel {
@@ -131,6 +133,37 @@ fn to_the_tower_before_a_change_the_nozzle_goes_up_first() {
     let between = &text[laid..there];
     assert!(between.contains("; WIPE_START"), "{between}");
     assert!(between.contains("\nG1 Z0.800 "), "{between}");
+}
+
+/// With `travel_acceleration` 0 the way off the reference's own tower is
+/// gone at what the part was laid at before it (GCode.cpp `append_tcr2`,
+/// `prev_print_accel`), not at the tower's.
+#[test]
+fn off_the_tower_a_travel_is_not_at_the_towers_acceleration() {
+    let walls = [wall(0.0, 0.0, 10.0, 0)];
+    let tower = [line((60.0, 40.6), (40.0, 40.6), Role::PrimeTower)];
+    let settings = PrintSettings {
+        acceleration_form: AccelerationForm::Klipper,
+        default_acceleration: 4000.0,
+        initial_layer_acceleration: 0.0,
+        outer_wall_acceleration: 2000.0,
+        travel_acceleration: 0.0,
+        prime_tower_acceleration: 9000.0,
+        prime_tower: true,
+        ..basic()
+    };
+    let layers = [0.2, 0.4].map(|z| Layer {
+        z,
+        tower: &tower,
+        ..one_layer(&walls, &[0..1], &[])[0]
+    });
+    let text = print(&layers, &settings).0;
+    let above = &text[text.rfind(";TYPE:Prime tower").expect(&text)..];
+    let (laid, off) = above.split_once(" E0.").expect(&text);
+    assert!(laid.lines().count() == 2, "{above}");
+    // Set before the first way after the tower's line.
+    let set = off.find("SET_VELOCITY_LIMIT ACCEL=2000").expect(above);
+    assert!(set < off.find("\nG1 X").expect(above), "{above}");
 }
 
 /// The rows of a ram are laid in one go, however far apart they are
