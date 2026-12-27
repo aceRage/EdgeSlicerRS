@@ -7,8 +7,10 @@ use std::path::Path;
 
 use edge_config::mixed::{Mixed, Row};
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Bed, Chosen, FlushBasis, Model, Overrides, PaintKind, Unwatched};
-use edge_mesh::{Mesh, primitives::cuboid};
+use edge_engine::{
+    Bed, Chosen, FlushBasis, Model, NewPart, Overrides, PaintKind, PartKind, Unwatched,
+};
+use edge_mesh::{Mesh, Transform, primitives::cuboid};
 
 const BED: Bed = Bed {
     min: [0.0, 0.0],
@@ -181,6 +183,38 @@ fn walls_and_features_take_their_own_turns() {
     let (gcode, _) = sliced(&model, set);
     let layers = &layers(&gcode)[0];
     assert_eq!((&layers[8], &layers[9]), (&[1, 2].into(), &[2, 3].into()));
+}
+
+/// Beside a part in one filament the first layer begins as the parts of the
+/// object come: with the outermost wall of a mix that is the first of them
+/// (PrintApply.cpp `generate_print_object_regions`).
+#[test]
+fn the_first_of_an_objects_parts_is_begun_with() {
+    let begins = |of_block: usize, of_part: usize| {
+        let mut model = blocks(&[2.0], "1,2,1,1,50,0,12,21");
+        let block = ids(&model)[0];
+        let part = NewPart {
+            name: "beside".into(),
+            kind: PartKind::Normal,
+            mesh: Mesh::from_triangle_soup(cuboid([112.0, 100.0, 0.0], [124.0, 112.0, 2.0])),
+            transform: Transform::IDENTITY,
+        };
+        let part = model.add_part(Some(&BED), block, part).unwrap();
+        model.set_filament(None, block, of_block).unwrap();
+        (model.set_part_filament(None, block, &[part], Some(of_part))).unwrap();
+        let (gcode, _) = sliced(&model, "{}");
+        let mut tool = 1;
+        for line in gcode.lines() {
+            if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+                tool = number + 1;
+            } else if line.starts_with(";TYPE:Outer wall") {
+                break;
+            }
+        }
+        tool
+    };
+    assert_eq!(begins(4, 2), 1);
+    assert_eq!(begins(2, 4), 2);
 }
 
 /// A block of 12 mm, 2 mm high, in filament 3 with filament 4, which is `row`,

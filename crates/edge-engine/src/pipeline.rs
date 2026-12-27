@@ -6408,7 +6408,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 classify_time,
                 infill_time,
             ],
-        body_keys: _,
+        body_keys,
         below,
         landings,
         mut ground,
@@ -7303,35 +7303,6 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         on_bed.push(tool);
     }
     let mut later: Vec<Vec<usize>> = (1..layers.len()).map(tools_on).collect();
-    // A raft under everything is laid in the tool that would go first on
-    // the bed (ToolOrdering.cpp `reorder_extruders`: "all extruders are
-    // zero"). Of the objects' tools: one that only lays supports has no say.
-    let mut to_first = 0;
-    if !rafts.is_empty()
-        && let Some((first, tool)) = (1..layers.len()).find_map(|index| {
-            (0..tools.len())
-                .filter(|tool| {
-                    (0..used.len())
-                        .any(|slot| tool_of[slot] == *tool && asks.contains(&(slot, index)))
-                })
-                .min_by_key(by_number)
-                .map(|tool| (index - 1, tool))
-        })
-    {
-        if on_bed.is_empty() {
-            on_bed.push(ranked.first().copied().unwrap_or(tool));
-        }
-        to_first = first + 1;
-        // Supports that ask for none go on in the tool in hand.
-        let mut held = on_bed.last().copied().unwrap_or(tool);
-        for (under, lines) in later[..first].iter_mut().zip(&supports[1..]) {
-            match under.last() {
-                Some(last) => held = *last,
-                None if lines.is_empty() => {}
-                None => under.push(held),
-            }
-        }
-    }
     // The layers whose filaments keep the order they are met in, for the sake
     // of a mix whose walls have turns of their own
     // (`crate::order::outermost_first`): of the layers given, which print as
@@ -7374,7 +7345,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             for slot in (0..used.len()).filter(|slot| asks.contains(&(*slot, index))) {
                 use crate::order::{Laid, Part, Piece};
                 let root = regions.root(keys[slot]);
-                let region = (keys.iter().position(|key| *key == root)).unwrap_or(slot);
+                // An object's regions are met in the order of its parts, what
+                // is painted or changed in them after (PrintApply.cpp
+                // `generate_print_object_regions`).
+                let region = (body_keys.iter().position(|key| *key == root)).unwrap_or_else(|| {
+                    let at = keys.iter().position(|key| *key == root);
+                    body_keys.len() + at.unwrap_or(slot)
+                });
                 let features = regions.laid(root);
                 let piece = |at, part| Piece {
                     tool: tool_of[slot],
@@ -7428,6 +7405,41 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         found.retain(|piece| object.is_none_or(|object| piece.object == object));
         Some(crate::order::outermost_first(found))
     };
+    // A raft under everything is laid in the tool that would go first on
+    // the bed (ToolOrdering.cpp `reorder_extruders`: "all extruders are
+    // zero"). Of the objects' tools: one that only lays supports has no say.
+    let mut to_first = 0;
+    if !rafts.is_empty()
+        && let Some((first, tool)) = (1..layers.len()).find_map(|index| {
+            (0..tools.len())
+                .filter(|tool| {
+                    (0..used.len())
+                        .any(|slot| tool_of[slot] == *tool && asks.contains(&(slot, index)))
+                })
+                .min_by_key(by_number)
+                .map(|tool| (index - 1, tool))
+        })
+    {
+        if on_bed.is_empty() {
+            // Of a mix with turns for each wall, the outermost's.
+            let begins = ranked.first().copied().unwrap_or(tool);
+            let of_mix = (0..used.len())
+                .filter(|slot| tool_of[*slot] == begins && asks.contains(&(*slot, first + 1)))
+                .all(|slot| own_turns[slot].is_some());
+            let met = met(first + 1..first + 2, None).filter(|_| of_mix);
+            on_bed.push(met.and_then(|met| met.first().copied()).unwrap_or(begins));
+        }
+        to_first = first + 1;
+        // Supports that ask for none go on in the tool in hand.
+        let mut held = on_bed.last().copied().unwrap_or(tool);
+        for (under, lines) in later[..first].iter_mut().zip(&supports[1..]) {
+            match under.last() {
+                Some(last) => held = *last,
+                None if lines.is_empty() => {}
+                None => under.push(held),
+            }
+        }
+    }
     let mut kept: BTreeSet<usize> = BTreeSet::new();
     for (index, list) in std::iter::once(&mut on_bed).chain(&mut later).enumerate() {
         if crate::order::keep(list, met(index..index + 1, None)) {
