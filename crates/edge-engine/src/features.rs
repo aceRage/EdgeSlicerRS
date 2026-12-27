@@ -712,7 +712,12 @@ pub(crate) fn part_out(
                         }
                         continue;
                     }
-                    None => turns.at_wall(into[at], home, index, innermost),
+                    None => match open_wall(path.role).filter(|_| at < of_walls) {
+                        // As a loop there is.
+                        Some(_) if into[at] != features.wall => turns.at(into[at], home, index),
+                        Some(depth) => turns.at_wall(into[at], home, index, depth),
+                        None => turns.at_wall(into[at], home, index, innermost),
+                    },
                 };
                 if filament == stays {
                     fills.push(path);
@@ -906,6 +911,19 @@ fn roles_of(of_walls: usize, fills: &[ExtrusionPath], ironing: usize) -> Vec<Opt
             role => Some(role),
         })
         .collect()
+}
+
+/// How many walls lie outside a line of `role` that is a wall but no loop: one
+/// down the middle of a thin part, or what is left of a loop cut at a bridge.
+/// None for a line that is no such wall. What is inside the outer wall counts
+/// as the one next to it, as in the reference where a wall has no number
+/// (GCode.cpp `split_extrusion_collection_for_multi_perimeter_pattern`).
+pub(crate) fn open_wall(role: Role) -> Option<usize> {
+    match role {
+        Role::ExternalPerimeter => Some(0),
+        Role::Perimeter => Some(1),
+        _ => None,
+    }
 }
 
 /// The filament of each of a layer's lines. The lines that fill the gaps

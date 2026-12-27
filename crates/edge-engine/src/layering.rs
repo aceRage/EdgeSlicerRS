@@ -1316,6 +1316,13 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             }
         }
     }
+    let mut together = crate::mixed::Together::default();
+    for (group, stage) in stages.iter().enumerate() {
+        let own = |(_, members): &(_, Vec<(usize, usize)>)| {
+            (members.iter().find(|(of, _)| *of == group)).map(|(_, index)| *index)
+        };
+        together.join(&stage.together, &plate.iter().map(own).collect::<Vec<_>>());
+    }
     // On a layer several groups have a region on, as the first of them has it.
     let mut mixes: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
     for key in stages.iter().flat_map(|stage| stage.mixes.keys()) {
@@ -1627,6 +1634,7 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         contoured: stages.iter().any(|stage| stage.contoured),
         warnings,
         size_notes,
+        together,
         laying_remarks,
         beds,
         paint_notes,

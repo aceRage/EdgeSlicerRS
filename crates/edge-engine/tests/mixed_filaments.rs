@@ -189,6 +189,34 @@ fn walls_and_features_take_their_own_turns() {
     assert_eq!((&layers[8], &layers[9]), (&[1, 2].into(), &[2, 3].into()));
 }
 
+/// The outside of a part so thin that its outer wall is one line and no loop is
+/// in the outer wall's filament all the same (GCode.cpp
+/// `split_extrusion_collection_for_multi_perimeter_pattern`).
+#[test]
+fn a_thin_part_shows_the_outer_walls_filament() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block0.stl");
+    let mesh = Mesh::from_triangle_soup(cuboid([100.0, 100.0, 0.0], [120.0, 100.6, 2.0]));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    // Filament 1 outside and 2 inside.
+    let mut model = blended(Model::open(&path).unwrap(), "1,2,1,1,50,0,1,2");
+    let fin = ids(&model)[0];
+    model.set_filament(None, fin, 4).unwrap();
+    for thin in [
+        r#"{"wall_generator": "arachne"}"#,
+        r#"{"wall_generator": "classic", "detect_thin_wall": "1"}"#,
+    ] {
+        let (gcode, said) = sliced(&model, thin);
+        let layers = &layers(&gcode)[0];
+        assert!(layers.len() > 5);
+        assert!(
+            layers.iter().all(|layer| *layer == [1].into()),
+            "{thin}: {layers:?}"
+        );
+        assert_eq!(said, Vec::<String>::new());
+    }
+}
+
 /// Beside a part in one filament the first layer begins as the parts of the
 /// object come: with the outermost wall of a mix that is the first of them
 /// (PrintApply.cpp `generate_print_object_regions`).
@@ -1046,6 +1074,50 @@ fn what_keeps_layers_from_being_laid_thinner_is_said() {
                    "layer_height": "0.08"}"#;
     let (_, said) = sliced_on(U1_TWO_SIZES, &model, thin);
     assert_eq!(said, Vec::<String>::new());
+}
+
+/// Beside a finer nozzle a 0.6 mm nozzle lays layers of 0.08 mm two at a time:
+/// each two are one turn. Counted layer by layer, only every second turn would
+/// be seen, and an even mix would be all in one filament.
+#[test]
+fn layers_a_wide_nozzle_lays_as_one_are_one_turn() {
+    // The first two filaments are the wide nozzles'.
+    let set = r#"{"layer_height": "0.08", "nozzle_diameter": ["0.6", "0.6", "0.4", "0.4"]}"#;
+    let laid = |model: &Model, at: usize| -> Vec<Vec<usize>> {
+        let (gcode, _) = sliced_on(U1_TWO_SIZES, model, set);
+        (layers(&gcode).swap_remove(at).into_iter())
+            .map(|layer| layer.into_iter().filter(|own| *own != 3).collect())
+            .filter(|layer: &Vec<usize>| !layer.is_empty())
+            .collect()
+    };
+    for (row, turns) in [
+        ("1,2,1,50", [[1].as_slice(), &[2], &[1], &[2], &[1], &[2]]),
+        ("1,2,1,25", [&[1], &[1], &[1], &[2], &[1], &[1]]),
+        (
+            "1,2,1,1,50,0,112,221",
+            [&[1, 2], &[1, 2], &[1, 2], &[1, 2], &[1, 2], &[1, 2]],
+        ),
+    ] {
+        let mut model = blocks(&[2.0, 2.0], row);
+        let [left, right] = ids(&model)[..] else {
+            panic!()
+        };
+        model.set_filament(None, left, 4).unwrap();
+        model.set_filament(None, right, 3).unwrap();
+        let own = laid(&model, 0);
+        assert!(own.len() < 15, "{row}: two layers at a time: {own:?}");
+        assert_eq!(own[..6], turns, "{row}");
+    }
+    // Where it is painted as well, from where the paint begins.
+    let mut model = painted_block("1,2,1,50");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 3).unwrap();
+    let own = laid(&model, 0);
+    let turns: Vec<usize> = own.concat();
+    assert!(
+        turns.len() > 6 && turns.windows(2).all(|two| two[0] != two[1]),
+        "{own:?}"
+    );
 }
 
 /// One object after another, each is laid as it is alone.
