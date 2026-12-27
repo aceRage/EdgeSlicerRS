@@ -353,9 +353,26 @@
     },
 
     // Makes one edit. False when it was refused, which is said.
-    async commit(args, more = {}) {
+    // Waits until the edit in hand is through, in the order asked: a key
+    // or a click made meanwhile is not lost. False when another project
+    // has come up in the meantime, whom the edit was not meant for.
+    async free() {
       const project = this.host.project();
-      if (!project || this.busy) return false;
+      if (!project) return false;
+      const before = this.line;
+      let through;
+      this.line = new Promise((resolve) => { through = resolve; });
+      await before;
+      while (this.busy) await new Promise((resolve) => { window.setTimeout(resolve, 15); });
+      // Whoever asked takes `busy` before the next one looks.
+      window.setTimeout(through, 0);
+      const now = this.host.project();
+      return Boolean(now) && now.id === project.id;
+    },
+
+    async commit(args, more = {}) {
+      if (!await this.free()) return false;
+      const project = this.host.project();
       this.busy = true;
       try {
         const answer = await this.host.call('scene_edit', { project: project.id, ...args });
@@ -373,8 +390,9 @@
     async step(which) {
       // While "Cut" is open its plane's moves are taken back first.
       if (GL.cutter && GL.cutter.active() && this.editing() && GL.cutter.step(which)) return;
+      if (!await this.free()) return;
       const project = this.host.project();
-      if (!project || this.busy || !project.edit || !project.edit[which] || !this.editing()) return;
+      if (!project.edit || !project.edit[which] || !this.editing()) return;
       this.busy = true;
       try {
         // Mesh Boolean's state goes into the history with the step, and
@@ -1254,9 +1272,10 @@
     },
 
     // Turns what is selected about the upright through its middle.
-    turn(degrees) {
+    async turn(degrees) {
+      if (!await this.free()) return;
       const chosen = this.chosen();
-      if (!chosen || this.busy) return;
+      if (!chosen) return;
       const middle = chosen.pivot;
       const [x, y, z] = M.rows.about([0, 0, 1], (degrees * Math.PI) / 180);
       const spun = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, 0, 0, 0, 1];
@@ -1269,12 +1288,19 @@
     // next one, so none is lost.
     async nudge(x, y) {
       this.owed = [(this.owed ? this.owed[0] : 0) + x, (this.owed ? this.owed[1] : 0) + y];
-      while (this.owed && !this.busy) {
-        const chosen = this.chosen();
-        const shift = M.translation(this.owed[0], this.owed[1], 0);
-        this.owed = null;
-        if (!chosen) return;
-        await this.place('Tool Move', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(shift, copy.matrix) })));
+      if (this.nudging) return;
+      this.nudging = true;
+      try {
+        while (this.owed) {
+          if (!await this.free()) { this.owed = null; return; }
+          const chosen = this.chosen();
+          const shift = M.translation(this.owed[0], this.owed[1], 0);
+          this.owed = null;
+          if (!chosen) return;
+          await this.place('Tool Move', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(shift, copy.matrix) })));
+        }
+      } finally {
+        this.nudging = false;
       }
     },
 
