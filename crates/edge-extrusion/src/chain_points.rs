@@ -1,7 +1,8 @@
-//! The order the copies on a plate are printed in on a layer, as the
-//! reference chains them: ShortestPath.cpp `chain_print_object_instances`,
-//! which hands each copy's middle to `chain_segments_greedy` as a segment
-//! whose two ends are the one point.
+//! The order a set of points is gone through in, as the reference chains
+//! them: ShortestPath.cpp `chain_points` and `chain_print_object_instances`,
+//! which hand each point to `chain_segments_greedy` as a segment whose two
+//! ends are the one point. For the copies on a plate, by their middles, and
+//! for the loops that fill an area, by where each begins.
 //!
 //! A port of `chain_segments_greedy_constrained_reversals_` (with no
 //! reversal constraints) together with what decides its ties and, given
@@ -339,7 +340,7 @@ impl Chains {
 /// The order to visit `points` in (in the reference's units), starting
 /// nearest `start` when given; without it, at whichever end of the chain
 /// the reference's queue leaves on top.
-pub(crate) fn order(points: &[[f64; 2]], start: Option<[f64; 2]>) -> Vec<usize> {
+pub fn chain_points(points: &[[f64; 2]], start: Option<[f64; 2]>) -> Vec<usize> {
     let count = points.len();
     if count <= 1 {
         return (0..count).collect();
@@ -475,17 +476,17 @@ mod tests {
     #[test]
     fn copies_in_a_row_go_end_to_end_and_from_the_start_given() {
         let row: Vec<[f64; 2]> = (0..5).map(|i| [i as f64 * 10.0, 0.0]).collect();
-        let forwards = order(&row, Some([-100.0, 0.0]));
+        let forwards = chain_points(&row, Some([-100.0, 0.0]));
         assert_eq!(forwards, [0, 1, 2, 3, 4]);
-        let backwards = order(&row, Some([100.0, 0.0]));
+        let backwards = chain_points(&row, Some([100.0, 0.0]));
         assert_eq!(backwards, [4, 3, 2, 1, 0]);
         // Without a start, a chain all the same, from one end or the other.
-        let free = order(&row, None);
+        let free = chain_points(&row, None);
         assert!(
             free == [0, 1, 2, 3, 4] || free == [4, 3, 2, 1, 0],
             "{free:?}"
         );
-        assert_eq!(order(&row[..1], None), [0]);
-        assert!(order(&[], None).is_empty());
+        assert_eq!(chain_points(&row[..1], None), [0]);
+        assert!(chain_points(&[], None).is_empty());
     }
 }

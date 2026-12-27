@@ -3867,6 +3867,45 @@ fn a_support_s_walls_go_down_before_what_is_in_them() {
     assert!(order(&within));
 }
 
+/// Gap fill all round between two walls is a loop (VariableWidth.cpp
+/// `variable_width`), begun where the nozzle is nearest and stopped short by
+/// the seam gap (`GCode::extrude_loop`), wherever its line begins. A gap line
+/// that ends elsewhere has an end to begin at.
+#[test]
+fn gap_fill_all_round_begins_where_the_nozzle_is() {
+    let before = line((0.0, 5.0), (10.0, 5.0), Role::GapFill);
+    let mut ring = line((30.0, 10.0), (20.0, 10.0), Role::GapFill);
+    (ring.points)
+        .extend([(20.0, 0.0), (30.0, 0.0), (30.0, 10.0)].map(|(x, y)| Point2::from_mm(x, y)));
+    let laid = |ring: &ExtrusionPath| -> Vec<String> {
+        let gaps = [before.clone(), ring.clone()];
+        let settings = PrintSettings {
+            seam_gap: 0.25,
+            ..basic()
+        };
+        let (text, _) = print(&one_layer(&[], &[], &gaps), &settings);
+        (moves(&text).filter(|line| line.starts_with("G1 X2") || line.starts_with("G1 X3")))
+            .map(str::to_owned)
+            .collect()
+    };
+    let all_round = laid(&ring);
+    assert!(
+        all_round[0].starts_with("G1 X20.000 Y5.000"),
+        "{all_round:?}"
+    );
+    assert!(!all_round[0].contains(" E"), "{all_round:?}");
+    assert!(
+        all_round[5].starts_with("G1 X20.000 Y5.250 E"),
+        "{all_round:?}"
+    );
+    ring.points.pop();
+    let open = laid(&ring);
+    assert!(
+        open[0].starts_with("G1 X30.000 Y") && !open[0].contains(" E"),
+        "{open:?}"
+    );
+}
+
 /// `GCode::extrude_loop`: the walls of the older trees' branches are loops,
 /// begun where the nozzle is nearest and stopped short by the seam gap.
 #[test]
@@ -4083,14 +4122,24 @@ fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
     );
     // A banded tower's own way off its wall is only pulled back for, however
     // short it is.
+    let walled = [fill, wall_line];
     begins(
-        &after(
-            &text_of(&[fill, wall_line], true, 50.0),
-            "G1 X60.000 Y40.000 E",
-            3,
-        ),
+        &after(&text_of(&walled, true, 50.0), "G1 X60.000 Y40.000 E", 3),
         &["G1 E-0.8", "G1 X41.000 Y49.000", "G1 E0.8"],
     );
+    // From the corner to where the ram starts, 1.4 mm on, is the tower's own
+    // move too: the filament is pushed on already, and nothing is lifted
+    // (WipeTower2.cpp `toolchange_Unload`).
+    for own_way in [true, false] {
+        let text = text_of(&walled, own_way, 1.0);
+        let corner = at(&text, "G1 X41.000 Y49.000");
+        let then: Vec<&str> = text.lines().skip(corner + 1).collect();
+        let pushed = then.iter().position(|line| line.starts_with("G1 E0.8"));
+        let next = &then[pushed.unwrap() + 1..];
+        assert!(next[0].starts_with("G1 X42.000 Y50.000"), "{next:?}");
+        assert!(!next[0].contains(['Z', 'E']), "{next:?}");
+        assert!(next[1].starts_with("G1 X50.000 Y50.000 E"), "{next:?}");
+    }
 }
 
 #[test]
@@ -7198,7 +7247,7 @@ fn each_copy_is_labelled_round_its_own_islands() {
         );
     }
     // The same lines laid, the copies in the reference's order: of two,
-    // the second first (`copy_order.rs`).
+    // the second first (`chain_points.rs`).
     let laid = |text: &str| -> f64 {
         moves(text)
             .filter_map(|line| word(line, 'E'))
@@ -7283,7 +7332,7 @@ fn copies_are_named_in_comments_without_being_labelled_for_cancelling() {
         .collect();
     // Two copies chain the same either way round; the reference's queue
     // leaves the second on top (ShortestPath.cpp
-    // `chain_print_object_instances`, `copy_order.rs`).
+    // `chain_print_object_instances`, `chain_points.rs`).
     assert_eq!(
         marks,
         [

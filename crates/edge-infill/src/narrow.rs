@@ -532,18 +532,13 @@ pub(crate) fn loops(
     let nozzle = narrow.nozzle;
     let mut lines: Vec<ThickPolyline> = Vec::new();
     for piece in &pieces {
-        let first = lines.len();
         let mut last_end = origin;
         // The reference's own transition length, whatever the nozzle
         // (`WallToolPathsParams`'s default).
         for wall in walls(piece, spacing, flow.height, nozzle, 0.4)? {
-            lines.extend(wall.laid_from(&mut last_end, narrow.gap(flow), None));
+            lines.extend(wall.laid_from(&mut last_end, narrow.gap(flow), Ties::Last));
         }
-        // Each after the one that starts nearest it. The reference
-        // orders them by its chain of nearest pairs
-        // (`reorder_by_shortest_traverse`); here from the first, the
-        // nearest start next.
-        nearest_next(&mut lines[first..]);
+        by_shortest_traverse(&mut lines);
     }
     let mut paths = Vec::new();
     for line in &lines {
@@ -565,30 +560,46 @@ pub(crate) struct Wall {
     pub line: ThickPolyline,
 }
 
+/// Where a loop begins of the points as near where the line before it
+/// ended (Point.cpp `nearest_point_index`, which takes the last it is
+/// given). On a part that mirrors itself it is this that decides.
+#[derive(Clone, Copy)]
+pub(crate) enum Ties<'a> {
+    /// At the last of them (`FillConcentricInternal`).
+    Last,
+    /// At the point the loop comes with, which is its last as well, else at
+    /// the last (`FillConcentric`, which looks through the loop with its
+    /// first point repeated at its end).
+    First,
+    /// Not by how near alone: a bridge's.
+    Held(&'a crate::air::LoopStart),
+}
+
 impl Wall {
     /// The line it is laid as. A loop is begun at its point nearest
-    /// `last_end`, where the line before it ended, and stops `gap` units
+    /// `last_end`, where the line before it ended, the last of those as near
+    /// (Point.cpp `nearest_point_index`), and stops `gap` units
     /// short of where it began; nothing is left of one no longer than
-    /// that. A bridge's is begun where `start` says.
-    pub fn laid_from(
-        self,
-        last_end: &mut Point2,
-        gap: f64,
-        start: Option<&crate::air::LoopStart>,
-    ) -> Option<ThickPolyline> {
+    /// that. A bridge's is begun where the layer below holds it.
+    pub fn laid_from(self, last_end: &mut Point2, gap: f64, ties: Ties) -> Option<ThickPolyline> {
         let mut line = self.line;
         if self.closed {
             line.points.pop();
-            let nearest = (0..line.points.len())
-                .min_by_key(|&at| {
-                    let (dx, dy) = (
-                        i128::from(line.points[at].x - last_end.x),
-                        i128::from(line.points[at].y - last_end.y),
-                    );
-                    dx * dx + dy * dy
-                })
-                .unwrap_or(0);
-            let nearest = start.map_or(nearest, |start| start.corner(&line.points, *last_end));
+            let count = line.points.len();
+            let off = |at: usize| {
+                let (dx, dy) = (
+                    i128::from(line.points[at].x - last_end.x),
+                    i128::from(line.points[at].y - last_end.y),
+                );
+                dx * dx + dy * dy
+            };
+            let nearest = match ties {
+                Ties::Held(start) => start.corner(&line.points, *last_end),
+                Ties::Last => (0..count).rev().min_by_key(|&at| off(at)).unwrap_or(0),
+                Ties::First => (1..count)
+                    .rev()
+                    .fold(0, |best, at| if off(at) < off(best) { at } else { best }),
+            };
             line.points.rotate_left(nearest);
             line.widths.rotate_left(2 * nearest);
             line.points.push(line.points[0]);
@@ -668,20 +679,18 @@ pub(crate) fn walls(
         .collect())
 }
 
-/// Puts lines in the order of a walk from the first to whichever starts
-/// nearest the start of the one before.
-pub(crate) fn nearest_next(lines: &mut [ThickPolyline]) {
-    for done in 1..lines.len() {
-        let from = lines[done - 1].points[0];
-        let nearest = (done..lines.len())
-            .min_by_key(|&at| {
-                let to = lines[at].points[0];
-                let (dx, dy) = (i128::from(to.x - from.x), i128::from(to.y - from.y));
-                dx * dx + dy * dy
-            })
-            .unwrap_or(done);
-        lines.swap(done, nearest);
-    }
+/// Puts lines in the order of a short walk through where each begins
+/// (ShortestPath.hpp `reorder_by_shortest_traverse`). Which end of the walk
+/// comes first is left to how the reference finds it.
+pub(crate) fn by_shortest_traverse(lines: &mut Vec<ThickPolyline>) {
+    let starts: Vec<[f64; 2]> = (lines.iter())
+        .map(|line| [line.points[0].x as f64, line.points[0].y as f64])
+        .collect();
+    let mut unordered: Vec<_> = lines.drain(..).map(Some).collect();
+    lines.extend(
+        (edge_extrusion::chain_points(&starts, None).into_iter())
+            .filter_map(|index| unordered[index].take()),
+    );
 }
 
 /// The least and greatest corners of the box round a ring.
@@ -1015,6 +1024,57 @@ mod tests {
         // More than there is leaves no line.
         clip_end(&mut line, scaled(50.0) as f64);
         assert!(line.points.len() < 2);
+    }
+
+    #[test]
+    fn a_loop_begins_at_the_last_of_the_points_as_near() {
+        let round = [(5.0, 5.0), (-5.0, 5.0), (-5.0, -5.0), (5.0, -5.0)];
+        let begun = |first: usize, ties: Ties| {
+            let mut points: Vec<Point2> = round.map(|(x, y)| Point2::from_mm(x, y)).to_vec();
+            points.rotate_left(first);
+            points.push(points[0]);
+            let wall = Wall {
+                inset: 0,
+                closed: true,
+                line: ThickPolyline {
+                    points,
+                    widths: vec![400_000.0; 8],
+                    open_ends: (true, true),
+                },
+            };
+            let mut middle = Point2 { x: 0, y: 0 };
+            let line = wall.laid_from(&mut middle, 0.0, ties).unwrap();
+            assert_eq!(middle, line.points[0]);
+            line.points[0]
+        };
+        let corner = |at: usize| Point2::from_mm(round[at].0, round[at].1);
+        for first in 0..4 {
+            // The corner before the one it came with, or that one, which is
+            // its last too.
+            assert_eq!(begun(first, Ties::Last), corner((first + 3) % 4));
+            assert_eq!(begun(first, Ties::First), corner(first));
+        }
+    }
+
+    #[test]
+    fn loops_are_gone_through_by_the_shortest_hops_first() {
+        let line = |x: f64| ThickPolyline {
+            points: vec![Point2::from_mm(x, 0.0), Point2::from_mm(x, 9.0)],
+            widths: vec![400_000.0; 2],
+            open_ends: (true, true),
+        };
+        // From the first, the nearest each time: 0, 1, -1.5, 4. The hops
+        // from shortest to longest make 4, 1, 0, -1.5 of them, or the same
+        // walk from its other end.
+        let mut lines = [0.0, 1.0, -1.5, 4.0].map(line).to_vec();
+        by_shortest_traverse(&mut lines);
+        let mut order: Vec<f64> = (lines.iter())
+            .map(|line| edge_geom::unscaled(line.points[0].x))
+            .collect();
+        if order[0] < order[3] {
+            order.reverse();
+        }
+        assert_eq!(order, [4.0, 1.0, 0.0, -1.5]);
     }
 
     #[test]

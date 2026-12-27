@@ -23,7 +23,6 @@ use edge_extrusion::{ExtrusionLoop, ExtrusionPath};
 use edge_geom::{Point2, unscaled};
 use edge_template::stream_double;
 
-use crate::copy_order;
 use crate::settings::{Labelling, ObjectLabel, Plate};
 
 /// GCode.cpp `sanitize_instance_name`: each run of the characters
@@ -439,7 +438,7 @@ pub(crate) fn brim_owner(labels: &[ObjectLabel], brim: &ExtrusionLoop) -> Option
 /// The order the copies in `present` are printed in on a layer (GCode.cpp
 /// `process_layer`, `sort_print_object_instances`; ShortestPath.cpp
 /// `chain_print_object_instances`): the middles of the copies' boxes
-/// chained as the reference chains them ([`copy_order`]). Without a
+/// chained as the reference chains them ([`edge_extrusion::chain_points`]). Without a
 /// prime tower the chain runs through every copy on the plate, from
 /// whichever end the reference's chaining leaves first, once for the
 /// whole print (`print_object_instances_ordering`).
@@ -486,7 +485,7 @@ pub(crate) fn order(
         })
         .collect();
     let start = tower.map(|at| [at.x as f64, at.y as f64]);
-    let mut ordered: Vec<usize> = copy_order::order(&points, start)
+    let mut ordered: Vec<usize> = edge_extrusion::chain_points(&points, start)
         .into_iter()
         .map(|at| chained[at])
         .collect();

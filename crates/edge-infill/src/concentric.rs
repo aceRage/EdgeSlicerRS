@@ -13,7 +13,8 @@ use edge_extrusion::{ExtrusionPath, Flow, Role};
 use edge_geom::{Coord, ExPolygon, Point2, Polygon, scaled};
 use edge_medial::ThickPolyline;
 
-use crate::{FillError, NarrowFill, narrow};
+use crate::narrow::{self, Ties};
+use crate::{FillError, NarrowFill};
 
 /// The order the loops of a top or bottom surface are laid in
 /// (`top_surface_fill_order`, `bottom_surface_fill_order`).
@@ -160,19 +161,19 @@ pub(crate) fn fill(
         lines = crate::spiral_inset::wind(area, how, origin)?;
     } else if let Some(fitted) = how.fitted() {
         for piece in edge_clip::offset(std::slice::from_ref(area), -spacing / 2, Join::MITER)? {
-            let first = lines.len();
             let mut walls = fitted.walls(&piece)?;
             match how.order {
                 LoopOrder::Default => {}
                 LoopOrder::Inward => walls.sort_by_key(|wall| wall.inset),
                 LoopOrder::Outward => walls.sort_by_key(|wall| std::cmp::Reverse(wall.inset)),
             }
+            let ties = how.start.as_ref().map_or(Ties::First, Ties::Held);
             let mut last_end = origin;
             for wall in walls {
-                lines.extend(wall.laid_from(&mut last_end, gap, how.start.as_ref()));
+                lines.extend(wall.laid_from(&mut last_end, gap, ties));
             }
             if how.order == LoopOrder::Default {
-                narrow::nearest_next(&mut lines[first..]);
+                narrow::by_shortest_traverse(&mut lines);
             }
         }
     } else {
@@ -544,7 +545,9 @@ pub(crate) fn outside_in(rings: &[Polygon], origin: Point2) -> Vec<usize> {
     walk
 }
 
-/// The corner of `ring` nearest `to`, and how far off it is.
+/// The corner of `ring` nearest `to`, and how far off it is: the last of
+/// those as near, as the reference takes (Point.cpp `nearest_point_index`),
+/// which on a part that mirrors itself decides where every loop begins.
 pub(crate) fn nearest_corner(ring: &Polygon, to: Point2) -> (usize, f64) {
     ring.points
         .iter()
@@ -555,7 +558,7 @@ pub(crate) fn nearest_corner(ring: &Polygon, to: Point2) -> (usize, f64) {
                 ((point.x - to.x) as f64).hypot((point.y - to.y) as f64),
             )
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
         .unwrap_or((0, f64::INFINITY))
 }
 
