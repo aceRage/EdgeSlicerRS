@@ -620,6 +620,37 @@ fn a_filaments_values_for_a_nozzle_reach_the_print() {
     assert!(!heats(&gcode(&session, id, "nozzle-values")));
 }
 
+/// A filament's own retraction, set over its preset, is in the project
+/// saved and there again when it is opened.
+#[test]
+fn a_filaments_overrides_are_in_the_project_saved() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = json!({ "project": id, "kind": "filament", "filament": 2,
+        "key": "filament_retraction_length", "value": "1.3" });
+    ask(&session, "settings_set", set);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("own.3mf");
+    let saved = ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path }),
+    );
+    assert_eq!(saved["saved"], true);
+    ask(
+        &session,
+        "project_close",
+        json!({ "id": id, "discard": true }),
+    );
+    let id = ask(&session, "project_open", json!({ "path": path }))["id"].clone();
+    let shown = |filament: usize| {
+        let args = json!({ "project": id, "kind": "filament", "filament": filament });
+        ask(&session, "settings", args)["values"]["filament_retraction_length"].clone()
+    };
+    assert_eq!(shown(2), "1.3");
+    assert_ne!(shown(1), "1.3");
+}
+
 /// The lines that lay plastic or travel.
 fn moves(gcode: &str) -> Vec<String> {
     (gcode.lines())
