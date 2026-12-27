@@ -4136,7 +4136,10 @@ two sizes, and so does this. Supports and rafts on such a plate
 `slabs.rs`; SupportMergePlan.cpp) are laid by the object's own nozzle, or by
 the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
-dense layers of normal and organic supports too. What hangs over, and how
+dense layers of normal and organic supports too. Where such a nozzle begins
+the supports with a slab on the bed, what it prints of the part higher up is
+laid on the layers that follow from it too (2026-12-27; before, it came round
+twice as often on some plates). What hangs over, and how
 near an organic branch comes to what it holds up (half the part's widest
 outer wall), goes by the walls the object's own nozzles lay, not by the
 first nozzle's (TreeSupportCommon.hpp). A line too thin for it (the
