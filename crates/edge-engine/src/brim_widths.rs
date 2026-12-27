@@ -83,7 +83,7 @@ pub(crate) fn kinds(
 }
 
 /// The brim of `objects`, each laid by the filament of `laid_by` beside it:
-/// those of one nozzle together, as [`edge_adhesion::brim`] lays a plate's,
+/// as high as `heights` says, those of one nozzle together, as [`edge_adhesion::brim`] lays a plate's,
 /// and those of the next off what is there already.
 pub(crate) fn brim(
     objects: &[Footing<'_>],
@@ -91,36 +91,37 @@ pub(crate) fn brim(
     taken: &[ExPolygon],
     settings: &Settings,
     widths: &Widths,
-    height: f64,
+    heights: &[f64],
 ) -> Result<Vec<ExtrusionLoop>, Failure> {
     // The filaments by the line they lay, in the objects' order.
-    let mut kinds: Vec<(AdhesionSettings, Vec<usize>)> = Vec::new();
+    let mut kinds: Vec<(AdhesionSettings, f64, Vec<usize>)> = Vec::new();
     for (at, filament) in laid_by.iter().enumerate() {
         let own = widths.laid_by(settings, *filament)?;
+        let height = heights[at];
         let flow = own.brim_flow(height)?;
         let mut same = None;
-        for (index, (other, _)) in kinds.iter().enumerate() {
-            if other.brim_flow(height)? == flow {
+        for (index, (other, theirs, _)) in kinds.iter().enumerate() {
+            if other.brim_flow(*theirs)? == flow {
                 same = Some(index);
             }
         }
         match same {
-            Some(index) => kinds[index].1.push(at),
-            None => kinds.push((own, vec![at])),
+            Some(index) => kinds[index].2.push(at),
+            None => kinds.push((own, height, vec![at])),
         }
     }
     let mut taken = taken.to_vec();
     let mut all = Vec::new();
-    for (own, members) in &kinds {
+    for (own, height, members) in &kinds {
         let mut keep_off = taken.clone();
         let others: Vec<Footing<'_>> = (objects.iter().enumerate())
             .filter(|(at, _)| !members.contains(at))
             .map(|(_, object)| *object)
             .collect();
-        let spacing = own.brim_flow(height)?.spacing;
+        let spacing = own.brim_flow(*height)?.spacing;
         keep_off.extend(edge_adhesion::kept_off(&others, own, spacing)?.0);
         let mine: Vec<Footing<'_>> = members.iter().map(|at| objects[*at]).collect();
-        let loops = edge_adhesion::brim(&mine, &keep_off, own, height)?;
+        let loops = edge_adhesion::brim(&mine, &keep_off, own, *height)?;
         taken.extend(under(&loops)?);
         all.extend(loops);
     }
@@ -210,7 +211,7 @@ mod tests {
             groups: &[],
             materials: &[],
         });
-        let brim = brim(&objects, &[1, 2], &[], &settings, &widths, 0.2).unwrap();
+        let brim = brim(&objects, &[1, 2], &[], &settings, &widths, &[0.2, 0.2]).unwrap();
         let of = |width: f64| -> Vec<ExtrusionLoop> {
             (brim
                 .iter()
@@ -278,7 +279,7 @@ mod tests {
                 groups: &[],
                 materials: &[],
             });
-            let brim = brim(&objects, &[1, 2], &[], &settings, &widths, 0.2).unwrap();
+            let brim = brim(&objects, &[1, 2], &[], &settings, &widths, &[0.2, 0.2]).unwrap();
             let area = |of: &[ExPolygon]| of.iter().map(ExPolygon::area_mm2).sum::<f64>();
             for part in [&frame, &inside] {
                 let on = edge_clip::intersection(&covered(&brim).unwrap(), part).unwrap();
