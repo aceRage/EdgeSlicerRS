@@ -2604,6 +2604,19 @@ fn listed_when_off(key: &str, value: &Setting) -> bool {
     key != "first_layer_infill_first" || !off()
 }
 
+/// Whether some filament has a line width that reads otherwise than the
+/// plate's. Widths given as a share of the nozzle read the same on nozzles
+/// of two sizes, and the reference lists none then.
+fn own_widths(settings: &Settings) -> bool {
+    (settings.iter()).any(|(key, _)| {
+        let plate = (key.strip_prefix("nozzle_")).filter(|key| key.ends_with("line_width"));
+        plate.is_some_and(|plate| {
+            let plate = settings.text(plate).unwrap_or("0");
+            (settings.texts(key)).is_some_and(|own| own.iter().any(|own| own != plate))
+        })
+    })
+}
+
 /// The per-nozzle process settings the reference lists only for a job
 /// that has them (GCode.cpp l.10898-10912): each filament's line widths
 /// (`nozzle_*_line_width`) where they were worked out, and
@@ -2611,7 +2624,8 @@ fn listed_when_off(key: &str, value: &Setting) -> bool {
 /// prints with values of its own. `nozzle_region_values` never.
 fn listed_per_nozzle(settings: &Settings, key: &str) -> bool {
     if key.starts_with("nozzle_") && key.ends_with("_line_width") {
-        return settings.texts(key).is_some_and(|values| !values.is_empty());
+        return settings.texts(key).is_some_and(|values| !values.is_empty())
+            && (settings.get("nozzle_region_values").is_some() || own_widths(settings));
     }
     // A nozzle rack set by hand and the filaments pinned to its sizes and
     // slots, listed only when set (GCode.cpp `per_nozzle_p4_key_unused`); so
@@ -4927,6 +4941,25 @@ mod tests {
             advances(r#"["1", "0"]"#),
             [(Some(0.03), true), (None, false)]
         );
+    }
+
+    /// Each filament's widths are listed where one reads otherwise than the
+    /// plate's, or where a nozzle has a process of its own, and not where
+    /// all are the same share of nozzles of two sizes.
+    #[test]
+    fn widths_in_the_same_share_are_not_listed_for_each_filament() {
+        let listed = |own: &str, more: &str| {
+            let json = format!(
+                r#"{{"outer_wall_line_width": "105%", "nozzle_outer_wall_line_width": {own}{more}}}"#
+            );
+            let settings = Settings::from_json(&json).unwrap();
+            listed_per_nozzle(&settings, "nozzle_outer_wall_line_width")
+        };
+        assert!(!listed(r#"["105%", "105%"]"#, ""));
+        assert!(listed(r#"["105%", "0.62"]"#, ""));
+        let process = r#", "nozzle_region_values": ["", "wall_loops = 4"]"#;
+        assert!(listed(r#"["105%", "105%"]"#, process));
+        assert!(!listed("[]", process));
     }
 
     #[test]
