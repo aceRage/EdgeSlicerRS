@@ -4458,6 +4458,8 @@ new meshes and carry none, as in the C++.
 | No printer chosen (an STL, an empty project) | none: the reference opens it on the presets it is on |
 | Its filaments changed here (added, taken away, merged, recoloured) | on its own settings, the file's own laid out for the list (`edge_config::filaments::reslot`: every filament's list one entry for each, the added one the last one's, a deleted one's gone, `different_settings_to_system` and `inherits_group` with them, the process's feature filaments renumbered), `filament_colour`, `flush_volumes_matrix` and `flush_volumes_vector` the size of the list; on presets, the same three in the settings saved. Each plate's `filament_maps` one entry for each filament, a deleted filament's taken out. What the model renumbers (parts, objects, paint, height ranges, plates' orders, filament changes at layers) is written as it stands |
 
+A slice's G-code lists the same `different_settings_to_system` as the
+project saved (`different_settings`, `src/api/save.rs`).
 `different_settings_to_system` is written truthfully, as the reference
 reads it (Preset.cpp `load_external_preset`): when it opens the file it
 takes every setting of a preset that is not listed from the preset the file

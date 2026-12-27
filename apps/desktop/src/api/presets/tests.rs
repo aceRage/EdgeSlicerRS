@@ -938,6 +938,45 @@ fn a_bare_model_is_sliced_with_a_preset_of_ones_own() {
     let gcode = std::fs::read_to_string(out).unwrap();
     assert!(gcode.contains("; print_settings_id = Four walls\n"));
     assert!(gcode.contains("; wall_loops = 4\n"));
+    // What it has other than the system's preset, as a project lists it.
+    let listed = |gcode: &str| {
+        (gcode.lines())
+            .find_map(|line| line.strip_prefix("; different_settings_to_system = "))
+            .unwrap_or("not listed")
+            .to_owned()
+    };
+    assert_eq!(listed(&gcode).split(';').next(), Some("wall_loops"));
+    // Set by hand on top, and given back.
+    for (value, expected) in [
+        (json!(33), "sparse_infill_density;wall_loops"),
+        (Value::Null, "wall_loops"),
+    ] {
+        ask(
+            &session,
+            "process_set",
+            json!({ "project": id, "key": "sparse_infill_density", "value": value }),
+        );
+        ask(&session, "slice", json!({ "project": id }));
+        while ask(&session, "status", json!({ "project": id }))["state"] == "slicing" {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let out = dir.path().join("again.gcode");
+        ask(
+            &session,
+            "export",
+            json!({ "project": id, "path": out.to_string_lossy() }),
+        );
+        let gcode = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(
+            listed(&gcode)
+                .trim_start_matches('"')
+                .split('"')
+                .next()
+                .unwrap()
+                .trim_end_matches(';'),
+            expected
+        );
+    }
 }
 
 /// Two projects on one preset of the person's: saved over from the second,
