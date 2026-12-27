@@ -1908,7 +1908,8 @@ impl Session {
 
     /// A backup opened as a project of its own (Preferences' "Auto-Backup"):
     /// named as it was, its changes unsaved, the project file it was
-    /// opened from (if any) the one it is saved to.
+    /// opened from (if any) the one it is saved to; on the presets it was
+    /// on, as any project opened again.
     fn open_backup(
         &self,
         backup: &Path,
@@ -1938,7 +1939,11 @@ impl Session {
         if !name.is_empty() {
             project.name = name;
         }
-        Ok(project.id)
+        let id = project.id;
+        drop(state);
+        // Where it cannot, it is still back, on its own settings.
+        let _ = self.stand_on_presets(id);
+        Ok(id)
     }
 
     /// Closes a project (ProjectStrip.cpp `close_project`). One with

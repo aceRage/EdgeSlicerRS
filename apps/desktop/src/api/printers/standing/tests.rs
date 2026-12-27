@@ -121,6 +121,43 @@ fn a_project_opened_again_stands_on_its_presets_with_its_changes() {
     assert!(was == is, "{first:?}");
 }
 
+/// Brought back after a crash, or with the projects of the run before, it
+/// stands on them as well, still unsaved or not as it was.
+#[test]
+fn a_project_brought_back_stands_on_its_presets_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("day.3mf");
+    let kept = dir.path().join("kept");
+    let first = session(&kept);
+    made(&first, &path);
+    let change = json!({ "key": "wall_loops", "value": "5" });
+    ask(&first, "process_set", change);
+    let before = ask(&first, "project", json!({}));
+    let written = ask(&first, "backup_write", Value::Null);
+    assert_eq!(written["written"], json!([before["id"]]));
+
+    let next = session(&kept);
+    let restored = ask(&next, "backup_restore", Value::Null);
+    let after = ask(
+        &next,
+        "project",
+        json!({ "project": restored["restored"][0] }),
+    );
+    for key in [
+        "source",
+        "machine",
+        "process",
+        "filaments",
+        "over",
+        "printer_over",
+    ] {
+        assert_eq!(after["choices"][key], before["choices"][key], "{key}");
+    }
+    assert_eq!(after["choices"]["source"], "presets");
+    assert_eq!(after["choices"]["over"]["wall_loops"], "5");
+    assert_eq!(after["dirty"], true);
+}
+
 /// Put on a preset of the same printer by hand, a project on its own
 /// settings takes what its process had along.
 #[test]

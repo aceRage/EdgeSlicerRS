@@ -94,7 +94,7 @@ fn alike(mut a: Vec<String>, mut b: Vec<String>) -> bool {
 impl Session {
     /// Puts a project just opened, on its own settings, on the presets it
     /// was saved with; whether it did.
-    pub(super) fn stand_on_presets(&self, id: u32) -> Result<bool, String> {
+    pub(in crate::api) fn stand_on_presets(&self, id: u32) -> Result<bool, String> {
         let (choices, file) = {
             let state = lock(&self.state);
             let Some(at) = state.index_of(id) else {
