@@ -1178,7 +1178,7 @@
 
     key(event) {
       if (!this.stage.active || !this.editing() || document.querySelector('dialog[open]')) return;
-      if (event.target.matches('input, select, textarea') || event.altKey) return;
+      if (event.target.matches('input, select, textarea') || event.altKey || forList(event)) return;
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       const take = (act) => { event.preventDefault(); act(); };

@@ -111,6 +111,17 @@ fn the_guides_filament_page_lists_the_printers_filaments() {
             .iter()
             .all(|row| row["vendor"] != "Generic")
     );
+    // Each once: the U1's own say no vendor for one nozzle and spell it
+    // otherwise for another.
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let name = row["name"].as_str().unwrap().to_owned();
+        assert!(seen.insert(name.clone()), "{name} is listed twice");
+        assert_ne!(row["vendor"], "", "{name}");
+    }
+    let vendors = strings(&page["vendors"]);
+    assert!(vendors.contains(&"Snapmaker".to_owned()), "{vendors:?}");
+    assert!(!vendors.contains(&"snapmaker".to_owned()), "{vendors:?}");
 }
 
 #[test]

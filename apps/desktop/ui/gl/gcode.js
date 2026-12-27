@@ -157,6 +157,9 @@
       // Under the legend, down to the moves slider.
       this.node.style.top = `${place.top}px`;
       this.node.style.right = `${place.right}px`;
+      // Not over the left edge of a narrow window.
+      const wide = this.node.parentNode ? this.node.parentNode.clientWidth : 0;
+      this.node.style.maxWidth = wide ? `${Math.max(0, Math.min(wide * 0.46, wide - place.right - 12))}px` : '';
       this.node.style.bottom = `${place.bottom}px`;
       this.node.hidden = false;
       const height = this.lines.clientHeight;

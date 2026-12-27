@@ -140,3 +140,36 @@ fn its_process_goes_along_when_the_same_printer_is_picked() {
     assert_eq!(choices["over"]["enable_support"], "1", "{choices}");
     assert_eq!(choices["over"]["wall_loops"], "4", "{choices}");
 }
+
+/// "Export G-code file" offers the process's `filename_format`: with the
+/// first object's name until the project is a file, then the project's.
+#[test]
+fn the_g_code_is_named_as_the_process_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(&dir.path().join("one"));
+    let cube = reference("resources/handy_models/OrcaToleranceTest.stl");
+    ask(&session, "project_new", json!({}));
+    ask(
+        &session,
+        "printer_select",
+        json!({ "vendor": "Snapmaker", "model": "Snapmaker U1" }),
+    );
+    ask(&session, "scene_edit", json!({ "op": "add", "path": cube }));
+    let format = "{input_filename_base}_{filament_type[0]}.gcode";
+    ask(
+        &session,
+        "process_set",
+        json!({ "key": "filename_format", "value": format }),
+    );
+    let offered = || {
+        printed(&session, dir.path());
+        ask(&session, "print_send_name", json!({ "export": true }))["name"].clone()
+    };
+    assert_eq!(offered(), "OrcaToleranceTest_PLA.gcode");
+    let path = dir.path().join("day.3mf");
+    ask(&session, "project_save", json!({ "path": path }));
+    assert_eq!(offered(), "day_PLA.gcode");
+    ask(&session, "scene_edit", json!({ "op": "add_plate" }));
+    ask(&session, "project_set", json!({ "plate": 1 }));
+    assert_eq!(offered(), "day_plate_1_PLA.gcode");
+}

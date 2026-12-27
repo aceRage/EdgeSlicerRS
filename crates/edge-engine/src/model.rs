@@ -1626,7 +1626,7 @@ impl Model {
     /// The name an object goes by: its own, else its file's (an STL's
     /// object has none of its own, and the reference names it after the
     /// file).
-    pub(crate) fn name_of(&self, at: usize) -> String {
+    pub fn name_of(&self, at: usize) -> String {
         let own = &self.objects[at].name;
         if !own.is_empty() {
             return own.clone();

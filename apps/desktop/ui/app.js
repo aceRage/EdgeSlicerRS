@@ -893,7 +893,8 @@ async function showSidebar() {
     if (printer.bed) {
       const size = [printer.bed[2] - printer.bed[0], printer.bed[3] - printer.bed[1]];
       if (printer.height) size.push(printer.height);
-      facts.push(`${size.map((side) => Math.round(side)).join(' × ')} mm`);
+      // Thin spaces: all of it fits the narrow sidebar.
+      facts.push(`${size.map((side) => Math.round(side)).join('\u200a×\u200a')} mm`);
     }
   }
   $('printer-info').textContent = facts.join(' · ');
@@ -1320,10 +1321,8 @@ async function exportGcode() {
   if (!project || !project.sliced) return;
   const crossing = await crossingAsked({ project: project.id, plate: project.plate ?? undefined });
   if (crossing === null) return;
-  const summary = here().summaries.get(plateKey());
-  const stem = (summary && summary.summary.stem) || project.name || 'print';
-  const name = project.plates.length > 1 ? `${stem}_plate_${project.plate}` : stem;
-  const path = await pick('gcode', `${name}.gcode`);
+  const { name } = await call('print_send_name', { project: project.id, plate: project.plate ?? undefined, export: true });
+  const path = await pick('gcode', name);
   if (!path) return;
   const exported = $('exported');
   try {
@@ -2036,7 +2035,7 @@ async function showStage({ entering = false } = {}) {
 }
 
 function emptyText(project, preview) {
-  if (project.empty) return 'The project is empty. Open a model: an STL or a 3MF project.';
+  if (project.empty) return 'The project is empty. Open a model (STL, OBJ, STEP…) or a 3MF project.';
   if (!preview) return '';
   if (project.sliced || slicingNow()) return '';
   if (project.failed) return project.failed;
@@ -2931,9 +2930,22 @@ async function tick() {
 
 // ---- keys ----
 
+// Whether a key without Ctrl or Command is for the list or the menu that
+// has the keys: one that is open takes them all, a closed one those that
+// open it. Such a key does nothing to the models or the preview.
+const LIST_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ']);
+function forList(event) {
+  if (event.ctrlKey || event.metaKey || !(event.target instanceof Element)) return false;
+  if (event.target.closest('[role="listbox"], [role="menu"], [role="menubar"]')) return true;
+  const face = event.target.closest('[role="combobox"]');
+  // One just closed by the key itself has said so (`defaultPrevented`).
+  return Boolean(face) && (face.getAttribute('aria-expanded') === 'true' || event.defaultPrevented || LIST_KEYS.has(event.key));
+}
+
 document.addEventListener('keydown', (event) => {
   if (document.querySelector('dialog[open]')) return;
   if (event.key === 'Escape' && !$('menu').hidden) { hideMenu(); return; }
+  if (forList(event)) return;
   const command = event.ctrlKey || event.metaKey;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const typing = event.target.matches('input, select, textarea');
