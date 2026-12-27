@@ -452,7 +452,7 @@ impl Session {
     }
 
     /// The project's settings over the reference's defaults.
-    fn support_settled(&self, args: &Value) -> Result<Settings, String> {
+    pub(super) fn support_settled(&self, args: &Value) -> Result<Settings, String> {
         let (choices, file) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
@@ -580,6 +580,7 @@ impl Session {
             preset_style,
             declined: &declined,
             adaptive: false,
+            prints: Vec::new(),
         };
         let outcome = match needs::settle(edit, &answers) {
             Ok(outcome) => outcome,

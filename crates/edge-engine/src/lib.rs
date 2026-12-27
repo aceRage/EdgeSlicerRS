@@ -63,6 +63,7 @@ mod load;
 pub mod mass;
 mod missing_filaments;
 mod mixed;
+mod older_project;
 mod open_outlines;
 pub use mixed::kinds as filament_kinds;
 mod amf;
@@ -217,6 +218,9 @@ pub use nozzle_process::{
     plate_replacement,
 };
 pub use object_towers::{OwnTower, Trouble};
+pub use older_project::{
+    OwnCode, Replaced, changed_from_parent, own_code, vendor_versions, vendors_own,
+};
 pub use open_outlines::OpenOutlines;
 pub use overhangs::{Overhangs, Overlay, Places};
 pub use pace::{Accelerated, Made, Pace, Spent, pace};
@@ -224,13 +228,13 @@ pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
-pub use rack::{RackPlace, rack_places, rack_text};
+pub use rack::{HeightLimits, RackPlace, height_limits, rack_places, rack_text};
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};
 pub use step::{Fineness, StepError, StepFile, is_step, open_step, step_opened};
 pub use toolpath::{Feature, Fed, Move, MoveKind, Toolpath, ToolpathLayer, read_toolpath};
-pub use warnings::{Motion, ThinKind, ThinNotice, Warning};
+pub use warnings::{Grip, Motion, ThinKind, ThinNotice, Warning};
 
 /// Anything that stops the work, said in words fit to show a person.
 pub type Failure = Box<dyn Error + Send + Sync>;

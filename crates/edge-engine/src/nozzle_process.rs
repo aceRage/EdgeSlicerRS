@@ -2537,7 +2537,7 @@ pub(crate) fn nozzles_of(
 
 /// The layer heights a nozzle of `diameter` lays well
 /// (AdaptiveLayerMerge.cpp `adaptive_layer_height_range`).
-fn nozzle_range(diameter: f64) -> (f64, f64) {
+pub(crate) fn nozzle_range(diameter: f64) -> (f64, f64) {
     (0.2 * diameter, 0.7 * diameter)
 }
 

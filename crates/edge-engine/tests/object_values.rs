@@ -289,3 +289,26 @@ fn visits_too_short_for_an_auxiliary_fan_are_said() {
     let without = thin.replace('{', r#"{"auxiliary_fan": "0", "#);
     assert!(!said(&own, &without));
 }
+
+/// A skirt round an object goes at the object's own `support_speed`
+/// (GCode.cpp `generate_skirt`, after the object's settings are applied), and
+/// the one beside it at the plate's.
+#[test]
+fn an_objects_own_skirt_goes_at_its_own_speed() {
+    let set = r#"{"skirt_type": "perobject", "skirt_loops": "2", "skirt_height": "3",
+        "skirt_speed": "0", "support_speed": "77", "slow_down_for_layer_cooling": ["0"]}"#;
+    let speeds = |own: &[(&str, &str)]| -> Vec<String> {
+        let (text, _) = sliced(own, set);
+        (text.split("; FEATURE: Skirt").skip(1))
+            .flat_map(|skirt| skirt.split("; FEATURE: ").next().unwrap().lines())
+            .filter_map(|line| line.split(' ').find(|word| word.starts_with('F')))
+            .filter(|speed| ["F1980", "F4620"].contains(speed))
+            .map(str::to_owned)
+            .collect()
+    };
+    let both = speeds(&[("support_speed", "33")]);
+    let slow = both.iter().filter(|speed| *speed == "F1980").count();
+    assert!(slow > 0 && slow * 2 == both.len(), "{both:?}");
+    assert_eq!(speeds(&[]).len(), both.len());
+    assert!(!speeds(&[]).contains(&"F1980".to_owned()));
+}

@@ -339,6 +339,34 @@ fn a_skirt_no_nozzle_can_lay_is_cut() {
     assert!(told.iter().any(|own| own == cut), "{told:?}");
 }
 
+/// An object's own skirt has the object's own values where it is cut as it
+/// has where it is whole (GCode.cpp `generate_object_skirt_group`, under
+/// `ObjectOverrideVisit`).
+#[test]
+fn a_cut_skirt_of_an_object_is_laid_with_its_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = blocks(dir.path(), &[LEFT, of(RIGHT, 2)]);
+    let object = model.objects()[0].id();
+    let key = "obj_filament_max_volumetric_speed".to_owned();
+    model
+        .set_object_settings(None, object, &[(key, Some("2".to_owned()))])
+        .unwrap();
+    let set = r#"{"skirt_loops": "2", "skirt_height": "3", "brim_type": "no_brim",
+        "skirt_type": "perobject", "enable_prime_tower": "0"}"#;
+    let (text, told) = said(&model, 2, set).unwrap();
+    assert!(
+        told.iter().any(|own| own.starts_with("Skirt shortened")),
+        "{told:?}"
+    );
+    let speeds: std::collections::BTreeSet<i64> = (text.split("; FEATURE: Skirt").skip(1))
+        .flat_map(|skirt| skirt.split("; FEATURE: ").next().unwrap().lines())
+        .filter_map(|line| line.strip_prefix("G1 F")?.parse::<f64>().ok())
+        .map(|speed| speed.round() as i64)
+        .collect();
+    // 2 mm3 a second in lines of some 0.09 mm2.
+    assert!(speeds.iter().all(|speed| *speed < 1500), "{speeds:?}");
+}
+
 /// Of two objects, one at each edge, each has a skirt of its own instead,
 /// laid by its own filament and nozzle.
 #[test]

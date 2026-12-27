@@ -30,7 +30,7 @@ use super::{
     filaments::FilamentChoices,
     lock, needed, reloading,
     scene::{Stage, kind_of},
-    settings::{color_pattern, items, support_groups},
+    settings::{color_pattern, items, plate_vase, support_groups},
     text, whole,
 };
 
@@ -39,7 +39,9 @@ mod fill_bed;
 pub(super) mod primitives;
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 18] = [
+pub(super) const JSON: [&str; 20] = [
+    "plate_vase_asks",
+    "split_asks",
     "scene_edit",
     "reload_files",
     "fill_bed",
@@ -1650,8 +1652,12 @@ impl Session {
                 outcome.name = "Mirror Object".into();
             }
             "split_objects" => {
-                let (made, dropped) = model
-                    .split_to_objects(bed, whole(args, "object")?)
+                let object = whole(args, "object")?;
+                let (made, dropped) =
+                    match args.get("keep_heights").and_then(Value::as_bool) == Some(true) {
+                        true => model.split_in_place(bed, object),
+                        false => model.split_to_objects(bed, object),
+                    }
                     .map_err(failed)?;
                 outcome.made = made;
                 // The reference leaves its modifiers and negative parts
@@ -2036,6 +2042,8 @@ impl Session {
             "reload_files" => self.reload_files(args),
             "undo" | "redo" => self.step(args, name == "undo"),
             "scene_faces" => self.scene_faces(args),
+            "split_asks" => self.split_asks(args),
+            "plate_vase_asks" => self.plate_vase_asks(args),
             "cut_section" => self.cut_section(args),
             "cut_pick" => self.cut_pick(args),
             "cut_parts" => self.cut_parts(args),
@@ -2233,6 +2241,26 @@ impl Session {
                 answer["notice"] = notice;
             }
             return self.edited(stage.id, answer);
+        }
+        // A plate that is a vase by a setting of its own has its objects
+        // print as one: those on it once the person said yes, and each
+        // that comes onto it.
+        let was = stage.file.as_ref().map(|file| &file.model);
+        let vase = op == "plate_settings";
+        let asked = vase && args.get("vase").and_then(Value::as_bool) == Some(true);
+        if (asked || !vase && plate_vase::brought(was, &model))
+            && let Ok(global) = self.items_global(stage.id)
+        {
+            let named = (args.get("plate").and_then(Value::as_u64))
+                .and_then(|plate| u32::try_from(plate).ok())
+                .or(stage.plate);
+            if let Some(plate) = named.filter(|_| asked) {
+                plate_vase::suit_plate(&mut model, bed.as_ref(), &global, plate)?;
+            } else if let Some(told) =
+                plate_vase::suit_arrivals(was, &mut model, bed.as_ref(), &global)?
+            {
+                notice.get_or_insert(told);
+            }
         }
         let next = Arc::new(File::of(model));
         {
@@ -2448,6 +2476,25 @@ impl Session {
     /// with its outward normal in the object's own coordinates (what
     /// `lay_on_face` takes), its area at the printed size, and the outline
     /// to draw over it, also in the object's own coordinates.
+    /// What to ask before an `object` is split into objects: `title` and
+    /// `text`, null where no piece of it stands in the air. Yes is
+    /// `split_objects` with `keep_heights`.
+    fn split_asks(&self, args: &Value) -> Result<Value, String> {
+        let stage = self.stage_of(args)?;
+        let object = whole(args, "object")?;
+        let bed = stage.bed();
+        let asks =
+            (stage.file.as_ref()).is_some_and(|file| file.model.split_drops(bed.as_ref(), object));
+        let tr = super::i18n::tr;
+        Ok(match asks {
+            true => json!({
+                "title": tr("Object with floating parts was detected"),
+                "text": tr("Disable Auto-Drop to preserve Z positioning?\n").trim_end(),
+            }),
+            false => Value::Null,
+        })
+    }
+
     fn scene_faces(&self, args: &Value) -> Result<Value, String> {
         let stage = self.stage_of(args)?;
         let copy = whole(args, "copy")?;

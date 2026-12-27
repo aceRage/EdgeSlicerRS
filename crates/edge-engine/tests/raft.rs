@@ -182,6 +182,50 @@ fn an_object_on_a_raft_prints_as_on_the_bed_and_the_one_beside_it_stays_there() 
     assert!(speed(1.45) > 60.0, "{}", speed(1.45));
 }
 
+/// The first layer over a raft rests on the raft, however empty the layer
+/// beneath is in the object's own list (GCode.cpp `_extrude`,
+/// `object_layer_over_raft`): on a Centauri Carbon, which slows down for
+/// edges that may have curled up, a tube's was laid at 10 mm/s all of it,
+/// 31.9 s in place of the 9.8 s of the C++. So it is where the object has
+/// layer heights of its own, which had it down as a wall over air.
+#[test]
+fn the_first_layer_over_a_raft_hangs_over_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let elegoo = [
+        "Elegoo",
+        "Elegoo Centauri Carbon 0.4 nozzle",
+        "0.20mm Standard @Elegoo CC 0.4 nozzle",
+        "Elegoo PLA @ECC",
+    ];
+    let set = r#"{"raft_layers": "1"}"#;
+    let first = |model: &Model| -> Vec<Laid> {
+        let lines = laid(&slice_on(elegoo, model, 1, set));
+        let own = |line: &Laid| !line.feature.starts_with("Support");
+        let top = tops(lines.iter().filter(|line| own(line)))[0];
+        (lines.into_iter())
+            .filter(|line| own(line) && line.top == top)
+            .collect()
+    };
+    let mut model = two_cubes(dir.path());
+    let slowest = |lines: &[Laid]| -> f64 {
+        assert!(lines.iter().any(|line| line.feature == "Outer wall"));
+        assert!(lines.iter().all(|line| line.feature != "Overhang wall"));
+        (lines.iter())
+            .filter(|line| line.feature.ends_with("wall"))
+            .map(|line| line.speed)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let even = slowest(&first(&model));
+    assert!(even > 20.0, "{even}");
+    let ids: Vec<_> = model.objects().iter().map(|object| object.id()).collect();
+    for object in ids {
+        let profile = vec![0.0, 0.2, 2.0, 0.24, 4.0, 0.16];
+        (model.set_layer_height_profile(Some(&U1), object, Some(profile))).unwrap();
+    }
+    let own = slowest(&first(&model));
+    assert!(own > 20.0, "{own}");
+}
+
 /// The reference draws no brim round an object on a raft (Print.hpp
 /// `has_brim`), and does round the one beside it.
 #[test]

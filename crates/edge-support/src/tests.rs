@@ -77,6 +77,26 @@ fn no_support_goes_where_its_gap_leaves_no_room_over_the_bed() {
     assert_eq!(plate(2), [0]);
 }
 
+/// A distance of less than half a layer rounds to no layers at all, and the
+/// support would be welded to what it holds up: a layer is left out.
+#[test]
+fn a_gap_less_than_half_a_layer_is_a_layer() {
+    let mut layers = vec![vec![rect(8.0, 8.0, 16.0, 16.0)]; 6];
+    layers.extend(vec![vec![rect(0.0, 0.0, 24.0, 24.0)]; 3]);
+    let top = |distance: f64| {
+        let settings = SupportSettings {
+            top_z_distance: distance,
+            ..on()
+        };
+        let found = supports(&layers, &settings);
+        found.iter().rposition(|lines| !lines.is_empty())
+    };
+    assert_eq!(top(0.2), Some(4));
+    assert_eq!(top(0.08), Some(4));
+    assert_eq!(top(0.4), Some(3));
+    assert_eq!(top(0.0), Some(5));
+}
+
 /// The dense layers under a cap near the bed go down to the bed itself, as
 /// far apart and as wide there as above it, and only the body beside them
 /// spreads out, not over them.

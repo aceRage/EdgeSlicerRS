@@ -64,6 +64,7 @@
 //! turned about its corner (`wipe_tower_rotation_angle`).
 
 mod bands;
+mod bed_edge;
 mod blocks;
 mod clearance;
 mod interface;
@@ -85,6 +86,7 @@ use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
 use interface::EXTRA_PRIME;
 use interface::{Contact, WayIn, way_in};
 
+pub use bed_edge::BedEdge;
 pub use blocks::Kind;
 pub use clearance::{
     CLEARANCE_ERROR, Clearance, Object, estimate_clears, purge_drop_clears, tower_clears,

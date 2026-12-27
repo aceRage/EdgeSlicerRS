@@ -73,6 +73,15 @@ fn sliced(model: &Model, set: &str) -> (String, Vec<String>) {
 }
 
 fn sliced_on(on: On, model: &Model, set: &str) -> (String, Vec<String>) {
+    let (mut said, sliced) = slice_on(on, model, set);
+    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
+    said.extend(sliced.remarks.iter().chain(sliced.notes()).cloned());
+    said.retain(|remark| remark.contains("mixed"));
+    (String::from_utf8(gcode.text).unwrap(), said)
+}
+
+/// What is said before the slice, and the slice.
+fn slice_on(on: On, model: &Model, set: &str) -> (Vec<String>, edge_engine::Sliced) {
     let profiles =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
     let [vendor, machine, process, filament] = on;
@@ -90,12 +99,8 @@ fn sliced_on(on: On, model: &Model, set: &str) -> (String, Vec<String>) {
         ..Overrides::default()
     };
     let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
-    let mut said = job.remarks.clone();
-    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
-    let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
-    said.extend(sliced.remarks.iter().chain(sliced.notes()).cloned());
-    said.retain(|remark| remark.contains("mixed"));
-    (String::from_utf8(gcode.text).unwrap(), said)
+    let said = job.remarks.clone();
+    (said, edge_engine::slice(job, &Unwatched).unwrap())
 }
 
 /// The filaments of the lines of each object, layer by layer.
@@ -731,6 +736,34 @@ fn a_part_in_a_gradient_of_several_is_laid_in_thinner_layers() {
     assert!(laid.iter().any(|own| own.len() == 2), "{laid:?}");
 }
 
+/// In a height range the gradient goes from the first of its layers to the
+/// last (PrintObjectSlice.cpp `gradient_t_for_row`), also where none of them
+/// is split: here it went by the whole object's height, so that a range in
+/// its middle never came to filament 3.
+#[test]
+fn a_gradient_in_a_height_range_goes_from_its_first_layer_to_its_last() {
+    let mut model = blocks(&[15.0], "1,2,1,1,50,0,sm3,rs1:0:0.2_2:0.4:0.6_3:0.8:1");
+    let block = ids(&model)[0];
+    let range = edge_engine::LayerRange {
+        min_z: 3.75,
+        max_z: 9.0,
+        settings: vec![("extruder".into(), "4".into())],
+    };
+    model
+        .set_height_ranges(Some(&BED), block, vec![range])
+        .unwrap();
+    let (gcode, _) = sliced(&model, "{}");
+    let laid: String = (steps(&gcode).iter())
+        .map(|own| {
+            assert_eq!(own.len(), 1, "{own:?}");
+            own[0].0.to_string()
+        })
+        .collect();
+    let laid = laid.trim_start_matches('1');
+    // As the reference has it on a U1.
+    assert_eq!(laid.trim_end_matches('1'), "21222222222323333333");
+}
+
 /// The plastic after each `;TYPE:` of a file, in mm of filament.
 fn plastic(gcode: &str) -> std::collections::BTreeMap<String, f64> {
     let mut all = std::collections::BTreeMap::new();
@@ -1221,4 +1254,34 @@ fn an_order_set_for_later_layers_is_kept_beside_thinner_ones() {
             );
         }
     }
+}
+
+/// Said of the object that has both, once, and not where the mix is laid in
+/// whole layers.
+#[test]
+fn a_mix_in_thinner_layers_is_told_of_where_the_heights_vary() {
+    let mut model = blocks(&[2.0, 2.0], "1,2,1,50");
+    let own = ids(&model);
+    model.set_filament(None, own[0], 4).unwrap();
+    let told = |model: &Model, set: &str| {
+        slice_on(U1, model, set)
+            .1
+            .warnings
+            .iter()
+            .map(ToString::to_string)
+            .filter(|said| said.contains("variable layer height"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&model, WHOLE_PARTS), Vec::<String>::new());
+    let heights = [
+        0.0, 0.25, 0.25, 0.25, 0.25, 0.2, 1.0, 0.2, 1.0, 0.1, 2.0, 0.1,
+    ];
+    for id in own {
+        model
+            .set_layer_height_profile(None, id, Some(heights.to_vec()))
+            .unwrap();
+    }
+    assert_eq!(told(&model, "{}"), Vec::<String>::new());
+    let said = told(&model, WHOLE_PARTS);
+    assert_eq!(said.len(), 1, "{said:?}");
 }

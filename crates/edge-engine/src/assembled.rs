@@ -26,6 +26,10 @@ impl ModelObject {
     }
 }
 
+/// What stands at least this high over the bed floats (AutoDrop.hpp
+/// `AUTO_DROP_FLOATING_Z`).
+const FLOATING: f64 = 0.05;
+
 impl Model {
     /// Sets "Auto-Drop" of objects (Selection.cpp `set_auto_drop`): with it
     /// on again, what hangs over the bed comes down as after a move; what
@@ -54,6 +58,38 @@ impl Model {
             }
         }
         Ok(())
+    }
+
+    /// Whether splitting an object into objects would bring a piece of it
+    /// down that stood in the air (AutoDrop.cpp
+    /// `split_needs_auto_drop_question`): a person is asked first.
+    pub fn split_drops(&self, bed: Option<&Bed>, object: u64) -> bool {
+        let floats = |model: &Self, copy: u64| {
+            (model.in_scene(bed, copy).and_then(|(_, reach)| reach))
+                .is_some_and(|[low, _]| low[2] >= FLOATING)
+        };
+        let Ok(at) = self.object_at(object) else {
+            return false;
+        };
+        let mut whole = self.clone();
+        self.objects[at].auto_drop()
+            && (whole.split_in_place(bed, object))
+                .is_ok_and(|(made, _)| made.iter().any(|copy| floats(&whole, *copy)))
+    }
+
+    /// [`Model::split_to_objects`] with "Auto-Drop" off for the pieces, so
+    /// that each stays at its height ("Disable Auto-Drop to preserve Z
+    /// positioning?", Plater.cpp `split_object`).
+    pub fn split_in_place(
+        &mut self,
+        bed: Option<&Bed>,
+        object: u64,
+    ) -> Result<(Vec<u64>, bool), Failure> {
+        let mut split = self.clone();
+        split.set_auto_drop(bed, &[object], false)?;
+        let made = split.split_to_objects(bed, object)?;
+        *self = split;
+        Ok(made)
     }
 
     /// Stands a copy just where a tool put it on purpose: into the bed, or

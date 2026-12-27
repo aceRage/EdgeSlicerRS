@@ -33,6 +33,11 @@ pub enum Refusal {
     Flavor(String),
     /// The flow ratio of a filament, from 1, that would lay nothing.
     FlowRatio(usize),
+    /// The filament, from 1, that a printer whose tools print on any of its
+    /// heads has no tool for, and how many tools it has.
+    NoTool { filament: usize, tools: usize },
+    /// Heads of several nozzle sizes on such a printer.
+    ToolsOnUnlikeHeads,
     /// A prime tower where the filament is counted through, not from move
     /// to move.
     AbsoluteTower,
@@ -124,6 +129,18 @@ impl Refusal {
             Self::FlowRatio(filament) => filled(
                 "The flow ratio of filament %1% must be greater than 0.",
                 &[&filament.to_string()],
+            ),
+            Self::NoTool { filament, tools } => filled(
+                "Filament %1% has no tool on this printer: its profile has %2% tools (T0 to T%3%). \
+                 Print with at most %2% filaments.",
+                &[filament, tools, &(tools - 1)]
+                    .map(ToString::to_string)
+                    .each_ref()
+                    .map(String::as_str),
+            ),
+            Self::ToolsOnUnlikeHeads => tr(
+                "Tools T4 and up can print on any head, so this printer profile needs the same nozzle size on every head. \
+                 Set all heads to one size, or use the printer profile without multiACE.",
             ),
             Self::AbsoluteTower => tr(
                 "The Wipe Tower is currently only supported with the relative extruder addressing (use_relative_e_distances=1).",
@@ -312,6 +329,47 @@ pub(crate) fn check_flow_ratios(
     match used.into_iter().find(nothing) {
         Some(filament) => Err(Refusal::FlowRatio(names.of(filament)).into()),
         None => Ok(()),
+    }
+}
+
+/// How many tools a printer has whose tools print on any of its heads; none
+/// where each head is one tool (PrintConfig.cpp `virtual_tool_count`).
+fn tools_on_any_head(settings: &Settings) -> Result<Option<usize>, Failure> {
+    let count = |key: &str| {
+        settings.unnoted(key).map_or(0, |value| match value {
+            Value::One(_) => 1,
+            Value::Many(all) => all.len(),
+        })
+    };
+    let (heads, tools) = (count("nozzle_diameter"), count("physical_extruder_map"));
+    if heads < 2 || tools <= heads || settings.flag("single_extruder_multi_material")? == Some(true)
+    {
+        return Ok(None);
+    }
+    Ok(Some(tools))
+}
+
+/// Refuses a filament among `used` (from 1) that such a printer has no tool
+/// for, and heads of several sizes on it: it picks the head itself, and the
+/// lines are made for one size.
+pub(crate) fn check_tools(
+    settings: &Settings,
+    used: impl IntoIterator<Item = usize>,
+    names: crate::Names<'_>,
+) -> Result<(), Failure> {
+    let Some(tools) = tools_on_any_head(settings)? else {
+        return Ok(());
+    };
+    if let Some(filament) = used.into_iter().find(|filament| *filament > tools) {
+        let filament = names.of(filament);
+        return Err(Refusal::NoTool { filament, tools }.into());
+    }
+    let sizes = settings.floats("nozzle_diameter")?.unwrap_or_default();
+    let mut sizes = sizes.into_iter().flatten();
+    let first = sizes.next().unwrap_or(0.0);
+    match sizes.any(|size| (size - first).abs() > EPSILON) {
+        true => Err(Refusal::ToolsOnUnlikeHeads.into()),
+        false => Ok(()),
     }
 }
 
@@ -577,4 +635,37 @@ pub(crate) fn check_object(
         why,
     )
     .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tools that print on any head: as many filaments as tools, and one
+    /// size of nozzle.
+    #[test]
+    fn a_printer_that_picks_the_head_itself_has_so_many_tools_and_one_size() {
+        let checked = |sizes: &str, map: &str, shared: &str, used: &[usize]| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"nozzle_diameter": [{sizes}], "physical_extruder_map": [{map}],
+                    "single_extruder_multi_material": "{shared}"}}"#
+            ))
+            .unwrap();
+            let names = crate::Names::default();
+            check_tools(&settings, used.iter().copied(), names).map_err(|why| why.to_string())
+        };
+        let (alike, unlike) = (r#""0.4", "0.4""#, r#""0.4", "0.6""#);
+        let four = r#""0", "1", "0", "1""#;
+        assert_eq!(checked(alike, four, "0", &[1, 4]), Ok(()));
+        assert_eq!(
+            checked(alike, four, "0", &[1, 5]).unwrap_err(),
+            "Filament 5 has no tool on this printer: its profile has 4 tools (T0 to T3). \
+             Print with at most 4 filaments."
+        );
+        let refused = checked(unlike, four, "0", &[1]).unwrap_err();
+        assert!(refused.starts_with("Tools T4 and up can print on any head"));
+        // A tool of its own for each head, or one nozzle for them all.
+        assert_eq!(checked(unlike, r#""0", "1""#, "0", &[1, 5]), Ok(()));
+        assert_eq!(checked(unlike, four, "1", &[1, 5]), Ok(()));
+    }
 }

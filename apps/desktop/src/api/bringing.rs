@@ -52,6 +52,9 @@ enum Next {
     /// "Load these files as a single object with multiple parts?"
     One,
     Large(usize, usize),
+    /// G-code in a project that is not the vendors', to be told of
+    /// ([`Session::code_of_its_own`]).
+    Code,
     Nothing,
 }
 
@@ -78,6 +81,8 @@ pub(super) struct Brought {
     empty: Vec<usize>,
     /// What does not fit together in the files ([`step::notice`]).
     pub(super) notice: Option<Value>,
+    /// What to tell of a project's own G-code.
+    code: Option<Value>,
     /// The files that could not be read, and why.
     failed: Vec<String>,
     /// How many filaments there are where they are brought to.
@@ -145,6 +150,7 @@ impl Brought {
             next: Next::Empty(0),
             empty: Vec::new(),
             notice: None,
+            code: None,
             failed: Vec::new(),
             filaments: 1,
             last: false,
@@ -291,6 +297,7 @@ impl Brought {
                     }
                     self.next = Next::Large(file, at + 1);
                 }
+                Next::Code => return self.code.clone(),
                 Next::Nothing => return None,
             }
         }
@@ -299,7 +306,7 @@ impl Brought {
     /// Puts an answer to what was asked last; to a choice, that the second
     /// was picked.
     fn answer(&mut self, yes: bool) {
-        self.changed |= yes;
+        self.changed |= yes && self.next != Next::Code;
         self.next = match self.next {
             Next::Settings => {
                 self.settle_settings(yes);
@@ -339,7 +346,7 @@ impl Brought {
                 }
                 Next::Large(file, at + 1)
             }
-            Next::Nothing => Next::Nothing,
+            Next::Code | Next::Nothing => Next::Nothing,
         };
     }
 
@@ -432,7 +439,11 @@ impl Session {
                 }
             }
             if project {
-                brought.next = Next::Nothing;
+                brought.code = self.code_of_its_own(&model);
+                brought.next = match brought.code {
+                    Some(_) => Next::Code,
+                    None => Next::Nothing,
+                };
             }
             brought.empty.push(empty);
             brought.files.push(model);

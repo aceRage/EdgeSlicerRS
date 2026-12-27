@@ -238,31 +238,12 @@ pub(crate) fn order(
             }
         }
         let (min_y, max_y) = deep(&grown);
-        // Any triangle with a corner above the rods counts whole.
-        let mut above: Option<(f64, f64)> = None;
-        for triangle in &copy.mesh.triangles {
-            let corners = triangle.map(|v| copy.mesh.vertices[v as usize]);
-            if (corners.iter()).all(|c| copy.lift + f64::from(c[2]) <= rod) {
-                continue;
-            }
-            for corner in corners {
-                let y = f64::from(corner[1]);
-                above = Some(above.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))));
-            }
-        }
-        // Its tower is never taller, but may stand in front of or behind it.
-        if let (Some((lo, hi)), Some(tower)) = (&mut above, tower) {
-            for corner in &tower.points {
-                *lo = lo.min(unscaled(corner.y));
-                *hi = hi.max(unscaled(corner.y));
-            }
-        }
         infos.push(Info {
             grown,
             min_y,
             max_y,
             height: heights[at],
-            above_rod: above.map(|(lo, hi)| (scaled(lo), scaled(hi))),
+            above_rod: above(copy, tower, rod).map(|(lo, hi)| (scaled(lo), scaled(hi))),
         });
     }
 
@@ -280,6 +261,74 @@ pub(crate) fn order(
     } else {
         Err(said.join("\n").into())
     }
+}
+
+/// The copies, by their places in `copies`, that reach above the rods and
+/// stand within the gantry's depth of one printed after them, on a printer
+/// whose gantry spans the bed at that height (Print.cpp
+/// `sequential_print_clearance_valid`, its `rod_warning`): Bambu Studio
+/// refuses such a plate. A warning, which changes nothing.
+pub(crate) fn beside_the_gantry(
+    settings: &Settings,
+    copies: &[Copy<'_>],
+    towers: &[Option<Polygon>],
+    order: &[usize],
+) -> Result<Vec<usize>, Failure> {
+    if settings.text("printer_structure") != Some("i3") {
+        return Ok(Vec::new());
+    }
+    let rod = Heights::of(settings)?.rod;
+    let reach = settings
+        .float("extruder_clearance_dist_to_rod")?
+        .unwrap_or(40.0);
+    // The same slack the clearance itself is judged with.
+    let slack = 0.1;
+    let mut close = Vec::new();
+    for (at, &copy) in order.iter().enumerate() {
+        let Some((low, high)) = above(
+            &copies[copy],
+            towers.get(copy).and_then(Option::as_ref),
+            rod,
+        ) else {
+            continue;
+        };
+        let (low, high) = (low + slack - reach, high - slack + reach);
+        let near = order[at + 1..].iter().any(|&later| {
+            let (from, to) = (copies[later].placed().points.iter())
+                .map(|point| unscaled(point.y))
+                .fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+            high.min(to) - low.max(from) > 0.0
+        });
+        if near {
+            close.push(copy);
+        }
+    }
+    Ok(close)
+}
+
+/// From the front to the back of the bed, in mm, what of a copy and its
+/// prime tower reaches above `rod` mm; none where nothing does.
+fn above(copy: &Copy<'_>, tower: Option<&Polygon>, rod: f64) -> Option<(f64, f64)> {
+    // Any triangle with a corner above the rods counts whole.
+    let mut above: Option<(f64, f64)> = None;
+    for triangle in &copy.mesh.triangles {
+        let corners = triangle.map(|v| copy.mesh.vertices[v as usize]);
+        if (corners.iter()).all(|c| copy.lift + f64::from(c[2]) <= rod) {
+            continue;
+        }
+        for corner in corners {
+            let y = f64::from(corner[1]);
+            above = Some(above.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))));
+        }
+    }
+    // Its tower is never taller, but may stand in front of or behind it.
+    if let (Some((lo, hi)), Some(tower)) = (&mut above, tower) {
+        for corner in &tower.points {
+            *lo = lo.min(unscaled(corner.y));
+            *hi = hi.max(unscaled(corner.y));
+        }
+    }
+    above
 }
 
 /// How high what is printed may stand beside the head, in mm.
@@ -535,6 +584,35 @@ mod tests {
             said(&[("A", block(40.0, 40.0, 20.0, 10.0))], &u1(corner)),
             Err("A is too close to exclusion area, there may be collisions when printing.".into())
         );
+    }
+
+    #[test]
+    fn a_tall_copy_near_the_gantry_of_a_later_one_is_told_of() {
+        // An A1's rod: 27 mm up, its far edge 56.5 mm behind the nozzle.
+        let near = |y: f32, height: f32, structure: &str| {
+            let meshes = [
+                block(100.0, 50.0, 20.0, height),
+                block(100.0, y, 20.0, 10.0),
+            ];
+            let copies: Vec<Copy<'_>> = (["Tall", "Low"].iter().zip(&meshes))
+                .map(|(name, mesh)| Copy {
+                    name,
+                    mesh,
+                    lift: 0.0,
+                    grown: (1.0, [0.0; 2]),
+                })
+                .collect();
+            let settings = u1(&format!(
+                r#", "printer_structure": "{structure}", "extruder_clearance_dist_to_rod": "56.5""#
+            ));
+            beside_the_gantry(&settings, &copies, &[], &[0, 1]).unwrap()
+        };
+        // The tall one ends at 70 mm, so its rod reaches to 126.4.
+        assert_eq!(near(126.0, 40.0, "i3"), [0]);
+        assert!(near(127.0, 40.0, "i3").is_empty());
+        // Under the rod, and on a printer whose rods are elsewhere.
+        assert!(near(126.0, 20.0, "i3").is_empty());
+        assert!(near(126.0, 40.0, "corexy").is_empty());
     }
 
     #[test]

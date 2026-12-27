@@ -618,8 +618,12 @@ Working:
   printer's own limits, and a jerk of 1; filaments of different diameters on
   a prime tower; two walls on organic trees with a filled pattern; crossing
   infill of more than three lines; "Precise wall" with an order of walls it
-  does not work with; a filament harder than the nozzle; a support
-  interface temperature outside the range of its filament; and lines of
+  does not work with; a filament harder than the nozzle; a filament that
+  holds badly, or too well, on the smooth or the graphic effect plate
+  (FilamentHotBedNozzleRules.cpp); a Type 1 tower on a printer whose G-code
+  never asks for the flush (GCode/RequiredPlaceholders.cpp); by object, on a
+  printer with its gantry across the bed, a tall object close to one printed
+  after it; a support interface temperature outside the range of its filament; and lines of
   custom G-code that read as the slicer's own tags (`reserved.rs`). Once the
   file is written, filaments that soften at the hottest the bed is told to
   be (`Gcode::warnings`); the app has this among its notes, since it is so
@@ -1203,7 +1207,10 @@ Working:
     that ear's size; `painted` at the ears alone. They give way to all
     other support, a brim stops at their feet, and what a foot reaches that
     is not to be under it, another object, the bed's edge or the prime
-    tower, is said (`beside::brim_fins_reach`).
+    tower, is said (`beside::brim_fins_reach`). What touches is laid as one
+    piece, where the reference lists each web and wedge by itself and pulls
+    back on the way from one to the other: 116 pull-backs here on a plate
+    that has 151 there, with the same plastic.
   - Side stabilizers (`stabilizer_supports` and `stabilizer_*`, the plate's
     or an object's; `edge-support`'s `stabilizers`, Stabilizers.cpp): what
     keeps a tall, thin part from swaying while it is printed. Rings of thin
@@ -1326,7 +1333,8 @@ Working:
   the filament whose turn it is: by ratio, by a pattern (also wall by
   wall; which filament a layer starts with is then worked out, not the
   outermost wall's as in the reference, and noted), by height, or as a
-  gradient over the object's height. Adding or
+  gradient over the object's height (one of several filaments, or in thinner
+  layers, over the layers that are in it). Adding or
   deleting a filament moves the rows and what prints in them. "Color Mixing
   Match" (`mixed/matching.rs`, ColorSolver.cpp) finds the mix of two or three
   that comes nearest to a colour. With
@@ -1389,7 +1397,8 @@ Working:
   without the gap before it, so that a long line drifts off); a hole's wall
   faces the axis of a picture wrapped round the part, and is bare; over a raft
   the picture stays where it is on the part; each part has the picture its own
-  way, not as the first in the same mix; a top that is not in the picture is
+  way, not as the first in the same mix (parts that touch are walled and filled
+  as one, as there); a top that is not in the picture is
   in the part's filament, not in whichever has the turn; and scaled parts are
   measured as they are printed. A part that is painted in bits under its
   picture is walled and filled as one. The desktop app puts a picture or a
@@ -1439,6 +1448,10 @@ Working:
   is, not by the plate's `layer_height`, as the reference does (since
   2026-12-26: a height range of 0.28 mm layers had 44 % more tree support
   than there, one of 0.12 mm a third less).
+  So does what is measured in lines, as the shells under and over a slope,
+  the reach of top and bottom surfaces and internal bridges
+  (`LayerRegion::flow`; since 2026-12-26: under a height range of 0.12 mm
+  layers with more walls the solid ring was 1 to 4 % too narrow).
   Objects of different layer heights share one prime tower of the
   reference's Type 2 (`edge-tower` `ladder.rs`, from
   MixedLayeringTower.cpp): it follows the finest object, and a layer that
@@ -2413,6 +2426,16 @@ Known gap: typed settings (values are text until a stage needs them).
   2 sliced by both). Not as the reference: a part whose first layer stands on
   the brim of a Bambu tower of plain rectangles is refused too, which it lets
   through, and plates with a variable layer height are checked.
+- Arranging and filling a bed that is no box (round, six corners, corners cut
+  off; `crates/edge-arrange/src/ground.rs`, for Arrange.cpp `call_with_bed`
+  and FillBedPack.cpp): every part is kept inside the bed's own edge as it is
+  placed, from the middle out. **Not as the reference**, which packs in the
+  corner of the box round the bed and moves the pile to the middle: of 80
+  blocks of 20 mm a round bed of 200 mm takes 45 here and 36 there (37 and 30
+  with a skirt), of 20 printed by object 4 and 1, and beside a prime tower it
+  leaves parts up to 3.4 mm off the bed. The tower itself is pulled onto such
+  a bed (PartPlate.cpp `fit_prime_tower_onto_bed`) with room for its skirt,
+  and clear of the parts, which the reference does not see to.
 - Arranging a project's plate before slicing it
   (`crates/edge-engine/src/arrange_to_slice.rs`, for Snapmaker_Orca.cpp
   l.5327 and l.5784): `--arrange 1` sets out the plate that is sliced, locked
@@ -2459,7 +2482,8 @@ Known gap: typed settings (values are text until a stage needs them).
   first layer where the `skirt_start_angle` of the object it goes round
   says (of several, or of all, the first on the plate), and up to the
   top of the print as a wall against draughts with `draft_shield` (at
-  `support_speed` above the first layer where `skirt_speed` is 0); and a
+  `support_speed` above the first layer where `skirt_speed` is 0, an
+  object's own skirt at the object's); and a
   brim round
   each part, in its holes or both, of the width asked for or, with
   `brim_type` `auto_brim` (the default), round the outside as wide as the
@@ -2947,6 +2971,7 @@ Known gap: typed settings (values are text until a stage needs them).
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor
+    into stabilizers, fins and fin walls that stand without supports, nor
     into a support's slabs and dense layers planned for one of two nozzle
     sizes, nor into the body on a layer where it is woven into the dense layers, nor
     into the supports of an object with `support_filament_matching`.

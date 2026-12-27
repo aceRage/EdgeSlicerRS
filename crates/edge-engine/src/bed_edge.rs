@@ -27,12 +27,7 @@ impl Edge {
     /// From `printable_area`; none for a box, or where the settings do not
     /// say how large the bed is.
     pub fn in_settings(settings: &Settings) -> Option<Self> {
-        let corners = (settings.texts("printable_area")?.iter())
-            .map(|corner| {
-                let (x, y) = corner.split_once('x')?;
-                Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
-            })
-            .collect::<Option<Vec<[f64; 2]>>>()?;
+        let corners = corners(settings)?;
         let round_them = convex_hull(corners.iter().map(|at| Point2::from_mm(at[0], at[1])));
         let hull: Vec<[f64; 2]> = (round_them.points.iter())
             .map(|corner| [unscaled(corner.x), unscaled(corner.y)])
@@ -107,6 +102,16 @@ impl Edge {
              was written"
         ))
     }
+}
+
+/// The corners of `printable_area`, as given.
+pub(crate) fn corners(settings: &Settings) -> Option<Vec<[f64; 2]>> {
+    (settings.texts("printable_area")?.iter())
+        .map(|corner| {
+            let (x, y) = corner.split_once('x')?;
+            Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
+        })
+        .collect()
 }
 
 /// The sides of a closed outline, each with the corner it starts at.

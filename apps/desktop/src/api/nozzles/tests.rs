@@ -1304,3 +1304,35 @@ fn a_single_nozzles_flow_is_chosen() {
     select(&session, id, h2s);
     assert_eq!(flow()["flow"], "High Flow");
 }
+
+/// On a High Flow nozzle a filament prints with its values for that flow:
+/// they are the ones shown, and what is set over them is told by them.
+#[test]
+fn a_filaments_values_are_those_of_the_flow_it_prints_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = new_project(&session);
+    select(&session, id, U1);
+    let presets = json!({ "project": id, "filaments": ["Snapmaker ASA @U1 0.4 nozzle", "Snapmaker ASA @U1 0.4 nozzle"] });
+    ask(&session, "project_set", presets);
+    let shown = |filament: usize| {
+        let asked = json!({ "project": id, "kind": "filament", "filament": filament });
+        let answer = ask(&session, "settings", asked);
+        let heat = answer["values"]["nozzle_temperature"].clone();
+        (heat, answer["reads"].clone(), answer["changed"].clone())
+    };
+    let standard = (json!("270"), Value::Null, json!(0));
+    assert_eq!(shown(1), standard);
+    set(&session, id, 1, "0.4", "High Flow");
+    let high = (json!("280"), json!("High flow"), json!(0));
+    assert_eq!([shown(1), shown(2)], [high.clone(), standard]);
+    let to = |value: Value| {
+        json!({ "project": id, "kind": "filament", "filament": 1,
+                "key": "nozzle_temperature", "value": value })
+    };
+    ask(&session, "settings_set", to(json!(275)));
+    assert_eq!(shown(1).0, "280", "the preset's own");
+    assert_eq!(shown(1).2, 1);
+    ask(&session, "settings_set", to(Value::Null));
+    assert_eq!(shown(1), high);
+}

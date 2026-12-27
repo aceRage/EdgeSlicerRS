@@ -87,7 +87,7 @@ impl Gradient {
             0 => u,
             1 => v,
             // From the middle to the corners of the square.
-            _ => ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / 0.707_106_77,
+            _ => (u - 0.5).mul_add(u - 0.5, (v - 0.5).powi(2)).sqrt() / 0.707_106_77,
         }
         .clamp(0.0, 1.0);
         let [a, b, c] = self.stops;
@@ -96,7 +96,8 @@ impl Gradient {
             true => (a, b, along * 2.0),
             false => (a, b, along),
         };
-        std::array::from_fn(|channel| from[channel] + (to[channel] - from[channel]) * share)
+        // One expression in the reference, and so fused as well.
+        std::array::from_fn(|channel| (to[channel] - from[channel]).mul_add(share, from[channel]))
     }
 }
 
@@ -333,10 +334,13 @@ pub(crate) struct Run {
     pub(crate) filament: usize,
 }
 
-fn apart(a: Rgb, b: Rgb) -> f32 {
-    (0..3)
-        .map(|channel| (a[channel] - b[channel]).powi(2))
-        .sum()
+/// How far apart two colours are, squared. Fused as clang fuses the reference's
+/// `dr * dr + dg * dg + db * db` on a Mac: a grey is as far from a red as from
+/// the blue that mirrors it, and the last digit says which of them it gets,
+/// and with it every one along the line after it.
+pub(crate) fn apart(a: Rgb, b: Rgb) -> f32 {
+    let [red, green, blue]: Rgb = std::array::from_fn(|channel| a[channel] - b[channel]);
+    blue.mul_add(blue, red.mul_add(red, green * green))
 }
 
 /// The least of what is less than `limit`, the first of equals.

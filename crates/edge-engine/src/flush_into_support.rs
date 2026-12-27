@@ -72,6 +72,9 @@ impl Object {
             "support_interface_filament",
             "support_interface_not_for_body",
             "support_filament_matching",
+            "enable_support",
+            "enforce_support_layers",
+            "raft_layers",
         ] {
             let own = (own.iter().find(|(name, _)| name == key)).map(|(_, value)| value.as_str());
             if let Some(value) = own.or_else(|| plate.text(key)) {
@@ -80,7 +83,14 @@ impl Object {
         }
         // Dense layers matched to the walls they hold up take no other
         // colour, nor does the support beside them.
-        let into = settings.flag("flush_into_support")?.unwrap_or(true)
+        // Without supports or a raft what there is are stabilizers, fins or
+        // fin walls, which stay in their own (`has_support_addons`).
+        let some = |key| Ok::<_, ConfigError>(settings.integer(key)?.unwrap_or(0) > 0);
+        let supports = settings.flag("enable_support")? == Some(true)
+            || some("enforce_support_layers")?
+            || some("raft_layers")?;
+        let into = supports
+            && settings.flag("flush_into_support")?.unwrap_or(true)
             && settings.flag("support_filament_matching")? != Some(true)
             && !parts_own;
         let named = |key| -> Result<Option<usize>, ConfigError> {
@@ -573,5 +583,32 @@ mod tests {
         let (all, left) = flushed(&[own], &laid, &changes, &|_| false);
         assert_eq!(all, [taken(Some(0), None)]);
         assert_eq!(left, [50.0, 50.0, 20.0]);
+    }
+
+    /// Stabilizers, fins and fin walls stand without supports, and nothing
+    /// is flushed into them there (`is_support_overriddable`,
+    /// `has_support_addons`).
+    #[test]
+    fn what_stands_without_supports_takes_no_flush() {
+        let read = |process: &str, own: &[(&str, &str)]| {
+            let own: Vec<(String, String)> = (own.iter())
+                .map(|(key, value)| ((*key).into(), (*value).into()))
+                .collect();
+            let made = Object::read(&Settings::from_json(process).unwrap(), &own, false).unwrap();
+            [made.body, made.dense]
+        };
+        let alone = r#"{"stabilizer_supports": "auto"}"#;
+        assert_eq!(read(alone, &[]), [false; 2]);
+        for (key, value) in [
+            ("enable_support", "1"),
+            ("enforce_support_layers", "3"),
+            ("raft_layers", "2"),
+        ] {
+            assert_eq!(read(alone, &[(key, value)]), [true; 2], "{key}");
+        }
+        let on = r#"{"enable_support": "1"}"#;
+        assert_eq!(read(on, &[]), [true; 2]);
+        assert_eq!(read(on, &[("enable_support", "0")]), [false; 2]);
+        assert_eq!(read(on, &[("flush_into_support", "0")]), [false; 2]);
     }
 }

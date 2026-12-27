@@ -8,7 +8,7 @@ use edge_config::{Settings, Value};
 
 use crate::OwnObject;
 use crate::layering::object_settings;
-use crate::warnings::{Motion, Warning};
+use crate::warnings::{Grip, Motion, Warning};
 
 /// The first entry of a setting, as a number is read by the reference's
 /// `values.front()`.
@@ -182,12 +182,40 @@ fn hardness(settings: &Settings) -> Option<f64> {
 /// The entry of filament `filament`, from 1, or the first where the list is
 /// shorter.
 fn entry(settings: &Settings, key: &str, filament: usize) -> Option<f64> {
+    text_of(settings, key, filament)?.parse().ok()
+}
+
+fn text_of<'a>(settings: &'a Settings, key: &str, filament: usize) -> Option<&'a str> {
     let texts = match settings.unnoted(key)? {
         Value::One(text) => std::slice::from_ref(text),
         Value::Many(texts) => texts.as_slice(),
     };
     let at = filament.checked_sub(1)?;
-    texts.get(at).or(texts.first())?.trim().parse().ok()
+    Some(texts.get(at).or(texts.first())?.trim())
+}
+
+/// How the filaments hold on to the smooth or the graphic effect plate,
+/// where that wants a word: `evaluate_graphic_effect_bed_filament_mismatch`
+/// and `evaluate_pei_bed_filament_mismatch_tpu` and `_not_pla` of
+/// FilamentHotBedNozzleRules.cpp, by the lists of
+/// `filament_hot_bed_nozzles.json` (which names no nozzle).
+fn grip(settings: &Settings, used: &[usize]) -> Option<Grip> {
+    let kinds = || {
+        (used.iter())
+            .filter_map(|filament| text_of(settings, "filament_type", *filament))
+            .filter(|kind| !kind.is_empty())
+            .map(str::to_ascii_uppercase)
+    };
+    let pla = |kind: &String| kind.contains("PLA");
+    let tpu = |kind: &String| kind.contains("TPU");
+    match first(settings, "curr_bed_type")? {
+        "Graphic Effect Plate" => kinds()
+            .any(|kind| !pla(&kind) && !tpu(&kind))
+            .then_some(Grip::Slips),
+        "High Temp Plate" if kinds().any(|kind| tpu(&kind)) => Some(Grip::Strong),
+        "High Temp Plate" => kinds().any(|kind| !pla(&kind)).then_some(Grip::Weak),
+        _ => None,
+    }
 }
 
 /// The highest temperature the bed is told to take in a file, in whole
@@ -293,6 +321,14 @@ pub(crate) fn of_plate(
             found.push((0, Warning::Diameters));
         }
     }
+    if tower
+        && first(settings, "wipe_tower_type") == Some("type1")
+        && !first(settings, "change_filament_gcode")
+            .is_some_and(|gcode| gcode.contains("flush_length"))
+    {
+        found.push((0, Warning::FlushNotAskedFor));
+    }
+    found.extend(grip(settings, used).map(|grip| (0, Warning::Plate(grip))));
     found.extend(motion(settings).map(|warning| (0, warning)));
     if on(settings, "precise_outer_wall")
         && matches!(
@@ -314,4 +350,27 @@ pub(crate) fn of_plate(
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_type_1_tower_nothing_is_flushed_into_is_told_of() {
+        let said = |kind: &str, gcode: &str, tower: bool| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"wipe_tower_type": "{kind}", "change_filament_gcode": "{gcode}"}}"#
+            ))
+            .unwrap();
+            let names = crate::Names::default();
+            let said = of_plate(&settings, &[], &[1, 2], tower, names);
+            said == [(0, Warning::FlushNotAskedFor)]
+        };
+        let plain = "T[next_extruder]";
+        assert!(said("type1", plain, true));
+        assert!(!said("type1", "G1 E{flush_length}", true));
+        assert!(!said("type2", plain, true));
+        assert!(!said("type1", plain, false), "no tower");
+    }
 }

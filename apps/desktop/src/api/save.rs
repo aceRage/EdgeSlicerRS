@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use edge_config::Kind;
 use edge_engine::{Changed, Model, Saving};
 use serde_json::{Value, json};
 
@@ -70,6 +71,34 @@ fn changed(choices: &Choices, basis: &Basis) -> Changed {
                     .to_owned()
             })
             .collect(),
+    }
+}
+
+/// Adds what a person's own presets have other than the vendors' presets
+/// they inherit: the reference lists it with what was set by hand, and
+/// takes whatever a project does not list from the vendor's preset when it
+/// opens it.
+fn changed_in_presets(
+    changed: &mut Changed,
+    chosen: &edge_engine::Chosen,
+    filaments: usize,
+    profiles: &Path,
+) {
+    let of = |preset: Option<&(String, edge_config::Settings)>, kind| {
+        preset.map_or_else(Vec::new, |(_, preset)| {
+            edge_engine::changed_from_parent(preset, kind, profiles)
+        })
+    };
+    (changed.process).extend(of(chosen.process.as_ref(), Kind::Process));
+    (changed.printer).extend(of(chosen.machine.as_ref(), Kind::Machine));
+    if chosen.filaments.is_empty() {
+        return;
+    }
+    let count = filaments.max(changed.filaments.len());
+    changed.filaments.resize(count, Vec::new());
+    for (at, keys) in changed.filaments.iter_mut().enumerate() {
+        let preset = chosen.filaments.get(at).or(chosen.filaments.last());
+        keys.extend(of(preset, Kind::Filament));
     }
 }
 
@@ -137,8 +166,24 @@ impl Session {
         // reference has them on every preset it loads (Preset.cpp l.434):
         // a project opened again is sliced by what it says itself.
         let settled = edge_engine::with_flows(&settled, &basis.chosen, &overrides);
+        let mut changed = changed(choices, &basis);
+        let filaments = (settled.texts("filament_colour")).map_or(1, <[String]>::len);
+        let profiles = self.profiles();
+        if let Some(profiles) = &profiles {
+            changed_in_presets(&mut changed, &basis.chosen, filaments, profiles);
+        }
+        let mut settings = edge_engine::project_settings(&settled, &changed);
+        if let Some(profiles) = &profiles {
+            let versions = edge_engine::vendor_versions(&basis.chosen, profiles);
+            if !versions.is_empty() {
+                settings.insert(
+                    "profile_vendor_versions",
+                    edge_config::Value::Many(versions),
+                );
+            }
+        }
         Ok(Saving::Settings {
-            settings: edge_engine::project_settings(&settled, &changed(choices, &basis)),
+            settings,
             presets: false,
         })
     }

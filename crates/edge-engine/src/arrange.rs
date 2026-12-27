@@ -199,6 +199,13 @@ fn skirt_distance(config: &Config<'_>) -> f64 {
     config.number("skirt_distance") + loops * width
 }
 
+/// The same by a print's settings.
+pub(crate) fn skirt_reach(settings: &Settings) -> f64 {
+    skirt_distance(&Config {
+        own: Some(settings),
+    })
+}
+
 /// The extruder's clearance radius printing by object
 /// (PrintConfig.cpp `sequential_clearance_radius`).
 fn clearance_radius(config: &Config<'_>) -> f64 {
@@ -364,8 +371,16 @@ fn tower_ground(
         let most = (end - high - far).max(least);
         config.number_at(key, tower.plate).clamp(least, most)
     };
-    let x = place("wipe_tower_x", 0, left, right);
-    let y = place("wipe_tower_y", 1, front, back);
+    let mut x = place("wipe_tower_x", 0, left, right);
+    let mut y = place("wipe_tower_y", 1, front, back);
+    if let Some(edge) = edge_tower::BedEdge::of(settings) {
+        // Nor in a corner a round bed does not have. (Arranging one plate,
+        // the reference's command line keeps to the box, l.5904.)
+        let [left, front, right, back] = size.bounds((x, y));
+        let [right_by, back_by] =
+            edge.pull_in([left, front, right, back], 1.0 + skirt_distance(config));
+        (x, y) = (x + right_by, y + back_by);
+    }
     if size.turned != 0.0 || size.cone != [0.0; 2] {
         return Ok(Some((size.outline((x, y), 0.0), [x, y])));
     }
@@ -425,6 +440,23 @@ fn common_reach(
             crate::reach::common(own, [bed.min[0], bed.min[1], bed.max[0], bed.max[1]])
         }
         _ => Ok(Common::Whole),
+    }
+}
+
+/// The bed the packer is given: `bounds`, and within them, on a bed that is
+/// no box, its edge, `margin` mm in from it.
+fn ground_of(config: &Config<'_>, bounds: [Coord; 4], margin: f64) -> ea::Ground {
+    let corners = (config.own)
+        .filter(|own| crate::bed_edge::Edge::in_settings(own).is_some())
+        .and_then(crate::bed_edge::corners);
+    match corners {
+        None => bounds.into(),
+        Some(corners) => {
+            let corners: Vec<Point2> = (corners.iter())
+                .map(|at| Point2::from_mm(at[0], at[1]))
+                .collect();
+            ea::Ground::with_edge(bounds, &corners, scaled(margin))
+        }
     }
 }
 
@@ -1091,7 +1123,9 @@ impl Model {
         ea::update_unselected_items_inflation(&mut fixed, &params);
         ea::update_selected_items_axis_align(&mut pieces, &params);
         let within = within_reach(shrunk, &common, &params);
-        ea::arrange(&mut pieces, &fixed, within, &params);
+        let margin = params.bed_shrink_x.max(params.bed_shrink_y);
+        let ground = ground_of(&config, within, margin);
+        ea::arrange(&mut pieces, &fixed, ground, &params);
         if command_line && only.is_some() {
             // `CLI_OBJECT_ARRANGE_FAILED`, in the reference's words, and
             // what it is about.

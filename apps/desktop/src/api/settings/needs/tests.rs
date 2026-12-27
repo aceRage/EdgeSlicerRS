@@ -13,6 +13,7 @@ fn edit<'a>(json: &str, key: &'a str, declined: &'a BTreeSet<Pair>) -> Edit<'a> 
         preset_style: None,
         declined,
         adaptive: false,
+        prints: Vec::new(),
     }
 }
 
@@ -223,6 +224,38 @@ fn what_is_changed_without_a_word() {
     );
 }
 
+/// The finest nozzle the plate prints with holds the layer height, not the
+/// widest limits of the printer; a rack nozzle is named.
+#[test]
+fn a_layer_height_is_held_to_the_nozzles_that_print() {
+    let ask = |json: &str, prints: &[usize]| {
+        let declined = BTreeSet::new();
+        let mut edit = edit(json, "layer_height", &declined);
+        edit.prints = prints.to_vec();
+        settle(edit, &[]).map_err(|question| question.text)
+    };
+    let sizes = r#"{"layer_height": "0.2", "nozzle_diameter": ["0.4", "0.2"],
+        "filament_diameter": ["1.75", "1.75"],
+        "min_layer_height": ["0.08", "0.04"], "max_layer_height": ["0.28", "0.14"]}"#;
+    assert!(ask(sizes, &[1]).is_ok());
+    let said = ask(sizes, &[1, 2]).unwrap_err();
+    assert!(said.contains("(0.14 mm) automatically"), "{said}");
+    let rack = r#"{"layer_height": "0.3", "nozzle_diameter": ["0.4", "0.4"],
+        "filament_diameter": ["1.75", "1.75"], "filament_map": ["2", "2"],
+        "extruder_max_nozzle_count": ["1", "6"],
+        "extruder_rack_nozzle_override": ["", "0.2,0.4"],
+        "filament_rack_nozzle_diameter": ["0", "0.2"],
+        "min_layer_height": ["0.08", "0.08"], "max_layer_height": ["0.32", "0.32"]}"#;
+    assert!(ask(rack, &[1]).is_ok());
+    let said = ask(rack, &[1, 2]).unwrap_err();
+    assert!(
+        said.starts_with(
+            "Layer height is outside what the 0.2 mm rack nozzle of filament 2 can print"
+        ),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_layer_height_is_held_to_the_printers_limits_when_asked() {
     let json = |height: &str| {
@@ -337,6 +370,7 @@ fn subdividing_mixed_layers_brings_its_settings_and_its_notices() {
     let none = BTreeSet::new();
     let both = Edit {
         adaptive: true,
+        prints: Vec::new(),
         ..edit(thin, key, &none)
     };
     assert_eq!(

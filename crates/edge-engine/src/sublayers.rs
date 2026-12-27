@@ -130,6 +130,11 @@ impl Asked {
         self.rows.contains(&number)
     }
 
+    /// Whether mix `number` is laid by the share each filament has of it.
+    pub(crate) fn shared(&self, number: usize) -> bool {
+        self.rows.contains(&number) && !self.in_turn.contains_key(&number)
+    }
+
     fn thinnest(&self, filament: usize) -> f64 {
         (filament.checked_sub(1))
             .and_then(|at| self.thinnest.get(at))
@@ -320,7 +325,7 @@ fn plan_in_turn(
 }
 
 /// The passes of every layer of one mix on one object, none where none of its
-/// layers is thick enough to be split.
+/// layers is thick enough to be split, but for a gradient.
 fn plan(
     asked: &Asked,
     mixed: &Mixed,
@@ -368,7 +373,10 @@ fn plan(
             plan[layer] = Some(passes);
         }
     }
-    let splits = (plan.iter().flatten()).any(|passes| passes.len() > 1);
+    // A gradient goes by what it is laid in here though none of it is split:
+    // it runs from the first of these layers to the last, and not over the
+    // whole object as one that has no plan does (`gradient_t_for_row`).
+    let splits = gradient || (plan.iter().flatten()).any(|passes| passes.len() > 1);
     Ok(splits.then_some(plan))
 }
 

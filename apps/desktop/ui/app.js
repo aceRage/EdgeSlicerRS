@@ -1442,6 +1442,7 @@ function renderStrip(force = false) {
   const seen = JSON.stringify([listing, strip, [...state.kept].map(([id, mine]) => [id, mine.thumbKey])]);
   if (!force && seen === stripSeen) return;
   stripSeen = seen;
+  window.OlderProjects.show(listing);
   $('projects').replaceChildren(...listing.projects.map((tile) => {
     const active = tile.id === listing.active;
     const sliced = tile.plates_with_objects > 0 && tile.plates_sliced >= tile.plates_with_objects;
@@ -1508,10 +1509,13 @@ function drawThumb(canvas, tile) {
   if ((view && view.bed) || !objects.length) {
     const [x0, y1] = at(box[0], box[1]);
     const [x1, y0] = at(box[2], box[3]);
+    const edge = bedOutline(box, view && view.shape, at);
     context.fillStyle = 'rgba(128, 128, 128, 0.16)';
     context.strokeStyle = muted;
     context.lineWidth = 2;
-    context.fillRect(x0, y0, x1 - x0, y1 - y0);
+    context.fill(edge);
+    context.save();
+    context.clip(edge);
     context.beginPath();
     for (const third of [1 / 3, 2 / 3]) {
       context.moveTo(x0 + (x1 - x0) * third, y0); context.lineTo(x0 + (x1 - x0) * third, y1);
@@ -1519,8 +1523,8 @@ function drawThumb(canvas, tile) {
     }
     context.globalAlpha = 0.4;
     context.stroke();
-    context.globalAlpha = 1;
-    context.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    context.restore();
+    context.stroke(edge);
   }
   context.fillStyle = drawn;
   context.strokeStyle = drawn;
@@ -1621,6 +1625,8 @@ async function openProject(path = null) {
   remembered.set('model', file);
   say('');
   if (!listing.already) state.kept.delete(listing.id);
+  // "Keep my printer when opening project files".
+  if (!listing.already && !listing.preview_only) listing = { ...listing, ...await call('kept_printer', { project: listing.id }) };
   // A file opened is looked at: on Device, the window goes to it.
   if (state.tab === 'device') state.tab = 'prepare';
   state.project = null;
@@ -1630,6 +1636,7 @@ async function openProject(path = null) {
     return;
   }
   if (!listing.already) {
+    if (listing.said) say(listing.said);
     await window.ColorPattern.check();
     await FileColours.check();
   }
@@ -2580,6 +2587,8 @@ window.EdgeGL.plateTools.init({
   project: () => state.project,
   settled: () => state.settled,
   plate: (id) => attempt(() => selectPlate(id)),
+  call,
+  say,
 });
 window.EdgeGL.objectList.init({
   el,
@@ -2643,9 +2652,21 @@ function fit(what) {
   draw();
 }
 
-function drawBed(bed, hair, scale) {
+// A bed's outline seen from above: its corners where it is no box, a round
+// one among them.
+function bedOutline([x0, y0, x1, y1], shape, at = (x, y) => [x, y]) {
+  const outline = new Path2D();
+  for (const [x, y] of shape || [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) outline.lineTo(...at(x, y));
+  outline.closePath();
+  return outline;
+}
+
+function drawBed(bed, shape, hair, scale) {
+  const edge = bedOutline(bed, shape);
   context.fillStyle = '#1b1f26';
-  context.fillRect(bed[0], bed[1], bed[2] - bed[0], bed[3] - bed[1]);
+  context.fill(edge);
+  context.save();
+  context.clip(edge);
   for (const [step, colour] of [[10, '#232831'], [50, '#2d333e']]) {
     if (step * scale < 6) continue;
     context.beginPath();
@@ -2655,9 +2676,10 @@ function drawBed(bed, hair, scale) {
     context.lineWidth = hair;
     context.stroke();
   }
+  context.restore();
   context.strokeStyle = '#4a5261';
   context.lineWidth = hair;
-  context.strokeRect(bed[0], bed[1], bed[2] - bed[0], bed[3] - bed[1]);
+  context.stroke(edge);
 }
 
 function draw() {
@@ -2686,7 +2708,9 @@ function draw() {
   context.scale(view.scale, -view.scale);
   const hair = 1 / view.scale;
   const bed = (summary && summary.bed) || (mine.plate && mine.plate.bed);
-  if (bed) drawBed(bed, hair, view.scale);
+  // The plate's own shape, where the slice is of the same bed.
+  const shape = mine.plate && String(mine.plate.bed) === String(bed) ? mine.plate.shape : null;
+  if (bed) drawBed(bed, shape, hair, view.scale);
 
   const layer = summary ? mine.shown : null;
   if (layer) {

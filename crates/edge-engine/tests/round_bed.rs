@@ -6,14 +6,17 @@ use edge_engine::{Bed, Chosen, Model, Overrides, Unwatched};
 use edge_mesh::{Mesh, Transform, primitives::cuboid};
 use std::path::Path;
 
+fn preset(kind: Kind, name: &str) -> (String, edge_config::Settings) {
+    let profiles =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
+    let vendor = Vendor::open(&profiles, "FLSun").unwrap();
+    (name.to_owned(), vendor.resolve(kind, name).unwrap())
+}
+
 /// A block 20 mm across about `x` and `y` on a delta printer whose bed is
 /// round, 150 mm from its middle to its edge: what the print is refused
 /// for.
 fn printed_at(x: f64, y: f64) -> Result<(), String> {
-    let profiles =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
-    let vendor = Vendor::open(&profiles, "FLSun").unwrap();
-    let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let chosen = Chosen {
         machine: Some(preset(Kind::Machine, "FLSun V400 0.4 nozzle")),
         process: Some(preset(Kind::Process, "0.20mm Standard @FLSun V400")),

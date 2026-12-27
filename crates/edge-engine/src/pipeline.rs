@@ -407,7 +407,8 @@ pub struct Sliced {
     /// round; empty with one skirt round everything.
     pub(crate) own_skirts: Vec<Vec<ExtrusionLoop>>,
     /// By label, what each copy's object sets in its filament's place
-    /// (`edge_config::object_own`); empty where none sets anything.
+    /// (`edge_config::object_own`), and the speed of its skirt; empty where
+    /// none sets anything.
     pub(crate) objects_own: Vec<Vec<(String, String)>>,
     /// Whether each was cut for the nozzle of its turn, on nozzles of two
     /// sizes.
@@ -1573,6 +1574,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut no_own_towers: Option<&'static str> = None;
     // What they were planned by, to do it again beside supports.
     let mut planned_by = None;
+    let mut by_the_gantry: Vec<(usize, Warning)> = Vec::new();
     let sequence = {
         let copies = as_copies(
             &copies_at,
@@ -1607,8 +1609,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let towers =
             (own_towers.as_ref()).map_or_else(Vec::new, |plan| plan.outlines(copies.len()));
         // One copy is printed the same either way.
-        crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
-            .filter(|order| order.len() > 1)
+        let order =
+            crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
+                .filter(|order| order.len() > 1);
+        if let Some(order) = &order {
+            for copy in crate::sequential::beside_the_gantry(&settings, &copies, &towers, order)? {
+                let object = instance_labels[copies_at[copy]].object;
+                let warning = Warning::BesideTheGantry {
+                    name: copies[copy].name.to_owned(),
+                };
+                if !by_the_gantry.contains(&(object, warning.clone())) {
+                    by_the_gantry.push((object, warning));
+                }
+            }
+        }
+        order
     };
     // Several copies printed object by object have no prime tower of the
     // plate's, and the file's settings say so; those of the copies' own are
@@ -1864,6 +1879,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .filter_map(|item| usize::try_from(item.extruder).ok());
     if !trial {
         let printing = on_plate.used.iter().copied().chain(changed_to);
+        crate::refusal::check_tools(&settings, printing.clone(), names)?;
         crate::refusal::check_flow_ratios(&settings, printing, names)?;
     }
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
@@ -2055,6 +2071,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if not_thinner.is_some() {
         thinner = crate::sublayers::Asked::default();
     }
+    let uneven_mixes = with_uneven_mixes(
+        &settings,
+        &each_with_own(objects.len(), &own, &instance_labels),
+        &own,
+        &bodies,
+        &painted,
+        &thinner,
+    );
     remarks.extend(crate::mixed::notes(
         &settings,
         &mixed,
@@ -4340,12 +4364,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // not as shrunk against elephant foot (PrintObjectSlice.cpp gives
         // their `lslices` back): the layer above the shrunk ones would have a
         // solid ring over what they lost.
+        let on_bed = |index: usize| index == 0 && raft.is_none();
         let by_object = !interfaces && (used.len() > 1 || !fuzzy_objects.is_empty());
         let mates_of: Vec<Vec<usize>> = (0..used.len()).map(mates).collect();
         let mut walled = Vec::new();
         if by_object {
-            let own_around: Vec<Option<edge_infill::WallsAround>> = (stages.iter())
-                .map(|own| own.infill.walls_around(layer_height))
+            let own_around: Vec<Vec<Option<edge_infill::WallsAround>>> = (stages.iter())
+                .map(|own| {
+                    (0..layers.len())
+                        .map(|index| {
+                            (own.infill).walls_around(heights.height_of(index), on_bed(index))
+                        })
+                        .collect()
+                })
                 .collect::<Result<_, _>>()?;
             let apart = regions_ref.are_apart();
             // Kept apart, each has its shares to itself on every other layer.
@@ -4365,12 +4396,18 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slots: Vec<usize> = (0..used.len())
                     .filter(|slot| middles.len() < 2 || regions_ref.holds(keys[*slot], object))
                     .collect();
-                let deepest = (slots.iter())
-                    .filter_map(|slot| own_around[*slot])
-                    .reduce(|a, b| edge_infill::WallsAround {
-                        depth: a.depth.max(b.depth),
-                        spacing: a.spacing.min(b.spacing),
-                    });
+                // Each layer's by its own height, as walls lie closer in a
+                // thicker one.
+                let deepest: Option<Vec<edge_infill::WallsAround>> = (0..layers.len())
+                    .map(|index| {
+                        (slots.iter())
+                            .filter_map(|slot| own_around[*slot][index])
+                            .reduce(|a, b| edge_infill::WallsAround {
+                                depth: a.depth.max(b.depth),
+                                spacing: a.spacing.min(b.spacing),
+                            })
+                    })
+                    .collect();
                 let fuzzy = (fuzzy_objects.iter())
                     .any(|of| of.is_none() || of.as_ref() == places.get(at) || places.len() < 2);
                 let Some(deepest) = deepest.filter(|_| slots.len() > 1 || fuzzy) else {
@@ -4401,10 +4438,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         _ => slots.iter().any(|slot| mates.contains(slot)),
                     })
                 })
-                .map(|(_, walls, islands)| edge_infill::Walled {
-                    walls: *walls,
-                    islands,
-                })
+                .map(|(_, walls, islands)| edge_infill::Walled { walls, islands })
                 .collect();
             edge_infill::inside_walls(inside_by, layers.len(), &round)
         };
@@ -4444,15 +4478,29 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             })
             .collect::<Result<_, _>>()?;
-        let anchoring_of: Vec<edge_infill::Anchoring> = (stages.iter())
+        // Lines lie further apart in a thin layer than in a thick one, so
+        // what is measured in them is measured layer by layer.
+        let spacings_of: Vec<Vec<edge_infill::Spacings>> = (stages.iter())
             .map(|own| {
-                let mut anchoring = own.infill.anchoring(layer_height)?;
-                // Nothing small is made solid in a vase
-                // (`process_external_surfaces`, `spiral_mode`).
-                if vase {
-                    anchoring.minimum_sparse_area = 0.0;
-                }
-                Ok(anchoring)
+                (0..layers.len())
+                    .map(|index| (own.infill).spacings(heights.height_of(index), on_bed(index)))
+                    .collect()
+            })
+            .collect::<Result<_, _>>()?;
+        let anchoring_of: Vec<Vec<edge_infill::Anchoring>> = (stages.iter())
+            .map(|own| {
+                (0..layers.len())
+                    .map(|index| {
+                        let mut anchoring =
+                            (own.infill).anchoring(heights.height_of(index), on_bed(index))?;
+                        // Nothing small is made solid in a vase
+                        // (`process_external_surfaces`, `spiral_mode`).
+                        if vase {
+                            anchoring.minimum_sparse_area = 0.0;
+                        }
+                        Ok(anchoring)
+                    })
+                    .collect()
             })
             .collect::<Result<_, Failure>>()?;
         // The faces of all regions of an object make the shells of each,
@@ -4466,7 +4514,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let slices: Vec<&[ExPolygon]> =
                     (0..layers.len()).map(|index| share(slot, index)).collect();
                 let over_support = over_support_of[slot].as_ref();
-                edge_infill::shell_faces(&slices, &outlines, &shells_of[slot], over_support)
+                edge_infill::shell_faces(
+                    &slices,
+                    &outlines,
+                    &shells_of[slot],
+                    over_support,
+                    &spacings_of[slot],
+                )
             })
             .collect::<Result<_, edge_clip::ClipError>>()?;
         // Filament by filament side by side, each over its layers.
@@ -4512,6 +4566,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     over_support.as_ref(),
                     &beside,
                     (middles.len() > 1).then_some(&|at| owner_of(&middles, at)),
+                    &spacings_of[filament],
                 )
                 .map_err(|e| e.to_string())?;
                 // A vase is solid only in its bottom layers, the last of
@@ -4911,7 +4966,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .collect();
         // Each region by its own settings, and by the nozzle it prints from.
         let over_infill = (stages.iter())
-            .map(|stage| stage.infill.over_infill(layer_height))
+            .zip(&spacings_of)
+            .map(|(stage, spacings)| {
+                let mut over = stage.infill.over_infill(layer_height)?;
+                over.spacings = spacings.iter().map(|own| own.solid).collect();
+                Ok::<_, edge_extrusion::FlowError>(over)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         // How templates turn each region's fill from layer to layer. Objects
         // of different heights are not sliced together where a template goes
@@ -6853,6 +6913,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     if !trial {
         crate::refusal::check_extrusion_reset(&settings, tower_on, print.bambu)?;
     }
+    warnings.extend(by_the_gantry);
     warnings.extend(crate::plate_warnings::of_plate(
         &settings,
         &each_with_own(objects.len(), &own, &instance_labels),
@@ -6860,6 +6921,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tower_on,
         names,
     ));
+    warnings.extend(uneven_mixes);
     warnings.extend(interface.warnings.into_iter().map(|warning| (0, warning)));
     warnings.extend(
         (crate::reserved::warnings(&settings, print.bambu).into_iter()).map(|warning| (0, warning)),
@@ -7012,7 +7074,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             Ok(obstacles)
         };
-        if let Some(moved) = edge_tower::relocate(&settings, &tower_settings, &ground, obstacles)? {
+        if let Some(moved) = edge_tower::relocate(
+            &settings,
+            &tower_settings,
+            &ground,
+            crate::model::arrange::skirt_reach(&settings),
+            obstacles,
+        )? {
             tower_moved = Some(format!(
                 "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
                  moved to {:.3} x {:.3}{}, {}",
@@ -7027,6 +7095,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 },
                 if scrape_reach > 0.0 {
                     "with room for the nozzle to scrape on its side"
+                } else if edge_tower::BedEdge::of(&settings).is_some() {
+                    "with room for the skirt on a bed that is no box"
                 } else {
                     "as the reference moves it"
                 }
@@ -10647,14 +10717,20 @@ fn brim_flows(
     })
 }
 
+/// What a skirt or a brim is laid at where the plate sets no speed for it,
+/// an object's own at the object's (GCode.cpp `generate_skirt`, after
+/// `m_config.apply(print_object.config())`).
+const SKIRT_SPEED: &str = "support_speed";
+
 /// By label as [`brim_flows`] has them, what each copy's object sets in the
-/// place of its filament's settings; empty where none does.
+/// place of its filament's settings, and how fast its own skirt goes
+/// (`support_speed`); empty where none does.
 fn own_values(labelled: &[usize], own: &[crate::OwnObject]) -> Vec<Vec<(String, String)>> {
     let of: Vec<Vec<(String, String)>> = (labelled.iter())
         .map(|at| {
             (own.iter().find(|own| own.object == *at)).map_or(Vec::new(), |own| {
                 (own.settings.iter())
-                    .filter(|(key, _)| edge_config::object_own::is_one(key))
+                    .filter(|(key, _)| edge_config::object_own::is_one(key) || key == SKIRT_SPEED)
                     .cloned()
                     .collect()
             })
@@ -11320,7 +11396,11 @@ impl Sliced {
             print.own_heights = self.states_heights();
             print.line_heights = line_heights;
             print.own_layers.clone_from(&self.own_layers);
-            print.over_raft = over_raft(&|raft| raft.group == 0);
+            // And of an object that has but its layers for itself, which is
+            // a group of its own though it is laid by the plate's settings.
+            print.over_raft = over_raft(&|raft| {
+                raft.group == 0 || (raft.keys.iter()).any(|key| self.regions.own(*key).is_none())
+            });
             for (key, value) in &mut print.config {
                 if let Some(own) = self.own_temperatures.get(key) {
                     value.clone_from(own);
@@ -11535,7 +11615,8 @@ impl Sliced {
                     settings.insert(key, edge_config::Value::One(value.clone()));
                 }
                 let mut print = print_of_object(&settings, filament - 1)?;
-                if !print.object_own {
+                let paced = theirs(copies[0]).iter().any(|(key, _)| key == SKIRT_SPEED);
+                if !print.object_own && !paced {
                     continue;
                 }
                 print.produced_at = Some(produced_at.to_owned());
@@ -12245,6 +12326,42 @@ pub(crate) fn wall_filaments(
     }
     all.retain(|filament| *filament > 0);
     crate::mixed::loaded_of(plate, all)
+}
+
+/// The objects with layers of varying height that print in a mix laid as a
+/// thinner layer of each filament (Plater.cpp
+/// `update_mixed_sublayer_variable_layer_height`): each name once.
+fn with_uneven_mixes(
+    plate: &Settings,
+    objects: &[(String, Option<&crate::OwnObject>)],
+    own: &[crate::OwnObject],
+    bodies: &[Body],
+    painted: &[edge_3mf::Painted],
+    thinner: &crate::sublayers::Asked,
+) -> Vec<(usize, crate::warnings::Warning)> {
+    let mut found: Vec<(usize, crate::warnings::Warning)> = Vec::new();
+    for (at, (name, object)) in objects.iter().enumerate() {
+        // Two heights are one height all the way up.
+        let varies = object
+            .and_then(|own| own.layer_height_profile.as_ref())
+            .is_some_and(|profile| profile.len() > 4);
+        if thinner.is_empty() || !varies {
+            continue;
+        }
+        let its = |of: Option<usize>| of.is_none_or(|of| of == at);
+        let parts = (bodies.iter().filter(|body| its(body.object)))
+            .flat_map(|body| crate::mixed::used_in(plate, &body_features(plate, own, body)));
+        let facets = (painted.iter().filter(|painted| its(painted.object)))
+            .flat_map(|painted| &painted.facets)
+            .map(|facet| usize::from(facet.filament));
+        let warning = crate::warnings::Warning::UnevenMix { name: name.clone() };
+        if parts.chain(facets).any(|number| thinner.shared(number))
+            && !found.iter().any(|(_, other)| *other == warning)
+        {
+            found.push((at, warning));
+        }
+    }
+    found
 }
 
 /// The mixed filaments something on the plate is set to or painted in.

@@ -161,6 +161,13 @@ pub(crate) struct Layer<'a> {
     pub(crate) islands: &'a [ExPolygon],
 }
 
+/// The highest layer the part itself is on: with something taller on the
+/// plate the layers go on over it with nothing in them, which the
+/// reference's `object.layers()` do not.
+pub(crate) fn highest<'a, 'b>(layers: &'a [Layer<'b>]) -> Option<&'a Layer<'b>> {
+    (layers.iter().rev()).find(|layer| !layer.islands.is_empty())
+}
+
 /// A fin: its middle line runs from `origin` along `way`, away from the
 /// part, and nothing of it lies behind the origin.
 #[derive(Clone, Debug)]
@@ -448,7 +455,7 @@ pub(crate) fn plan(
         return Ok(plan);
     }
     let middle = moment.map(|sum| sum / volume);
-    let part_top = layers.last().map_or(0.0, |layer| layer.top);
+    let part_top = highest(layers).map_or(0.0, |layer| layer.top);
     // As high as asked, or up to the part's middle.
     let top = if settings.height > EPSILON {
         settings.height.min(part_top)

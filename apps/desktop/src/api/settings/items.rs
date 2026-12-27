@@ -386,10 +386,15 @@ impl Session {
     /// Nothing is changed here but a No remembered.
     fn item_needs(&self, args: &Value) -> Result<Value, String> {
         let named = Named::of(args)?;
-        let (id, file, declined) = {
+        let (id, file, declined, plate) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
-            (project.id, project.file.clone(), project.kept_gaps.clone())
+            (
+                project.id,
+                project.file.clone(),
+                project.kept_gaps.clone(),
+                project.plate,
+            )
         };
         let file = file.ok_or("the project has no objects")?;
         let item = found(&file.model, named)?;
@@ -427,6 +432,7 @@ impl Session {
             preset_style: parent.text("support_style").map(str::to_owned),
             declined: &declined,
             adaptive: false,
+            prints: file.model.filaments_printed(plate, &global),
         };
         match needs::settle(edit, &answers) {
             Err(question) => Ok(json!({ "question": question.json(key) })),
