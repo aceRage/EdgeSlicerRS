@@ -137,35 +137,36 @@ pub(crate) fn counts(settings: &Settings) -> Vec<i32> {
         .collect()
 }
 
-/// Refuses what is not done yet on a printer whose rack hotends count as
-/// extruders (`Settings::hotends_as_extruders`: the H3C and P3C), for the
-/// plate's filaments by number: 2.85 mm filament, which has a hotend and a
-/// process of its own there, and several filaments on a nozzle they are not
-/// grouped for, whose hotends would be unknown.
+/// Refuses, on a printer whose rack hotends count as extruders
+/// (`Settings::hotends_as_extruders`: the H3C and P3C), for the plate's
+/// filaments by number: one of 2.85 mm where the rack has no nozzle for it
+/// (a TPU285 one; the reference looks only on a printer that comes with one,
+/// so a P3C prints it from a 1.75 mm nozzle there), and several filaments on
+/// a nozzle they are not grouped for, whose hotends would be unknown.
 pub(crate) fn hotends_followed(settings: &Settings, used: &[usize]) -> Result<(), Failure> {
     if !settings.hotends_as_extruders()? {
         return Ok(());
     }
-    let refused = |key: &str, what: &str| -> Result<(), Failure> {
-        Err(format!(
-            "{key}: {what} on a printer whose rack hotends count as extruders (H3C, P3C) is not \
-             done yet; no G-code was written"
-        )
-        .into())
-    };
     let diameters = settings.floats("filament_diameter")?.unwrap_or_default();
-    if (used.iter()).any(|filament| {
-        (diameters.get(filament - 1).copied().flatten()).is_some_and(|diameter| diameter > 2.0)
-    }) {
-        return refused("filament_diameter", "2.85 mm filament");
+    let thick = (used.iter()).find(|filament| {
+        (diameters.get(*filament - 1).copied().flatten()).is_some_and(|diameter| diameter > 2.5)
+    });
+    let fits = |rack: &Vec<RackNozzle>| (rack.iter()).any(|at| at.kind == VolumeType::TPU_285);
+    if let Some(filament) = thick
+        && !racks(settings).iter().any(fits)
+    {
+        return Err(format!(
+            "Filament {filament} is 2.85 mm thick and prints from a TPU285 nozzle only: set one of \
+             the rack's nozzles to TPU285. (extruder_rack_nozzle_override); no G-code was written"
+        )
+        .into());
     }
-    if used.len() < 2 {
-        return Ok(());
-    }
-    if !crate::pipeline::groups_onto_nozzles(settings) {
-        return refused(
-            "extruder_variant_list",
-            "a print in several filaments with one kind of nozzle listed",
+    if used.len() > 1 && !crate::pipeline::groups_onto_nozzles(settings) {
+        return Err(
+            "extruder_variant_list: a print in several filaments with one kind of nozzle listed on \
+             a printer whose rack hotends count as extruders (H3C, P3C) is not done yet; no G-code \
+             was written"
+                .into(),
         );
     }
     Ok(())
@@ -466,16 +467,13 @@ pub(crate) fn check_kinds(settings: &Settings, result: &GroupResult) -> Result<(
     Ok(())
 }
 
-/// The flow of each nozzle a filament of 1.75 mm can print from, extruder
-/// by extruder: a rack's places, else the extruder's own.
+/// Whether each nozzle prints at High Flow, extruder by extruder: a rack's
+/// places (one for 2.85 mm filament does not), else the extruder's own.
 pub(crate) fn flows(settings: &Settings) -> Vec<Vec<bool>> {
     let high = |kind: VolumeType| crate::nozzle_set::is_high_flow(kind.name());
     (racks(settings).iter().enumerate())
         .map(|(extruder, rack)| {
-            let places: Vec<bool> = (rack.iter())
-                .filter(|nozzle| nozzle.kind != VolumeType::TPU_285)
-                .map(|nozzle| high(nozzle.kind))
-                .collect();
+            let places: Vec<bool> = (rack.iter()).map(|nozzle| high(nozzle.kind)).collect();
             match places.is_empty() {
                 true => vec![high(extruder_kind(settings, extruder))],
                 false => places,

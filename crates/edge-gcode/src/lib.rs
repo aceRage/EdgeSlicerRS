@@ -3888,8 +3888,7 @@ impl<'a> Writer<'a> {
             true => 1,
             false => s.plate.by_object.len(),
         };
-        if s.machine_start_gcode.is_some()
-            && bambu_vars::nozzle_grouping(&self.variables, in_turn)
+        if s.machine_start_gcode.is_some() && bambu_vars::nozzle_grouping(&self.variables, in_turn)
         {
             writeln!(self.out, ";VT{} H-1", self.state.tool)?;
         }

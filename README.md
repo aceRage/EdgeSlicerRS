@@ -3766,8 +3766,7 @@ rack may hold Standard and High Flow nozzles together
 prints with the process and filament values of the nozzle it lands on or is
 kept to (`filament_volume_map`), where the reference goes by the
 extruder's flow whatever the place holds, on purpose. A nozzle for 2.85 mm
-filament (`0.4:tpu285`, the H3C's eighth place) takes no other filament and
-none may be set to it. Filaments set to a rack nozzle of another
+filament (`0.4:tpu285`, the H3C's eighth place) takes that alone. Filaments set to a rack nozzle of another
 size than the extruder's print with the process for that size, on an H3C or
 P3C as on the H2C; two sizes on one plate are refused. The H3C and P3C have one extruder,
 each hotend of whose rack keeps its filament and counts as an extruder
@@ -3786,8 +3785,11 @@ rack (`hotend_cooling_rate_on_rack`, no colder than
 reference's within 1 °C (3 °C with ten filaments) on 38 plates, but for a
 heating at the end of a part, which on three falls on the other side of the
 part's end. A hotend cooled for its ramming that has no time left is heated
-at once, where the reference writes no heating. 2.85 mm filament and
-several filaments printed object by object are refused there. On the H2D: the idle nozzle is cooled after
+at once, where the reference writes no heating. Printing
+object by object the filaments are grouped over the layers of each object
+in turn, and 2.85 mm filament goes on the rack's TPU285 nozzle; a rack
+without one is refused, where the reference prints it from a 1.75 mm
+nozzle on a P3C. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time: planned for the

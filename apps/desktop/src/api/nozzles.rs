@@ -621,7 +621,6 @@ impl Set {
                         return vec![high(place.kind)];
                     }
                     let held: Vec<bool> = (rack.iter())
-                        .filter(|place| place.kind != THICK)
                         .filter(|place| size == 0.0 || same(place.size, size))
                         .filter(|place| kind.is_none_or(|kind| kind == place.kind))
                         .map(|place| high(place.kind))
