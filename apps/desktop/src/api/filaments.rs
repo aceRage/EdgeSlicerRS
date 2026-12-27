@@ -30,10 +30,10 @@ use super::flushing::{self, Multiplier};
 use super::i18n::tr;
 use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
-use super::{file_colours, matching, mixed};
+use super::{filament_sync, file_colours, matching, mixed};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 9] = [
+pub(super) const JSON: [&str; 10] = [
     "filament_edit",
     "file_colours",
     "file_picture",
@@ -43,6 +43,7 @@ pub(super) const JSON: [&str; 9] = [
     "flush_calc",
     "mix_preview",
     "filament_match",
+    "filament_sync",
 ];
 
 /// The choices a step of the history carries for the filaments: the
@@ -423,6 +424,7 @@ impl Session {
             "flush_calc" => self.flush_calc(args),
             "mix_preview" => self.mix_preview(args),
             "filament_match" => self.filament_match(args),
+            "filament_sync" => self.filament_sync(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -808,6 +810,8 @@ impl Session {
     /// - `file_colours` (`object`, `count`, `filaments`): an object
     ///   printed in the colours of its file, in filaments of the project's
     ///   and new ones ([`file_colours`]).
+    /// - `sync` (`filaments`, `override`): what the printer's toolheads hold
+    ///   ([`filament_sync`]).
     /// - `flush` (`matrix`, `multiplier`): the "Flushing volumes" dialog's
     ///   OK: the volumes before the multiplier, n × n, and the multiplier.
     ///
@@ -1041,6 +1045,18 @@ impl Session {
                 moved = Some(table);
                 "Color Mixing Match"
             }
+            "sync" => {
+                if !choices.from_presets {
+                    return Err(filament_sync::OWN_SETTINGS.into());
+                }
+                let asked = filament_sync::Asked::of(args, count)?;
+                let file = stage.file.as_deref();
+                let basis = self.flush_basis(&asked.chosen(&choices), file, asked.count());
+                let volumes = self.preferred("auto_calculate");
+                let table = asked.apply(&mut model, &mut wanted, bed.as_ref(), &basis, volumes)?;
+                moved = Some(table);
+                "Sync Filament Information"
+            }
             "mix_add" | "mix_change" | "mix_delete" => {
                 let settled = self.sliced_with(&choices, stage.file.as_deref());
                 let (rows, done) = mixed::edited(&model, op, args, settled.as_ref())?;
@@ -1071,7 +1087,7 @@ impl Session {
             // filament was added.
             let map = |old: usize| match old.checked_sub(1).and_then(|at| table.get(at)) {
                 Some(new) => *new,
-                None if matches!(op, "add" | "file_colours") => old,
+                None if matches!(op, "add" | "file_colours" | "sync") => old,
                 None => 0,
             };
             let process = self.process_preset(&choices, stage.file.as_deref());

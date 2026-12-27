@@ -26,6 +26,7 @@ const Filaments = (() => {
   const FLUSH_MOST = 2147483520;
   const PLUS = 'M8,3.5v9M3.5,8h9';
   const MINUS = 'M3.5,8h9';
+  const SYNC = 'M3,7a5,5 0 0 1 9,-2.5M12,2v2.8H9.2M13,9a5,5 0 0 1 -9,2.5M4,14v-2.8h2.8';
 
   let shown = null;          // the project the rows were made for
 
@@ -122,6 +123,101 @@ const Filaments = (() => {
     remove.hidden = count <= 1;
     // "Flushing volumes" too (Plater.cpp `on_filaments_change`).
     $('flush-open').hidden = count <= 1;
+  }
+
+  // ---- "Sync Filament Information" (SyncFilamentColorDialog.cpp) ----
+  //
+  // What a U1's toolheads hold, taken for the project's filaments: each
+  // filament from the toolhead chosen for it ("Match Mapping"), or the
+  // toolheads as they are ("Direct Override"). Nothing is sent to the
+  // printer. A project without a model takes them as they are, unasked.
+
+  let sync = null;           // { answer, mapping }
+
+  const syncModes = () => [...$('sync-mode').querySelectorAll('button')];
+  const overriding = () => sync.whole;
+
+  function syncMode(whole) {
+    sync.whole = whole;
+    for (const button of syncModes()) button.setAttribute('aria-pressed', String((button.dataset.mode === 'override') === whole));
+    syncDraw();
+  }
+
+  // The toolheads "Direct Override" takes: those that hold something, no
+  // more than the project has filaments.
+  const taken = () => sync.answer.toolheads.filter((head) => !head.empty).slice(0, sync.answer.filaments.length);
+
+  function syncChip(colour, text) {
+    const chip = el('span', { className: 'swatch' });
+    chip.style.background = plain(colour) || 'transparent';
+    return el('span', { className: 'sync-chip' }, chip, el('span', { textContent: text }));
+  }
+
+  function syncDraw() {
+    const { filaments, toolheads, mixes } = sync.answer;
+    const whole = overriding();
+    const heads = taken();
+    const label = (head) => `${head.index + 1}: ${head.empty ? t('Empty') : head.name}`;
+    $('sync-map').replaceChildren(...filaments.map((filament, at) => {
+      const from = syncChip(filament.colour, `${at + 1} ${filament.type}`);
+      const to = whole ? heads[at % heads.length] : toolheads.find((head) => head.index === sync.mapping[at]);
+      let shows;
+      if (whole) {
+        shows = syncChip(to.colour, label(to));
+      } else {
+        const select = el('select', { ariaLabel: fmt(t('Filament %d'), at + 1) });
+        const offered = toolheads.filter((head) => !head.empty);
+        fill(select, offered.map((head) => String(head.index)), String(sync.mapping[at]), offered.map(label));
+        select.addEventListener('change', () => { sync.mapping[at] = Number(select.value); syncDraw(); });
+        const chip = syncChip(to && to.colour, '');
+        chip.append(select);
+        shows = chip;
+      }
+      // The preset it comes to; without one the filament's own stays.
+      const preset = to && (to.preset || t('No preset for it: the one there is stays'));
+      return el('tr', {}, el('td', {}, from), el('td', { textContent: '→' }), el('td', {}, shows), el('td', { className: 'quiet', textContent: preset || '' }));
+    }));
+    $('sync-rest-row').hidden = whole || !toolheads.some((head) => !head.empty && !sync.mapping.includes(head.index));
+    $('sync-reset').hidden = whole;
+    $('sync-warn').hidden = !(whole && mixes);
+  }
+
+  async function openSync() {
+    const project = state.project;
+    if (!project) return;
+    const answer = await call('filament_sync', { project: project.id });
+    if (answer.problem) {
+      await inform(t('Sync Filament Information'), answer.problem, t('Got it'));
+      return;
+    }
+    sync = { answer, mapping: answer.mapping.slice() };
+    const { bare } = answer;
+    if (!bare) {
+      $('sync-title').textContent = t('Sync Filament Information');
+      $('sync-note').textContent = t('Note: Only filament types and colors are synchronized. Nozzle assignments are not included.');
+      $('sync-match').textContent = t('Match Mapping');
+      $('sync-override').textContent = t('Direct Override');
+      $('sync-rest-label').textContent = t('Add filaments from the remaining toolheads to the software filament list');
+      $('sync-warn').textContent = t('The mixed filaments are deleted with the filaments they are made of.');
+      $('sync-reset').textContent = t('Reset');
+      $('sync-cancel').textContent = t('Cancel');
+      $('sync-ok').textContent = t('Sync Now');
+      $('sync-rest').checked = false;
+      syncMode(false);
+      if (!(await modal($('filament-sync-dialog')))) return;
+    }
+    const whole = bare || overriding();
+    const { toolheads, filaments } = sync.answer;
+    const as = (head) => ({ preset: head.preset || null, colour: head.colour });
+    let list;
+    if (whole) {
+      list = taken().map(as);
+    } else {
+      list = filaments.map((filament, at) => as(toolheads.find((head) => head.index === sync.mapping[at])));
+      if ($('sync-rest').checked) list.push(...toolheads.filter((head) => !head.empty && !sync.mapping.includes(head.index)).map(as));
+    }
+    await edit({ op: 'sync', override: whole, filaments: list });
+    say(t('Filament types and colors have been successfully synced from the printer.'));
   }
 
   // ---- "Flushing volumes" (WipeTowerDialog.cpp `WipingDialog`) ----
@@ -576,6 +672,10 @@ const Filaments = (() => {
     const remove = $('filament-remove');
     add.append(svg(PLUS));
     remove.append(svg(MINUS));
+    $('filament-sync').append(svg(SYNC));
+    $('filament-sync').addEventListener('click', () => attempt(openSync));
+    for (const button of syncModes()) button.addEventListener('click', () => syncMode(button.dataset.mode === 'override'));
+    $('sync-reset').addEventListener('click', () => { sync.mapping = sync.answer.mapping.slice(); syncDraw(); });
     add.addEventListener('click', () => attempt(() => edit({ op: 'add' })));
     remove.addEventListener('click', () => attempt(() => askRemove({ op: 'remove_last' })));
     listbox($('apply-all-preset'), { bare: true });
