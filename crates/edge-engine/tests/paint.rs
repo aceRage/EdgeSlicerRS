@@ -599,6 +599,55 @@ fn lines_in(
     laid
 }
 
+/// A part 14 mm high has no layer whose middle is there, though a taller one
+/// beside it has (`generate_object_layers`): paint on its top goes as deep
+/// as without that one. With layers of 0.32 mm on a first of 0.4 mm that
+/// middle comes out a rounding below 14 mm.
+#[test]
+fn a_painted_top_is_as_deep_beside_a_taller_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let laid = |more: &[([f32; 3], [f32; 3])]| {
+        let mut all = vec![([125.0, 125.0, 0.0], [10.0, 10.0, 14.0])];
+        all.extend(more);
+        let path = boxes(dir.path(), "blocks.stl", &all);
+        let mut model = Model::open(&path).unwrap();
+        if !more.is_empty() {
+            let object = model.objects()[0].id();
+            model.split_to_objects(None, object).unwrap();
+        }
+        let (object, shape) = (model.objects()[0].id(), model.objects()[0].shape().clone());
+        let mesh = &shape.parts()[0].mesh;
+        let top = mesh.bounds().unwrap().1[2];
+        let painted: Vec<(u32, String)> = (mesh.triangles.iter().enumerate())
+            .filter(|(_, corners)| {
+                corners
+                    .iter()
+                    .all(|at| mesh.vertices[*at as usize][2] >= top)
+            })
+            .map(|(at, _)| (at as u32, "8".to_owned()))
+            .collect();
+        assert_eq!(painted.len(), 2);
+        let part = shape.part_ids()[0];
+        (model.set_paint(None, object, PaintKind::Color, &[(part, painted)])).unwrap();
+        let mut lines = lines_in(
+            model.place(None).unwrap(),
+            r#"{"layer_height": "0.32", "initial_layer_print_height": "0.4"}"#,
+        );
+        lines.retain(|(feature, tool, _), _| *tool == 2 && feature != "Prime tower");
+        // To a hundredth of a millimetre.
+        (lines.into_iter())
+            .map(|(at, long)| (at, (long * 100.0).round() as i64))
+            .collect::<Vec<_>>()
+    };
+    let alone = laid(&[]);
+    assert!(
+        alone
+            .iter()
+            .any(|((feature, ..), _)| feature == "Top surface")
+    );
+    assert_eq!(laid(&[([152.0, 125.0, 0.0], [10.0, 10.0, 16.0])]), alone);
+}
+
 /// PrintApply.cpp `paint_surface_filaments`, with the filaments named by the
 /// process and the model given none.
 #[test]

@@ -2276,6 +2276,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         };
         let ended = ended_by(bodies, layers_to, &planes);
         let bodies = ended.as_deref().unwrap_or(bodies);
+        // The same for what is painted, which is cut by itself.
+        let ends_at = |painted: &edge_3mf::Painted| {
+            (bodies.iter())
+                .find(|body| painted.object.is_some() && body.object == painted.object)
+                .and_then(|body| body.cut.as_ref()?.ends_at)
+        };
         let mut hollow = None;
         quality_notes.extend(zaa.notes);
         // Each body's region: its filament's, or one of its own where its
@@ -2762,8 +2768,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .par_iter()
                 .zip(&weighed)
                 .map(|(object, (from, _, paint, least, same, laid_in))| {
-                    let own = crate::paint::outlines(object, &planes, making, *from)
-                        .map_err(|e| e.to_string())?;
+                    let own =
+                        crate::paint::outlines(object, ends_at(object), &planes, making, *from)
+                            .map_err(|e| e.to_string())?;
                     let outlines: Vec<&[ExPolygon]> = own.iter().map(Vec::as_slice).collect();
                     let facets: Vec<edge_paint::Facet> = object
                         .facets
@@ -2878,8 +2885,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 );
             }
             // In whichever filament: only the outline is asked for.
-            let own =
-                crate::paint::outlines(object, &planes, making, 1).map_err(|e| e.to_string())?;
+            let own = crate::paint::outlines(object, ends_at(object), &planes, making, 1)
+                .map_err(|e| e.to_string())?;
             let facets: Vec<edge_paint::Facet> = (object.facets.iter())
                 .map(|facet| edge_paint::Facet {
                     corners: facet.corners,

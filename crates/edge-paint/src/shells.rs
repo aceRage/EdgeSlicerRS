@@ -311,6 +311,12 @@ fn shown(
     small: &[Coord],
 ) -> Result<Vec<Vec<Vec<ExPolygon>>>, ClipError> {
     let count = planes.len();
+    // In single precision, as the corners are and as the reference has them
+    // (`zs_from_layers`): a face right at a plane is on both sides of it,
+    // not above it by the last digit.
+    let planes: Vec<f64> = (planes.iter())
+        .map(|plane| f64::from(*plane as f32))
+        .collect();
     // The colours with faces under the bed (`is_volume_sinking`).
     let mut sunk = vec![false; colours];
     if let Some(bed) = bed {

@@ -329,8 +329,12 @@ pub(crate) fn run_scale(
 /// Cutting the whole object as one mesh instead would fill such cracks
 /// (they are far narrower than the closing radius) and leave only the
 /// outside to share the layer out from.
+///
+/// Nothing is cut from `ends_at` up, where the object's own layers end
+/// though the plate's go on.
 pub(crate) fn outlines(
     object: &edge_3mf::Painted,
+    ends_at: Option<f64>,
     planes: &[f64],
     making: edge_slice::Making,
     base: usize,
@@ -342,6 +346,9 @@ pub(crate) fn outlines(
     /// Five times `SCALED_EPSILON`, the reference's `expolygons_simplify`
     /// tolerance there.
     const SIMPLIFY: edge_geom::Coord = 500;
+    let own = ends_at.map_or(planes.len(), |end| {
+        planes.partition_point(|plane| *plane < end)
+    });
     let parts = (object.parts.par_iter().enumerate())
         .map(|(at, part)| {
             edge_slice::slice_regions(
@@ -351,7 +358,7 @@ pub(crate) fn outlines(
                     filament: base,
                     cut: (object.part_cuts.get(at)).map(|cut| (cut, object.negative_cut.as_ref())),
                 }],
-                planes,
+                &planes[..own],
                 making,
             )
         })
@@ -361,7 +368,8 @@ pub(crate) fn outlines(
         .map(|layer| {
             let pieces: Vec<ExPolygon> = parts
                 .iter()
-                .flat_map(|part| part[layer].regions.iter().cloned())
+                .filter_map(|part| part.get(layer))
+                .flat_map(|part| part.regions.iter().cloned())
                 .collect();
             if pieces.is_empty() {
                 return Ok(Vec::new());
@@ -618,12 +626,12 @@ mod tests {
 
     #[test]
     fn parts_a_micrometre_apart_are_one_outline_and_wider_cracks_stay() {
-        let touching = outlines(&two_boxes(0.001), &[0.5], 0.into(), 1).unwrap();
+        let touching = outlines(&two_boxes(0.001), None, &[0.5], 0.into(), 1).unwrap();
         assert_eq!(touching[0].len(), 1);
         assert!((area(&touching[0]) - 200.0).abs() < 0.01);
         // Three micrometres is more than growing each side by one closes,
         // and the crack between the boxes is kept.
-        let apart = outlines(&two_boxes(0.003), &[0.5], 0.into(), 1).unwrap();
+        let apart = outlines(&two_boxes(0.003), None, &[0.5], 0.into(), 1).unwrap();
         assert_eq!(apart[0].len(), 2);
     }
 
