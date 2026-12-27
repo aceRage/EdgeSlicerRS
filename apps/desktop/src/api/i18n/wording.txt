@@ -2203,6 +2203,6 @@ Turn on the object's side stabilizers (Auto or Manual) before baking them.
 Turn on the object's support fins, fin walls or brim fins before baking them.
 %d drawings of this text are missing here and leave a gap in it.
 # The nozzles of a rack (printers.js).
-Every nozzle of the rack has the flow of its extruder.
-A TPU285 nozzle takes 2.85 mm filament only. Every other nozzle of the rack has the flow of its extruder.
+A filament prints with the values of the flow of its nozzle.
+A TPU285 nozzle takes 2.85 mm filament only. A filament prints with the values of the flow of its nozzle.
 The nozzle of the rack this filament prints with.

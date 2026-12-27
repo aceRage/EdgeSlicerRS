@@ -327,18 +327,39 @@ const Filaments = (() => {
     return node;
   }
 
-  // A side whose rack holds nozzles of several sizes: each size, and each
-  // slot of one held more than once (Plater.cpp `append_filament_side_menu`).
+  // What a rack holds, a line for each size and flow that differ, with the
+  // slots they are in, for 1.75 mm filament.
+  function rackKinds(rack) {
+    const { sizes, kinds } = rack || { sizes: [], kinds: [] };
+    const usual = sizes.map((_, at) => at).filter((at) => kinds[at] !== 'TPU285');
+    const [several, flows] = [sizes, kinds].map((list) => new Set(usual.map((at) => list[at])).size > 1);
+    const held = new Map();
+    for (const at of usual) {
+      const place = { ...(several ? { size: Number(sizes[at]) } : {}), ...(flows ? { kind: kinds[at] } : {}) };
+      const key = `${sizes[at]} ${kinds[at]}`;
+      if (!held.has(key)) held.set(key, { place, size: sizes[at], text: `${sizes[at]}${flows ? ` ${t(kinds[at])}` : ''}`, slots: [] });
+      held.get(key).slots.push(at + 1);
+    }
+    return [...held.values()];
+  }
+
+  // A side whose rack holds nozzles of several sizes or flows: each of them,
+  // and each slot of one held more than once (Plater.cpp
+  // `append_filament_side_menu`, which has the sizes and slots). A side
+  // chosen as a whole, without either, is told by its size alone.
   function rackItems(tile, at, index, here, pin) {
-    const slots = new Map();
-    for (const [slot, size] of ((tile.rack || {}).sizes || []).entries()) slots.set(size, [...(slots.get(size) || []), slot + 1]);
-    if (slots.size < 2) return null;
+    const held = rackKinds(tile.rack);
+    if (held.length < 2) return null;
     const set = (place) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle: at + 1, ...place }));
     const own = pin.size || tile.size;
-    return [...slots].flatMap(([size, list]) => [
-      [`${tile.name} ${size} (${fmt(list.length === 1 ? t('slot %s') : t('slots %s'), runs(list))})`, set({ size: Number(size) }), { checked: here && !pin.slot && size === own }],
-      ...(list.length > 1 ? list.map((slot) => [`\u2003${fmt(t('slot %d'), slot)}`, set({ slot }), { checked: here && pin.slot === slot }]) : []),
-    ]);
+    const flows = held.some(({ place }) => place.kind);
+    return [
+      ...(flows ? [[`${tile.name}  ${tile.size} mm`, set({}), { checked: here && !pin.slot && !pin.kind && !pin.size }]] : []),
+      ...held.flatMap(({ place, size, text, slots }) => [
+        [`${tile.name} ${text} (${fmt(slots.length === 1 ? t('slot %s') : t('slots %s'), runs(slots))})`, set(place),
+          { checked: here && !pin.slot && size === own && (!flows || pin.kind === place.kind) }],
+        ...(slots.length > 1 ? slots.map((slot) => [`\u2003${fmt(t('slot %d'), slot)}`, set({ slot }), { checked: here && pin.slot === slot }]) : []),
+      ])];
   }
 
   // "1-5", "1, 3, 6": three or more in a row are shortened.
@@ -367,10 +388,14 @@ const Filaments = (() => {
       if (sizes.length < 2) return [];
       const pin = nozzles.pins[index] || { size: '', slot: 0 };
       const on = (place) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle: 1, ...place }));
-      const items = [[t('Auto'), on({}), { checked: !pin.slot && !pin.size }],
-        ...(new Set(sizes).size > 1 ? [...new Set(sizes)].sort() : []).map((held) => [`${held} mm`, on({ size: Number(held) }), { checked: !pin.slot && pin.size === held }]),
+      const held = rackKinds(nozzles.tiles[0].rack);
+      const several = held.length > 1 ? [...held].sort((a, b) => a.size - b.size) : [];
+      const flows = held.some(({ place }) => place.kind);
+      const items = [[t('Auto'), on({}), { checked: !pin.slot && !pin.size && !pin.kind }],
+        ...several.map(({ place, text }) => [place.kind ? text.replace(' ', ' mm ') : `${text} mm`, on(place),
+          { checked: !pin.slot && (!place.size || pin.size === String(place.size)) && (pin.kind || '') === (place.kind || '') }]),
         null,
-        ...sizes.map((held, at) => [`${fmt(t('Slot %d'), at + 1)}  ${held} mm${kinds[at] === 'TPU285' ? '  TPU285' : ''}`,
+        ...sizes.map((size, at) => [`${fmt(t('Slot %d'), at + 1)}  ${size} mm${flows || kinds[at] === 'TPU285' ? `  ${t(kinds[at])}` : ''}`,
           on({ slot: at + 1 }), { checked: pin.slot === at + 1 }])];
       return [[t('Print on'), null, { items, title: 'The nozzle of the rack this filament prints with.' }]];
     }

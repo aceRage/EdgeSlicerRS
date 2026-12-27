@@ -934,6 +934,7 @@ impl Project {
                 [
                     "filament_nozzle_assignment", "filament_side_pin", "filament_map_mode",
                     "filament_map", "filament_rack_nozzle_diameter", "filament_rack_nozzle_slot",
+                    "filament_volume_map",
                 ]
                     .map(|key| held.get(key).map(|value| edge_config::serialized(key, value)))
             }),

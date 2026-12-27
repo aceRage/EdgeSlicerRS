@@ -218,6 +218,7 @@ pub use nozzle_process::{
     NozzleOffer, NozzleProcess, NozzleProcesses, OwnProcess, ProcessReplacement, plate_nozzle,
     plate_replacement,
 };
+pub use nozzle_set::flows_shared_out;
 pub use nozzle_values::{
     ForNozzles, filament_value_for, filament_value_sizes, filament_values_set_for, goes_by_nozzle,
     set_filament_value_for,

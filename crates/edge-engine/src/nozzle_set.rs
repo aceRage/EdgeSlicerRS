@@ -216,6 +216,14 @@ pub(crate) fn nozzle_flows<'a>(
     (flows.contains(&Flow::HighFlow) || said()).then_some(NozzleFlows::Known(flows))
 }
 
+/// Whether the filaments of a project are shared out over nozzles of
+/// different flow while slicing: two extruders of different kinds on an
+/// automatic map, or a rack of both.
+pub fn flows_shared_out(settings: &Settings) -> bool {
+    let flows = nozzle_flows(|key| settings.texts(key).unwrap_or_default(), 1);
+    flows == Some(NozzleFlows::SharedOut)
+}
+
 /// What the nozzles say of the filaments' flows ([`nozzle_flows`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum NozzleFlows {

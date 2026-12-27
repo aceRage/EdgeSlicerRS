@@ -508,6 +508,11 @@ impl Set {
                 read.insert(key, value.clone());
             }
         }
+        // What a Hybrid extruder holds, as Bambu Studio counts it.
+        let project = basis.project.as_deref();
+        if let Some(counts) = project.and_then(|project| project.get("extruder_nozzle_stats")) {
+            read.insert("extruder_nozzle_stats", counts.clone());
+        }
         let sizes: Vec<f64> = (0..self.preset.len()).map(|at| self.size(at)).collect();
         read.insert("nozzle_diameter", many(&sizes));
         read.insert("nozzle_volume_type", many(&self.flows));
@@ -589,18 +594,47 @@ impl Set {
     }
 
     /// Whether each filament prints at High Flow: as its nozzle does
-    /// (BambuFlowSupport.cpp `slicing_flow_of_nozzle`). None where the slice
-    /// shares the filaments out over nozzles that differ.
+    /// (BambuFlowSupport.cpp `slicing_flow_of_nozzle`), in a rack the place
+    /// or the kind it is kept to. None where the slice shares the filaments
+    /// out over nozzles that differ.
     fn high_flow(&self, basis: &Basis) -> Option<Vec<bool>> {
-        let high = |flow: &String| matches!(flow.as_str(), HIGH_FLOW | "E3D High Flow");
-        match self.of_filaments(basis) {
-            Some(on) => Some(on.iter().map(|nozzle| high(&self.flows[*nozzle])).collect()),
-            None => {
-                let first = self.flows.first().is_some_and(high);
-                (self.flows.iter().all(|flow| high(flow) == first))
-                    .then(|| vec![first; basis.filaments.max(1)])
-            }
-        }
+        let high = |flow: &str| matches!(flow, HIGH_FLOW | "E3D High Flow");
+        let filaments = basis.filaments.max(1);
+        let places = self.places(basis);
+        let on = self.of_filaments(basis);
+        let by_hand = self.by_hand(basis);
+        let project = basis.project.as_deref();
+        let pins = project.map(|project| edge_engine::rack_pins(project, filaments));
+        let kinds = project.map(|project| edge_engine::kind_pins(project, filaments));
+        (0..filaments)
+            .map(|filament| {
+                let nozzles: Vec<usize> = match (&on, by_hand.get(filament)) {
+                    (Some(on), _) => vec![on[filament]],
+                    (None, Some(side)) if *side > 0 => vec![side - 1],
+                    _ => (0..self.preset.len()).collect(),
+                };
+                let (size, slot) = pins.as_ref().map_or((0.0, 0), |pins| pins[filament]);
+                let kind = kinds.as_ref().and_then(|kinds| kinds[filament]);
+                let mut flows = nozzles.into_iter().flat_map(|nozzle| {
+                    let rack = &places[nozzle];
+                    if let Some(place) = slot.checked_sub(1).and_then(|slot| rack.get(slot)) {
+                        return vec![high(place.kind)];
+                    }
+                    let held: Vec<bool> = (rack.iter())
+                        .filter(|place| place.kind != THICK)
+                        .filter(|place| size == 0.0 || same(place.size, size))
+                        .filter(|place| kind.is_none_or(|kind| kind == place.kind))
+                        .map(|place| high(place.kind))
+                        .collect();
+                    match held.is_empty() {
+                        true => vec![high(&self.flows[nozzle])],
+                        false => held,
+                    }
+                });
+                let first = flows.next()?;
+                flows.all(|flow| flow == first).then_some(first)
+            })
+            .collect()
     }
 
     /// A tile's label ("T1", "L") and what it is called ("T1", "Left").
@@ -634,16 +668,17 @@ pub(super) fn choice(choices: &Choices, basis: &Basis) -> Option<NozzleChoice> {
     Set::placed(choices, basis).map(|set| set.choice())
 }
 
-/// Whether nozzle `nozzle` (from 1) has the size, or the slot, a filament is
-/// to be pinned to in its rack.
+/// Whether nozzle `nozzle` (from 1) has the size, the kind (or both in one
+/// place), or the slot a filament is to be pinned to in its rack.
 pub(super) fn in_rack(
     choices: &Choices,
     basis: &Basis,
     nozzle: usize,
     size: f64,
     slot: usize,
+    kind: Option<&str>,
 ) -> Result<(), String> {
-    if size == 0.0 && slot == 0 {
+    if size == 0.0 && slot == 0 && kind.is_none() {
         return Ok(());
     }
     let places = Set::placed(choices, basis).map(|set| set.places(basis));
@@ -651,7 +686,9 @@ pub(super) fn in_rack(
         .nth(nozzle.wrapping_sub(1))
         .unwrap_or_default();
     let there = match slot {
-        0 => rack.iter().any(|place| same(place.size, size)),
+        0 => (rack.iter())
+            .filter(|place| size == 0.0 || same(place.size, size))
+            .any(|place| kind.is_none_or(|kind| kind == place.kind)),
         slot => slot <= rack.len(),
     };
     there
@@ -704,9 +741,10 @@ impl Session {
     /// a nozzle by hand (with a rack), or with `mixed` nothing at all.
     ///
     /// A tile's `rack` is null for a nozzle that is the only one of its
-    /// extruder, else `holds`, how many it can, and `sizes`, those in it by
-    /// slot. `pins` says what of a rack each filament is pinned to: `size`
-    /// ("" for none) or `slot` (0 for none).
+    /// extruder, else `holds`, how many it can, `sizes` and `kinds`, those
+    /// in it by slot, and `takes`, the kinds a place may be of. `pins` says
+    /// what of a rack each filament is pinned to: `size` and `kind` ("" for
+    /// none) or `slot` (0 for none).
     pub(super) fn nozzles_json(&self, choices: &Choices, basis: &Basis) -> Value {
         let Some(set) = Set::placed(choices, basis) else {
             return Value::Null;
@@ -732,21 +770,31 @@ impl Session {
             let holds = holds.get(nozzle).map_or(1, |holds| *holds as usize);
             let sizes: Vec<String> = places[nozzle].iter().map(|at| shown(at.size)).collect();
             let kinds: Vec<&str> = places[nozzle].iter().map(|at| at.kind).collect();
-            (holds > 1).then(|| json!({ "holds": holds, "sizes": sizes, "kinds": kinds }))
+            let takes = basis
+                .printer()
+                .map(|printer| edge_engine::rack_kinds(printer, nozzle));
+            (holds > 1)
+                .then(|| json!({ "holds": holds, "sizes": sizes, "kinds": kinds, "takes": takes }))
         };
         let pins: Vec<Value> = basis
             .project
             .as_deref()
-            .map(|project| edge_engine::rack_pins(project, basis.filaments.max(1)))
-            .unwrap_or_default()
+            .map(|project| {
+                let count = basis.filaments.max(1);
+                let kinds = edge_engine::kind_pins(project, count);
+                edge_engine::rack_pins(project, count)
+                    .into_iter()
+                    .zip(kinds)
+            })
             .into_iter()
-            .map(|(size, slot)| {
+            .flatten()
+            .map(|((size, slot), kind)| {
                 let size = if size > 0.0 {
                     shown(size)
                 } else {
                     String::new()
                 };
-                json!({ "size": size, "slot": slot })
+                json!({ "size": size, "slot": slot, "kind": kind.unwrap_or_default() })
             })
             .collect();
         // Null where it cannot be said (no profiles): said when slicing.
@@ -1427,13 +1475,14 @@ impl Session {
         if holds < 2 {
             return Err(format!("nozzle {} has no rack", nozzle + 1));
         }
-        // Each a size, or a size and a kind, "0.4:tpu285"; the kinds of the
-        // rack as it stands are the extruder's and that for 2.85 mm.
+        // Each a size, of the extruder's own flow, or a size and a kind,
+        // "0.4:High Flow", "0.4:TPU285".
         let thick = set.thick(basis);
-        let own_kind = (set.places(basis)[nozzle].iter())
-            .map(|place| place.kind)
-            .find(|kind| *kind != THICK)
-            .unwrap_or(STANDARD);
+        let takes = basis
+            .printer()
+            .map_or_else(Vec::new, |printer| edge_engine::rack_kinds(printer, nozzle));
+        let own_kind = edge_engine::rack_place(&format!("1:{}", set.flows[nozzle]), STANDARD)
+            .map_or(STANDARD, |place| place.kind);
         let mut sizes: Vec<RackPlace> = Vec::new();
         for size in rack.as_array().ok_or("rack is not a list")? {
             let text = match size {
@@ -1446,7 +1495,8 @@ impl Session {
             }
             match edge_engine::rack_place(&text, own_kind) {
                 Some(place) if plausible(place.size) => {
-                    if place.kind != own_kind && !(thick && place.kind == THICK) {
+                    let taken = takes.contains(&place.kind) || thick && place.kind == THICK;
+                    if place.kind != own_kind && !taken {
                         return Err(format!("the rack takes no {} nozzle here", place.kind));
                     }
                     sizes.push(place);
@@ -1456,7 +1506,7 @@ impl Session {
         }
         // The extruder's own size is that of a nozzle for usual filament.
         let first = (sizes.iter())
-            .find(|place| place.kind == own_kind)
+            .find(|place| place.kind != THICK)
             .ok_or("an extruder needs a nozzle")?
             .size;
         if sizes.len() > holds {
@@ -1464,7 +1514,7 @@ impl Session {
         }
         let mut own = set.own.clone();
         let mut size = set.size(nozzle);
-        let holds_own = |at: &RackPlace| at.kind == own_kind && same(at.size, size);
+        let holds_own = |at: &RackPlace| at.kind != THICK && same(at.size, size);
         if !sizes.iter().any(holds_own) {
             // One nozzle's size is its preset's.
             if set.alone() {
