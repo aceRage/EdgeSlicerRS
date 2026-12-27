@@ -2733,9 +2733,13 @@ Known gap: typed settings (values are text until a stage needs them).
     or without a tower. Where the tool is changed over the
     prime tower it is changed where the change's block starts, at the
     layer's height with the filament pushed back first, as the reference
-    does (`append_tcr2`). The next tool starts warming `preheat_time`
+    does (`append_tcr2`). On a U1 with multiACE, where a head's filaments
+    are swapped, `multiace_purge_from_flush_volumes` tells multiACE how much
+    to flush at each change from the project's flushing volumes
+    (`ACE_SET_PURGE`, GCode/MultiAcePurge.cpp). The next tool starts warming
+    `preheat_time`
     ahead by the file's own timing, looking back no further than the last
-    time that tool was taken up or the start of the print, by
+    time that tool was taken up, or the start of the print, by
     `delta_temperature` more or less than it prints at, in
     `preheat_steps` lines, the last ones nearer the change; on a Prusa XL
     (by its printer notes) they are its own `M104.1 T P S`, with the

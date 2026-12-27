@@ -13,6 +13,7 @@
 /// Arc fitting, which Bambu's prime tower (edge-tower `type1`) fits its
 /// walls with as well.
 mod absolute;
+mod ace_purge;
 mod adaptive;
 pub mod arc;
 mod avoid;
@@ -557,6 +558,8 @@ const MANUAL_TOOL_CHANGE: &str = "; MANUAL_TOOL_CHANGE T";
 struct Swapped {
     templated: bool,
     command: Option<String>,
+    /// What multiACE is told once the tool is taken up ([`ace_purge`]).
+    after: Option<&'static str>,
 }
 
 /// A support wall's hook is six line spacings long, so its two ends are
@@ -1310,6 +1313,7 @@ fn pass(
             parked: vec![Pulled::default(); shelves],
             paths,
             held: two_nozzles::Held::new(),
+            ace: ace_purge::Held::default(),
             used: vec![(0.0, 0.0); settings.len()],
             apart: vec![(0.0, 0.0); settings.len()],
             beside: vec![(0.0, 0.0); settings.len()],
@@ -2944,6 +2948,9 @@ struct State {
     /// On a printer of two nozzles, what each nozzle holds
     /// (`two_nozzles`).
     held: two_nozzles::Held,
+    /// On a printer whose tools share its heads, the tool each head
+    /// printed with last (`ace_purge`).
+    ace: ace_purge::Held,
     tool_changes: usize,
     /// The top of the highest layer begun so far, which a printer's
     /// change G-code is given as `max_layer_z` (GCode.cpp
@@ -3968,8 +3975,11 @@ impl<'a> Writer<'a> {
             if swapped.templated {
                 writeln!(self.out, ";_FORCE_RESUME_FAN_SPEED")?;
             }
-            if let Some(command) = swapped.command {
-                self.out.extend_from_slice(command.as_bytes());
+            for line in [swapped.command.as_deref(), swapped.after]
+                .into_iter()
+                .flatten()
+            {
+                self.out.extend_from_slice(line.as_bytes());
             }
             self.announce(self.state.tool, true)?;
             return Ok(());
@@ -4554,6 +4564,13 @@ impl<'a> Writer<'a> {
         let prefix = if manual { MANUAL_TOOL_CHANGE } else { "T" };
         let template =
             (new_settings.change_filament_gcode.as_ref()).filter(|_| !(manual && count == 1));
+        // multiACE swaps the filament on the tool's command, in the change
+        // G-code or after it.
+        let flush = self.state.ace.change(to, new_settings);
+        if let Some(line) = &flush {
+            self.out.extend_from_slice(line.as_bytes());
+        }
+        let after = flush.map(|_| ace_purge::RESET);
         let swapped = match template {
             Some(template) => {
                 // A list named without an index is the new filament's
@@ -4643,6 +4660,7 @@ impl<'a> Writer<'a> {
                 Swapped {
                     templated: true,
                     command: (!named).then(|| format!("{prefix}{to}\n")),
+                    after,
                 }
             }
             None => {
@@ -4651,6 +4669,7 @@ impl<'a> Writer<'a> {
                 Swapped {
                     templated: false,
                     command: Some(format!("{prefix}{to}\n")),
+                    after,
                 }
             }
         };
@@ -5028,8 +5047,11 @@ impl<'a> Writer<'a> {
         // (CoolingBuffer.cpp); not to the speeds in force, which before
         // the layer's own are set are the layer below's.
         self.resume_fans();
-        if let Some(command) = swapped.command {
-            self.out.extend_from_slice(command.as_bytes());
+        for line in [swapped.command.as_deref(), swapped.after]
+            .into_iter()
+            .flatten()
+        {
+            self.out.extend_from_slice(line.as_bytes());
         }
         self.announce(to, layer == 0)?;
         self.hold_filament();
