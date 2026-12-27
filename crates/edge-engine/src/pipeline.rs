@@ -3058,22 +3058,39 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // kind, whichever object the shares are in.
         // A part on a raft is left as modelled.
         let mut modelled: Vec<Vec<ExPolygon>> = Vec::with_capacity(elephant_layers);
-        // By the first region's outer wall (`m_regions.front()->flow`).
-        let first_walls = match body_keys.first().and_then(|key| regions.own(*key)) {
-            Some(region) => WallSettings::from_settings(&region.settings)?,
-            None => walls,
+        // How narrow goes by the outer wall of the first region of each
+        // object (`m_regions.front()->flow`): one printed from a wider
+        // nozzle keeps more.
+        let foot_walls: Vec<WallSettings> = (0..middles.len().max(1))
+            .map(|at| {
+                let first = (bodies.iter())
+                    .position(|body| middles.len() < 2 || body.object.as_ref() == places.get(at));
+                let key = first.and_then(|first| body_keys.get(first));
+                match key.and_then(|key| regions.own(*key)) {
+                    Some(region) => Ok(WallSettings::from_settings(&region.settings)?),
+                    None => Ok(walls),
+                }
+            })
+            .collect::<Result<_, Failure>>()?;
+        let foot_lines = |index: usize| -> Result<Vec<i64>, Failure> {
+            (foot_walls.iter())
+                .map(|own| {
+                    let outer = own.params(heights.height_of(index), index == 0)?.outer;
+                    Ok(scaled(outer.width + outer.spacing))
+                })
+                .collect()
         };
+        let mut by_object = crowded;
+        for index in 0..elephant_layers.min(layers.len()) {
+            if foot_lines(index)?.windows(2).any(|pair| pair[0] != pair[1]) {
+                by_object = owners.as_ref();
+            }
+        }
         for (index, layer) in layers.iter_mut().take(elephant_layers).enumerate() {
-            let height = heights.height_of(index);
-            let outer = first_walls.params(height, index == 0)?.outer;
+            let lines = foot_lines(index)?;
             let amount = elephant_foot * (1.0 - index as f64 / elephant_layers as f64);
-            let compensate = |regions: &[ExPolygon]| {
-                edge_slice::compensate_elephant_foot(
-                    regions,
-                    scaled(outer.width + outer.spacing),
-                    scaled(amount),
-                    middle_of,
-                )
+            let compensate = |regions: &[ExPolygon], line: i64| {
+                edge_slice::compensate_elephant_foot(regions, line, scaled(amount), middle_of)
             };
             // Regions stay in the order they were in: islands are printed in
             // an order worked out from it. The reference unites what was
@@ -3082,7 +3099,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // Several are closed from what each of them has (`Layer::merged`).
             let foot = |regions: &mut Vec<ExPolygon>,
                         shares: &[(usize, Vec<ExPolygon>)],
-                        several: bool| {
+                        several: bool,
+                        line: i64| {
                 let (whole, shrunk) = if several {
                     let shares: Vec<ExPolygon> = shares
                         .iter()
@@ -3094,29 +3112,36 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         &shares
                     };
                     let whole = edge_clip::closing(parts, closed, edge_clip::Join::MITER)?;
-                    let shrunk = kept_inside(regions, &compensate(&whole)?)?;
+                    let shrunk = kept_inside(regions, &compensate(&whole, line)?)?;
                     (whole, shrunk)
                 } else {
-                    let shrunk = compensate(regions)?;
+                    let shrunk = compensate(regions, line)?;
                     (std::mem::take(regions), shrunk)
                 };
                 *regions = shrunk;
                 Ok::<_, edge_clip::ClipError>(whole)
             };
             let fuzzy = fuzzy_regions && fuzzy_paint.get(index).is_some_and(|own| !own.is_empty());
-            let Some(owners) = crowded else {
+            let Some(owners) = by_object else {
                 let several = match in_several.as_slice() {
                     [only] => *only || fuzzy,
                     _ => layer.by_filament.len() > 1 || fuzzy,
                 };
-                modelled.push(foot(&mut layer.regions, &layer.by_filament, several)?);
+                modelled.push(foot(
+                    &mut layer.regions,
+                    &layer.by_filament,
+                    several,
+                    lines[0],
+                )?);
                 continue;
             };
             let mut own = owners.split(layer, index)?;
             let mut wholes = Vec::new();
-            for ((own, place), several) in own.iter_mut().zip(places).zip(&in_several) {
+            for (((own, place), several), line) in
+                (own.iter_mut().zip(places)).zip(&in_several).zip(&lines)
+            {
                 let several = *several || fuzzy && as_cut.contains(place);
-                wholes.extend(foot(&mut own.regions, &own.by_filament, several)?);
+                wholes.extend(foot(&mut own.regions, &own.by_filament, several, *line)?);
                 for (_, share) in &mut own.by_filament {
                     *share = edge_clip::intersection(share, &own.regions)?;
                 }
@@ -3124,7 +3149,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             crate::owners::together(layer, own, single)?;
             modelled.push(edge_slice::apart(wholes)?);
         }
-        let trimmed = crowded.is_some();
+        let trimmed = by_object.is_some();
         cutting.as_cut.clone_from(&as_cut);
         let first_layer = FirstLayerMade {
             group: 0,
@@ -3136,8 +3161,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             resized: (contour, hole),
             as_cut,
             shrunk: if elephant_layers > 0 {
-                let outer = first_walls.params(heights.height_of(0), true)?.outer;
-                Some((scaled(outer.width + outer.spacing), scaled(elephant_foot)))
+                let of = |at: usize| places.get(at).copied().unwrap_or(0);
+                let lines = foot_lines(0)?.into_iter().enumerate();
+                Some((
+                    lines.map(|(at, line)| (of(at), line)).collect(),
+                    scaled(elephant_foot),
+                ))
             } else {
                 None
             },
@@ -7587,10 +7616,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .unwrap_or(&adhesion)
                     .efc_outline;
                 Some(first.and_then(|first| {
-                    let shrunk = match made.shrunk {
-                        Some((width, amount)) if follows => Some(
-                            edge_slice::compensate_elephant_foot(&first, width, amount, middle_of)?,
-                        ),
+                    let shrunk = match &made.shrunk {
+                        Some((widths, amount)) if follows => {
+                            let own = widths.iter().find(|(place, _)| *place == object);
+                            let width = own.or(widths.first()).map_or(0, |(_, width)| *width);
+                            Some(edge_slice::compensate_elephant_foot(
+                                &first, width, *amount, middle_of,
+                            )?)
+                        }
                         _ => None,
                     };
                     // All of it, what is sunk below the bed too, as in
@@ -10644,9 +10677,10 @@ pub(crate) struct FirstLayerMade {
     /// painted objects, which stay as cut.
     pub(crate) resized: (i64, i64),
     pub(crate) as_cut: Vec<usize>,
-    /// The outer wall's width and the amount it was shrunk by against
-    /// elephant foot, where it was.
-    pub(crate) shrunk: Option<(i64, i64)>,
+    /// The outer wall's width and spacing, for each object by its place on
+    /// the plate, and the amount it was shrunk by against elephant foot,
+    /// where it was.
+    pub(crate) shrunk: Option<(Vec<(usize, i64)>, i64)>,
     pub(crate) elephant_foot: f64,
     pub(crate) elephant_layers: usize,
 }

@@ -3,7 +3,7 @@
 //! two is what is laid of them set apart.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use edge_config::{Kind, Settings, Vendor};
 use edge_engine::{
@@ -16,11 +16,14 @@ const BED: Bed = Bed {
     max: [270.0, 270.0],
 };
 
-fn chosen() -> Chosen {
-    let profiles = Path::new(env!("CARGO_MANIFEST_DIR"))
+fn profiles() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../reference/EdgeSlicer")
-        .join("resources/profiles");
-    let vendor = Vendor::open(&profiles, "Snapmaker").unwrap();
+        .join("resources/profiles")
+}
+
+fn chosen() -> Chosen {
+    let vendor = Vendor::open(&profiles(), "Snapmaker").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let process = "0.20mm Standard @Snapmaker U1 (0.4 nozzle)";
     Chosen {
@@ -36,6 +39,8 @@ struct Blocks<'a> {
     gap: f32,
     /// How high the second is.
     high: f32,
+    /// How deep the second is.
+    deep: f32,
     /// How far their tops hang out on the sides away from each other.
     lean: f32,
     /// Two objects, or one.
@@ -48,6 +53,7 @@ struct Blocks<'a> {
 const BLOCKS: Blocks<'_> = Blocks {
     gap: 0.0,
     high: 2.0,
+    deep: 20.0,
     lean: 0.0,
     objects: true,
     settings: "{}",
@@ -61,7 +67,10 @@ fn sliced(blocks: &Blocks<'_>) -> edge_engine::Sliced {
     let out = right + 20.0;
     let mut soup: Vec<[[f32; 3]; 3]> = cuboid([100.0, 100.0, 0.0], [120.0, 120.0, 2.0])
         .into_iter()
-        .chain(cuboid([right, 103.0, 0.0], [out, 123.0, blocks.high]))
+        .chain(cuboid(
+            [right, 103.0, 0.0],
+            [out, 103.0 + blocks.deep, blocks.high],
+        ))
         .collect();
     for corner in soup.iter_mut().flatten().filter(|corner| corner[2] > 0.0) {
         if corner[0] == 100.0 {
@@ -82,6 +91,7 @@ fn sliced(blocks: &Blocks<'_>) -> edge_engine::Sliced {
     let place = model.place(None).unwrap();
     let overrides = Overrides {
         settings: Settings::from_json(blocks.settings).unwrap(),
+        profiles: Some(profiles()),
         ..Overrides::default()
     };
     let job = edge_engine::prepare(place, &chosen(), &overrides).unwrap();
@@ -281,4 +291,41 @@ fn the_elephant_foot_is_taken_off_between_two_filaments() {
     for near in nearest {
         assert!((near - 0.4).abs() < 0.02, "{nearest:?}");
     }
+}
+
+/// How narrow the elephant's foot may leave a part goes by the outer wall of
+/// its own object (PrintObjectSlice.cpp, `m_regions.front()->flow`): a bar
+/// 1.7 mm deep from the 0.8 mm nozzle keeps what two lines of that take, beside
+/// a block from the 0.4 mm one or from its own.
+#[test]
+fn the_elephant_foot_goes_by_each_objects_own_nozzle() {
+    let deep = |edit| {
+        let sliced = sliced(&Blocks {
+            gap: 5.0,
+            deep: 1.7,
+            settings: r#"{"elefant_foot_compensation": "0.15",
+                "elefant_foot_compensation_layers": "1", "enable_prime_tower": "0",
+                "nozzle_diameter_override": ["0", "0.8", "0", "0"]}"#,
+            edit,
+            ..BLOCKS
+        });
+        let depths = sliced.layers[0].regions.iter().map(|region| {
+            let along = region.contour.points.iter().map(|p| p.y);
+            along.clone().max().unwrap() - along.min().unwrap()
+        });
+        depths.min().unwrap()
+    };
+    let second = |model: &mut Model| {
+        let id = model.objects()[1].id();
+        model.set_filament(Some(&BED), id, 2).unwrap();
+    };
+    let both = |model: &mut Model| {
+        for at in 0..2 {
+            let id = model.objects()[at].id();
+            model.set_filament(Some(&BED), id, 2).unwrap();
+        }
+    };
+    let (beside_finer, beside_own) = (deep(second), deep(both));
+    assert_eq!(beside_finer, beside_own);
+    assert!(beside_own > 1_500_000, "{beside_own}");
 }

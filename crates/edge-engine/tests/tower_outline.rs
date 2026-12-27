@@ -195,3 +195,51 @@ fn the_tower_s_own_filament_prints_on_each_of_its_layers() {
     }
     assert!(layers[16..].iter().all(Vec::is_empty), "{layers:?}");
 }
+
+/// The tower's wall goes at the walls' speed and what is inside it at the
+/// fill's (WipeTower2.cpp `finish_layer`: `m_perimeter_speed`,
+/// `m_infill_speed`), each held to `wipe_tower_max_purge_speed`.
+#[test]
+fn the_towers_wall_goes_as_fast_as_walls_do() {
+    let speeds = |walls: &str, fill: &str| {
+        let set = format!(
+            r#"{PLACE}, "slow_down_for_layer_cooling": ["0"],
+                "inner_wall_speed": "{walls}", "sparse_infill_speed": "{fill}""#
+        );
+        let (text, _) = slice(&set);
+        let [left, ..] = boxes(&text, "Prime tower")[5];
+        let (mut layer, mut on, mut feed) = (0, false, 0.0);
+        let mut at = 0.0;
+        let (mut wall, mut inside) = (Vec::new(), Vec::new());
+        for line in text.lines() {
+            if line.starts_with(";LAYER_CHANGE") {
+                layer += 1;
+            } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+                on = kind == "Prime tower";
+            } else if line.starts_with("G1 ") {
+                let from = at;
+                let word = |of: char| {
+                    (line.split(' ')).find_map(|word| word.strip_prefix(of)?.parse::<f64>().ok())
+                };
+                (feed, at) = (word('F').unwrap_or(feed), word('X').unwrap_or(at));
+                if on && layer == 6 && word('X').is_some() && word('E').is_some_and(|e| e > 0.0) {
+                    let edge = [from, at].iter().all(|x| (x - left).abs() < 0.01);
+                    (if edge { &mut wall } else { &mut inside }).push(feed);
+                }
+            }
+        }
+        (wall, inside)
+    };
+    let (wall, inside) = speeds("40", "70");
+    assert!(
+        !wall.is_empty() && wall.iter().all(|f| *f == 2400.0),
+        "{wall:?}"
+    );
+    assert!(inside.contains(&4200.0), "{inside:?}");
+    let (wall, inside) = speeds("70", "40");
+    assert!(
+        !wall.is_empty() && wall.iter().all(|f| *f == 4200.0),
+        "{wall:?}"
+    );
+    assert!(inside.contains(&2400.0), "{inside:?}");
+}

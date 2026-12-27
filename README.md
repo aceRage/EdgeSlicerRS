@@ -417,7 +417,10 @@ Working:
   thin stroke is left exactly a wall wide, and the amount is evened out
   along the outline so there is no step where one case meets the next.
   A region too small to spare anything is left alone, and so is one
-  the shrinking would part in two. A port of the reference's
+  the shrinking would part in two. The wall is the outer wall of the
+  object's own first filament and nozzle, so a narrow part from a 0.8 mm
+  nozzle keeps what that needs beside one from a 0.4 mm. A port of the
+  reference's
   `elephant_foot_compensation` (ElephantFootCompensation.cpp: the
   outline resampled every 0.5 mm, the width measured across the part at
   each point, the smoothing, and an offset with a distance for every
@@ -3169,7 +3172,11 @@ Known gap: typed settings (values are text until a stage needs them).
     `wipe_tower_max_purge_speed` held to the infill's) up to all of it
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
     change starts its rows somewhere else in its block, in turn (on
-    Bambu's tower at the next of its block's four corners).
+    Bambu's tower at the next of its block's four corners). The wall, the brim and
+    the loops for a layer's time go at `inner_wall_speed`, what fills
+    the tower at `sparse_infill_speed`, no faster than
+    `wipe_tower_max_purge_speed`, each by the tool that lays it, where
+    the reference takes one tool's for the whole tower.
     A change that purges onto another kind of material is a tower
     interface (`wipe_tower_interface_trigger`: every change, another
     material, or another family of materials; with bands judged by what
