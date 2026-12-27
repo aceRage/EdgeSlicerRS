@@ -30,6 +30,12 @@ fn x1c(filaments: usize) -> Chosen {
 /// A block in filament 1 and, in filament 2, a post with an arm out over
 /// the bed at 2 mm and further out at 3 mm, with `own` settings.
 fn plate(own: &[(&str, &str)]) -> Model {
+    plate_beside(own, &[])
+}
+
+/// The same with blocks 12 by 15 mm and 4 mm high in filament 2, each with
+/// its corner there.
+fn plate_beside(own: &[(&str, &str)], blocks: &[[f32; 2]]) -> Model {
     let mut soup = cuboid([100.0, 120.0, 0.0], [112.0, 135.0, 4.0]).to_vec();
     // The post and its arm in x and z, 15 mm deep.
     let outline = [
@@ -60,6 +66,9 @@ fn plate(own: &[(&str, &str)]) -> Model {
         soup.push([at(*a, 120.0), at(*a, 135.0), at(b, 135.0)]);
         soup.push([at(*a, 120.0), at(b, 135.0), at(b, 120.0)]);
     }
+    for [x, y] in blocks {
+        soup.extend(cuboid([*x, *y, 0.0], [x + 12.0, y + 15.0, 4.0]));
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("arm.stl");
     let mesh = Mesh::from_triangle_soup(soup);
@@ -69,6 +78,10 @@ fn plate(own: &[(&str, &str)]) -> Model {
     model.split_to_objects(Some(&BED), object).unwrap();
     let second = model.objects()[1].id();
     model.set_filament(Some(&BED), second, 2).unwrap();
+    let others: Vec<_> = model.objects()[2..].iter().map(|own| own.id()).collect();
+    for other in others {
+        model.set_filament(Some(&BED), other, 2).unwrap();
+    }
     let own: Vec<(String, Option<String>)> = (own.iter())
         .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
         .collect();
@@ -97,6 +110,11 @@ fn laid(own: &[(&str, &str)], more: &str) -> Laid {
 
 /// The same with that many filaments chosen.
 fn laid_in(filaments: usize, own: &[(&str, &str)], more: &str) -> Laid {
+    laid_on(plate(own), filaments, more)
+}
+
+/// What the file of a plate lays with that many filaments chosen.
+fn laid_on(plate: Model, filaments: usize, more: &str) -> Laid {
     let colours = vec!["\"#FFFFFF\"", "\"#000000\"", "\"#FF0000\""][..filaments].join(", ");
     let settings = Settings::from_json(&format!(
         r##"{{"enable_support": "1", "support_type": "normal(auto)", "enable_prime_tower": "1",
@@ -108,7 +126,7 @@ fn laid_in(filaments: usize, own: &[(&str, &str)], more: &str) -> Laid {
         ..Overrides::default()
     };
     let job =
-        edge_engine::prepare(plate(own).place(None).unwrap(), &x1c(filaments), &overrides).unwrap();
+        edge_engine::prepare(plate.place(None).unwrap(), &x1c(filaments), &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     let notes = sliced.notes().cloned().collect();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
@@ -193,6 +211,29 @@ fn a_change_is_flushed_into_the_supports_first() {
             .iter()
             .all(|note| !note.contains("flush_into_support"))
     );
+}
+
+/// The supports of one object take the flush before anything of any other is
+/// laid in the new filament (GCode.cpp `process_layer`,
+/// `print_wipe_extrusions`): what is left of the old one goes into them and
+/// into no wall.
+#[test]
+fn a_change_is_flushed_into_supports_before_another_objects_walls() {
+    // On either side of it, so that one of the two comes before it.
+    let plate = plate_beside(&[], &[[130.0, 60.0], [150.0, 190.0]]);
+    let on = laid_on(plate, 2, "");
+    let mut changed = 0;
+    for (supports, tools) in on.supports.iter().zip(&on.tools) {
+        let [_, second] = tools[..] else {
+            continue;
+        };
+        if supports.is_empty() {
+            continue;
+        }
+        changed += 1;
+        assert_eq!(supports, &[(second, false)]);
+    }
+    assert!(changed > 5, "{changed}");
 }
 
 #[test]

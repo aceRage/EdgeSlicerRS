@@ -2967,7 +2967,10 @@ Known gap: typed settings (values are text until a stage needs them).
     (`flush_into_support`, on by default, of the plate or an object;
     ToolOrdering.cpp `mark_wiping_extrusions`): supports and dense layers
     that name no filament are laid in the one the change brings, before
-    anything else in it, over all the layers of a shared pass, and the
+    anything else in it, over all the layers of a shared pass (those of
+    every object before the walls of any since 2026-12-26: until then only
+    before their own object's, and the old colour went into the walls of
+    whichever object came first), and the
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor

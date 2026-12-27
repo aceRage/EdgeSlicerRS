@@ -11758,7 +11758,9 @@ impl Sliced {
                     support_own: &support_own[entry],
                     support_of: &support_of[entry],
                     support_islands: &self.support_islands[index],
-                    ahead: turn.ahead,
+                    // The supports too: of every copy they go before what
+                    // else any copy has in the filament.
+                    ahead: turn.ahead || turn.flushes,
                     loops: if turn.flushes { &[] } else { &own.loops },
                     islands: if turn.flushes { &[] } else { &own.islands },
                     paths: match turn.flushes {
