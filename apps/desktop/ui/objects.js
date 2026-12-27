@@ -116,7 +116,7 @@
         this.node.replaceChildren();
         return;
       }
-      const filaments = Math.max(project.filament_count || 1, (project.colours || []).length, (project.choices.filaments || []).length, 1);
+      const filaments = GL.edit.filamentCount();
       const swatch = (filament) => {
         const node = el('span', { className: 'swatch' });
         node.style.background = css(GL.Scene.filamentColour(data.colours, filament));

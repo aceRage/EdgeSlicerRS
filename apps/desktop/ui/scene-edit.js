@@ -198,6 +198,7 @@
           ...host,
           data: () => this.data(),
           filamentCount: () => this.filamentCount(),
+          filamentNames: () => this.filamentNames(),
           bytes: (name, args) => this.stage.bytes(name, args),
           toolClosed: () => { this.tool = null; this.refresh(); },
         });
@@ -1097,7 +1098,7 @@
       // "Change Filament", for parts and modifiers, when there is more
       // than one filament (`append_menu_item_change_filament`).
       if (filaments > 1 && [...kinds].every((kind) => kind === 'part' || kind === 'modifier')) {
-        const names = (project.choices && project.choices.filaments) || [];
+        const names = this.filamentNames();
         const set = (filament) => () => this.commit({ op: 'part_filament', object, parts: ids, filament });
         menu.push([items.length === 1 ? t('Change Filament') : t('Set Filament for selected items'), null, {
           title: t('Change Filament'),
@@ -1185,9 +1186,20 @@
     },
 
     // How many filaments the project has to choose from.
+    // The project's own filaments, as the sidebar lists them: the presets
+    // chosen may be of more toolheads, and what is set to one of those falls
+    // back to the first.
     filamentCount() {
       const project = this.host.project();
-      return Math.max(project.filament_count || 1, (project.colours || []).length, ((project.choices || {}).filaments || []).length, 1);
+      return Math.max(project.filament_count || 1, (project.colours || []).length, 1);
+    },
+
+    // Their names: the presets chosen, or those a project on its own
+    // settings was saved with.
+    filamentNames() {
+      const project = this.host.project();
+      const choices = project.choices || {};
+      return (choices.source === 'presets' ? choices.filaments : (project.saved || {}).filaments) || [];
     },
 
     // The menu of a plate (GUI_Factories.cpp `create_plate_menu`): see
