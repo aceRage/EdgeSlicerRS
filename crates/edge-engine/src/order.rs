@@ -137,7 +137,7 @@ pub(crate) fn layers(
         orders.push(order);
     }
     let set =
-        |layer: usize| (layer.checked_sub(1)).map_or(true, |at| fixed(layer, &later[at]).is_some());
+        |layer: usize| (layer.checked_sub(1)).is_none_or(|at| fixed(layer, &later[at]).is_some());
     from_hand(&mut orders, kept, set);
     orders
 }
