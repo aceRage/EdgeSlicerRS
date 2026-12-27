@@ -3047,7 +3047,12 @@ Known gap: typed settings (values are text until a stage needs them).
     the ways between them the travel acceleration (WipeTower.cpp
     `acceleration_for`); the first line after a change too, which the
     reference lays at the travel acceleration, its tower not seeing what
-    the change G-code set. With `flush_into_prime_tower` (X1, P1, A1, H2S)
+    the change G-code set. Where the old filament lays something there
+    before the change, the nozzle is wiped and goes straight up before it
+    sets off for the tower, also where the change itself pulls nothing back
+    (`retract_length_toolchange` 0, as on the H2 series: until 2026-12-26
+    it went some 200 mm at the layer's own height). With
+    `flush_into_prime_tower` (X1, P1, A1, H2S)
     what each change flushes, less what went into the print, is purged on
     the tower over what it primes, and the change G-code flushes only what
     the tower could not take; the A1's and H2S's firmware flushes by the

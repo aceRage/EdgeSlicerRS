@@ -3554,11 +3554,11 @@ impl<'a> Writer<'a> {
         }
         let change = self.change_retraction();
         let before = self.state.blocks.start_retracted - self.state.blocks.start_extra;
-        if before + 1e-4 < change {
-            self.retract(false)?;
-        } else {
-            self.retract_for_change(change)?;
-        }
+        let back = |writer: &mut Self| match before + 1e-4 < change {
+            true => writer.retract(false),
+            false => writer.retract_for_change(change),
+        };
+        self.back_to_tower(back)?;
         self.flush_labels()?;
         self.end_object_retraction()?;
         self.filament_state()
@@ -6090,7 +6090,12 @@ impl<'a> Writer<'a> {
             // before the change are part of that copy and are skipped
             // with it. With no tower on the plate the change itself may be
             // part of the copy, printing object by object (`leave_block`).
-            if layer.filament != self.state.tool {
+            // Off to the tower before the change, to finish what the old
+            // filament lays there (`is_finish_first`), it is pulled back,
+            // wiped and lifted as before any travel: what the change pulls
+            // back, which may be nothing, comes after.
+            let finishes = layer.visits.first().is_some_and(|visit| visit.finish_first);
+            if layer.filament != self.state.tool && !finishes {
                 let blocks = &mut self.state.blocks;
                 let first = (blocks.unused.get_mut(layer.filament)).is_some_and(std::mem::take);
                 let inside = !first
@@ -6101,7 +6106,7 @@ impl<'a> Writer<'a> {
                 // block, as before any travel (GCode.cpp `append_tcr`).
                 let to_tower = !layer.tower.is_empty() || !layer.visits.is_empty();
                 if to_tower && self.state.label_end.is_some() {
-                    self.retract(false)?;
+                    self.back_to_tower(|writer| writer.retract(false))?;
                 }
                 self.flush_labels()?;
                 if to_tower {
@@ -12153,3 +12158,5 @@ mod ironing_tests;
 mod scarf_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod told_tests;
