@@ -160,6 +160,25 @@ fn a_painted_top_goes_down_through_the_shell_and_no_further() {
     assert_eq!(painted[8], [(4, 64.0)]);
     assert_eq!(painted[7], [(4, 64.0)]);
     assert!(painted[..7].iter().all(Vec::is_empty));
+    // The same beside a taller part, whose next layer is cut right at the
+    // height of this top, or under it by a rounding.
+    let mut taller = outlines.clone();
+    taller.push(&[]);
+    for next in [2.0, 2.0f64.next_down(), 1.999_999] {
+        let (mut cut_at, mut tall) = (planes.clone(), z(10, 0.2));
+        cut_at.push(next);
+        tall.push([2.0, 2.2]);
+        let beside = areas(&segment(&taller, &cut_at, &tall, &facets, &settings(3, 0)).unwrap());
+        assert_eq!(beside[..10], painted, "{next}");
+        assert!(beside[10].is_empty());
+    }
+    // A layer cut that near under the top, but still in the part, is its own.
+    taller[10] = outlines[9];
+    let (mut cut_at, mut tall) = (planes.clone(), z(10, 0.2));
+    cut_at.push(2.0f64.next_down());
+    tall.push([1.8, 2.2]);
+    let own = areas(&segment(&taller, &cut_at, &tall, &facets, &settings(3, 0)).unwrap());
+    assert_eq!(own[10], [(4, 100.0)]);
 
     // A bottom goes up the same way, and takes the first layer.
     let facets = block(

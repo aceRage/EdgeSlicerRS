@@ -53,6 +53,16 @@ impl BedEdge {
         })
     }
 
+    /// How far inside the edge a point is; less than nothing beyond it.
+    pub(crate) fn within(&self, at: [f64; 2]) -> f64 {
+        self.sides()
+            .map(|(a, b)| {
+                let (x, y) = (b[0] - a[0], b[1] - a[1]);
+                (x * (at[1] - a[1]) - y * (at[0] - a[0])) / x.hypot(y)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
     /// How far a box has to go to be `margin` mm inside the edge, straight
     /// towards the bed's middle; not at all where it is, or fits nowhere.
     pub fn pull_in(&self, [x0, y0, x1, y1]: [f64; 4], margin: f64) -> [f64; 2] {

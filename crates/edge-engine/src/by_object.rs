@@ -101,6 +101,9 @@ fn in_turn(tools: &[usize], at: usize, held: Option<usize>, fixed: &Fixed) -> Ve
 pub(crate) struct Turns {
     pub(crate) tools: Vec<usize>,
     pub(crate) any: bool,
+    /// Whether they keep that order but for starting with the filament in
+    /// hand ([`crate::order::outermost_first`]).
+    pub(crate) kept: bool,
 }
 
 /// What the order of a copy's filaments is worked out from, filaments from
@@ -136,12 +139,15 @@ pub(crate) fn turns_of(
             };
             // The filaments of a layer from the lowest up, `held` first; where
             // any will do, `held` alone if it is one of them.
-            let listed = |Turns { tools, any }: &Turns, held: Option<usize>| {
+            let listed = |Turns { tools, any, kept }: &Turns, held: Option<usize>| {
                 let held = held.filter(|held| tools.contains(held));
                 if *any {
                     return held.or(tools.first().copied()).into_iter().collect();
                 }
                 let mut list = tools.clone();
+                if *kept {
+                    return list;
+                }
                 list.sort_by_key(|tool| (Some(*tool) != held, (costs.number)(*tool)));
                 list.dedup();
                 list
@@ -155,7 +161,13 @@ pub(crate) fn turns_of(
                 }
                 _ => listed(begins, held),
             };
-            let goes_first = (!begins.any && set(0, &order).is_none())
+            if let Some(at) = order
+                .iter()
+                .position(|own| begins.kept && Some(*own) == held)
+            {
+                order.rotate_left(at);
+            }
+            let goes_first = (!begins.any && !begins.kept && set(0, &order).is_none())
                 .then(|| first(copy, &order))
                 .flatten();
             if let Some(at) = order.iter().position(|own| Some(*own) == goes_first) {
@@ -167,11 +179,17 @@ pub(crate) fn turns_of(
                     let list = listed(turns, ended);
                     ended = list.last().copied().or(ended);
                     let mut from_lowest = list;
-                    from_lowest.sort_by_key(|tool| (costs.number)(*tool));
+                    if !turns.kept {
+                        from_lowest.sort_by_key(|tool| (costs.number)(*tool));
+                    }
                     from_lowest
                 })
                 .collect();
-            let orders = crate::order::layers(order, &lists, set, costs.change);
+            let kept = (own.iter().enumerate())
+                .filter(|(_, (_, turns))| turns.kept)
+                .map(|(place, _)| place)
+                .collect();
+            let orders = crate::order::layers(order, &lists, &kept, set, costs.change);
             held = orders.last().and_then(|order| order.last()).copied();
             (own.iter().zip(orders))
                 .map(|((index, _), order)| (*index, order))
@@ -520,6 +538,7 @@ mod tests {
         let all = || Turns {
             tools: vec![0, 1, 2],
             any: false,
+            kept: false,
         };
         let none = Fixed::from_settings(
             &Settings::from_json("{}").unwrap(),
@@ -538,6 +557,27 @@ mod tests {
         assert_eq!(turns[1], [(0, vec![0, 1, 2]), (1, vec![2, 1, 0])]);
     }
 
+    /// A layer that keeps its order keeps it round the circle: each copy, and
+    /// each layer, starts with the filament in hand.
+    #[test]
+    fn a_copy_keeps_an_order_that_is_kept() {
+        let on = |tools: &[usize]| Turns {
+            tools: tools.to_vec(),
+            any: false,
+            kept: true,
+        };
+        let none = Fixed::from_settings(
+            &Settings::from_json("{}").unwrap(),
+            3,
+            crate::Names::default(),
+        )
+        .unwrap();
+        let copy = [on(&[2, 0, 1]), on(&[0, 2, 1])];
+        let turns = turns_of(&[&copy, &copy], &none, &|_, _| None, &ALIKE);
+        assert_eq!(turns[0], [(0, vec![2, 0, 1]), (1, vec![1, 0, 2])]);
+        assert_eq!(turns[1], [(0, vec![2, 0, 1]), (1, vec![1, 0, 2])]);
+    }
+
     /// Two filaments in the first copy and both in the second: the second
     /// begins with the one the first copy ended with.
     #[test]
@@ -545,6 +585,7 @@ mod tests {
         let on = |tools: &[usize]| Turns {
             tools: tools.to_vec(),
             any: false,
+            kept: false,
         };
         let one = [on(&[0, 1]), on(&[0, 1]), on(&[])];
         let other = [on(&[0, 1]), on(&[1])];
@@ -567,6 +608,7 @@ mod tests {
         let raft = Turns {
             tools: vec![0, 1],
             any: true,
+            kept: false,
         };
         let raised = [raft, on(&[1])];
         assert_eq!(

@@ -151,6 +151,21 @@ impl Limits {
         // `set_locked_filament`).
         let copies = PrintMode::of(settings)?.is_some_and(|mode| mode.copies());
         let changing = |key: &str| if copies { Ok(0.0) } else { first(key) };
+        // A jerk of nothing is one the profile does not tell (Volumic's have
+        // every limit at 0), not a machine that stops at every corner: the
+        // setting's own default in its place (PrintConfig.cpp
+        // `machine_max_jerk_x` and the rest). The reference takes the 0 as
+        // said for the corners, and as no acceleration at all where a line is
+        // laid, which is timed at full speed then. Klipper has a default of
+        // its own for its corners, taken where it is planned.
+        let mut jerk = axes("machine_max_jerk")?;
+        if flavor != Flavor::Klipper {
+            for (jerk, usual) in jerk.iter_mut().zip([10.0, 10.0, 0.2, 2.5]) {
+                if *jerk <= 0.0 {
+                    *jerk = usual;
+                }
+            }
+        }
         Ok(Self {
             flavor,
             max_speed: axes("machine_max_speed")?,
@@ -167,7 +182,7 @@ impl Limits {
                 Some("marlin2" | "reprapfirmware") => first("machine_max_acceleration_travel")?,
                 _ => 0.0,
             },
-            jerk: axes("machine_max_jerk")?,
+            jerk,
             junction_deviation: first("machine_max_junction_deviation")?,
             min_extruding_rate: first("machine_min_extruding_rate")?,
             min_travel_rate: first("machine_min_travel_rate")?,

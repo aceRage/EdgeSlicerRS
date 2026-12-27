@@ -1341,8 +1341,8 @@ Working:
   they look like one colour, numbered after the loaded ones. An object, a
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
-  wall; which filament a layer starts with is then worked out, not the
-  outermost wall's as in the reference, and noted), by height, or as a
+  wall; such a layer then takes its filaments from the outermost wall in,
+  as in the reference, beginning with the one in hand), by height, or as a
   gradient over the object's height (one of several filaments, or in thinner
   layers, over the layers that are in it). Adding or
   deleting a filament moves the rows and what prints in them. "Color Mixing
@@ -3363,8 +3363,13 @@ one the nozzle held (four filaments on an H2D: 2264.40, 1874.46, 2479.63,
 filament 1 being filament 3's there). The twotone cube purging in the tower with one
 flush doubled and the multiplier at 0.5 was refused as off the bed; the
 tower is now moved from 15 x 220 to 15 x 192.194, as there, and is the
-reference's length (73.77 m). Still not done: the tower turned end for
-end on alternate layers.
+reference's length (73.77 m). A tower that comes out larger than its
+estimate and hangs over the bed for it is moved once more, now that its
+size is known (four filaments in a picture on an FLSun T1: 60 x 56 mm
+reckoned, 60 x 113 laid); the reference refuses such a plate ("Prime
+Tower is partially outside the printable area"), and so does this where
+no free place is left. Still not done: the tower turned end for end on
+alternate layers.
 
 **The prime tower turned end for end** (2026-11-18, Snapmaker U1 and
 Elegoo Centauri Carbon, WipeTower2's tower). The tower is turned end for
@@ -4414,7 +4419,8 @@ layer of the tower changes to that filament, which lays its wall. The tower is
 turned end for end on alternate layers, as the reference's is, and once the
 print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and
-the print leaves room, otherwise at the print's height). A filament with no tool of its own (the fifth on a
+the print leaves room, otherwise at the print's height, where a printer of
+one nozzle still draws the filament out and parks it). A filament with no tool of its own (the fifth on a
 four-tool printer) is written as the reference writes it, with a warning.
 
 Painted colours are a first working version. A project's `paint_color`
@@ -8316,6 +8322,11 @@ What is left:
   as the reference plans it and 40 m 50 s as Klipper does (the
   reference's file 38 m 43 s and 39 m 51 s), so its file says 40 m 50 s
   where the reference's says 38 m 43 s.
+- A jerk of 0 in a Marlin printer's profile (nine of Volumic's, with every
+  limit at 0) is one nobody told: the setting's default is taken (10 mm/s,
+  2.5 for the extruder), not a stop at every corner. The reference times
+  the lines of such a printer at full speed throughout (the Voron cube on a
+  VS20MK2: 55 m there, 1 h 41 m here before, 1 h 5 m now).
 
 ### Loads, changes and the header's figures (2026-12-23)
 

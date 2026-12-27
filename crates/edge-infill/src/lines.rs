@@ -747,6 +747,23 @@ fn join(
     }
     // Where the paths start, in the order they come out.
     let mut starts: Option<Vec<usize>> = None;
+    // Whether the outline from an end to the next one along its ring meets
+    // a row on the way: one that only brushes past the ring and runs on.
+    // Swept rows are not joined past it, over that row (FillRectilinear.cpp
+    // `intersection_on_prev_next_vertical_line_valid`, "Cannot follow a
+    // perimeter segment into the middle of another vertical segment").
+    let mut brushed = vec![false; crossings.len()];
+    if joining.order != Order::Nearest {
+        for crossing in &crossings {
+            if crossing.segment.is_none()
+                && let Some(ends) = round.get(crossing.ring)
+                && !ends.is_empty()
+            {
+                let after = ends.partition_point(|&end| crossings[end].at <= crossing.at);
+                brushed[ends[after.checked_sub(1).unwrap_or(ends.len() - 1)]] = true;
+            }
+        }
+    }
     // A row swept across the holes goes on over them, not round.
     let round = if matches!(joining.order, Order::Nearest | Order::Across) {
         Vec::new()
@@ -769,7 +786,11 @@ fn join(
                 (own.to_prev, own.prev, false),
             ]
             .into_iter()
-            .filter(|&(distance, end, _)| end == to && distance <= joining.max_link as f64)
+            .filter(|&(distance, end, forward)| {
+                end == to
+                    && distance <= joining.max_link as f64
+                    && !brushed[if forward { far } else { end }]
+            })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(distance, _, forward)| (distance, forward))
         };
@@ -838,9 +859,10 @@ fn join(
                     (own.to_prev, own.prev, false),
                 ]
                 .into_iter()
-                .filter(|&(distance, to, _)| {
+                .filter(|&(distance, to, forward)| {
                     let there = &crossings[to];
                     distance <= joining.max_link as f64
+                        && !brushed[if forward { far } else { to }]
                         && there.direction == here.0
                         && (there.row - here.1 == 1 || (!consistent && there.row - here.1 == -1))
                         && there.link.is_none()
@@ -2098,6 +2120,47 @@ mod tests {
             across(&kept),
             across(&lay(&[u(0.0)], &[u(0.5)], Order::Sweep))
         );
+    }
+
+    /// Under the arm on the right the drawn-in outline rises just over the
+    /// third row and comes down again, though the row runs on below it to
+    /// the arm's end. The second row, which ends at the arm's foot, is not
+    /// joined to that end along the arm, over the third row itself.
+    #[test]
+    fn rows_are_not_joined_past_a_row_that_brushes_the_outline() {
+        for mirrored in [false, true] {
+            let place = |x: f64, y: f64| Point2::from_mm(if mirrored { 30.0 - x } else { x }, y);
+            let mut points: Vec<Point2> = [
+                (0.0, 1.0),
+                (20.0, 1.0),
+                (20.0, 14.8),
+                (25.0, 14.8),
+                (25.0, 12.0),
+                (30.0, 12.0),
+                (30.0, 19.0),
+                (0.0, 19.0),
+            ]
+            .map(|(x, y)| place(x, y))
+            .to_vec();
+            if mirrored {
+                points.reverse();
+            }
+            let area = ExPolygon {
+                contour: Polygon { points },
+                holes: Vec::new(),
+            };
+            let (outer, inner) = drawn_in(&area, 0.5);
+            let corner = place(25.5, 12.5);
+            let far = |p: &Point2| (p.x - corner.x).abs().max((p.y - corner.y).abs()) > 1000;
+            for order in [Order::Sweep, Order::Consistent, Order::Monotonic] {
+                let paths = paths_turned(&outer, &inner, 5e6, 0.0, 0.0, scaled(100.0), order);
+                assert!(paths.iter().flatten().all(far), "{order:?}: {paths:?}");
+                // The third row is there from end to end all the same.
+                assert!(paths.iter().flat_map(|path| path.windows(2)).any(|pair| {
+                    pair[0].y == pair[1].y && (pair[1].x - pair[0].x).abs() > scaled(28.0)
+                }));
+            }
+        }
     }
 
     #[test]
