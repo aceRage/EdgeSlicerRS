@@ -2133,6 +2133,40 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     let mut own_set: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         Default::default();
     let plate_filaments = object_filaments(&settings, &own, bodies.iter(), painted.iter());
+    // The objects whose walls begin on the bed from a nozzle that lays the
+    // first layer as it is: beside them a larger one lays a slab there, in
+    // whatever groups they are sliced (`crate::slabs::of_plate`).
+    let first_laid_by: BTreeSet<usize> = match crate::nozzle_process::mixed(&settings)? {
+        Some(tools) if !tools.one_size => {
+            let place_of = |body: &Body| {
+                (body.part.and_then(|(at, _)| own.get(at)))
+                    .map(|own| own.object)
+                    .or(body.object)
+                    .unwrap_or(0)
+            };
+            let low = |body: &Body| body.solid.bounds().map(|(low, _)| f64::from(low[2]));
+            let mut bases: BTreeMap<usize, f64> = BTreeMap::new();
+            for body in &bodies {
+                if let Some(low) = low(body) {
+                    let base = bases.entry(place_of(body)).or_insert(low);
+                    *base = base.min(low);
+                }
+            }
+            let count = crate::regions::filaments_in(&settings);
+            (bodies.iter())
+                .filter(|body| {
+                    let wall = body_features(&settings, &own, body).wall;
+                    let least = crate::slabs::Range::of(tools.size_of(wall)).min;
+                    let above = low(body).map(|low| low - bases[&place_of(body)]);
+                    (1..=count).contains(&wall)
+                        && least <= first_layer_height + 1e-4
+                        && above.is_some_and(|above| above < first_layer_height - 1e-4)
+                })
+                .map(place_of)
+                .collect()
+        }
+        _ => BTreeSet::new(),
+    };
     #[allow(clippy::too_many_arguments)]
     let object_stage = |bodies: &[Body],
                         painted: &[edge_3mf::Painted],
@@ -3596,6 +3630,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     &outlines,
                     &share,
                     raft.is_none(),
+                    (first_laid_by.iter()).any(|place| !places.contains(place)),
                 )?
             }
             None => crate::slabs::OfPlate::default(),

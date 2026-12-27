@@ -415,6 +415,25 @@ fn a_first_layer_too_thin_for_the_larger_nozzle_is_a_slab() {
     );
 }
 
+/// An object of the larger nozzle with layers of its own heights is sliced
+/// apart from the finer one's beside it, and begins with its slab the same.
+#[test]
+fn an_object_of_its_own_layers_begins_with_its_slab() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = r#"{"initial_layer_print_height": "0.1", "layer_height": "0.1"}"#;
+    let mut model = two_blocks(dir.path(), 2.2, true);
+    let object = model.objects()[0].id();
+    let own = [("layer_height".into(), Some("0.15".into()))];
+    model.set_object_settings(None, object, &own).unwrap();
+    let (text, notes) = remarked(&model, 2, set).unwrap();
+    assert!(
+        !notes.iter().any(|note| note.contains("too thin")),
+        "{notes:?}"
+    );
+    is(&laid(&text, 0)[..1], &[(0.4, 0.4)]);
+    is(&laid(&text, 1)[..2], &[(0.1, 0.1), (0.2, 0.1)]);
+}
+
 /// Object by object, what goes round an object that begins with a slab is
 /// laid with the slab, by its nozzle and as high; the reference leaves the
 /// brim out or lays both 0.1 mm high from the 0.8.

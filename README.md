@@ -4017,6 +4017,8 @@ end a little further in on one layer than on the next, gets the slab all the
 same while no more than 15 % of its ground changes (2026-12-27). Where no slab
 fits, the thin layer is printed as it
 is, with a note that says what to change.
+So does an object whose layers have heights of their own beside one of the finer
+nozzle (2026-12-27; before, it kept the thin layer).
 Printing object by object, an object of the larger nozzle begins with the
 slab (2026-12-27): its brim and its skirt are laid with it, by the same
 nozzle and as high. The reference leaves such a brim out, or lays brim and
