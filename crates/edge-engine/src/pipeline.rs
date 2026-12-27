@@ -7381,8 +7381,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .collect();
     // Whether the walls of a region name two filaments or more on a layer.
     let named = |slot: usize, layer: usize| -> bool {
-        let Some(number) = own_turns[slot].filter(|_| !walls_by[slot][layer].loops.is_empty())
-        else {
+        // A thin part has walls that are no loops.
+        let walled = || {
+            !walls_by[slot][layer].loops.is_empty()
+                || (fills_by[slot][layer].iter())
+                    .any(|path| crate::features::open_wall(path.role).is_some())
+        };
+        let Some(number) = own_turns[slot].filter(|_| walled()) else {
             return false;
         };
         let place = edge_config::mixed::Place {
@@ -7436,7 +7441,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     piece(wall.polygon.points.first(), part)
                 }));
                 found.extend(fills_by[slot][index].iter().map(|path| {
+                    let open = crate::features::open_wall(path.role);
                     let part = match path.role {
+                        _ if own_turns[slot].is_some() && open.is_some() => {
+                            Part::OwnTurns(open.unwrap_or(0))
+                        }
                         Role::SolidInfill | Role::BridgeInfill | Role::InternalBridge => {
                             Part::Solid
                         }
