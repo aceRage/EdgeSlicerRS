@@ -3052,6 +3052,10 @@ struct State {
     /// Whether the tower's lines go at the first layer's speed
     /// ([`Layer::tower_first`]).
     tower_first: bool,
+    /// Whether the nozzle is at the corner of the block a tool is rammed in,
+    /// brought there by the tower's own moves with its filament pushed on
+    /// ([`Writer::tower_before`]).
+    at_ram: bool,
     /// The speed of the loop the tower's visit ends with, in mm/s, while that
     /// is laid ([`Layer::time_tower`]).
     last_loop: Option<f64>,
@@ -4802,6 +4806,7 @@ impl<'a> Writer<'a> {
         let s = self.settings;
         let ram = ram.filter(|_| self.state.primed);
         let rammed = ram.is_some();
+        let there = std::mem::take(&mut self.state.at_ram);
         // Told to cool over the tower before it is put away. A tool that is
         // not rammed goes there for it only where it stays a while
         // (WipeTower2.cpp `m_precool_visit`).
@@ -4855,31 +4860,40 @@ impl<'a> Writer<'a> {
                     // corner, then to where the ram starts (GCode.cpp
                     // `append_tcr2`, `travel_to_tower_gap`;
                     // WipeTower2.cpp `toolchange_Unload`).
-                    if index == 0 {
+                    if index == 0 && !there {
                         let first = enter.first().copied().unwrap_or(line.points[0]);
                         self.leave_for_tower(first, s.hop_to_tower)?;
                         self.tower_route(first, self.state.position)?;
                         for point in enter {
                             self.travel(*point, false, None)?;
                         }
-                        if let Some((_, cooling)) = &cool {
-                            if enter.is_empty() {
-                                self.travel(line.points[0], false, None)?;
-                            }
-                            self.cool_at_tower(from, cooling)?;
+                        if cool.is_some() && enter.is_empty() {
+                            self.travel(line.points[0], false, None)?;
                         }
+                    }
+                    if index == 0
+                        && let Some((_, cooling)) = &cool
+                    {
+                        self.cool_at_tower(from, cooling)?;
                     }
                     // From one row to the next is the tower's own move, as
                     // it is between its strokes: however far apart the rows
                     // are, the filament is not pulled back in the middle of
                     // being pushed out (`toolchange_Unload`,
-                    // `writer.travel(..., 7200)`).
-                    if index == 0 {
+                    // `writer.travel(..., 7200)`). So is the way there from
+                    // the block's corner, as fast as the nozzle goes
+                    // (`set_initial_position`, then a travel without a
+                    // speed).
+                    if index == 0 && !there {
                         self.travel(line.points[0], false, None)?;
                     } else {
                         let next = line.points[0];
                         let length = self.state.position.map_or(0.0, |at| distance(at, next));
-                        self.go(next, None, TOWER_MERGE_SPEED, length)?;
+                        let speed = match self.state.feedrate.abs() / 60.0 {
+                            feedrate if there && feedrate > 0.0 => feedrate,
+                            _ => TOWER_MERGE_SPEED,
+                        };
+                        self.go(next, None, speed, length)?;
                     }
                     if index == 0
                         && let Some(tower) = low
@@ -8369,11 +8383,14 @@ impl<'a> Writer<'a> {
         if before.own_way && length > 0.0 && self.settings.retraction_length > 0.0 {
             self.tower_pull(true)?;
             self.go(start, None, TOWER_MERGE_SPEED, length)?;
-            return self.tower_pull(false);
+            self.tower_pull(false)?;
+        } else {
+            // Without a ram the change comes next and pulls the filament
+            // back further: it stays back until then.
+            self.tower_cross(start, rammed)?;
         }
-        // Without a ram the change comes next and pulls the filament back
-        // further: it stays back until then.
-        self.tower_cross(start, rammed)
+        self.state.at_ram = rammed && !self.state.retracted;
+        Ok(())
     }
 
     /// Across the prime tower at 120 mm/s, from a change's block to the

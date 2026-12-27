@@ -4122,14 +4122,24 @@ fn what_the_tool_in_use_lays_on_the_tower_first_comes_before_its_change() {
     );
     // A banded tower's own way off its wall is only pulled back for, however
     // short it is.
+    let walled = [fill, wall_line];
     begins(
-        &after(
-            &text_of(&[fill, wall_line], true, 50.0),
-            "G1 X60.000 Y40.000 E",
-            3,
-        ),
+        &after(&text_of(&walled, true, 50.0), "G1 X60.000 Y40.000 E", 3),
         &["G1 E-0.8", "G1 X41.000 Y49.000", "G1 E0.8"],
     );
+    // From the corner to where the ram starts, 1.4 mm on, is the tower's own
+    // move too: the filament is pushed on already, and nothing is lifted
+    // (WipeTower2.cpp `toolchange_Unload`).
+    for own_way in [true, false] {
+        let text = text_of(&walled, own_way, 1.0);
+        let corner = at(&text, "G1 X41.000 Y49.000");
+        let then: Vec<&str> = text.lines().skip(corner + 1).collect();
+        let pushed = then.iter().position(|line| line.starts_with("G1 E0.8"));
+        let next = &then[pushed.unwrap() + 1..];
+        assert!(next[0].starts_with("G1 X42.000 Y50.000"), "{next:?}");
+        assert!(!next[0].contains(['Z', 'E']), "{next:?}");
+        assert!(next[1].starts_with("G1 X50.000 Y50.000 E"), "{next:?}");
+    }
 }
 
 #[test]
