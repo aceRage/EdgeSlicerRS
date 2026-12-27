@@ -480,12 +480,7 @@ fn toolpaths(
         over += 1;
     }
     let over = over.min(count - 1);
-    let gap = job.gap_below as f64 * job.layer_height;
-    let (mut under, mut depth) = (whole.saturating_sub(1), 0.0);
-    while under > 0 && depth < gap - 1e-4 {
-        depth += job.thickness_of(under);
-        under -= 1;
-    }
+    let under = whole.saturating_sub(1 + job.air.below(whole));
     let mut ironed = Vec::new();
     let (mut roofs, mut lowest) = (drawn.roofs.clone(), drawn.lowest_roofs.clone());
     if settings.interlock.is_some() {

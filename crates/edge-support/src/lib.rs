@@ -1022,9 +1022,11 @@ impl Job<'_> {
     }
 
     /// The layers of air at each layer: `gap_above` and `gap_below` of them
-    /// where the part's layers are alike, else the nearest to as much
-    /// height. (The gap itself is in whole layers of `layer_height` first,
-    /// as in Slicing.cpp `create_from_config`.)
+    /// where the part's layers are alike, else the nearest to the distance
+    /// asked for. (On purpose not as in the reference, which rounds that to
+    /// whole layers of `layer_height` first, Slicing.cpp
+    /// `create_from_config`: 0.3 mm on an object of 0.2 mm layers are 0.4 mm
+    /// there, also between layers of 0.08 mm, where 0.32 mm fit.)
     fn count_air(&mut self) {
         let count = self.slices.len();
         let own = &self.annotations.heights;
@@ -1037,8 +1039,12 @@ impl Job<'_> {
                     false => self.thickness_of(index),
                 })
                 .collect();
-            let high = |layers: usize| layers as f64 * self.layer_height;
-            Air::of(&heights, high(self.gap_above), high(self.gap_below))
+            let settings = self.settings;
+            Air::of(
+                &heights,
+                settings.top_z_distance,
+                settings.bottom_z_distance,
+            )
         } else {
             Air::even(count, self.gap_above, self.gap_below)
         };

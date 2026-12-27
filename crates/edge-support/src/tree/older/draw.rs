@@ -288,11 +288,10 @@ impl Layer<'_> {
                 under.extend(offset(one, scaled(NEIGHBOUR_GAP), Join::Square)?);
             }
         }
-        let gap = self.job.gap_below as f64 * self.rules.layer_height;
-        let (mut layer, mut depth) = (self.layer, 0.0);
-        while layer > 0 && depth < gap - EPSILON {
-            layer -= 1;
-            depth += self.rules.heights[layer];
+        for layer in (0..self.layer).rev() {
+            if self.layer - 1 - layer >= self.air_over(layer) {
+                break;
+            }
             under.extend(offset(
                 self.slices[layer],
                 scaled(NEIGHBOUR_GAP),
@@ -435,30 +434,27 @@ impl Layer<'_> {
         grown(&circle, brim, Join::MITER)
     }
 
+    /// Layers of air over `layer` of the part, under what stands on it.
+    fn air_over(&self, layer: usize) -> usize {
+        self.job.air.over(layer + self.job.ground())
+    }
+
     /// Leaves the gap over what of the part a support stands on, and makes
     /// the layers over that dense.
     fn over_part(&self, base: Polys, stands: &[Polys]) -> Result<(Polys, Polys), SupportError> {
         let (mut base, mut floors) = (base, Polys::new());
         let heights = &self.rules.heights;
-        // Whole layers of it, none where it is less than half of one
-        // (Slicing.cpp, `gap_object_support`).
-        let gap = self.job.gap_below as f64 * self.rules.layer_height;
         let layers = self.job.settings.interface_bottom_layers;
         let dense = layers as f64 * self.rules.layer_height;
-        // From the lowest that reaches this layer.
-        let mut under = self.layer;
-        let mut depth = 0.0;
-        while under > 0 && depth < gap + dense + EPSILON {
-            under -= 1;
-            depth += heights[under];
-        }
-        let bottom = self.rules.tops[self.layer] - heights[self.layer];
-        let below = stands.iter().enumerate().take(self.layer).skip(under);
-        for (layer, stands) in below {
-            let from = bottom - self.rules.tops[layer];
-            if from < gap - EPSILON {
+        let tops = &self.rules.tops;
+        let bottom = tops[self.layer] - heights[self.layer];
+        for (layer, stands) in stands.iter().enumerate().take(self.layer) {
+            // Whole layers of air, none where the distance is less than half
+            // of one (Slicing.cpp, `gap_object_support`).
+            let air = self.air_over(layer);
+            if self.layer - 1 - layer < air {
                 base = diff(&base, stands)?;
-            } else if from < gap + dense - EPSILON {
+            } else if bottom - tops[layer + air] < dense - EPSILON {
                 let floor = intersection(&base, stands)?;
                 base = diff(&base, &offset(&floor, SAFETY, Join::MITER)?)?;
                 floors.extend(floor);

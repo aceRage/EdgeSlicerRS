@@ -1480,9 +1480,11 @@ Working:
   than there, one of 0.12 mm a third less).
   The air over and under a normal, slim, strong or hybrid support is
   measured by the thickness of the layers there too (`edge-support`'s `air`,
-  SupportMaterial.cpp `sync_gap_with_object_layer`): the distance asked for,
-  in whole layers of the object's `layer_height` as there, and then the
-  part's layers that come nearest to that height. Until 2026-12-27 it was
+  SupportMaterial.cpp `sync_gap_with_object_layer`): the part's layers that
+  come nearest to the distance asked for. The reference rounds the distance
+  to whole layers of the object's `layer_height` first, so that 0.3 mm on an
+  object of 0.2 mm layers are 0.4 mm there between layers of 0.08 mm too,
+  and 0.32 mm here, on purpose. Until 2026-12-27 it was
   as many layers everywhere, so that a dense layer lay one or two layers off
   on an object with a height profile. Dense layers are counted in layers, as
   there. Organic trees count the gaps in layers of `layer_height` on height

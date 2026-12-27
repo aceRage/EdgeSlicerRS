@@ -486,7 +486,7 @@ fn drawn_beside(
         settings,
         gap_above: 1,
         gap_below: 1,
-        air: crate::air::Air::default(),
+        air: crate::air::Air::even(slices.len(), 1, 1),
         bed: None,
         annotations: &Annotations::default(),
         raft: None,
