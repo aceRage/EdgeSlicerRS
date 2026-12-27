@@ -1498,10 +1498,11 @@
       if (!this.meets()) warnings.push(t('Cut plane is placed out of object'));
       if (!dovetail) warnings.push(...this.connectorWarnings().map((line) => line.replace(`${t('Warning')}: `, '')));
       else if (dovetail && o.grooveValid === false) warnings.push(t('Cut plane with groove is invalid'));
-      for (const warning of warnings) rows.push(el('p', { className: 'edit-hint cut-warning', role: 'status', textContent: `${t('Warning')}: ${warning}` }));
       const perform = el('button', { type: 'button', className: 'primary', textContent: t('Perform cut'), disabled: !this.canPerform() });
       perform.addEventListener('click', () => this.perform());
-      rows.push(el('div', { className: 'cut-foot' }, perform));
+      // In sight however long the panel is, with what keeps it from cutting.
+      rows.push(el('div', { className: 'cut-foot cut-do' },
+        ...warnings.map((warning) => el('p', { className: 'edit-hint cut-warning', role: 'status', textContent: `${t('Warning')}: ${warning}` })), perform));
       node.replaceChildren(...rows);
     },
 

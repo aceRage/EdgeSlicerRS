@@ -2689,7 +2689,9 @@ A panel under the toolbar while a tool is open, titled "Object Operations"
 as the reference's is. **Differs**: this and every other tool's panel
 stands at the stage's right, where the reference draws it in the middle,
 over the plate; it is moved by its header, and the view goes aside where
-the object would be under it (`ui/panels.js`).
+the object would be under it and comes back when the panel closes, unless
+it was moved since (`ui/panels.js`). "Perform cut" stays in sight at the
+foot of its panel however low the window is.
 
 | C++ | Where | Here |
 | --- | --- | --- |

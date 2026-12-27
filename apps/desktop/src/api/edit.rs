@@ -977,9 +977,14 @@ impl Outcome {
             .filter(|copy| model.plate_of(**copy).is_none())
             .count();
         (aside > 0).then(|| {
-            format!(
-                "{aside} of the objects added did not fit on the plate and stand beside the plates."
-            )
+            if aside == 1 {
+                "One of the objects added did not fit on the plate and stands beside the plates."
+                    .to_owned()
+            } else {
+                format!(
+                    "{aside} of the objects added did not fit on the plate and stand beside the plates."
+                )
+            }
         })
     }
 }
