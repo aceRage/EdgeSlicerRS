@@ -16,8 +16,9 @@ use super::{
     octoprint::OctoPrint,
     queue::Queue,
     snapmaker::{
-        BUSY, FileFilament, Preferences, SnapmakerLan, auto_match, first_offer, identity_mapping,
-        mapping_problem, mapping_script, mapping_warnings, nozzle_problem, unlike_nozzles,
+        BUSY, FileFilament, Preferences, SnapmakerLan, apply_sliced_nozzles, auto_match,
+        first_offer, identity_mapping, mapping_problem, mapping_script, mapping_warnings,
+        nozzle_problem,
     },
 };
 
@@ -751,6 +752,7 @@ fn filament(index: usize, color: &str, kind: &str, used: bool) -> FileFilament {
         color: color.into(),
         filament_type: kind.into(),
         used,
+        ..FileFilament::default()
     }
 }
 
@@ -814,40 +816,85 @@ fn a_u1_says_what_its_toolheads_hold_and_the_filaments_are_matched_by_colour() {
     assert_eq!(auto_match(&file[..1], &none), [0]);
 }
 
-/// A filament sliced for a 0.6 mm nozzle is not offered the 0.4 mm one that
-/// holds its colour, nor sent there.
+/// The nozzles the printer reports decide with the colours: a filament is
+/// offered none it was not sliced for, and sent to none (SnapmakerLan.cpp
+/// `auto_match`, `nozzle_misfit`).
 #[test]
-fn nozzles_that_differ_keep_each_filament_on_its_own_toolhead() {
-    let settings = |sizes: &str, flows: &str| {
-        edge_config::Settings::from_json(&format!(
-            r#"{{"nozzle_diameter": [{sizes}], "nozzle_volume_type": [{flows}]}}"#
-        ))
-        .unwrap()
+fn a_filament_goes_only_to_a_nozzle_it_was_sliced_for() {
+    let heads = |nozzles: [(f64, &'static str); 4]| {
+        let (printer, _) = mock::u1(mock::U1Setup {
+            toolheads: vec![
+                ("PLA", "FF0000FF", true),
+                ("PLA", "00FF00FF", true),
+                ("PLA", "0000FFFF", true),
+                ("", "", false),
+            ],
+            nozzles,
+            ..mock::U1Setup::default()
+        });
+        u1_host(&printer).toolheads().unwrap().unwrap()
     };
-    let (printer, _) = mock::u1(mock::U1Setup::default());
-    let heads = u1_host(&printer).toolheads().unwrap().unwrap();
-    let file = [
-        filament(0, "#1010F0", "PLA", true),
-        filament(1, "#F01010", "PLA", true),
-        filament(2, "#00FF00", "PLA", false),
-    ];
-    let alike = unlike_nozzles(&settings(r#""0.4", "0.4", "0.4", "0.4""#, r#""Standard""#));
-    assert!(alike.is_empty());
-    assert_eq!(first_offer(&file, &heads, &alike, false), [2, 0, -1]);
-    assert_eq!(first_offer(&file, &heads, &alike, true), [0, 1, -1]);
-    assert_eq!(nozzle_problem(&file, &[2, 0, -1], &alike), None);
-    let unlike = unlike_nozzles(&settings(r#""0.4", "0.6", "0.4", "0.4""#, ""));
-    assert_eq!(first_offer(&file, &heads, &unlike, false), [0, 1, -1]);
-    assert_eq!(nozzle_problem(&file, &[2, 1, -1], &unlike), None);
+    let sliced = |heads: &mut [super::Toolhead], sizes: &str, flows: &str| {
+        let mut file = vec![
+            filament(0, "#1010F0", "PLA", true),
+            filament(1, "#F01010", "PLA", true),
+            filament(2, "#00FF00", "PLA", false),
+        ];
+        let settings = edge_config::Settings::from_json(&format!(
+            r#"{{"nozzle_diameter": [{sizes}], "filament_volume_type": [{flows}]}}"#
+        ))
+        .unwrap();
+        apply_sliced_nozzles(&mut file, heads, &settings);
+        file
+    };
+    let alike = r#""0.4", "0.4", "0.4", "0.4""#;
+
+    // All alike: by colour. Filaments put on tools by hand stay there.
+    let mut all = heads([(0.4, ""); 4]);
+    let file = sliced(&mut all, alike, "");
+    assert_eq!(first_offer(&file, &all, false), [2, 0, -1]);
+    assert_eq!(first_offer(&file, &all, true), [0, 1, -1]);
+
+    // The plate is sliced for 0.4 mm and the blue toolhead has a 0.6.
+    let mut one = heads([(0.4, ""), (0.4, ""), (0.6, ""), (0.4, "")]);
+    // Of the two that fit, red is nearer to blue than green is (squared
+    // redmean 288 000 against 399 000).
+    let file = sliced(&mut one, alike, "");
+    assert_eq!(first_offer(&file, &one, false), [0, 1, -1]);
     assert_eq!(
-        nozzle_problem(&file, &[2, 0, -1], &unlike).as_deref(),
-        Some("Filament 2 is sliced for a 0.6 mm nozzle, and toolhead 1 has a 0.4 mm one.")
+        nozzle_problem(&file, &[2, 0, -1], &one).as_deref(),
+        Some(
+            "Filament 1 was sliced for a 0.4 mm nozzle, but toolhead 3 has a 0.6 mm one (as set on the printer); pick a toolhead with a 0.4 mm nozzle or slice for this one."
+        )
     );
-    let flows = r#""Standard", "High Flow", "Standard", "Standard""#;
+
+    // Filament 2 is sliced for 0.6 mm: the only such toolhead, whatever its
+    // colour, though the printer does not say its size.
+    let mut unsaid = heads([(0.4, ""), (0.0, ""), (0.4, ""), (0.4, "")]);
+    let file = sliced(&mut unsaid, r#""0.4", "0.6", "0.4", "0.4""#, "");
+    assert_eq!(first_offer(&file, &unsaid, false), [2, 1, -1]);
+    assert_eq!(nozzle_problem(&file, &[2, 1, -1], &unsaid), None);
+    let said = nozzle_problem(&file, &[1, 1, -1], &unsaid).unwrap();
+    assert!(said.contains("(by the printer preset; the printer does not report it)"));
+
+    // A High Flow slice needs a High Flow nozzle and picks first; a Standard
+    // one prints on either.
+    let (standard, high) = ((0.4, "standard"), (0.4, "high_flow"));
+    let mut flows = heads([standard, standard, high, standard]);
+    let file = sliced(&mut flows, alike, r#""standard", "high_flow""#);
+    assert_eq!(first_offer(&file, &flows, false), [0, 2, -1]);
+    assert_eq!(nozzle_problem(&file, &[2, 2, -1], &flows), None);
     assert_eq!(
-        unlike_nozzles(&settings(r#""0.4", "0.4", "0.4", "0.4""#, flows))[1],
-        "0.4 mm High Flow"
+        nozzle_problem(&file, &[2, 0, -1], &flows).as_deref(),
+        Some(
+            "Filament 2 was sliced for a High Flow nozzle, but toolhead 1 has a Standard one (as set on the printer); pick a toolhead with a High Flow nozzle or slice for this one."
+        )
     );
+
+    // None that fits is loaded: the empty one that does.
+    let mut other = heads([(0.6, ""), (0.6, ""), (0.6, ""), (0.4, "")]);
+    let file = sliced(&mut other, alike, "");
+    assert_eq!(first_offer(&file, &other, false), [3, 3, -1]);
 }
 
 #[test]
@@ -1046,4 +1093,95 @@ fn an_octoprint_that_is_not_a_moonraker_has_no_storage() {
     let host = OctoPrint::new(&connection("octoprint", &printer.address(), ""), quick()).unwrap();
     let error = host.files().unwrap().unwrap_err();
     assert!(error.starts_with("HTTP 404"), "{error}");
+}
+
+/// A stand-in for multiACE's slicer inbox: what waits in it, and what it
+/// answers an upload.
+fn inbox(waiting: &'static str, upload: (u16, &'static str)) -> Printer {
+    Printer::start(
+        Box::new(
+            move |got: &Got, _: &[Got]| match (got.method.as_str(), got.url.as_str()) {
+                ("GET", "/multiace/api/preflight/inbox") if waiting == "none" => {
+                    (404, r#"{"detail":"Not Found"}"#.into())
+                }
+                ("GET", "/multiace/api/preflight/inbox") => (200, waiting.into()),
+                ("POST", "/multiace/api/preflight/inbox") => (upload.0, upload.1.into()),
+                _ => (500, String::new()),
+            },
+        ),
+        None,
+    )
+}
+
+/// "Send to multiACE": asked first, then the file alone under `file`, no key;
+/// what it answers in the reference's words (MultiAceSend.cpp).
+#[test]
+fn a_plate_goes_to_the_multiace_inbox() {
+    use super::multiace::{MultiAce, inbox_name, origin};
+    let send = |printer: &Printer| {
+        let host = MultiAce::new(&printer.address(), "", quick()).unwrap();
+        let upload = Upload {
+            name: "dir/part.gcode.3mf".into(),
+            data: mock::gcode(2000),
+            ..Upload::default()
+        };
+        let sent = host.upload(&upload, &Progress::default());
+        (sent, host.uploaded())
+    };
+    let taken = inbox(
+        r#"{"pending":true,"name":"old.gcode"}"#,
+        (200, r#"{"ok":true,"name":"part.gcode","size":2000}"#),
+    );
+    let (sent, (said, page)) = send(&taken);
+    assert!(sent.is_ok());
+    assert!(
+        said.starts_with("Sent part.gcode to multiACE. It replaced old.gcode, which was waiting."),
+        "{said}"
+    );
+    assert!(page.unwrap().ends_with("/multiace/"));
+    let got = taken.got();
+    assert_eq!(got.len(), 2);
+    let form = got[1].form();
+    assert_eq!(form.len(), 1);
+    assert_eq!(
+        (form[0].0.as_str(), form[0].1.as_deref(), form[0].2.len()),
+        ("file", Some("part.gcode"), mock::gcode(2000).len())
+    );
+    assert_eq!(got[1].header("x-api-key"), None);
+
+    let refused = |printer: &Printer, start: &str, end: &str| match send(printer).0 {
+        Err(Failure::Error(said)) => {
+            assert!(said.starts_with(start) && said.ends_with(end), "{said}");
+        }
+        _ => panic!("taken"),
+    };
+    // Without an inbox the file is not sent at all.
+    let none = inbox("none", (200, "{}"));
+    refused(&none, "There is no multiACE slicer inbox at", "Not Found");
+    assert_eq!(none.got().len(), 1);
+    let before = inbox("{}", (409, r#"{"detail":"already processed"}"#));
+    refused(
+        &before,
+        "multiACE has already processed",
+        "multiACE says: already processed",
+    );
+    refused(
+        &inbox("{}", (413, "<html></html>")),
+        "The file is too large",
+        "on the printer.",
+    );
+
+    for (typed, is) in [
+        ("192.168.1.50", "http://192.168.1.50"),
+        ("192.168.1.50:7125", "http://192.168.1.50"),
+        ("http://u1.local:8080/x", "http://u1.local:8080"),
+    ] {
+        assert_eq!(origin(typed).as_deref(), Ok(is));
+    }
+    for bad in ["", "ftp://a", "a b", ":80"] {
+        assert!(origin(bad).is_err(), "{bad}");
+    }
+    assert_eq!(inbox_name("a/b.GCO"), "b.GCO");
+    assert_eq!(inbox_name("..."), "plate_1.gcode");
+    assert_eq!(inbox_name("part"), "part.gcode");
 }

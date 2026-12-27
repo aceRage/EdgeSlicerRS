@@ -1823,6 +1823,29 @@ Add filaments from the remaining toolheads to the software filament list	GUI/fil
 Sync Now	GUI/filamentsync/SyncFilamentColorDialog.cpp:353
 Filament types and colors have been successfully synced from the printer.	GUI/Plater.cpp:12169
 
+# A plate for a U1 with multiACE (hosts/multiace.rs, the send dialog).
+This is not an address EdgeSlicer can send to. Enter the printer's IP address or host name, for example 192.168.1.50.	GUI/MultiAceSendDialog.cpp
+Enter the printer's IP address or host name.	GUI/MultiAceSendDialog.cpp
+There is no multiACE slicer inbox at %s. Either multiACE is not installed on this printer, or its version is too old to take files from a slicer. Install or update multiACE on the printer, or export the G-code and upload it in the multiACE web page.	Utils/MultiAceSend.cpp
+multiACE refused the file: the file name, its extension or its content is not valid. It takes a G-code file (.gcode) that is not empty.	Utils/MultiAceSend.cpp
+multiACE has already processed this file. Send the original export from EdgeSlicer again (slice and send the plate), not a file saved from multiACE.	Utils/MultiAceSend.cpp
+The file is too large for the multiACE inbox. The size limit is a setting of multiACE on the printer.	Utils/MultiAceSend.cpp
+multiACE did not take the file (HTTP %u).	Utils/MultiAceSend.cpp
+multiACE says:	Utils/MultiAceSend.cpp
+Could not reach multiACE at %s. Check that the printer is on and on the same network as this computer.	Utils/MultiAceSend.cpp
+multiACE answered: its slicer inbox is ready.	Utils/MultiAceSend.cpp
+Could not reach the multiACE slicer inbox.	Utils/MultiAceSend.cpp
+Sent %s to multiACE.	Utils/MultiAceSend.cpp
+It replaced %s, which was waiting.	Utils/MultiAceSend.cpp
+Open the multiACE preflight on the printer to match the spools and start the print.	Utils/MultiAceSend.cpp
+The plate goes to the multiACE inbox on the printer. multiACE matches the filaments to the loaded spools and plans the swaps in its preflight; nothing prints until you start it there.	GUI/MultiAceSendDialog.cpp
+Printer address	GUI/MultiAceSendDialog.cpp
+The printer's IP address or host name, as in http://<printer>/multiace/. EdgeSlicer sends no password or key: multiACE's inbox is open on the local network.	GUI/MultiAceSendDialog.cpp
+Only one file waits at a time; a new upload replaces it.	GUI/MultiAceSendDialog.cpp
+Snapmaker print dialog: no multiACE preflight, tools T0-T3 only.	GUI/MultiAceSendDialog.cpp
+Send to multiACE	GUI/MultiAceSendDialog.cpp
+Snapmaker print dialog	GUI/MultiAceSendDialog.cpp
+
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
