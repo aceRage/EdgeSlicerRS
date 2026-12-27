@@ -130,6 +130,49 @@ fn kind_of(args: &Value) -> Result<Book, String> {
     }
 }
 
+impl super::State {
+    /// Lets go of the slices made with a preset of the person's that has
+    /// another content now than in `before`, in every open project: a
+    /// preset is every project's, and one saved over from another project
+    /// would leave a slice, its preview and its export with the values the
+    /// preset had, beside pages that show the new ones. (The reference has
+    /// one project open, whose plates `Tab::save_preset` marks.)
+    pub(super) fn forget_overtaken(&mut self, before: &UserPresets) {
+        let now = self.users.presets.clone();
+        let content = |users: &UserPresets, kind: Kind, name: &str| {
+            users
+                .get(kind, name)
+                .map(|preset| (preset.own.clone(), preset.inherits.clone()))
+        };
+        let changed = |kind: Kind, name: &str| {
+            let mut at = Some(name.to_owned());
+            // A preset may be laid over another of theirs.
+            for _ in 0..16 {
+                let Some(name) = at else { return false };
+                let held = content(&now, kind, &name);
+                if held != content(before, kind, &name) {
+                    return true;
+                }
+                at = held.and_then(|(_, parent)| parent);
+            }
+            false
+        };
+        for project in &mut self.projects {
+            let choices = &project.choices;
+            if !choices.from_presets {
+                continue;
+            }
+            let machine = choices.machine.iter().map(|name| (Kind::Machine, name));
+            let process = (choices.process.iter().chain(choices.nozzles.processes()))
+                .map(|name| (Kind::Process, name));
+            let filaments = choices.filaments.iter().map(|name| (Kind::Filament, name));
+            if (machine.chain(process).chain(filaments)).any(|(kind, name)| changed(kind, name)) {
+                project.forget();
+            }
+        }
+    }
+}
+
 impl Session {
     /// Whether Preferences' "Develop mode" is on (`comDevelop`).
     pub(super) fn develop_mode(&self) -> bool {
@@ -951,10 +994,11 @@ impl Session {
             if state.users.dir.as_ref() != Some(&users_dir) {
                 return Err("the data folder changed meanwhile".into());
             }
-            let presets = Arc::make_mut(&mut state.users.presets);
-            presets
+            let before = state.users.presets.clone();
+            Arc::make_mut(&mut state.users.presets)
                 .save(kind, name, to_save)
                 .map_err(|e| e.to_string())?;
+            state.forget_overtaken(&before);
         }
         // The project goes on the saved preset with nothing over it; the
         // other filaments that were on the same preset, with nothing of

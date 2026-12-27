@@ -939,3 +939,67 @@ fn a_bare_model_is_sliced_with_a_preset_of_ones_own() {
     assert!(gcode.contains("; print_settings_id = Four walls\n"));
     assert!(gcode.contains("; wall_loops = 4\n"));
 }
+
+/// Two projects on one preset of the person's: saved over from the second,
+/// the first one's slice is let go of, as it holds what the preset had.
+#[test]
+fn a_preset_saved_over_from_another_project_lets_go_of_the_slices_made_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let open = |name: &str| {
+        // A file open already is shown, not opened again.
+        let path = dir.path().join(name);
+        std::fs::copy(
+            reference("resources/handy_models/OrcaToleranceTest.stl"),
+            &path,
+        )
+        .unwrap();
+        let id = ask(
+            &session,
+            "project_open",
+            json!({ "path": path.to_string_lossy() }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        ask(
+            &session,
+            "printer_select",
+            json!({ "project": id, "initial": true }),
+        );
+        id
+    };
+    let save = |id: u64, loops: u32, name: &str| {
+        ask(
+            &session,
+            "process_set",
+            json!({ "project": id, "key": "wall_loops", "value": loops }),
+        );
+        let saved = ask(
+            &session,
+            "preset_save",
+            json!({ "project": id, "kind": "process", "name": name, "accept": true }),
+        );
+        assert_eq!(saved["saved"], true, "{saved}");
+    };
+    let sliced = |id: u64| ask(&session, "project", json!({ "project": id }))["sliced"] == true;
+    let first = open("first.stl");
+    save(first, 4, "Shared");
+    ask(&session, "slice", json!({ "project": first }));
+    while ask(&session, "status", json!({ "project": first }))["state"] == "slicing" {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(sliced(first));
+    let second = open("second.stl");
+    // Another preset, saved for the first time: nothing of the first's.
+    save(second, 5, "Other");
+    assert!(sliced(first));
+    ask(
+        &session,
+        "project_set",
+        json!({ "project": second, "process": "Shared" }),
+    );
+    save(second, 3, "Shared");
+    assert!(!sliced(first));
+    let shown = ask(&session, "process", json!({ "project": first }));
+    assert_eq!(shown["values"]["wall_loops"], "3");
+}
