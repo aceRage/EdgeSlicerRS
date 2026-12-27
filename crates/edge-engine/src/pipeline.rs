@@ -7763,7 +7763,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 continue;
             }
             let of_it = |at: &Point2| middles.is_empty() || owner_of(&middles, *at) == place;
-            let own: Vec<Vec<usize>> = (0..layers.len())
+            let own: Vec<(Vec<usize>, bool)> = (0..layers.len())
                 .map(|index| {
                     let lines = |slot: &usize| {
                         let walls = walls_by[*slot].get(index).into_iter();
@@ -7784,13 +7784,29 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     on.extend(held.filter_map(|(own, _)| tools.binary_search(own).ok()));
                     on.sort_unstable();
                     on.dedup();
-                    on
+                    // A layer of a mix with turns for each wall keeps the
+                    // order it is met in, here as where it is printed.
+                    let met = (kept_by_object.iter())
+                        .find(|(layer, _)| *layer == index)
+                        .and_then(|(_, own)| own.get(place)?.as_ref())
+                        .map(|own| {
+                            (own.iter())
+                                .filter_map(|filament| tools.binary_search(&(filament + 1)).ok())
+                                .collect()
+                        });
+                    let kept = crate::order::keep(&mut on, met);
+                    (on, kept)
                 })
-                .filter(|on| !on.is_empty())
+                .filter(|(on, _)| !on.is_empty())
                 .collect();
+            let kept: BTreeSet<usize> = (own.iter().enumerate())
+                .filter(|(_, (_, kept))| *kept)
+                .map(|(at, _)| at)
+                .collect();
+            let own: Vec<Vec<usize>> = own.into_iter().map(|(on, _)| on).collect();
             if let Some((first, later)) = own.split_first() {
                 lists.push(first.clone());
-                lists.extend(crate::order::handed(first, later));
+                lists.extend(crate::order::handed(first, later, &kept));
             }
         }
         lists
