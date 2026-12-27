@@ -488,7 +488,7 @@ pub struct ModelObject {
 impl ModelObject {
     /// Whether a cut made it (`ModelObject::is_cut`).
     pub fn is_cut(&self) -> bool {
-        (self.kept.as_deref()).is_some_and(|kept| kept.cut_id().is_some())
+        self.cut().is_some()
     }
 
     /// The object as a project's file has it, the one at `at`.
@@ -1386,8 +1386,27 @@ impl Model {
         for object in &mut self.objects {
             object.copies.retain(|copy| !copies.contains(&copy.id));
         }
+        let gone = self
+            .objects
+            .iter()
+            .filter(|object| object.copies.is_empty());
+        let cuts: Vec<u64> = gone.filter_map(ModelObject::cut).collect();
         self.objects.retain(|object| !object.copies.is_empty());
+        self.forget_cuts(&cuts);
         Ok(())
+    }
+
+    /// What is left of these cuts is no longer a cut's result, as a piece
+    /// of it is gone or changed (GUI_ObjectList.cpp
+    /// `invalidate_cut_info_for_object`).
+    fn forget_cuts(&mut self, cuts: &[u64]) {
+        for object in &mut self.objects {
+            if object.cut().is_some_and(|cut| cuts.contains(&cut))
+                && let Some(kept) = &object.kept
+            {
+                object.kept = Some(Arc::new(kept.with_cut_id(None)));
+            }
+        }
     }
 
     /// Gives an object another name.
@@ -2006,6 +2025,9 @@ impl Model {
             .unzip();
         self.last_part_to_object(at, &mut list);
         self.reshape(bed, at, list, ids);
+        // The other pieces of its cut no longer fit it.
+        let cut: Vec<u64> = self.objects[at].cut().into_iter().collect();
+        self.forget_cuts(&cut);
         Ok(())
     }
 

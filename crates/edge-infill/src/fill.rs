@@ -1112,7 +1112,7 @@ pub fn fill_within(
         // their first points.
         let bridge = surface.kind == SurfaceKind::Bridge;
         let part = if bridge && (params.across[2] || air != AirPattern::Lines) {
-            part | ExtrusionPath::KEPT_WAY
+            part | ExtrusionPath::KEPT_WAY | ExtrusionPath::HANGING
         } else {
             part
         };
@@ -4844,6 +4844,21 @@ mod tests {
         assert_eq!(fitted_pitch(700_000.0, 400_000.0), 480_000.0);
         assert_eq!(fitted_pitch(390_000.0, 400_000.0), 400_000.0);
         assert_eq!(fitted_pitch(0.0, 400_000.0), 400_000.0);
+    }
+
+    /// The lines of a bridge hang on one another where it asks for an order
+    /// of its own, not where they go in turn as every ordered line does.
+    #[test]
+    fn a_bridge_laid_in_turn_does_not_hang_on_itself() {
+        let bridge = |across: bool| {
+            let mut asked = params(Pattern::Lines, 0.2);
+            asked.across[2] = across;
+            fill(&[surface(SurfaceKind::Bridge, 10.0)], 0, &asked).unwrap()
+        };
+        let plain = bridge(false);
+        assert!(!plain.is_empty() && plain.iter().all(|line| !line.hangs()));
+        let asked = bridge(true);
+        assert!(!asked.is_empty() && asked.iter().all(|line| line.hangs() && line.keeps_way()));
     }
 
     #[test]

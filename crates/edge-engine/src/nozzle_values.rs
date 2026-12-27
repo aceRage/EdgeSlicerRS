@@ -276,6 +276,143 @@ fn is_value(key: &str, value: &str) -> bool {
     !value.is_empty()
 }
 
+/// The nozzles a filament's value is asked for or set for: of one size, of
+/// one flow, or of both; neither for any.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ForNozzles {
+    /// In mm.
+    pub size: Option<f64>,
+    pub high_flow: Option<bool>,
+}
+
+impl ForNozzles {
+    fn flow(self) -> Option<Mode> {
+        self.high_flow.map(|high| match high {
+            true => Mode::HighFlow,
+            false => Mode::Standard,
+        })
+    }
+
+    fn is(self, entry: &Entry) -> bool {
+        let sized = match self.size {
+            Some(size) => entry.size > 0.0 && same(entry.size, size),
+            None => entry.size <= 0.0,
+        };
+        entry.tool == 0 && sized && entry.flow == self.flow()
+    }
+}
+
+/// ToolSlots.cpp `format_filament_nozzle_variants`.
+fn written(entries: &[Entry]) -> String {
+    let of = |entry: &Entry| {
+        let mut words = Vec::new();
+        if entry.tool > 0 {
+            words.push(format!("T{}", entry.tool));
+        }
+        if entry.size > 0.0 {
+            words.push(format!("{}", entry.size));
+        }
+        match entry.flow {
+            Some(Mode::HighFlow) => words.push("high_flow".into()),
+            Some(_) => words.push("standard".into()),
+            None => {}
+        }
+        let values = entry.values.iter().map(|(k, v)| format!("{k}={v}"));
+        let values = values.collect::<Vec<_>>().join(", ");
+        format!("{}: {values}", words.join(" "))
+    };
+    let said = entries.iter().filter(|entry| !entry.values.is_empty());
+    said.map(of).collect::<Vec<_>>().join(" | ")
+}
+
+/// What a filament's text (`filament_nozzle_variants`) gives `key` on
+/// nozzles of a size and flow, on no tool in particular: the entry that
+/// says most of them (ToolSlots.cpp `apply_filament_nozzle_size_view`).
+pub fn filament_value_for(text: &str, on: ForNozzles, key: &str) -> Option<String> {
+    let (mut entries, _) = parse(text);
+    entries.sort_by_key(Entry::weight);
+    let fits = |entry: &&Entry| {
+        let sized = entry.size <= 0.0 || on.size.is_some_and(|size| same(size, entry.size));
+        entry.tool == 0 && sized && entry.flow.is_none_or(|flow| Some(flow) == on.flow())
+    };
+    let values = entries.iter().filter(fits).flat_map(|entry| &entry.values);
+    values
+        .filter(|(named, _)| named == key)
+        .map(|(_, value)| value.clone())
+        .next_back()
+}
+
+/// The text with `key` set for just those nozzles, or no longer set for
+/// them (ToolSlots.cpp `set_filament_nozzle_value`). What of the text
+/// cannot be read is left out, as there.
+pub fn set_filament_value_for(
+    text: &str,
+    on: ForNozzles,
+    key: &str,
+    value: Option<&str>,
+) -> String {
+    let (mut entries, _) = parse(text);
+    for entry in entries.iter_mut().filter(|entry| on.is(entry)) {
+        entry.values.retain(|(named, _)| named != key);
+    }
+    if let Some(value) = value {
+        let pair = (key.to_owned(), value.to_owned());
+        match entries.iter_mut().find(|entry| on.is(entry)) {
+            Some(entry) => entry.values.push(pair),
+            None => entries.push(Entry {
+                tool: 0,
+                size: on.size.unwrap_or(0.0),
+                flow: on.flow(),
+                values: vec![pair],
+            }),
+        }
+    }
+    written(&entries)
+}
+
+/// What a text sets for just those nozzles.
+pub fn filament_values_set_for(text: &str, on: ForNozzles) -> Vec<(String, String)> {
+    let (entries, _) = parse(text);
+    let own = entries.into_iter().filter(|entry| on.is(entry));
+    own.flat_map(|entry| entry.values).collect()
+}
+
+/// The nozzle sizes a text names, small to large.
+pub fn filament_value_sizes(text: &str) -> Vec<f64> {
+    let mut sizes: Vec<f64> = (parse(text).0.iter())
+        .filter(|entry| entry.size > 0.0)
+        .map(|entry| entry.size)
+        .collect();
+    sizes.sort_by(f64::total_cmp);
+    sizes.dedup_by(|a, b| same(*a, *b));
+    sizes
+}
+
+/// ToolSlots.cpp `is_filament_nozzle_size_key`: whether a filament's value
+/// can go by the nozzle; the spool's and the bed's do not.
+pub fn goes_by_nozzle(key: &str) -> bool {
+    const NOT: [&str; 14] = [
+        "filament_cost",
+        "filament_density",
+        "filament_soluble",
+        "filament_is_support",
+        "filament_shrink",
+        "filament_shrinkage_compensation_z",
+        "required_nozzle_HRC",
+        "temperature_vitrification",
+        "fins_extrude_safe_temp",
+        "chamber_temperature",
+        "filament_flow_step_size",
+        "pellet_flow_coefficient",
+        "filament_change_length",
+        "idle_temperature",
+    ];
+    is_filaments(key)
+        && !NOT.contains(&key)
+        && !key.ends_with("_plate_temp")
+        && !key.ends_with("_plate_temp_initial_layer")
+}
+
 /// Lays a process that has values for each nozzle size, or one of a printer
 /// that reads its process by tool, flow and size, out as one with values
 /// for each extruder: each extruder's from the place that fits its nozzle

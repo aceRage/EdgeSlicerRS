@@ -9848,7 +9848,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         for (layer, filament, flushes, level) in &turns {
             let switched = Some(tool_of[*filament]) != held;
             let on_tower = switched && made.next() != Some(&true);
-            let ready = on_tower || rams[index].is_empty() && Some(*level) == top;
+            // Under a smooth timelapse the nozzle, just back from its photo,
+            // is wiped there before it lays anything of the part, whatever
+            // changes on the layer (GCode.cpp `WipeTowerIntegration::tool_change`,
+            // `m_is_first_print`).
+            let ready = on_tower || (rams[index].is_empty() || photographed) && Some(*level) == top;
             let part = parts.turn(on_tower, ready);
             held = Some(tool_of[*filament]);
             entries.push(Entry {
@@ -11758,7 +11762,9 @@ impl Sliced {
                     support_own: &support_own[entry],
                     support_of: &support_of[entry],
                     support_islands: &self.support_islands[index],
-                    ahead: turn.ahead,
+                    // The supports too: of every copy they go before what
+                    // else any copy has in the filament.
+                    ahead: turn.ahead || turn.flushes,
                     loops: if turn.flushes { &[] } else { &own.loops },
                     islands: if turn.flushes { &[] } else { &own.islands },
                     paths: match turn.flushes {

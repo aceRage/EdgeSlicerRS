@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use edge_config::Settings;
 use edge_engine::{Bed, Changed, Chosen, Loaded, Model, Overrides, Saving, Transform, Unwatched};
 use edge_mesh::Mesh;
 
@@ -302,6 +303,8 @@ fn what_goes_by_an_objects_place_follows_it_when_one_before_it_is_deleted() {
     let first: Vec<u64> = model.objects()[0].copies().iter().map(|c| c.id()).collect();
     let losses_before = model.save_losses(&Saving::Own);
     model.remove(None, &first).unwrap();
+    // Their cut's number is 0: they are no pieces of one cut.
+    assert!(model.objects().iter().all(|object| !object.is_cut()));
     let file = dir.path().join("fewer.3mf");
     model.save(&file, &Saving::Own, None).unwrap();
     let cut = entry(&file, "Metadata/cut_information.xml");
@@ -366,6 +369,32 @@ fn settings_settled_here_name_what_was_set_by_hand() {
     assert_eq!(groups[8], "");
     assert_eq!(written.text("name"), Some("project_settings"));
     assert_eq!(written.text("from"), Some("project"));
+}
+
+/// What the reference's G-code lists only where it is used is saved too:
+/// a filament's own retraction, its values for a nozzle. What says
+/// nothing, and what is not to be passed on, is not.
+#[test]
+fn a_filaments_own_retraction_and_values_for_a_nozzle_are_saved() {
+    let many = |texts: [&str; 2]| edge_config::Value::Many(texts.map(str::to_owned).to_vec());
+    let mut settings = Settings::default();
+    let text = "0.6: nozzle_temperature=262";
+    let held = [
+        ("filament_retraction_length", ["nil", "1.3"]),
+        ("filament_nozzle_variants", ["", text]),
+    ];
+    for (key, value) in held {
+        settings.insert(key, many(value));
+    }
+    settings.insert("filament_z_hop", many(["nil", "nil"]));
+    settings.insert("printhost_apikey", edge_config::Value::One("k".into()));
+    settings.insert("filament_colour", many(["#FFFFFF", "#000000"]));
+    let written = edge_engine::project_settings(&settings, &Changed::default());
+    for (key, value) in held {
+        assert_eq!(written.texts(key).unwrap(), value, "{key}");
+    }
+    assert!(written.get("filament_z_hop").is_none());
+    assert!(written.get("printhost_apikey").is_none());
 }
 
 #[test]

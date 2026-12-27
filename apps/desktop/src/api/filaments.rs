@@ -970,9 +970,12 @@ impl Session {
                 let choice =
                     super::nozzles::choice(&choices, &basis).ok_or("the printer has one nozzle")?;
                 let nozzle = whole(args, "nozzle")? as usize;
-                model
-                    .set_filament_nozzle(bed.as_ref(), filament()?, nozzle, choice)
-                    .map_err(|e| e.to_string())?;
+                // One extruder: only the place in its rack is to choose.
+                if choice != edge_engine::NozzleChoice::Tools(1) {
+                    model
+                        .set_filament_nozzle(bed.as_ref(), filament()?, nozzle, choice)
+                        .map_err(|e| e.to_string())?;
+                }
                 // Of a nozzle with a rack: a size in it, or a slot.
                 let size = args.get("size").and_then(Value::as_f64).unwrap_or(0.0);
                 let slot = args.get("slot").and_then(Value::as_u64).unwrap_or(0);

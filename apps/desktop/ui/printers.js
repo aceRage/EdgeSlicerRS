@@ -124,7 +124,8 @@ function showPrinterBlock() {
   fill(diameter, variants, selected ? selected.variant : null, variants.map((variant) => `${variant}mm`));
   diameter.disabled = !onPreset || variants.length < 2;
   const fitted = state.settled.nozzles;
-  const several = Boolean(fitted);
+  // One extruder with a rack (H3C, P3C) has its rack's row alone.
+  const several = Boolean(fitted) && !fitted.alone;
   $('nozzle-title').textContent = several ? t('Nozzles') : t('Nozzle');
   $('nozzle-tiles').hidden = !several;
   $('nozzle-tiles').replaceChildren(...(several ? fitted.tiles : []).map((tile, index) => nozzleTile(fitted, tile, index)));
@@ -136,16 +137,22 @@ function showPrinterBlock() {
     fill($('nozzle-flow'), flow.flows, flow.flow, flow.flows.map(flowName));
     $('nozzle-flow').disabled = flow.flows.length < 2;
   }
-  const racks = several ? fitted.tiles.flatMap((tile, index) => (tile.rack ? [rackRow(fitted, tile, index)] : [])) : [];
+  const racks = fitted ? fitted.tiles.flatMap((tile, index) => (tile.rack ? [rackRow(fitted, tile, index)] : [])) : [];
   $('nozzle-racks').hidden = !racks.length;
   $('nozzle-racks').replaceChildren(...racks);
 }
+
+// A rack's places, "0.4", one for 2.85 mm filament "0.4:TPU285".
+const placesOf = (tile) => tile.rack.sizes.map((size, at) => (tile.rack.kinds[at] === 'TPU285' ? `${size}:TPU285` : size));
 
 // What a nozzle's rack holds, "5 x 0.4, 1 x 0.6 mm" (Plater.cpp
 // `update_nozzle_settings`, ToolSlots.cpp `rack_summary`).
 function rackRow(fitted, tile, index) {
   const counts = new Map();
-  for (const size of tile.rack.sizes) counts.set(size, (counts.get(size) || 0) + 1);
+  for (const place of placesOf(tile)) {
+    const kept = place.replace(':', ' ');
+    counts.set(kept, (counts.get(kept) || 0) + 1);
+  }
   const held = [...counts].map(([size, count]) => `${count} x ${size}`).join(', ');
   const several = fitted.tiles.filter((other) => other.rack).length > 1;
   const name = several ? `${t('Rack')} ${tile.label}` : t('Rack');
@@ -156,7 +163,7 @@ function rackRow(fitted, tile, index) {
   button.addEventListener('click', () => attempt(() => editRack(fitted, tile, index)));
   return el('div', { className: 'card-row nozzle-rack' },
     el('span', { textContent: name }),
-    el('span', { className: 'held', textContent: held ? `${held} mm` : t('not set up') }),
+    el('span', { className: 'held', title: held ? `${held} mm` : '', textContent: held ? `${held} mm` : t('not set up') }),
     button);
 }
 
@@ -164,21 +171,27 @@ function rackRow(fitted, tile, index) {
 // are filled in order: one left empty closes up.
 async function editRack(fitted, tile, index) {
   const lists = [];
+  const places = placesOf(tile);
+  const offered = [...fitted.sizes.map((size) => [`${size} mm`, size]),
+    ...(fitted.thick ? fitted.sizes.map((size) => [`${size} mm TPU285`, `${size}:TPU285`]) : [])];
   const rows = Array.from({ length: Math.max(tile.rack.holds, tile.rack.sizes.length) }, (_, slot) => {
     const list = el('select', { id: `rack-slot-${slot + 1}` },
-      new Option(t('Empty'), ''), ...fitted.sizes.map((size) => new Option(`${size} mm`, size)));
-    list.value = tile.rack.sizes[slot] || '';
+      new Option(t('Empty'), ''), ...offered.map(([text, value]) => new Option(text, value)));
+    list.value = places[slot] || '';
     lists.push(list);
     return el('div', { className: 'card-row' }, el('label', { htmlFor: list.id, textContent: fmt(t('Nozzle %d'), slot + 1) }), list);
   });
   let side = fmt(t('Toolhead T%d'), index + 1);
-  if (fitted.sides) side = index ? t('Right extruder') : t('Left extruder');
+  if (fitted.alone) side = t('Extruder');
+  else if (fitted.sides) side = index ? t('Right extruder') : t('Left extruder');
   const dialog = el('dialog', { id: 'rack-dialog', className: 'rack-dialog' },
     el('form', { method: 'dialog' },
       el('h2', { textContent: t('Extruder settings') }),
       el('h3', { textContent: `${side} (${t('nozzle rack')})` }),
       ...rows,
-      el('p', { className: 'np-note', textContent: 'Every nozzle of the rack has the flow of its extruder.' }),
+      el('p', { className: 'np-note', textContent: fitted.thick
+        ? 'A TPU285 nozzle takes 2.85 mm filament only. Every other nozzle of the rack has the flow of its extruder.'
+        : 'Every nozzle of the rack has the flow of its extruder.' }),
       el('div', { className: 'row end' },
         el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') }),
         el('button', { type: 'submit', value: 'cancel', textContent: t('Cancel') }))));
@@ -198,11 +211,13 @@ async function editRack(fitted, tile, index) {
       // Filaments pinned to a size or a slot that goes.
       const gone = fitted.pins.map((pin, at) => at + 1).filter((filament) => {
         const pin = fitted.pins[filament - 1];
-        return fitted.by_hand[filament - 1] === index + 1
-          && ((pin.slot && pin.slot > sizes.length) || (pin.size && !sizes.includes(pin.size)));
+        return (fitted.alone || fitted.by_hand[filament - 1] === index + 1)
+          && ((pin.slot && pin.slot > sizes.length) || (pin.size && !sizes.some((place) => place.split(':')[0] === pin.size)));
       });
       if (gone.length && !(await confirmBox(t('Extruder settings'),
-        fmt(t("Filament %s is pinned to a rack nozzle size or slot that is no longer there. It will print on its side's own nozzle instead."), gone.join(', ')),
+        fitted.alone
+          ? `Filament ${gone.join(', ')} is pinned to a rack nozzle size or slot that is no longer there. It will be put on a nozzle automatically instead.`
+          : fmt(t("Filament %s is pinned to a rack nozzle size or slot that is no longer there. It will print on its side's own nozzle instead."), gone.join(', ')),
         t('Apply'), t('Keep editing')))) continue;
       await setNozzle({ nozzle: index + 1, rack: sizes });
       // Last, as the sidebar is drawn again after each without a wait.

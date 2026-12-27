@@ -9,7 +9,7 @@ use std::io::{self, Write};
 
 use edge_geom::{Point2, unscaled};
 
-use crate::{GcodeError, Layer, Value, Writer, distance};
+use crate::{GcodeError, Layer, Lift, Value, Writer, distance};
 use edge_extrusion::tower_marks::{
     LAST_LOOP, PACE_END, PACE_START, SCRAPE_LOW, SCRAPE_TOP, SCRAPED,
 };
@@ -120,7 +120,7 @@ impl Writer<'_> {
         let changes = visit.tool_change && to != from;
         if visit.finish_first {
             if self.state.primed {
-                self.retract(false)?;
+                self.straight_up(|writer| writer.retract(false))?;
             }
             self.tower_route(visit.start, self.state.position)?;
             self.travel(visit.start, false, None)?;
@@ -229,8 +229,7 @@ impl Writer<'_> {
             return self.hotend_cools(cools, ramming, origin, low);
         }
         if self.state.primed {
-            self.retract(false)?;
-            self.lift_straight();
+            self.straight_up(|writer| writer.retract(false))?;
         }
         self.tower_route(ramming.start, self.state.position)?;
         self.travel(ramming.start, false, None)?;
@@ -261,10 +260,27 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// `GCode::retract`'s own lift: straight up.
-    fn lift_straight(&mut self) {
-        if self.state.pending_lift.is_some() {
-            self.state.pending_lift = Some(crate::Lift::Normal);
+    /// Pulls back with `GCode::retract`'s own lift, straight up, whatever
+    /// the filament's: off the part, not along it. A lift asked for before,
+    /// as at the layer's change, stays what it is (GCodeWriter.cpp `lift`).
+    fn straight_up(&mut self, back: impl Fn(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        let asked = self.state.pending_lift.is_some();
+        back(self)?;
+        if !asked && self.state.pending_lift.is_some() {
+            self.state.pending_lift = Some(Lift::Normal);
+        }
+        Ok(())
+    }
+
+    /// Pulls back before the nozzle leaves a labelled copy, with no change
+    /// or for one: to Bambu's tower straight up.
+    pub(crate) fn back_to_tower(
+        &mut self,
+        back: impl Fn(&mut Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        match self.settings.bambu_tower {
+            true => self.straight_up(back),
+            false => back(self),
         }
     }
 
@@ -279,8 +295,7 @@ impl Writer<'_> {
         origin: [f64; 2],
         low: Option<f64>,
     ) -> Result<(), GcodeError> {
-        self.retract_for_change(self.change_retraction())?;
-        self.lift_straight();
+        self.straight_up(|writer| writer.retract_for_change(writer.change_retraction()))?;
         writeln!(self.out, "M106 S255")?;
         if cools == Cools::Travelling {
             self.tower_route(ramming.start, self.state.position)?;

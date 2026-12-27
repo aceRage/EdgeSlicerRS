@@ -44,6 +44,13 @@ const FLOW_WORDS = {
   noReaders: 'No filament prints with these values now.',
   unknownReaders: 'Which filaments print with these values is settled while slicing, by the nozzle each is put on.',
   bothTip: 'A change is made for both flows.',
+  size: t('Nozzle size'),
+  all: t('All'),
+  filamentFlow: 'Nozzle flow whose filament values are shown',
+  filamentBothTip: 'A change is made for both flows. The values shown are those this filament prints with.',
+  filamentFlowTip: 'What is changed here is used on nozzles of this flow only.',
+  allTip: 'A change is made for every nozzle size, but for the sizes that have a value of their own.',
+  sizeTip: 'What is changed here is used on nozzles of this size only.',
 };
 
 // The words over the pages where the printer has several nozzles (Tab.cpp
@@ -860,6 +867,7 @@ const FLOW_PAGE = 'Speed';
 // What a call is to answer for: what was picked over the page, kept with
 // the project. An item's pages have no "Both".
 function flowArgs(book) {
+  if (book.kind === 'filament' && state.project) return { flow: 'both', size: null, ...kept(state.project.id).filamentNozzles };
   if (!['process', 'item'].includes(book.kind) || !state.project) return {};
   const tool = book.kind === 'process' ? shownTool() : 0;
   if (tool) {
@@ -873,6 +881,8 @@ function flowArgs(book) {
 
 // The values a change is for: those the page shows now.
 function shownFlow(book) {
+  const nozzles = book.kind === 'filament' && book.answer && book.answer.nozzles;
+  if (nozzles) return { flow: nozzles.flow, size: nozzles.size };
   const { flows = null, tool = null } = book.answer || {};
   return { ...(tool ? { tool: tool.nozzle } : {}), ...(flows ? { flow: flows.flow, nozzle: flows.nozzle } : {}) };
 }
@@ -883,7 +893,8 @@ async function pickFlow(book, picked) {
   if (!state.project) return;
   const mine = kept(state.project.id);
   const { tool, ...now } = flowArgs(book);
-  if (tool) mine.toolFlows = { ...mine.toolFlows, [tool]: picked.flow || now.flow };
+  if (book.kind === 'filament') mine.filamentNozzles = { ...now, ...picked };
+  else if (tool) mine.toolFlows = { ...mine.toolFlows, [tool]: picked.flow || now.flow };
   else mine.flows = { ...now, ...picked };
   await showSettings(book);
 }
@@ -914,10 +925,48 @@ async function copyToHigh(book) {
 
 const COPY_ICON = 'M5.5,5.5h8v8h-8ZM10.5,5.5v-3h-8v8h3';
 
+// The switch over a filament's pages: the values of one nozzle flow or of
+// one nozzle size (Tab.cpp `TabFilament`), kept in its "Values per nozzle".
+function showNozzles(book) {
+  const box = $('preset-nozzles');
+  const nozzles = book.kind === 'filament' && book.answer && book.answer.nozzles;
+  box.hidden = !nozzles;
+  if (!nozzles) { box.replaceChildren(); return; }
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.pick : null;
+  const group = (label, choices) => {
+    const node = el('div', { className: 'joined segmented' }, ...choices.map(({ pick, word, on, set, title, to }) => {
+      const button = el('button', { type: 'button', title }, word);
+      button.dataset.pick = pick;
+      button.setAttribute('aria-pressed', String(on));
+      button.classList.toggle('set', Boolean(set));
+      button.addEventListener('click', () => { if (!on) attempt(() => pickFlow(book, to)); });
+      return button;
+    }));
+    node.setAttribute('role', 'group');
+    node.setAttribute('aria-label', label);
+    node.title = label;
+    return node;
+  };
+  const parts = [];
+  if (nozzles.flows.length) {
+    parts.push(group(FLOW_WORDS.filamentFlow, [
+      { pick: 'both', word: FLOW_WORDS.both, on: nozzles.flow === 'both', title: FLOW_WORDS.filamentBothTip, to: { flow: 'both' } },
+      ...nozzles.flows.map(({ flow, set }) => ({ pick: flow, word: FLOW_WORDS[flow], on: nozzles.flow === flow, set, title: FLOW_WORDS.filamentFlowTip, to: { flow } })),
+    ]));
+  }
+  parts.push(group(FLOW_WORDS.size, [
+    { pick: 'all', word: FLOW_WORDS.all, on: nozzles.size === null, title: FLOW_WORDS.allTip, to: { size: null } },
+    ...nozzles.sizes.map(({ size, set }) => ({ pick: `s${size}`, word: String(size), on: nozzles.size === size, set, title: `${size} mm. ${FLOW_WORDS.sizeTip}`, to: { size } })),
+  ]));
+  box.replaceChildren(...parts);
+  const again = focused && box.querySelector(`[data-pick="${focused}"]`);
+  if (again) again.focus();
+}
+
 // The selector over the page, where the process has a value for each flow
 // or nozzle.
 function showFlows(book) {
-  if (book.prefix !== 'process') return;
+  if (book.prefix !== 'process') { showNozzles(book); return; }
   const box = $('process-flows');
   const flows = book.answer && book.answer.flows;
   const searching = $('process-search').value.trim() !== '';
@@ -1000,7 +1049,7 @@ function takeAnswer(book, answer, asked) {
 const askFor = (book) => {
   if (book.kind === 'process') return flowArgs(book);
   if (book.kind === 'item') return { ...itemArgs(book.item), ...flowArgs(book) };
-  return { kind: book.kind, ...(book.kind === 'filament' ? { filament: book.filament } : {}) };
+  return { kind: book.kind, ...(book.kind === 'filament' ? { filament: book.filament, ...flowArgs(book) } : {}) };
 };
 const askCall = (book) => ({ process: 'process', item: 'item_settings' }[book.kind] || 'settings');
 

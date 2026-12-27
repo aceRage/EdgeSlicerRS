@@ -18,11 +18,7 @@
 //! band with a twist) is left as it was by itself, where the reference
 //! gives up on every shell.
 //!
-//! The rest of what it does on reading is left out on purpose. It moves
-//! corners up to the mesh's shortest edge apart onto one another, which
-//! closes seams that are a little off, and slicing closes those by itself;
-//! on a coarse mesh with one edge that does not match, that is millimetres,
-//! and takes a corner off the part.
+//! Corners a hair apart are joined before this, by [`crate::seams`].
 
 use rustc_hash::FxHashMap;
 
@@ -55,7 +51,7 @@ pub fn agree(mesh: &mut Mesh) -> usize {
 /// each adds, a number made from its two corners and negated for the way
 /// back, then comes to nothing. That nothing comes of edges that do not
 /// match is as good as impossible, and would leave the mesh as it is.
-fn agrees(mesh: &Mesh) -> bool {
+pub(crate) fn agrees(mesh: &Mesh) -> bool {
     let along = |a: u32, b: u32| {
         let (low, high) = (a.min(b), a.max(b));
         // splitmix64's last steps.

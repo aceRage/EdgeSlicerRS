@@ -51,14 +51,14 @@ pub(in crate::api) enum Flow {
 impl Flow {
     const ALL: [Flow; 2] = [Flow::Standard, Flow::High];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Flow::Standard => STANDARD,
             Flow::High => HIGH_FLOW,
         }
     }
 
-    fn of(name: &str) -> Option<Self> {
+    pub(super) fn of(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|flow| flow.name() == name)
     }
 

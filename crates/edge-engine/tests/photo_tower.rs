@@ -10,7 +10,16 @@ use edge_mesh::{Mesh, primitives::cuboid};
 
 /// The G-code of a block 15 mm square and 10 mm tall in one filament, on a
 /// printer with its presets as shipped but for `set`.
-fn slice([vendor, machine, process, filament]: [&str; 4], set: &str) -> String {
+fn slice(presets: [&str; 4], set: &str) -> String {
+    slice_in(1, presets, set)
+}
+
+/// The same with that many of the filament to choose from.
+fn slice_in(
+    filaments: usize,
+    [vendor, machine, process, filament]: [&str; 4],
+    set: &str,
+) -> String {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("block.stl");
     let block = Mesh::from_triangle_soup(cuboid([120.0, 120.0, 0.0], [135.0, 135.0, 10.0]));
@@ -23,7 +32,7 @@ fn slice([vendor, machine, process, filament]: [&str; 4], set: &str) -> String {
     let chosen = Chosen {
         machine: Some(preset(Kind::Machine, machine)),
         process: Some(preset(Kind::Process, process)),
-        filaments: vec![preset(Kind::Filament, filament)],
+        filaments: vec![preset(Kind::Filament, filament); filaments],
     };
     let overrides = Overrides {
         settings: Settings::from_json(&format!("{{{set}}}")).unwrap(),
@@ -80,6 +89,34 @@ fn layers(gcode: &str) -> Vec<Layer> {
         }
     }
     layers
+}
+
+/// On a layer that changes filament too (GCode.cpp
+/// `WipeTowerIntegration::tool_change`, `m_is_first_print`): what oozed at
+/// the photo is wiped off on the tower, not on the part.
+#[test]
+fn a_smooth_timelapse_in_two_filaments_comes_to_the_tower_before_the_part() {
+    let presets = [
+        "BBL",
+        "Bambu Lab X1 Carbon 0.4 nozzle",
+        "0.20mm Standard @BBL X1C",
+        "Bambu PLA Basic @BBL X1C",
+    ];
+    let set = r#""timelapse_type": "1", "enable_prime_tower": "1", "sparse_infill_filament": "2""#;
+    let layers = layers(&slice_in(2, presets, set));
+    assert_eq!(layers.len(), 50);
+    let mut changed = 0;
+    for layer in &layers[1..] {
+        assert_eq!(
+            layer.order[..2],
+            ["photo", "Prime tower"],
+            "{:?}",
+            layer.order
+        );
+        let visits = layer.order.iter().filter(|name| *name == "Prime tower");
+        changed += usize::from(visits.count() > 1);
+    }
+    assert!(changed > 30, "{changed}");
 }
 
 #[test]
