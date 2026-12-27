@@ -4193,7 +4193,9 @@ stands on every layer as Bambu's does, where the printer has
 `time_lapse_gcode`: its wall and brim, as small as its height allows (the
 6 mm box: 361 mm of filament on a U1, 238 on a Centauri Carbon, 13.7 and
 6.2 in the reference). In a print in several it ends with the last change,
-as there. That, and vase mode, where there is none, is said in a note.
+as there. On Bambu's a layer that changes filament begins at the tower too
+(since 2026-12-26; until then the nozzle went from the photo to the part
+and to the tower only with the change). That, and vase mode, where there is none, is said in a note.
 
 On a Bambu Lab printer of two nozzles (the H2D, 2026-11-19;
 `crates/edge-gcode/src/timelapse.rs`, GCode.cpp `process_layer`,
