@@ -159,8 +159,35 @@
         this.movable(group.rows, rows);
         parts.push(...rows);
       }
+      const held = this.heldKeys();
       this.node.replaceChildren(...parts);
       this.mark();
+      if (held) held();
+    },
+
+    // Drawn anew, the list drops whatever in it had the keys. They go back
+    // to the same control of the same row where a person walks the list by
+    // the keyboard, else to the plate, as after a click on it: Tab there
+    // changes to the preview. Null where the keys are elsewhere.
+    heldKeys() {
+      const at = document.activeElement;
+      if (!at || !this.node.contains(at)) return null;
+      const takes = 'button, select, input, [tabindex="0"]';
+      const row = at.closest('.obj-row');
+      const [copies, part] = row ? [row.dataset.copies, row.dataset.part] : [];
+      const which = row ? [...row.querySelectorAll(takes)].indexOf(at) : -1;
+      const walked = which >= 0 && !at.classList.contains('obj-rename') && at.matches(':focus-visible');
+      return () => {
+        const same = walked && this.rows().find((other) => other.dataset.copies === copies && other.dataset.part === part);
+        const control = same && same.querySelectorAll(takes)[which];
+        if (control) control.focus({ preventScroll: true });
+        else this.toPlate();
+      };
+    },
+
+    toPlate() {
+      const plate = document.getElementById('view3d');
+      if (plate && !plate.hidden) plate.focus({ preventScroll: true });
     },
 
     // An object's row is dragged to the place of another on its plate, a
@@ -493,8 +520,8 @@
         else input.replaceWith(name);
       };
       input.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') { event.preventDefault(); end(true); }
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); end(false); }
+        if (event.key === 'Enter') { event.preventDefault(); end(true); if (!input.isConnected) this.toPlate(); }
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); end(false); this.toPlate(); }
       });
       input.addEventListener('blur', () => end(true));
       name.replaceWith(input);
@@ -601,8 +628,8 @@
         else input.replaceWith(name);
       };
       input.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') { event.preventDefault(); end(true); }
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); end(false); }
+        if (event.key === 'Enter') { event.preventDefault(); end(true); if (!input.isConnected) this.toPlate(); }
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); end(false); this.toPlate(); }
       });
       input.addEventListener('blur', () => end(true));
       name.replaceWith(input);
