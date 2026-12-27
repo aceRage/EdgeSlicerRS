@@ -1552,6 +1552,36 @@ fn supports_of(text: &str) -> Vec<(f64, u32, bool, f64, f64, f64)> {
     out
 }
 
+/// Where no nozzle takes layers together the dense layers under a part are
+/// its own nozzle's all the same, as wide as that lays them
+/// (SupportMergePlan.cpp `finest_interface_for_slab`), and the body is laid as
+/// on any plate.
+#[test]
+fn dense_layers_are_laid_by_their_objects_nozzle_without_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_shelves(dir.path(), 3.2);
+    let set = r#"{"enable_support": "1", "layer_height": "0.3", "support_type": "normal(auto)"}"#;
+    let found = supports_of(&sliced(&model, set).unwrap());
+    let widths = |dense: bool, tool: u32| -> Vec<f64> {
+        (found.iter())
+            .filter(|one| one.0 > 0.3 && one.1 == tool && one.2 == dense)
+            .map(|one| one.4)
+            .collect()
+    };
+    for (tool, own) in [(0, 0.82), (1, 0.42)] {
+        let dense = widths(true, tool);
+        assert!(!dense.is_empty(), "T{tool}");
+        let as_wide = |width: &f64| (width - own).abs() < 1e-6;
+        assert!(dense.iter().all(as_wide), "T{tool}: {dense:?}");
+    }
+    let body = [widths(false, 0), widths(false, 1)].concat();
+    let first = body[0];
+    assert!(
+        body.iter().all(|width| (width - first).abs() < 1e-6),
+        "{body:?}"
+    );
+}
+
 /// Each object's supports are laid by its own nozzle, the 0.8's in slabs of
 /// two layers with the lines it lays for supports; on the bed too, each at
 /// its first layer's width.

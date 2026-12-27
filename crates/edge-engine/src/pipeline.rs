@@ -4222,10 +4222,19 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             Vec::new()
         };
         let nozzles = if two_nozzles && (support.enabled || raft.is_some()) {
+            let of = |key: usize, place: usize| match regions_ref.home(key) {
+                Some(home) => home == place,
+                None => {
+                    let own = own.iter().position(|own| own.object == place);
+                    regions_ref.holds(key, own.map_or(Whose::Plain(Some(place)), Whose::Own))
+                }
+            };
             let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             let printed: Vec<crate::support_nozzles::Printed<'_>> = (0..used.len())
                 .map(|slot| crate::support_nozzles::Printed {
-                    home: regions_ref.home(keys[slot]),
+                    of: (places.iter().copied())
+                        .filter(|place| of(keys[slot], *place))
+                        .collect(),
                     filaments: crate::mixed::used_in(
                         plate_settings,
                         &regions_ref.features(keys[slot]),

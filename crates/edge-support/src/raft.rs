@@ -200,6 +200,8 @@ pub(crate) fn lay(
     settings: &SupportSettings,
     nozzles: Option<&Nozzles>,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Vec<ExPolygon>), SupportError> {
+    // Nothing is planned for a raft.
+    let nozzles = nozzles.filter(|nozzles| !nozzles.planned_only);
     if matches!(settings.style, Style::OlderTree(_)) {
         // The reference shelters no move on their raft: `needs_retraction`
         // asks a tree's `base_areas`, and a raft has none.

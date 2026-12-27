@@ -26,10 +26,11 @@ pub(crate) struct Span {
     pub to: f64,
 }
 
-/// One region of the plate: the object it is of, the filaments it prints
-/// in and its area on each layer.
+/// One region of the plate: the objects that have something in it, by their
+/// places on the plate, the filaments it prints in and its area on each
+/// layer.
 pub(crate) struct Printed<'a> {
-    pub home: Option<usize>,
+    pub of: Vec<usize>,
     pub filaments: Vec<usize>,
     pub areas: Vec<&'a [ExPolygon]>,
 }
@@ -232,14 +233,12 @@ impl Plate<'_> {
         // Asked of the whole plate: objects of other layer heights are laid
         // out by themselves, and theirs go by their nozzles too.
         let merges = layings.iter().any(|laying| laying.size > 1);
-        if !merges && !self.asked {
-            return Ok(Vec::new());
-        }
+        let planned_only = !merges && !self.asked;
         let all = self.nozzles(plate, &layings, heights)?;
         let beside = self.beside(&all, heights);
         Ok((places.iter())
             .map(|place| {
-                let mine = |own: &Printed<'_>| own.home.is_none_or(|home| home == *place);
+                let mine = |own: &Printed<'_>| own.of.contains(place);
                 let mut own: Vec<Vec<usize>> = vec![Vec::new(); heights.len()];
                 let mut covered: Vec<Vec<ExPolygon>> = vec![Vec::new(); heights.len()];
                 for (slot, region) in printed.iter().enumerate().filter(|(_, own)| mine(own)) {
@@ -270,6 +269,7 @@ impl Plate<'_> {
                     heights: heights.to_vec(),
                     slabs: covered,
                     beside: beside.clone(),
+                    planned_only,
                 }
             })
             .collect())
