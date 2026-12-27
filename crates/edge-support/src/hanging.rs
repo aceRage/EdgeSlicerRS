@@ -68,7 +68,7 @@ pub(crate) fn of(
     covers: &[Vec<ExPolygon>],
 ) -> Result<Vec<Hanging>, SupportError> {
     // A picture is no reason to stop a print.
-    let Ok(wall_width) = job.settings.wall_width(job.layer_height) else {
+    let Ok(wall_width) = job.wall_width() else {
         return Ok(vec![Hanging::default(); job.slices.len()]);
     };
     let normal = job.settings.style == Style::Normal;

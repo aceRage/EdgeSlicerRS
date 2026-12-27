@@ -104,7 +104,7 @@ pub(super) fn draw(
     // What of the part a support may stand on: its tops, and all of its
     // first layer, which on the bed is a bottom that hangs over nothing
     // (`contact_surfaces`, of `stTop` and `stBottom`).
-    let wall_width = job.settings.wall_width(job.layer_height)?;
+    let wall_width = job.wall_width()?;
     let on_bed = job.raft.is_none() || job.settings.top_z_distance <= 0.0;
     let stands: Vec<Polys> = if job.settings.on_build_plate_only {
         vec![Polys::new(); slices.len()]

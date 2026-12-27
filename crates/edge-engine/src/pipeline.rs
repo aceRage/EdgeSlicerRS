@@ -4212,9 +4212,31 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         annotations
             .by_object
             .resize_with(places.len().max(1), Default::default);
+        // How wide the outer walls of each region of one object are, those of
+        // its first body first: its supports keep off them.
+        let of_one = |key: usize, place: usize| match regions_ref.home(key) {
+            Some(home) => home == place,
+            None => {
+                let own = own.iter().position(|own| own.object == place);
+                regions_ref.holds(key, own.map_or(Whose::Plain(Some(place)), Whose::Own))
+            }
+        };
+        let walls_of_one = |place: Option<usize>| -> Result<Vec<f64>, Failure> {
+            let first = (bodies.iter().zip(&body_keys))
+                .find(|(body, _)| place.is_none() || body.object == place)
+                .map(|(_, key)| *key);
+            let mut slots: Vec<usize> = (0..keys.len())
+                .filter(|slot| place.is_none_or(|place| of_one(keys[*slot], place)))
+                .collect();
+            slots.sort_by_key(|slot| Some(keys[*slot]) != first);
+            (slots.into_iter())
+                .map(|slot| Ok(stages[slot].walls.params(layer_height, false)?.outer.width))
+                .collect()
+        };
         for (at, annotations) in annotations.by_object.iter_mut().enumerate() {
             annotations.printed_in =
                 filaments_of_one(settings, &own, (places, at), bodies, painted);
+            annotations.walls = walls_of_one(places.get(at).copied())?;
             if support.brim_fins.is_some() {
                 let object = places.get(at).copied().unwrap_or(0);
                 annotations.ears = (brim_ears.get(object).into_iter().flatten())
@@ -4251,18 +4273,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             Vec::new()
         };
         let nozzles = if two_nozzles && (support.enabled || raft.is_some()) {
-            let of = |key: usize, place: usize| match regions_ref.home(key) {
-                Some(home) => home == place,
-                None => {
-                    let own = own.iter().position(|own| own.object == place);
-                    regions_ref.holds(key, own.map_or(Whose::Plain(Some(place)), Whose::Own))
-                }
-            };
             let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
             let printed: Vec<crate::support_nozzles::Printed<'_>> = (0..used.len())
                 .map(|slot| crate::support_nozzles::Printed {
                     of: (places.iter().copied())
-                        .filter(|place| of(keys[slot], *place))
+                        .filter(|place| of_one(keys[slot], *place))
                         .collect(),
                     filaments: crate::mixed::used_in(
                         plate_settings,
