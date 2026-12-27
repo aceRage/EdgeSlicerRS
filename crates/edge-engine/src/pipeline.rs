@@ -4295,6 +4295,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 spans: &spans,
                 layer_height,
                 asked: support_asked,
+                on_bed: raft.is_none(),
             }
             .of_objects(plate_settings, &support, places, &printed, &slabs, &all)?
         } else {
@@ -5030,6 +5031,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             support_lines_of,
         )?
         .filter(|_| support.enabled || raft.is_some());
+        if raft.is_none() && !nozzles.is_empty() {
+            beds.add_supports(&supports, &support_filament, &|index| heights.top_of(index));
+        }
         // Matching goes by the filament each line was made for.
         if matching.is_some() {
             crate::support_filaments::ask_for_own(&mut support_filament, &support_leans);
@@ -7713,7 +7717,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // nozzles lay otherwise not known yet, and who may lay it
         // (BrimSkirtReach.cpp `brim_reach_demands`).
         let mut taken = crate::brim_ground::under_supports(
-            supports.first().map_or(&[], Vec::as_slice),
+            &beds.supports_on(&supports, &|index| heights.top_of(index)),
             support_islands.first().map_or(&[], Vec::as_slice),
         )?;
         taken.extend(crate::brim_ground::off_the_bed(&settings)?);
@@ -9509,7 +9513,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     }));
     if any_brim {
         taken.extend(crate::brim_ground::under_supports(
-            supports.first().map_or(&[], Vec::as_slice),
+            &beds.supports_on(&supports, &|index| heights.top_of(index)),
             support_islands.first().map_or(&[], Vec::as_slice),
         )?);
         taken.extend(crate::brim_ground::off_the_bed(&settings)?);

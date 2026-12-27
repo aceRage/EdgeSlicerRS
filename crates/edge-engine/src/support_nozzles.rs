@@ -44,6 +44,8 @@ pub(crate) struct Plate<'a> {
     pub layer_height: f64,
     /// Whether some support on it is in a filament chosen for it.
     pub asked: bool,
+    /// Whether it stands on the bed, on no raft.
+    pub on_bed: bool,
 }
 
 /// The highest layer that what lays a raft lays, for objects of `settings`
@@ -115,12 +117,14 @@ impl Plate<'_> {
 
     /// Every filament's nozzle, over layers of `heights` from the bed or
     /// the raft up. `plate` are the plate's settings, `self.settings` those
-    /// of the objects at hand.
+    /// of the objects at hand; `from_bed` tells which sizes of nozzle begin
+    /// with a slab on the bed where the first layer is too thin for them.
     fn nozzles(
         &self,
         plate: &Settings,
         layings: &[Laying],
         heights: &[f64],
+        from_bed: &dyn Fn(f64) -> bool,
     ) -> Result<Vec<Nozzle>, Failure> {
         let soluble = self.settings.texts("filament_soluble").unwrap_or_default();
         let finest = (layings.iter())
@@ -152,7 +156,13 @@ impl Plate<'_> {
                     }
                 };
                 let bands = (laying.size > 1).then(|| {
-                    crate::slabs::ladder(heights, laying.size, laying.range, None, None)
+                    let bed = (from_bed(laying.nozzle))
+                        .then(|| {
+                            let most = laying.range.max;
+                            crate::slabs::bed_slab_top(heights, laying.nozzle, most)
+                        })
+                        .flatten();
+                    crate::slabs::ladder(heights, laying.size, laying.range, bed, bed)
                         .iter()
                         .map(|band| (band.bottom, band.top))
                         .collect()
@@ -234,7 +244,22 @@ impl Plate<'_> {
         // out by themselves, and theirs go by their nozzles too.
         let merges = layings.iter().any(|laying| laying.size > 1);
         let planned_only = !merges && !self.asked;
-        let all = self.nozzles(plate, &layings, heights)?;
+        // A nozzle that lays a slab on the bed, a part's or supports it is
+        // chosen for, has one ladder for all it lays (Print.cpp
+        // `plate_bed_slab_nozzles`, SupportMergePlan.cpp `ensure_fixed_grid`).
+        // Branches of trees begin with the thin layer still.
+        let mut slabbed: Vec<f64> = Vec::new();
+        if self.on_bed && !support.style.is_tree() {
+            slabbed.extend(body.map(|at| layings[at].nozzle));
+            for (slot, region) in printed.iter().enumerate() {
+                if slabs.bed(slot).is_some() {
+                    let own = region.filaments.iter().filter_map(|own| self.at(*own));
+                    slabbed.extend(own.map(|at| layings[at].nozzle));
+                }
+            }
+        }
+        let from_bed = |size: f64| slabbed.iter().any(|own| (own - size).abs() < EPSILON);
+        let all = self.nozzles(plate, &layings, heights, &from_bed)?;
         let beside = self.beside(&all, heights);
         Ok((places.iter())
             .map(|place| {

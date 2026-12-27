@@ -495,6 +495,50 @@ fn chosen_supports_keep_their_filament_object_by_object() {
     assert!(found.iter().all(|one| one.1 == 1), "{found:?}");
 }
 
+/// Supports from the larger nozzle begin with a slab where the first layer is
+/// too thin for it, beside a part of the finer one that begins with that
+/// layer, by layer and object by object; on trees they begin with the thin
+/// layer still, which is told.
+#[test]
+fn chosen_supports_begin_with_a_slab_on_the_bed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = shelves_at(dir.path(), 3.2, [40.0, 240.0]);
+    let on = |more: &str| {
+        let set = format!(
+            r#"{{"enable_support": "1", "support_filament": "1",
+                "support_interface_filament": "1", "initial_layer_print_height": "0.1",
+                "layer_height": "0.1", {more}}}"#
+        );
+        remarked(&model, 2, &set).unwrap()
+    };
+    let thin = |notes: &[String]| notes.iter().any(|note| note.contains("too thin"));
+    for more in [
+        r#""support_type": "normal(auto)""#,
+        r#""support_type": "normal(auto)", "print_sequence": "by object""#,
+    ] {
+        let (text, notes) = on(more);
+        assert!(!thin(&notes), "{notes:?}");
+        let found = supports_of(&text);
+        let lowest: Vec<_> = found.iter().filter(|one| one.0 < 0.45).collect();
+        assert!(!lowest.is_empty());
+        for one in &lowest {
+            assert!(
+                (one.0 - 0.4).abs() < 1e-6 && one.1 == 0 && !one.2,
+                "{one:?}"
+            );
+            assert!((one.3 - 0.4).abs() < 1e-6 && (one.4 - 0.82).abs() < 1e-6);
+        }
+        // The next is a slab of the usual two layers or more, over it.
+        let next = (found.iter().map(|one| one.0))
+            .filter(|z| *z > 0.45)
+            .fold(f64::MAX, f64::min);
+        assert!(next > 0.55, "{found:?}");
+    }
+    let (text, notes) = on(r#""support_type": "tree(auto)""#);
+    assert!(thin(&notes), "{notes:?}");
+    assert!((supports_of(&text)[0].0 - 0.1).abs() < 1e-6);
+}
+
 /// Layers of 0.1 mm from the bed up, too thin for the 0.8 mm nozzle, with a
 /// prime tower.
 const THIN_WITH_TOWER: &str = r#""layer_height": "0.1", "initial_layer_print_height": "0.1",
