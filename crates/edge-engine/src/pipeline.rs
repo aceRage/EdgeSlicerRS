@@ -11131,12 +11131,14 @@ impl Sliced {
     /// The filaments in use that the printer has no tool for.
     /// A printer of one nozzle that takes every filament in turn
     /// (`single_extruder_multi_material`) has a tool number for each of
-    /// them, and none is listed.
+    /// them, and none is listed; nor on one whose nozzles the filaments
+    /// were shared out over (a Bambu Lab printer of two, or with a rack).
     pub fn without_a_tool(&self) -> impl Iterator<Item = usize> + '_ {
         self.used
             .iter()
             .copied()
             .filter(|filament| !self.print.single_nozzle && *filament > self.print.tools)
+            .filter(|_| self.plate_facts.nozzles.is_none())
     }
 
     /// The settings with the nozzle the grouping put each filament on, where

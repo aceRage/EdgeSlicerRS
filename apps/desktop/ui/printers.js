@@ -160,6 +160,7 @@ function rackRow(fitted, tile, index) {
     counts.set(kept, (counts.get(kept) || 0) + 1);
   }
   const held = [...counts].map(([size, count]) => `${count} x ${size}`).join(', ');
+  const brief = held.replaceAll(flowName('High Flow'), flowShort('High Flow')).replaceAll(flowName('Standard'), flowShort('Standard'));
   const several = fitted.tiles.filter((other) => other.rack).length > 1;
   const name = several ? `${t('Rack')} ${tile.label}` : t('Rack');
   const button = el('button', { type: 'button', textContent: held ? t('Edit') : t('Add'),
@@ -169,7 +170,7 @@ function rackRow(fitted, tile, index) {
   button.addEventListener('click', () => attempt(() => editRack(fitted, tile, index)));
   return el('div', { className: 'card-row nozzle-rack' },
     el('span', { textContent: name }),
-    el('span', { className: 'held', title: held ? `${held} mm` : '', textContent: held ? `${held} mm` : t('not set up') }),
+    el('span', { className: 'held', title: held ? `${held} mm` : '', textContent: held ? `${brief} mm` : t('not set up') }),
     button);
 }
 
