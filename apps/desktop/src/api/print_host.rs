@@ -96,10 +96,22 @@ pub(super) fn printed_in(sliced: &edge_engine::Sliced) -> Vec<usize> {
     slots
 }
 
-/// A plate that prints on T4 or up: no toolhead map reaches those tools
-/// (Plater.cpp: the Snapmaker print dialog knows "tools T0-T3 only"), so it
-/// is refused here, where the reference's own dialog leaves it to the person.
-fn past_the_toolheads(file: &[FileFilament]) -> Option<String> {
+/// Whether a printer preset has more tools than nozzles, which a multiACE
+/// feeds (ToolSlots.cpp `has_virtual_tools`).
+fn has_virtual_tools(settings: &edge_config::Settings) -> bool {
+    let tools = |key: &str| settings.texts(key).map_or(0, <[_]>::len);
+    tools("physical_extruder_map") > tools("nozzle_diameter")
+}
+
+/// A plate for a multiACE that prints on T4 or up: no toolhead map reaches
+/// those tools (MultiAceSendDialog.cpp: "tools T0-T3 only"), so it is refused
+/// here, where the reference's own dialog leaves it to the person. On a plain
+/// U1 a filament past the fourth is put on a toolhead like any other, as the
+/// reference does.
+fn past_the_toolheads(file: &[FileFilament], settings: &edge_config::Settings) -> Option<String> {
+    if !has_virtual_tools(settings) {
+        return None;
+    }
     let past = (file.iter()).find(|f| f.used && f.index >= snapmaker::TOOLHEADS)?;
     Some(format!(
         "Filament {} prints on tool T{}, which only multiACE can load: use \"Send to multiACE\".",
@@ -116,9 +128,10 @@ fn send_problem(
     heads: &[Toolhead],
     printer: &str,
     force: bool,
+    settings: &edge_config::Settings,
 ) -> Option<String> {
     let problem = |force| snapmaker::mapping_problem(file, mapping, heads, printer, force);
-    past_the_toolheads(file)
+    past_the_toolheads(file, settings)
         .or_else(|| problem(true))
         .or_else(|| snapmaker::nozzle_problem(file, mapping, heads))
         .or_else(|| problem(force))
@@ -272,9 +285,7 @@ impl Session {
         });
         // Tools that multiACE feeds: the plate goes to its inbox first
         // (Plater.cpp `send_gcode_legacy`, `has_virtual_tools`).
-        let tools = |key: &str| printer.settings.texts(key).map_or(0, <[_]>::len);
-        let multiace =
-            route == "snapmaker" && tools("physical_extruder_map") > tools("nozzle_diameter");
+        let multiace = route == "snapmaker" && has_virtual_tools(&printer.settings);
         Ok(json!({
             "multiace": multiace,
             "printer": printer.name,
@@ -494,9 +505,14 @@ impl Session {
                     .collect(),
                 None => snapmaker::first_offer(&file, &heads, done.sliced.tools.is_some()),
             };
-            if let Some(problem) =
-                send_problem(&file, &mapping, &heads, &printer.name, flag("force"))
-            {
+            if let Some(problem) = send_problem(
+                &file,
+                &mapping,
+                &heads,
+                &printer.name,
+                flag("force"),
+                &done.sliced.settings,
+            ) {
                 return Err(problem);
             }
             mapping
@@ -561,7 +577,7 @@ impl Session {
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
             "own_tools": done.sliced.tools.is_some(),
-            "problem": send_problem(&file, &mapping, &heads, &printer.name, force),
+            "problem": send_problem(&file, &mapping, &heads, &printer.name, force, &done.sliced.settings),
         }))
     }
 

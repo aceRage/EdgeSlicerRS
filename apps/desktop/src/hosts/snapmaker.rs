@@ -284,8 +284,11 @@ pub fn apply_sliced_nozzles(
         .collect();
     let flows = settings.texts("filament_volume_type").unwrap_or_default();
     for filament in filaments {
-        // The file's filaments are numbered by its tools, each a nozzle.
-        filament.nozzle = sizes.get(filament.index).copied().unwrap_or(0.0);
+        // The file's filaments are numbered by its tools, each a nozzle; with
+        // more of them than nozzles, the one it was sliced on
+        // (WorkListPage.cpp `sliced_nozzle`).
+        let nozzle = edge_config::variants::process_extruder(settings, sizes.len(), filament.index);
+        filament.nozzle = sizes.get(nozzle).copied().unwrap_or(0.0);
         filament.flow = match flows.get(filament.index) {
             _ if flows.is_empty() => String::new(),
             Some(flow) if !flow.trim().is_empty() => flow.trim().to_owned(),
@@ -490,6 +493,26 @@ pub fn mapping_warnings(
                 filament.filament_type,
                 head.index + 1,
                 head.filament_type
+            ));
+        }
+    }
+    // Beyond the reference, which shares a toolhead without a word: with more
+    // filaments than toolheads two of them come out alike.
+    for (at, one) in filaments.iter().enumerate().filter(|(_, f)| f.used) {
+        let on = |f: &FileFilament| mapping.get(f.index).copied().filter(|head| *head >= 0);
+        let other = (filaments[at + 1..].iter()).find(|other| {
+            other.used
+                && on(one).is_some()
+                && on(one) == on(other)
+                && !(one.color.eq_ignore_ascii_case(&other.color)
+                    && (one.filament_type).eq_ignore_ascii_case(&other.filament_type))
+        });
+        if let (Some(other), Some(head)) = (other, on(one)) {
+            out.push(format!(
+                "Filaments {} and {} both print from toolhead {}, in what it holds.",
+                one.number,
+                other.number,
+                head + 1
             ));
         }
     }
