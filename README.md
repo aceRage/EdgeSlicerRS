@@ -1360,7 +1360,12 @@ Working:
   parts too, only the walls or with `dithering_local_z_infill` the fill.
   Other than there the first layer stays whole, bridges keep their plastic
   where the fill is split, and the whole fill of a painted gradient follows
-  the gradient. A mix is counted as the loaded filaments it is made of
+  the gradient. Whole layers can go by the mix painted on an object too
+  (`crates/edge-engine/src/mixed_heights.rs`, PrintObject.cpp
+  `update_layer_height_profile`): all as thin as `dithering_z_step_size`,
+  there or with `dithering_step_painted_zones_only` off everywhere, or with
+  `mixed_filament_gradient_mode` each as thick as the part of the mix its
+  filament has. A mix is counted as the loaded filaments it is made of
   wherever a plate's filaments are: the prime tower, the order of tools, the
   nozzles, supports that take after the part, interlocking beams and
   shrinkage. Its lines are made for the nozzle of the first of them, with

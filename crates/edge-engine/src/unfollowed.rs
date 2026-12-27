@@ -657,8 +657,6 @@ mod tests {
             "bed_mesh_max",
             "bed_mesh_min",
             "bed_mesh_probe_distance",
-            "dithering_step_painted_zones_only",
-            "dithering_z_step_size",
             "extruder_max_nozzle_count",
             "extruder_printable_area",
             "extruder_printable_height",

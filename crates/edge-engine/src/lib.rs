@@ -63,6 +63,7 @@ mod load;
 pub mod mass;
 mod missing_filaments;
 mod mixed;
+mod mixed_heights;
 mod older_project;
 mod open_outlines;
 pub use excluded::is_valid_excluded;
