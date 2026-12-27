@@ -269,3 +269,72 @@ fn a_bridge_is_wiped_over_unless_its_lines_hang_on_one_another() {
     assert!(wiped(kept));
     assert!(!wiped(kept | ExtrusionPath::HANGING));
 }
+
+/// Where the printer has more tools than heads and picks the head of each at
+/// its change (the U1 with multiACE), only the tool in use is given a
+/// temperature: another's could go to the head that prints (GCode.cpp
+/// `OozePrevention::standby_temperature`, GCodeProcessor.cpp
+/// `backtrace_enabled`).
+#[test]
+fn no_waiting_tool_is_heated_or_cooled_where_the_printer_picks_the_head() {
+    let loops = [wall(0.0, 0.0, 40.0, 0), wall(50.0, 0.0, 10.0, 0)];
+    let fill = [line((20.0, 0.0), (30.0, 0.0), Role::SolidInfill)];
+    let second = Layer {
+        filament: 1,
+        ..one_layer(&[], &[], &fill)[0]
+    };
+    let first = one_layer(&loops, &[0..1, 1..2], &[])[0];
+    let layers = [
+        first,
+        second,
+        Layer { z: 0.4, ..second },
+        Layer { z: 0.4, ..first },
+    ];
+    let told = |any_head: bool, standby: Option<f64>| {
+        let own = PrintSettings {
+            change_filament_gcode: Some(
+                "; Change\nM109 S[new_filament_temp] T[next_extruder]\nT[next_extruder]".into(),
+            ),
+            outer_wall_speed: 2.0,
+            initial_layer_speed: 2.0,
+            nozzle_temperature_initial_layer: 225.0,
+            nozzle_temperature: 220.0,
+            single_nozzle: false,
+            standby_temperature_delta: standby,
+            limits: Some(edge_time::Limits {
+                flavor: edge_time::Flavor::Klipper,
+                max_extruding: 5000.0,
+                ..edge_time::Limits::default()
+            }),
+            any_head,
+            ..basic()
+        };
+        let text = tools(&layers, &[own.clone(), own]);
+        // Every temperature given to a tool that is not the one in use.
+        let mut tool = "T0".to_owned();
+        let mut others = Vec::new();
+        for line in text.lines() {
+            let line = line.split(';').next().unwrap().trim();
+            if line.starts_with('T') {
+                tool = line.to_owned();
+            } else if line.starts_with("M104") && line.contains(" T") && !line.ends_with(&tool) {
+                others.push(line.to_owned());
+            }
+        }
+        others
+    };
+    for standby in [Some(-150.0), None] {
+        assert!(!told(false, standby).is_empty());
+        assert_eq!(told(true, standby), Vec::<String>::new());
+    }
+    let read = |heads: &str| {
+        let json = format!(
+            r#"{{"nozzle_diameter": ["0.4", "0.4"], "single_extruder_multi_material": "0",
+                "physical_extruder_map": [{heads}]}}"#
+        );
+        let settings = edge_config::Settings::from_json(&json).unwrap();
+        PrintSettings::for_filament(&settings, 0).unwrap().any_head
+    };
+    assert!(read(r#""0", "1", "0""#));
+    assert!(!read(r#""0", "1""#));
+}

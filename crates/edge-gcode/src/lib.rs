@@ -1859,8 +1859,11 @@ fn pass(
         };
         for (index, (change, tool, temperature)) in changes.iter().enumerate() {
             let wanted = &settings[*tool];
+            // Nor where the printer picks the head: the tool to come may
+            // get the one that prints (`backtrace_enabled`).
             if (wanted.standby_temperature_delta.is_none() && wanted.idle_temperature.is_none())
                 || wanted.preheat_time <= 0.0
+                || wanted.any_head
             {
                 continue;
             }
@@ -3187,6 +3190,8 @@ impl<'a> Writer<'a> {
             .filter(|tool| *tool < self.all.len() && !self.settings.single_nozzle)
             // The other of two nozzles is heated at its own change.
             .filter(|_| self.settings.plate.nozzles.is_none())
+            // Several tools share a head: each is heated at its change.
+            .filter(|_| !self.settings.any_head)
             .filter(|tool| *tool != active)
             .map(|tool| {
                 let own = &self.all[tool];
@@ -5461,6 +5466,7 @@ impl<'a> Writer<'a> {
         let kept_hot = s.standby_temperature_delta.is_none()
             && s.idle_temperature.is_none()
             && !s.single_nozzle
+            && !s.any_head
             && !s.bambu
             && !grid;
         if own == 1 {

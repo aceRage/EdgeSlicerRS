@@ -2737,7 +2737,12 @@ Known gap: typed settings (values are text until a stage needs them).
     again within `preheat_time` is not cooled at all (GCodeProcessor.cpp
     `process_line_T`); a tool not needed again is switched off, once no
     filament of its heater is (`physical_extruder_map`). After the
-    change G-code the fans go back to the layer's speeds. RepRapFirmware is
+    change G-code the fans go back to the layer's speeds. Where the printer
+    has more tools than heads and itself picks the head of each (the U1 with
+    multiACE, `physical_extruder_map` longer than its nozzles), only the
+    tool in use is given a temperature, none that waits is cooled, switched
+    off or warmed ahead: it may be on the head that prints
+    (`has_virtual_tools`). RepRapFirmware is
     told every nozzle temperature with `G10 S P`, waiting with `M116`.
   - `enable_pre_heating` with `ooze_prevention` on a printer with a nozzle
     for each filament (not Bambu's; `edge-gcode`'s `tower_cool.rs`,

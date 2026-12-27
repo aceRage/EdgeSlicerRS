@@ -43,14 +43,21 @@ pub struct TowerCooling {
 /// (PrintConfig.cpp `tower_precool_printer`, `has_virtual_tools`).
 fn has_tools(settings: &Settings, bambu: bool) -> Result<bool, ConfigError> {
     let nozzles = settings.texts("nozzle_diameter").map_or(0, <[String]>::len);
-    let heads = settings
-        .texts("physical_extruder_map")
-        .map_or(0, <[String]>::len);
     Ok(!bambu
         && nozzles > 1
-        && heads <= nozzles
+        && !any_head(settings)?
         && settings.flag("single_extruder_multi_material")? != Some(true)
         && settings.text("wipe_tower_type") != Some("type1"))
+}
+
+/// Whether the printer has more tools than heads, and itself picks the head
+/// that serves each at its change (PrintConfig.cpp `virtual_tool_count`).
+pub(crate) fn any_head(settings: &Settings) -> Result<bool, ConfigError> {
+    let count = |key: &str| settings.texts(key).map_or(0, <[String]>::len);
+    let heads = count("nozzle_diameter");
+    Ok(heads > 1
+        && count("physical_extruder_map") > heads
+        && settings.flag("single_extruder_multi_material")? != Some(true))
 }
 
 /// The `index`th filament's entry of a list, or the first (as Config.hpp
@@ -184,8 +191,13 @@ impl PrintSettings {
     /// What a tool that prints at `print` waits its turn at: its
     /// filament's own idle temperature where it has one, else cooler by the
     /// difference; 0, switched off, once it is `done`; none where it is left
-    /// as it is (GCode.cpp `OozePrevention::standby_temperature`).
+    /// as it is (GCode.cpp `OozePrevention::standby_temperature`), as every
+    /// tool is where the printer picks the head: the one put down may be on
+    /// the head the next prints with.
     pub(crate) fn standby(&self, print: f64, done: bool) -> Option<f64> {
+        if self.any_head {
+            return None;
+        }
         match (self.standby_temperature_delta, self.idle_temperature) {
             (None, None) => None,
             _ if done => Some(0.0),
