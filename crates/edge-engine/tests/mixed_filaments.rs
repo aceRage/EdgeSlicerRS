@@ -170,9 +170,9 @@ fn walls_and_features_take_their_own_turns() {
     let (gcode, said) = sliced(&model, "{}");
     let both: BTreeSet<usize> = [1, 2].into();
     assert!(layers(&gcode)[0].iter().all(|layer| *layer == both));
-    // Which of the two goes first is not the pattern's, and that is said.
-    let first = "the outermost wall's first";
-    assert!(said.iter().any(|note| note.contains(first)), "{said:?}");
+    // The outer wall's goes first: 1 and 2 by turns, each layer beginning with
+    // the filament the last one ended with.
+    assert_eq!(said, Vec::<String>::new());
 
     // Given no filament, it prints in the features' own.
     let model = blocks(&[4.0], "1,2,1,1,50,0,12,21;1,3,1,50");

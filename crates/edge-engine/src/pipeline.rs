@@ -7332,6 +7332,120 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
         }
     }
+    // The layers whose filaments keep the order they are met in, for the sake
+    // of a mix whose walls have turns of their own
+    // (`crate::order::outermost_first`): of the layers given, which print as
+    // one, all that is laid there or what is of one object.
+    let mixed = crate::mixed::read(&settings)?;
+    let own_turns: Vec<Option<usize>> = (keys.iter())
+        .map(|key| regions.laid(regions.root(*key)).wall)
+        .map(|wall| mixed.is_grouped(wall).then_some(wall))
+        .collect();
+    // Whether the walls of a region name two filaments or more on a layer.
+    let named = |slot: usize, layer: usize| -> bool {
+        let Some(number) = own_turns[slot].filter(|_| !walls_by[slot][layer].loops.is_empty())
+        else {
+            return false;
+        };
+        let place = edge_config::mixed::Place {
+            layer,
+            print_z: 0.0,
+            height: 0.0,
+        };
+        let groups = mixed.row(number).map_or(0, |row| row.pattern.len());
+        let walls: BTreeSet<usize> = (0..groups)
+            .map(|depth| mixed.at_wall(number, place, depth))
+            .collect();
+        walls.len() > 1
+    };
+    let met = |of: std::ops::Range<usize>, object: Option<usize>| -> Option<Vec<usize>> {
+        let lays = |slot: usize, index: usize| asks.contains(&(slot, index));
+        if !(0..used.len())
+            .any(|slot| (of.clone()).any(|index| lays(slot, index) && named(slot, index)))
+        {
+            return None;
+        }
+        let whose = |at: Option<&Point2>| match at {
+            Some(at) if !middles.is_empty() => owner_of(&middles, *at),
+            _ => 0,
+        };
+        let mut found: Vec<crate::order::Piece> = Vec::new();
+        for index in of.clone() {
+            for slot in (0..used.len()).filter(|slot| asks.contains(&(*slot, index))) {
+                use crate::order::{Laid, Part, Piece};
+                let root = regions.root(keys[slot]);
+                let region = (keys.iter().position(|key| *key == root)).unwrap_or(slot);
+                let features = regions.laid(root);
+                let piece = |at, part| Piece {
+                    tool: tool_of[slot],
+                    object: whose(at),
+                    laid: Laid::Region(region, part),
+                };
+                found.extend(walls_by[slot][index].loops.iter().map(|wall| {
+                    let part = match own_turns[slot].is_some() {
+                        true => Part::OwnTurns(wall.depth),
+                        false if wall.depth == 0 && features.outer_wall() != features.wall => {
+                            Part::OuterWall
+                        }
+                        false => Part::Wall,
+                    };
+                    piece(wall.polygon.points.first(), part)
+                }));
+                found.extend(fills_by[slot][index].iter().map(|path| {
+                    let part = match path.role {
+                        Role::SolidInfill | Role::BridgeInfill | Role::InternalBridge => {
+                            Part::Solid
+                        }
+                        Role::SparseInfill => Part::Sparse,
+                        Role::TopSolidInfill => Part::Top,
+                        Role::BottomSurface | Role::BottomOverSupport => Part::Bottom,
+                        Role::Ironing => Part::Ironing,
+                        _ => Part::Wall,
+                    };
+                    piece(path.points.first(), part)
+                }));
+            }
+            // Supports any filament will do for have no say.
+            let lines = support_filament.get(index).into_iter().flatten();
+            for (line, filament) in lines.enumerate() {
+                let owner = (support_owner.get(index)).and_then(|own| own.get(line));
+                let object = owner.copied().unwrap_or(0).min(middles.len().max(1) - 1);
+                let named =
+                    support_filaments(&settings, own.iter().find(|own| own.object == object));
+                let (Some(place), Ok(tool)) = (
+                    named.iter().position(|own| own == filament),
+                    tools.binary_search(filament),
+                ) else {
+                    continue;
+                };
+                found.push(crate::order::Piece {
+                    tool,
+                    object,
+                    laid: crate::order::Laid::Support { dense: place > 0 },
+                });
+            }
+        }
+        found.retain(|piece| object.is_none_or(|object| piece.object == object));
+        Some(crate::order::outermost_first(found))
+    };
+    let mut kept: BTreeSet<usize> = BTreeSet::new();
+    for (index, list) in std::iter::once(&mut on_bed).chain(&mut later).enumerate() {
+        if crate::order::keep(list, met(index..index + 1, None)) {
+            kept.insert(index);
+        }
+    }
+    // The same of each object by itself, as filaments from 0, printed one
+    // after another.
+    let kept_by_object: Vec<(usize, Vec<Option<Vec<usize>>>)> = (kept.iter())
+        .filter(|_| sequence.is_some())
+        .map(|index| {
+            let own = (0..middles.len().max(1)).map(|object| {
+                let met = met(*index..*index + 1, Some(object))?;
+                Some(met.iter().map(|tool| tools[*tool] - 1).collect())
+            });
+            (*index, own.collect())
+        })
+        .collect();
     let filament_count = crate::grouping::filament_count(&settings);
     let cyclic = settings.text("toolchange_ordering") == Some("cyclic");
     // The orders the plate sets for its layers itself.
@@ -7630,6 +7744,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // builds its `ToolOrdering` anew from the groups).
     let settle = |on_bed: &[usize],
                   later: &[Vec<usize>],
+                  kept: &BTreeSet<usize>,
                   passes: Option<&crate::shared_pass::Passes>|
      -> Result<Settled, Failure> {
         let begins = |index: usize| passes.is_none_or(|passes| passes.anchor(index) == index);
@@ -7637,6 +7752,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let later: Vec<Vec<usize>> = (later.iter().enumerate())
             .filter(|(index, _)| begins(index + 1))
             .map(|(_, tools)| tools.clone())
+            .collect();
+        let kept: BTreeSet<usize> = ((0..count).filter(|index| begins(*index)).enumerate())
+            .filter(|(_, index)| kept.contains(index))
+            .map(|(place, _)| place)
             .collect();
         // What a change costs: on a printer with a nozzle for each filament
         // every change costs the tower the same; on one of one nozzle that
@@ -7648,7 +7767,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 // Cyclic tool changes turn no list (`reorder_extruders`).
                 lists.extend(later.iter().cloned());
             } else {
-                lists.extend(crate::order::handed(on_bed, &later));
+                lists.extend(crate::order::handed(on_bed, &later, &kept));
             }
             lists
         });
@@ -7759,7 +7878,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                             let on: Vec<usize> = (on.iter())
                                 .filter_map(|own| tools.binary_search(&(*own as usize + 1)).ok())
                                 .collect();
-                            let order = fixed.order(layer, &on, |tool| tools[tool] as u32)?;
+                            let order = match kept.contains(&layer) {
+                                true => on,
+                                false => fixed.order(layer, &on, |tool| tools[tool] as u32)?,
+                            };
                             Some(order.iter().map(|tool| tools[*tool] as i64).collect())
                         },
                     )
@@ -7768,16 +7890,24 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             _ => None,
         };
         let orders: Vec<Vec<usize>> = match &nozzle_orders {
-            Some(sequences) => (sequences.iter())
-                .map(|layer| {
-                    (layer.iter())
-                        .filter_map(|filament| tools.binary_search(&(*filament as usize + 1)).ok())
-                        .collect()
-                })
-                .collect(),
+            Some(sequences) => {
+                let mut orders: Vec<Vec<usize>> = (sequences.iter())
+                    .map(|layer| {
+                        (layer.iter())
+                            .filter_map(|filament| {
+                                tools.binary_search(&(*filament as usize + 1)).ok()
+                            })
+                            .collect()
+                    })
+                    .collect();
+                // The routine's own layers stay as it planned them.
+                crate::order::from_hand(&mut orders, &kept, |_| true);
+                orders
+            }
             None => crate::order::layers(
                 on_bed.to_vec(),
                 &later,
+                &kept,
                 // The orders set for layers: a plate's own for ranges of them,
                 // and cyclic tool changes (ToolOrdering.cpp
                 // `reorder_extruders_for_minimum_flush_volume`,
@@ -7831,7 +7961,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         })
     };
     let mut pass_note: Option<String> = None;
-    let mut settled = settle(&on_bed, &later, None)?;
+    let mut settled = settle(&on_bed, &later, &kept, None)?;
     // The filament the tower is of prints on every layer up to the last with
     // a change, and the layers are put in order again with it
     // (ToolOrdering.cpp `insert_wipe_tower_extruder`). The first keeps its
@@ -7857,10 +7987,14 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     order.push(tool);
                 }
             }
-            for order in &mut later {
-                order.sort_by_key(by_number);
+            // Last on a layer that keeps its order: the reference puts such a
+            // layer by the numbers too, which undoes what it kept it for.
+            for (index, order) in later.iter_mut().enumerate() {
+                if !kept.contains(&(index + 1)) {
+                    order.sort_by_key(by_number);
+                }
             }
-            settled = settle(&on_bed, &later, None)?;
+            settled = settle(&on_bed, &later, &kept, None)?;
         }
     }
     let mut passes = crate::shared_pass::Passes::alone(layers.len());
@@ -7901,8 +8035,20 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         if planned.sharing() > 0 {
             // Kept only where the print then makes fewer changes (Print.cpp,
             // `plan.with`, `plan.without`).
-            let merged = planned.merged(&every);
-            let together = settle(&on_bed, merged.get(1..).unwrap_or_default(), Some(&planned))?;
+            let mut merged = planned.merged(&every);
+            let in_passes: BTreeSet<usize> = (merged.iter_mut().enumerate())
+                .filter(|(index, _)| planned.anchor(*index) == *index)
+                .filter_map(|(index, list)| {
+                    crate::order::keep(list, met(planned.members(index), None)).then_some(index)
+                })
+                .collect();
+            let (first, above) = merged.split_first().unwrap_or((&on_bed, &[]));
+            let first = if in_passes.contains(&0) {
+                first
+            } else {
+                &on_bed
+            };
+            let together = settle(first, above, &in_passes, Some(&planned))?;
             let (without, with) = (
                 crate::shared_pass::changes(&settled.orders),
                 crate::shared_pass::changes(&together.orders),
@@ -7916,7 +8062,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     planned.sharing(),
                     layers.len()
                 ));
-                (settled, passes) = (together, planned);
+                (settled, passes, kept) = (together, planned, in_passes);
             }
         }
     }
@@ -7962,8 +8108,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect();
         let first = orders.first().cloned().unwrap_or_default();
-        let set = |layer: usize, tools_of: &[usize]| {
-            fixed.order(layer, tools_of, |tool| tools[tool] as u32)
+        let set = |layer: usize, tools_of: &[usize]| match kept.contains(&layer) {
+            true => {
+                let mut own = orders[layer].clone();
+                own.retain(|tool| tools_of.contains(tool));
+                Some(own)
+            }
+            false => fixed.order(layer, tools_of, |tool| tools[tool] as u32),
         };
         let extruders = (grouped.as_ref())
             .and_then(|grouped| grouped.grouping.as_ref())
@@ -8935,7 +9086,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Printing object by object, what prints on each object's own layers, by
     // the plate's: on one of nothing but supports any that begins it.
     let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some()
-        && (by_nozzle || with_towers)
+        && (by_nozzle || with_towers || !kept.is_empty())
     {
         true => {
             let mut on: Vec<Vec<crate::by_object::Turns>> =
@@ -8958,6 +9109,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                         own.any = true;
                         own.tools = turns.iter().map(|(filament, _)| filament - 1).collect();
                     }
+                }
+            }
+            for (index, met) in kept_by_object {
+                for (own, met) in on.iter_mut().zip(met) {
+                    let own = &mut own[index];
+                    own.kept = !own.any && crate::order::keep(&mut own.tools, met);
                 }
             }
             on

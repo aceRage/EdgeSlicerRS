@@ -13,7 +13,7 @@
 //! order it is handed the tools in, because the tower is one layer taller
 //! or shorter by it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use edge_config::{ConfigError, Settings};
 use edge_group::LayerSequence;
@@ -70,13 +70,19 @@ pub(crate) fn solve(
 
 /// The lists the solver is handed for the layers above the first: the
 /// reference first brings to the front of each layer's list the tool the
-/// list before it ended with (`reorder_extruders`).
-pub(crate) fn handed(first: &[usize], later: &[Vec<usize>]) -> Vec<Vec<usize>> {
+/// list before it ended with (`reorder_extruders`), but for a layer that
+/// keeps its order (`kept`, by its place, the first layer being 0).
+pub(crate) fn handed(
+    first: &[usize],
+    later: &[Vec<usize>],
+    kept: &BTreeSet<usize>,
+) -> Vec<Vec<usize>> {
     let mut handed: Vec<Vec<usize>> = Vec::with_capacity(later.len());
     let mut ended = first.last().copied();
-    for tools in later {
+    for (index, tools) in later.iter().enumerate() {
         let mut list = tools.clone();
-        if let Some(at) = ended.and_then(|ended| list.iter().position(|tool| *tool == ended))
+        if !kept.contains(&(index + 1))
+            && let Some(at) = ended.and_then(|ended| list.iter().position(|tool| *tool == ended))
             && at > 0
         {
             list[..=at].rotate_right(1);
@@ -91,14 +97,21 @@ pub(crate) fn handed(first: &[usize], later: &[Vec<usize>]) -> Vec<Vec<usize>> {
 /// `later[i]` is the tools on layer `i + 1` in ascending order, empty for
 /// a layer with nothing on it, which keeps the tool in hand. `fixed` gives
 /// the order of a layer (from 0) whose order is set ([`Fixed::order`]).
+/// The layers `kept` keep theirs as listed, before anything set
+/// ([`outermost_first`]), but for what [`from_hand`] turns.
 pub(crate) fn layers(
     first: Vec<usize>,
     later: &[Vec<usize>],
+    kept: &BTreeSet<usize>,
     fixed: impl Fn(usize, &[usize]) -> Option<Vec<usize>>,
     cost: impl Fn(usize, usize) -> f32,
 ) -> Vec<Vec<usize>> {
-    let handed = handed(&first, later);
-    let first = fixed(0, &first).unwrap_or(first);
+    let handed = handed(&first, later, kept);
+    let set = |layer: usize, tools: &[usize]| match kept.contains(&layer) {
+        true => Some(tools.to_vec()),
+        false => fixed(layer, tools),
+    };
+    let first = set(0, &first).unwrap_or(first);
     // Then the solver, layer by layer from the tool in hand; a set of
     // tools met again from the same tool gets the answer it got before
     // (`reorder_extruders_for_minimum_flush_volume`).
@@ -111,7 +124,7 @@ pub(crate) fn layers(
             orders.push(Vec::new());
             continue;
         }
-        if let Some(order) = fixed(index + 1, tools) {
+        if let Some(order) = set(index + 1, tools) {
             in_hand = order.last().copied().or(in_hand);
             orders.push(order);
             continue;
@@ -123,7 +136,100 @@ pub(crate) fn layers(
         in_hand = order.last().copied().or(in_hand);
         orders.push(order);
     }
+    let set =
+        |layer: usize| (layer.checked_sub(1)).map_or(true, |at| fixed(layer, &later[at]).is_some());
+    from_hand(&mut orders, kept, set);
     orders
+}
+
+/// Turns each layer round to start with the tool in hand where it has it, as
+/// the reference prints it and plans its tower (ToolOrdering.cpp
+/// `LayerTools::nominal_extruder_order`), its order round the circle staying
+/// what it was; not a layer whose order is `set`. Only from the first layer
+/// that keeps its order (`kept`) on: the solver begins with the tool in hand
+/// itself, but takes a kept layer to end with the last one listed.
+pub(crate) fn from_hand(
+    orders: &mut [Vec<usize>],
+    kept: &BTreeSet<usize>,
+    set: impl Fn(usize) -> bool,
+) {
+    let Some(from) = kept.first().copied() else {
+        return;
+    };
+    let mut in_hand: Option<usize> = None;
+    for (layer, order) in orders.iter_mut().enumerate() {
+        if layer >= from
+            && (kept.contains(&layer) || !set(layer))
+            && let Some(at) = in_hand.and_then(|held| order.iter().position(|tool| *tool == held))
+        {
+            order.rotate_left(at);
+        }
+        in_hand = order.last().copied().or(in_hand);
+    }
+}
+
+/// Puts what `list` has of the filaments `met`, where a layer keeps their
+/// order ([`outermost_first`]), first and as they were met; what is laid
+/// besides, a brim in a filament of its own, comes after. Says whether it
+/// does keep it.
+pub(crate) fn keep(list: &mut Vec<usize>, met: Option<Vec<usize>>) -> bool {
+    let Some(mut met) = met else {
+        return false;
+    };
+    met.retain(|tool| list.contains(tool));
+    list.retain(|tool| !met.contains(tool));
+    list.splice(0..0, met);
+    true
+}
+
+/// Something laid on a layer, as [`outermost_first`] reads it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Piece {
+    pub(crate) tool: usize,
+    pub(crate) object: usize,
+    pub(crate) laid: Laid,
+}
+
+/// What a [`Piece`] is, in the order the reference goes through an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Laid {
+    /// A support in a filament chosen for it, its dense layers second.
+    Support { dense: bool },
+    /// A region's, by the region's place.
+    Region(usize, Part),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Part {
+    /// A wall with turns of its own, by how many are outside it.
+    OwnTurns(usize),
+    Wall,
+    /// An outer wall in another filament.
+    OuterWall,
+    Solid,
+    Sparse,
+    Top,
+    Bottom,
+    Ironing,
+}
+
+/// The order of a layer's tools where a mix with a pattern for each wall
+/// ("12,21") names two of them or more: as they are met, object by object,
+/// its supports, then region by region the walls from the outermost in and the
+/// fills, so that such a region's outermost wall goes first (ToolOrdering.cpp
+/// `collect_extruders`, `preserve_extruder_order`). The reference lists every
+/// filament the pattern has on the layer, also for a part too thin for that
+/// many walls, and changes to one that prints nothing; here only what is laid
+/// is listed.
+pub(crate) fn outermost_first(mut pieces: Vec<Piece>) -> Vec<usize> {
+    pieces.sort_by_key(|piece| (piece.object, piece.laid));
+    let mut order: Vec<usize> = Vec::new();
+    for piece in &pieces {
+        if !order.contains(&piece.tool) {
+            order.push(piece.tool);
+        }
+    }
+    order
 }
 
 /// Every layer's order on a printer of two extruders whose filaments the
@@ -427,7 +533,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(orders, [vec![1, 2], vec![2, 1, 0]]);
-        let chain = layers(vec![1, 2], &[vec![0, 1, 2]], unset, |a, b| matrix[a][b]);
+        let chain = layers(
+            vec![1, 2],
+            &[vec![0, 1, 2]],
+            &BTreeSet::new(),
+            unset,
+            |a, b| matrix[a][b],
+        );
         assert_eq!(chain[1], [2, 0, 1]);
     }
 
@@ -527,6 +639,35 @@ mod tests {
     }
 
     #[test]
+    fn a_mix_with_turns_for_each_wall_has_its_outermost_first() {
+        let of = |tool, object, laid| Piece { tool, object, laid };
+        let own = |tool, depth| of(tool, 0, Laid::Region(0, Part::OwnTurns(depth)));
+        let sparse = |tool| of(tool, 0, Laid::Region(0, Part::Sparse));
+        // The walls from the outermost in, then the fill, however listed.
+        let walls = [sparse(0), own(1, 1), own(2, 0)];
+        assert_eq!(outermost_first(walls.to_vec()), [2, 1, 0]);
+        // Object by object, a support in a filament of its own before both.
+        let mut all = walls.to_vec();
+        all.push(of(3, 1, Laid::Region(1, Part::Wall)));
+        all.push(of(1, 0, Laid::Support { dense: true }));
+        assert_eq!(outermost_first(all), [1, 2, 0, 3]);
+
+        // Such a layer turns round to start with the tool in hand, whatever
+        // that costs and whatever is set for it; so do the others above.
+        let dear = |a: usize, b: usize| if (a, b) == (0, 1) { 100.0 } else { 10.0 };
+        let later = [vec![2, 0, 1], vec![0, 1, 2], vec![1, 2, 0]];
+        let kept = BTreeSet::from([1, 3]);
+        let orders = layers(vec![0, 1], &later, &kept, unset, dear);
+        assert_eq!(orders[1], [1, 2, 0]);
+        assert_eq!(orders[3][0], *orders[2].last().unwrap());
+        let turned: Vec<usize> = [1, 2, 0].iter().cycle().copied().take(5).collect();
+        assert!(turned.windows(3).any(|own| own == orders[3]));
+        let set = |layer: usize, _: &[usize]| (layer < 3).then(|| vec![0, 1, 2]);
+        let orders = layers(vec![0, 1, 2], &later, &kept, set, same);
+        assert_eq!(orders[1..3], [vec![2, 0, 1], vec![0, 1, 2]]);
+    }
+
+    #[test]
     fn cyclic_layers_keep_one_order() {
         // Numbers past the project's, repeated or not numbers at all are
         // passed over.
@@ -568,7 +709,7 @@ mod tests {
         let mut later = vec![five; 5];
         later.extend(vec![six; 5]);
         later.push(vec![2]);
-        let orders = layers(vec![1, 5, 3, 4, 2], &later, unset, same);
+        let orders = layers(vec![1, 5, 3, 4, 2], &later, &BTreeSet::new(), unset, same);
         let wanted: [&[usize]; 12] = [
             &[1, 5, 3, 4, 2],
             &[2, 5, 4, 3, 1],
@@ -587,7 +728,7 @@ mod tests {
         // Plate 1 of the same project: three tools, then a fourth.
         let mut later = vec![vec![1, 2, 3]; 5];
         later.extend(vec![vec![1, 2, 3, 6]; 5]);
-        let orders = layers(vec![1, 3, 2], &later, unset, same);
+        let orders = layers(vec![1, 3, 2], &later, &BTreeSet::new(), unset, same);
         let wanted: [&[usize]; 11] = [
             &[1, 3, 2],
             &[2, 3, 1],
@@ -604,7 +745,13 @@ mod tests {
         assert_eq!(orders, wanted);
         // A layer with nothing on it keeps the tool in hand, and the next
         // carries on from it.
-        let orders = layers(vec![0, 1], &[vec![], vec![0, 1]], unset, same);
+        let orders = layers(
+            vec![0, 1],
+            &[vec![], vec![0, 1]],
+            &BTreeSet::new(),
+            unset,
+            same,
+        );
         assert_eq!(orders, [vec![0, 1], vec![], vec![1, 0]]);
     }
 
@@ -626,7 +773,16 @@ mod tests {
             &[0, 2, 3, 1],
             &[1, 0, 3, 2],
         ];
-        assert_eq!(layers(vec![1, 2, 0, 3], &later, unset, per_nozzle), wanted);
+        assert_eq!(
+            layers(
+                vec![1, 2, 0, 3],
+                &later,
+                &BTreeSet::new(),
+                unset,
+                per_nozzle
+            ),
+            wanted
+        );
         // The reference reads the 32 values (as its command line leaves
         // them) as one 5 × 5 square, and its file has these orders.
         let theirs: [f32; 32] = [
@@ -641,7 +797,10 @@ mod tests {
             &[1, 3, 0, 2],
             &[2, 0, 3, 1],
         ];
-        assert_eq!(layers(vec![1, 2, 0, 3], &later, unset, square), wanted);
+        assert_eq!(
+            layers(vec![1, 2, 0, 3], &later, &BTreeSet::new(), unset, square),
+            wanted
+        );
     }
 
     /// A plate's orders for ranges of layers: the last range that holds a
@@ -676,6 +835,7 @@ mod tests {
         let orders = layers(
             vec![0, 1, 2],
             &later,
+            &BTreeSet::new(),
             |layer, tools| first_two.order(layer, tools, number),
             same,
         );

@@ -1158,6 +1158,13 @@ impl Regions {
         BASE + self.own.len() - 1
     }
 
+    /// The region `key` was taken out of ([`Self::taken_out`]), or itself.
+    pub(crate) fn root(&self, key: usize) -> usize {
+        self.own(key)
+            .and_then(|region| region.part_of)
+            .unwrap_or(key)
+    }
+
     /// Whether `key` is a region of its own and not something taken out
     /// of one ([`Self::taken_out`]).
     pub(crate) fn whole(&self, key: usize) -> bool {

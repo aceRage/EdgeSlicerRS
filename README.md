@@ -1331,8 +1331,8 @@ Working:
   they look like one colour, numbered after the loaded ones. An object, a
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
-  wall; which filament a layer starts with is then worked out, not the
-  outermost wall's as in the reference, and noted), by height, or as a
+  wall; such a layer then takes its filaments from the outermost wall in,
+  as in the reference, beginning with the one in hand), by height, or as a
   gradient over the object's height (one of several filaments, or in thinner
   layers, over the layers that are in it). Adding or
   deleting a filament moves the rows and what prints in them. "Color Mixing
