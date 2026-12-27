@@ -4274,6 +4274,50 @@ mod tests {
         assert!(shared.lock().unwrap().scripts.is_empty());
     }
 
+    /// A plain U1 with a filament more than toolheads: the fifth goes to a
+    /// toolhead like the others, which the printer is told of, as the
+    /// reference sends it (RemoteSend.cpp `prepare_snapmaker`).
+    #[test]
+    fn a_fifth_filament_on_a_plain_u1_is_put_on_a_toolhead() {
+        use crate::hosts::mock::{U1Setup, u1};
+        let (printer, shared) = u1(U1Setup::default());
+        let session = Arc::new(Session::new(None));
+        let id = open(&session, SMALL);
+        choose_presets(&session, id, 5);
+        let object = ask(&session, "scene", json!({}))["objects"][0].clone();
+        ask(
+            &session,
+            "scene_edit",
+            json!({ "op": "part_filament", "object": object["id"],
+                "parts": [object["part_list"][0]["id"]], "filament": 5 }),
+        );
+        ask(&session, "slice", json!({}));
+        assert_eq!(wait(&session, id)["state"], "done");
+        ask(
+            &session,
+            "print_host_set",
+            json!({ "host_type": "octoprint", "print_host": printer.address() }),
+        );
+        let heads = ask(&session, "printer_toolheads", json!({}));
+        assert_eq!(heads["problem"], Value::Null, "{heads}");
+        assert_eq!(heads["filaments"][4]["used"], true, "{heads}");
+        assert!(heads["mapping"][4].as_i64().unwrap() >= 0, "{heads}");
+        ask(
+            &session,
+            "print_send",
+            json!({ "name": "part.gcode", "start": true, "options": { "mapping": [0, -1, -1, -1, 2] } }),
+        );
+        let job = queue_done(&session)["jobs"][0].clone();
+        assert_eq!(job["said"], "Completed", "{job}");
+        let scripts = shared.lock().unwrap().scripts.clone();
+        assert!(
+            scripts[0].starts_with(
+                "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=0\nSET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=4 MAP_EXTRUDER=2\nSET_PRINT_USED_EXTRUDERS EXTRUDERS=0,2\n"
+            ),
+            "{scripts:?}"
+        );
+    }
+
     /// A toolhead whose nozzle the plate was not sliced for is sent nothing,
     /// also not "all the same".
     #[test]
@@ -4301,6 +4345,41 @@ mod tests {
         );
         assert!(shared.lock().unwrap().scripts.is_empty());
         assert_eq!(ask(&session, "print_queue", json!({}))["jobs"], json!([]));
+    }
+
+    /// The nozzles set in the project are the ones the printer has to have:
+    /// a filament sliced for a 0.6 mm nozzle over a 0.4 mm preset goes to
+    /// the toolhead with one.
+    #[test]
+    fn a_nozzle_of_the_projects_own_is_looked_for_on_the_u1() {
+        use crate::hosts::mock::U1Setup;
+        let (session, _printer, shared) = u1_session(
+            U1Setup {
+                nozzles: [(0.4, ""), (0.4, ""), (0.6, ""), (0.4, "")],
+                ..U1Setup::default()
+            },
+            None,
+        );
+        let id = ask(&session, "projects", json!({}))["active"]
+            .as_u64()
+            .unwrap();
+        let sizes = ["0.6", "0.4", "0.4", "0.4"].map(|size| json!({ "size": size }));
+        ask(&session, "nozzle_set", json!({ "nozzles": sizes }));
+        ask(&session, "slice", json!({}));
+        assert_eq!(wait(&session, id)["state"], "done");
+        let heads = ask(&session, "printer_toolheads", json!({}));
+        assert_eq!(heads["mapping"][0], 2, "{heads}");
+        assert_eq!(heads["problem"], Value::Null, "{heads}");
+        let said = refused(
+            &session,
+            "print_send",
+            json!({ "name": "a", "start": true, "options": { "mapping": [0], "force": true } }),
+        );
+        assert!(
+            said.starts_with("Filament 1 was sliced for a 0.6 mm nozzle, but toolhead 1 has a 0.4"),
+            "{said}"
+        );
+        assert!(shared.lock().unwrap().scripts.is_empty());
     }
 
     #[test]

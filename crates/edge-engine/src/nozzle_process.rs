@@ -610,7 +610,7 @@ pub(crate) fn flow_mode(variant: &str) -> Option<Mode> {
 }
 
 /// PrintConfig.cpp `process_variant_fill_mode`.
-fn fill_mode(variant: &str) -> Mode {
+pub(crate) fn fill_mode(variant: &str) -> Mode {
     if let Some(mode) = flow_mode(variant) {
         return mode;
     }
@@ -651,7 +651,7 @@ impl Layout {
     /// [`of`](Self::of), with the flows of a process that does not list them
     /// (Bambu's) by the names of its first two places (BambuFlowSupport.cpp
     /// `derive`).
-    fn with_flows(settings: &Settings) -> Self {
+    pub(crate) fn with_flows(settings: &Settings) -> Self {
         let mut layout = Self::of(settings);
         let of = |at: usize| (layout.variants.get(at)).and_then(|name| flow_mode(name));
         if layout.flow_support.len() < 2
@@ -693,7 +693,7 @@ impl Layout {
     }
 
     /// The extruders of a valid layout (ids 1, 1, .., 2, .., n, n >= 2), else 0.
-    fn extruder_count(&self) -> usize {
+    pub(crate) fn extruder_count(&self) -> usize {
         if self.ids.is_empty() || self.ids.len() != self.variants.len() {
             return 0;
         }
@@ -710,7 +710,7 @@ impl Layout {
 
     /// One slot for each extruder and flow the process declares, Standard
     /// where it declares none.
-    fn for_each_extruder(&self, extruders: usize) -> (Vec<usize>, Vec<String>) {
+    pub(crate) fn for_each_extruder(&self, extruders: usize) -> (Vec<usize>, Vec<String>) {
         let variant = |mode: &String| match mode.as_str() {
             "high_flow" => "Direct Drive High Flow".to_owned(),
             _ => "Direct Drive Standard".to_owned(),
@@ -1675,12 +1675,69 @@ fn zero_is_line_width(key: &str) -> bool {
     )
 }
 
+/// The size a printer preset's name ends in, "Snapmaker U1 (0.4 nozzle)"
+/// or a process's after it (NozzleOverride.cpp `split_printer_nozzle_name`).
+fn named_size(name: &str) -> Option<f64> {
+    let before = &name[..name.rfind(" nozzle")?];
+    let start = (before.rfind(|c: char| !(c.is_ascii_digit() || c == '.'))).map_or(0, |at| {
+        at + before[at..].chars().next().map_or(1, char::len_utf8)
+    });
+    (before[start..].parse().ok()).filter(|size| (0.05..3.0).contains(size))
+}
+
+/// The finest nozzle's size, where the project's sizes are not the printer
+/// preset's one and the plate's process is made for the finest: its widths
+/// in mm are that nozzle's. None otherwise (NozzleOverride.cpp
+/// `finest_nozzle_plate_process_size`).
+fn finest_nozzles_process(settings: &Settings, diameters: &[f64]) -> Option<f64> {
+    let variant = settings.text("printer_variant")?;
+    let mut sizes = (variant.split(|c: char| !(c.is_ascii_digit() || c == '.')))
+        .filter_map(|part| part.parse::<f64>().ok());
+    // A preset for several sizes (a U1 0.4+0.6) has processes of its own.
+    let (preset, None) = (sizes.next()?, sizes.next()) else {
+        return None;
+    };
+    let finest = (diameters.iter().copied().filter(|size| *size > 0.0)).reduce(f64::min)?;
+    let mixed = (diameters.iter()).any(|size| *size > 0.0 && !crate::rack::same(*size, finest));
+    // A printer of one nozzle keeps its preset's size.
+    let several = diameters.len() > 1
+        && settings
+            .flag("single_extruder_multi_material")
+            .ok()
+            .flatten()
+            != Some(true);
+    if crate::rack::same(finest, preset) || !(mixed || several) {
+        return None;
+    }
+    // The size every printer named gives, none where they disagree.
+    let given = |names: &[String]| {
+        let mut sizes = names.iter().filter_map(|name| named_size(name));
+        let first = sizes.next()?;
+        sizes
+            .all(|size| crate::rack::same(size, first))
+            .then_some(first)
+    };
+    let first = |key: &str| {
+        settings
+            .texts(key)?
+            .get(..1)
+            .filter(|name| !name[0].is_empty())
+    };
+    let made_for = (settings.texts("print_compatible_printers").and_then(given))
+        .or_else(|| first("print_settings_id").and_then(given))
+        .or_else(|| first("inherits_group").and_then(given))?;
+    crate::rack::same(made_for, finest).then_some(finest)
+}
+
 /// NozzleProcess.cpp `line_width_reference_diameter`.
 fn reference_diameter(settings: &Settings, diameters: &[f64]) -> f64 {
     if let Ok(Some(own)) = settings.float("line_width_nozzle_diameter")
         && own > 0.0
     {
         return own;
+    }
+    if let Some(finest) = finest_nozzles_process(settings, diameters) {
+        return finest;
     }
     if let Some(variant) = settings.text("printer_variant")
         && let Some(start) = variant.find(|c: char| c.is_ascii_digit() || c == '.')
@@ -2391,7 +2448,7 @@ fn fill_slots(settings: &mut Settings, sources: &Sources, filament_tools: &[usiz
 
 /// PrintConfig.cpp `process_extruder_slots_differ`: whether an extruder's
 /// Standard or High Flow slot holds another value than extruder 1's.
-fn slots_differ(settings: &Settings) -> bool {
+pub(crate) fn slots_differ(settings: &Settings) -> bool {
     let layout = Layout::of(settings);
     if layout.extruder_count() < 2 {
         return false;
@@ -3247,6 +3304,26 @@ mod tests {
             .texts("outer_wall_speed")
             .unwrap()
             .to_vec()
+    }
+
+    /// A U1 with a 0.2 mm nozzle beside its 0.4 mm ones, its plate on a
+    /// process for the 0.2: that one's lines are as wide as it says, not
+    /// halved as if it were for the preset's 0.4.
+    #[test]
+    fn a_process_for_the_finest_nozzle_keeps_its_widths_there() {
+        let mut settings = u1(["0", "0.2", "0", "0"]);
+        let vendor = Vendor::open(&profiles(), "Snapmaker").unwrap();
+        let process = "0.10mm High Quality @Snapmaker U1 (0.2 nozzle)";
+        settings.overlay(&vendor.resolve(Kind::Process, process).unwrap());
+        settings.insert("print_settings_id", Value::One(process.into()));
+        settings.remove("print_compatible_printers");
+        fill(&mut settings, Some(&profiles()), &[]).unwrap();
+        let widths = settings.texts("nozzle_inner_wall_line_width").unwrap();
+        assert_eq!(widths[1], "0.22");
+        assert_ne!(widths[0], "0.22");
+        assert_eq!(named_size(process), Some(0.2));
+        assert_eq!(named_size("My own process"), None);
+        assert_eq!(named_size("Bambu Lab H2D 0.4 nozzle"), Some(0.4));
     }
 
     /// One 0.6 nozzle on a U1, as the reference prints it (0.62 mm walls

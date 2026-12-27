@@ -27,7 +27,7 @@ use super::{
     Choices, Session, State,
     i18n::{fill, tr, trc, trn},
     lock, needed, printers,
-    settings::{Book, kept},
+    settings::{Book, flows, kept},
     text,
 };
 
@@ -849,7 +849,14 @@ impl Session {
             return Err("there is no data folder to keep presets in".into());
         }
         // The preset as it stands with what is set over it.
-        let preset = self.resolve_in(&shelf, kind, &current, &choices.inside)?;
+        let mut preset = self.resolve_in(&shelf, kind, &current, &choices.inside)?;
+        if book == Book::Process && choices.over.contains_key(flows::SEPARATE) {
+            let printer = self.resolve_in(&shelf, Kind::Machine, &machine, &choices.inside)?;
+            let nozzles = (printer.texts("nozzle_diameter")).map_or(1, <[String]>::len);
+            if let Some(laid) = flows::switched(&preset, &choices.over, nozzles) {
+                preset = laid;
+            }
+        }
         let own = match book {
             Book::Process => choices.over.clone(),
             Book::Printer => choices.printer_over.clone(),
