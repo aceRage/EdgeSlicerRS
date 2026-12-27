@@ -942,7 +942,8 @@ mod tests {
         .unwrap();
         let params = settings.params(0.2, false).unwrap();
         assert_eq!((params.wall_loops, params.outer.width), (3, 0.42));
-        assert!((params.inner.width - 0.66).abs() < 1e-12);
+        // A share of the nozzle is taken in single precision, as there.
+        assert!((params.inner.width - 0.66).abs() < 1e-7);
         assert_eq!(params.infill_overlap_percent, 25.0);
         // Arc fitting's finer outline is for the walls; what is left for
         // infill is outlined at the resolution itself.

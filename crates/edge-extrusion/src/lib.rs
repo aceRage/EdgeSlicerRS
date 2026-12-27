@@ -94,7 +94,7 @@ impl Flow {
             widths.line_width
         };
         let width = if is_set(chosen) {
-            chosen.resolve(widths.nozzle_diameter)
+            of_nozzle(chosen, widths.nozzle_diameter)
         } else {
             auto_width
         };
@@ -230,6 +230,19 @@ impl Flow {
     /// As [`Flow::scaled_spacing_to`] with the lines edge to edge.
     pub fn scaled_width_to(&self, other: &Self) -> Coord {
         whole_units_in_floats(0.5 * (self.width as f32 + other.width as f32))
+    }
+}
+
+/// A line width given for a nozzle: a share of it is taken of the nozzle's
+/// size in single precision and kept so, as the reference does
+/// (`Flow::new_from_config_width`). 105% of 0.4 mm comes a hair wider there
+/// than 0.42 mm told outright, and a tree support may stand elsewhere for it.
+fn of_nozzle(width: FloatOrPercent, nozzle_diameter: f64) -> f64 {
+    match width {
+        FloatOrPercent::Value(width) => width,
+        FloatOrPercent::Percent(_) => {
+            f64::from(width.resolve(f64::from(nozzle_diameter as f32)) as f32)
+        }
     }
 }
 
@@ -633,6 +646,29 @@ mod tests {
     /// The figures are what the reference's own arithmetic gives, floats
     /// and all.
     #[test]
+    fn a_share_of_the_nozzle_is_taken_in_single_precision() {
+        let of = |width| of_nozzle(width, 0.4);
+        // 0.42 mm told outright is just under it in single precision, and
+        // 105% of 0.4 mm the next number up.
+        assert_eq!(of(FloatOrPercent::Value(0.42)), 0.42);
+        assert_eq!(
+            of(FloatOrPercent::Percent(105.0)) as f32,
+            f32::from_bits(0.42_f32.to_bits() + 1)
+        );
+        let widths = LineWidths {
+            line_width: FloatOrPercent::Percent(105.0),
+            initial_layer_line_width: FloatOrPercent::Value(0.0),
+            nozzle_diameter: 0.4,
+        };
+        let width = |role| {
+            Flow::from_widths(&widths, role, 0.45, 0.2, false)
+                .unwrap()
+                .width
+        };
+        assert!(width(FloatOrPercent::Percent(105.0)) > width(FloatOrPercent::Value(0.42)));
+    }
+
+    #[test]
     fn widths_lose_what_is_over_a_unit_as_the_references_do() {
         let whole = |width: f64| {
             let flow = Flow::new(width, 0.2, 0.4).unwrap();
@@ -708,7 +744,7 @@ mod tests {
         };
         assert_eq!(width(&widths, unset, false), 0.4);
         widths.line_width = FloatOrPercent::Percent(150.0);
-        assert!((width(&widths, unset, false) - 0.6).abs() < 1e-12);
+        assert!((width(&widths, unset, false) - 0.6).abs() < 1e-7);
         assert_eq!(width(&widths, FloatOrPercent::Value(0.42), false), 0.42);
         widths.initial_layer_line_width = FloatOrPercent::Value(0.5);
         assert_eq!(width(&widths, FloatOrPercent::Value(0.42), true), 0.5);

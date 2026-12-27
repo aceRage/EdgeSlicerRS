@@ -4739,7 +4739,8 @@ in every coordinate. Rings thinner than a nanometre, which the reference keeps,
 are then left out here as rounding residue.
 The ground round open lines is clipper2-rs's.
 A line's width and spacing are counted in whole nanometres as the reference
-counts them, in floats and with what is over dropped (0.42 mm is 419999), and
+counts them, in floats and with what is over dropped (0.42 mm is 419999; a
+width given as 105% of a 0.4 mm nozzle comes to 420000, there and here), and
 the walls are moved in by halves of those. That settles the same ties: with
 `enable_arc_fitting`, where the outline is thinned only after the walls, the
 cylinder's grid differed on 98 of 127 layers on the Centauri Carbon and does
