@@ -207,7 +207,9 @@ fn project_flows(
     plate: &Settings,
     filaments: usize,
 ) -> Option<NozzleFlows> {
-    let fitted = overrides.settings.get("nozzle_volume_type").is_some();
+    let fitted = ["nozzle_volume_type", "extruder_rack_nozzle_override"]
+        .iter()
+        .any(|key| overrides.settings.get(key).is_some());
     if project.is_none() && !fitted {
         return None;
     }

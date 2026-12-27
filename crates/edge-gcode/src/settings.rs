@@ -770,6 +770,9 @@ pub struct PrintSettings {
     /// (`flush_volumes_matrix` at `i * n + j`, n filaments), times
     /// `flush_multiplier`; empty where nothing is said of it.
     pub flush_volumes: Vec<f64>,
+    /// The head of every tool where multiACE is told how much to flush
+    /// (`multiace_purge_from_flush_volumes`); empty elsewhere.
+    pub ace_heads: Vec<usize>,
     /// How much of a filament the nozzle holds, in mm³, which the next one
     /// pushes out (`nozzle_volume`, one figure for the printer: its first).
     pub nozzle_volume: f64,
@@ -1159,6 +1162,7 @@ impl Default for PrintSettings {
             pre_heating: None,
             tools: 1,
             flush_volumes: Vec::new(),
+            ace_heads: Vec::new(),
             nozzle_volume: 0.0,
             grab_length: 0.0,
             grab_lengths: Vec::new(),
@@ -2512,6 +2516,7 @@ impl PrintSettings {
                 })
             },
             flush_volumes: flush_volumes(settings),
+            ace_heads: crate::ace_purge::heads(settings)?,
             nozzle_volume: settings
                 .floats("nozzle_volume")?
                 .and_then(|volumes| volumes.first().copied().flatten())
@@ -2604,6 +2609,19 @@ fn listed_when_off(key: &str, value: &Setting) -> bool {
     key != "first_layer_infill_first" || !off()
 }
 
+/// Whether some filament has a line width that reads otherwise than the
+/// plate's. Widths given as a share of the nozzle read the same on nozzles
+/// of two sizes, and the reference lists none then.
+fn own_widths(settings: &Settings) -> bool {
+    (settings.iter()).any(|(key, _)| {
+        let plate = (key.strip_prefix("nozzle_")).filter(|key| key.ends_with("line_width"));
+        plate.is_some_and(|plate| {
+            let plate = settings.text(plate).unwrap_or("0");
+            (settings.texts(key)).is_some_and(|own| own.iter().any(|own| own != plate))
+        })
+    })
+}
+
 /// The per-nozzle process settings the reference lists only for a job
 /// that has them (GCode.cpp l.10898-10912): each filament's line widths
 /// (`nozzle_*_line_width`) where they were worked out, and
@@ -2611,7 +2629,8 @@ fn listed_when_off(key: &str, value: &Setting) -> bool {
 /// prints with values of its own. `nozzle_region_values` never.
 fn listed_per_nozzle(settings: &Settings, key: &str) -> bool {
     if key.starts_with("nozzle_") && key.ends_with("_line_width") {
-        return settings.texts(key).is_some_and(|values| !values.is_empty());
+        return settings.texts(key).is_some_and(|values| !values.is_empty())
+            && (settings.get("nozzle_region_values").is_some() || own_widths(settings));
     }
     // A nozzle rack set by hand and the filaments pinned to its sizes and
     // slots, listed only when set (GCode.cpp `per_nozzle_p4_key_unused`); so
@@ -4929,6 +4948,25 @@ mod tests {
         );
     }
 
+    /// Each filament's widths are listed where one reads otherwise than the
+    /// plate's, or where a nozzle has a process of its own, and not where
+    /// all are the same share of nozzles of two sizes.
+    #[test]
+    fn widths_in_the_same_share_are_not_listed_for_each_filament() {
+        let listed = |own: &str, more: &str| {
+            let json = format!(
+                r#"{{"outer_wall_line_width": "105%", "nozzle_outer_wall_line_width": {own}{more}}}"#
+            );
+            let settings = Settings::from_json(&json).unwrap();
+            listed_per_nozzle(&settings, "nozzle_outer_wall_line_width")
+        };
+        assert!(!listed(r#"["105%", "105%"]"#, ""));
+        assert!(listed(r#"["105%", "0.62"]"#, ""));
+        let process = r#", "nozzle_region_values": ["", "wall_loops = 4"]"#;
+        assert!(listed(r#"["105%", "105%"]"#, process));
+        assert!(!listed("[]", process));
+    }
+
     #[test]
     fn the_acceleration_near_overhangs_is_the_walls_share_and_no_higher() {
         let read = |more: &str| {
@@ -4966,6 +5004,18 @@ pub struct FinalPurge {
     /// Down onto the tower to ram the filament there, where it clears the
     /// print; none to unload where the nozzle is, at the print's height.
     pub drop: Option<PurgeDrop>,
+    /// Without a drop, how a printer of one nozzle that rams puts the
+    /// filament away there: as after a ram, with nothing rammed.
+    pub still: Option<PutAway>,
+}
+
+/// A filament drawn up out of the nozzle, cooled and parked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PutAway {
+    pub from: Point2,
+    pub moves: Vec<edge_extrusion::SwapMove>,
+    /// Where the nozzle then waits.
+    pub park: Point2,
 }
 
 /// The final purge's ram on the tower.

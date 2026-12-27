@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use edge_config::{Settings, Value};
 
+use edge_group::VolumeType;
+
 use crate::{Bed, Failure, Model};
 
 const TOOLS: &str = "filament_nozzle_assignment";
@@ -17,6 +19,7 @@ const MODE: &str = "filament_map_mode";
 const AUTOMATIC: &str = "Auto For Flush";
 const RACK_SIZE: &str = "filament_rack_nozzle_diameter";
 const RACK_SLOT: &str = "filament_rack_nozzle_slot";
+const KINDS: &str = "filament_volume_map";
 
 /// How a printer's nozzles are chosen for a filament.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +82,43 @@ pub fn rack_pins(settings: &Settings, filaments: usize) -> Vec<(f64, usize)> {
             (size.max(0.0), slots.get(filament).copied().unwrap_or(0))
         })
         .collect()
+}
+
+/// The kind of nozzle each of `filaments` is kept to in its nozzle's rack,
+/// by the setting's name ("High Flow"); none for one that may go on any
+/// (`crate::rack::kind_pin`).
+pub fn kind_pins(settings: &Settings, filaments: usize) -> Vec<Option<&'static str>> {
+    (0..filaments)
+        .map(|filament| crate::rack::kept_kind(settings, filament).map(VolumeType::name))
+        .collect()
+}
+
+/// Puts those in the settings, as a list made by hand is known by
+/// (`crate::rack::kind_pin`): a 2, any kind, after the last filament.
+fn put_kinds(settings: &mut Settings, kinds: &[Option<&str>]) {
+    let number = |kind: Option<&str>| {
+        (kind.and_then(VolumeType::from_name))
+            .unwrap_or(VolumeType::HYBRID)
+            .0
+            .to_string()
+    };
+    if kinds.iter().any(Option::is_some) {
+        let list = (kinds.iter().copied().chain([None])).map(number);
+        settings.insert(KINDS, Value::Many(list.collect()));
+    } else if settings.get(KINDS).is_some() {
+        settings.insert(KINDS, Value::Many(vec!["0".into()]));
+    }
+}
+
+/// The kinds of `before` for another list of filaments, of which filament
+/// n + 1 is filament `sources[n]` + 1 there.
+pub(crate) fn relay_kinds(before: &Settings, settings: &mut Settings, sources: &[usize]) {
+    let most = sources.iter().max().map_or(0, |last| last + 1);
+    let held = kind_pins(before, most);
+    if held.iter().any(Option::is_some) {
+        let kinds: Vec<_> = sources.iter().map(|own| held[*own]).collect();
+        put_kinds(settings, &kinds);
+    }
 }
 
 /// Puts the pins in the settings: a list that pins nothing is "0", as the
@@ -144,6 +184,11 @@ pub(crate) fn added(settings: &mut Settings, filaments: usize) {
         *last = (0.0, 0);
         put_pins(settings, &pins);
     }
+    let mut kinds = kind_pins(settings, filaments);
+    if kinds.last().is_some_and(Option::is_some) {
+        kinds[filaments - 1] = None;
+        put_kinds(settings, &kinds);
+    }
 }
 
 impl Model {
@@ -206,12 +251,15 @@ impl Model {
 
     /// Pins filament `filament` (from 1) to a size of its nozzle's rack, or
     /// to a slot of it (from 1), which decides the size; 0 and 0 for
-    /// neither (PresetBundle.cpp `set_filament_rack_slot`).
+    /// neither (PresetBundle.cpp `set_filament_rack_slot`). Or keeps it to
+    /// the nozzles of one kind in it ("High Flow"), whatever their size,
+    /// under the key the reference's grouping reads (`crate::rack::kind_pin`).
     pub fn set_filament_rack_pin(
         &mut self,
         filament: usize,
         size: f64,
         slot: usize,
+        kind: Option<&str>,
     ) -> Result<(), Failure> {
         let count = self.filament_count();
         if !(1..=count).contains(&filament) {
@@ -222,11 +270,22 @@ impl Model {
             .map_or_else(Settings::default, |held| (**held).clone());
         let mut pins = rack_pins(&settings, count);
         let pin = if slot > 0 { (0.0, slot) } else { (size, 0) };
-        if pins[filament - 1] != pin {
+        let mut kinds = kind_pins(&settings, count);
+        let kind = kind.and_then(VolumeType::from_name).map(VolumeType::name);
+        let kind = kind.filter(|_| slot == 0);
+        let same = pins[filament - 1] == pin;
+        if same && kinds[filament - 1] == kind {
+            return Ok(());
+        }
+        if !same {
             pins[filament - 1] = pin;
             put_pins(&mut settings, &pins);
-            self.set_underlying(settings);
         }
+        if kinds[filament - 1] != kind {
+            kinds[filament - 1] = kind;
+            put_kinds(&mut settings, &kinds);
+        }
+        self.set_underlying(settings);
         Ok(())
     }
 
@@ -238,7 +297,8 @@ impl Model {
             return false;
         };
         let set = |key| numbers(held, key).iter().any(|nozzle| *nozzle > 0);
-        let pinned = crate::rack::any_pins(held);
+        let kept = kind_pins(held, self.filament_count());
+        let pinned = crate::rack::any_pins(held) || kept.iter().any(Option::is_some);
         if !set(TOOLS) && !set(PINS) && !by_hand(held) && !pinned {
             return false;
         }
@@ -248,6 +308,7 @@ impl Model {
             put(&mut settings, NozzleChoice::Sides, &[0]);
         }
         put_pins(&mut settings, &[]);
+        put_kinds(&mut settings, &[]);
         self.set_underlying(settings);
         true
     }
@@ -302,14 +363,14 @@ mod tests {
     #[test]
     fn a_rack_pin_is_a_size_or_a_slot_and_goes_with_its_filament() {
         let mut two = model(2);
-        two.set_filament_rack_pin(2, 0.6, 0).unwrap();
+        two.set_filament_rack_pin(2, 0.6, 0, None).unwrap();
         let pins = |model: &Model| {
             let held = model.underlying().unwrap();
             rack_pins(held, model.filament_count())
         };
         assert_eq!(pins(&two), [(0.0, 0), (0.6, 0)]);
         // A slot decides the size.
-        two.set_filament_rack_pin(2, 0.6, 5).unwrap();
+        two.set_filament_rack_pin(2, 0.6, 5, None).unwrap();
         assert_eq!(pins(&two), [(0.0, 0), (0.0, 5)]);
         let held = two.underlying().unwrap();
         assert_eq!(held.texts(RACK_SIZE).unwrap(), ["0"]);
@@ -321,7 +382,37 @@ mod tests {
         assert_eq!(pins(&two), [(0.0, 5), (0.0, 0)]);
         assert!(two.clear_filament_nozzles());
         assert_eq!(pins(&two), [(0.0, 0), (0.0, 0)]);
-        assert!(two.set_filament_rack_pin(3, 0.6, 0).is_err());
+        assert!(two.set_filament_rack_pin(3, 0.6, 0, None).is_err());
+    }
+
+    #[test]
+    fn a_filament_kept_to_a_kind_of_nozzle_is_kept_to_it_as_the_list_changes() {
+        let mut two = model(2);
+        let kinds = |model: &Model| {
+            let held = model.underlying().unwrap();
+            kind_pins(held, model.filament_count())
+        };
+        let high = Some("High Flow");
+        two.set_filament_rack_pin(1, 0.0, 0, high).unwrap();
+        two.set_filament_rack_pin(2, 0.0, 0, Some("Standard"))
+            .unwrap();
+        assert_eq!(kinds(&two), [high, Some("Standard")]);
+        // Known to be made by hand on an automatic map too.
+        let held = two.underlying().unwrap();
+        assert_eq!(held.texts(KINDS).unwrap(), ["1", "0", "2"]);
+        let basis = crate::FlushBasis::default();
+        two.add_filament(None, "#303030", &basis).unwrap();
+        assert_eq!(kinds(&two), [high, Some("Standard"), None]);
+        two.remove_filament(None, 1, None).unwrap();
+        assert_eq!(kinds(&two), [Some("Standard"), None]);
+        // A slot takes its place.
+        two.set_filament_rack_pin(1, 0.0, 3, None).unwrap();
+        assert_eq!(kinds(&two), [None, None]);
+        let held = two.underlying().unwrap();
+        assert_eq!(held.texts(KINDS).unwrap(), ["0"]);
+        two.set_filament_rack_pin(2, 0.0, 0, high).unwrap();
+        assert!(two.clear_filament_nozzles());
+        assert_eq!(kinds(&two), [None, None]);
     }
 
     #[test]

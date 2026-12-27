@@ -148,6 +148,26 @@ pub fn segment(
     if colours == 1 {
         return Ok(vec![Vec::new(); outlines.len()]);
     }
+    // The part's own layers end where it does (Slicing.cpp
+    // `generate_object_layers`). A plate's go on over it where another part
+    // is taller, and a top right at the plane of the next would be taken for
+    // a face a layer too high.
+    let own = outlines.iter().rposition(|outline| !outline.is_empty());
+    let own = own.map_or(0, |last| last + 1);
+    if own == 0 {
+        return Ok(vec![Vec::new(); outlines.len()]);
+    }
+    if own < planes.len() {
+        let mut shares = segment(
+            &outlines[..own],
+            &planes[..own],
+            &z[..own],
+            facets,
+            settings,
+        )?;
+        shares.resize(planes.len(), Vec::new());
+        return Ok(shares);
+    }
     let depth = &settings.depth;
     let cuts = side::cuts(facets, planes);
     // Each colour's share from the sides, cut back to a band along the

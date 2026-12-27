@@ -1814,6 +1814,14 @@ nozzle rack	GUI/ExtruderSettingsDialog.cpp:299
 Nozzle %d	GUI/ExtruderSettingsDialog.cpp:310
 Filament %s is pinned to a rack nozzle size or slot that is no longer there. It will print on its side's own nozzle instead.	GUI/ExtruderSettingsDialog.cpp:202
 Keep editing	GUI/ExtruderSettingsDialog.cpp:207
+# A U1's toolheads taken for the project's filaments (filaments.js).
+Sync Filament Information	GUI/filamentsync/SyncConfirmDialog.cpp:12
+Note: Only filament types and colors are synchronized. Nozzle assignments are not included.	GUI/filamentsync/SyncFilamentColorDialog.cpp:207
+Match Mapping	GUI/filamentsync/SyncFilamentColorDialog.cpp:149
+Direct Override	GUI/filamentsync/SyncFilamentColorDialog.cpp:149
+Add filaments from the remaining toolheads to the software filament list	GUI/filamentsync/SyncFilamentColorDialog.cpp:223
+Sync Now	GUI/filamentsync/SyncFilamentColorDialog.cpp:353
+Filament types and colors have been successfully synced from the printer.	GUI/Plater.cpp:12169
 
 [own]
 # This app's own words on the static page, with no counterpart in the
@@ -2203,6 +2211,9 @@ Turn on the object's side stabilizers (Auto or Manual) before baking them.
 Turn on the object's support fins, fin walls or brim fins before baking them.
 %d drawings of this text are missing here and leave a gap in it.
 # The nozzles of a rack (printers.js).
-Every nozzle of the rack has the flow of its extruder.
-A TPU285 nozzle takes 2.85 mm filament only. Every other nozzle of the rack has the flow of its extruder.
+A filament prints with the values of the flow of its nozzle.
+A TPU285 nozzle takes 2.85 mm filament only. A filament prints with the values of the flow of its nozzle.
 The nozzle of the rack this filament prints with.
+# A U1's toolheads taken for the project's filaments (filaments.js).
+The mixed filaments are deleted with the filaments they are made of.
+No preset for it: the one there is stays

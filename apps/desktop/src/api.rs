@@ -27,6 +27,7 @@ mod device;
 mod edit;
 mod emboss;
 mod export;
+mod filament_sync;
 mod filaments;
 mod file_colours;
 mod flushing;
@@ -934,6 +935,7 @@ impl Project {
                 [
                     "filament_nozzle_assignment", "filament_side_pin", "filament_map_mode",
                     "filament_map", "filament_rack_nozzle_diameter", "filament_rack_nozzle_slot",
+                    "filament_volume_map",
                 ]
                     .map(|key| held.get(key).map(|value| edge_config::serialized(key, value)))
             }),
@@ -3974,6 +3976,79 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// "Sync Filament Information" against a U1 with PLA in toolheads 1 and 3,
+    /// PETG in 2 and nothing in 4.
+    #[test]
+    fn a_project_takes_the_filaments_of_a_u1s_toolheads() {
+        use crate::hosts::mock::U1Setup;
+        let (printer, shared) = crate::hosts::mock::u1(U1Setup::default());
+        let session = Arc::new(Session::new(None));
+        let asked = |session: &Arc<Session>| ask(session, "filament_sync", json!({}));
+        // On its own settings a project takes nothing: only its colours
+        // would change, and PETG be printed as the PLA there was.
+        let id = open(&session, SMALL);
+        assert!(
+            asked(&session)["problem"]
+                .as_str()
+                .unwrap()
+                .contains("its own settings")
+        );
+        let before = ask(&session, "project", json!({}));
+        let sync = json!({ "op": "sync", "filaments": [{ "preset": null, "colour": "#FF0000" }] });
+        assert!(session.call("filament_edit", &sync).is_err());
+        assert_eq!(
+            ask(&session, "project", json!({}))["colours"],
+            before["colours"]
+        );
+        choose_presets(&session, id, 2);
+        assert!(asked(&session)["problem"].is_string());
+        ask(
+            &session,
+            "print_host_set",
+            json!({ "host_type": "octoprint", "print_host": printer.address() }),
+        );
+        let told = asked(&session);
+        let heads = told["toolheads"].as_array().unwrap();
+        let empty: Vec<bool> = heads.iter().map(|head| head["empty"] == true).collect();
+        assert_eq!(empty, [false, false, false, true]);
+        assert!(
+            heads[1]["preset"]
+                .as_str()
+                .unwrap()
+                .starts_with("Generic PETG"),
+            "{told}"
+        );
+        assert_eq!(told["mapping"].as_array().unwrap().len(), 2);
+        let as_held =
+            |at: usize| json!({ "preset": heads[at]["preset"], "colour": heads[at]["colour"] });
+        let of = |session: &Arc<Session>| -> (Vec<Value>, Value) {
+            let project = ask(session, "project", json!({}));
+            let colours = project["colours"].as_array().unwrap().clone();
+            (colours, project["choices"]["filaments"].clone())
+        };
+        // Each filament from its toolhead, and the one that is left added.
+        ask(
+            &session,
+            "filament_edit",
+            json!({ "op": "sync", "filaments": [as_held(2), as_held(1), as_held(0)] }),
+        );
+        let (colours, presets) = of(&session);
+        assert_eq!(colours, ["#0000FF", "#00FF00", "#FF0000"]);
+        assert_eq!(presets[1], heads[1]["preset"]);
+        // The toolheads as they are, fewer than there were filaments.
+        ask(
+            &session,
+            "filament_edit",
+            json!({ "op": "sync", "override": true, "filaments": [as_held(1)] }),
+        );
+        assert_eq!(of(&session).0, ["#00FF00"]);
+        ask(&session, "undo", json!({}));
+        assert_eq!(of(&session).0.len(), 3);
+        // Nothing was asked of the printer but what it holds.
+        let shared = shared.lock().unwrap();
+        assert!(shared.scripts.is_empty() && shared.targets.is_empty());
     }
 
     /// A filament only the raft is laid in is on no object, but the G-code

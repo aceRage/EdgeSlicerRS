@@ -307,13 +307,17 @@ mod tests {
     use super::*;
     use crate::read_toolpath;
 
+    /// With next to no jerk every line ends at a stop; none at all would be a
+    /// profile that does not tell it.
     fn marlin() -> Settings {
         Settings::from_json(
             r#"{"gcode_flavor": "marlin2",
                 "machine_max_acceleration_extruding": ["1000"],
                 "machine_max_acceleration_travel": ["2000"],
                 "machine_max_acceleration_retracting": ["1500"],
-                "machine_max_jerk_x": ["0"], "machine_max_jerk_y": ["0"]}"#,
+                "machine_max_jerk_x": ["0.000001"],
+                "machine_max_jerk_y": ["0.000001"],
+                "machine_max_jerk_e": ["0.000001"]}"#,
         )
         .unwrap()
     }
@@ -440,7 +444,7 @@ mod tests {
             .map(|(_, made)| *made)
             .collect();
         assert!(arc.len() > 20, "{}", arc.len());
-        assert_eq!(arc[0].entry, 0.0);
+        assert!(arc[0].entry < 1e-3, "{:?}", arc[0]);
         assert!(arc[arc.len() - 1].exit < 0.5, "{:?}", arc[arc.len() - 1]);
         // Each goes on as fast as the one before it ended, and the middle
         // is at the 20 mm/s asked for or as fast as so tight a bend lets it.

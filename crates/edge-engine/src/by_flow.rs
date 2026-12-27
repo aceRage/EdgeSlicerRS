@@ -1,6 +1,7 @@
 //! Filaments shared out while slicing over the nozzles of a Bambu printer
 //! whose flows differ (an H2D with one High Flow nozzle and an automatic
-//! filament map): which flow a filament prints at is known only once the
+//! filament map, an H2C whose rack holds Standard and High Flow nozzles):
+//! which flow a filament prints at is known only once the
 //! grouping has given it a nozzle.
 //!
 //! The reference keeps every value for both flows side by side and reads
@@ -71,7 +72,11 @@ impl HighFlow {
         let kinds = standard.texts("nozzle_volume_type").unwrap_or_default();
         let high: Vec<bool> = (0..crate::grouping::filament_count(standard))
             .map(|filament| {
-                (kinds.get(map.extruder(filament)))
+                // With a rack the nozzle's own kind, else its extruder's.
+                let place = (map.nozzles.get(filament))
+                    .and_then(|nozzle| map.rack.get(usize::try_from(*nozzle).ok()?));
+                (place.map(|(_, kind)| kind))
+                    .or(kinds.get(map.extruder(filament)))
                     .is_some_and(|kind| crate::nozzle_set::is_high_flow(kind))
             })
             .collect();

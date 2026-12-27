@@ -42,23 +42,6 @@ struct Silent {
         )
     )]
     covers: &'static [&'static str],
-    /// Whether it changes anything with one filament.
-    many: Many,
-}
-
-/// How many filaments a setting needs to change anything.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Many {
-    /// One is enough.
-    One,
-    /// More than one printing: it is about changing from one to another.
-    Printing,
-}
-
-impl Silent {
-    const fn many(self, many: Many) -> Self {
-        Silent { many, ..self }
-    }
 }
 
 const fn silent(key: &'static str, off: Off) -> Silent {
@@ -67,7 +50,6 @@ const fn silent(key: &'static str, off: Off) -> Silent {
         off,
         with: None,
         covers: &[],
-        many: Many::One,
     }
 }
 
@@ -91,9 +73,6 @@ const SILENT: &[Silent] = &[
         ..silent("silent_mode", Is("0"))
     },
     // Speed and motion.
-    // Tool changes.
-    // MultiAcePurge.cpp.
-    silent("multiace_purge_from_flush_volumes", Is("0")).many(Many::Printing),
     // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
     // of settings.
     silent("extruder_rack_nozzle_diameter", Blank),
@@ -201,10 +180,6 @@ fn groups_onto_nozzles(settings: &Settings) -> bool {
 pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
     SILENT
         .iter()
-        .filter(|silent| match silent.many {
-            Many::One => true,
-            Many::Printing => printing > 1,
-        })
         .filter(|silent| {
             silent.with.is_none_or(|(other, off)| {
                 (settings.unnoted(other)).is_some_and(|value| off.first_on(value).is_some())
@@ -508,13 +483,10 @@ mod tests {
     }
 
     #[test]
-    fn what_is_about_more_filaments_than_one_waits_for_them() {
+    fn what_tool_changes_are_told_to_flush_is_followed() {
+        // What multiACE is told to flush (edge-gcode's `ace_purge`).
         let set = Settings::from_json(r#"{"multiace_purge_from_flush_volumes": "1"}"#).unwrap();
-        assert!(notes(&set, 1).is_empty());
-        // Two printing: tool changes are written.
-        let said = notes(&set, 2);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("multiace_purge_from_flush_volumes"));
+        assert!(notes(&set, 2).is_empty());
         // Fast flushes are followed on two nozzles too.
         let fast = r#"{"prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
             "nozzle_diameter": ["0.4", "0.4"]}"#;
@@ -685,8 +657,6 @@ mod tests {
             "bed_mesh_max",
             "bed_mesh_min",
             "bed_mesh_probe_distance",
-            "dithering_step_painted_zones_only",
-            "dithering_z_step_size",
             "extruder_max_nozzle_count",
             "extruder_printable_area",
             "extruder_printable_height",

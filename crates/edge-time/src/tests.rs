@@ -869,3 +869,31 @@ fn klipper_travels_at_what_it_was_told() {
         assert!(seconds(flavor, "1000") > 1.5 * seconds(flavor, "20000"));
     }
 }
+
+#[test]
+fn a_printer_that_tells_no_limits_takes_a_corner_at_the_usual_jerk() {
+    // Volumic's profiles have every limit at 0. That is no machine that
+    // stops at each corner of a round wall.
+    let limits = |flavor: &str, jerk: &str| {
+        let json = format!(
+            r#"{{"gcode_flavor": "{flavor}", "machine_max_jerk_x": ["{jerk}", "{jerk}"],
+                "machine_max_jerk_e": ["0"], "machine_max_acceleration_extruding": ["0"]}}"#
+        );
+        Limits::from_settings(&edge_config::Settings::from_json(&json).unwrap()).unwrap()
+    };
+    assert_eq!(limits("marlin", "0").jerk, [10.0, 10.0, 0.2, 2.5]);
+    assert_eq!(limits("marlin", "7").jerk, [7.0, 10.0, 0.2, 2.5]);
+    // Klipper's planner has a default of its own for one not told.
+    assert_eq!(limits("klipper", "0").jerk, [0.0; 4]);
+    // 72 mm/s round a corner of 5 degrees changes by 6.3 mm/s: taken without
+    // slowing, and not from a stop as with a jerk of nothing.
+    let round = "G1 X10 Y0 E0.3 F4320\nG1 X19.962 Y0.872 E0.6\nG1 X29.886 Y2.608 E0.9\n";
+    let own = estimate(round, &limits("marlin", "0"), Model::Reference);
+    let stops = Limits {
+        jerk: [0.0; 4],
+        ..limits("marlin", "0")
+    };
+    let stopping = estimate(round, &stops, Model::Reference);
+    assert!(own.by_line[1] < 0.14, "{:?}", own.by_line);
+    assert!(stopping.by_line[1] > 0.18, "{:?}", stopping.by_line);
+}

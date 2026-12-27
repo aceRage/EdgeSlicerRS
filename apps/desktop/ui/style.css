@@ -1475,6 +1475,14 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 /* A menu entry with a colour that means something (a filament's). */
 .menu button .swatch { margin-right: var(--space-2); vertical-align: -1px; }
 
+/* "Sync Filament Information": each filament and the toolhead it takes after. */
+#filament-sync-dialog { max-width: min(760px, 94vw); }
+#filament-sync-dialog .segmented { display: flex; }
+#filament-sync-dialog .segmented > button { flex: 1; }
+.sync-map { border-collapse: collapse; width: 100%; }
+.sync-map td { padding: 5px var(--space-2); border-bottom: 1px solid var(--line-1); }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-2); }
+
 /* Where a filament is used, asked before it is deleted (`filaments.js`). */
 #filament-gone h2 { display: flex; align-items: center; gap: var(--space-2); }
 #filament-gone h2 .swatch { display: grid; place-items: center; width: 20px; height: 20px; font-size: var(--size-small); font-weight: 650; }

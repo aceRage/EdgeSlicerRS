@@ -26,6 +26,7 @@ const Filaments = (() => {
   const FLUSH_MOST = 2147483520;
   const PLUS = 'M8,3.5v9M3.5,8h9';
   const MINUS = 'M3.5,8h9';
+  const SYNC = 'M3,7a5,5 0 0 1 9,-2.5M12,2v2.8H9.2M13,9a5,5 0 0 1 -9,2.5M4,14v-2.8h2.8';
 
   let shown = null;          // the project the rows were made for
 
@@ -122,6 +123,101 @@ const Filaments = (() => {
     remove.hidden = count <= 1;
     // "Flushing volumes" too (Plater.cpp `on_filaments_change`).
     $('flush-open').hidden = count <= 1;
+  }
+
+  // ---- "Sync Filament Information" (SyncFilamentColorDialog.cpp) ----
+  //
+  // What a U1's toolheads hold, taken for the project's filaments: each
+  // filament from the toolhead chosen for it ("Match Mapping"), or the
+  // toolheads as they are ("Direct Override"). Nothing is sent to the
+  // printer. A project without a model takes them as they are, unasked.
+
+  let sync = null;           // { answer, mapping }
+
+  const syncModes = () => [...$('sync-mode').querySelectorAll('button')];
+  const overriding = () => sync.whole;
+
+  function syncMode(whole) {
+    sync.whole = whole;
+    for (const button of syncModes()) button.setAttribute('aria-pressed', String((button.dataset.mode === 'override') === whole));
+    syncDraw();
+  }
+
+  // The toolheads "Direct Override" takes: those that hold something, no
+  // more than the project has filaments.
+  const taken = () => sync.answer.toolheads.filter((head) => !head.empty).slice(0, sync.answer.filaments.length);
+
+  function syncChip(colour, text) {
+    const chip = el('span', { className: 'swatch' });
+    chip.style.background = plain(colour) || 'transparent';
+    return el('span', { className: 'sync-chip' }, chip, el('span', { textContent: text }));
+  }
+
+  function syncDraw() {
+    const { filaments, toolheads, mixes } = sync.answer;
+    const whole = overriding();
+    const heads = taken();
+    const label = (head) => `${head.index + 1}: ${head.empty ? t('Empty') : head.name}`;
+    $('sync-map').replaceChildren(...filaments.map((filament, at) => {
+      const from = syncChip(filament.colour, `${at + 1} ${filament.type}`);
+      const to = whole ? heads[at % heads.length] : toolheads.find((head) => head.index === sync.mapping[at]);
+      let shows;
+      if (whole) {
+        shows = syncChip(to.colour, label(to));
+      } else {
+        const select = el('select', { ariaLabel: fmt(t('Filament %d'), at + 1) });
+        const offered = toolheads.filter((head) => !head.empty);
+        fill(select, offered.map((head) => String(head.index)), String(sync.mapping[at]), offered.map(label));
+        select.addEventListener('change', () => { sync.mapping[at] = Number(select.value); syncDraw(); });
+        const chip = syncChip(to && to.colour, '');
+        chip.append(select);
+        shows = chip;
+      }
+      // The preset it comes to; without one the filament's own stays.
+      const preset = to && (to.preset || t('No preset for it: the one there is stays'));
+      return el('tr', {}, el('td', {}, from), el('td', { textContent: '→' }), el('td', {}, shows), el('td', { className: 'quiet', textContent: preset || '' }));
+    }));
+    $('sync-rest-row').hidden = whole || !toolheads.some((head) => !head.empty && !sync.mapping.includes(head.index));
+    $('sync-reset').hidden = whole;
+    $('sync-warn').hidden = !(whole && mixes);
+  }
+
+  async function openSync() {
+    const project = state.project;
+    if (!project) return;
+    const answer = await call('filament_sync', { project: project.id });
+    if (answer.problem) {
+      await inform(t('Sync Filament Information'), answer.problem, t('Got it'));
+      return;
+    }
+    sync = { answer, mapping: answer.mapping.slice() };
+    const { bare } = answer;
+    if (!bare) {
+      $('sync-title').textContent = t('Sync Filament Information');
+      $('sync-note').textContent = t('Note: Only filament types and colors are synchronized. Nozzle assignments are not included.');
+      $('sync-match').textContent = t('Match Mapping');
+      $('sync-override').textContent = t('Direct Override');
+      $('sync-rest-label').textContent = t('Add filaments from the remaining toolheads to the software filament list');
+      $('sync-warn').textContent = t('The mixed filaments are deleted with the filaments they are made of.');
+      $('sync-reset').textContent = t('Reset');
+      $('sync-cancel').textContent = t('Cancel');
+      $('sync-ok').textContent = t('Sync Now');
+      $('sync-rest').checked = false;
+      syncMode(false);
+      if (!(await modal($('filament-sync-dialog')))) return;
+    }
+    const whole = bare || overriding();
+    const { toolheads, filaments } = sync.answer;
+    const as = (head) => ({ preset: head.preset || null, colour: head.colour });
+    let list;
+    if (whole) {
+      list = taken().map(as);
+    } else {
+      list = filaments.map((filament, at) => as(toolheads.find((head) => head.index === sync.mapping[at])));
+      if ($('sync-rest').checked) list.push(...toolheads.filter((head) => !head.empty && !sync.mapping.includes(head.index)).map(as));
+    }
+    await edit({ op: 'sync', override: whole, filaments: list });
+    say(t('Filament types and colors have been successfully synced from the printer.'));
   }
 
   // ---- "Flushing volumes" (WipeTowerDialog.cpp `WipingDialog`) ----
@@ -327,18 +423,39 @@ const Filaments = (() => {
     return node;
   }
 
-  // A side whose rack holds nozzles of several sizes: each size, and each
-  // slot of one held more than once (Plater.cpp `append_filament_side_menu`).
+  // What a rack holds, a line for each size and flow that differ, with the
+  // slots they are in, for 1.75 mm filament.
+  function rackKinds(rack) {
+    const { sizes, kinds } = rack || { sizes: [], kinds: [] };
+    const usual = sizes.map((_, at) => at).filter((at) => kinds[at] !== 'TPU285');
+    const [several, flows] = [sizes, kinds].map((list) => new Set(usual.map((at) => list[at])).size > 1);
+    const held = new Map();
+    for (const at of usual) {
+      const place = { ...(several ? { size: Number(sizes[at]) } : {}), ...(flows ? { kind: kinds[at] } : {}) };
+      const key = `${sizes[at]} ${kinds[at]}`;
+      if (!held.has(key)) held.set(key, { place, size: sizes[at], text: `${sizes[at]}${flows ? ` ${t(kinds[at])}` : ''}`, slots: [] });
+      held.get(key).slots.push(at + 1);
+    }
+    return [...held.values()];
+  }
+
+  // A side whose rack holds nozzles of several sizes or flows: each of them,
+  // and each slot of one held more than once (Plater.cpp
+  // `append_filament_side_menu`, which has the sizes and slots). A side
+  // chosen as a whole, without either, is told by its size alone.
   function rackItems(tile, at, index, here, pin) {
-    const slots = new Map();
-    for (const [slot, size] of ((tile.rack || {}).sizes || []).entries()) slots.set(size, [...(slots.get(size) || []), slot + 1]);
-    if (slots.size < 2) return null;
+    const held = rackKinds(tile.rack);
+    if (held.length < 2) return null;
     const set = (place) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle: at + 1, ...place }));
     const own = pin.size || tile.size;
-    return [...slots].flatMap(([size, list]) => [
-      [`${tile.name} ${size} (${fmt(list.length === 1 ? t('slot %s') : t('slots %s'), runs(list))})`, set({ size: Number(size) }), { checked: here && !pin.slot && size === own }],
-      ...(list.length > 1 ? list.map((slot) => [`\u2003${fmt(t('slot %d'), slot)}`, set({ slot }), { checked: here && pin.slot === slot }]) : []),
-    ]);
+    const flows = held.some(({ place }) => place.kind);
+    return [
+      ...(flows ? [[`${tile.name}  ${tile.size} mm`, set({}), { checked: here && !pin.slot && !pin.kind && !pin.size }]] : []),
+      ...held.flatMap(({ place, size, text, slots }) => [
+        [`${tile.name} ${text} (${fmt(slots.length === 1 ? t('slot %s') : t('slots %s'), runs(slots))})`, set(place),
+          { checked: here && !pin.slot && size === own && (!flows || pin.kind === place.kind) }],
+        ...(slots.length > 1 ? slots.map((slot) => [`\u2003${fmt(t('slot %d'), slot)}`, set({ slot }), { checked: here && pin.slot === slot }]) : []),
+      ])];
   }
 
   // "1-5", "1, 3, 6": three or more in a row are shortened.
@@ -367,10 +484,14 @@ const Filaments = (() => {
       if (sizes.length < 2) return [];
       const pin = nozzles.pins[index] || { size: '', slot: 0 };
       const on = (place) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle: 1, ...place }));
-      const items = [[t('Auto'), on({}), { checked: !pin.slot && !pin.size }],
-        ...(new Set(sizes).size > 1 ? [...new Set(sizes)].sort() : []).map((held) => [`${held} mm`, on({ size: Number(held) }), { checked: !pin.slot && pin.size === held }]),
+      const held = rackKinds(nozzles.tiles[0].rack);
+      const several = held.length > 1 ? [...held].sort((a, b) => a.size - b.size) : [];
+      const flows = held.some(({ place }) => place.kind);
+      const items = [[t('Auto'), on({}), { checked: !pin.slot && !pin.size && !pin.kind }],
+        ...several.map(({ place, text }) => [place.kind ? text.replace(' ', ' mm ') : `${text} mm`, on(place),
+          { checked: !pin.slot && (!place.size || pin.size === String(place.size)) && (pin.kind || '') === (place.kind || '') }]),
         null,
-        ...sizes.map((held, at) => [`${fmt(t('Slot %d'), at + 1)}  ${held} mm${kinds[at] === 'TPU285' ? '  TPU285' : ''}`,
+        ...sizes.map((size, at) => [`${fmt(t('Slot %d'), at + 1)}  ${size} mm${flows || kinds[at] === 'TPU285' ? `  ${t(kinds[at])}` : ''}`,
           on({ slot: at + 1 }), { checked: pin.slot === at + 1 }])];
       return [[t('Print on'), null, { items, title: 'The nozzle of the rack this filament prints with.' }]];
     }
@@ -576,6 +697,10 @@ const Filaments = (() => {
     const remove = $('filament-remove');
     add.append(svg(PLUS));
     remove.append(svg(MINUS));
+    $('filament-sync').append(svg(SYNC));
+    $('filament-sync').addEventListener('click', () => attempt(openSync));
+    for (const button of syncModes()) button.addEventListener('click', () => syncMode(button.dataset.mode === 'override'));
+    $('sync-reset').addEventListener('click', () => { sync.mapping = sync.answer.mapping.slice(); syncDraw(); });
     add.addEventListener('click', () => attempt(() => edit({ op: 'add' })));
     remove.addEventListener('click', () => attempt(() => askRemove({ op: 'remove_last' })));
     listbox($('apply-all-preset'), { bare: true });

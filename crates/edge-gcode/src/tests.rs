@@ -8328,6 +8328,7 @@ fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
             moves: Vec::new(),
             park: Point2::from_mm(43.35, 41.6),
         }),
+        still: None,
     };
     let settings = PrintSettings {
         final_purge: Some(dropped.clone()),
@@ -8382,6 +8383,42 @@ fn the_last_filament_is_unloaded_over_the_tower_once_the_print_is_done() {
             .iter()
             .all(|line| !line.starts_with("G1 Z0.400"))
     );
+    // A printer of one nozzle draws the filament up there and parks it.
+    let away = PrintSettings {
+        final_purge: Some(FinalPurge {
+            drop: None,
+            still: Some(PutAway {
+                from: Point2::from_mm(40.75, 40.85),
+                moves: vec![
+                    SwapMove::Push(-15.0, 100.0),
+                    SwapMove::Ride(Point2::from_mm(43.35, 40.85), 5.0, 20.0),
+                    SwapMove::Ride(Point2::from_mm(40.75, 40.85), -5.0, 20.0),
+                ],
+                park: Point2::from_mm(40.75, 41.6),
+            }),
+            ..stay.final_purge.clone().unwrap()
+        }),
+        ..stay
+    };
+    let mut out = Vec::new();
+    write(&mut out, &plan, &away).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("G1 Z0.400"));
+    let mut at = 0;
+    for wanted in [
+        ";TYPE:Prime tower",
+        "G1 X40.750 Y40.850",
+        "G1 E-15.00000 F6000",
+        "G1 X43.350 Y40.850 E5.00000 F1200",
+        "G1 X40.750 Y40.850 E-5.00000",
+        "G1 X40.750 Y41.600 F2400",
+        "M400",
+        "M104 S0",
+    ] {
+        at += text[at..]
+            .find(wanted)
+            .unwrap_or_else(|| panic!("{wanted}: {text}"));
+    }
 }
 
 /// Three filaments on a Bambu Lab printer of two nozzles (the H2D), 0 and
@@ -10100,6 +10137,44 @@ fn a_preheat_is_told_in_as_many_steps_as_asked_for() {
         "{own:?}"
     );
     assert!(!text.contains("; preheat T1"));
+}
+
+/// A tool wanted sooner after the start than it takes to warm is told once
+/// the start G-code waits for no heater any more, so that it is neither
+/// told nothing nor stands hot while the bed is probed.
+#[test]
+fn a_tool_wanted_soon_after_the_start_is_told_at_once() {
+    let print = |start: &str, change: &str| {
+        let settings = two_tools(Some(change)).map(|tool| PrintSettings {
+            machine_start_gcode: Some(start.into()),
+            ..slow_and_timed(tool)
+        });
+        // One layer of 20 s before tool 1 is wanted.
+        in_filaments(&[&[0, 1]], &settings).0
+    };
+    let before = |text: &str| -> String {
+        let at = text
+            .find("; preheat T1")
+            .unwrap_or_else(|| panic!("{text}"));
+        let lines: Vec<&str> = text[..at].lines().collect();
+        lines[lines.len() - 2].to_owned()
+    };
+    let start = "G28\nBED_MESH\nM109 S220\nG1 X5 E3 F360\nT0";
+    let text = print(start, "T[next_extruder]");
+    assert_eq!(text.matches("; preheat T1").count(), 1, "{text}");
+    assert_eq!(before(&text), "M109 S220", "{text}");
+    // The first tool's change G-code waits after it.
+    assert_eq!(before(&print(start, CHANGE)), "M109 S220 T0");
+    // The printer's own macro waits for what it needs itself.
+    let text = print("PRINT_START\nT0", "T[next_extruder]");
+    assert_eq!(before(&text), "PRINT_START", "{text}");
+    // Where the printer picks the head, no waiting tool is told.
+    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        any_head: true,
+        ..slow_and_timed(tool)
+    });
+    let text = in_filaments(&[&[0, 1]], &settings).0;
+    assert!(!text.contains("; preheat"), "{text}");
 }
 
 #[test]

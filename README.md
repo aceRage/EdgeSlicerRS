@@ -1341,8 +1341,8 @@ Working:
   they look like one colour, numbered after the loaded ones. An object, a
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
-  wall; which filament a layer starts with is then worked out, not the
-  outermost wall's as in the reference, and noted), by height, or as a
+  wall; such a layer then takes its filaments from the outermost wall in,
+  as in the reference, beginning with the one in hand), by height, or as a
   gradient over the object's height (one of several filaments, or in thinner
   layers, over the layers that are in it). Adding or
   deleting a filament moves the rows and what prints in them. "Color Mixing
@@ -1360,7 +1360,12 @@ Working:
   parts too, only the walls or with `dithering_local_z_infill` the fill.
   Other than there the first layer stays whole, bridges keep their plastic
   where the fill is split, and the whole fill of a painted gradient follows
-  the gradient. A mix is counted as the loaded filaments it is made of
+  the gradient. Whole layers can go by the mix painted on an object too
+  (`crates/edge-engine/src/mixed_heights.rs`, PrintObject.cpp
+  `update_layer_height_profile`): all as thin as `dithering_z_step_size`,
+  there or with `dithering_step_painted_zones_only` off everywhere, or with
+  `mixed_filament_gradient_mode` each as thick as the part of the mix its
+  filament has. A mix is counted as the loaded filaments it is made of
   wherever a plate's filaments are: the prime tower, the order of tools, the
   nozzles, supports that take after the part, interlocking beams and
   shrinkage. Its lines are made for the nozzle of the first of them, with
@@ -2733,9 +2738,14 @@ Known gap: typed settings (values are text until a stage needs them).
     or without a tower. Where the tool is changed over the
     prime tower it is changed where the change's block starts, at the
     layer's height with the filament pushed back first, as the reference
-    does (`append_tcr2`). The next tool starts warming `preheat_time`
+    does (`append_tcr2`). On a U1 with multiACE, where a head's filaments
+    are swapped, `multiace_purge_from_flush_volumes` tells multiACE how much
+    to flush at each change from the project's flushing volumes
+    (`ACE_SET_PURGE`, GCode/MultiAcePurge.cpp). The next tool starts warming
+    `preheat_time`
     ahead by the file's own timing, looking back no further than the last
-    time that tool was taken up or the start of the print, by
+    time that tool was taken up, or at the start of the print as soon as
+    its G-code no longer waits for a heater, by
     `delta_temperature` more or less than it prints at, in
     `preheat_steps` lines, the last ones nearer the change; on a Prusa XL
     (by its printer notes) they are its own `M104.1 T P S`, with the
@@ -3363,8 +3373,13 @@ one the nozzle held (four filaments on an H2D: 2264.40, 1874.46, 2479.63,
 filament 1 being filament 3's there). The twotone cube purging in the tower with one
 flush doubled and the multiplier at 0.5 was refused as off the bed; the
 tower is now moved from 15 x 220 to 15 x 192.194, as there, and is the
-reference's length (73.77 m). Still not done: the tower turned end for
-end on alternate layers.
+reference's length (73.77 m). A tower that comes out larger than its
+estimate and hangs over the bed for it is moved once more, now that its
+size is known (four filaments in a picture on an FLSun T1: 60 x 56 mm
+reckoned, 60 x 113 laid); the reference refuses such a plate ("Prime
+Tower is partially outside the printable area"), and so does this where
+no free place is left. Still not done: the tower turned end for end on
+alternate layers.
 
 **The prime tower turned end for end** (2026-11-18, Snapmaker U1 and
 Elegoo Centauri Carbon, WipeTower2's tower). The tower is turned end for
@@ -3761,9 +3776,12 @@ rack hotends, racks set by hand (the project's
 `extruder_rack_nozzle_override` over the printer's
 `extruder_rack_nozzle_diameter` over the machine's own) and filaments
 pinned to a rack size or slot (`crates/edge-engine/src/rack.rs`); a
-rack of mixed nozzle kinds is refused, except for a nozzle for 2.85 mm
-filament (`0.4:tpu285`, the H3C's eighth place), which no other filament is
-put on and none may be set to. Filaments set to a rack nozzle of another
+rack may hold Standard and High Flow nozzles together
+(`0.4,0.4:high_flow`, or a "Hybrid" extruder's counts), and each filament
+prints with the process and filament values of the nozzle it lands on or is
+kept to (`filament_volume_map`), where the reference goes by the
+extruder's flow whatever the place holds, on purpose. A nozzle for 2.85 mm
+filament (`0.4:tpu285`, the H3C's eighth place) takes that alone. Filaments set to a rack nozzle of another
 size than the extruder's print with the process for that size, on an H3C or
 P3C as on the H2C; two sizes on one plate are refused. The H3C and P3C have one extruder,
 each hotend of whose rack keeps its filament and counts as an extruder
@@ -3782,8 +3800,11 @@ rack (`hotend_cooling_rate_on_rack`, no colder than
 reference's within 1 °C (3 °C with ten filaments) on 38 plates, but for a
 heating at the end of a part, which on three falls on the other side of the
 part's end. A hotend cooled for its ramming that has no time left is heated
-at once, where the reference writes no heating. 2.85 mm filament and
-several filaments printed object by object are refused there. On the H2D: the idle nozzle is cooled after
+at once, where the reference writes no heating. Printing
+object by object the filaments are grouped over the layers of each object
+in turn, and 2.85 mm filament goes on the rack's TPU285 nozzle; a rack
+without one is refused, where the reference prints it from a 1.75 mm
+nozzle on a P3C. On the H2D: the idle nozzle is cooled after
 its use and heated back in time for its next (`enable_pre_heating`,
 `crates/edge-gcode/src/pre_heating.rs`, the reference's
 PreCoolingInjector, placed by the file's time: planned for the
@@ -4408,7 +4429,8 @@ layer of the tower changes to that filament, which lays its wall. The tower is
 turned end for end on alternate layers, as the reference's is, and once the
 print is done the last filament is unloaded over it as there (its final
 purge: rammed on a layer of its own where the printer and filament ram and
-the print leaves room, otherwise at the print's height). A filament with no tool of its own (the fifth on a
+the print leaves room, otherwise at the print's height, where a printer of
+one nozzle still draws the filament out and parks it). A filament with no tool of its own (the fifth on a
 four-tool printer) is written as the reference writes it, with a warning.
 
 Painted colours are a first working version. A project's `paint_color`
@@ -4739,7 +4761,8 @@ in every coordinate. Rings thinner than a nanometre, which the reference keeps,
 are then left out here as rounding residue.
 The ground round open lines is clipper2-rs's.
 A line's width and spacing are counted in whole nanometres as the reference
-counts them, in floats and with what is over dropped (0.42 mm is 419999), and
+counts them, in floats and with what is over dropped (0.42 mm is 419999; a
+width given as 105% of a 0.4 mm nozzle comes to 420000, there and here), and
 the walls are moved in by halves of those. That settles the same ties: with
 `enable_arc_fitting`, where the outline is thinned only after the walls, the
 cylinder's grid differed on 98 of 127 layers on the Centauri Carbon and does
@@ -8310,6 +8333,11 @@ What is left:
   as the reference plans it and 40 m 50 s as Klipper does (the
   reference's file 38 m 43 s and 39 m 51 s), so its file says 40 m 50 s
   where the reference's says 38 m 43 s.
+- A jerk of 0 in a Marlin printer's profile (nine of Volumic's, with every
+  limit at 0) is one nobody told: the setting's default is taken (10 mm/s,
+  2.5 for the extruder), not a stop at every corner. The reference times
+  the lines of such a printer at full speed throughout (the Voron cube on a
+  VS20MK2: 55 m there, 1 h 41 m here before, 1 h 5 m now).
 
 ### Loads, changes and the header's figures (2026-12-23)
 

@@ -475,28 +475,6 @@ pub(crate) fn notes(
             mixed.dropped().len()
         ));
     }
-    // Thinner layers over the heights something is painted at, or everywhere
-    // (PrintObject.cpp `update_layer_height_profile`).
-    let step = settings.float("dithering_z_step_size")?.unwrap_or(0.0);
-    let only_painted = settings
-        .flag("dithering_step_painted_zones_only")?
-        .unwrap_or(true);
-    if settings.flag("mixed_filament_gradient_mode")? == Some(true) {
-        if !painted.is_empty() {
-            notes.push(
-                "mixed_filament_gradient_mode: where a mixed filament is painted, layers are to be as thick as the part each filament has of it; that is not done yet, and they stay as they are"
-                    .to_owned(),
-            );
-        }
-    } else if !split && step > 1e-4 && (!only_painted || !painted.is_empty()) {
-        let on = match only_painted {
-            true => "where a mixed filament is painted, layers are",
-            false => "all layers, with a mixed filament or not, are",
-        };
-        notes.push(format!(
-            "dithering_z_step_size: {on} to be {step} mm thick; that is not done yet, and they stay as they are"
-        ));
-    }
     for number in used {
         let Some(row) = mixed.row(*number) else {
             continue;
@@ -546,13 +524,6 @@ pub(crate) fn notes(
                 .map(|with| format!(" with {with}"))
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));
-        }
-        // `preserve_extruder_order` (ToolOrdering.cpp `collect_extruders`,
-        // l.1346-1370).
-        if mixed.is_grouped(*number) {
-            notes.push(format!(
-                "{name}: its pattern gives each wall turns of its own (mixed_filament_definitions): a layer's filaments are laid in the order that flushes least, where the reference lays the outermost wall's first"
-            ));
         }
         if bias && (row.inset_a != 0.0 || row.inset_b != 0.0) {
             notes.push(format!(

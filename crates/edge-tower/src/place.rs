@@ -801,10 +801,6 @@ pub fn relocate(
     };
     // Nor may the nozzle leave the bed where it scrapes on its side.
     let brim = brim.max(crate::type1::scrape_reach(settings)? as f32);
-    let [bx0, by0, bx1, by1] = placement_box(settings, ground.bed)?.map(|value| value as f32);
-    // How far it reaches each way from its corner, which it is turned about
-    // (`wipe_tower_rotated_extents`), and where the corner may go to be
-    // `margin` mm inside the bed.
     let size = Size {
         width: f64::from(w),
         depth: f64::from(depth),
@@ -812,9 +808,93 @@ pub fn relocate(
         turned: tower.turned,
         cone: cone_of(tower, w, depth, ground.height),
     };
-    let reach = size.bounds((0.0, 0.0));
+    let box_of = (tower.turned == 0.0 && size.cone == [0.0; 2]).then_some([w, depth, brim]);
+    let takes = Takes {
+        reach: size.bounds((0.0, 0.0)),
+        shape: size.outline((0.0, 0.0), 0.0).points,
+        box_of,
+    };
+    place(settings, tower, ground.bed, skirt, &takes, obstacles)
+}
+
+/// The place for a tower that came out larger than it was estimated
+/// ([`relocate`]) and does not fit the bed where it was put; none where it
+/// does. The estimate knows neither how a picture's or a gradient's
+/// filaments go from layer to layer nor how a layer's flush comes out, and
+/// a tower twice as deep hung over a round bed's edge. The reference leaves
+/// it there.
+pub fn relocate_laid(
+    settings: &Settings,
+    tower: &TowerSettings,
+    laid: &crate::Tower,
+    bed: [f64; 4],
+    skirt: f64,
+    obstacles: impl FnOnce() -> Result<Vec<Polygon>, ClipError>,
+) -> Result<Option<Moved>, PlaceError> {
+    let (Some(ground), Some(corners)) = (laid.footprint, &laid.corners) else {
+        return Ok(None);
+    };
+    // Judged by the middles of its outermost lines, as the bed is.
+    let edge = BedEdge::of(settings);
+    let over = |p: &Point2| {
+        let (x, y) = (unscaled(p.x), unscaled(p.y));
+        let [left, front, right, back] = bed;
+        x < left
+            || y < front
+            || x > right
+            || y > back
+            || (edge.as_ref()).is_some_and(|edge| edge.within([x, y]) < skirt)
+    };
+    if !corners.points.iter().any(over) {
+        return Ok(None);
+    }
+    let scrape = crate::type1::scrape_reach(settings)?;
+    let ground = [
+        ground[0] - scrape,
+        ground[1] - scrape,
+        ground[2] + scrape,
+        ground[3] + scrape,
+    ];
+    let [x0, y0, x1, y1] = [
+        ground[0] - tower.x,
+        ground[1] - tower.y,
+        ground[2] - tower.x,
+        ground[3] - tower.y,
+    ];
+    let takes = Takes {
+        reach: [x0, y0, x1, y1],
+        shape: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .map(|(x, y)| Point2::from_mm(x, y))
+            .to_vec(),
+        box_of: None,
+    };
+    place(settings, tower, bed, skirt, &takes, obstacles)
+}
+
+/// What ground a tower takes, by its corner.
+struct Takes {
+    /// The box round it, as min x, min y, max x, max y.
+    reach: [f64; 4],
+    shape: Vec<Point2>,
+    /// Width, depth and brim of one that is a box square to the bed.
+    box_of: Option<[f32; 3]>,
+}
+
+fn place(
+    settings: &Settings,
+    tower: &TowerSettings,
+    bed: [f64; 4],
+    skirt: f64,
+    takes: &Takes,
+    obstacles: impl FnOnce() -> Result<Vec<Polygon>, ClipError>,
+) -> Result<Option<Moved>, PlaceError> {
+    let [bx0, by0, bx1, by1] = placement_box(settings, bed)?.map(|value| value as f32);
+    // How far it reaches each way from its corner, which it is turned about
+    // (`wipe_tower_rotated_extents`), and where the corner may go to be
+    // `margin` mm inside the bed.
+    let reach = takes.reach;
     let within = |margin: f32| {
-        if tower.turned == 0.0 && size.cone == [0.0; 2] {
+        if let Some([w, depth, brim]) = takes.box_of {
             let margin = margin + brim;
             return [
                 bx0 + margin,
@@ -877,19 +957,19 @@ pub fn relocate(
         }
         // Clear of every object where there is room: the place found, or
         // the clear one nearest the saved place.
-        let shape = size.outline((0.0, 0.0), 0.0).points;
+        let shape = &takes.shape;
         let at = |x: f32, y: f32| Point2::from_mm(f64::from(x), f64::from(y));
         let placed = at(x, y);
-        if nearest_clear([placed, placed], &shape, &obstacles, placed)?.is_none() {
+        if nearest_clear([placed, placed], shape, &obstacles, placed)?.is_none() {
             let saved = at(saved_x, saved_y);
             let clear = match nearest_clear(
                 [at(x_lo_c, y_lo_c), at(x_hi_c, y_hi_c)],
-                &shape,
+                shape,
                 &obstacles,
                 saved,
             )? {
                 Some(clear) => Some(clear),
-                None => nearest_clear([at(x_lo, y_lo), at(x_hi, y_hi)], &shape, &obstacles, saved)?,
+                None => nearest_clear([at(x_lo, y_lo), at(x_hi, y_hi)], shape, &obstacles, saved)?,
             };
             match clear {
                 Some(clear) => {
@@ -1264,6 +1344,61 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(moved.x > 100.0 && !moved.onto_objects, "{moved:?}");
+    }
+
+    #[test]
+    fn a_tower_laid_deeper_than_reckoned_is_moved_onto_the_bed() {
+        let round: Vec<String> = (0..72)
+            .map(|step| {
+                let (sin, cos) = (f64::from(step) * 5.0).to_radians().sin_cos();
+                format!("\"{:.4}x{:.4}\"", 130.0 * cos, 130.0 * sin)
+            })
+            .collect();
+        let json = |bed: &str| {
+            format!(
+                r#"{{"enable_prime_tower": "1", "prime_tower_width": "60",
+                    "wipe_tower_x": ["-100"], "wipe_tower_y": ["20"],
+                    "nozzle_diameter": ["0.4"], "printable_area": [{bed}]}}"#
+            )
+        };
+        let bed = [-130.0, -130.0, 130.0, 130.0];
+        // 60 mm wide and `deep` with a brim of 3 mm, laid where it was put.
+        let laid = |at: (f64, f64), deep: f64| {
+            let (x, y) = (at.0 - 3.0, at.1 - 3.0);
+            let (right, back) = (at.0 + 63.0, at.1 + deep + 3.0);
+            crate::Tower {
+                footprint: Some([x, y, right, back]),
+                corners: Some(Polygon {
+                    points: [(x, y), (right, y), (right, back), (x, back)]
+                        .map(|(x, y)| Point2::from_mm(x, y))
+                        .to_vec(),
+                }),
+                ..crate::Tower::default()
+            }
+        };
+        let moved = |json: &str, deep: f64, obstacles: Vec<Polygon>| {
+            let (settings, tower) = tower(json);
+            let laid = laid((tower.x, tower.y), deep);
+            relocate_laid(&settings, &tower, &laid, bed, 0.0, || Ok(obstacles)).unwrap()
+        };
+        let square_bed = json(r#""-130x-130", "130x-130", "130x130", "-130x130""#);
+        assert_eq!(moved(&square_bed, 100.0, Vec::new()), None);
+        // 23 mm over the back: 15 mm and its brim inside it.
+        let there = moved(&square_bed, 130.0, Vec::new()).unwrap();
+        assert!((there.x + 100.0).abs() < 1e-3, "{there:?}");
+        assert!((there.y - (130.0 - 15.0 - 133.0)).abs() < 1e-3, "{there:?}");
+        // On the round one 60 mm fit, and 100 do not: every corner is on it.
+        let round = json(&round.join(","));
+        assert_eq!(moved(&round, 50.0, Vec::new()), None);
+        let there = moved(&round, 100.0, Vec::new()).unwrap();
+        for (x, y) in [(-3.0, -3.0), (63.0, -3.0), (63.0, 103.0), (-3.0, 103.0)] {
+            let from = (there.x + x).hypot(there.y + y);
+            assert!(from < 130.0, "{there:?} {from}");
+        }
+        // Nor onto what stands there.
+        let part = square(-20.0, -60.0, 60.0);
+        let beside = moved(&round, 100.0, vec![part]).unwrap();
+        assert!(!beside.onto_objects && beside.x + 63.0 <= -20.0 + 1e-3);
     }
 
     /// On a round bed the tower goes where the bed is, clear of the parts

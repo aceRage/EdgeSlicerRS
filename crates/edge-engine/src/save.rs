@@ -62,11 +62,12 @@ const NAMES: [&str; 9] = [
 /// Which nozzle a filament was put on by hand, saved where one was: a
 /// toolchanger's tool, or the side of a printer with two nozzles
 /// (PartPlate.cpp and PresetBundle.cpp keep them with the project).
-const PLACED: [&str; 4] = [
+const PLACED: [&str; 5] = [
     "filament_nozzle_assignment",
     "filament_side_pin",
     "filament_rack_nozzle_diameter",
     "filament_rack_nozzle_slot",
+    "filament_volume_map",
 ];
 
 /// The nozzles in each extruder's rack, the project's and the printer's

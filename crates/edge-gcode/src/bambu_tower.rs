@@ -453,8 +453,11 @@ impl Writer<'_> {
             self.nozzle_photo(z, Some(to), false)?;
             self.inserted_photo();
         }
-        if let Some(command) = swapped.command {
-            self.out.extend_from_slice(command.as_bytes());
+        for line in [swapped.command.as_deref(), swapped.after]
+            .into_iter()
+            .flatten()
+        {
+            self.out.extend_from_slice(line.as_bytes());
         }
         if case_b && !swapped.templated {
             self.nozzle_photo(z, Some(to), false)?;

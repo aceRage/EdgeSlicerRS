@@ -368,7 +368,11 @@ impl Model {
         vector: &[f64],
     ) {
         let mut settings = match self.underlying() {
-            Some(own) => lists::reslot(own, sources, number),
+            Some(own) => {
+                let mut laid = lists::reslot(own, sources, number);
+                super::filament_nozzles::relay_kinds(own, &mut laid, sources);
+                laid
+            }
             None => Settings::default(),
         };
         settings.insert("filament_colour", Value::Many(colours.to_vec()));

@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::{
     Settings, Value as Setting,
-    variants::{PER_NOZZLE_PROCESS_KEYS, offers_high_flow, process_entry, process_extruder},
+    variants::{PER_NOZZLE_PROCESS_KEYS, process_entry, process_extruder},
 };
 use serde_json::{Value, json};
 
@@ -502,16 +502,10 @@ impl Layout {
 }
 
 /// Whether a printer shares the filaments out while slicing over nozzles of
-/// different flow, where no map is set by hand (Bambu's with two nozzles).
+/// different flow, where no map is set by hand (Bambu's with two nozzles, or
+/// with a rack that holds both).
 fn shared_out(settled: &Settings) -> bool {
-    let texts = |key: &str| settled.texts(key).unwrap_or_default();
-    let kinds = texts("nozzle_volume_type");
-    let high = |nozzle: usize| {
-        (kinds.get(nozzle)).is_some_and(|kind| matches!(kind.trim(), "High Flow" | "E3D High Flow"))
-    };
-    texts("nozzle_diameter").len() == 2
-        && high(0) != high(1)
-        && offers_high_flow(texts("extruder_variant_list"))
+    edge_engine::flows_shared_out(settled)
 }
 
 /// A setting's value, else the reference's default.

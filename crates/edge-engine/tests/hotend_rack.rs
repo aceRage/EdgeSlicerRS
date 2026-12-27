@@ -187,26 +187,49 @@ fn a_plate_in_one_filament_has_no_tower() {
     assert!(one.contains("\nG17\nG3 Z") && !one.contains("\nG2 "));
 }
 
+/// Object by object each filament keeps a hotend of its own too, and the
+/// first one is known to print from the start on: it cools once put away.
+#[test]
+fn object_by_object_each_filament_keeps_its_hotend() {
+    let settings = r#"{"print_sequence": "by object", "enable_prime_tower": "0"}"#;
+    let (gcode, _) = sliced(2, settings).unwrap();
+    let from: Vec<&str> = (gcode.lines())
+        .skip_while(|line| *line != "; MACHINE_START_GCODE_END")
+        .filter(|line| {
+            line.starts_with(";VT")
+                || matches!(*line, "T0" | "T1")
+                || line.contains(" N0 C ;Multi extruder pre cooling")
+        })
+        .collect();
+    let first = from[0].strip_prefix(";VT").unwrap();
+    let first = first.strip_suffix(" H-1").unwrap();
+    assert!(from[1].starts_with(&format!("M104 I{first} S")), "{from:?}");
+    assert!(from[2].starts_with('T'), "{from:?}");
+    assert_ne!(from[2], format!("T{first}"));
+}
+
+/// Filament of 2.85 mm prints from the rack's TPU285 nozzle, and from no
+/// other.
+#[test]
+fn thick_filament_goes_on_the_nozzle_made_for_it() {
+    let thick = r#""filament_diameter": ["1.75", "2.85"]"#;
+    let (gcode, _) = sliced(2, &format!("{{{thick}}}")).unwrap();
+    // The eighth place, and the first of the others.
+    let mut changes = (gcode.lines()).filter(|line| line.starts_with("; NOZZLE_CHANGE_START"));
+    assert!(changes.any(|line| line.contains(" OF0 NF1 ON0 NN7")));
+    let without = format!(r#"{{{thick}, "extruder_rack_nozzle_override": ["0.4,0.4"]}}"#);
+    let said = sliced(2, &without).unwrap_err();
+    assert!(said.contains("Filament 2 is 2.85 mm thick"), "{said}");
+}
+
 /// What is not done on such a printer is refused by name, or said.
 #[test]
 fn what_is_not_done_is_said() {
-    for (settings, key) in [
-        (r#"{"print_sequence": "by object"}"#, "print_sequence"),
-        (
-            r#"{"filament_diameter": ["1.75", "2.85"]}"#,
-            "filament_diameter",
-        ),
-        (
-            r#"{"nozzle_volume_type": ["Hybrid"]}"#,
-            "nozzle_volume_type",
-        ),
-    ] {
-        let said = sliced(2, settings).unwrap_err();
-        assert!(
-            said.contains(key) && said.contains("no G-code was written"),
-            "{said}"
-        );
-    }
+    let said = sliced(2, r#"{"nozzle_volume_type": ["Hybrid"]}"#).unwrap_err();
+    assert!(
+        said.contains("nozzle_volume_type") && said.contains("no G-code was written"),
+        "{said}"
+    );
 }
 
 /// With `enable_pre_heating`, on in the presets, a hotend cools in the rack
