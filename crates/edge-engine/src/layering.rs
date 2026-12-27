@@ -102,6 +102,8 @@ pub(crate) struct PlateLayers<'a> {
     /// plate prints from nozzles of one size: those of two are laid by
     /// `crate::support_nozzles`.
     pub(crate) support_widths: &'a [String],
+    /// How thick layers are to be where a mixed filament is painted.
+    pub(crate) mixed: &'a crate::mixed_heights::Heights,
 }
 
 /// The plate's settings with an object's own laid over them: what its
@@ -157,11 +159,14 @@ struct Object {
     first_print: f64,
     /// Supports that the organic tree generator lays.
     organic: bool,
+    /// Whether its layers go by the mixed filaments painted on it.
+    by_mixes: bool,
 }
 
 fn read_object(
     plate: &PlateLayers<'_>,
     own: Option<&crate::OwnObject>,
+    place: usize,
     height: f64,
 ) -> Result<Object, Failure> {
     let settings = match own {
@@ -196,7 +201,7 @@ fn read_object(
         .unwrap_or_default();
     let custom =
         own.is_some_and(|own| !own.ranges.is_empty() || own.layer_height_profile.is_some());
-    object_of(
+    let mut object = object_of(
         &settings,
         own.map_or(&[][..], |own| own.settings.as_slice()),
         plate.layer_height,
@@ -206,7 +211,23 @@ fn read_object(
         own.and_then(|own| own.layer_height_profile.as_deref()),
         height,
         custom,
-    )
+    )?;
+    let sets = |range: &&RangeOf<'_>| range.2.iter().any(|(key, _)| key == "layer_height");
+    let set: Vec<HeightRange> = (object.ranges.iter())
+        .filter(|own| {
+            (ranges.iter().filter(sets)).any(|range| (range.0, range.1) == (own.low, own.high))
+        })
+        .copied()
+        .collect();
+    let usual = object.params.layer_height;
+    if let Some(by_mixes) = plate.mixed.ranges(place, &set, height, usual) {
+        for range in &by_mixes {
+            check_range(&settings, &filaments, range)?;
+        }
+        object.profile = layering::profile_from_ranges(&object.params, &by_mixes);
+        object.by_mixes = true;
+    }
+    Ok(object)
 }
 
 /// Refuses a height range whose layers are higher than every nozzle the
@@ -322,6 +343,7 @@ fn object_of(
         raft_layers,
         first_print,
         organic,
+        by_mixes: false,
     })
 }
 
@@ -608,7 +630,7 @@ pub(crate) fn settle(
     let mut objects = Vec::with_capacity(count);
     for (place, height) in plate.heights.iter().enumerate() {
         let theirs = own.iter().find(|own| own.object == place);
-        objects.push(read_object(plate, theirs, *height)?);
+        objects.push(read_object(plate, theirs, place, *height)?);
     }
     let uneven = refuse(plate.settings, &objects)?;
     let (mixed, refused) = mixed(plate.settings, &objects)?;
@@ -647,7 +669,8 @@ pub(crate) fn settle(
             let own = if object.precise_z { "1" } else { "0" };
             overrides.insert("precise_z_height".into(), own.into());
         }
-        if theirs.is_none() && turned.is_none() && overrides.is_empty() && highest.is_none() {
+        let as_the_plate = theirs.is_none() && !object.by_mixes && turned.is_none();
+        if as_the_plate && overrides.is_empty() && highest.is_none() {
             continue;
         }
         let mine = layering::object_layers(&object.params, &object.profile, false);
@@ -715,7 +738,7 @@ pub(crate) fn check_heights(
     };
     for (place, height) in plate.heights.iter().enumerate() {
         let theirs = own.iter().find(|own| own.object == place);
-        let object = read_object(plate, theirs, *height)?;
+        let object = read_object(plate, theirs, place, *height)?;
         let layers = layering::object_layers(&object.params, &object.profile, object.precise_z);
         let lift = lifts.get(place).copied().unwrap_or(0.0);
         let bare = ((up - 1.0).abs() > f64::EPSILON).then(|| lift + height / up);
@@ -1745,6 +1768,7 @@ mod tests {
             nozzles: &[],
             walls: &[],
             support_widths: &[],
+            mixed: Box::leak(Box::default()),
         }
     }
 

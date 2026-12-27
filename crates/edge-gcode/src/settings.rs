@@ -770,6 +770,9 @@ pub struct PrintSettings {
     /// (`flush_volumes_matrix` at `i * n + j`, n filaments), times
     /// `flush_multiplier`; empty where nothing is said of it.
     pub flush_volumes: Vec<f64>,
+    /// The head of every tool where multiACE is told how much to flush
+    /// (`multiace_purge_from_flush_volumes`); empty elsewhere.
+    pub ace_heads: Vec<usize>,
     /// How much of a filament the nozzle holds, in mm³, which the next one
     /// pushes out (`nozzle_volume`, one figure for the printer: its first).
     pub nozzle_volume: f64,
@@ -1159,6 +1162,7 @@ impl Default for PrintSettings {
             pre_heating: None,
             tools: 1,
             flush_volumes: Vec::new(),
+            ace_heads: Vec::new(),
             nozzle_volume: 0.0,
             grab_length: 0.0,
             grab_lengths: Vec::new(),
@@ -2512,6 +2516,7 @@ impl PrintSettings {
                 })
             },
             flush_volumes: flush_volumes(settings),
+            ace_heads: crate::ace_purge::heads(settings)?,
             nozzle_volume: settings
                 .floats("nozzle_volume")?
                 .and_then(|volumes| volumes.first().copied().flatten())

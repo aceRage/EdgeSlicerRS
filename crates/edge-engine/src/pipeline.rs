@@ -1896,6 +1896,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .collect()
         })
         .collect();
+    let by_mixes = crate::mixed_heights::Heights::of(&settings, &painted)?;
     let plate_layers = crate::layering::PlateLayers {
         settings: &settings,
         layer_height,
@@ -1904,6 +1905,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         nozzles: &nozzles,
         walls: &walls_in,
         support_widths: support_widths.unwrap_or_default(),
+        mixed: &by_mixes,
     };
     // Whether the printer is high enough, before anything is cut. A bare
     // model is one object.

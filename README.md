@@ -1360,7 +1360,12 @@ Working:
   parts too, only the walls or with `dithering_local_z_infill` the fill.
   Other than there the first layer stays whole, bridges keep their plastic
   where the fill is split, and the whole fill of a painted gradient follows
-  the gradient. A mix is counted as the loaded filaments it is made of
+  the gradient. Whole layers can go by the mix painted on an object too
+  (`crates/edge-engine/src/mixed_heights.rs`, PrintObject.cpp
+  `update_layer_height_profile`): all as thin as `dithering_z_step_size`,
+  there or with `dithering_step_painted_zones_only` off everywhere, or with
+  `mixed_filament_gradient_mode` each as thick as the part of the mix its
+  filament has. A mix is counted as the loaded filaments it is made of
   wherever a plate's filaments are: the prime tower, the order of tools, the
   nozzles, supports that take after the part, interlocking beams and
   shrinkage. Its lines are made for the nozzle of the first of them, with
@@ -2733,9 +2738,14 @@ Known gap: typed settings (values are text until a stage needs them).
     or without a tower. Where the tool is changed over the
     prime tower it is changed where the change's block starts, at the
     layer's height with the filament pushed back first, as the reference
-    does (`append_tcr2`). The next tool starts warming `preheat_time`
+    does (`append_tcr2`). On a U1 with multiACE, where a head's filaments
+    are swapped, `multiace_purge_from_flush_volumes` tells multiACE how much
+    to flush at each change from the project's flushing volumes
+    (`ACE_SET_PURGE`, GCode/MultiAcePurge.cpp). The next tool starts warming
+    `preheat_time`
     ahead by the file's own timing, looking back no further than the last
-    time that tool was taken up or the start of the print, by
+    time that tool was taken up, or at the start of the print as soon as
+    its G-code no longer waits for a heater, by
     `delta_temperature` more or less than it prints at, in
     `preheat_steps` lines, the last ones nearer the change; on a Prusa XL
     (by its printer notes) they are its own `M104.1 T P S`, with the
@@ -4751,7 +4761,8 @@ in every coordinate. Rings thinner than a nanometre, which the reference keeps,
 are then left out here as rounding residue.
 The ground round open lines is clipper2-rs's.
 A line's width and spacing are counted in whole nanometres as the reference
-counts them, in floats and with what is over dropped (0.42 mm is 419999), and
+counts them, in floats and with what is over dropped (0.42 mm is 419999; a
+width given as 105% of a 0.4 mm nozzle comes to 420000, there and here), and
 the walls are moved in by halves of those. That settles the same ties: with
 `enable_arc_fitting`, where the outline is thinned only after the walls, the
 cylinder's grid differed on 98 of 127 layers on the Centauri Carbon and does

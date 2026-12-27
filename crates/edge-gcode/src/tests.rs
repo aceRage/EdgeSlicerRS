@@ -10139,6 +10139,44 @@ fn a_preheat_is_told_in_as_many_steps_as_asked_for() {
     assert!(!text.contains("; preheat T1"));
 }
 
+/// A tool wanted sooner after the start than it takes to warm is told once
+/// the start G-code waits for no heater any more, so that it is neither
+/// told nothing nor stands hot while the bed is probed.
+#[test]
+fn a_tool_wanted_soon_after_the_start_is_told_at_once() {
+    let print = |start: &str, change: &str| {
+        let settings = two_tools(Some(change)).map(|tool| PrintSettings {
+            machine_start_gcode: Some(start.into()),
+            ..slow_and_timed(tool)
+        });
+        // One layer of 20 s before tool 1 is wanted.
+        in_filaments(&[&[0, 1]], &settings).0
+    };
+    let before = |text: &str| -> String {
+        let at = text
+            .find("; preheat T1")
+            .unwrap_or_else(|| panic!("{text}"));
+        let lines: Vec<&str> = text[..at].lines().collect();
+        lines[lines.len() - 2].to_owned()
+    };
+    let start = "G28\nBED_MESH\nM109 S220\nG1 X5 E3 F360\nT0";
+    let text = print(start, "T[next_extruder]");
+    assert_eq!(text.matches("; preheat T1").count(), 1, "{text}");
+    assert_eq!(before(&text), "M109 S220", "{text}");
+    // The first tool's change G-code waits after it.
+    assert_eq!(before(&print(start, CHANGE)), "M109 S220 T0");
+    // The printer's own macro waits for what it needs itself.
+    let text = print("PRINT_START\nT0", "T[next_extruder]");
+    assert_eq!(before(&text), "PRINT_START", "{text}");
+    // Where the printer picks the head, no waiting tool is told.
+    let settings = two_tools(Some(CHANGE)).map(|tool| PrintSettings {
+        any_head: true,
+        ..slow_and_timed(tool)
+    });
+    let text = in_filaments(&[&[0, 1]], &settings).0;
+    assert!(!text.contains("; preheat"), "{text}");
+}
+
 #[test]
 fn a_tool_in_hand_is_not_preheated_to_another_temperature() {
     // Tool 0 is wanted again within its preheat time of being put away:
