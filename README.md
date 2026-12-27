@@ -1350,7 +1350,8 @@ Working:
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
   wall; such a layer then takes its filaments from the outermost wall in,
-  as in the reference, beginning with the one in hand), by height, or as a
+  as in the reference, beginning with the one in hand, and the walls of a
+  thin part that are no loops go as the wall they are), by height, or as a
   gradient over the object's height (one of several filaments, or in thinner
   layers, over the layers that are in it). Adding or
   deleting a filament moves the rows and what prints in them. "Color Mixing
@@ -1398,10 +1399,8 @@ Working:
   beside a mix. Over a raft the thinner layers lie on it. The mixed slots of a
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
   nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
-  height goes nozzle by nozzle. Not done yet, and said in a note: thinner layers
-  of either kind object by object, beside nozzles of two sizes, on printers with
-  a rack of nozzles or with contoured surfaces, component bias, surface
-  indentation, and supports in turns. The desktop app lists them under the loaded filaments,
+  height goes nozzle by nozzle. Not done yet, and said in a note: component
+  bias and surface indentation, which neither program has a control for. The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
