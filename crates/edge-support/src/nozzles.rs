@@ -123,6 +123,16 @@ impl Line {
 }
 
 impl Nozzles {
+    /// Whether some nozzle takes the first layers together from the bed up,
+    /// the first being too thin for it.
+    pub(crate) fn slab_on_bed(&self) -> bool {
+        (self
+            .all
+            .iter()
+            .filter_map(|nozzle| nozzle.bands.as_ref()?.first()))
+        .any(|(bottom, top)| *bottom == 0 && *top > 0)
+    }
+
     fn chosen(&self, kind: Kind) -> Option<usize> {
         match kind {
             Kind::Body => self.body,
@@ -349,6 +359,19 @@ pub(crate) struct Piece {
     pub down: usize,
 }
 
+/// What of `levels` is laid in a slab that lies on the bed, on every layer
+/// but the first.
+pub(crate) fn slabs_on_bed(levels: &[Level]) -> Vec<ExPolygon> {
+    (levels.iter().enumerate().skip(1))
+        .flat_map(|(top, level)| {
+            [&level.slab, &level.contact, &level.dense]
+                .into_iter()
+                .filter(move |piece| piece.down == top)
+        })
+        .flat_map(|piece| piece.areas.iter().cloned())
+        .collect()
+}
+
 /// What of a support is on one layer.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Level {
@@ -435,7 +458,11 @@ impl Job<'_> {
         // Dense lines on the bed are as wide as those above it; only the
         // body and a raft take the first layer's width (SupportCommon.cpp
         // `generate_support_toolpaths`, `interface_as_base`, `first_layer_flow`).
-        let first_layer = index == 0 && (kind == Kind::Body || self.ground() > 0);
+        // A body's slab on the bed is its first layer.
+        let first_layer = match kind {
+            Kind::Body => index == down,
+            Kind::Dense => index == 0 && self.ground() > 0,
+        };
         let Some(nozzles) = self.nozzles else {
             return plain(self.settings, self.height_of(index), first_layer);
         };
@@ -533,8 +560,9 @@ impl Job<'_> {
     }
 
     /// Folds what a larger nozzle lays in one; `levels` are the supports'
-    /// layers from the part's first on. The first layer is laid as it is,
-    /// and so is what is dense where `tops` is false.
+    /// layers from the part's first on. The first layer is laid as it is
+    /// but for what goes into a slab that lies on the bed
+    /// ([`Nozzles::slab_on_bed`]), and so is what is dense where `tops` is false.
     pub(crate) fn fold(&self, levels: &mut [Level], tops: bool) -> Result<(), SupportError> {
         let Some(nozzles) = self.nozzles else {
             return Ok(());
@@ -549,6 +577,8 @@ impl Job<'_> {
             job: self,
             nozzles,
             near,
+            floor: usize::from(!nozzles.slab_on_bed()),
+            spread_out: !tops,
         };
         if tops {
             fold.tops(levels)?;
@@ -566,6 +596,11 @@ struct Fold<'a> {
     nozzles: &'a Nozzles,
     /// The part on each of its layers with the distance kept beside it.
     near: Vec<Vec<ExPolygon>>,
+    /// The lowest layer that is folded with others.
+    floor: usize,
+    /// Whether the first layer is spread out already, as the older trees'
+    /// is where they are drawn.
+    spread_out: bool,
 }
 
 fn minus(area: &[ExPolygon], taken: &[ExPolygon]) -> Result<Vec<ExPolygon>, SupportError> {
@@ -625,7 +660,7 @@ impl Fold<'_> {
 
     fn tops(&self, levels: &mut [Level]) -> Result<(), SupportError> {
         let mut top = levels.len();
-        while top > 1 {
+        while top > self.floor {
             top -= 1;
             if !levels[top].has_top() || levels[top].woven {
                 continue;
@@ -637,7 +672,7 @@ impl Fold<'_> {
             let mut low = top;
             let mut found = None;
             while found.is_none()
-                && low > 1
+                && low > self.floor
                 && !levels[low - 1].is_empty()
                 && !levels[low - 1].woven
             {
@@ -726,7 +761,7 @@ impl Fold<'_> {
 
     fn bodies(&self, levels: &mut [Level]) -> Result<(), SupportError> {
         let mut top = levels.len();
-        while top > 1 {
+        while top > self.floor {
             top -= 1;
             if levels[top].body.areas.is_empty() || levels[top].woven {
                 continue;
@@ -735,7 +770,10 @@ impl Fold<'_> {
             // nozzle's and still lead to one.
             let mut found = None;
             let mut low = top;
-            while low > 1 && !levels[low - 1].body.areas.is_empty() && !levels[low - 1].woven {
+            while low > self.floor
+                && !levels[low - 1].body.areas.is_empty()
+                && !levels[low - 1].woven
+            {
                 if (self.nozzles.reach(Kind::Body, top, low - 1)).is_none_or(|most| most > low - 1)
                 {
                     break;
@@ -764,13 +802,13 @@ impl Fold<'_> {
             .flat_map(Level::faces)
             .flat_map(|piece| piece.areas.iter().cloned())
             .collect();
-        let slab = minus(&levels[top].body.areas, &edge_clip::union_ex(&dense)?)?;
+        let dense = edge_clip::union_ex(&dense)?;
+        let slab = minus(&levels[top].body.areas, &dense)?;
         let slab = minus(&slab, &self.clearance(low, top)?)?;
         // Where a line of that nozzle fits; the reference lays nothing where
         // none does.
-        let line =
-            self.nozzles
-                .line(at, self.nozzles.height(top, low), false, self.job.settings)?;
+        let height = self.nozzles.height(top, low);
+        let line = (self.nozzles).line(at, height, low == 0, self.job.settings)?;
         let mut wide = Vec::with_capacity(slab.len());
         for piece in slab {
             let inner = edge_clip::offset(
@@ -784,6 +822,9 @@ impl Fold<'_> {
         }
         if wide.is_empty() {
             return Ok(());
+        }
+        if low == 0 {
+            wide = self.spread(levels, top, wide, dense, &line.flow)?;
         }
         // What is narrower than this beside a slab is the slant of a column
         // from one layer to the next, or lies right by the part.
@@ -820,6 +861,55 @@ impl Fold<'_> {
         };
         levels[top].slab_by = Some(at);
         Ok(())
+    }
+
+    /// The body's slab `wide` on the bed, through the layers up to `top`,
+    /// spread out for a firmer footing as a first layer is: off the part on
+    /// each of these layers and in the gap under it, off what is dense there
+    /// and off columns that end lower. (The reference spreads the first
+    /// layer and then lays the slab as wide as its top layer, so that
+    /// `raft_first_layer_expansion` does nothing for it.)
+    fn spread(
+        &self,
+        levels: &[Level],
+        top: usize,
+        wide: Vec<ExPolygon>,
+        dense: Vec<ExPolygon>,
+        flow: &Flow,
+    ) -> Result<Vec<ExPolygon>, SupportError> {
+        let settings = self.job.settings;
+        let spread = scaled(settings.first_layer_expansion).max(0);
+        if spread == 0 && !self.spread_out {
+            return Ok(wide);
+        }
+        let mut off = dense;
+        off.extend(edge_clip::offset(
+            self.job.slices[0],
+            scaled(settings.first_layer_gap),
+            Join::Square,
+        )?);
+        off.extend(self.near[1..=top.min(self.near.len() - 1)].concat());
+        off.extend(self.gap_over(top)?);
+        let mut foot = wide.clone();
+        for (layer, level) in levels[..top].iter().enumerate() {
+            for island in edge_clip::union_ex(&level.body.areas)? {
+                if edge_clip::intersection(std::slice::from_ref(&island), &wide)?.is_empty() {
+                    off.push(island);
+                } else if layer == 0 && self.spread_out {
+                    foot.push(island);
+                }
+            }
+        }
+        let off = edge_clip::union_ex(&off)?;
+        let foot = edge_clip::union_ex(&foot)?;
+        let mut grown = match self.spread_out {
+            true => minus(&foot, &off)?,
+            false => crate::raft::spread_out(foot, spread, flow, &off)?,
+        };
+        if let Some(bed) = &self.job.bed {
+            grown = edge_clip::intersection(&grown, std::slice::from_ref(bed))?;
+        }
+        Ok(edge_clip::union_ex(&[wide, grown].concat())?)
     }
 
     /// Lays what is dense down to the support it stands on, where a slab

@@ -415,6 +415,25 @@ fn a_first_layer_too_thin_for_the_larger_nozzle_is_a_slab() {
     );
 }
 
+/// An object of the larger nozzle with layers of its own heights is sliced
+/// apart from the finer one's beside it, and begins with its slab the same.
+#[test]
+fn an_object_of_its_own_layers_begins_with_its_slab() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = r#"{"initial_layer_print_height": "0.1", "layer_height": "0.1"}"#;
+    let mut model = two_blocks(dir.path(), 2.2, true);
+    let object = model.objects()[0].id();
+    let own = [("layer_height".into(), Some("0.15".into()))];
+    model.set_object_settings(None, object, &own).unwrap();
+    let (text, notes) = remarked(&model, 2, set).unwrap();
+    assert!(
+        !notes.iter().any(|note| note.contains("too thin")),
+        "{notes:?}"
+    );
+    is(&laid(&text, 0)[..1], &[(0.4, 0.4)]);
+    is(&laid(&text, 1)[..2], &[(0.1, 0.1), (0.2, 0.1)]);
+}
+
 /// Object by object, what goes round an object that begins with a slab is
 /// laid with the slab, by its nozzle and as high; the reference leaves the
 /// brim out or lays both 0.1 mm high from the 0.8.
@@ -493,6 +512,53 @@ fn chosen_supports_keep_their_filament_object_by_object() {
     let found = supports_of(&sliced(&model, set).unwrap());
     assert!(found.iter().map(|one| one.5).sum::<f64>() > 20.0);
     assert!(found.iter().all(|one| one.1 == 1), "{found:?}");
+}
+
+/// Supports from the larger nozzle begin with a slab where the first layer is
+/// too thin for it, beside a part of the finer one that begins with that
+/// layer, by layer and object by object, normal ones and trees of each style.
+#[test]
+fn chosen_supports_begin_with_a_slab_on_the_bed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = shelves_at(dir.path(), 3.2, [40.0, 240.0]);
+    let on = |more: &str| {
+        let set = format!(
+            r#"{{"enable_support": "1", "support_filament": "1",
+                "support_interface_filament": "1", "initial_layer_print_height": "0.1",
+                "layer_height": "0.1", {more}}}"#
+        );
+        remarked(&model, 2, &set).unwrap()
+    };
+    let thin = |notes: &[String]| notes.iter().any(|note| note.contains("too thin"));
+    for more in [
+        r#""support_type": "normal(auto)""#,
+        r#""support_type": "normal(auto)", "print_sequence": "by object""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_slim""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_strong""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid""#,
+        r#""support_type": "tree(auto)", "support_style": "organic",
+            "tree_support_tip_diameter": "1.2""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid",
+            "print_sequence": "by object""#,
+    ] {
+        let (text, notes) = on(more);
+        assert!(!thin(&notes), "{notes:?}");
+        let found = supports_of(&text);
+        let lowest: Vec<_> = found.iter().filter(|one| one.0 < 0.45).collect();
+        assert!(!lowest.is_empty());
+        for one in &lowest {
+            assert!(
+                (one.0 - 0.4).abs() < 1e-6 && one.1 == 0 && !one.2,
+                "{one:?}"
+            );
+            assert!((one.3 - 0.4).abs() < 1e-6 && (one.4 - 0.82).abs() < 1e-6);
+        }
+        // The next is a slab of the usual two layers or more, over it.
+        let next = (found.iter().map(|one| one.0))
+            .filter(|z| *z > 0.45)
+            .fold(f64::MAX, f64::min);
+        assert!(next > 0.55, "{found:?}");
+    }
 }
 
 /// Layers of 0.1 mm from the bed up, too thin for the 0.8 mm nozzle, with a

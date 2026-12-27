@@ -3206,6 +3206,63 @@ fn a_larger_nozzles_supports_are_laid_several_layers_at_a_time() {
     }
 }
 
+/// Where the first layer is too thin for the nozzle, its slab on the bed is
+/// the support's first layer: spread out, off the part, and as wide and dense
+/// as a first layer.
+#[test]
+fn a_support_begins_with_a_slab_on_the_bed() {
+    let mut nozzles = two_nozzles(0, 15);
+    nozzles.all[0].bands = Some((0..14).step_by(2).map(|low| (low, low + 1)).collect());
+    let mut widths = Vec::new();
+    for (base, spread) in [(on(), 0.0), (on(), 2.0), (tree(), 0.0), (tree(), 2.0)] {
+        let settings = SupportSettings {
+            first_layer_expansion: spread,
+            ..base
+        };
+        let plain = supports(&mushroom(), &settings);
+        let folded = by_nozzles(&mushroom(), &settings, &nozzles);
+        assert!(folded[0].is_empty(), "{:?}", folded[0].len());
+        assert!(!folded[1].is_empty());
+        for line in &folded[1] {
+            assert_eq!(made_for(line.part), Some((1, true)));
+            assert_eq!(line.role, Role::Support);
+            assert!((line.flow.height - 0.4).abs() < 1e-6);
+            assert!((line.flow.width - 0.82).abs() < 1e-6);
+        }
+        let reach = |lines: &[ExtrusionPath]| {
+            let ends = lines.iter().flat_map(|line| &line.points);
+            edge_geom::unscaled(ends.map(|point| point.x).max().unwrap())
+        };
+        // As far out as the thin first layer, but for half of what the lines
+        // are wider and what a branch leans from there to the slab's top.
+        let (own, thin) = (reach(&folded[1]), reach(&plain[0]));
+        assert!((own - thin).abs() < 0.4, "{spread}: {own} for {thin}");
+        widths.push(own);
+        // Denser than the layers over it (a bare trunk is walls alone).
+        let more = if spread > 0.0 { 1.5 } else { 1.0 };
+        assert!(plastic(&folded[1..2]) > more * plastic(&folded[3..4]));
+        // The part's own ground stays free over the slab's whole height.
+        for part in &mushroom()[..2] {
+            for line in &folded[1] {
+                let inside =
+                    edge_clip::lines_outside(std::slice::from_ref(&line.points), part).unwrap();
+                let length = |points: &[Point2]| -> f64 {
+                    (points.windows(2))
+                        .map(|two| {
+                            ((two[1].x - two[0].x) as f64).hypot((two[1].y - two[0].y) as f64)
+                        })
+                        .sum()
+                };
+                let outside: f64 = inside.iter().map(|own| length(own)).sum();
+                assert!((outside - length(&line.points)).abs() < 1000.0);
+            }
+        }
+    }
+    for own in widths.chunks(2) {
+        assert!((own[1] - own[0] - 2.0).abs() < 0.2, "{widths:?}");
+    }
+}
+
 #[test]
 fn what_no_slab_takes_is_laid_by_the_nozzle_beside() {
     // One layer less under the cap: the contact is on layer 7, inside one.

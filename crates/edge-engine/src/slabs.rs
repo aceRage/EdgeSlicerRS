@@ -1013,7 +1013,9 @@ pub(crate) struct Fill {
 /// The slabs of each region, those of one object (`home`) settled together
 /// over the layers it has. `share` is a region's area on a layer, `outlines`
 /// the plate's. `from_bed` is whether a nozzle the first layer is too thin for
-/// may lay a slab there instead.
+/// may lay a slab there instead, and `elsewhere` whether an object that is
+/// sliced apart from these lays the plate's first layer.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn of_plate<'a>(
     layings: &[Laying],
     home: &dyn Fn(usize) -> Option<usize>,
@@ -1021,6 +1023,7 @@ pub(crate) fn of_plate<'a>(
     outlines: &[&[ExPolygon]],
     share: &dyn Fn(usize, usize) -> &'a [ExPolygon],
     from_bed: bool,
+    elsewhere: bool,
 ) -> Result<OfPlate, ClipError> {
     let mut out = OfPlate {
         laid: vec![vec![None; heights.len()]; layings.len()],
@@ -1078,7 +1081,7 @@ pub(crate) fn of_plate<'a>(
         }
         // The plate has a first layer: something has to be laid on it.
         let laid = |slot: usize| beds[slot].is_none() && !share(slot, 0).is_empty();
-        if !(0..layings.len()).any(laid) {
+        if !elsewhere && !(0..layings.len()).any(laid) {
             beds.fill(None);
         }
     }
@@ -1503,7 +1506,7 @@ mod tests {
         let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
         let share = |slot: usize, layer: usize| [coarse, fine][slot][layer].as_slice();
         let heights = vec![0.1; coarse.len()];
-        let plan = of_plate(&layings, &|_| None, &heights, &outlines, &share, may).unwrap();
+        let plan = of_plate(&layings, &|_| None, &heights, &outlines, &share, may, false).unwrap();
         let slabs = (plan.laid[0].iter().flatten())
             .flat_map(|laid| &laid.slabs)
             .map(|slab| (slab.bottom, slab.top))
@@ -1554,7 +1557,16 @@ mod tests {
             .collect();
         let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
         let share = |slot: usize, layer: usize| slices[slot][layer].as_slice();
-        let plan = of_plate(&layings, &|_| None, &[0.1; 12], &outlines, &share, true).unwrap();
+        let plan = of_plate(
+            &layings,
+            &|_| None,
+            &[0.1; 12],
+            &outlines,
+            &share,
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!((plan.bed(0), plan.bed(2)), (Some(4), Some(3)));
         assert!(plan.left_out.is_empty());
         // Not where the fifth layer is another shape: it is told of.
@@ -1563,7 +1575,16 @@ mod tests {
         fine.iter_mut().for_each(|own| own.truncate(1));
         let slices = [&short, &fine, &tall];
         let share = |slot: usize, layer: usize| slices[slot][layer].as_slice();
-        let plan = of_plate(&layings, &|_| None, &[0.1; 12], &outlines, &share, true).unwrap();
+        let plan = of_plate(
+            &layings,
+            &|_| None,
+            &[0.1; 12],
+            &outlines,
+            &share,
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(plan.bed(0), Some(3));
         assert_eq!(plan.left_out, [(0, 4)]);
     }
@@ -1618,7 +1639,16 @@ mod tests {
             .collect();
         let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
         let share = |slot: usize, layer: usize| slices[slot][layer].as_slice();
-        let plan = of_plate(&layings, &|_| None, &[0.1; 12], &outlines, &share, true).unwrap();
+        let plan = of_plate(
+            &layings,
+            &|_| None,
+            &[0.1; 12],
+            &outlines,
+            &share,
+            true,
+            false,
+        )
+        .unwrap();
         let laid: f64 = (plan.at(0, 3).unwrap().slabs.iter())
             .flat_map(|slab| &slab.area)
             .map(ExPolygon::area_mm2)

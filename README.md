@@ -4017,14 +4017,27 @@ higher than its part stands straight and clear of the other nozzle's: the
 reference leaves out a rim one layer high there. A painted part, whose colours
 end a little further in on one layer than on the next, gets the slab all the
 same while no more than 15 % of its ground changes (2026-12-27). Where no slab
-fits, and on supports of the larger nozzle, the thin layer is printed as it
+fits, the thin layer is printed as it
 is, with a note that says what to change.
+So does an object whose layers have heights of their own beside one of the finer
+nozzle (2026-12-27; before, it kept the thin layer).
 Printing object by object, an object of the larger nozzle begins with the
 slab (2026-12-27): its brim and its skirt are laid with it, by the same
 nozzle and as high. The reference leaves such a brim out, or lays brim and
 skirt 0.25 mm wide and 0.1 mm high from the 0.8 mm nozzle. On 20 plates of
 two to four objects each nozzle's lines are otherwise the reference's, layer
-by layer, but for what the two differ in by layer too. On either kind of plate Bambu's tower is laid in slabs too
+by layer, but for what the two differ in by layer too. Supports
+begin with such a slab as well (2026-12-27), by layer and object by object,
+where a filament of the larger nozzle is chosen for them or they stand by its
+part: as wide, as dense and as slow and hot as a first layer, spread out by
+`raft_first_layer_expansion`, which the reference drops there, and in that
+nozzle's own width where no filament is chosen (the reference: the plate's,
+0.5 mm from a 0.8 mm nozzle). Eight plates whose height for height supports
+differed there now have the reference's rows and tool changes but for the
+spread. Trees do too, laid as a first layer (2026-12-27); the
+reference stands a slim tree on the walls of its trunk alone there, 34.8 mm of
+line for 221.8. Supports in settings of a single part keep the thin layer,
+with the note. On either kind of plate Bambu's tower is laid in slabs too
 (2026-12-24; `crates/edge-tower/src/type1/merge.rs`, WipeTower.cpp
 `set_multi_diameter_print`): each nozzle purges into blocks of its own, as
 high at a time as it lays its parts and over empty layers left for it, and

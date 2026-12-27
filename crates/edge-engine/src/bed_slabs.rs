@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use edge_config::Settings;
+use edge_extrusion::ExtrusionPath;
 
 use crate::slabs::Range;
 use crate::{Failure, Names};
@@ -29,7 +30,36 @@ fn too_thin(height: f64, size: f64) -> bool {
     height < Range::of(size).min - 1e-4
 }
 
+/// The layers and places of the lines of supports that go through every
+/// layer down to the bed.
+fn from_the_bed<'a>(
+    supports: &'a [Vec<ExtrusionPath>],
+    top_of: &'a dyn Fn(usize) -> f64,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    (supports.iter().enumerate().skip(1)).flat_map(move |(layer, lines)| {
+        let top = top_of(layer);
+        (lines.iter().enumerate())
+            .filter(move |(_, line)| line.flow.height > top - 1e-4)
+            .map(move |(at, _)| (layer, at))
+    })
+}
+
 impl Beds {
+    /// Every line of the supports that lies on the bed, those of slabs too
+    /// where there are any.
+    pub(crate) fn supports_on(
+        &self,
+        supports: &[Vec<ExtrusionPath>],
+        top_of: &dyn Fn(usize) -> f64,
+    ) -> Vec<ExtrusionPath> {
+        let mut lines = supports.first().cloned().unwrap_or_default();
+        if !self.slabs.is_empty() {
+            let slabs = from_the_bed(supports, top_of);
+            lines.extend(slabs.map(|(layer, line)| supports[layer][line].clone()));
+        }
+        lines
+    }
+
     /// `regions` are the filaments each prints in, in
     /// [`crate::features::Features::lines`]' order; `slab_top` tells the
     /// height of the slab one lays on the bed, `on_bed` whether it has
@@ -60,6 +90,25 @@ impl Beds {
             }
         }
         Ok(beds)
+    }
+
+    /// Notes the slabs that supports lay on the bed: `supports` are their
+    /// lines by layer, `filaments` what lays each and `top_of` how high a
+    /// layer ends (GCode.cpp `m_bed_slab_top_z`; the reference counts bodies
+    /// alone, though what is dense may lie on the bed as well).
+    pub(crate) fn add_supports(
+        &mut self,
+        supports: &[Vec<ExtrusionPath>],
+        filaments: &[Vec<usize>],
+        top_of: &dyn Fn(usize) -> f64,
+    ) {
+        for (layer, line) in from_the_bed(supports, top_of) {
+            let asked = filaments.get(layer).and_then(|own| own.get(line));
+            if let Some(filament) = asked.copied().filter(|own| *own > 0) {
+                let own = self.slabs.entry(filament).or_insert(0.0);
+                *own = own.max(top_of(layer));
+            }
+        }
     }
 
     /// With another group of objects' own.
