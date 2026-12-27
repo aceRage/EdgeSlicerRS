@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use edge_3mf::{Instance, InstanceRef, Object, Plate, Project};
-use edge_config::{Settings, Value};
+use edge_config::{Kind, Settings, Value};
 
 use super::{Bed, Model};
 use crate::{Failure, load::plate_origin};
@@ -82,6 +82,32 @@ const RACKS: [&str; 2] = [
 /// project).
 const PROCESSES: [&str; 2] = ["nozzle_process_presets", crate::nozzle_edits::KEY];
 
+/// A printer's address, its keys and what is for a plugin: a preset's, but
+/// not for a file that is passed on.
+const NOT_PASSED_ON: [&str; 5] = [
+    "print_host",
+    "printhost_",
+    "plugin",
+    "serial_number",
+    "inherits",
+];
+
+/// Whether `key` is an option of a preset that says something. The
+/// reference's G-code, and so the table of its defaults, lists some only
+/// where they are used: a filament's own retraction, its values for single
+/// nozzles, line widths by nozzle.
+fn is_said(key: &str, value: &Value) -> bool {
+    let says = |text: &String| !text.trim().is_empty() && text.trim() != "nil";
+    let said = match value {
+        Value::One(text) => says(text),
+        Value::Many(items) => items.iter().any(says),
+    };
+    said && !NOT_PASSED_ON.iter().any(|part| key.contains(part))
+        && [Kind::Process, Kind::Filament, Kind::Machine]
+            .into_iter()
+            .any(|kind| edge_config::preset_options(kind).any(|option| option == key))
+}
+
 /// Whether `key` is one of [`PLACED`], [`RACKS`] or [`PROCESSES`] and says
 /// something.
 fn is_placed(key: &str, value: &Value) -> bool {
@@ -103,7 +129,11 @@ pub fn project_settings(settled: &Settings, changed: &Changed) -> Settings {
     let defaults = edge_config::reference_defaults();
     let mut settings = Settings::default();
     for (key, value) in settled.iter() {
-        if !(edge_config::reference_knows(key) || NAMES.contains(&key) || is_placed(key, value)) {
+        if !(edge_config::reference_knows(key)
+            || NAMES.contains(&key)
+            || is_placed(key, value)
+            || is_said(key, value))
+        {
             continue;
         }
         // A value taken from the table of the reference's defaults is in

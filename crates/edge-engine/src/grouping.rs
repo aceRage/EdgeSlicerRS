@@ -467,6 +467,7 @@ pub(crate) fn group(
             if crate::rack::pin(settings, &mut grouping.result) > 0 {
                 grouping.filament_map = grouping.result.extruder_map(false);
             }
+            crate::rack::check_thick(settings, &grouping.result)?;
             crate::rack::check(settings, &grouping.result)?;
             crate::rack::check_one_size(settings, &grouping.result)?;
         }
@@ -905,6 +906,7 @@ mod tests {
             ("nozzle_diameter", &["0.4"][..]),
             ("nozzle_volume_type", &["Standard"]),
             ("extruder_max_nozzle_count", &["8"]),
+            ("filament_diameter", &["1.75", "1.75"]),
             ("flush_volumes_matrix", &["0", "199", "639", "0"]),
             ("filament_map", &["1", "1"]),
         ] {
@@ -927,10 +929,58 @@ mod tests {
         let map = nozzle_map(&h3c, &grouping);
         assert!(map.hotends && map.extruders == [1, 1], "{map:?}");
         assert!(!nozzle_map(&h2d(), &grouping).hotends);
-        // A TPU slot written into the project is a rack of mixed kinds.
+        // Set by hand, the TPU slot is where the text has it, and still no
+        // place for these.
         h3c.insert(
             "extruder_rack_nozzle_override",
-            many(&["0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4:tpu285"]),
+            many(&["0.4:tpu285,0.4,0.4"]),
+        );
+        let by_hand = |h3c: &Settings| {
+            crate::rack::validate(h3c, &[0, 1])?;
+            group(h3c, vec![vec![0, 1]; 3], &NONE, None, false, &[])
+        };
+        let on = (by_hand(&h3c).unwrap().grouping.unwrap().result).nozzle_map();
+        assert!(
+            on[0] != on[1] && on.iter().all(|nozzle| (1..3).contains(nozzle)),
+            "{on:?}"
+        );
+        // One set to it is refused, not printed.
+        h3c.insert("filament_rack_nozzle_slot", many(&["0", "1"]));
+        let why = by_hand(&h3c).err().unwrap().to_string();
+        assert!(
+            why.contains("The TPU285 nozzle can not print filament 2 (1.75 mm)"),
+            "{why}"
+        );
+        h3c.insert("filament_rack_nozzle_slot", many(&["0", "3"]));
+        let on = (by_hand(&h3c).unwrap().grouping.unwrap().result).nozzle_map();
+        assert_eq!(on[1], 2);
+        // Both on the 0.6 mm nozzle print with it; two sizes are refused.
+        let mut sized = h3c.clone();
+        sized.remove("filament_rack_nozzle_slot");
+        sized.insert(
+            "extruder_rack_nozzle_override",
+            many(&["0.4,0.6,0.4:tpu285"]),
+        );
+        assert!(!crate::rack::of_another_size(&sized));
+        assert_eq!(
+            crate::rack::physical_nozzles(&sized).unwrap(),
+            "0.4-standard,0.6-standard,0.4-tpu285"
+        );
+        sized.insert("filament_rack_nozzle_diameter", many(&["0.6", "0.6"]));
+        let tools = crate::nozzle_process::mixed(&sized).unwrap().unwrap();
+        assert_eq!(tools.sizes, [0.6, 0.6]);
+        let on = (by_hand(&sized).unwrap().grouping.unwrap().result).nozzle_map();
+        assert_eq!(on, [1, 1]);
+        sized.insert("filament_rack_nozzle_diameter", many(&["0.6", "0"]));
+        let why = by_hand(&sized).err().unwrap().to_string();
+        assert!(why.contains("rack nozzles of two sizes"), "{why}");
+        // The same where the printer names no such place itself (the H3C with
+        // 0.2 mm nozzles); one of another kind is a rack of mixed kinds.
+        h3c.insert("default_nozzle_volume_type", many(&["Standard"]));
+        assert!(by_hand(&h3c).is_ok());
+        h3c.insert(
+            "extruder_rack_nozzle_override",
+            many(&["0.4:high_flow,0.4,0.4"]),
         );
         assert!(crate::rack::validate(&h3c, &[0, 1]).is_err());
     }

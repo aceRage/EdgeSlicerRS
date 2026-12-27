@@ -94,6 +94,17 @@ fn outline(points: &[[f64; 2]]) -> Result<Vec<ExPolygon>, Failure> {
     Ok(if simple { filled } else { Vec::new() })
 }
 
+/// PrintConfig.cpp `is_valid_bed_exclude_area`: whether a
+/// `bed_exclude_area` says what is excluded. One of fewer than two points
+/// excludes nothing, as `0x0` in most printers' presets.
+pub fn is_valid_excluded(texts: &[String]) -> bool {
+    let count = texts.iter().flat_map(|text| text.split(',')).count();
+    let points = points(texts);
+    count < 2
+        || (!points.is_empty() && areas(&points).is_ok_and(|areas| !areas.is_empty()))
+        || rectangles(&points).is_some()
+}
+
 /// The excluded ground.
 pub(crate) fn areas(points: &[[f64; 2]]) -> Result<Vec<ExPolygon>, Failure> {
     if points.is_empty() {
@@ -192,6 +203,18 @@ mod tests {
 
     fn read(text: &str) -> Vec<[f64; 2]> {
         points(&[text.to_owned()])
+    }
+
+    #[test]
+    fn an_outline_that_crosses_itself_is_not_one() {
+        let valid = |text: &str| is_valid_excluded(&[text.to_owned()]);
+        // A strip, and the same corners typed in the wrong order.
+        assert!(valid("0x0,6x0,8x220,1x220"));
+        assert!(!valid("0x0,6x0,1x220,6x220"));
+        // No ground, and two points.
+        assert!(!valid("0x0,5x5,10x10") && !valid("0x0,5x5"));
+        // Nothing, as most presets have it, and a list of rectangles.
+        assert!(valid("0x0") && valid("") && valid("0x0,18x0,18x28,0x28,0x0,0x0,0x0,0x0"));
     }
 
     #[test]

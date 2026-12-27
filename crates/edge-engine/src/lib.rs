@@ -65,6 +65,7 @@ mod missing_filaments;
 mod mixed;
 mod older_project;
 mod open_outlines;
+pub use excluded::is_valid_excluded;
 pub use mixed::kinds as filament_kinds;
 mod amf;
 mod gltf;
@@ -217,6 +218,10 @@ pub use nozzle_process::{
     NozzleOffer, NozzleProcess, NozzleProcesses, OwnProcess, ProcessReplacement, plate_nozzle,
     plate_replacement,
 };
+pub use nozzle_values::{
+    ForNozzles, filament_value_for, filament_value_sizes, filament_values_set_for, goes_by_nozzle,
+    set_filament_value_for,
+};
 pub use object_towers::{OwnTower, Trouble};
 pub use older_project::{
     OwnCode, Replaced, changed_from_parent, own_code, vendor_versions, vendors_own,
@@ -228,7 +233,9 @@ pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
-pub use rack::{HeightLimits, RackPlace, height_limits, rack_places, rack_text};
+pub use rack::{
+    HeightLimits, RackPlace, has_thick_places, height_limits, rack_place, rack_places, rack_text,
+};
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};

@@ -183,3 +183,40 @@ fn a_printer_that_asks_for_it_has_its_process_read_by_tool() {
     assert_eq!(inner(&own), "90");
     assert_eq!([0, 1].map(|filament| read(&own, filament)), ["200", "120"]);
 }
+
+/// A value set for nozzles of a size and flow, and read back for them: the
+/// more is said of a nozzle, the later it counts.
+#[test]
+fn a_filaments_text_is_edited_by_nozzle() {
+    let on = |size: f64, high: Option<bool>| ForNozzles {
+        size: (size > 0.0).then_some(size),
+        high_flow: high,
+    };
+    let key = "nozzle_temperature";
+    let set = |text: &str, nozzles, value| set_filament_value_for(text, nozzles, key, value);
+    let text = set("T2: filament_flow_ratio=0.95", on(0.6, None), Some("230"));
+    assert_eq!(
+        text,
+        "T2: filament_flow_ratio=0.95 | 0.6: nozzle_temperature=230"
+    );
+    let text = set(&text, on(0.6, Some(true)), Some("245"));
+    let text = set(&text, on(0.0, Some(true)), Some("240"));
+    let read = |nozzles| filament_value_for(&text, nozzles, key);
+    assert_eq!(read(on(0.0, None)), None);
+    assert_eq!(read(on(0.4, Some(true))).as_deref(), Some("240"));
+    assert_eq!(read(on(0.4, Some(false))), None);
+    assert_eq!(read(on(0.6, Some(false))).as_deref(), Some("230"));
+    assert_eq!(read(on(0.6, Some(true))).as_deref(), Some("245"));
+    assert_eq!(filament_value_sizes(&text), [0.6]);
+    assert_eq!(
+        filament_values_set_for(&text, on(0.6, Some(true))),
+        [(key.into(), "245".into())]
+    );
+    let text = set(&text, on(0.6, Some(true)), None);
+    assert_eq!(
+        text,
+        "T2: filament_flow_ratio=0.95 | 0.6: nozzle_temperature=230 | high_flow: nozzle_temperature=240"
+    );
+    assert!(goes_by_nozzle(key) && goes_by_nozzle("filament_flow_ratio"));
+    assert!(!goes_by_nozzle("hot_plate_temp") && !goes_by_nozzle("filament_density"));
+}

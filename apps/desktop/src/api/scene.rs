@@ -829,6 +829,8 @@ impl Session {
                     "auto_drop": object.auto_drop(),
                     // Whether a cut made it at all.
                     "cut": object.is_cut(),
+                    // Which cut's, for the other pieces of it.
+                    "cut_of": object.cut().map(|id| id.to_string()),
                     // Each part, in order: a number that stays its own
                     // through every edit, its name, what it is, the filament
                     // it prints in and the one it was given itself (null:

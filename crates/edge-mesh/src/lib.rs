@@ -16,6 +16,7 @@ pub mod primitives;
 mod raw;
 pub mod raycast;
 pub mod remesh;
+pub mod seams;
 pub mod selector;
 pub mod simplify;
 pub mod slicing;

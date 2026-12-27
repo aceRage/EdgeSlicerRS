@@ -2155,6 +2155,24 @@ fn connectors_are_placed_on_the_cut_face_cut_saved_and_put_back() {
             .unwrap()
             .ends_with("-Dowel-Connector-1")
     );
+    // One piece deleted, the others are no longer of a cut; undone, they are.
+    let cut_of = |scene: &Value| -> Vec<Value> {
+        let objects = scene["objects"].as_array().unwrap();
+        objects
+            .iter()
+            .map(|object| object["cut_of"].clone())
+            .collect()
+    };
+    let whole = cut_of(&done["scene"]);
+    assert!(whole[0].is_string() && whole.iter().all(|cut| *cut == whole[0]));
+    let gone = edit(
+        &session,
+        json!({ "project": project, "op": "delete", "copies": [done["made"][0]] }),
+    );
+    assert_eq!(cut_of(&gone["scene"]), [Value::Null, Value::Null]);
+    ask(&session, "undo", json!({ "project": project }));
+    let back = ask(&session, "scene", json!({ "project": project }));
+    assert_eq!(cut_of(&back), whole);
     ask(
         &session,
         "scene_edit",
@@ -3112,6 +3130,8 @@ fn a_plate_printed_by_object_is_checked_for_the_heads_clearance() {
             .contains("MC Arms is too close to others, and collisions may be caused."),
         "{status}"
     );
+    let tip = "auto-arrange to avoid collisions when printing.";
+    assert!(status["error"].as_str().unwrap().ends_with(tip), "{status}");
     // Its own sequence taken away, the plate prints layer by layer.
     edit(
         &session,

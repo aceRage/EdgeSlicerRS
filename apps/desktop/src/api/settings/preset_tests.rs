@@ -620,6 +620,102 @@ fn a_filaments_values_for_a_nozzle_reach_the_print() {
     assert!(!heats(&gcode(&session, id, "nozzle-values")));
 }
 
+/// A filament's own retraction, set over its preset, is in the project
+/// saved and there again when it is opened.
+#[test]
+fn a_filaments_overrides_are_in_the_project_saved() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = json!({ "project": id, "kind": "filament", "filament": 2,
+        "key": "filament_retraction_length", "value": "1.3" });
+    ask(&session, "settings_set", set);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("own.3mf");
+    let saved = ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path }),
+    );
+    assert_eq!(saved["saved"], true);
+    ask(
+        &session,
+        "project_close",
+        json!({ "id": id, "discard": true }),
+    );
+    let id = ask(&session, "project_open", json!({ "path": path }))["id"].clone();
+    let shown = |filament: usize| {
+        let args = json!({ "project": id, "kind": "filament", "filament": filament });
+        ask(&session, "settings", args)["values"]["filament_retraction_length"].clone()
+    };
+    assert_eq!(shown(2), "1.3");
+    assert_ne!(shown(1), "1.3");
+}
+
+/// Typed with a nozzle size or flow picked over the pages, it holds on
+/// such a nozzle and on no other.
+#[test]
+fn a_value_typed_for_a_size_or_a_flow_reaches_the_print_on_such_a_nozzle() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let set = |flow: &str, size: Value, value: Value| {
+        let args = json!({ "project": id, "kind": "filament", "filament": 2, "flow": flow,
+            "size": size, "key": "nozzle_temperature", "value": value });
+        let answer = ask(&session, "settings_set", args);
+        assert!(answer["question"].is_null(), "{answer}");
+    };
+    let heats = || {
+        let text = gcode(&session, id, "typed-values");
+        text.lines().any(|line| line.contains(" S251 T1"))
+    };
+    for (flow, size, holds) in [
+        ("both", json!(0.6), false),
+        ("both", json!(0.4), true),
+        ("high_flow", Value::Null, false),
+        ("standard", Value::Null, true),
+    ] {
+        set(flow, size.clone(), json!(251));
+        assert_eq!(heats(), holds, "{flow} {size}");
+        set(flow, size, Value::Null);
+        assert!(!heats(), "given back");
+    }
+    // Saved and opened again, it is still that nozzle's.
+    set("both", json!(0.4), json!(251));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed.3mf");
+    let saved = json!({ "project": id, "path": path });
+    assert_eq!(ask(&session, "project_save", saved)["saved"], true);
+    let gone = json!({ "id": id, "discard": true });
+    ask(&session, "project_close", gone);
+    let opened = ask(&session, "project_open", json!({ "path": path }));
+    let id = opened["id"].as_u64().unwrap();
+    assert!(gcode(&session, id, "opened").contains(" S251 T1"));
+}
+
+/// An excluded bed area that says nothing is refused, and the old one kept.
+#[test]
+fn an_excluded_bed_area_that_crosses_itself_is_not_taken() {
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let call = |value: &str| {
+        let args = json!({ "project": id, "kind": "printer", "key": "bed_exclude_area",
+            "value": value });
+        session.call("settings_set", &args)
+    };
+    let strip = "0x0,6x0,6x100,0x100";
+    assert_eq!(call(strip).unwrap()["set"]["bed_exclude_area"], strip);
+    let refused = call("0x0,6x0,1x100,6x100").unwrap_err();
+    assert!(
+        refused.starts_with("The excluded bed area is invalid"),
+        "{refused}"
+    );
+    let now = ask(
+        &session,
+        "settings",
+        json!({ "project": id, "kind": "printer" }),
+    );
+    assert_eq!(now["set"]["bed_exclude_area"], strip);
+}
+
 /// The lines that lay plastic or travel.
 fn moves(gcode: &str) -> Vec<String> {
     (gcode.lines())

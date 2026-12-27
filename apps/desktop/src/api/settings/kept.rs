@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use super::super::i18n::{fill, tr};
 use super::flows::{Layout, View, split};
 use super::{
-    Asked, Book, Session, address, held, lock, over_of, pages, preset_values, printer_rules,
-    unescaped, values_in,
+    Asked, Book, Session, address, for_nozzles, held, lock, over_of, pages, preset_values,
+    printer_rules, unescaped, values_in,
 };
 
 /// A preset with what is set over it put in, each value as the preset's
@@ -76,6 +76,9 @@ pub(in crate::api) fn with_edits(
         }
         out.insert(key, setting);
     }
+    if book == Book::Filament && own.contains_key(for_nozzles::TEXT) {
+        for_nozzles::into_lists(&mut out);
+    }
     out
 }
 
@@ -95,6 +98,7 @@ pub(in crate::api) fn set_over(
         filament: 0,
         view: View::default(),
         tool: None,
+        nozzles: Default::default(),
     };
     let layout = Layout::of(under);
     let was = values_in(asked, Some(under));
@@ -251,6 +255,7 @@ pub(in crate::api) fn differences(book: Book, left: &Settings, right: &Settings)
         filament: 0,
         view: View::default(),
         tool: None,
+        nozzles: Default::default(),
     };
     let (old, new) = (values_in(asked, Some(left)), values_in(asked, Some(right)));
     let extruders = printer_rules::extruders(left).max(printer_rules::extruders(right));

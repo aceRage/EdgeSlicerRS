@@ -372,9 +372,19 @@ Working:
   for two shells overlapping with one inside out (+0.5 %, sparse infill)
   and a triangle standing by itself, which it takes out of an STL (-1.0 %,
   the part stands elsewhere). What a hole 2 mm wide or wider leaves open is
-  not printed there either; here the object and the heights are named. The
-  corners the reference moves together on reading an STL, up to the mesh's
-  shortest edge apart, are left where they are.
+  not printed there either; here the object and the heights are named. An
+  STL's corners that lie a hair apart (a 2000th of the part's size, at most
+  0.05 mm) along edges that meet nothing else are made one as it is read, a
+  triangle written twice is kept once and one that touches nothing is left
+  out (`seams`), so such a part splits, cuts and is measured as one; the
+  reference takes the mesh's shortest edge for a hair. Of 42 broken files
+  (three solids with corners up to 0.005 mm off, a crack of 0.01 mm,
+  triangles missing, doubled or turned, binary and ASCII) 40 print the same
+  as the sound part in both, or are refused by both; on a ring of 15,120
+  triangles with every corner off by up to 0.005 mm the reference lays 23 %
+  too much, solid layers inside the part, and this what the sound part
+  takes; and a cube of 14 triangles with some missing, turned and doubled
+  prints up to its hole here (it says so) and not at all there.
   A binary STL whose count of triangles is 0, -1 or wrong is read by its
   size, as there; a few bytes after its last triangle are passed over
   (there the file is refused), a triangle with a corner that is no number
@@ -2737,7 +2747,12 @@ Known gap: typed settings (values are text until a stage needs them).
     again within `preheat_time` is not cooled at all (GCodeProcessor.cpp
     `process_line_T`); a tool not needed again is switched off, once no
     filament of its heater is (`physical_extruder_map`). After the
-    change G-code the fans go back to the layer's speeds. RepRapFirmware is
+    change G-code the fans go back to the layer's speeds. Where the printer
+    has more tools than heads and itself picks the head of each (the U1 with
+    multiACE, `physical_extruder_map` longer than its nozzles), only the
+    tool in use is given a temperature, none that waits is cooled, switched
+    off or warmed ahead: it may be on the head that prints
+    (`has_virtual_tools`). RepRapFirmware is
     told every nozzle temperature with `G10 S P`, waiting with `M116`.
   - `enable_pre_heating` with `ooze_prevention` on a printer with a nozzle
     for each filament (not Bambu's; `edge-gcode`'s `tower_cool.rs`,
@@ -2967,7 +2982,10 @@ Known gap: typed settings (values are text until a stage needs them).
     (`flush_into_support`, on by default, of the plate or an object;
     ToolOrdering.cpp `mark_wiping_extrusions`): supports and dense layers
     that name no filament are laid in the one the change brings, before
-    anything else in it, over all the layers of a shared pass, and the
+    anything else in it, over all the layers of a shared pass (those of
+    every object before the walls of any since 2026-12-26: until then only
+    before their own object's, and the old colour went into the walls of
+    whichever object came first), and the
     printer's own purge, or the tower's block where the project purges in
     the tower, takes what is left. Neither soluble nor support filaments
     are flushed so, nor anything into a raft or with no prime tower, nor
@@ -3047,7 +3065,12 @@ Known gap: typed settings (values are text until a stage needs them).
     the ways between them the travel acceleration (WipeTower.cpp
     `acceleration_for`); the first line after a change too, which the
     reference lays at the travel acceleration, its tower not seeing what
-    the change G-code set. With `flush_into_prime_tower` (X1, P1, A1, H2S)
+    the change G-code set. Where the old filament lays something there
+    before the change, the nozzle is wiped and goes straight up before it
+    sets off for the tower, also where the change itself pulls nothing back
+    (`retract_length_toolchange` 0, as on the H2 series: until 2026-12-26
+    it went some 200 mm at the layer's own height). With
+    `flush_into_prime_tower` (X1, P1, A1, H2S)
     what each change flushes, less what went into the print, is purged on
     the tower over what it primes, and the change G-code flushes only what
     the tower could not take; the A1's and H2S's firmware flushes by the
@@ -3097,12 +3120,17 @@ Known gap: typed settings (values are text until a stage needs them).
     of the U1's are) is, by the tool being put away and before the
     change: a line `ramming_line_width_ratio` tower lines wide holding
     `filament_multitool_ramming_volume`, laid at
-    `filament_multitool_ramming_flow`, after which that tool waits just
+    `filament_multitool_ramming_flow`, its rows one after the other with
+    no retraction between them however far apart they are
+    (`wipe_tower_extra_spacing`), after which that tool waits just
     clear of it and the new tool's first line carries on from where it
     stopped (`toolchange_Unload`, `set_toolchange`), pushed out at
     `ramming_pressure_advance_value` where `enable_change_pressure_when_wiping`
     asks (`SET_PRESSURE_ADVANCE`, `M572` or `M900` by the firmware, not
-    set back by the tower, as there). On one nozzle with
+    set back by the tower, as there). After a ram the change pulls back
+    `retract_length_toolchange` alone and with no wipe, and after any
+    change the way off to the part tops that up to the filament's own
+    (Extruder.cpp `retract`). On one nozzle with
     `enable_filament_ramming` (neither the U1's nor the Centauri Carbon's
     profiles, but many others') the old filament is rammed at the speeds of
     `filament_ramming_parameters`, a quarter of a second each, drawn up
@@ -3157,7 +3185,10 @@ Known gap: typed settings (values are text until a stage needs them).
     tower's lines lay their own cross-section, no flow ratio applied, as
     the reference's tower writes them, at `initial_layer_acceleration` on
     the first layer and `prime_tower_acceleration` above it, or
-    `default_acceleration` where that is 0. A tower whose saved place no
+    `default_acceleration` where that is 0. With `travel_acceleration` 0
+    (the Centauri Carbon's profiles) the way off it is gone at what the
+    part was laid at before it (GCode.cpp `append_tcr2`,
+    `prev_print_accel`). A tower whose saved place no
     longer fits it is moved onto the bed as the reference's command line
     moves it (`estimate_wipe_tower_polygon`; by the first layer the
     project states, not one raised for its nozzle), and said in a note.
@@ -3377,7 +3408,10 @@ first, belonging to none), support, walls and fill are printed between its
 start and stop, copy after copy; the skirt and the prime tower belong to
 none. The start is written with the copy's first travel, after the
 retraction; the stop with the next travel, at the layer change, or before
-a tool change. The `; printing object` and `; stop printing object`
+a tool change. The travel on to another copy is wiped and lifted as any
+other, also where a filament's turn on the layer is laid in two parts
+(since 2026-12-26; until then such a one was gone at the layer's own
+height, on Bambu Lab printers: 24 of the ways on one H2D plate). The `; printing object` and `; stop printing object`
 comments (`gcode_label_objects`) are written whenever that setting is on,
 labels or not, as the reference writes them (GCode.cpp `process_layer`);
 with them on and labels off the copies are printed copy after copy all the
@@ -3732,7 +3766,11 @@ rack hotends, racks set by hand (the project's
 `extruder_rack_nozzle_override` over the printer's
 `extruder_rack_nozzle_diameter` over the machine's own) and filaments
 pinned to a rack size or slot (`crates/edge-engine/src/rack.rs`); a
-rack of mixed nozzle kinds is refused. The H3C and P3C have one extruder,
+rack of mixed nozzle kinds is refused, except for a nozzle for 2.85 mm
+filament (`0.4:tpu285`, the H3C's eighth place), which no other filament is
+put on and none may be set to. Filaments set to a rack nozzle of another
+size than the extruder's print with the process for that size, on an H3C or
+P3C as on the H2C; two sizes on one plate are refused. The H3C and P3C have one extruder,
 each hotend of whose rack keeps its filament and counts as an extruder
 (`Settings::hotends_as_extruders`): only a hotend that has to take another
 filament is flushed, one put away rams nothing and may cool on its way over
@@ -3869,7 +3907,9 @@ plate's process has to be one for the finest nozzle, whose layer height is
 every nozzle's: one made for another size is replaced, and that is said, by
 one of the same layer height made for that nozzle, else by the usual one of
 the printer's preset for it. (The reference does so in its window; its
-command line refuses the layers or lines, or lays them as they are.) A
+command line refuses the layers or lines, or lays them as they are.) One
+made for both sizes (the U1's 0.4+0.6) is every nozzle's, with widths that
+are shares of the nozzle each filament prints from. A
 nozzle's process is the one named for the nozzle (`nozzle_process_presets`; the
 desktop app's "Process per nozzle"; one of another layer height has a larger
 nozzle lay that many of the plate's layers at a time, 0.4 mm on 0.1 mm
@@ -4187,7 +4227,9 @@ stands on every layer as Bambu's does, where the printer has
 `time_lapse_gcode`: its wall and brim, as small as its height allows (the
 6 mm box: 361 mm of filament on a U1, 238 on a Centauri Carbon, 13.7 and
 6.2 in the reference). In a print in several it ends with the last change,
-as there. That, and vase mode, where there is none, is said in a note.
+as there. On Bambu's a layer that changes filament begins at the tower too
+(since 2026-12-26; until then the nozzle went from the photo to the part
+and to the tower only with the change). That, and vase mode, where there is none, is said in a note.
 
 On a Bambu Lab printer of two nozzles (the H2D, 2026-11-19;
 `crates/edge-gcode/src/timelapse.rs`, GCode.cpp `process_layer`,
@@ -6518,7 +6560,9 @@ from its edge (`bridge_pattern`), from the edge in or the middle out
 (`bridge_fill_order`), fitted to the area at any `bridge_density`. On
 `bridge`, `table` and `ledge` of `tools/make_fixture.py`, either pattern, at
 80, 100 and 120 %, thick or not, as much bridge as in the reference to
-0.01 m, at its speeds.
+0.01 m, at its speeds. After such a line, and after one of a bridge laid
+with its own order, the nozzle is not wiped back over it; after any other
+bridge it is (GCode.cpp `extrude_infill`).
 
 Or in waves (`wave`, `wavezigzag`; FillWave.cpp, `edge-infill` `wave.rs`):
 lines that follow the edge that holds the bridge and go out from it one

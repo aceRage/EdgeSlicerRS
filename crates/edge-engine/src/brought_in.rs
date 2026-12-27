@@ -66,9 +66,11 @@ impl ModelObject {
             * copy
     }
 
-    /// The cut it is of, when it is a half of one.
-    fn cut(&self) -> Option<u64> {
-        Some(self.kept.as_deref()?.cut_id()?.id)
+    /// The cut it is of, when it is a half of one. A file names 0 for an
+    /// object that never was cut.
+    pub fn cut(&self) -> Option<u64> {
+        let cut = self.kept.as_deref()?.cut_id()?.id;
+        (cut != 0).then_some(cut)
     }
 
     /// Its lowest point as its first copy stands (Model.cpp `min_z`).
