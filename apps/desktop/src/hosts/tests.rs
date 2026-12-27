@@ -796,6 +796,16 @@ fn a_u1_says_what_its_toolheads_hold_and_the_filaments_are_matched_by_colour() {
         ["Filament 2 is PLA but toolhead 2 holds PETG."]
     );
     assert_eq!(mapping_problem(&file, &mapping, &heads, "U1", false), None);
+    // Two that look alike share a toolhead without a word, others not.
+    assert_eq!(
+        mapping_warnings(&file, &[2, -1, 0, 2], &heads),
+        [""; 0],
+        "both blue"
+    );
+    assert_eq!(
+        mapping_warnings(&file, &[2, -1, 2, 1], &heads)[1],
+        "Filaments 1 and 3 both print from toolhead 3, in what it holds."
+    );
     // The empty toolhead is refused unless the person sends it anyway.
     let empty = [2, -1, 3, 3];
     assert_eq!(

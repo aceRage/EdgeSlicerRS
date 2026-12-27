@@ -704,6 +704,15 @@ impl Ground {
         )?;
         if !lower.is_empty() {
             deep = edge_clip::difference(&deep, lower)?;
+            // A bridge beneath that ends at the walls takes the sparse fill
+            // up to them. In whole units its edge may stop a hair short of
+            // a slanting wall, and what is left between them is nothing to
+            // sink into. (The reference keeps such hairs. Grown below, each
+            // is a strip more than a thread wide along the wall, and on a
+            // slope, where every layer's bridge goes by the one beneath,
+            // the bridges from there up fall on other layers: how a part is
+            // turned on the plate decides.)
+            deep = edge_clip::opening(&deep, SNAP, join)?;
         }
         let deep = edge_clip::offset(&deep, at(1.5), join)?;
         let expansion: Vec<ExPolygon> = (surfaces.iter().flat_map(|own| &own[layer]))
@@ -1646,6 +1655,36 @@ mod tests {
             area(&alone[2], InternalBridge),
         );
         assert!(cut + 10.0 < whole_patch, "{cut} {whole_patch}");
+    }
+
+    #[test]
+    fn a_hair_left_beside_the_bridge_beneath_is_nothing_to_sink_into() {
+        // Sparse fill 30 mm long, the first 10 of them bridged on the layer
+        // beneath from wall to wall, but for two millionths of a millimetre
+        // at one wall, as rounding along a slanting one leaves.
+        let whole = block(0.0, 0.0, 30.0, 20.0);
+        let sparse = || vec![Surface::new(Sparse, whole.clone())];
+        let deep_over = |short: Coord| -> f64 {
+            let mut lower = block(0.0, 0.0, 10.0, 20.0);
+            for p in lower.contour.points.iter_mut().filter(|p| p.y > 0) {
+                p.y -= short;
+            }
+            let ground = Ground::new(
+                2,
+                &[vec![sparse(), sparse(), sparse()]],
+                std::slice::from_ref(&whole),
+                &[0.2, 0.4, 0.6],
+                &over(Filter),
+                &[],
+                &[lower],
+            );
+            area_of(&ground.unwrap().deep)
+        };
+        // The 20 mm left, grown by 0.6 mm all round.
+        assert!((deep_over(0) - 21.2 * 21.2).abs() < 1e-3);
+        assert!((deep_over(2) - 21.2 * 21.2).abs() < 1e-3);
+        // What is wide enough to be fill still counts.
+        assert!(deep_over(scaled(0.1)) > 21.2 * 21.2 + 9.0);
     }
 
     #[test]

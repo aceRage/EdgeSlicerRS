@@ -14,6 +14,14 @@
 # language until a pin bump brings catalogs that have them.
 # The switch over a filament's pages (settings.js).
 Nozzle size	GUI/Tab.cpp:1806
+# Its values for each nozzle (settings.js, settings.rs).
+Edit nozzles separately	GUI/Tab.cpp:1490
+Link nozzles	GUI/Tab.cpp:1490
+Give each nozzle its own speeds, accelerations and jerk in this process. Every nozzle starts from the values it prints with now.	GUI/Tab.cpp:1492
+Edit all nozzles together again: every nozzle takes the values of the nozzle shown.	GUI/Tab.cpp:1491
+Use the %1% values for all nozzles? The other nozzles' own values will be discarded.	GUI/Tab.cpp:1364
+The process is edited by nozzle size. Link the sizes first to edit nozzles separately.	GUI/Tab.cpp:1531
+%1% takes its speeds, accelerations, jerk and its wall, infill, top surface, support and first-layer line widths from "%2%". Layer height, walls and infill settings come from this process.	GUI/Tab.cpp:1469
 # A place of a rack, in a filament's menu (filaments.js).
 Slot %d	GUI/Plater.cpp:5516
 # A printer's excluded bed area as it is typed (settings.rs).
@@ -1807,6 +1815,9 @@ slot %s	GUI/Plater.cpp:5622
 slots %s	GUI/Plater.cpp:5622
 slot %d	GUI/Plater.cpp:5691
 Extruder settings	GUI/ExtruderSettingsDialog.cpp:258
+The nozzles in this project. The printer preset is not changed.	GUI/ExtruderSettingsDialog.cpp:268
+Nozzles in this project	GUI/Tab.cpp:8841
+The nozzle size and type each extruder carries in the current project, and the nozzles in a nozzle rack. The printer preset is not changed. Saved with the project and remembered for this printer model. Also in the Prepare sidebar's nozzle strip, or synced from a connected printer.	GUI/Tab.cpp:8842
 Left extruder	GUI/ExtruderSettingsDialog.cpp:295
 Right extruder	GUI/ExtruderSettingsDialog.cpp:295
 Toolhead T%d	GUI/ExtruderSettingsDialog.cpp:297

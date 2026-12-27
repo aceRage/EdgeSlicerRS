@@ -53,7 +53,11 @@ fn changed(choices: &Choices, basis: &Basis) -> Changed {
     Changed {
         process: (choices.over.keys())
             .filter(|name| layout.takes(name, process))
-            .map(|name| settings::flows::split(name).0.to_owned())
+            .map(|name| settings::flows::split(name).0)
+            .filter(|key| *key != settings::flows::SEPARATE)
+            .map(str::to_owned)
+            // Each nozzle's own values, or all linked: every list with them.
+            .chain(basis.relaid.iter().cloned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect(),
@@ -124,7 +128,12 @@ impl Session {
             }
             let basis = self.basis(choices, file)?;
             let overrides = settings::overrides(choices, &basis);
-            let settled = edge_engine::settled(&basis.chosen, &overrides, Some(own))
+            // Its own, or as "Edit nozzles separately" lays its process out.
+            let laid = basis
+                .project
+                .as_deref()
+                .filter(|_| !basis.relaid.is_empty());
+            let settled = edge_engine::settled(&basis.chosen, &overrides, laid.or(Some(own)))
                 .map_err(|e| e.to_string())?;
             let mut settings = edge_engine::own_settings(own, &settled, &changed(choices, &basis));
             if from_colours {

@@ -53,6 +53,8 @@ const SKIPS: i32 = 2;
 const DEPTH: i32 = 5;
 /// `ClipperSafetyOffset` (ClipperUtils.hpp).
 const SAFETY_OFFSET: Coord = 10;
+/// What rounding moves an edge by, and more: 0.0001 mm.
+const HAIR: Coord = 100;
 
 /// One stroke of a fill line across the area, in the frame where lines
 /// run up and down: from `low` to `high` at its column's `x`.
@@ -408,7 +410,14 @@ pub(crate) fn split(
                     .0
                     .iter()
                     .map(|pair| (pair[0].round() as Coord, pair[1].round() as Coord))
-                    .filter(|(low, high)| high - low > spacing)
+                    // The shell round sparse fill is two lines wide, so
+                    // where the last column runs into it the stroke is a
+                    // spacing long to within rounding, and counts. (In the
+                    // reference rounding says, and so how the part is
+                    // turned: without the stroke a line of loops is laid
+                    // along the solid part, over half of its last straight
+                    // one.)
+                    .filter(|(low, high)| high - low > spacing - HAIR)
                     .map(|(low, high)| Stroke {
                         low,
                         high,
@@ -749,6 +758,37 @@ mod tests {
         let thin = told(0.7).unwrap();
         assert!(thin.wide.is_empty());
         assert!((area(&thin.narrow) - 14.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_shell_two_lines_wide_goes_on_from_the_solid_part_beside_it() {
+        // Solid 10.25 lines wide along one side of sparse fill, and a shell
+        // of two lines to within a hair round the other three: the shell's
+        // loops leave out the side the solid part has, however it is turned.
+        for turn in 0..90 {
+            let turn = f64::from(turn).to_radians();
+            let (sin, cos) = turn.sin_cos();
+            for hair in [-3, 0, 3] {
+                let mut part = rect(100.0, 100.0, 120.0, 120.0);
+                let mut hole = rect(100.8, 104.1, 119.2, 119.2).contour;
+                hole.points.reverse();
+                part.holes.push(hole);
+                let rings = std::iter::once(&mut part.contour).chain(&mut part.holes);
+                for p in rings.flat_map(|ring| &mut ring.points) {
+                    let (x, y) = (p.x as f64, p.y as f64);
+                    let x = if p.x < 110_000_000 && p.x > 100_000_000 {
+                        x + f64::from(hair)
+                    } else {
+                        x
+                    };
+                    p.x = (x * cos - y * sin).round() as Coord;
+                    p.y = (x * sin + y * cos).round() as Coord;
+                }
+                let told = split(&[part], SPACING, turn).unwrap().unwrap();
+                assert_eq!(told.narrow.len(), 1, "{turn} {hair}");
+                assert!(told.narrow[0].holes.is_empty(), "{turn} {hair}");
+            }
+        }
     }
 
     #[test]

@@ -155,7 +155,7 @@ const placesOf = (tile) => tile.rack.sizes.map((size, at) => (tile.rack.kinds[at
 
 // What a nozzle's rack holds, "5 x 0.4, 1 x 0.6 mm" (Plater.cpp
 // `update_nozzle_settings`, ToolSlots.cpp `rack_summary`).
-function rackRow(fitted, tile, index) {
+function rackRow(fitted, tile, index, open = () => attempt(() => editRack(fitted, tile, index))) {
   const counts = new Map();
   for (const place of placesOf(tile)) {
     const [size, kind] = place.split(':');
@@ -170,7 +170,7 @@ function rackRow(fitted, tile, index) {
     title: t('The nozzle in each rack slot (Printer settings > Extruder: Rack nozzles in this project).') });
   button.dataset.nozzle = index + 1;
   button.setAttribute('aria-label', `${button.textContent}: ${name}`);
-  button.addEventListener('click', () => attempt(() => editRack(fitted, tile, index)));
+  button.addEventListener('click', open);
   return el('div', { className: 'card-row nozzle-rack' },
     el('span', { textContent: name }),
     el('span', { className: 'held', title: held ? `${held} mm` : '', textContent: held ? `${brief} mm` : t('not set up') }),
@@ -198,13 +198,10 @@ async function editRack(fitted, tile, index) {
     slots.push({ list, flow });
     return el('div', { className: 'card-row' }, label, list, ...(takes.length > 1 ? [flow] : []));
   });
-  let side = fmt(t('Toolhead T%d'), index + 1);
-  if (fitted.alone) side = t('Extruder');
-  else if (fitted.sides) side = index ? t('Right extruder') : t('Left extruder');
   const dialog = el('dialog', { id: 'rack-dialog', className: 'rack-dialog' },
     el('form', { method: 'dialog' },
       el('h2', { textContent: t('Extruder settings') }),
-      el('h3', { textContent: `${side} (${t('nozzle rack')})` }),
+      el('h3', { textContent: `${extruderName(fitted, index)} (${t('nozzle rack')})` }),
       ...rows,
       el('p', { className: 'np-note', textContent: fitted.thick
         ? 'A TPU285 nozzle takes 2.85 mm filament only. A filament prints with the values of the flow of its nozzle.'
@@ -247,6 +244,61 @@ async function editRack(fitted, tile, index) {
       if (again) again.focus();
       return;
     }
+  } finally {
+    dialog.remove();
+  }
+}
+
+// What an extruder is called in the window of its nozzles.
+function extruderName(fitted, index) {
+  if (fitted.alone) return t('Extruder');
+  if (fitted.sides) return index ? t('Right extruder') : t('Left extruder');
+  return fmt(t('Toolhead T%d'), index + 1);
+}
+
+// The nozzle of every extruder in this project, its size and its flow, set
+// at once (ExtruderSettingsDialog.cpp). One with a rack says what it holds
+// and opens that rack's own window.
+async function extruderSettings() {
+  const fitted = state.settled.nozzles;
+  if (!fitted) return;
+  if (fitted.alone) { await editRack(fitted, fitted.tiles[0], 0); return; }
+  const lists = [];
+  let racked = null;
+  const rows = fitted.tiles.map((tile, index) => {
+    const name = extruderName(fitted, index);
+    const size = el('select', { id: `extruder-size-${index + 1}` }, ...fitted.sizes.map((each) => new Option(`${each} mm`, each)));
+    size.value = tile.size;
+    const flow = el('select', { id: `extruder-flow-${index + 1}` }, ...fitted.flows.map((each) => new Option(flowName(each), each)));
+    if (!fitted.flows.includes(tile.flow)) flow.append(new Option(flowName(tile.flow), tile.flow));
+    flow.value = tile.flow;
+    flow.disabled = flow.options.length < 2;
+    flow.setAttribute('aria-label', `${name}: ${t('Flow')}`);
+    lists.push({ size, flow });
+    const row = el('div', { className: 'card-row' }, el('label', { htmlFor: size.id, textContent: name }), size, flow);
+    if (!tile.rack) return [row];
+    const rack = rackRow(fitted, tile, index, () => { racked = index; dialog.close('cancel'); });
+    return [row, rack];
+  });
+  const dialog = el('dialog', { id: 'extruder-dialog', className: 'rack-dialog' },
+    el('form', { method: 'dialog' },
+      el('h2', { textContent: t('Extruder settings') }),
+      el('p', { className: 'np-note', textContent: t('The nozzles in this project. The printer preset is not changed.') }),
+      ...rows.flat(),
+      el('div', { className: 'row end' },
+        el('button', { type: 'submit', value: 'ok', className: 'primary', textContent: t('OK') }),
+        el('button', { type: 'submit', value: 'cancel', textContent: t('Cancel') }))));
+  document.body.append(dialog);
+  for (const { size, flow } of lists) { listbox(size); listbox(flow); }
+  try {
+    dialog.returnValue = 'cancel';
+    const answered = new Promise((resolve) => { dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true }); });
+    dialog.showModal();
+    const taken = await answered;
+    if (racked !== null) { await editRack(fitted, fitted.tiles[racked], racked); return; }
+    const nozzles = lists.map(({ size, flow }) => ({ size: size.value, flow: flow.value }));
+    if (!taken || nozzles.every(({ size, flow }, index) => size === fitted.tiles[index].size && flow === fitted.tiles[index].flow)) return;
+    await nozzlesChanged(call('nozzle_set', { project: activeId(), nozzles }));
   } finally {
     dialog.remove();
   }

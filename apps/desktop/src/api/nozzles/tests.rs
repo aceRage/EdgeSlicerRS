@@ -145,6 +145,54 @@ fn nozzles_of_one_size_take_the_printers_preset_of_it() {
     assert_eq!(tiles(&session, id, "flow"), ["Standard", "High Flow"]);
 }
 
+/// "Extruder settings": every toolhead at once. One at a time, T1 to T3 on
+/// 0.6 and then T4 off it, or all alike on the way, picks another preset.
+#[test]
+fn every_toolhead_is_set_at_once_and_kept_in_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = new_project(&session);
+    select(&session, id, U1);
+    let name = || ask(&session, "settled", json!({ "project": id }))["printer"]["name"].clone();
+    let all = |sizes: [&str; 4], flows: [&str; 4]| {
+        let nozzles: Vec<Value> = (sizes.iter().zip(flows))
+            .map(|(size, flow)| json!({ "size": size, "flow": flow }))
+            .collect();
+        session.call("nozzle_set", &json!({ "project": id, "nozzles": nozzles }))
+    };
+    let flows = ["Standard", "High Flow", "Standard", "Standard"];
+    all(["0.2", "0.4", "0.6", "0.8"], flows).unwrap();
+    assert_eq!(tiles(&session, id, "size"), ["0.2", "0.4", "0.6", "0.8"]);
+    assert_eq!(tiles(&session, id, "flow"), flows);
+    assert_eq!(name(), "Snapmaker U1 (0.4 nozzle)");
+    // Through a file and back.
+    let path = dir.path().join("unlike.3mf");
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": id, "path": path, "accept": true }),
+    );
+    let again = ask(&session, "project_open", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(tiles(&session, again, "size"), ["0.2", "0.4", "0.6", "0.8"]);
+    assert_eq!(tiles(&session, again, "flow"), flows);
+    // One that cannot be leaves all as they were.
+    assert!(all(["0.4", "0.4", "0.4", "9"], flows).is_err());
+    let short = json!({ "project": id, "nozzles": [{ "size": "0.6" }] });
+    assert!(session.call("nozzle_set", &short).is_err());
+    assert_eq!(tiles(&session, id, "size"), ["0.2", "0.4", "0.6", "0.8"]);
+    // From 0.6 but one to the other three off it: never all alike.
+    all(["0.6", "0.6", "0.6", "0.4"], flows).unwrap();
+    all(["0.4", "0.4", "0.4", "0.6"], flows).unwrap();
+    assert_eq!(tiles(&session, id, "size"), ["0.4", "0.4", "0.4", "0.6"]);
+    assert_eq!(name(), "Snapmaker U1 (0.4 nozzle)");
+    // All alike: the preset of that size.
+    all(["0.6"; 4], flows).unwrap();
+    assert_eq!(name(), "Snapmaker U1 (0.6 nozzle)");
+    assert_eq!(tiles(&session, id, "own"), ["false"; 4]);
+}
+
 #[test]
 fn what_a_nozzle_cannot_be_is_refused() {
     let dir = tempfile::tempdir().unwrap();
