@@ -1373,7 +1373,10 @@ Working:
   layers from the lowest up, beside nozzles of two sizes and on a printer
   with a rack of nozzles. Not done yet, and said, is splitting what a wider
   nozzle lays several layers of together (`adapt_local_z_ratio_plan_to_merge_bands`):
-  whole layers are laid in turns there. An object with thinner layers is not
+  whole layers are laid in turns there. What such a nozzle lays as one is one
+  turn of a mix; the reference counts its layers, so that an even mix painted
+  on may show one filament only, and lays a part in a mix layer by layer,
+  thinner than the nozzle can. An object with thinner layers is not
   contoured (`need_z_contouring`), one beside it is. Whole layers can go by the mix painted on an object too
   (`crates/edge-engine/src/mixed_heights.rs`, PrintObject.cpp
   `update_layer_height_profile`): all as thin as `dithering_z_step_size`,
