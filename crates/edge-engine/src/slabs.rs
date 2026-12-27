@@ -1121,8 +1121,9 @@ pub(crate) fn give_ground(
 
 /// The slabs of each region, those of one object (`home`) settled together
 /// over the layers it has. `share` is a region's area on a layer, `outlines`
-/// the plate's. `from_bed` is whether a nozzle the first layer is too thin for
-/// may lay a slab there instead, and `elsewhere` whether an object that is
+/// the plate's. `from_bed` is there where a nozzle the first layer is too thin
+/// for may lay a slab there instead, and has the sizes of those that lay one
+/// under supports; `elsewhere` is whether an object that is
 /// sliced apart from these lays the plate's first layer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn of_plate<'a>(
@@ -1131,7 +1132,7 @@ pub(crate) fn of_plate<'a>(
     heights: &[f64],
     outlines: &[&[ExPolygon]],
     share: &dyn Fn(usize, usize) -> &'a [ExPolygon],
-    from_bed: bool,
+    from_bed: Option<&[f64]>,
     elsewhere: bool,
 ) -> Result<OfPlate, ClipError> {
     let mut out = OfPlate {
@@ -1160,7 +1161,7 @@ pub(crate) fn of_plate<'a>(
     let mut near: Vec<Option<Vec<ExPolygon>>> = vec![None; layings.len()];
     let first = heights.first().copied().unwrap_or(0.0);
     let thin = |laying: &Laying| laying.size > 1 && first < Range::of(laying.nozzle).min - EPSILON;
-    if from_bed && layings.iter().any(thin) {
+    if from_bed.is_some() && layings.iter().any(thin) {
         for object in &homes {
             let (slots, count) = slots_of(*object);
             // No slab is higher than its nozzle is wide.
@@ -1194,10 +1195,20 @@ pub(crate) fn of_plate<'a>(
             beds.fill(None);
         }
     }
+    // Those of supports count as well, so that a part and what holds it up
+    // are laid on the same layers (PrintObject.cpp
+    // `compute_adaptive_merge_groups`, `bed_slab_nozzles`).
+    let held_up = from_bed.unwrap_or_default();
     let from_bed = |nozzle: f64| {
+        let same = |own: f64| (own - nozzle).abs() < EPSILON;
         (beds.iter().zip(layings))
-            .filter(|(_, laying)| (laying.nozzle - nozzle).abs() < EPSILON)
-            .filter_map(|(bed, _)| *bed)
+            .filter(|(_, laying)| same(laying.nozzle))
+            .filter_map(|(bed, laying)| {
+                let under = (held_up.iter().any(|own| same(*own)) && laying.size > 1)
+                    .then(|| bed_slab_top(heights, laying.nozzle, laying.range.max))
+                    .flatten();
+                (*bed).max(under)
+            })
             .max()
     };
     for object in homes {
@@ -1615,7 +1626,16 @@ mod tests {
         let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
         let share = |slot: usize, layer: usize| [coarse, fine][slot][layer].as_slice();
         let heights = vec![0.1; coarse.len()];
-        let plan = of_plate(&layings, &|_| None, &heights, &outlines, &share, may, false).unwrap();
+        let plan = of_plate(
+            &layings,
+            &|_| None,
+            &heights,
+            &outlines,
+            &share,
+            may.then_some(&[]),
+            false,
+        )
+        .unwrap();
         let slabs = (plan.laid[0].iter().flatten())
             .flat_map(|laid| &laid.slabs)
             .map(|slab| (slab.bottom, slab.top))
@@ -1636,6 +1656,49 @@ mod tests {
         assert_eq!(on_the_bed(&coarse, &fine, 1.0, false).0, None);
         let none = vec![Vec::new(); 12];
         assert_eq!(on_the_bed(&coarse, &none, 1.0, true).0, None);
+    }
+
+    /// A part above the bed goes by the slab the same nozzle lays under
+    /// supports: 0.4 mm on the bed and then four layers at a time, where it
+    /// would else count from the second layer.
+    #[test]
+    fn a_part_goes_by_the_slab_under_its_supports() {
+        let layings = [(0.8, 4), (0.2, 1)].map(|(nozzle, size)| Laying {
+            nozzle,
+            range: Range::of(nozzle),
+            size,
+        });
+        let mut coarse = vec![block(0.0, 10.0); 16];
+        coarse[..5].fill(Vec::new());
+        let fine = vec![block(10.0, 20.0); 16];
+        let all: Vec<Vec<ExPolygon>> = (coarse.iter().zip(&fine))
+            .map(|(a, b)| edge_clip::union_ex(&[&a[..], &b[..]].concat()).unwrap())
+            .collect();
+        let outlines: Vec<&[ExPolygon]> = all.iter().map(Vec::as_slice).collect();
+        let share = |slot: usize, layer: usize| [&coarse, &fine][slot][layer].as_slice();
+        let tops = |held_up: Option<&[f64]>| -> Vec<usize> {
+            let heights = [0.1; 16];
+            let plan = of_plate(
+                &layings,
+                &|_| None,
+                &heights,
+                &outlines,
+                &share,
+                held_up,
+                false,
+            )
+            .unwrap();
+            (plan.laid[0].iter().flatten())
+                .flat_map(|laid| &laid.slabs)
+                .filter(|slab| slab.top < 15)
+                .map(|slab| slab.top)
+                .collect()
+        };
+        assert_eq!(bed_slab_top(&[0.1; 16], 0.8, f64::INFINITY), Some(3));
+        assert_eq!(tops(Some(&[])), [8, 12]);
+        assert_eq!(tops(Some(&[0.6])), [8, 12]);
+        assert_eq!(tops(Some(&[0.8])), [7, 11]);
+        assert_eq!(tops(None), [8, 12]);
     }
 
     #[test]
@@ -1672,7 +1735,7 @@ mod tests {
             &[0.1; 12],
             &outlines,
             &share,
-            true,
+            Some(&[]),
             false,
         )
         .unwrap();
@@ -1690,7 +1753,7 @@ mod tests {
             &[0.1; 12],
             &outlines,
             &share,
-            true,
+            Some(&[]),
             false,
         )
         .unwrap();
@@ -1754,7 +1817,7 @@ mod tests {
             &[0.1; 12],
             &outlines,
             &share,
-            true,
+            Some(&[]),
             false,
         )
         .unwrap();

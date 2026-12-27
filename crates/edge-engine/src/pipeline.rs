@@ -3652,13 +3652,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                 }
                 let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+                // The nozzle chosen for the supports, which begin with a
+                // slab too where the first layer is too thin for it.
+                let held_up: Vec<f64> = match crate::nozzle_process::mixed(settings)? {
+                    Some(tools) if support.enabled && support.filament > 0 => {
+                        vec![tools.size_of(support.filament)]
+                    }
+                    _ => Vec::new(),
+                };
                 crate::slabs::of_plate(
                     layings,
                     &|slot| regions.home(keys[slot]),
                     &all,
                     &outlines,
                     &share,
-                    raft.is_none(),
+                    raft.is_none().then_some(&held_up),
                     (first_laid_by.iter()).any(|place| !places.contains(place)),
                 )?
             }
