@@ -2577,6 +2577,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // shared out by itself, from its own outline, cut part by part
         // (`crate::paint::outlines`).
         let mut paint_notes = Vec::new();
+        let mut shared_anew = false;
         // Read whether or not anything is painted: how deep paint goes is a
         // setting a print follows, with paint or without.
         let wall_params = walls.params(layer_height, false)?;
@@ -2901,6 +2902,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             painted_outlines = outlines;
             as_cut.extend(painted.iter().map(|object| object.object));
             let (shares, refitted): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
+            shared_anew |= refitted.contains(&true);
             paint_notes.extend(
                 (painted.iter().zip(refitted))
                     .filter(|(_, refitted)| *refitted)
@@ -3614,6 +3616,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 .map(|anchored| std::mem::replace(&mut shares, anchored)),
             false => None,
         };
+        if let Some(layings) = layings.as_ref().filter(|_| raft.is_none()) {
+            let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+            crate::slabs::give_ground(
+                layings,
+                &|slot| regions.home(keys[slot]),
+                &all,
+                &mut shares,
+                (first_laid_by.iter()).any(|place| !places.contains(place)),
+            )?;
+        }
         let share = |filament: usize, layer: usize| -> &[ExPolygon] {
             match shares.get(filament) {
                 Some(own) => &own[layer],
@@ -6462,6 +6474,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             together,
             laying_remarks,
             beds,
+            shared_anew,
             paint_notes,
             code_notes,
             warnings,
@@ -6533,6 +6546,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         together,
         laying_remarks,
         beds,
+        shared_anew,
         paint_notes,
         mut code_notes,
         mut warnings,
@@ -6928,17 +6942,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     None => layers[at].regions.as_slice(),
                 })
                 .filter(of_it);
-            let mut smallest = f64::INFINITY;
-            for region in kept {
-                let shrunk = edge_clip::offset(
-                    std::slice::from_ref(region),
-                    -scaled(0.2 * line),
-                    edge_clip::Join::MITER,
-                )?;
-                if !shrunk.is_empty() {
-                    smallest = smallest.min(region.contour.signed_area_mm2().abs());
-                }
-            }
+            let smallest = crate::order::smallest_piece(kept, line, shared_anew)?;
             pieces.push((*filament, smallest));
         }
         // By what each prints the walls of; a tool that prints none there
@@ -10952,6 +10956,8 @@ pub(crate) struct ObjectStage {
     pub(crate) laying_remarks: Vec<String>,
     /// What a nozzle the first layer is too thin for lays on the bed.
     pub(crate) beds: crate::bed_slabs::Beds,
+    /// Whether paint too narrow to be laid went to what is beside it.
+    pub(crate) shared_anew: bool,
     pub(crate) paint_notes: Vec<String>,
     pub(crate) code_notes: Vec<String>,
     /// What to look at before printing, with the object in the project
