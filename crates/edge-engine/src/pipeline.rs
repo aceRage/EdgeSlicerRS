@@ -9324,9 +9324,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .is_some_and(|plan| plan.towers.iter().any(|tower| tower.at.is_some()));
     // Printing object by object, what prints on each object's own layers, by
     // the plate's: on one of nothing but supports any that begins it.
-    let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some()
-        && (by_nozzle || with_towers || !kept.is_empty())
-    {
+    let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some() {
         true => {
             let mut on: Vec<Vec<crate::by_object::Turns>> =
                 vec![vec![Default::default(); layers.len()]; middles.len().max(1)];
@@ -10232,7 +10230,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     } else {
         objects.iter().collect()
     };
-    plate_facts.labels = object_labels(&meshes, &instance_labels, &lifts, &settings)?;
+    plate_facts.labels = object_labels(
+        &meshes,
+        &instance_labels,
+        &object_middles,
+        &lifts,
+        &settings,
+    )?;
     plate_facts.brim_flow = brim_flows(&labelled, &own, &settings)?;
     let objects_own = own_values(&labelled, &own);
     plate_facts.outer_first = outer_walls_first(&labelled, &own, &settings)?;
@@ -11198,6 +11202,7 @@ fn plate_facts(
 fn object_labels(
     meshes: &[&Mesh],
     labels: &[crate::InstanceLabel],
+    middles: &[[i64; 2]],
     lifts: &[f64],
     settings: &Settings,
 ) -> Result<Vec<edge_gcode::ObjectLabel>, Failure> {
@@ -11241,6 +11246,10 @@ fn object_labels(
             unique,
             identify: label.identify,
             centre,
+            // Copies in a row tie in the order they are printed in
+            // (`chain_print_object_instances`), and a unit more or less, as
+            // the corners round, turns the row round.
+            shift: middles.get(at).map(|&[x, y]| Point2 { x, y }),
             hull: edge_gcode::label_outline(corners, tolerance),
             bounds: mesh.bounds().map_or([0.0; 6], |(lo, hi)| {
                 let mut bounds = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]].map(f64::from);
@@ -13592,6 +13601,36 @@ mod tests {
     use edge_geom::Polygon;
 
     use super::*;
+
+    /// The corners round to single precision, half a unit or more off the
+    /// place the project gives, and copies in a row are put in order by it.
+    /// The label's own centre stays the middle of its box.
+    #[test]
+    fn a_label_says_where_the_project_has_its_copy() {
+        let mesh = Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
+            [193.0, 127.5, 0.0],
+            [210.0, 144.5, 5.0],
+        ));
+        let label = crate::InstanceLabel {
+            object: 0,
+            copy: 0,
+            name: "hour".into(),
+            identify: 1,
+        };
+        let settings = Settings::default();
+        let told = |middles: &[[i64; 2]]| {
+            let labels = std::slice::from_ref(&label);
+            let labels = object_labels(&[&mesh], labels, middles, &[0.0], &settings).unwrap();
+            (labels[0].centre, labels[0].shift)
+        };
+        let place = Point2 {
+            x: 203_000_001,
+            y: 135_999_999,
+        };
+        assert_eq!(told(&[[place.x, place.y]]), ([201.5, 136.0], Some(place)));
+        // A bare model has none.
+        assert_eq!(told(&[]), ([201.5, 136.0], None));
+    }
 
     /// An automatic brim goes by what each object is made of where it
     /// stands on the bed, not by the first filament.

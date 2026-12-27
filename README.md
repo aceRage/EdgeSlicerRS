@@ -3453,7 +3453,9 @@ copies on a layer come in the reference's order (2026-11-16,
 `chain_points.rs`): their middles chained as ShortestPath.cpp
 `chain_print_object_instances` chains them, its k-d tree and heap ported
 for the ties and, with no prime tower, for which end the chain starts
-from. And the copies a tool prints on a layer with a prime tower are
+from. The middles are the project's to the unit (since 2026-12-27; those of
+the boxes, a unit or so off for a turned object, now and then turned the
+order round). And the copies a tool prints on a layer with a prime tower are
 chained from the tower, as the reference does since
 aceRage/EdgeSlicer#1041 (GCode.cpp `process_layer`, `wt_pos` scaled and
 with the plate's origin; before it, the chain started from the first
@@ -4439,7 +4441,8 @@ The filaments of a copy's layers go in the order the reference works out for
 that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
 first copy begins with the one whose smallest piece of that copy is largest,
 each after it with the one in hand, and above the first layer they go in the
-order that costs least. Not as there where the first copy ends in the other
+order that costs least, whatever the other objects have on the plate's layers
+(without a prime tower for each copy only since 2026-12-27). Not as there where the first copy ends in the other
 of two filaments than planned, or stands on a raft whose filament is open: the
 reference then changes once for nothing (2026-12-26).
 A skirt round everything goes with the first copy, one round each copy

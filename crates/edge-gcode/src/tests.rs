@@ -7189,6 +7189,7 @@ fn copy_at(name: &str, object: usize, identify: u32, x: f64) -> ObjectLabel {
         unique: object,
         identify,
         centre: [x + 5.0, 5.0],
+        shift: None,
         hull: [(x, 0.0), (x + 10.0, 0.0), (x + 10.0, 10.0), (x, 10.0)]
             .map(|(x, y)| Point2::from_mm(x, y))
             .to_vec(),
