@@ -20,20 +20,114 @@ const bambuState = {
   task: null,
   // Device was looked at once with this printer: it was connected then.
   dialled: new Set(),
+  // The account: its list refreshed once this run by itself, the wait for
+  // the sign-in window, the account's printer the add dialog is for.
+  accountRefreshed: false,
+  accountTimer: null,
+  addingAccount: null,
 };
+
+// A printer as the lists name it: its name and model.
+const bambuPrinterLabel = (p) => (p.model_name ? `${p.name} (${p.model_name.replace('Bambu Lab ', '')})` : p.name);
 
 // The printer's colour "RRGGBBAA" as CSS.
 const trayColour = (colour) => (colour && colour.length >= 6 ? `#${colour.slice(0, 6)}` : '');
 
-function bambuOptions(select, printers, selected) {
-  const list = printers || [];
-  fill(select, list.map((p) => p.dev_id), selected || '', list.map((p) => (p.model_name ? `${p.name} (${p.model_name.replace('Bambu Lab ', '')})` : p.name)));
+// A printer list (Device's and "Send print job to"'s): the printers added,
+// then the account's not added yet under "Bambu Lab", by name, as the
+// reference's one machine list (`SelectMachinePopup`, Device's and the send
+// dialog's alike) lists "My Device" (`update_user_devices`). The cloud
+// gives no address: an account's printer is a choice `@<serial>` that asks
+// for it first (`pickBambuAccountPrinter`), after which it is a printer
+// added like any other (ULTRANET_BRIDGE.md section 16.5).
+function drawBambuPrinterChoices(select, printers, accountPrinters, selected) {
+  const added = (printers || []).map((p) => new Option(bambuPrinterLabel(p), p.dev_id));
+  if (!added.length) added.push(new Option(t('No available printers'), ''));
+  const mine = (accountPrinters || []).filter((p) => !p.added)
+    .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    .map((p) => new Option(`${bambuPrinterLabel(p)}: ${t('Connect the printer using IP and access code')}`, `@${p.dev_id}`));
+  select.replaceChildren(...added, ...(mine.length ? [el('optgroup', { label: t('Bambu Lab') }, ...mine)] : []));
+  select.disabled = !(printers || []).length && !mine.length;
+  // A selection no longer there (the printer removed): the first added, as
+  // a list without a selection shows it.
+  select.value = (printers || []).some((p) => p.dev_id === selected) ? selected : added[0].value;
+  return mine.length;
+}
+
+// One of the account's chosen in such a list: the choice put back to
+// `selected`, and "Connect the printer using IP and access code" opened with
+// its serial, name and model filled in, the code left to the account's.
+// Nothing is sent to it. null where the choice is not one of the account's;
+// otherwise the serial if it was added, or ''.
+async function pickBambuAccountPrinter(select, accountPrinters, selected) {
+  const value = select.value;
+  if (!value.startsWith('@')) return null;
+  const account = (accountPrinters || []).find((p) => `@${p.dev_id}` === value);
+  select.value = selected || '';
+  if (!account) return '';
+  await openBambuAdd(account);
+  return (await bambuPrinters()).printers.some((p) => p.dev_id === account.dev_id) ? account.dev_id : '';
 }
 
 async function bambuPrinters() {
   bambuState.printers = await call('bambu_printers', {});
   return bambuState.printers;
 }
+
+// ---- The Bambu Lab account (MainFrame.cpp's Account menu, WebUserLoginDialog.cpp) ----
+
+// "Bambu Lab: <name>" or "Bambu Lab: signed out", its buttons, what the
+// session says, and the account's printers (never a code: the session
+// keeps them).
+function drawBambuAccount(printers) {
+  const account = printers && printers.account;
+  const box = $('bambu-account');
+  box.hidden = !account || (!account.offered && !account.signed_in);
+  if (box.hidden) return;
+  const busy = account.phase !== 'idle';
+  $('bambu-account-who').textContent = `${t('Bambu Lab')}: ${account.signed_in ? account.name || '' : t('signed out')}`;
+  $('bambu-sign-in').hidden = account.signed_in;
+  $('bambu-sign-in').disabled = busy || !account.can_sign_in || !account.offered;
+  $('bambu-sign-out').hidden = !account.signed_in;
+  $('bambu-account-refresh').hidden = !account.signed_in;
+  $('bambu-account-refresh').disabled = busy;
+  const said = account.said || (account.phase === 'working' ? t('connecting...') : '');
+  $('bambu-account-said').hidden = !said;
+  $('bambu-account-said').textContent = said;
+  $('bambu-account-said').className = account.said ? 'error' : 'quiet';
+  const list = $('bambu-account-printers');
+  const mine = printers.account_printers || [];
+  list.hidden = !mine.length;
+  list.replaceChildren(...mine.map((p) => el('li', {},
+    el('span', { className: 'name', textContent: bambuPrinterLabel(p) }),
+    el('span', { className: `quiet${p.online ? ' online' : ''}`, textContent: t(p.online ? 'Online' : 'Offline') }),
+    el('span', { className: 'tag', textContent: t('Bambu Lab'), title: t('Sign in to your Bambu Lab account to see your cloud printers') }),
+    p.added ? el('span', { className: 'quiet', textContent: p.dev_id })
+      : el('button', { type: 'button', textContent: t('Add'), onclick: () => attempt(() => openBambuAdd(p)) }))));
+  // While the sign-in window is open or the bridge is asked: looked at again.
+  clearTimeout(bambuState.accountTimer);
+  if (busy) {
+    bambuState.accountTimer = setTimeout(() => attempt(async () => {
+      const next = await bambuPrinters();
+      drawBambuAccount(next);
+      if (next.account && next.account.phase === 'idle') await showBambuDevice();
+    }), 1000);
+  }
+}
+
+$('bambu-sign-in').addEventListener('click', () => attempt(async () => {
+  await call('bambu_account_sign_in', {});
+  drawBambuAccount(await bambuPrinters());
+}));
+$('bambu-sign-out').addEventListener('click', () => attempt(async () => {
+  await call('bambu_account_sign_out', {});
+  await showBambuDevice();
+}));
+$('bambu-account-refresh').addEventListener('click', () => attempt(async () => {
+  $('bambu-account-refresh').disabled = true;
+  await call('bambu_account_refresh', {});
+  await showBambuDevice();
+}));
 
 // What the bridge's state says, when it says anything; and "Retry" where
 // it gave up or was refused.
@@ -67,13 +161,25 @@ async function showBambuDevice() {
     say(error.message, true);
     return;
   }
-  bambuOptions($('bambu-printer'), printers.printers, printers.selected);
+  const offered = drawBambuPrinterChoices($('bambu-printer'), printers.printers, printers.account_printers, printers.selected);
   const none = !printers.printers.length;
-  $('bambu-none').hidden = !none;
+  $('bambu-none').hidden = !none || offered > 0;
   $('bambu-remove').disabled = none;
   $('bambu-connect').disabled = none;
   bambuBridgeNote(printers.bridge);
   bambuSecretsNote(printers);
+  drawBambuAccount(printers);
+  // The account's list refreshed once a run, by itself only where the store
+  // is at hand (reading it may make the system ask the person).
+  if (printers.account && printers.account.signed_in && printers.secrets.at_hand && printers.bridge.state !== 'absent'
+      && !bambuState.accountRefreshed && state.tab === 'device') {
+    bambuState.accountRefreshed = true;
+    // Shown again as a whole: the printer list names the account's as well.
+    attempt(async () => {
+      await call('bambu_account_refresh', {});
+      await showBambuDevice();
+    });
+  }
   if (none || state.tab !== 'device') return;
   // Looked at: the printer is dialled, once, as the reference dials the
   // printer it selects. A bridge that is absent is not started. Only where
@@ -128,6 +234,14 @@ function drawBambu(s) {
 }
 
 $('bambu-printer').addEventListener('change', () => attempt(async () => {
+  const known = bambuState.printers || {};
+  const picked = await pickBambuAccountPrinter($('bambu-printer'), known.account_printers, known.selected);
+  if (picked !== null) {
+    // Added (and selected, and dialled by the dialog), or not: shown again.
+    await showBambuDevice();
+    if (picked && typeof watchDevice === 'function') watchDevice(true);
+    return;
+  }
   await call('bambu_select', { dev_id: $('bambu-printer').value });
   bambuState.dialled.delete($('bambu-printer').value);
   await showBambuDevice();
@@ -156,15 +270,29 @@ function bambuAddReady() {
   const ip = $('bambu-ip').value.trim();
   const code = $('bambu-code').value;
   const ipOk = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip) && ip.split('.').every((n) => Number(n) <= 255);
+  // A printer of the account may be added with its address alone: the
+  // session has the code the account gave.
+  const account = bambuState.addingAccount;
+  const accountCode = account && account.has_access_code && code === '' && $('bambu-sn').value.trim().toUpperCase() === account.dev_id;
   // `on_text`: an IP, eight letters or digits, fifteen characters of serial, a name.
-  $('bambu-add-ok').disabled = !(ipOk && /^[A-Za-z0-9]{8}$/.test(code) && $('bambu-sn').value.trim().length === 15 && $('bambu-name').value.trim());
+  $('bambu-add-ok').disabled = !(ipOk && (accountCode || /^[A-Za-z0-9]{8}$/.test(code)) && $('bambu-sn').value.trim().length === 15 && $('bambu-name').value.trim());
 }
 for (const id of ['bambu-ip', 'bambu-code', 'bambu-sn', 'bambu-name']) $(id).addEventListener('input', bambuAddReady);
 
-async function openBambuAdd() {
+// `account`: a printer of the account, whose serial, name and model are
+// filled in (the cloud gives no address, DeviceManager.cpp l.8695).
+async function openBambuAdd(account) {
   const printers = await bambuPrinters();
-  fill($('bambu-model'), printers.models.map((m) => m.id), (printers.models.find((m) => m.id === 'C12') || printers.models[0] || {}).id || '', printers.models.map((m) => m.name));
+  bambuState.addingAccount = account && account.dev_id ? account : null;
+  const known = bambuState.addingAccount && printers.models.some((m) => m.id === account.model) ? account.model : null;
+  fill($('bambu-model'), printers.models.map((m) => m.id), known || (printers.models.find((m) => m.id === 'C12') || printers.models[0] || {}).id || '', printers.models.map((m) => m.name));
   for (const id of ['bambu-ip', 'bambu-code', 'bambu-sn', 'bambu-name']) $(id).value = '';
+  if (bambuState.addingAccount) {
+    $('bambu-sn').value = account.dev_id;
+    $('bambu-name').value = account.name || '';
+  }
+  // Left empty, the code is the one the account gave (`bambuAddReady`).
+  $('bambu-code').placeholder = bambuState.addingAccount && account.has_access_code ? t('From your Bambu Lab account') : '';
   $('bambu-add-result').hidden = true;
   bambuAddReady();
   const dialog = $('bambu-add-dialog');
@@ -174,6 +302,7 @@ async function openBambuAdd() {
   await done;
   // The code is taken out of the page as soon as the dialog closes.
   $('bambu-code').value = '';
+  bambuState.addingAccount = null;
 }
 
 $('bambu-add-form').addEventListener('submit', async (event) => {
@@ -251,12 +380,15 @@ async function openBambuSend() {
 }
 
 // The dialog asked again: as the reference's timer does while it is open.
-async function refreshBambuSend(connect = false) {
+// `devId`: the printer to show, where it is not the one chosen yet (an
+// account's printer just added).
+async function refreshBambuSend(connect = false, devId = null) {
   clearTimeout(bambuState.sendTimer);
   const dialog = $('bambu-send-dialog');
   if (!dialog.open || bambuState.task) return;
   const args = { project: activeId(), connect };
-  if ($('bambu-send-printer').value) args.dev_id = $('bambu-send-printer').value;
+  const chosen = devId || $('bambu-send-printer').value;
+  if (chosen && !chosen.startsWith('@')) args.dev_id = chosen;
   if (bambuState.dialog) {
     args.use_ams = $('bambu-opt-ams').checked;
     args.timelapse = $('bambu-opt-timelapse').checked;
@@ -273,10 +405,9 @@ async function refreshBambuSend(connect = false) {
   if (!dialog.open || bambuState.task) return;
   const first = !bambuState.dialog;
   bambuState.dialog = answer;
-  bambuOptions($('bambu-send-printer'), answer.printers, answer.printer);
-  if (!answer.printers || !answer.printers.length) $('bambu-send-printer').replaceChildren(el('option', { value: '', textContent: t('No available printers') }));
+  drawBambuPrinterChoices($('bambu-send-printer'), answer.printers, answer.account_printers, answer.printer);
   $('bambu-send-bed').textContent = answer.bed ? `${t('Plate')}: ${t(answer.bed)}` : '';
-  $('bambu-send-code').hidden = !answer.refused;
+  bambuCodeButton(answer.refused, false);
   if (answer.options) {
     const o = answer.options;
     if (first) {
@@ -293,6 +424,14 @@ async function refreshBambuSend(connect = false) {
   $('bambu-send-status').className = status.warning ? 'warn' : 'quiet';
   $('bambu-send-go').disabled = !status.can_send;
   bambuState.sendTimer = setTimeout(() => refreshBambuSend(false), 2000);
+}
+
+// "Re-enter" the access code: said refused only when it was (the access-code
+// check's FTP 530, or the printer's own refusal); otherwise only offered.
+function bambuCodeButton(refused, offered) {
+  const button = $('bambu-send-code');
+  button.hidden = !refused && !offered;
+  button.textContent = refused ? t('The printer refused the access code. Re-enter it') : t('Input access code');
 }
 
 function drawBambuFilaments(answer) {
@@ -318,6 +457,12 @@ function drawBambuFilaments(answer) {
 
 $('bambu-send-printer').addEventListener('change', () => attempt(async () => {
   bambuState.picked = null;
+  const dialog = bambuState.dialog || {};
+  const picked = await pickBambuAccountPrinter($('bambu-send-printer'), dialog.account_printers, dialog.printer);
+  if (picked !== null) {
+    await refreshBambuSend(false, picked || null);
+    return;
+  }
   await call('bambu_select', { dev_id: $('bambu-send-printer').value });
   await refreshBambuSend(true);
 }));
@@ -355,21 +500,27 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
     },
   };
   if (bambuState.picked) args.mapping = bambuState.picked;
+  if (!args.dev_id || args.dev_id.startsWith('@')) return;
   args.pictures = await window.slicedPictures(project, false).catch(() => ({}));
   args.crossing = bambuState.crossing;
+  // The session sends nothing without one question answered (`send_ask`):
+  // the reference's warning when it has lines, otherwise "Print this plate
+  // on <name> (<address>)?". Asked until the session starts the send; a
+  // warning that appears after the plain question is asked as well.
   let answer = await callOut('bambu_send', args);
-  if (!answer) return;
-  if (answer.confirm) {
+  while (answer && answer.confirm) {
     const text = answer.confirm.lines.join('\n');
-    if (answer.confirm.blocking) {
+    if (answer.confirm.blocking || !answer.confirm.answer) {
       await inform(answer.confirm.title, text);
       return;
     }
-    if (!await confirmBox(answer.confirm.title, text, t('Confirm'), t('Cancel'))) return;
-    args.confirmed = true;
+    if (!await confirmBox(answer.confirm.title, text, answer.confirm.ok || t('Confirm'), t('Cancel'))) return;
+    const asked = answer.confirm.answer;
+    args.confirmed = asked;
     answer = await callOut('bambu_send', args);
-    if (!answer) return;
+    if (answer && answer.confirm && answer.confirm.answer === asked) return;
   }
+  if (!answer || answer.task === undefined) return;
   clearTimeout(bambuState.sendTimer);
   bambuState.task = { id: answer.task, done: false };
   $('bambu-send-go').disabled = true;
@@ -393,7 +544,7 @@ async function followBambuSend() {
   $('bambu-send-cancel').textContent = t('Close');
   if (!p.ok) {
     $('bambu-send-detail').textContent = p.detail || '';
-    $('bambu-send-code').hidden = !p.refused;
+    bambuCodeButton(p.refused, p.ask_code);
     bambuState.task = null;
     $('bambu-send-go').disabled = false;
     return;

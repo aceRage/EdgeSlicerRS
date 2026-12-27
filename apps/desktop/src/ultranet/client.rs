@@ -39,6 +39,15 @@ pub const NEEDED: [&str; 6] = [
     "cancel_job",
 ];
 
+/// The methods of the account (ULTRANET_BRIDGE.md section 16, minor 1)
+/// "Log in to Bambu Account..." needs.
+pub const ACCOUNT: [&str; 4] = [
+    "account_sign_in",
+    "account_restore",
+    "account_sign_out",
+    "account_printers",
+];
+
 /// The methods of the proposed later minor (ULTRANET_BRIDGE.md section
 /// 15) each part of the Bambu Device page needs; a bridge of protocol 1.0
 /// offers none of them, and the part says so.
@@ -69,6 +78,9 @@ pub struct Timeouts {
     pub started: Duration,
     /// Between starts of a bridge that died.
     pub restart: Duration,
+    /// An `account_*` request, which calls the cloud (section 16.3: the
+    /// bridge answers within 150 s).
+    pub account: Duration,
 }
 
 impl Default for Timeouts {
@@ -79,6 +91,7 @@ impl Default for Timeouts {
             connect: Duration::from_secs(20),
             started: Duration::from_secs(25),
             restart: Duration::from_secs(5),
+            account: Duration::from_secs(160),
         }
     }
 }
@@ -139,6 +152,38 @@ impl Default for Remote {
     }
 }
 
+/// Why a job's upload failed, as the bridge proves it (`job_done`'s
+/// `failure`, ULTRANET_BRIDGE.md section 17). None of these when the
+/// bridge does not say (an older bridge, or a cause it cannot prove).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The printer refused the access code (FTP 530).
+    AccessCode,
+    /// No connection to the printer could be made.
+    Unreachable,
+    /// Connected and logged in, but the file did not get there whole.
+    Upload,
+}
+
+impl Failure {
+    /// The field's value; anything else is not known here, and ignored.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "access_code" => Some(Failure::AccessCode),
+            "unreachable" => Some(Failure::Unreachable),
+            "upload" => Some(Failure::Upload),
+            _ => None,
+        }
+    }
+}
+
+/// How a job ended: `job_done`'s `ret`, and its `failure` when named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub ret: i64,
+    pub failure: Option<Failure>,
+}
+
 /// What the bridge said of one of its jobs.
 #[derive(Clone, Debug, Default)]
 pub struct JobState {
@@ -146,6 +191,8 @@ pub struct JobState {
     pub statuses: Vec<(i64, i64, String)>,
     /// `job_done`'s `ret`.
     pub done: Option<i64>,
+    /// `job_done`'s `failure` (section 17), when the bridge named one.
+    pub failure: Option<Failure>,
     /// Why it ended without `job_done` (the bridge died).
     pub lost: Option<String>,
 }
@@ -159,6 +206,8 @@ struct Shared {
     frames: Mutex<HashMap<String, (u64, String)>>,
     jobs: Mutex<HashMap<u64, JobState>>,
     codes: Mutex<Vec<String>>,
+    /// `account_expired` came (section 16.2), not yet seen by the session.
+    expired: AtomicBool,
     /// Woken on every event.
     changed: Condvar,
     changed_lock: Mutex<u64>,
@@ -242,6 +291,12 @@ impl Conn {
     }
 
     fn ask(&self, method: &str, params: Value, timeout: Duration) -> Answer {
+        self.ask_counted(method, params, timeout, true)
+    }
+
+    /// `late`: whether a time-out counts towards the bridge taken for
+    /// dead (not for the account's long calls, section 16.3).
+    fn ask_counted(&self, method: &str, params: Value, timeout: Duration, late: bool) -> Answer {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(STOPPED.into());
         }
@@ -262,7 +317,7 @@ impl Conn {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 lock(&self.pending).remove(&id);
                 // Twice in a row: the bridge is taken for dead (section 3).
-                if self.late.fetch_add(1, Ordering::SeqCst) >= 1 {
+                if late && self.late.fetch_add(1, Ordering::SeqCst) >= 1 {
                     self.kill();
                 }
                 Err("The UltraNet bridge did not answer in time.".into())
@@ -591,6 +646,30 @@ impl Client {
         answer.map_err(|error| self.shared.scrub(&error))
     }
 
+    /// An `account_*` request (section 16.3): the long wait, and when it
+    /// is not answered in time `account_sign_out`, so the bridge keeps no
+    /// session this app does not know of.
+    pub fn ask_account(&self, method: &str, params: Value) -> Result<Value, String> {
+        let conn = self.conn()?;
+        let answer = conn.ask_counted(method, params, self.timeouts.account, false);
+        if answer.is_err() && conn.alive.load(Ordering::SeqCst) {
+            conn.tell("account_sign_out", json!({}));
+        }
+        self.check_alive();
+        answer.map_err(|error| self.shared.scrub(&error))
+    }
+
+    /// Whether `account_expired` came since this was last asked.
+    pub fn take_expired(&self) -> bool {
+        self.shared.expired.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether a bridge is running now (nothing is started to find out).
+    pub fn running(&self) -> bool {
+        self.check_alive();
+        lock(&self.conn).is_some()
+    }
+
     /// Stops the bridge (`bye`).
     pub fn shutdown(&self) {
         if let Some(conn) = lock(&self.conn).take() {
@@ -703,14 +782,14 @@ impl Client {
     }
 
     /// Waits for a job to end, telling `progress` of each status; ends
-    /// with `job_done`'s `ret`, or why there was none. `cancelled` is
+    /// with `job_done`'s `ret` and `failure`, or why there was none. `cancelled` is
     /// asked as it goes and, once true, cancels the job.
     pub fn wait_job(
         &self,
         job: u64,
         mut progress: impl FnMut(i64, i64, &str),
         cancelled: impl Fn() -> bool,
-    ) -> Result<i64, String> {
+    ) -> Result<Ended, String> {
         let mut seen = 0;
         let mut told_cancel = false;
         loop {
@@ -721,7 +800,10 @@ impl Client {
             seen = state.statuses.len();
             if let Some(ret) = state.done {
                 lock(&self.shared.jobs).remove(&job);
-                return Ok(ret);
+                return Ok(Ended {
+                    ret,
+                    failure: state.failure,
+                });
             }
             if let Some(why) = state.lost {
                 lock(&self.shared.jobs).remove(&job);
@@ -932,6 +1014,8 @@ fn event(message: &Value, conn: &Arc<Conn>, shared: &Arc<Shared>, started: Durat
                     .insert(dev_id, (p["seq"].as_u64().unwrap_or(0), jpeg.to_owned()));
             }
         }
+        // Section 16: the bridge ended the account's session.
+        Some("account_expired") => shared.expired.store(true, Ordering::SeqCst),
         Some("job_status") => {
             let Some(job) = p["job"].as_u64() else { return };
             lock(&shared.jobs).entry(job).or_default().statuses.push((
@@ -942,7 +1026,10 @@ fn event(message: &Value, conn: &Arc<Conn>, shared: &Arc<Shared>, started: Durat
         }
         Some("job_done") => {
             let Some(job) = p["job"].as_u64() else { return };
-            lock(&shared.jobs).entry(job).or_default().done = Some(p["ret"].as_i64().unwrap_or(-1));
+            let mut jobs = lock(&shared.jobs);
+            let state = jobs.entry(job).or_default();
+            state.failure = p["failure"].as_str().and_then(Failure::from_name);
+            state.done = Some(p["ret"].as_i64().unwrap_or(-1));
         }
         Some("job_wait") => {
             // PrintJob.cpp `wait_fn`: true once the printer reports the
