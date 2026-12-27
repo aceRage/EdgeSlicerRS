@@ -1497,8 +1497,8 @@ Working:
   that as a share of the lines at `layer_height`: 0.47 mm for 0.5 where
   0.27 mm layers lie in an object of 0.16 mm ones, on purpose not here. On
   89 U1 plates of one nozzle size (45 with trees that stand on the part or
-  the bed, 44 found before) supports were 0.45 and 0.76 % off the
-  reference's by kind and layer and are 0.09 and 0.42 %; with that share and
+  the bed, 44 found before) supports were 0.42 and 0.76 % off the
+  reference's by kind and layer and are 0.08 and 0.42 %; with that share and
   the reference's rounding of the gap below copied in a trial all but the
   four on a raft and one more are its own to 0.05 %. The lines of normal
   supports and organic trees go by `layer_height`, as there.
