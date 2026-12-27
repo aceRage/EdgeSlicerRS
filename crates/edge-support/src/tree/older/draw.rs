@@ -288,7 +288,11 @@ impl Layer<'_> {
                 under.extend(offset(one, scaled(NEIGHBOUR_GAP), Join::Square)?);
             }
         }
-        for layer in self.layer.saturating_sub(self.job.gap_below)..self.layer {
+        let gap = self.job.gap_below as f64 * self.rules.layer_height;
+        let (mut layer, mut depth) = (self.layer, 0.0);
+        while layer > 0 && depth < gap - EPSILON {
+            layer -= 1;
+            depth += self.rules.heights[layer];
             under.extend(offset(
                 self.slices[layer],
                 scaled(NEIGHBOUR_GAP),

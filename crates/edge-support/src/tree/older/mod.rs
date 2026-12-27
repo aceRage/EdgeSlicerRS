@@ -474,8 +474,18 @@ fn toolpaths(
     }
     let count = job.slices.len();
     // The part's layer a roof is under, and the one a floor is on.
-    let over = (whole + 1 + gap_layers(job)).min(count - 1);
-    let under = whole.saturating_sub(1 + job.gap_below);
+    let (mut over, mut depth) = (whole + 1, 0.0);
+    while over < count - 1 && depth < settings.top_z_distance - 1e-4 {
+        depth += job.thickness_of(over);
+        over += 1;
+    }
+    let over = over.min(count - 1);
+    let gap = job.gap_below as f64 * job.layer_height;
+    let (mut under, mut depth) = (whole.saturating_sub(1), 0.0);
+    while under > 0 && depth < gap - 1e-4 {
+        depth += job.thickness_of(under);
+        under -= 1;
+    }
     let mut ironed = Vec::new();
     let (mut roofs, mut lowest) = (drawn.roofs.clone(), drawn.lowest_roofs.clone());
     if settings.interlock.is_some() {

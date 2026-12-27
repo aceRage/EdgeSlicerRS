@@ -1478,6 +1478,15 @@ Working:
   is, not by the plate's `layer_height`, as the reference does (since
   2026-12-26: a height range of 0.28 mm layers had 44 % more tree support
   than there, one of 0.12 mm a third less).
+  The air over and under a normal, slim, strong or hybrid support is
+  measured by the thickness of the layers there too (`edge-support`'s `air`,
+  SupportMaterial.cpp `sync_gap_with_object_layer`): the distance asked for,
+  in whole layers of the object's `layer_height` as there, and then the
+  part's layers that come nearest to that height. Until 2026-12-27 it was
+  as many layers everywhere, so that a dense layer lay one or two layers off
+  on an object with a height profile. Dense layers are counted in layers, as
+  there. Organic trees count the gaps in layers of `layer_height` on height
+  ranges, as the reference does; the slice says so.
   So does what is measured in lines, as the shells under and over a slope,
   the reach of top and bottom surfaces and internal bridges
   (`LayerRegion::flow`; since 2026-12-26: under a height range of 0.12 mm
@@ -4127,7 +4136,10 @@ two sizes, and so does this. Supports and rafts on such a plate
 `slabs.rs`; SupportMergePlan.cpp) are laid by the object's own nozzle, or by
 the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
-dense layers of normal and organic supports too. What hangs over, and how
+dense layers of normal and organic supports too. Where such a nozzle begins
+the supports with a slab on the bed, what it prints of the part higher up is
+laid on the layers that follow from it too (2026-12-27; before, it came round
+twice as often on some plates). What hangs over, and how
 near an organic branch comes to what it holds up (half the part's widest
 outer wall), goes by the walls the object's own nozzles lay, not by the
 first nozzle's (TreeSupportCommon.hpp). A line too thin for it (the

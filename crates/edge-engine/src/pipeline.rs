@@ -3652,13 +3652,21 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                 }
                 let all: Vec<f64> = (0..layers.len()).map(|at| heights.height_of(at)).collect();
+                // The nozzle chosen for the supports, which begin with a
+                // slab too where the first layer is too thin for it.
+                let held_up: Vec<f64> = match crate::nozzle_process::mixed(settings)? {
+                    Some(tools) if support.enabled && support.filament > 0 => {
+                        vec![tools.size_of(support.filament)]
+                    }
+                    _ => Vec::new(),
+                };
                 crate::slabs::of_plate(
                     layings,
                     &|slot| regions.home(keys[slot]),
                     &all,
                     &outlines,
                     &share,
-                    raft.is_none(),
+                    raft.is_none().then_some(&held_up),
                     (first_laid_by.iter()).any(|place| !places.contains(place)),
                 )?
             }
@@ -4392,15 +4400,17 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 })
             })
             .collect();
-        // Supports are laid out for layers of one height: on an object of
-        // layers of varying heights the gaps above and below them are
-        // counted in layers of its layer height.
+        // Organic trees are laid out for layers of one height, in the
+        // reference too, which refuses them on a height profile but not on
+        // height ranges: the gaps above and below them are counted in
+        // layers of the object's layer height.
         let varying =
             (1..layers.len()).any(|index| (heights.height_of(index) - layer_height).abs() > 1e-9);
-        if own_layers.is_some() && support.enabled && varying {
+        let organic = support.style == edge_support::Style::Tree;
+        if own_layers.is_some() && support.enabled && organic && varying {
             quality_notes.push(
                 "enable_support: on an object of varying layer heights, the gaps above and below \
-                 supports are counted in layers of its layer_height"
+                 organic trees are counted in layers of its layer_height, as in the reference"
                     .to_owned(),
             );
         }

@@ -621,7 +621,7 @@ impl Fold<'_> {
             .cloned()
             .collect();
         let slices = &self.job.slices[self.job.ground()..];
-        for under in &slices[low.saturating_sub(self.job.gap_below)..low] {
+        for under in &slices[low.saturating_sub(self.job.air.below(low + self.job.ground()))..low] {
             near.extend(edge_clip::offset(
                 under,
                 scaled(NEIGHBOUR_GAP),
@@ -635,7 +635,7 @@ impl Fold<'_> {
     /// for it is not to be lifted there.
     fn gap_over(&self, top: usize) -> Result<Vec<ExPolygon>, SupportError> {
         let mut zone = Vec::new();
-        for layer in top + 1..=top + self.job.gap_above {
+        for layer in top + 1..=top + self.job.air.above(top + self.job.ground()) {
             zone.extend(self.near.get(layer).into_iter().flatten().cloned());
             if let Some(slabs) = self.nozzles.slabs.get(layer).filter(|own| !own.is_empty()) {
                 zone.extend(edge_clip::offset(

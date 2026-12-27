@@ -28,6 +28,7 @@
 //!
 //! Not done: bridges left unsupported.
 
+mod air;
 mod along;
 mod anchors;
 mod beside;
@@ -50,6 +51,7 @@ mod tree;
 
 use std::sync::Arc;
 
+use air::Air;
 use edge_clip::{ClipError, Join};
 use edge_extrusion::{ExtrusionPath, Flow, FlowError, Role};
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
@@ -972,9 +974,12 @@ pub(crate) struct Job<'a> {
     pub layer_height: f64,
     pub settings: &'a SupportSettings,
     /// Layers of air left above a support and below one that stands on
-    /// the part: `top_z_distance` and `bottom_z_distance` in whole layers.
+    /// the part: `top_z_distance` and `bottom_z_distance` in whole layers
+    /// of `layer_height`, as organic trees count them everywhere.
     pub gap_above: usize,
     pub gap_below: usize,
+    /// The same at each layer, by how thick the layers there are.
+    pub air: Air,
     /// The bed's outline, the part's middle at the origin, when known.
     pub bed: Option<ExPolygon>,
     /// Where supports are asked for and kept off.
@@ -998,14 +1003,45 @@ impl Job<'_> {
         widest.map_or_else(|| self.wall_width(), Ok)
     }
 
-    /// Layers of air between a support's top and what it holds up: those of
-    /// `gap_above`, and one where a distance is asked for that is less than
+    /// Layers of air between a support's top and `layer`, which it holds up:
+    /// as many as come nearest to the distance, and one where a distance is asked for that is less than
     /// half a layer (SupportMaterial.cpp `sync_gap_with_object_layer`), so
     /// that nothing is welded on. With no distance asked for there is none;
     /// the reference leaves a layer there too unless the top is dense.
-    pub fn air_above(&self) -> usize {
-        let least = usize::from(self.settings.top_z_distance > 0.0);
-        self.gap_above.max(least)
+    pub fn air_under(&self, layer: usize) -> usize {
+        self.air.under(layer).max(self.least_air())
+    }
+
+    fn least_air(&self) -> usize {
+        usize::from(self.settings.top_z_distance > 0.0)
+    }
+
+    /// The layer that a support ending with layer `index` holds up.
+    pub fn held_over(&self, index: usize) -> usize {
+        index + 1 + self.air.above(index).max(self.least_air())
+    }
+
+    /// The layers of air at each layer: `gap_above` and `gap_below` of them
+    /// where the part's layers are alike, else the nearest to as much
+    /// height. (The gap itself is in whole layers of `layer_height` first,
+    /// as in Slicing.cpp `create_from_config`.)
+    fn count_air(&mut self) {
+        let count = self.slices.len();
+        let own = &self.annotations.heights;
+        let varying = (own.iter().skip(1)).any(|own| (own - self.layer_height).abs() > 1e-9);
+        // Organic trees count in layers of `layer_height` throughout.
+        self.air = if varying && self.settings.style != Style::Tree {
+            let heights: Vec<f64> = (0..count)
+                .map(|index| match index < self.ground() {
+                    true => self.layer_height,
+                    false => self.thickness_of(index),
+                })
+                .collect();
+            let high = |layers: usize| layers as f64 * self.layer_height;
+            Air::of(&heights, high(self.gap_above), high(self.gap_below))
+        } else {
+            Air::even(count, self.gap_above, self.gap_below)
+        };
     }
 
     pub fn height_of(&self, index: usize) -> f64 {
@@ -1076,7 +1112,8 @@ impl<'a> Trimming<'a> {
     /// For supports on the first `count` layers. The supports of `tails`,
     /// the part's sharp tails, stand closer to them.
     fn new(job: &'a Job<'a>, tails: &[Vec<ExPolygon>], count: usize) -> Result<Self, SupportError> {
-        let count = (count + job.gap_above).min(job.slices.len());
+        let over = count.checked_sub(1).map_or(0, |top| job.air.above(top));
+        let count = (count + over).min(job.slices.len());
         let gap = job.settings.gap_beside();
         let grown = |layer: &[ExPolygon], by: f64| match layer.is_empty() {
             true => Ok(Vec::new()),
@@ -1111,8 +1148,8 @@ impl<'a> Trimming<'a> {
 
     /// Where no support may be on layer `index`.
     fn keep_off(&self, index: usize) -> Result<Vec<ExPolygon>, SupportError> {
-        let last = (index + self.job.gap_above).min(self.near.len() - 1);
-        let first = index.saturating_sub(self.job.gap_below);
+        let last = (index + self.job.air.above(index)).min(self.near.len() - 1);
+        let first = index.saturating_sub(self.job.air.below(index));
         let mut part = self.beside[index].clone();
         for near in (first..=last).filter(|near| *near != index) {
             part.extend(self.near[near].iter().cloned());
@@ -1130,7 +1167,7 @@ impl<'a> Trimming<'a> {
         under: usize,
         index: usize,
     ) -> Result<Vec<ExPolygon>, SupportError> {
-        let last = (index + self.job.gap_above).min(self.near.len() - 1);
+        let last = (index + self.job.air.above(index)).min(self.near.len() - 1);
         let mut part = self.beside[under + 1..=index.min(last)].concat();
         for near in index + 1..=last {
             part.extend(self.near[near].iter().cloned());
@@ -1159,18 +1196,21 @@ fn about_origin(
     // up, leaving `top_z_distance` of air: an overhang on layer L is met by
     // a contact on layer L - 1 - gap.
     let layers_in = |distance: f64| (distance / layer_height + 1e-4).round().max(0.0) as usize;
-    let job = Job {
+    let mut job = Job {
         slices,
         first_layer_height,
         layer_height,
         settings,
         gap_above: layers_in(settings.top_z_distance),
         gap_below: layers_in(settings.bottom_z_distance),
+        air: Air::default(),
         bed,
         annotations,
         raft,
         nozzles,
     };
+    job.count_air();
+    let job = job;
     let (mut lines, mut reaching) = if !settings.enabled || slices.len() < job.ground() + 2 {
         (vec![Vec::new(); slices.len()], Reaching::default())
     } else {
@@ -1464,7 +1504,6 @@ fn normal(
     claims: &Claims,
 ) -> Result<(Vec<Vec<ExtrusionPath>>, Reaching), SupportError> {
     let (slices, settings, layer_height) = (job.slices, job.settings, job.layer_height);
-    let (gap_above, gap_below) = (job.air_above(), job.gap_below);
     let count = slices.len();
     let height_of = |index: usize| job.height_of(index);
     let flow = settings.flow(layer_height, false)?;
@@ -1505,7 +1544,10 @@ fn normal(
     // too, but with `independent_support_layer_height` off lays a support
     // that touches it: its search for the layer a gap below stops at the
     // lowest (`sync_gap_with_object_layer`).
-    let under = |layer: usize| match (layer.checked_sub(1 + gap_above), job.raft_layers()) {
+    let under = |layer: usize| match (
+        layer.checked_sub(1 + job.air_under(layer)),
+        job.raft_layers(),
+    ) {
         (at, 0) => at,
         (at, raft) => Some(at.unwrap_or(0).max(raft - 1)),
     };
@@ -1601,7 +1643,7 @@ fn normal(
             continue;
         }
         above = edge_clip::union_ex(&above)?;
-        let foot = index + 1 + gap_below;
+        let foot = index + 1 + job.air.over(index);
         // With no dense layers over the part a foot is laid as body.
         if beneath.is_empty() && foot < count && !slices[index].is_empty() {
             let top = match index > ground {
@@ -1619,7 +1661,13 @@ fn normal(
                 let wider = edge_clip::offset(&landing, flow.scaled_width(), Join::Square)?;
                 let wider = trimming.foot(&wider, index, foot)?;
                 for (own, feet) in feet.iter_mut().enumerate() {
-                    feet[foot] = claims.piece(&wider, index, own)?;
+                    let wider = claims.piece(&wider, index, own)?;
+                    // Two steps of the part may have their feet on one layer
+                    // where its layers vary.
+                    feet[foot] = match feet[foot].is_empty() {
+                        true => wider,
+                        false => edge_clip::union_ex(&[&wider[..], &feet[foot]].concat())?,
+                    };
                 }
                 // The columns go no further down than the foot.
                 let landing = edge_clip::offset(&landing, SCALED_EPSILON, Join::MITER)?;
@@ -1921,7 +1969,7 @@ fn normal(
                 }
                 let line = job.line(Kind::Dense, index, down, level, Some(own))?;
                 let contact = edge_clip::intersection(&area, &gathered(&contacts))?;
-                let mut contact = claims.piece(&contact, index + 1 + gap_above, at)?;
+                let mut contact = claims.piece(&contact, job.held_over(index), at)?;
                 if !further.is_empty() {
                     contact = edge_clip::difference(&contact, &further)?;
                 }

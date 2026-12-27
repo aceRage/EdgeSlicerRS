@@ -725,6 +725,7 @@ mod tests {
             settings: &settings,
             gap_above: 1,
             gap_below: 1,
+            air: crate::air::Air::default(),
             bed: None,
             annotations: &crate::NO_ANNOTATIONS,
             raft: None,
