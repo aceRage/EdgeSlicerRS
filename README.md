@@ -6533,7 +6533,9 @@ from its edge (`bridge_pattern`), from the edge in or the middle out
 (`bridge_fill_order`), fitted to the area at any `bridge_density`. On
 `bridge`, `table` and `ledge` of `tools/make_fixture.py`, either pattern, at
 80, 100 and 120 %, thick or not, as much bridge as in the reference to
-0.01 m, at its speeds.
+0.01 m, at its speeds. After such a line, and after one of a bridge laid
+with its own order, the nozzle is not wiped back over it; after any other
+bridge it is (GCode.cpp `extrude_infill`).
 
 Or in waves (`wave`, `wavezigzag`; FillWave.cpp, `edge-infill` `wave.rs`):
 lines that follow the edge that holds the bridge and go out from it one

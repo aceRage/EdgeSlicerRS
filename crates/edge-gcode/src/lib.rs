@@ -7948,7 +7948,7 @@ impl<'a> Writer<'a> {
             // A wipe would drag the nozzle back along a soft line
             // that hangs in the air, after a line of a bridge laid
             // in a set order (GCode.cpp `extrude_infill`).
-            if path.role == Role::BridgeInfill && path.keeps_way() {
+            if path.role == Role::BridgeInfill && path.hangs() {
                 self.state.wipe_path.clear();
             }
         }

@@ -4,7 +4,7 @@
 // A list holding one island reads as `&[0..1]`, which is what is meant.
 #![allow(clippy::single_range_in_vec_init)]
 
-use edge_extrusion::Role;
+use edge_extrusion::{ExtrusionPath, Role};
 use edge_geom::Point2;
 
 use crate::tests::{basic, line, one_layer, print, wall};
@@ -248,4 +248,24 @@ fn after_a_ram_the_change_pulls_back_no_more_than_it_asks_for() {
     let way = &after[..after.find(";TYPE:").expect(after)];
     assert!((back(way) - 1.5).abs() < 1e-6, "{way}");
     assert!(way.contains("G1 E2.00000"), "{way}");
+}
+
+/// After a line of a bridge the nozzle is wiped back over it, unless the
+/// line hangs on the one before (GCode.cpp `extrude_infill`).
+#[test]
+fn a_bridge_is_wiped_over_unless_its_lines_hang_on_one_another() {
+    let wiped = |part: u32| {
+        let lines = [1.0, 31.0].map(|x| ExtrusionPath {
+            part,
+            ..line((x, 5.0), (x + 8.0, 5.0), Role::BridgeInfill)
+        });
+        let text = print(&one_layer(&[], &[], &lines), &wiping()).0;
+        let laid = text.find("Y5.000 E").expect(&text);
+        let next = laid + 1 + text[laid + 1..].find("Y5.000 E").expect(&text);
+        text[laid..next].contains(";WIPE_START")
+    };
+    let kept = 1 | ExtrusionPath::KEPT_WAY;
+    assert!(wiped(1));
+    assert!(wiped(kept));
+    assert!(!wiped(kept | ExtrusionPath::HANGING));
 }

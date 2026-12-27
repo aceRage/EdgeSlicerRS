@@ -390,12 +390,18 @@ impl ExtrusionPath {
     /// on to it, and at a speed of its own (`wave_bridge_speed`;
     /// ExtrusionEntityCollection.hpp `print_before_walls`).
     pub const WAVES: u32 = 1 << 29;
+    /// Set with [`Self::KEPT_WAY`] on a line of a bridge that hangs on the
+    /// one before it, in the order the bridge asks for: the nozzle is not
+    /// wiped back over it, soft and in the air as it is (GCode.cpp
+    /// `extrude_infill`). A line laid in turn for its look alone, as a
+    /// monotonic one is, has only the other.
+    pub const HANGING: u32 = 1 << 28;
     /// The part number of a further piece of the loop of a tower's brim
     /// before it, where a gap cuts the loop ([`Self::TOWER_BRIM`]): the
     /// gap is crossed as one in the wall is.
     pub const TOWER_BRIM_ON: u32 = 7;
     /// All that may be set on a part number.
-    pub const PART_FLAGS: u32 = Self::LOOPED | Self::KEPT_WAY | Self::WAVES;
+    pub const PART_FLAGS: u32 = Self::LOOPED | Self::KEPT_WAY | Self::WAVES | Self::HANGING;
     /// Set on the part number of a support line that goes once round and is
     /// begun wherever the nozzle is nearest, short of its end by the seam gap
     /// (the reference's `ExtrusionLoop`). By itself once the line's filament
@@ -417,6 +423,12 @@ impl ExtrusionPath {
     /// of its area are ordered ([`Self::KEPT_WAY`]).
     pub fn keeps_way(&self) -> bool {
         self.part & Self::KEPT_WAY != 0
+    }
+
+    /// Whether the path is a bridge's line that hangs on the one before it
+    /// ([`Self::HANGING`]).
+    pub fn hangs(&self) -> bool {
+        self.part & Self::HANGING != 0
     }
 
     /// Which area of its layer the path helps to fill ([`Self::part`]),
