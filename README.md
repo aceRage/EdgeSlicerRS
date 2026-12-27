@@ -417,7 +417,10 @@ Working:
   thin stroke is left exactly a wall wide, and the amount is evened out
   along the outline so there is no step where one case meets the next.
   A region too small to spare anything is left alone, and so is one
-  the shrinking would part in two. A port of the reference's
+  the shrinking would part in two. The wall is the outer wall of the
+  object's own first filament and nozzle, so a narrow part from a 0.8 mm
+  nozzle keeps what that needs beside one from a 0.4 mm. A port of the
+  reference's
   `elephant_foot_compensation` (ElephantFootCompensation.cpp: the
   outline resampled every 0.5 mm, the width measured across the part at
   each point, the smoothing, and an offset with a distance for every
