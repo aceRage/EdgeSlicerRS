@@ -7646,6 +7646,51 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             });
         }
     }
+    // The tools each object prints its own layers with, one object after
+    // another in the order of `sequence`, each once however many copies it
+    // has, as a slice of that object alone would be ordered.
+    let lists_by_object = |sequence: &[usize]| -> Vec<Vec<usize>> {
+        let mut seen = BTreeSet::new();
+        let mut lists = Vec::new();
+        for label in sequence {
+            let place = copies_at.get(*label).copied().unwrap_or(*label);
+            let object = (instance_labels.get(place)).map_or(place, |label| label.object as usize);
+            if !seen.insert(object) {
+                continue;
+            }
+            let of_it = |at: &Point2| middles.is_empty() || owner_of(&middles, *at) == place;
+            let own: Vec<Vec<usize>> = (0..layers.len())
+                .map(|index| {
+                    let lines = |slot: &usize| {
+                        let walls = walls_by[*slot].get(index).into_iter();
+                        let walls = walls.flat_map(|walls| &walls.loops);
+                        let fills = fills_by[*slot].get(index).into_iter().flatten();
+                        (walls.filter_map(|wall| wall.polygon.points.first()))
+                            .chain(fills.filter_map(|path| path.points.first()))
+                            .any(of_it)
+                    };
+                    let mut on: Vec<usize> = (0..used.len())
+                        .filter(|slot| tool_of[*slot] != usize::MAX)
+                        .filter(lines)
+                        .map(|slot| tool_of[slot])
+                        .collect();
+                    let owners = support_owner.get(index).map_or(&[][..], Vec::as_slice);
+                    let held = support_filament.get(index).map_or(&[][..], Vec::as_slice);
+                    let held = held.iter().zip(owners).filter(|(_, own)| **own == place);
+                    on.extend(held.filter_map(|(own, _)| tools.binary_search(own).ok()));
+                    on.sort_unstable();
+                    on.dedup();
+                    on
+                })
+                .filter(|on| !on.is_empty())
+                .collect();
+            if let Some((first, later)) = own.split_first() {
+                lists.push(first.clone());
+                lists.extend(crate::order::handed(first, later));
+            }
+        }
+        lists
+    };
     // The nozzle of each filament and every layer's order: as the layers
     // stand, and again with each pass's as one at its lowest, the others
     // then left without a list, or an order, of their own (the reference
@@ -7723,12 +7768,25 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 } else {
                     Vec::new()
                 };
+            // Where a rack's hotends count as extruders one object after
+            // another is grouped in the plate's own mode, over the layers of
+            // each object in the order they print, an object with copies
+            // once (ToolOrdering.cpp `group_print_by_object_hotends`).
+            let each_object =
+                (by_plate_map && settings.hotends_as_extruders()?).then_some(sequence.as_ref());
+            let lists = match each_object.flatten() {
+                Some(sequence) => {
+                    let lists = lists_by_object(sequence);
+                    lists.iter().map(|list| filaments(list)).collect()
+                }
+                None => lists.iter().map(|list| filaments(list)).collect(),
+            };
             let grouped = crate::grouping::group(
                 &settings,
-                lists.iter().map(|list| filaments(list)).collect(),
+                lists,
                 &barred,
                 tower,
-                by_plate_map,
+                by_plate_map && each_object.is_none(),
                 &reach,
                 &crate::grouping::Printing {
                     objects: object_filaments.clone(),

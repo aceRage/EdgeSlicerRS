@@ -140,9 +140,8 @@ pub(crate) fn counts(settings: &Settings) -> Vec<i32> {
 /// Refuses what is not done yet on a printer whose rack hotends count as
 /// extruders (`Settings::hotends_as_extruders`: the H3C and P3C), for the
 /// plate's filaments by number: 2.85 mm filament, which has a hotend and a
-/// process of its own there, several filaments printed object by object
-/// (ToolOrdering.cpp `group_print_by_object_hotends`), and several on a
-/// nozzle the filaments are not grouped for, whose hotends would be unknown.
+/// process of its own there, and several filaments on a nozzle they are not
+/// grouped for, whose hotends would be unknown.
 pub(crate) fn hotends_followed(settings: &Settings, used: &[usize]) -> Result<(), Failure> {
     if !settings.hotends_as_extruders()? {
         return Ok(());
@@ -162,12 +161,6 @@ pub(crate) fn hotends_followed(settings: &Settings, used: &[usize]) -> Result<()
     }
     if used.len() < 2 {
         return Ok(());
-    }
-    if crate::sequential::by_object(settings) {
-        return refused(
-            "print_sequence",
-            "printing several filaments object by object",
-        );
     }
     if !crate::pipeline::groups_onto_nozzles(settings) {
         return refused(
