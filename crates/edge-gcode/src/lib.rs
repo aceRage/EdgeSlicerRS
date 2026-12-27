@@ -3051,6 +3051,9 @@ struct State {
     /// Whether the tower's lines go at the first layer's speed
     /// ([`Layer::tower_first`]).
     tower_first: bool,
+    /// Whether what is laid on the tower is its wall, or a loop round or
+    /// inside it.
+    tower_wall: bool,
     /// Whether the nozzle is at the corner of the block a tool is rammed in,
     /// brought there by the tower's own moves with its filament pushed on
     /// ([`Writer::tower_before`]).
@@ -6435,7 +6438,10 @@ impl<'a> Writer<'a> {
                 self.cut_skirt(layer)?;
                 self.support(layer, ironing_fan, |_| true)?;
                 let islands: Vec<usize> = (0..layer.islands.len()).collect();
-                if regions.len() > 1 || together::walls_are_loose(layer, &homes) {
+                if regions.len() > 1
+                    || together::walls_are_loose(layer, &homes)
+                    || together::in_pieces(layer, &islands)
+                {
                     let homes: Vec<Vec<usize>> = regions.iter().map(self::homes).collect();
                     let entries: Vec<together::Entry<'_>> = (regions.iter().zip(&homes))
                         .map(|(layer, homes)| together::Entry {
@@ -6529,6 +6535,7 @@ impl<'a> Writer<'a> {
                     .collect();
                 if let [alone] = &entries[..]
                     && !together::walls_are_loose(layer, &homes)
+                    && !together::in_pieces(layer, &alone.islands)
                 {
                     let loose = alone.loose.as_deref();
                     self.part_islands(layer, &homes, &alone.islands, loose, ironing_fan, picture)?;
@@ -8337,7 +8344,10 @@ impl<'a> Writer<'a> {
                             self.loop_speed(rate, flow.mm3_per_mm(), flow.height);
                     }
                 }
-                self.lay_path(run, None, role, &flow, false)?;
+                self.state.tower_wall = ![0, ExtrusionPath::TOWER_FILL].contains(&item[0].part);
+                let laid = self.lay_path(run, None, role, &flow, false);
+                self.state.tower_wall = false;
+                laid?;
                 way = TowerWay::Glide;
             }
             self.state.last_loop = None;
@@ -9576,7 +9586,18 @@ impl<'a> Writer<'a> {
                 let usual = if first_layer || (role == Role::PrimeTower && self.state.tower_first) {
                     s.initial_layer_speed
                 } else {
-                    s.wipe_tower_max_purge_speed.min(s.sparse_infill_speed)
+                    // The wall and the loops along it go as walls do, what
+                    // is purged and what fills the tower as fill does
+                    // (WipeTower2.cpp `finish_layer`, `m_perimeter_speed`
+                    // and `m_infill_speed`). Here it is the speed of the
+                    // tool that lays them; the reference reads one tool's
+                    // for the whole tower. Bambu's tower knows no wall's.
+                    let like = if self.state.tower_wall && !s.bambu_tower {
+                        s.inner_wall_speed
+                    } else {
+                        s.sparse_infill_speed
+                    };
+                    s.wipe_tower_max_purge_speed.min(like)
                 };
                 if let Some(speed) = self.state.last_loop {
                     speed

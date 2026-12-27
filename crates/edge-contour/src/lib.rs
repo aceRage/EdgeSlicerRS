@@ -162,8 +162,8 @@ impl ZaaSettings {
         // "local-Z dithering owns the layer Z budget".
         if on(settings, "dithering_local_z_mode")? {
             asked.notes.push(
-                "dithering_local_z_mode \"1\": local Z dithering is not done; as in the reference, \
-                 top surfaces are then not contoured either (zaa_enabled)"
+                "zaa_enabled \"1\": not with dithering_local_z_mode, as in the reference: top \
+                 surfaces are laid flat"
                     .to_owned(),
             );
             return Ok(asked);

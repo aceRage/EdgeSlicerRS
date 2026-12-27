@@ -399,8 +399,15 @@ impl Model {
     }
 
     /// Says that it is now the project saved at `path`, which is the file
-    /// it goes by from then on.
+    /// it goes by from then on. An object that went by the name of the
+    /// file it came from (an STL's) keeps that name, which is the one it
+    /// was saved with.
     pub fn saved_as(&mut self, path: &Path) {
+        for at in 0..self.objects.len() {
+            if self.objects[at].name.is_empty() {
+                self.objects[at].name = self.name_of(at);
+            }
+        }
         self.path = Some(path.to_owned());
     }
 

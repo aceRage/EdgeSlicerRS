@@ -104,6 +104,8 @@ pub(crate) struct PlateLayers<'a> {
     pub(crate) support_widths: &'a [String],
     /// How thick layers are to be where a mixed filament is painted.
     pub(crate) mixed: &'a crate::mixed_heights::Heights,
+    /// What is laid as a thinner layer of each filament of its mix.
+    pub(crate) thinned: &'a crate::sublayers::Thinned,
 }
 
 /// The plate's settings with an object's own laid over them: what its
@@ -662,7 +664,14 @@ pub(crate) fn settle(
             crate::regions::object_wide(plate.settings, own)
         });
         let walls = plate.walls.get(place).map_or(&[][..], Vec::as_slice);
-        crate::regions::contouring(plate.settings, plate.nozzles, theirs, walls, &mut overrides);
+        crate::regions::contouring(
+            plate.settings,
+            plate.nozzles,
+            (place, theirs),
+            walls,
+            plate.thinned,
+            &mut overrides,
+        );
         let widths = plate.support_widths;
         crate::regions::support_width(plate.settings, widths, theirs, &mut overrides);
         if object.precise_z != plate_precise {
@@ -1307,6 +1316,13 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
             }
         }
     }
+    let mut together = crate::mixed::Together::default();
+    for (group, stage) in stages.iter().enumerate() {
+        let own = |(_, members): &(_, Vec<(usize, usize)>)| {
+            (members.iter().find(|(of, _)| *of == group)).map(|(_, index)| *index)
+        };
+        together.join(&stage.together, &plate.iter().map(own).collect::<Vec<_>>());
+    }
     // On a layer several groups have a region on, as the first of them has it.
     let mut mixes: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
     for key in stages.iter().flat_map(|stage| stage.mixes.keys()) {
@@ -1618,8 +1634,10 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
         contoured: stages.iter().any(|stage| stage.contoured),
         warnings,
         size_notes,
+        together,
         laying_remarks,
         beds,
+        shared_anew: stages.iter().any(|stage| stage.shared_anew),
         paint_notes,
         code_notes,
         times,
@@ -1769,6 +1787,7 @@ mod tests {
             walls: &[],
             support_widths: &[],
             mixed: Box::leak(Box::default()),
+            thinned: Box::leak(Box::default()),
         }
     }
 

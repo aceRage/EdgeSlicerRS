@@ -27,6 +27,11 @@ fn two_blocks(dir: &Path, tall: f32, objects: bool) -> Model {
 /// an object each: the left in filament 1, from the 0.8 mm nozzle, the right
 /// in filament 2, from the 0.4 mm one.
 fn two_shelves(dir: &Path, under: f32) -> Model {
+    shelves_at(dir, under, [130.0, 175.0])
+}
+
+/// The same with their left edges at `left`.
+fn shelves_at(dir: &Path, under: f32, left: [f32; 2]) -> Model {
     let shelf = |x: f32| {
         let (y0, y1, top) = (150.0, 170.0, under + 1.2);
         let mut soup: Vec<[[f32; 3]; 3]> = Vec::new();
@@ -63,7 +68,7 @@ fn two_shelves(dir: &Path, under: f32) -> Model {
         soup
     };
     let path = dir.join("shelves.stl");
-    let mesh = Mesh::from_triangle_soup([130.0, 175.0].into_iter().flat_map(shelf));
+    let mesh = Mesh::from_triangle_soup(left.into_iter().flat_map(shelf));
     std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
     let mut model = Model::open(&path).unwrap();
     let object = model.objects()[0].id();
@@ -396,31 +401,164 @@ fn a_first_layer_too_thin_for_the_larger_nozzle_is_a_slab() {
         (slabs[0].2 / fed - 1.0).abs() < 0.08,
         "{slabs:?} is not {fed}"
     );
-    // Object by object the layer stays that thin, and that is said.
-    let set = r#"{"initial_layer_print_height": "0.1", "print_sequence": "by object"}"#;
+    // Object by object it begins with the slab too, and the other's object
+    // with its first layer.
+    let set = r#"{"initial_layer_print_height": "0.1", "layer_height": "0.1",
+        "print_sequence": "by object"}"#;
     let apart = blocks(dir.path(), [40.0, 240.0], [2.2, 2.2], true);
     let (text, notes) = remarked(&apart, 2, set).unwrap();
-    is(&laid(&text, 0)[..1], &[(0.1, 0.1)]);
+    is(&laid(&text, 0)[..1], &[(0.4, 0.4)]);
+    is(&laid(&text, 1), &layers);
     assert!(
-        (notes.iter()).any(|note| note.contains("Filament 1 prints the 0.1 mm first layer")),
+        !notes.iter().any(|note| note.contains("too thin")),
         "{notes:?}"
     );
 }
 
+/// An object of the larger nozzle with layers of its own heights is sliced
+/// apart from the finer one's beside it, and begins with its slab the same.
 #[test]
-fn a_block_that_ends_inside_a_slab_ends_at_its_height() {
+fn an_object_of_its_own_layers_begins_with_its_slab() {
     let dir = tempfile::tempdir().unwrap();
-    let text = sliced(&two_blocks(dir.path(), 2.0, true), "{}").unwrap();
-    // Nine layers over the first: four slabs and a layer of its own.
-    let ladder = [
-        (0.2, 0.2),
-        (0.6, 0.4),
-        (1.0, 0.4),
-        (1.4, 0.4),
-        (1.8, 0.4),
-        (2.0, 0.2),
-    ];
-    is(&laid(&text, 0), &ladder);
+    let set = r#"{"initial_layer_print_height": "0.1", "layer_height": "0.1"}"#;
+    let mut model = two_blocks(dir.path(), 2.2, true);
+    let object = model.objects()[0].id();
+    let own = [("layer_height".into(), Some("0.15".into()))];
+    model.set_object_settings(None, object, &own).unwrap();
+    let (text, notes) = remarked(&model, 2, set).unwrap();
+    assert!(
+        !notes.iter().any(|note| note.contains("too thin")),
+        "{notes:?}"
+    );
+    is(&laid(&text, 0)[..1], &[(0.4, 0.4)]);
+    is(&laid(&text, 1)[..2], &[(0.1, 0.1), (0.2, 0.1)]);
+}
+
+/// Object by object, what goes round an object that begins with a slab is
+/// laid with the slab, by its nozzle and as high; the reference leaves the
+/// brim out or lays both 0.1 mm high from the 0.8.
+#[test]
+fn what_goes_round_a_slab_on_the_bed_is_as_high_as_it() {
+    let dir = tempfile::tempdir().unwrap();
+    // Fed for each mm of a line, by the file's own heights and widths.
+    let section =
+        |width: f64, high: f64| (width - high * (1.0 - std::f64::consts::PI / 4.0)) * high;
+    for filaments in [[1, 2], [2, 1]] {
+        let mut model = blocks(dir.path(), [40.0, 240.0], [2.2, 2.2], true);
+        let ids: Vec<u64> = (model.objects().iter()).map(|own| own.id()).collect();
+        for (id, filament) in ids.into_iter().zip(filaments) {
+            model.set_filament(None, id, filament).unwrap();
+        }
+        for skirts in ["combined", "perobject"] {
+            let set = format!(
+                r#"{{"initial_layer_print_height": "0.1", "layer_height": "0.1",
+                    "print_sequence": "by object", "brim_type": "outer_only", "brim_width": "3",
+                    "skirt_loops": "1", "skirt_height": "2", "skirt_type": "{skirts}"}}"#
+            );
+            let (text, notes) = remarked(&model, 2, &set).unwrap();
+            assert!(!notes.iter().any(|note| note.contains("too thin")));
+            // Every line round the parts, by tool: how high and wide it is.
+            let round = |feature: &str| -> Vec<(u32, f64, f64, f64)> {
+                let mut found: Vec<(u32, f64, f64, f64)> = Vec::new();
+                for tool in [0, 1] {
+                    for own in lines_of(&text, tool, feature) {
+                        let top = (text.split("; CHANGE_LAYER").nth(own.0))
+                            .and_then(|layer| layer.split("; Z_HEIGHT: ").nth(1))
+                            .and_then(|rest| rest.lines().next()?.trim().parse().ok())
+                            .unwrap();
+                        found.push((tool, top, own.1, own.2));
+                    }
+                }
+                found
+            };
+            let brim = round("Brim");
+            let of = |tool: u32| brim.iter().filter(|own| own.0 == tool).collect::<Vec<_>>();
+            assert!(
+                of(0).len() == 1 && of(0)[0].1 == 0.4 && of(0)[0].2 == 0.82,
+                "{brim:?}"
+            );
+            assert!(of(1).len() == 1 && of(1)[0].1 == 0.1, "{brim:?}");
+            // About as much ground, so as much more as it is higher.
+            let ground = |own: &(u32, f64, f64, f64)| own.3 / section(own.2, own.1) * own.2;
+            let more = ground(of(0)[0]) / ground(of(1)[0]);
+            assert!((more - 1.0).abs() < 0.15, "{more}: {brim:?}");
+            let skirt = round("Skirt");
+            let first = skirt.iter().find(|own| own.0 == 0);
+            if skirts == "perobject" || filaments[0] == 1 {
+                let first = first.unwrap();
+                assert!(first.1 == 0.4 && first.2 == 0.82, "{skirt:?}");
+                let second = skirt.iter().filter(|own| own.0 == 0).nth(1).unwrap();
+                // Its second layer is a slab of two, 0.2 mm high.
+                let more = first.3 / second.3 * section(0.82, second.1 - 0.4) / section(0.82, 0.4);
+                assert!((more - 1.0).abs() < 0.02, "{more}: {skirt:?}");
+            } else {
+                assert!(first.is_none(), "{skirt:?}");
+            }
+        }
+    }
+}
+
+/// Object by object the supports in a filament chosen for them are laid in it
+/// also where that filament starts every layer of the plate, but not of the
+/// object.
+#[test]
+fn chosen_supports_keep_their_filament_object_by_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = shelves_at(dir.path(), 3.2, [40.0, 240.0]);
+    let set = r#"{"enable_support": "1", "support_type": "normal(auto)",
+        "support_filament": "2", "support_interface_filament": "2",
+        "print_sequence": "by object",
+        "initial_layer_print_height": "0.1", "layer_height": "0.1"}"#;
+    let found = supports_of(&sliced(&model, set).unwrap());
+    assert!(found.iter().map(|one| one.5).sum::<f64>() > 20.0);
+    assert!(found.iter().all(|one| one.1 == 1), "{found:?}");
+}
+
+/// Supports from the larger nozzle begin with a slab where the first layer is
+/// too thin for it, beside a part of the finer one that begins with that
+/// layer, by layer and object by object, normal ones and trees of each style.
+#[test]
+fn chosen_supports_begin_with_a_slab_on_the_bed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = shelves_at(dir.path(), 3.2, [40.0, 240.0]);
+    let on = |more: &str| {
+        let set = format!(
+            r#"{{"enable_support": "1", "support_filament": "1",
+                "support_interface_filament": "1", "initial_layer_print_height": "0.1",
+                "layer_height": "0.1", {more}}}"#
+        );
+        remarked(&model, 2, &set).unwrap()
+    };
+    let thin = |notes: &[String]| notes.iter().any(|note| note.contains("too thin"));
+    for more in [
+        r#""support_type": "normal(auto)""#,
+        r#""support_type": "normal(auto)", "print_sequence": "by object""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_slim""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_strong""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid""#,
+        r#""support_type": "tree(auto)", "support_style": "organic",
+            "tree_support_tip_diameter": "1.2""#,
+        r#""support_type": "tree(auto)", "support_style": "tree_hybrid",
+            "print_sequence": "by object""#,
+    ] {
+        let (text, notes) = on(more);
+        assert!(!thin(&notes), "{notes:?}");
+        let found = supports_of(&text);
+        let lowest: Vec<_> = found.iter().filter(|one| one.0 < 0.45).collect();
+        assert!(!lowest.is_empty());
+        for one in &lowest {
+            assert!(
+                (one.0 - 0.4).abs() < 1e-6 && one.1 == 0 && !one.2,
+                "{one:?}"
+            );
+            assert!((one.3 - 0.4).abs() < 1e-6 && (one.4 - 0.82).abs() < 1e-6);
+        }
+        // The next is a slab of the usual two layers or more, over it.
+        let next = (found.iter().map(|one| one.0))
+            .filter(|z| *z > 0.45)
+            .fold(f64::MAX, f64::min);
+        assert!(next > 0.55, "{found:?}");
+    }
 }
 
 /// Layers of 0.1 mm from the bed up, too thin for the 0.8 mm nozzle, with a
@@ -1550,6 +1688,36 @@ fn supports_of(text: &str) -> Vec<(f64, u32, bool, f64, f64, f64)> {
         }
     }
     out
+}
+
+/// Where no nozzle takes layers together the dense layers under a part are
+/// its own nozzle's all the same, as wide as that lays them
+/// (SupportMergePlan.cpp `finest_interface_for_slab`), and the body is laid as
+/// on any plate.
+#[test]
+fn dense_layers_are_laid_by_their_objects_nozzle_without_slabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_shelves(dir.path(), 3.2);
+    let set = r#"{"enable_support": "1", "layer_height": "0.3", "support_type": "normal(auto)"}"#;
+    let found = supports_of(&sliced(&model, set).unwrap());
+    let widths = |dense: bool, tool: u32| -> Vec<f64> {
+        (found.iter())
+            .filter(|one| one.0 > 0.3 && one.1 == tool && one.2 == dense)
+            .map(|one| one.4)
+            .collect()
+    };
+    for (tool, own) in [(0, 0.82), (1, 0.42)] {
+        let dense = widths(true, tool);
+        assert!(!dense.is_empty(), "T{tool}");
+        let as_wide = |width: &f64| (width - own).abs() < 1e-6;
+        assert!(dense.iter().all(as_wide), "T{tool}: {dense:?}");
+    }
+    let body = [widths(false, 0), widths(false, 1)].concat();
+    let first = body[0];
+    assert!(
+        body.iter().all(|width| (width - first).abs() < 1e-6),
+        "{body:?}"
+    );
 }
 
 /// Each object's supports are laid by its own nozzle, the 0.8's in slabs of

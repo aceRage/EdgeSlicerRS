@@ -411,6 +411,9 @@ fn plates_are_added_and_taken_away_and_an_object_goes_with_the_plate_it_is_moved
     }
     assert_eq!(answer["project"]["plates"][0]["filaments"], json!([1]));
     assert_eq!(answer["project"]["plates"][1]["filaments"], json!([]));
+    // The empty plate is seen as it is: a bed, and nothing on it.
+    let view = ask(&session, "plate_view", json!({}));
+    assert_eq!((&view["plate"], &view["objects"]), (&json!(2), &json!([])));
 
     // Moved across to plate 2, it is plate 2's.
     let across = edit(

@@ -17,6 +17,7 @@
 //! sizes skirt and brim go with the filament they were cut for
 //! ([`begins_with`]; `crate::skirt_nozzles`).
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use edge_contour::LayerProfiles;
@@ -92,6 +93,49 @@ fn in_turn(tools: &[usize], at: usize, held: Option<usize>, fixed: &Fixed) -> Ve
         turns.rotate_left(first);
     }
     turns
+}
+
+/// A copy's turns on each of its layers where some are laid in thinner ones,
+/// from the lowest up ([`crate::sublayers::turns`]), by the first of the
+/// plate's entries there. `on` gives how low an entry lies and its filament,
+/// where the copy has something of it, and `held` is the filament in hand.
+fn from_the_lowest(
+    layers: &[Range<usize>],
+    held: Option<usize>,
+    fixed: &Fixed,
+    on: &dyn Fn(usize) -> Option<(i64, usize)>,
+) -> BTreeMap<usize, Vec<(i64, usize)>> {
+    let mut starts = Vec::new();
+    let mut steps: Vec<Vec<crate::sublayers::Step>> = Vec::new();
+    for range in layers {
+        let mut own: BTreeMap<std::cmp::Reverse<i64>, Vec<usize>> = BTreeMap::new();
+        for (level, filament) in range.clone().filter_map(on) {
+            let step = own.entry(std::cmp::Reverse(level)).or_default();
+            if !step.contains(&filament) {
+                step.push(filament);
+            }
+        }
+        if !own.is_empty() {
+            starts.push(range.start);
+            steps.push((own.into_iter().map(|(level, own)| (level.0, own))).collect());
+        }
+    }
+    let first: Vec<usize> = (steps.first().and_then(|own| own.last()))
+        .map(|(_, tools)| {
+            (in_turn(tools, 0, held, fixed).into_iter())
+                .map(|turn| tools[turn])
+                .collect()
+        })
+        .unwrap_or_default();
+    let set = |at: usize, on: &[usize]| fixed.order(at, on, |tool| tool as u32 + 1);
+    let turns = crate::sublayers::turns(&first, &steps, set, |tools, laid| {
+        let mut list = tools.to_vec();
+        if let Some(at) = tools.iter().position(|tool| Some(tool) == laid.last()) {
+            list.rotate_left(at);
+        }
+        list
+    });
+    starts.into_iter().zip(turns).collect()
 }
 
 /// What prints on one layer of a copy: filaments, from 0, in the plate's
@@ -210,11 +254,14 @@ impl Split {
     /// there is one skirt round everything. `fixed` has the orders set for layers, counted for each copy from
     /// its own first. `turned` has the turns of each copy in the order they
     /// are printed ([`turns_of`]); one with one of `towers` has those its tower
-    /// was laid for.
+    /// was laid for. `levels` has how far under its layer's top each entry is
+    /// laid ([`crate::sublayers::level`]), or nothing where all are laid at it:
+    /// a copy's turns on a layer then go from the lowest up.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         base: &[Layer<'_>],
         layer_of: &[usize],
+        levels: &[i64],
         order: &[usize],
         copies: &[ObjectLabel],
         profiles: &[&LayerProfiles],
@@ -238,6 +285,7 @@ impl Split {
                 _ => layers.push(entry..entry + 1),
             }
         }
+        let level = |entry: usize| levels.get(entry).copied().unwrap_or(0);
         let mut kept: Vec<Kept> = Vec::new();
         let mut runs = Vec::with_capacity(order.len());
         let mut support = Vec::new();
@@ -251,6 +299,15 @@ impl Split {
                 Some(turns[at].1.clone())
             };
             let planned = |layer: usize| on(&towers[own_tower?].turns, layer);
+            let rising = match levels.is_empty() {
+                true => BTreeMap::new(),
+                false => from_the_lowest(&layers, tool, fixed, &|entry| {
+                    let share = &shares[entry];
+                    let own = |owners: &[usize]| owners.contains(&copy);
+                    (own(&share.islands) || own(&share.paths))
+                        .then(|| (level(entry), base[entry].filament))
+                }),
+            };
             for range in &layers {
                 let mut on_layer: Vec<Kept> = Vec::new();
                 let mut around = Vec::new();
@@ -401,6 +458,17 @@ impl Split {
                         .then(|| turns.into_iter().map(|(_, turn)| turn).collect())
                 };
                 let turns = match planned {
+                    None if !levels.is_empty() => {
+                        let asked = rising.get(&range.start);
+                        let mut turns: Vec<usize> = (0..on_layer.len()).collect();
+                        turns.sort_by_key(|turn| {
+                            let entry = on_layer[*turn].entry;
+                            let at = (level(entry), base[entry].filament);
+                            let among = asked.and_then(|own| own.iter().position(|own| *own == at));
+                            (std::cmp::Reverse(at.0), among, *turn)
+                        });
+                        turns
+                    }
                     None => (turned.get(run))
                         .and_then(|own| on(own, layer_of[range.start]))
                         .and_then(|order| ordered(&order))
@@ -430,19 +498,35 @@ impl Split {
                         }
                     }
                 }
-                on_layer[0].around.splice(0..0, around);
+                // What is laid by no filament's turn of its own is as high as the
+                // layer, and goes with the first turn that is.
+                let has_any = !around.is_empty() || !lines.is_empty() || !any.is_empty();
+                let mut top = on_layer.iter().position(|kept| level(kept.entry) == 0);
+                if top.is_none()
+                    && has_any
+                    && let Some(entry) = range.clone().find(|entry| level(*entry) == 0)
+                {
+                    top = Some(on_layer.len());
+                    on_layer.push(Kept {
+                        entry,
+                        ..Kept::default()
+                    });
+                }
+                let top = top.unwrap_or(0);
+                on_layer[top].around.splice(0..0, around);
                 match supports_apart {
                     None => {
-                        on_layer[0].support = lines;
-                        on_layer[0].support_own = lines_own;
+                        on_layer[top].support = lines;
+                        on_layer[top].support_own = lines_own;
                     }
                     Some(suits) => {
                         for (entry, at) in any {
                             let turn = (on_layer.iter())
                                 .position(|kept| {
-                                    suits(entry, at, base[kept.entry].filament) == Some(true)
+                                    level(kept.entry) == 0
+                                        && suits(entry, at, base[kept.entry].filament) == Some(true)
                                 })
-                                .unwrap_or(0);
+                                .unwrap_or(top);
                             let layer = &base[entry];
                             on_layer[turn].support.push(layer.support[at].clone());
                             (on_layer[turn].support_own)
@@ -452,7 +536,7 @@ impl Split {
                 }
                 for (entry, cut) in skirts {
                     let turn = on_layer.iter().position(|kept| kept.entry == entry);
-                    let own = &mut on_layer[turn.unwrap_or(0)];
+                    let own = &mut on_layer[turn.unwrap_or(top)];
                     own.support_own
                         .splice(0..0, std::iter::repeat_n(None, cut.len()));
                     own.support.splice(0..0, cut);

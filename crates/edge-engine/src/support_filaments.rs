@@ -478,11 +478,15 @@ impl Tools {
     /// `own_height` is which of them end at their layer's own top, as
     /// supports do, and not with a thinner layer under it
     /// (`crate::sublayers`); all of them where it is empty.
+    /// `one_by_one` says that the copies are printed one after another: the
+    /// filament that starts the plate's layer need not start a copy's, so
+    /// each line's turn is told wherever a layer has more than one.
     pub(crate) fn turns(
         &self,
         supports: &[Vec<ExtrusionPath>],
         entries: &[(usize, usize, bool)],
         own_height: &[bool],
+        one_by_one: bool,
     ) -> Vec<Vec<usize>> {
         let mut on: Vec<Vec<usize>> = vec![Vec::new(); supports.len()];
         for (entry, (layer, ..)) in entries.iter().enumerate() {
@@ -504,7 +508,8 @@ impl Tools {
                         .unwrap_or(first)
                 })
                 .collect();
-            apart |= on_layer.iter().any(|turn| *turn != first);
+            apart |= on_layer.iter().any(|turn| *turn != first)
+                || (one_by_one && here.len() > 1 && !lines.is_empty());
             turns.push(on_layer);
         }
         if !apart {
@@ -711,7 +716,7 @@ mod tests {
             })
             .collect();
         tools
-            .turns(&supports, &entries, &[])
+            .turns(&supports, &entries, &[], false)
             .pop()
             .unwrap_or_default()
     }
@@ -770,6 +775,7 @@ mod tests {
             &supports,
             &entries.map(|(layer, own)| (layer, own, false)),
             &[],
+            false,
         );
         assert_eq!(turns, [vec![], vec![1, 3], vec![2, 4]]);
     }
@@ -833,6 +839,7 @@ mod tests {
             &supports,
             &entries.map(|(layer, own)| (layer, own, false)),
             &[],
+            false,
         );
         assert_eq!(turns, [[2, 0], [3, 1]]);
     }

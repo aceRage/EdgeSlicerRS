@@ -3478,6 +3478,10 @@ pub struct ObjectLabel {
     pub identify: u32,
     /// The middle of its box across the bed, in mm.
     pub centre: [f64; 2],
+    /// Where the project has it, to the unit (`PrintInstance::shift`), by
+    /// which copies are put in order: not the middle of its box where it is
+    /// turned otherwise than its object's first. None goes by that middle.
+    pub shift: Option<Point2>,
     /// Its outline across the bed: the convex hull, thinned by
     /// `exclude_object_tolerance` and rounded to 0.1 mm
     /// (`PrintInstance::get_convex_hull_2d`).

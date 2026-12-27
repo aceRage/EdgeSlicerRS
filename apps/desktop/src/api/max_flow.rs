@@ -660,6 +660,7 @@ impl Session {
                 }
             }
             None => {
+                let before = state.users.presets.clone();
                 let presets = Arc::make_mut(&mut state.users.presets);
                 let now = presets
                     .get(Kind::Filament, &undo.name)
@@ -674,6 +675,7 @@ impl Session {
                 presets
                     .save(Kind::Filament, &undo.name, back)
                     .map_err(|error| error.to_string())?;
+                state.forget_overtaken(&before);
             }
         }
         for (project, slot, before) in undo.over {
@@ -693,9 +695,12 @@ impl Session {
         if state.users.dir.is_none() {
             return Err("there is no data folder to keep presets in".into());
         }
+        let before = state.users.presets.clone();
         Arc::make_mut(&mut state.users.presets)
             .save(Kind::Filament, name, preset)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        state.forget_overtaken(&before);
+        Ok(())
     }
 
     /// Writes a changed preset of the person's, or one kept inside the

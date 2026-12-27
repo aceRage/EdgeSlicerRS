@@ -15,7 +15,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use edge_clip::{ClipError, Join, offset};
 use edge_config::{ConfigError, Settings};
+use edge_geom::{ExPolygon, scaled};
 use edge_group::LayerSequence;
 
 /// The first layer's order: `pieces` gives, for each tool on it in
@@ -52,6 +54,35 @@ pub(crate) fn first_layer(
         order.sort_by_key(place);
     }
     order
+}
+
+/// The area of the smallest of a tool's `pieces` on the first layer, in mm²;
+/// infinite without any. Not counted is what is too slight for a line
+/// `line` wide (`generate_first_layer_tool_order`), and, where paint too
+/// narrow to be laid was given to what is beside it (`shared_anew`,
+/// `edge_paint::refit`), scraps with no room for a wall round them: the
+/// reference does not have them, and there is next to nothing to come loose.
+pub(crate) fn smallest_piece<'a>(
+    pieces: impl Iterator<Item = &'a ExPolygon>,
+    line: f64,
+    shared_anew: bool,
+) -> Result<f64, ClipError> {
+    let mut smallest = f64::INFINITY;
+    for piece in pieces {
+        let area = piece.contour.signed_area_mm2().abs();
+        if shared_anew && area < (2.0 * line).powi(2) {
+            continue;
+        }
+        let shrunk = offset(
+            std::slice::from_ref(piece),
+            -scaled(0.2 * line),
+            Join::MITER,
+        )?;
+        if !shrunk.is_empty() {
+            smallest = smallest.min(area);
+        }
+    }
+    Ok(smallest)
 }
 
 /// The shortest way through all of `tools` starting from `start`, when
@@ -584,6 +615,26 @@ mod tests {
         let far = vec![vec![0], vec![32, 0]];
         assert!(by_nozzle(&big, &[wide.clone(), wide], &far, false, |_| None).is_none());
         assert!(by_nozzle(&placed, &flush, &[], true, |_| None).is_none());
+    }
+
+    #[test]
+    fn a_scrap_of_paint_shared_out_anew_is_no_piece() {
+        let block = |size: f64| ExPolygon {
+            contour: edge_geom::Polygon {
+                points: [(0.0, 0.0), (size, 0.0), (size, size), (0.0, size)]
+                    .map(|(x, y)| edge_geom::Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        // 0.2 mm² beside 2.6 and 100, as on a painted hourglass.
+        let pieces = [10.0, 0.45, 1.6].map(block);
+        let smallest = |of: &[ExPolygon], anew| smallest_piece(of.iter(), 0.5, anew).unwrap();
+        assert!((smallest(&pieces, false) - 0.2025).abs() < 1e-6);
+        assert!((smallest(&pieces, true) - 2.56).abs() < 1e-6);
+        // Too slight for a line either way; and with nothing left.
+        assert!(smallest(&[block(0.19)], false).is_infinite());
+        assert!(smallest(&pieces[1..2], true).is_infinite());
     }
 
     #[test]

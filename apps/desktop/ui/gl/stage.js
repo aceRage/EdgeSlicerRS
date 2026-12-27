@@ -692,8 +692,11 @@
         const right = stage.clientWidth - legend.offsetLeft - legend.offsetWidth;
         place = { top: legend.offsetTop + legend.offsetHeight + 6, right };
         // Where a long legend leaves too little under it for eight
-        // lines, the window stands beside it instead, at its left.
-        if (stage.clientHeight - bottomFor(right) - place.top < 8 * 17) place = { top: legend.offsetTop, right: right + legend.offsetWidth + 8 };
+        // lines, the window stands beside it instead, at its left, if a
+        // line can be read there.
+        const under = stage.clientHeight - bottomFor(right) - place.top;
+        const beside = stage.clientWidth - right - legend.offsetWidth - 20;
+        if (under < 8 * 17 && (beside >= 260 || under < 3 * 17)) place = { top: legend.offsetTop, right: right + legend.offsetWidth + 8 };
       }
       place.bottom = bottomFor(place.right);
       const plate = this.plateId();
@@ -1004,6 +1007,22 @@
         this.view('default');
         return;
       }
+      // Every plate in sight, seen from where it is (GLCanvas3D.cpp
+      // `zoom_to_plate`, REQUIRES_ZOOM_TO_ALL_PLATE).
+      if (what === 'plates') {
+        this.sized();
+        const boxes = this.scene.plates.map((plate) => this.scene.plateBox(plate.id)).filter(Boolean);
+        if (!boxes.length) return;
+        const all = boxes.reduce((most, box) => [
+          most[0].map((side, axis) => Math.min(side, box[0][axis])),
+          most[1].map((side, axis) => Math.max(side, box[1][axis])),
+        ]);
+        camera.zoomToBox(all, MARGIN.bed);
+        const origin = this.plateOrigin();
+        if (origin) this.mine().plateAt = origin.slice();
+        this.frame();
+        return;
+      }
       this.sized();
       camera.selectView('plate', this.prefs.autoPerspective);
       const mine = this.mine();
@@ -1047,10 +1066,14 @@
         // the object under it, which a drag then moves (GLCanvas3D.cpp
         // `on_mouse`); anywhere else it turns the view.
         if (!painter && event.button === 0 && this.model.tab === 'prepare' && GL.edit) press.grab = GL.edit.grab(x, y, event);
+        // Shift and a drag draw a rectangle round what to select, over an
+        // object as beside it, but for the tools that have Shift
+        // themselves (`gizmo_allows_shift_rectangle_selection`).
+        press.rectangle = event.button === 0 && event.shiftKey && !event.altKey && !press.grab && !painter && Boolean(GL.edit) && GL.edit.rectangles();
         // "Swap pan and rotate mouse buttons": the right button turns.
         const turns = pref('swap_mouse_buttons') ? 2 : 0;
         press.turns = turns;
-        if (event.button === turns && !press.grab && !press.paint) {
+        if (event.button === turns && !press.grab && !press.paint && !press.rectangle) {
           // With Ctrl or Cmd, about the point of the bed in the middle
           // of the view.
           const centre = event.ctrlKey || event.metaKey ? this.camera.onGround(this.camera.viewport[0] / 2, this.camera.viewport[1] / 2) : null;
@@ -1074,6 +1097,8 @@
         press.y = y;
         if (press.grab) {
           GL.edit.drag(press.grab, x, y, event);
+        } else if (press.rectangle) {
+          this.showRectangle(press.from, [x, y]);
         } else if (press.button === press.turns) {
           // The left button turns the view (the right, swapped).
           this.turn(dx, dy, press.pivot);
@@ -1089,6 +1114,12 @@
         press = null;
         canvas.classList.remove('dragging');
         if (done.paint) { done.paint.release(event.type === 'pointerup'); return; }
+        if (done.rectangle && done.moved) {
+          this.showRectangle(null);
+          // Let go without Shift, it selects nothing, as the reference's.
+          if (event.type === 'pointerup' && event.shiftKey) this.selectWithin(done.from, at(event), event.ctrlKey || event.metaKey);
+          return;
+        }
         if (done.grab && done.moved) GL.edit.drop(done.grab, event.type === 'pointerup');
         // A press that is a tool's own when it is let go where it was
         // ("Cut": a click on its plane flips it).
@@ -1233,6 +1264,32 @@
       this.frame();
     },
 
+    // The rectangle drawn round what to select, from corner to corner.
+    showRectangle(from, to) {
+      if (!this.rectangleNode) {
+        this.rectangleNode = el('div', { className: 'gl-rectangle', hidden: true });
+        this.host.stage.append(this.rectangleNode);
+      }
+      const { style } = this.rectangleNode;
+      this.rectangleNode.hidden = !from;
+      if (!from) return;
+      style.left = `${this.canvas.offsetLeft + Math.min(from[0], to[0])}px`;
+      style.top = `${this.canvas.offsetTop + Math.min(from[1], to[1])}px`;
+      style.width = `${Math.abs(to[0] - from[0])}px`;
+      style.height = `${Math.abs(to[1] - from[1])}px`;
+    },
+
+    // Selects what is seen in the rectangle; with Ctrl or Cmd beside what
+    // is selected (GLCanvas3D.cpp `_update_selection_from_hover`).
+    selectWithin(from, to, more) {
+      const [width, height] = this.camera.viewport;
+      const within = (value, most) => Math.max(0, Math.min(most, value));
+      const xs = [from[0], to[0]].map((x) => within(x, width));
+      const ys = [from[1], to[1]].map((y) => within(y, height));
+      const found = this.scene.pickWithin(this.matrices(), [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+      this.select(more ? [...this.selection(), ...found] : found);
+    },
+
     // What is selected: copies of objects, by their `id` in the scene.
     // While parts are selected it is the one copy they are picked in.
     selection() {
@@ -1266,7 +1323,7 @@
 
     key(event) {
       if (!this.active || !this.model || this.model.tab === 'device' || document.querySelector('dialog[open]')) return;
-      if (event.target.matches('input, select, textarea') || event.altKey) return;
+      if (event.target.matches('input, select, textarea') || event.altKey || forList(event)) return;
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       const done = () => { event.preventDefault(); this.frame(); };

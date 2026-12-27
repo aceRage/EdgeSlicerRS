@@ -239,7 +239,7 @@ pub(crate) fn plan(
         planned.fins = Some(fins);
     }
     if let Some(own) = &walls {
-        let wall = settings.wall_width(heights[1])?;
+        let wall = annotations.wall_width(settings, heights[1])?;
         let reaches = walls::reaches(layers, settings.threshold_angle, || {
             wall - settings.threshold_overlap.resolve(wall)
         });

@@ -405,11 +405,36 @@ impl Session {
     /// The name "Send G-code to printer host" offers: the printer's
     /// `filename_format` for the project, as the reference fills it in
     /// for this dialog (Plater.cpp `prepare_upload_filename_for_dialog`).
+    /// "Export G-code file" offers the same (`Plater::export_gcode`,
+    /// `BackgroundSlicingProcess::output_filepath_for_project`), here with
+    /// the plate's number where there are several (`export: true`), so
+    /// that one plate's file does not take another's place.
     fn print_send_name(&self, args: &Value) -> Result<Value, String> {
+        if args["export"] == true {
+            let state = lock(&self.state);
+            let project = &state.projects[state.target(args)?];
+            // A G-code file opened is written again as it is.
+            if !project.printed.is_empty() {
+                return Ok(json!({ "name": format!("{}.gcode", project.name) }));
+            }
+        }
         let (done, plate) = self.done(args)?;
         let project_name = {
             let state = lock(&self.state);
-            state.projects[state.target(args)?].name.clone()
+            let project = &state.projects[state.target(args)?];
+            // A project that is no file yet goes by its first object
+            // (`PrintBase::output_filepath` without a path).
+            let first = (project.file.as_ref())
+                .filter(|file| file.path.is_none() && !file.model.objects().is_empty())
+                .map(|file| super::name_from_path(&file.model.name_of(0)));
+            let name = first.unwrap_or_else(|| project.name.clone());
+            let plates = (project.file.as_ref()).map_or(0, |file| file.model.plates().len());
+            match plate {
+                Some(plate) if plates > 1 && args["export"] == true => {
+                    format!("{name}_plate_{plate}")
+                }
+                _ => name,
+            }
         };
         let initial = self
             .plate_filaments(args, plate)?

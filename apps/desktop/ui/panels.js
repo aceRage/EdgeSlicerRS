@@ -5,7 +5,8 @@
 //
 // At first they stand at the stage's right, under the toolbar's row, and
 // if the object they are about is under them when one opens, the view is
-// moved aside, no further than needed, so that it is not. (The reference
+// moved aside, no further than needed, so that it is not, and back when
+// the last one closes. (The reference
 // draws its gizmo windows under the toolbar, in the middle of the view.)
 // A panel is moved by its header; from then on all of them stand there,
 // until it is put back: one place, so a tool opened next is where the
@@ -40,6 +41,9 @@ window.EdgeGL = window.EdgeGL || {};
     // What was shown when last looked, to tell a panel that opens.
     shown: new WeakSet(),
     held: null,
+    // Where the view looked before it was moved out of a panel's way, and
+    // since.
+    moved: null,
 
     init(host) {
       this.host = host;
@@ -93,6 +97,7 @@ window.EdgeGL = window.EdgeGL || {};
           this.clear(node);
         }
       }
+      if (this.moved && this.nodes().every((node) => node.hidden)) this.restore();
     },
 
     settle() {
@@ -231,7 +236,8 @@ window.EdgeGL = window.EdgeGL || {};
       for (const node of this.nodes()) if (!node.hidden) this.clear(node);
     },
 
-    // Moves the view so that what the tool is about is not under it.
+    // Moves the view so that what the tool is about is not under it, until
+    // the last panel closes.
     clear(node) {
       const { edit } = GL;
       if (this.place || this.fixed() || !edit || !edit.editing() || node.id === 'arrange-panel') return;
@@ -245,6 +251,8 @@ window.EdgeGL = window.EdgeGL || {};
       // The number fields are low; the other panels grow as their tools
       // are used, down to the stage's foot.
       const foot = node.id === 'edit-panel' ? node.offsetTop + node.offsetHeight + GAP : Infinity;
+      const { camera } = stage;
+      const from = this.moved && this.still() ? this.moved.from : camera.target.slice();
       // Twice: in perspective what is nearer moves further.
       for (let turn = 0; turn < 2; turn += 1) {
         const frame = stage.matrices();
@@ -253,9 +261,28 @@ window.EdgeGL = window.EdgeGL || {};
         if (Math.min(...ys) > foot || Math.max(...ys) < node.offsetTop - GAP) return;
         const by = this.aside(Math.min(...xs), Math.max(...xs), start, edge, start > beside);
         if (Math.abs(by) < 1) return;
-        stage.camera.pan(by, 0);
+        camera.pan(by, 0);
+        this.moved = { from, to: camera.target.slice() };
         stage.frame();
       }
+    },
+
+    // Whether the view still looks where it was moved to: not after it was
+    // panned, zoomed or turned, or another project came up.
+    still() {
+      const { camera } = GL.edit.stage;
+      return this.moved.to.every((at, axis) => at === camera.target[axis]);
+    },
+
+    // The last panel closed: the view goes back where it was, unless it
+    // was moved by hand since.
+    restore() {
+      const { stage } = GL.edit;
+      if (this.still()) {
+        stage.camera.target = this.moved.from;
+        stage.frame();
+      }
+      this.moved = null;
     },
   };
 

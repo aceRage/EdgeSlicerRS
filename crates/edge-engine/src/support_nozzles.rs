@@ -26,10 +26,11 @@ pub(crate) struct Span {
     pub to: f64,
 }
 
-/// One region of the plate: the object it is of, the filaments it prints
-/// in and its area on each layer.
+/// One region of the plate: the objects that have something in it, by their
+/// places on the plate, the filaments it prints in and its area on each
+/// layer.
 pub(crate) struct Printed<'a> {
-    pub home: Option<usize>,
+    pub of: Vec<usize>,
     pub filaments: Vec<usize>,
     pub areas: Vec<&'a [ExPolygon]>,
 }
@@ -43,6 +44,8 @@ pub(crate) struct Plate<'a> {
     pub layer_height: f64,
     /// Whether some support on it is in a filament chosen for it.
     pub asked: bool,
+    /// Whether it stands on the bed, on no raft.
+    pub on_bed: bool,
 }
 
 /// The highest layer that what lays a raft lays, for objects of `settings`
@@ -97,6 +100,20 @@ fn width(text: &str) -> Option<FloatOrPercent> {
     })
 }
 
+/// Gives supports in a filament chosen for them the first layer's width of
+/// that filament's nozzle where the plate prints from one size, as its walls
+/// have (Flow.cpp `support_material_1st_layer_flow`); on two sizes
+/// [`Plate::nozzles`] does. The plate's own is of the process of the finest
+/// nozzle the printer has, in use or not.
+pub(crate) fn first_width(settings: &Settings, support: &mut SupportSettings) {
+    let own = (settings.texts("nozzle_initial_layer_line_width"))
+        .and_then(|all| all.get(support.filament.checked_sub(1)?))
+        .and_then(|text| width(text));
+    if let Some(own) = own {
+        support.initial_layer_line_width = own;
+    }
+}
+
 impl Plate<'_> {
     /// How each filament that prints lays its layers.
     pub(crate) fn layings(&self) -> Result<Option<Vec<Laying>>, Failure> {
@@ -114,12 +131,14 @@ impl Plate<'_> {
 
     /// Every filament's nozzle, over layers of `heights` from the bed or
     /// the raft up. `plate` are the plate's settings, `self.settings` those
-    /// of the objects at hand.
+    /// of the objects at hand; `from_bed` tells which sizes of nozzle begin
+    /// with a slab on the bed where the first layer is too thin for them.
     fn nozzles(
         &self,
         plate: &Settings,
         layings: &[Laying],
         heights: &[f64],
+        from_bed: &dyn Fn(f64) -> bool,
     ) -> Result<Vec<Nozzle>, Failure> {
         let soluble = self.settings.texts("filament_soluble").unwrap_or_default();
         let finest = (layings.iter())
@@ -151,7 +170,13 @@ impl Plate<'_> {
                     }
                 };
                 let bands = (laying.size > 1).then(|| {
-                    crate::slabs::ladder(heights, laying.size, laying.range, None, None)
+                    let bed = (from_bed(laying.nozzle))
+                        .then(|| {
+                            let most = laying.range.max;
+                            crate::slabs::bed_slab_top(heights, laying.nozzle, most)
+                        })
+                        .flatten();
+                    crate::slabs::ladder(heights, laying.size, laying.range, bed, bed)
                         .iter()
                         .map(|band| (band.bottom, band.top))
                         .collect()
@@ -232,14 +257,26 @@ impl Plate<'_> {
         // Asked of the whole plate: objects of other layer heights are laid
         // out by themselves, and theirs go by their nozzles too.
         let merges = layings.iter().any(|laying| laying.size > 1);
-        if !merges && !self.asked {
-            return Ok(Vec::new());
+        let planned_only = !merges && !self.asked;
+        // A nozzle that lays a slab on the bed, a part's or supports it is
+        // chosen for, has one ladder for all it lays (Print.cpp
+        // `plate_bed_slab_nozzles`, SupportMergePlan.cpp `ensure_fixed_grid`).
+        let mut slabbed: Vec<f64> = Vec::new();
+        if self.on_bed {
+            slabbed.extend(body.map(|at| layings[at].nozzle));
+            for (slot, region) in printed.iter().enumerate() {
+                if slabs.bed(slot).is_some() {
+                    let own = region.filaments.iter().filter_map(|own| self.at(*own));
+                    slabbed.extend(own.map(|at| layings[at].nozzle));
+                }
+            }
         }
-        let all = self.nozzles(plate, &layings, heights)?;
+        let from_bed = |size: f64| slabbed.iter().any(|own| (own - size).abs() < EPSILON);
+        let all = self.nozzles(plate, &layings, heights, &from_bed)?;
         let beside = self.beside(&all, heights);
         Ok((places.iter())
             .map(|place| {
-                let mine = |own: &Printed<'_>| own.home.is_none_or(|home| home == *place);
+                let mine = |own: &Printed<'_>| own.of.contains(place);
                 let mut own: Vec<Vec<usize>> = vec![Vec::new(); heights.len()];
                 let mut covered: Vec<Vec<ExPolygon>> = vec![Vec::new(); heights.len()];
                 for (slot, region) in printed.iter().enumerate().filter(|(_, own)| mine(own)) {
@@ -270,8 +307,33 @@ impl Plate<'_> {
                     heights: heights.to_vec(),
                     slabs: covered,
                     beside: beside.clone(),
+                    planned_only,
                 }
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_filaments_first_support_layer_is_as_wide_as_its_nozzle_lays() {
+        let settings = Settings::from_json(
+            r#"{"initial_layer_line_width": "0.5",
+                "nozzle_initial_layer_line_width": ["0.5", "0.82"]}"#,
+        )
+        .unwrap();
+        let of = |filament: usize| {
+            let mut support = SupportSettings::from_settings(&settings).unwrap();
+            support.filament = filament;
+            first_width(&settings, &mut support);
+            support.initial_layer_line_width
+        };
+        // On "Default" they keep the plate's.
+        assert_eq!(of(0), FloatOrPercent::Value(0.5));
+        assert_eq!(of(1), FloatOrPercent::Value(0.5));
+        assert_eq!(of(2), FloatOrPercent::Value(0.82));
     }
 }

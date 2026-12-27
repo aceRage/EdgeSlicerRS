@@ -226,7 +226,7 @@
         if (kind === 'supports') await this.thresholds(open, true);
         open.max = opened.max_state;
         // Opened anew after a bake, which has said what it made.
-        if (kind !== 'texture') this.host.say(`${KINDS[kind].name}: ${Math.round(opened.ms)} ms`, false);
+        this.host.say('', false);
         if (!await this.body(open)) return false;
         open.palette = this.stage.renderer.palette(1);
         this.colours();
@@ -1226,7 +1226,7 @@
       if (!open.remap) return [toggle];
       const count = this.host.filamentCount();
       const project = this.host.project();
-      const names = (project.choices && project.choices.filaments) || [];
+      const names = this.host.filamentNames();
       const name = (filament) => `${filament}  ${names[filament - 1] || fmt(t('Filament %d'), filament)}`;
       const css = (filament) => `rgb(${GL.Scene.filamentColour(project.colours, filament).map((c) => Math.round(c * 255)).join(',')})`;
       const used = [...new Set([...open.filaments, ...open.states])].filter((filament) => filament > 0 && filament <= count).sort((a, b) => a - b);

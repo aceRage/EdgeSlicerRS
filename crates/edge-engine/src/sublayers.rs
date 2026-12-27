@@ -31,6 +31,7 @@ use edge_extrusion::{ExtrusionLoop, ExtrusionPath, Role};
 use edge_geom::ExPolygon;
 
 use crate::Failure;
+use crate::features::Features;
 use crate::mixed::{Cut, Runs};
 use crate::regions::Regions;
 
@@ -152,35 +153,84 @@ impl Asked {
         if regions.is_painted(key) {
             return regions.mix(key) == Some(number);
         }
-        let features = regions.laid(key);
+        self.lays(mixed, number, &regions.laid(key))
+    }
+
+    /// Whether what is printed in `features` and not painted is laid so in
+    /// filament `number`.
+    fn lays(&self, mixed: &Mixed, number: usize, features: &Features) -> bool {
         let gradient = mixed.is_gradient(number) && !self.in_turn.contains_key(&number);
-        (self.whole || gradient) && features.wall == number && features.fill()[1] == number
+        self.rows.contains(&number)
+            && (self.whole || gradient)
+            && features.wall == number
+            && features.fill()[1] == number
+    }
+}
+
+/// The objects of a plate that have thinner layers. They are not contoured
+/// in height (PrintObject.cpp `need_z_contouring`: the two would share out
+/// one layer's height twice).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Thinned {
+    asked: Asked,
+    mixed: Mixed,
+    /// The places of those a mix that is laid so is painted on.
+    painted: BTreeSet<usize>,
+}
+
+impl Thinned {
+    pub(crate) fn new(asked: &Asked, mixed: &Mixed, painted: &[edge_3mf::Painted]) -> Self {
+        let on = |object: &&edge_3mf::Painted| {
+            (object.facets.iter()).any(|facet| asked.paint(usize::from(facet.filament)))
+        };
+        Self {
+            asked: asked.clone(),
+            mixed: mixed.clone(),
+            painted: (painted.iter().filter(on))
+                .map(|object| object.object.unwrap_or(0))
+                .collect(),
+        }
+    }
+
+    /// Whether paint on the object at `place` is laid so.
+    pub(crate) fn painted(&self, place: usize) -> bool {
+        self.painted.contains(&place)
+    }
+
+    /// Whether what prints in `features` is laid so.
+    pub(crate) fn lays(&self, features: &Features) -> bool {
+        self.asked.lays(&self.mixed, features.wall, features)
     }
 }
 
 /// The setting that keeps a plate's layers from being laid as thinner ones
-/// here, as it is said: not done together yet.
+/// here, as it is said: not done together yet. A nozzle that is wider than
+/// another of the plate may take several layers together, and the reference
+/// then splits what it lays there (PrintObjectSlice.cpp
+/// `adapt_local_z_ratio_plan_to_merge_bands`). `own` are the layer heights
+/// objects set.
 pub(crate) fn hindered(
     settings: &Settings,
-    own: &[crate::OwnObject],
-    by_object: bool,
-    two_sizes: bool,
+    asked: &Asked,
+    mixed: &Mixed,
+    plate: &crate::nozzle_process::OnPlate,
+    own: &[f64],
+    layer_height: f64,
 ) -> Result<Option<&'static str>, Failure> {
-    let contoured = settings.flag("zaa_enabled")? == Some(true)
-        || (own.iter())
-            .flat_map(|own| &own.settings)
-            .any(|(key, value)| key == "zaa_enabled" && value == "1");
-    Ok(if by_object {
-        Some("printing object by object (print_sequence)")
-    } else if two_sizes {
-        Some("nozzles of two sizes (nozzle_diameter)")
-    } else if (crate::rack::racks(settings).iter()).any(|own| !own.is_empty()) {
-        Some("a printer with a rack of nozzles (extruder_rack_nozzle_override)")
-    } else if contoured {
-        Some("contoured surfaces (zaa_enabled)")
-    } else {
-        None
-    })
+    if !asked.is_empty() && crate::nozzle_process::two_sizes(settings, &plate.used)? {
+        let made_of: BTreeSet<usize> = (asked.rows.iter())
+            .flat_map(|number| mixed.made_of(*number))
+            .collect();
+        let made_of: Vec<usize> = made_of.into_iter().collect();
+        for height in std::iter::once(layer_height).chain(own.iter().copied()) {
+            if crate::nozzle_process::merging(settings, plate, &made_of, height)?.is_some() {
+                return Ok(Some(
+                    "a wider nozzle that lays several layers together (nozzle_diameter)",
+                ));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// What each layer is laid in, none where it goes by whole turns.
@@ -324,8 +374,8 @@ fn plan_in_turn(
     plan.iter().any(Option::is_some).then_some(plan)
 }
 
-/// The passes of every layer of one mix on one object, none where none of its
-/// layers is thick enough to be split, but for a gradient.
+/// The passes of every layer of one mix on one object, one alone where the
+/// layer is too thin to be split; none where it has no layer.
 fn plan(
     asked: &Asked,
     mixed: &Mixed,
@@ -373,11 +423,11 @@ fn plan(
             plan[layer] = Some(passes);
         }
     }
-    // A gradient goes by what it is laid in here though none of it is split:
-    // it runs from the first of these layers to the last, and not over the
-    // whole object as one that has no plan does (`gradient_t_for_row`).
-    let splits = gradient || (plan.iter().flatten()).any(|passes| passes.len() > 1);
-    Ok(splits.then_some(plan))
+    // It goes by this though none of its layers is thick enough to be split:
+    // each is then laid in the filament that is owed most, and a gradient runs
+    // from the first of these layers to the last, not over the whole object as
+    // one that has no plan does (`gradient_t_for_row`).
+    Ok(Some(plan))
 }
 
 /// What the thinner layers cost on a printer whose filaments share a nozzle,
@@ -573,6 +623,36 @@ pub(crate) fn by_nozzle(
 mod tests {
     use super::*;
     use edge_geom::Point2;
+
+    /// Layers a wide nozzle lays two at a time are not split yet, which is said;
+    /// ones it lays each on its own are, and so are those of the fine nozzles.
+    #[test]
+    fn layers_a_wide_nozzle_lays_together_are_not_split_yet() {
+        let hindered = |row: &str, height: f64, own: &[f64]| {
+            let json = format!(
+                r#"{{"filament_diameter": ["1.75", "1.75", "1.75", "1.75"],
+                    "nozzle_diameter": ["0.4", "0.4", "0.6", "0.6"],
+                    "min_layer_height": ["0.08", "0.08", "0.12", "0.12"],
+                    "max_layer_height": ["0.32", "0.32", "0.42", "0.42"],
+                    "enable_mixed_color_sublayer": "1", "dithering_local_z_whole_objects": "1",
+                    "mixed_filament_definitions": "{row}"}}"#
+            );
+            let settings = Settings::from_json(&json).unwrap();
+            let mixed = Mixed::read(&settings).unwrap();
+            let asked = Asked::of(&settings, &mixed, &[5]).unwrap();
+            let plate = crate::nozzle_process::OnPlate {
+                used: vec![1, 2, 3, 4],
+                walls: vec![1, 2, 3, 4],
+            };
+            super::hindered(&settings, &asked, &mixed, &plate, own, height)
+                .unwrap()
+                .is_some()
+        };
+        assert!(!hindered("3,4,1,50", 0.2, &[]));
+        assert!(hindered("3,4,1,50", 0.08, &[]));
+        assert!(hindered("3,4,1,50", 0.2, &[0.08]));
+        assert!(!hindered("1,2,1,50", 0.08, &[]));
+    }
 
     fn turn(first: &[usize], steps: &[Vec<Step>]) -> Vec<Vec<(i64, usize)>> {
         turns(

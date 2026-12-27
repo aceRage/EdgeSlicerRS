@@ -437,8 +437,8 @@ pub(crate) fn brim_owner(labels: &[ObjectLabel], brim: &ExtrusionLoop) -> Option
 
 /// The order the copies in `present` are printed in on a layer (GCode.cpp
 /// `process_layer`, `sort_print_object_instances`; ShortestPath.cpp
-/// `chain_print_object_instances`): the middles of the copies' boxes
-/// chained as the reference chains them ([`edge_extrusion::chain_points`]). Without a
+/// `chain_print_object_instances`): where the project has the copies, or
+/// the middles of their boxes, chained as the reference chains them ([`edge_extrusion::chain_points`]). Without a
 /// prime tower the chain runs through every copy on the plate, from
 /// whichever end the reference's chaining leaves first, once for the
 /// whole print (`print_object_instances_ordering`).
@@ -480,7 +480,7 @@ pub(crate) fn order(
     let points: Vec<[f64; 2]> = chained
         .iter()
         .map(|at| {
-            let m = middle(&labels[*at]);
+            let m = labels[*at].shift.unwrap_or_else(|| middle(&labels[*at]));
             [m.x as f64, m.y as f64]
         })
         .collect();
@@ -509,6 +509,7 @@ mod tests {
             unique: object,
             identify,
             centre,
+            shift: None,
             hull: vec![
                 Point2::from_mm(x - 5.0, y - 5.0),
                 Point2::from_mm(x + 5.0, y - 5.0),
@@ -517,6 +518,22 @@ mod tests {
             ],
             bounds: [x - 5.0, y - 5.0, 0.0, x + 5.0, y + 5.0, 10.0],
         }
+    }
+
+    /// Copies go in order by where the project has them, not by the middles
+    /// of their boxes, which are elsewhere where one is turned.
+    #[test]
+    fn copies_go_in_order_by_where_the_project_has_them() {
+        let boxes = [[10.0, 0.0], [50.0, 0.0], [30.0, 0.0]];
+        let places = [[10.0, 0.0], [30.0, 0.0], [50.0, 0.0]];
+        let row = |centres: [[f64; 2]; 3]| [0, 1, 2].map(|at| label("a", at, 1, centres[at]));
+        let mut shifted = row(boxes);
+        for (label, [x, y]) in shifted.iter_mut().zip(places) {
+            label.shift = Some(Point2::from_mm(x, y));
+        }
+        let order = |labels: &[ObjectLabel]| order(labels, &[true; 3], None, false);
+        assert_eq!(order(&shifted), order(&row(places)));
+        assert_ne!(order(&shifted), order(&row(boxes)));
     }
 
     #[test]

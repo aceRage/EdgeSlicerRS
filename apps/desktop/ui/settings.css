@@ -504,3 +504,9 @@ dialog.object-table { width: min(1080px, calc(100vw - 32px)); max-height: calc(1
 .table-field > .swatch { flex: none; margin-left: 2px; }
 .table-field > .opt-reset { flex: none; visibility: visible; }
 .object-table td.own input:not([type="checkbox"]), .object-table td.own .lb-trigger { color: var(--accent); }
+
+/* The sidebar put away (Shift+Tab, app.js `showSide`), and what brings it
+   back, at the stage's left edge. */
+#plater.side-off, #plater.side-off.side-sized, #plater.side-off.presets-open, #plater.side-off.side-sized.presets-open { grid-template-columns: minmax(0, 1fr); }
+#plater.side-off > #side { display: none; }
+#side-back { position: absolute; left: 0; top: calc(50% - 22px); z-index: var(--z-overlay); width: 18px; height: 44px; padding: 0; border: 1px solid var(--line-2); border-left: 0; border-radius: 0 var(--radius-m) var(--radius-m) 0; background: var(--surface-float); }

@@ -689,12 +689,14 @@ impl Session {
                                 .cloned()
                         })
                     };
+                    let filaments = taken.first_of(&current.filaments);
                     (
                         current.process.clone(),
-                        current
-                            .filaments
-                            .iter()
-                            .map(|name| (name.clone(), material(name)))
+                        (filaments.into_iter())
+                            .map(|name| {
+                                let material = material(&name);
+                                (name, material)
+                            })
                             .collect(),
                     )
                 }
@@ -704,7 +706,10 @@ impl Session {
             Some(settings) => settings.text("printer_settings_id").map(str::to_owned),
             None => current.machine.clone(),
         };
-        let leaving = (along && printer_now.as_deref() != Some(machine))
+        // A project on its own settings leaves them for the preset's even on
+        // the same printer: what its process had goes along there too.
+        let leaves = printer_now.as_deref() != Some(machine) || saved.is_some();
+        let leaving = (along && leaves)
             .then(|| {
                 let process = process_now.as_deref();
                 self.leaving(&current, file.as_deref(), process, printer_now, &taken)
@@ -735,7 +740,7 @@ impl Session {
             })
             .collect();
         let bed_type = bed_type_for(&printer, vendor, model.as_ref(), kept_bed.as_deref());
-        let (over, taken) = match leaving {
+        let (over, mut taken) = match leaving {
             Some(leaving) => {
                 let to = Choices {
                     from_presets: true,
@@ -751,6 +756,10 @@ impl Session {
             }
             None => (current.over.clone(), taken),
         };
+        if current.from_presets && !initial {
+            let had: Vec<String> = filaments_now.into_iter().map(|(name, _)| name).collect();
+            taken.put_instead(machine, &had, &filaments);
+        }
 
         let mut state = lock(&self.state);
         let at = state
@@ -1336,6 +1345,7 @@ impl Session {
 }
 
 pub(super) mod keeping;
+mod standing;
 pub(super) mod taken;
 
 #[cfg(test)]

@@ -197,6 +197,29 @@ impl Session {
         })
     }
 
+    /// What a slice's G-code lists as `different_settings_to_system`: what
+    /// is changed over the system presets, as the project saved now would
+    /// hold it (PresetBundle.cpp `full_fff_config` writes both). Without it
+    /// the file would say what the project was opened with, or nothing.
+    pub(super) fn different_settings(
+        &self,
+        choices: &Choices,
+        file: Option<&File>,
+    ) -> Result<Option<edge_config::Value>, String> {
+        const KEY: &str = "different_settings_to_system";
+        Ok(match self.saving(choices, file)? {
+            // As the file has it.
+            Saving::Own => None,
+            Saving::Settings { settings, .. } => Some(
+                settings
+                    .get(KEY)
+                    .cloned()
+                    .unwrap_or_else(|| edge_config::Value::Many(Vec::new())),
+            ),
+            Saving::None => None,
+        })
+    }
+
     /// Saves a project (`project?`) to `path`, else to the project file
     /// it was opened from; with `suggest: true` only answers `suggested`. Answers the strip and `saved: true`, `path`;
     /// or `saved: false` with `ask: "path"` and `suggested` (a name to

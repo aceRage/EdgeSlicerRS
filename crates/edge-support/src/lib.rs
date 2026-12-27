@@ -525,6 +525,9 @@ pub struct Annotations {
     pub size: Option<Point2>,
     /// The filaments the part itself is printed in, from 1, where known.
     pub printed_in: Vec<usize>,
+    /// How wide the outer walls of each region of the part are, those of its
+    /// first body first, in mm; empty where all are as the settings say.
+    pub walls: Vec<f64>,
     /// What is to stand beside the part, where that is planned already
     /// ([`plan_beside`]).
     pub planned: Option<Arc<Planned>>,
@@ -552,6 +555,20 @@ impl Annotations {
                 Ok(edge_clip::offset(bridges, 10, Join::MITER)?)
             }
             _ => Ok(Vec::new()),
+        }
+    }
+
+    /// How wide the outer wall is that overhangs are measured against, on a
+    /// layer `height` mm thick: that of the part's first body, whichever
+    /// nozzle prints it (`layer.regions().front()->flow(frExternalPerimeter)`).
+    pub(crate) fn wall_width(
+        &self,
+        settings: &SupportSettings,
+        height: f64,
+    ) -> Result<f64, SupportError> {
+        match self.walls.first() {
+            Some(width) => Ok(*width),
+            None => Ok(settings.wall_width(height)?),
         }
     }
 
@@ -702,6 +719,7 @@ fn about_middle(
             .map(|(at, radius)| ([at[0] - x, at[1] - y], *radius))
             .collect(),
         printed_in: annotations.printed_in.clone(),
+        walls: annotations.walls.clone(),
         painted: about(&annotations.painted),
         planned: annotations.planned.clone(),
         heights: annotations.heights.clone(),
@@ -806,6 +824,7 @@ pub(crate) static NO_ANNOTATIONS: Annotations = Annotations {
     heights: Vec::new(),
     size: None,
     printed_in: Vec::new(),
+    walls: Vec::new(),
     planned: None,
 };
 
@@ -966,6 +985,19 @@ pub(crate) struct Job<'a> {
 }
 
 impl Job<'_> {
+    /// [`Annotations::wall_width`].
+    pub(crate) fn wall_width(&self) -> Result<f64, SupportError> {
+        (self.annotations).wall_width(self.settings, self.layer_height)
+    }
+
+    /// The widest outer wall of the part, half of which organic branches
+    /// keep off what they hold up (TreeSupportCommon.hpp
+    /// `support_xy_distance_overhang`).
+    pub(crate) fn widest_wall(&self) -> Result<f64, SupportError> {
+        let widest = self.annotations.walls.iter().copied().reduce(f64::max);
+        widest.map_or_else(|| self.wall_width(), Ok)
+    }
+
     /// Layers of air between a support's top and what it holds up: those of
     /// `gap_above`, and one where a distance is asked for that is less than
     /// half a layer (SupportMaterial.cpp `sync_gap_with_object_layer`), so
@@ -1200,7 +1232,7 @@ fn overhangs(job: &Job<'_>) -> Result<(Layers, Layers), SupportError> {
     let (slices, settings, annotations) = (job.slices, job.settings, job.annotations);
     let count = slices.len();
     let ground = job.ground();
-    let wall_width = settings.wall_width(job.layer_height)?;
+    let wall_width = job.wall_width()?;
     let reach = |index: usize| {
         let lower = job.thickness_of(index - 1);
         unsupported(lower, settings, wall_width, job.enforced(index))
@@ -1393,13 +1425,19 @@ fn folded(
         areas: areas.cloned().unwrap_or_default(),
         down: 0,
     };
-    // What lies on the bed is laid as it is, and nothing is folded with it.
+    // What lies on the bed is laid as it is, and nothing is folded with it
+    // but where a nozzle lays a slab there.
+    let from_bed = job.ground() == 0 && job.nozzles.is_some_and(Nozzles::slab_on_bed);
+    let bed = match made.first().filter(|_| from_bed) {
+        Some(first) => edge_clip::difference(&first.area, &first.interfaces.concat())?,
+        None => Vec::new(),
+    };
     let mut levels: Vec<Level> = (made.iter().zip(woven).enumerate())
         .map(|(index, (made, woven))| Level {
             woven,
             feet: piece(made.footings.first()),
-            dense: piece(made.interfaces.first().filter(|_| index > 0)),
-            body: piece(Some(&made.base)),
+            dense: piece((made.interfaces.first()).filter(|_| index > 0 || from_bed)),
+            body: piece(Some(if index == 0 { &bed } else { &made.base })),
             ..Level::default()
         })
         .collect();
@@ -1430,7 +1468,7 @@ fn normal(
     let count = slices.len();
     let height_of = |index: usize| job.height_of(index);
     let flow = settings.flow(layer_height, false)?;
-    let wall_width = settings.wall_width(layer_height)?;
+    let wall_width = job.wall_width()?;
     let outline = Outline::new(settings, &flow);
     // What stands under the overhangs of a layer, as it is laid; and by the
     // parts whose settings they go by (`Claims`): where that is dense, and
@@ -1791,6 +1829,19 @@ fn normal(
                 alone,
                 ..
             } = made;
+            // What slabs on the bed leave of the first layer.
+            let slabs_on_bed = match (&levels, job.nozzles) {
+                (Some(levels), Some(nozzles))
+                    if index == 0 && job.ground() == 0 && !area.is_empty() =>
+                {
+                    if nozzles.slab_on_bed() {
+                        interfaces[0].clone_from(&levels[0].dense.areas);
+                        area = levels[0].covered()?;
+                    }
+                    nozzles::slabs_on_bed(levels)
+                }
+                _ => Vec::new(),
+            };
             if area.is_empty() {
                 return Ok((Vec::new(), Vec::new()));
             }
@@ -1802,8 +1853,11 @@ fn normal(
                 // `generate_raft_base`, without a raft).
                 let line = job.line(Kind::Body, index, 0, None, None)?;
                 let flow = line.flow;
-                let trimming =
+                let mut trimming =
                     edge_clip::offset(slices[0], scaled(settings.first_layer_gap), Join::Square)?;
+                if !slabs_on_bed.is_empty() {
+                    trimming = edge_clip::union_ex(&[trimming, slabs_on_bed].concat())?;
+                }
                 let spread = scaled(settings.first_layer_expansion).max(0);
                 let dense = edge_clip::union_ex(&interfaces.concat())?;
                 // A contact on the bed is let be likewise where it is body,
@@ -1947,6 +2001,14 @@ fn normal(
                 let from = paths.len();
                 let line = job.line(Kind::Body, index, down, level, None)?;
                 let (flow, angle) = (&line.flow, settings.body_angle(under[index]));
+                if down > 0 && down == index {
+                    // On the bed, as the first layer is.
+                    let open = flow.spacing / settings.first_layer_density.clamp(0.1, 1.0);
+                    let how = (open, settings.angle + 90.0);
+                    raft::sheathed(areas, how, flow, Laid::Swept, true, &mut paths)?;
+                    line.ask(&mut paths[from..]);
+                    continue;
+                }
                 let open = job.open(flow)?;
                 if settings.tree_wall_count > 0 {
                     // Within walls the reference lays them as any straight

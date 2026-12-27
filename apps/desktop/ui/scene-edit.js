@@ -198,6 +198,7 @@
           ...host,
           data: () => this.data(),
           filamentCount: () => this.filamentCount(),
+          filamentNames: () => this.filamentNames(),
           bytes: (name, args) => this.stage.bytes(name, args),
           toolClosed: () => { this.tool = null; this.refresh(); },
         });
@@ -218,7 +219,9 @@
       const gap = () => el('span', { className: 'toolbar-gap' });
       this.buttons = {
         add: button('add', t('Add'), `${t('Add')} [Ctrl+I]`, ICONS.add, () => this.add()),
-        addPlate: button('add-plate', t('Add plate'), t('Add plate'), ICONS.addPlate, () => this.commit({ op: 'add_plate' })),
+        addPlate: button('add-plate', t('Add plate'), t('Add plate'), ICONS.addPlate, async () => {
+          if (await this.commit({ op: 'add_plate' })) this.stage.fit('plates');
+        }),
         // A click opens the options beside it, as the reference's toolbar
         // item does (GLCanvas3D.cpp `_render_arrange_menu`); their
         // "Arrange" and the A key arrange.
@@ -351,9 +354,26 @@
     },
 
     // Makes one edit. False when it was refused, which is said.
-    async commit(args, more = {}) {
+    // Waits until the edit in hand is through, in the order asked: a key
+    // or a click made meanwhile is not lost. False when another project
+    // has come up in the meantime, whom the edit was not meant for.
+    async free() {
       const project = this.host.project();
-      if (!project || this.busy) return false;
+      if (!project) return false;
+      const before = this.line;
+      let through;
+      this.line = new Promise((resolve) => { through = resolve; });
+      await before;
+      while (this.busy) await new Promise((resolve) => { window.setTimeout(resolve, 15); });
+      // Whoever asked takes `busy` before the next one looks.
+      window.setTimeout(through, 0);
+      const now = this.host.project();
+      return Boolean(now) && now.id === project.id;
+    },
+
+    async commit(args, more = {}) {
+      if (!await this.free()) return false;
+      const project = this.host.project();
       this.busy = true;
       try {
         const answer = await this.host.call('scene_edit', { project: project.id, ...args });
@@ -371,8 +391,9 @@
     async step(which) {
       // While "Cut" is open its plane's moves are taken back first.
       if (GL.cutter && GL.cutter.active() && this.editing() && GL.cutter.step(which)) return;
+      if (!await this.free()) return;
       const project = this.host.project();
-      if (!project || this.busy || !project.edit || !project.edit[which] || !this.editing()) return;
+      if (!project.edit || !project.edit[which] || !this.editing()) return;
       this.busy = true;
       try {
         // Mesh Boolean's state goes into the history with the step, and
@@ -1077,7 +1098,7 @@
       // "Change Filament", for parts and modifiers, when there is more
       // than one filament (`append_menu_item_change_filament`).
       if (filaments > 1 && [...kinds].every((kind) => kind === 'part' || kind === 'modifier')) {
-        const names = (project.choices && project.choices.filaments) || [];
+        const names = this.filamentNames();
         const set = (filament) => () => this.commit({ op: 'part_filament', object, parts: ids, filament });
         menu.push([items.length === 1 ? t('Change Filament') : t('Set Filament for selected items'), null, {
           title: t('Change Filament'),
@@ -1165,9 +1186,20 @@
     },
 
     // How many filaments the project has to choose from.
+    // The project's own filaments, as the sidebar lists them: the presets
+    // chosen may be of more toolheads, and what is set to one of those falls
+    // back to the first.
     filamentCount() {
       const project = this.host.project();
-      return Math.max(project.filament_count || 1, (project.colours || []).length, ((project.choices || {}).filaments || []).length, 1);
+      return Math.max(project.filament_count || 1, (project.colours || []).length, 1);
+    },
+
+    // Their names: the presets chosen, or those a project on its own
+    // settings was saved with.
+    filamentNames() {
+      const project = this.host.project();
+      const choices = project.choices || {};
+      return (choices.source === 'presets' ? choices.filaments : (project.saved || {}).filaments) || [];
     },
 
     // The menu of a plate (GUI_Factories.cpp `create_plate_menu`): see
@@ -1178,7 +1210,7 @@
 
     key(event) {
       if (!this.stage.active || !this.editing() || document.querySelector('dialog[open]')) return;
-      if (event.target.matches('input, select, textarea') || event.altKey) return;
+      if (event.target.matches('input, select, textarea') || event.altKey || forList(event)) return;
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       const take = (act) => { event.preventDefault(); act(); };
@@ -1196,8 +1228,21 @@
         if (this.stage.selection().size) take(() => this.remove());
         return;
       }
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
       if (command) {
         if (key === 'z' && event.shiftKey) take(() => this.step('redo'));
+        // "Movement in camera space": as far, the way the arrow points in
+        // the view.
+        else if (arrows[key] && this.chosen()) {
+          const by = event.shiftKey ? 1 : 10;
+          take(() => this.nudge(...this.inView(arrows[key]).map((step) => step * by)));
+        }
+        return;
+      }
+      // "Select the object/part and press space to change the name". On a
+      // button or a link Space is theirs, but for the list's own names.
+      if (key === ' ' && !event.shiftKey && !event.target.closest('button:not(.obj-name), a, summary, [role="button"]')) {
+        if (this.renameChosen()) event.preventDefault();
         return;
       }
       // "keyboard 1-9: set filament for object/part".
@@ -1209,7 +1254,6 @@
       }
       // The arrows move what is selected: 10 mm, or 1 mm with Shift
       // (KBShortcutsDialog.cpp, "Move selection 10 mm in positive X direction").
-      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
       if (arrows[key] && this.chosen()) {
         const by = event.shiftKey ? 1 : 10;
         take(() => this.nudge(arrows[key][0] * by, arrows[key][1] * by));
@@ -1252,9 +1296,10 @@
     },
 
     // Turns what is selected about the upright through its middle.
-    turn(degrees) {
+    async turn(degrees) {
+      if (!await this.free()) return;
       const chosen = this.chosen();
-      if (!chosen || this.busy) return;
+      if (!chosen) return;
       const middle = chosen.pivot;
       const [x, y, z] = M.rows.about([0, 0, 1], (degrees * Math.PI) / 180);
       const spun = [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, 0, 0, 0, 1];
@@ -1262,17 +1307,58 @@
       this.place('Tool Rotate', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(about, copy.matrix) })));
     },
 
+    // A step of one across the bed, the way an arrow points in the view.
+    // The reference drops the step's height and moves by what is left of
+    // it (GLCanvas3D.cpp `on_key`), so the less the lower one looks, and
+    // up and down not at all from the front; here it is always a whole
+    // step, away from the viewer where the view's up is the bed's.
+    inView([across, up]) {
+      const { camera } = this.stage;
+      const flat = (way, other) => {
+        const [x, y] = Math.hypot(way[0], way[1]) > 0.05 ? way : other;
+        const long = Math.hypot(x, y) || 1;
+        return [x / long, y / long];
+      };
+      const [right, away] = [flat(camera.right, camera.up), flat(camera.up, camera.forward)];
+      return [0, 1].map((axis) => across * right[axis] + up * away[axis]);
+    },
+
+    // The one object or part selected gets its name changed in the list.
+    renameChosen() {
+      const data = this.data();
+      if (!data || !GL.objects) return false;
+      if (!document.getElementById('side').offsetParent) window.showSide(true);
+      if (this.partMode()) {
+        const items = this.partItems();
+        if (items.length !== 1) return false;
+        GL.objects.renamePart(items[0].objectId, items[0].id);
+        return true;
+      }
+      const selection = this.stage.selection();
+      const objects = new Set(data.placings.filter((placing) => selection.has(placing.id)).map((placing) => data.objects[placing.object].id));
+      if (objects.size !== 1) return false;
+      GL.objects.rename([...objects][0]);
+      return true;
+    },
+
     // Moves what is selected across the bed by this much. A key pressed
     // again while the last move is on its way to the session adds to the
     // next one, so none is lost.
     async nudge(x, y) {
       this.owed = [(this.owed ? this.owed[0] : 0) + x, (this.owed ? this.owed[1] : 0) + y];
-      while (this.owed && !this.busy) {
-        const chosen = this.chosen();
-        const shift = M.translation(this.owed[0], this.owed[1], 0);
-        this.owed = null;
-        if (!chosen) return;
-        await this.place('Tool Move', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(shift, copy.matrix) })));
+      if (this.nudging) return;
+      this.nudging = true;
+      try {
+        while (this.owed) {
+          if (!await this.free()) { this.owed = null; return; }
+          const chosen = this.chosen();
+          const shift = M.translation(this.owed[0], this.owed[1], 0);
+          this.owed = null;
+          if (!chosen) return;
+          await this.place('Tool Move', chosen.copies.map((copy) => ({ ...copy, matrix: M.multiply(shift, copy.matrix) })));
+        }
+      } finally {
+        this.nudging = false;
       }
     },
 
@@ -1533,6 +1619,12 @@
         if (part) return { kind: 'object', id: placing.id, part: part.id, x, y };
       }
       return { kind: 'object', id: placing.id, x, y };
+    },
+
+    // Whether Shift and a drag select by a rectangle: not where a tool has
+    // Shift itself (GizmoRectangleSelection.hpp).
+    rectangles() {
+      return this.editing() && !(this.tool && (['cut', 'boolean', 'ears', 'shape'].includes(this.tool) || TOOLS[this.tool].measure));
     },
 
     // A drag begins: where everything selected stands is noted.

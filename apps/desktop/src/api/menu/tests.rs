@@ -382,6 +382,14 @@ fn the_shortcuts_window_lists_the_references_keys() {
     assert_eq!(sections[0]["rows"][0]["key"], "Ctrl+N");
     let mac = i18n::with(i18n::english(), || shortcuts(true));
     assert_eq!(mac["sections"][0]["rows"][3]["key"], "⇧⌘S");
+    let tabs = |lists: &Value| {
+        let rows = lists["sections"][0]["rows"].as_array().unwrap().clone();
+        let row = rows
+            .into_iter()
+            .find(|row| row["does"] == "Switch table page");
+        row.unwrap()["key"].clone()
+    };
+    assert_eq!([tabs(&lists), tabs(&mac)], ["Ctrl+Tab", "⌃Tab"]);
     // The words of the window are message ids or listed.
     let ids = i18n::tests::message_ids();
     let (newer, _) = i18n::tests::listed();
@@ -403,6 +411,7 @@ fn sections_of_both() -> Vec<(&'static str, Vec<&'static str>)> {
             for row in &rows {
                 if let Keyed::Words(words_of)
                 | Keyed::Command(words_of)
+                | Keyed::Control(words_of)
                 | Keyed::Shift(words_of)
                 | Keyed::Alt(words_of) = row.key
                     && words_of.chars().count() > 1
@@ -618,4 +627,29 @@ fn the_user_presets_calls_are_found_and_their_entries_on() {
             .join("process")
             .exists()
     );
+}
+
+/// A key that does its work is not dimmed in the list: the menu bar's own
+/// keys by what the menu says of them, and those the page reads itself.
+#[test]
+fn the_shortcuts_window_dims_only_what_is_missing() {
+    for mac in [false, true] {
+        for (_, rows) in sections(mac) {
+            for row in rows {
+                if let Keyed::Entry(id) = row.key {
+                    let built = entries()
+                        .iter()
+                        .any(|(_, item)| item.id == id && item.waits.is_none());
+                    assert_eq!(row.built, built, "{id}");
+                }
+                // scene-edit.js `digit`, stage.js `clicked`.
+                if row.does.contains("filament for object/part")
+                    || row.does == "Set extruder number for the objects and parts"
+                    || row.does == "Select a part"
+                {
+                    assert!(row.built, "{}", row.does);
+                }
+            }
+        }
+    }
 }

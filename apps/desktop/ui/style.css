@@ -801,7 +801,11 @@ dialog .row button { min-width: 84px; }
   background: var(--surface-float);
   box-shadow: var(--shadow-float);
   animation: float-in var(--time) var(--ease);
+  /* A long one (an object's) scrolls in a low window. */
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
 }
+#menu > *, .menu > * { flex: none; }
 #menu button, .menu button { position: relative; padding: 6px 12px 6px 28px; border: 0; border-radius: var(--radius-m); background: none; text-align: left; }
 #menu button:hover:not(:disabled), #menu button:focus-visible, .menu button:hover:not(:disabled), .menu button:focus-visible, #menu button[aria-expanded="true"], .menu button[aria-expanded="true"] { background: var(--fill-active); outline: none; }
 /* An entry that opens a menu of its own: a chevron at its end. */
@@ -1152,7 +1156,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .filaments-head h3 { flex: 1; display: flex; align-items: center; gap: var(--space-2); margin: 0; }
 .filaments-head h3::after { content: ""; flex: 1; height: 1px; background: var(--line-1); }
 /* "Flushing volumes", in the list's head when there is more than one. */
-.flush-open { height: var(--control-s); padding: 0 var(--space-2); font-size: var(--size-label); }
+.flush-open { flex: none; white-space: nowrap; height: var(--control-s); padding: 0 var(--space-2); font-size: var(--size-label); }
 /* Its dialog: the volumes from each filament (a row) to each (a column),
    the head's corner "From" under "To" across a hairline; what is outside
    the suggested range in --danger. */
@@ -1241,6 +1245,7 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
   padding: var(--space-3) var(--space-4);
   color: var(--text-2);
   text-align: center;
+  white-space: pre-line;
   pointer-events: none;
 }
 #empty:empty { display: none; }

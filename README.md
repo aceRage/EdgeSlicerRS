@@ -417,7 +417,10 @@ Working:
   thin stroke is left exactly a wall wide, and the amount is evened out
   along the outline so there is no step where one case meets the next.
   A region too small to spare anything is left alone, and so is one
-  the shrinking would part in two. A port of the reference's
+  the shrinking would part in two. The wall is the outer wall of the
+  object's own first filament and nozzle, so a narrow part from a 0.8 mm
+  nozzle keeps what that needs beside one from a 0.4 mm. A port of the
+  reference's
   `elephant_foot_compensation` (ElephantFootCompensation.cpp: the
   outline resampled every 0.5 mm, the width measured across the part at
   each point, the smoothing, and an offset with a distance for every
@@ -1122,7 +1125,8 @@ Working:
   the block's fill was down before the walls in a modifier with walls of
   its own were laid against it, and a copy was begun once for each region
   (`EXCLUDE_OBJECT_START`: 60 times on a U1 part with two modifiers, 19
-  in the reference and now).
+  in the reference and now). So are the pieces paint cuts one region in: the walls of all of
+  them on an island, then their fill.
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's
     settings over its own, a later modifier laid over an earlier where
@@ -1333,7 +1337,8 @@ Working:
   (a note says so). An object is cut for Z contouring
   where the lowest `zaa_min_z` of its contoured regions asks
   (PrintObjectSlice.cpp `compute_slice_z`); not as the reference, one with
-  a variable layer height profile, which neither contours, is then cut
+  a variable layer height profile, or with thinner layers for its mixes,
+  which neither contours, is then cut
   through its layers' middles, and a modifier that only turns contouring
   on or off has the top surface it shares with its part filled apart,
   where the reference fills both as one and contours all of it or none.
@@ -1345,7 +1350,8 @@ Working:
   part, a modifier, a feature or paint in one prints each whole layer in
   the filament whose turn it is: by ratio, by a pattern (also wall by
   wall; such a layer then takes its filaments from the outermost wall in,
-  as in the reference, beginning with the one in hand), by height, or as a
+  as in the reference, beginning with the one in hand, and the walls of a
+  thin part that are no loops go as the wall they are), by height, or as a
   gradient over the object's height (one of several filaments, or in thinner
   layers, over the layers that are in it). Adding or
   deleting a filament moves the rows and what prints in them. "Color Mixing
@@ -1363,7 +1369,15 @@ Working:
   parts too, only the walls or with `dithering_local_z_infill` the fill.
   Other than there the first layer stays whole, bridges keep their plastic
   where the fill is split, and the whole fill of a painted gradient follows
-  the gradient. Whole layers can go by the mix painted on an object too
+  the gradient. All of it holds printing object by object too, each copy's
+  layers from the lowest up, beside nozzles of two sizes and on a printer
+  with a rack of nozzles. Not done yet, and said, is splitting what a wider
+  nozzle lays several layers of together (`adapt_local_z_ratio_plan_to_merge_bands`):
+  whole layers are laid in turns there. What such a nozzle lays as one is one
+  turn of a mix; the reference counts its layers, so that an even mix painted
+  on may show one filament only, and lays a part in a mix layer by layer,
+  thinner than the nozzle can. An object with thinner layers is not
+  contoured (`need_z_contouring`), one beside it is. Whole layers can go by the mix painted on an object too
   (`crates/edge-engine/src/mixed_heights.rs`, PrintObject.cpp
   `update_layer_height_profile`): all as thin as `dithering_z_step_size`,
   there or with `dithering_step_painted_zones_only` off everywhere, or with
@@ -1388,10 +1402,8 @@ Working:
   beside a mix. Over a raft the thinner layers lie on it. The mixed slots of a
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
   nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
-  height goes nozzle by nozzle. Not done yet, and said in a note: thinner layers
-  of either kind object by object, beside nozzles of two sizes, on printers with
-  a rack of nozzles or with contoured surfaces, component bias, surface
-  indentation, and supports in turns. The desktop app lists them under the loaded filaments,
+  height goes nozzle by nozzle. Not done yet, and said in a note: component
+  bias and surface indentation, which neither program has a control for. The desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
@@ -2711,7 +2723,9 @@ Known gap: typed settings (values are text until a stage needs them).
   - Tools are taken in the reference's order (ToolOrdering.cpp). On the
     first layer the tool whose smallest piece is largest goes first, or
     the plate's own order where it sets one
-    (`first_layer_print_sequence`). After that each layer starts with
+    (`first_layer_print_sequence`). Scraps with no room for a wall, left
+    where narrow paint went to what is beside it, are no pieces there
+    (2026-12-27). After that each layer starts with
     the tool in hand and takes the rest as the reference's solver does,
     but where the order is set: by the plate for ranges of layers
     (`other_layers_print_sequence`), or one for all of them with cyclic
@@ -3169,7 +3183,11 @@ Known gap: typed settings (values are text until a stage needs them).
     `wipe_tower_max_purge_speed` held to the infill's) up to all of it
     (`toolchange_Wipe`); with `wipe_tower_stagger_toolchange_start` each
     change starts its rows somewhere else in its block, in turn (on
-    Bambu's tower at the next of its block's four corners).
+    Bambu's tower at the next of its block's four corners). The wall, the brim and
+    the loops for a layer's time go at `inner_wall_speed`, what fills
+    the tower at `sparse_infill_speed`, no faster than
+    `wipe_tower_max_purge_speed`, each by the tool that lays it, where
+    the reference takes one tool's for the whole tower.
     A change that purges onto another kind of material is a tower
     interface (`wipe_tower_interface_trigger`: every change, another
     material, or another family of materials; with bands judged by what
@@ -3437,7 +3455,9 @@ copies on a layer come in the reference's order (2026-11-16,
 `chain_points.rs`): their middles chained as ShortestPath.cpp
 `chain_print_object_instances` chains them, its k-d tree and heap ported
 for the ties and, with no prime tower, for which end the chain starts
-from. And the copies a tool prints on a layer with a prime tower are
+from. The middles are the project's to the unit (since 2026-12-27; those of
+the boxes, a unit or so off for a turned object, now and then turned the
+order round). And the copies a tool prints on a layer with a prime tower are
 chained from the tower, as the reference does since
 aceRage/EdgeSlicer#1041 (GCode.cpp `process_layer`, `wt_pos` scaled and
 with the plate's origin; before it, the chain started from the first
@@ -3998,9 +4018,34 @@ reference's, kind by kind, to 0.1 mm of filament. Layers left over it that
 are too thin for that nozzle are laid with it, as the reference does, and what
 could be laid by nothing is told of by height (2026-12-25). The slab goes no
 higher than its part stands straight and clear of the other nozzle's: the
-reference leaves out a rim one layer high there. Where no slab fits, on supports of the
-larger nozzle and printing object by object the thin layer is printed as it
-is, with a note. On either kind of plate Bambu's tower is laid in slabs too
+reference leaves out a rim one layer high there. A painted part, whose colours
+end a little further in on one layer than on the next, gets the slab all the
+same while no more than 15 % of its ground changes (2026-12-27). The strip of
+that ground which the finer nozzle's paint reaches on any of the slab's layers
+is laid by the finer nozzle from the bed up, up to two of the larger's
+diameters wide and at the edge of the ground alone; the reference leaves it
+bare (2026-12-27). Where no slab
+fits, the thin layer is printed as it
+is, with a note that says what to change.
+So does an object whose layers have heights of their own beside one of the finer
+nozzle (2026-12-27; before, it kept the thin layer).
+Printing object by object, an object of the larger nozzle begins with the
+slab (2026-12-27): its brim and its skirt are laid with it, by the same
+nozzle and as high. The reference leaves such a brim out, or lays brim and
+skirt 0.25 mm wide and 0.1 mm high from the 0.8 mm nozzle. On 20 plates of
+two to four objects each nozzle's lines are otherwise the reference's, layer
+by layer, but for what the two differ in by layer too. Supports
+begin with such a slab as well (2026-12-27), by layer and object by object,
+where a filament of the larger nozzle is chosen for them or they stand by its
+part: as wide, as dense and as slow and hot as a first layer, spread out by
+`raft_first_layer_expansion`, which the reference drops there, and in that
+nozzle's own width where no filament is chosen (the reference: the plate's,
+0.5 mm from a 0.8 mm nozzle). Eight plates whose height for height supports
+differed there now have the reference's rows and tool changes but for the
+spread. Trees do too, laid as a first layer (2026-12-27); the
+reference stands a slim tree on the walls of its trunk alone there, 34.8 mm of
+line for 221.8. Supports in settings of a single part keep the thin layer,
+with the note. On either kind of plate Bambu's tower is laid in slabs too
 (2026-12-24; `crates/edge-tower/src/type1/merge.rs`, WipeTower.cpp
 `set_multi_diameter_print`): each nozzle purges into blocks of its own, as
 high at a time as it lays its parts and over empty layers left for it, and
@@ -4082,7 +4127,10 @@ two sizes, and so does this. Supports and rafts on such a plate
 `slabs.rs`; SupportMergePlan.cpp) are laid by the object's own nozzle, or by
 the filament chosen for them, at that nozzle's width for supports: the
 larger one's in slabs that keep the gap to the part over their whole height,
-dense layers of normal and organic supports too. A line too thin for it (the
+dense layers of normal and organic supports too. What hangs over, and how
+near an organic branch comes to what it holds up (half the part's widest
+outer wall), goes by the walls the object's own nozzles lay, not by the
+first nozzle's (TreeSupportCommon.hpp). A line too thin for it (the
 top of a support that ends inside a slab, what a slab leaves beside it) is
 made for the finest nozzle that prints something on that layer. Lines of a
 body no slab was planned for ask for no filament (2026-12-23): their own
@@ -4399,7 +4447,8 @@ The filaments of a copy's layers go in the order the reference works out for
 that object alone (ToolOrdering.cpp `ToolOrdering(const PrintObject&)`): the
 first copy begins with the one whose smallest piece of that copy is largest,
 each after it with the one in hand, and above the first layer they go in the
-order that costs least. Not as there where the first copy ends in the other
+order that costs least, whatever the other objects have on the plate's layers
+(without a prime tower for each copy only since 2026-12-27). Not as there where the first copy ends in the other
 of two filaments than planned, or stands on a raft whose filament is open: the
 reference then changes once for nothing (2026-12-26).
 A skirt round everything goes with the first copy, one round each copy
@@ -4782,7 +4831,11 @@ them is the nearest number of whole layers, and one where
 0.5 mm layers (2026-12-26). Tree supports
 are a port of the reference's organic trees and of its older styles, read
 against them line by line on 2026-12-25.
-What still differs in the older ones: on a raft the body under their
+What still differs in the older ones: a branch that moves by more than half
+a line on a layer has a second wall there whatever way the support line's
+width is given; the reference reads one in per cent as so many mm and then
+never lays it (TreeSupport.cpp l.2415; the U1's 105 %: 1 to 2 % of a small
+print, 0.00 % apart with 0.42 mm); on a raft the body under their
 feet is a line wider, which the reference means and does by a nanometre
 (TreeSupport.cpp, `offset_ex(first_non_raft_base, ...)` in mm); they are
 laid on the part's layers alone; and points painted to be held up on a
@@ -4802,7 +4855,12 @@ that are not copied: a smallest feature size given in per cent is read
 as so many mm; the smoothing of the branches never sees what of the part
 lies below a ball; and of a notch between branches with one long side it
 moves the wrong end of the cut. (With the three copied, for a trial,
-0.04 % were left.)
+0.04 % were left.) Layer by layer, 2026-12-27, the differences of every
+layer added up: the 3DBenchy, the Stanford bunny and the Voron cube on
+the U1 4.3, 0.34 and 0.84 %, the 3DBenchy and the cube on the X1 Carbon
+0.20 and 1.0 %; with the three copied 0.01, 0.03, 0.16, 0.01 and 0.27 %.
+Nearly all of the 3DBenchy's is the first of them, one branch that goes
+another way round, and most of the cube's the second.
 A second overhang on a layer joining a cluster is supported, as in the
 reference since aceRage/EdgeSlicer#984 (TreeSupport.cpp
 `detect_overhangs`; before it, never). The smoothing pushes a ball clear

@@ -1899,14 +1899,16 @@ pub(crate) fn object_wide(plate: &Settings, object: &crate::OwnObject) -> BTreeM
 /// none is. A region's is its nozzle's where neither the object nor
 /// anything of it sets one: `nozzles` as for [`Regions::set_nozzles`], and
 /// `walls` the wall filaments of an object that sets nothing. An object
-/// with a variable layer height profile is not contoured (PrintObject.cpp
-/// `need_z_contouring`), and not as the reference, which cuts it low all
-/// the same, is cut through its middle then.
+/// with a variable layer height profile, or with layers laid as `thinned`
+/// ones, is not contoured (PrintObject.cpp `need_z_contouring`), and not as
+/// the reference, which cuts it low all the same, is cut through its middle
+/// then.
 pub(crate) fn contouring(
     plate: &Settings,
     nozzles: &[BTreeMap<String, String>],
-    object: Option<&crate::OwnObject>,
+    (place, object): (usize, Option<&crate::OwnObject>),
     walls: &[usize],
+    thinned: &crate::sublayers::Thinned,
     overrides: &mut BTreeMap<String, String>,
 ) {
     const KEYS: [&str; 2] = ["zaa_enabled", "zaa_min_z"];
@@ -1988,9 +1990,11 @@ pub(crate) fn contouring(
         (found.set.get(key).or_else(nozzle).cloned()).or_else(|| plate_text(plate, key))
     };
     let is_on = |on: Option<String>| on.is_some_and(|on| same_value(&on, "1"));
-    let profile = object.is_some_and(|object| object.layer_height_profile.is_some());
+    let flat = object.is_some_and(|object| object.layer_height_profile.is_some())
+        || thinned.painted(place)
+        || found.iter().any(|found| thinned.lays(&found.features));
     let least = (found.iter())
-        .filter(|found| is_on(value(found, KEYS[0])) && !profile)
+        .filter(|found| is_on(value(found, KEYS[0])) && !flat)
         .map(|found| value(found, KEYS[1]).unwrap_or_else(|| "0.05".to_owned()))
         .min_by(|a, b| {
             let mm = |text: &str| text.trim().parse::<f64>().unwrap_or(f64::MAX);
@@ -4675,8 +4679,9 @@ pub(crate) mod tests {
             contouring(
                 &Settings::from_json(plate).unwrap(),
                 &[],
-                Some(&object),
+                (0, Some(&object)),
                 &[],
+                &crate::sublayers::Thinned::default(),
                 &mut overrides,
             );
             (overrides.into_iter())
