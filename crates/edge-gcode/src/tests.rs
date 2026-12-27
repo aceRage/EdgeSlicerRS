@@ -3867,6 +3867,45 @@ fn a_support_s_walls_go_down_before_what_is_in_them() {
     assert!(order(&within));
 }
 
+/// Gap fill all round between two walls is a loop (VariableWidth.cpp
+/// `variable_width`), begun where the nozzle is nearest and stopped short by
+/// the seam gap (`GCode::extrude_loop`), wherever its line begins. A gap line
+/// that ends elsewhere has an end to begin at.
+#[test]
+fn gap_fill_all_round_begins_where_the_nozzle_is() {
+    let before = line((0.0, 5.0), (10.0, 5.0), Role::GapFill);
+    let mut ring = line((30.0, 10.0), (20.0, 10.0), Role::GapFill);
+    (ring.points)
+        .extend([(20.0, 0.0), (30.0, 0.0), (30.0, 10.0)].map(|(x, y)| Point2::from_mm(x, y)));
+    let laid = |ring: &ExtrusionPath| -> Vec<String> {
+        let gaps = [before.clone(), ring.clone()];
+        let settings = PrintSettings {
+            seam_gap: 0.25,
+            ..basic()
+        };
+        let (text, _) = print(&one_layer(&[], &[], &gaps), &settings);
+        (moves(&text).filter(|line| line.starts_with("G1 X2") || line.starts_with("G1 X3")))
+            .map(str::to_owned)
+            .collect()
+    };
+    let all_round = laid(&ring);
+    assert!(
+        all_round[0].starts_with("G1 X20.000 Y5.000"),
+        "{all_round:?}"
+    );
+    assert!(!all_round[0].contains(" E"), "{all_round:?}");
+    assert!(
+        all_round[5].starts_with("G1 X20.000 Y5.250 E"),
+        "{all_round:?}"
+    );
+    ring.points.pop();
+    let open = laid(&ring);
+    assert!(
+        open[0].starts_with("G1 X30.000 Y") && !open[0].contains(" E"),
+        "{open:?}"
+    );
+}
+
 /// `GCode::extrude_loop`: the walls of the older trees' branches are loops,
 /// begun where the nozzle is nearest and stopped short by the seam gap.
 #[test]

@@ -7941,7 +7941,7 @@ impl<'a> Writer<'a> {
             }
             // One that goes round begins where the nozzle is nearest and
             // stops short of there (GCode.cpp `extrude_loop`).
-            let round = path.goes_round() && points.len() > 3;
+            let round = begins_anywhere(path) && points.len() > 3;
             let mut begun = None;
             if round {
                 points.pop();
@@ -11547,7 +11547,7 @@ fn run_reversible(run: &[&ExtrusionPath]) -> bool {
     let [path] = run else { return false };
     if matches!(path.role, Role::Ironing | Role::SupportIroning)
         || path.keeps_way()
-        || path.goes_round()
+        || begins_anywhere(path)
     {
         return false;
     }
@@ -11556,6 +11556,14 @@ fn run_reversible(run: &[&ExtrusionPath]) -> bool {
         && head != tail
         && distance(head, tail) <= HOOK_REACH * path.flow.spacing;
     !hooked
+}
+
+/// Whether a line is a loop, begun wherever the nozzle is nearest: a support
+/// line that says so, or gap fill that comes back to where it began, as it
+/// does all round between two walls (VariableWidth.cpp `variable_width`
+/// makes an `ExtrusionLoop` of it).
+fn begins_anywhere(path: &ExtrusionPath) -> bool {
+    path.goes_round() || path.role == Role::GapFill && path.points.first() == path.points.last()
 }
 
 /// Whether a line is laid as a wall (ExtrusionEntity.hpp `is_perimeter`).

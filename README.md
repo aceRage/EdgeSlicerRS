@@ -878,7 +878,9 @@ Working:
 - Gap fill: a gap between walls too narrow for another wall gets a line
   down its middle, as wide as the gap is at each point, found as the
   reference finds it (the medial axis of the gap). On whenever
-  `gap_infill_speed` is above zero.
+  `gap_infill_speed` is above zero. One that goes all round between two
+  walls, as in a tube, is begun where the nozzle is nearest and stops
+  short of there by the seam gap, as a loop does there.
 - The fill's own gap fill (`gap_fill_target` at `topbottom` or
   `everywhere`; `nowhere` is the reference's default and the U1's
   presets set `topbottom`): what the lines of a top or bottom surface
