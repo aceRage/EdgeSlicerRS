@@ -2187,7 +2187,10 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // The raft these objects stand on. They are sliced as they would be
         // on the bed, but for their first layer, one like the others, and
         // put over the raft's layers at the end.
-        let support = SupportSettings::from_settings(settings)?;
+        let mut support = SupportSettings::from_settings(settings)?;
+        if !two_nozzles {
+            crate::support_nozzles::first_width(settings, &mut support);
+        }
         crate::regions::check_branches(settings, &support, layer_height)?;
         let filaments: Vec<usize> = bodies.iter().map(|body| body.filament).collect();
         let raft = crate::layering::raft_of(

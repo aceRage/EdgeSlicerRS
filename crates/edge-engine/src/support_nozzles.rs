@@ -100,6 +100,20 @@ fn width(text: &str) -> Option<FloatOrPercent> {
     })
 }
 
+/// Gives supports in a filament chosen for them the first layer's width of
+/// that filament's nozzle where the plate prints from one size, as its walls
+/// have (Flow.cpp `support_material_1st_layer_flow`); on two sizes
+/// [`Plate::nozzles`] does. The plate's own is of the process of the finest
+/// nozzle the printer has, in use or not.
+pub(crate) fn first_width(settings: &Settings, support: &mut SupportSettings) {
+    let own = (settings.texts("nozzle_initial_layer_line_width"))
+        .and_then(|all| all.get(support.filament.checked_sub(1)?))
+        .and_then(|text| width(text));
+    if let Some(own) = own {
+        support.initial_layer_line_width = own;
+    }
+}
+
 impl Plate<'_> {
     /// How each filament that prints lays its layers.
     pub(crate) fn layings(&self) -> Result<Option<Vec<Laying>>, Failure> {
@@ -298,5 +312,29 @@ impl Plate<'_> {
                 }
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_filaments_first_support_layer_is_as_wide_as_its_nozzle_lays() {
+        let settings = Settings::from_json(
+            r#"{"initial_layer_line_width": "0.5",
+                "nozzle_initial_layer_line_width": ["0.5", "0.82"]}"#,
+        )
+        .unwrap();
+        let of = |filament: usize| {
+            let mut support = SupportSettings::from_settings(&settings).unwrap();
+            support.filament = filament;
+            first_width(&settings, &mut support);
+            support.initial_layer_line_width
+        };
+        // On "Default" they keep the plate's.
+        assert_eq!(of(0), FloatOrPercent::Value(0.5));
+        assert_eq!(of(1), FloatOrPercent::Value(0.5));
+        assert_eq!(of(2), FloatOrPercent::Value(0.82));
     }
 }
