@@ -4823,7 +4823,12 @@ that are not copied: a smallest feature size given in per cent is read
 as so many mm; the smoothing of the branches never sees what of the part
 lies below a ball; and of a notch between branches with one long side it
 moves the wrong end of the cut. (With the three copied, for a trial,
-0.04 % were left.)
+0.04 % were left.) Layer by layer, 2026-12-27, the differences of every
+layer added up: the 3DBenchy, the Stanford bunny and the Voron cube on
+the U1 4.3, 0.34 and 0.84 %, the 3DBenchy and the cube on the X1 Carbon
+0.20 and 1.0 %; with the three copied 0.01, 0.03, 0.16, 0.01 and 0.27 %.
+Nearly all of the 3DBenchy's is the first of them, one branch that goes
+another way round, and most of the cube's the second.
 A second overhang on a layer joining a cluster is supported, as in the
 reference since aceRage/EdgeSlicer#984 (TreeSupport.cpp
 `detect_overhangs`; before it, never). The smoothing pushes a ball clear
