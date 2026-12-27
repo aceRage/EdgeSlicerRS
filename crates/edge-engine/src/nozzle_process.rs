@@ -2077,7 +2077,10 @@ pub(crate) fn fill(
     if sources.iter().all(Option::is_none) {
         // No nozzle has a process of its own: the plate's widths, scaled
         // for a nozzle of another size (Print::apply's
-        // `resolve_nozzle_line_widths`), and only when one changes.
+        // `resolve_nozzle_line_widths`), and only when one changes or is of
+        // another nozzle's size: a width given as a share stays as it is
+        // written and is a share of the filament's own nozzle (the process
+        // of the U1 with 0.4 and 0.6 mm nozzles).
         let arrays = width_arrays(settings, &sources, &filament_tools, &tools);
         let changed = arrays
             .iter()
@@ -2086,7 +2089,9 @@ pub(crate) fn fill(
                 let plate = plate_width(settings, key);
                 values.iter().any(|value| !same_text(value, plate))
             });
-        if changed {
+        let first = tools.extruder_sizes[0];
+        let other_size = tools.sizes.iter().any(|size| (size - first).abs() > 1e-9);
+        if changed || other_size {
             for (array, values) in arrays {
                 settings.insert(array, Value::Many(values));
             }
@@ -3288,6 +3293,30 @@ mod tests {
         let view = tower_view(&settings, &[1, 3]).unwrap().unwrap();
         assert_eq!(view.texts("nozzle_diameter").unwrap(), ["0.4"; 4]);
         assert_eq!(tower_nozzles(&settings).unwrap(), [0.4, 0.4, 0.6, 0.4]);
+    }
+
+    /// The process made for a U1 with nozzles of two sizes gives its widths
+    /// as shares: each filament's are of the nozzle it prints from.
+    #[test]
+    fn widths_given_as_a_share_are_of_each_filaments_nozzle() {
+        let vendor = Vendor::open(&profiles(), "Snapmaker").unwrap();
+        let mut settings = vendor
+            .resolve(Kind::Machine, "Snapmaker U1 (0.4+0.6 nozzle)")
+            .unwrap();
+        let process = "0.20mm Standard @Snapmaker U1 (0.4+0.6 nozzle)";
+        settings.overlay(&vendor.resolve(Kind::Process, process).unwrap());
+        settings.insert("print_settings_id", Value::One(process.into()));
+        settings.insert("filament_diameter", many(&["1.75"; 4]));
+        assert_eq!(settings.text("outer_wall_line_width"), Some("105%"));
+        fill(&mut settings, Some(&profiles()), &[]).unwrap();
+        let own = filament_overrides(&settings).unwrap().unwrap();
+        let sizes = own.iter().map(|own| own.get("nozzle_diameter"));
+        let coarse = Some("0.6".to_owned());
+        assert!(sizes.eq([None, None, coarse.as_ref(), coarse.as_ref()]));
+        assert!(
+            own.iter()
+                .all(|own| !own.contains_key("outer_wall_line_width"))
+        );
     }
 
     /// With a process of the person's own on the plate, the other size's is
