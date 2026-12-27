@@ -924,10 +924,11 @@ Working:
   it ended (before 2026-12-25 the first began nearest the corner of the
   bed: of the solid fill's lines on 40 parts and plates, 87% begin
   where the reference's do, 65% then), each loop stopped `seam_gap`
-  short of where it began and cut where its width changes; they are
-  solid fill
-  in name, speed and cooling, a part of their own, laid in the order
-  made. Turned off, narrow areas are filled with the same lines as
+  short of where it began and cut where its width changes; of points as
+  near, as on any part that mirrors itself, it is begun at the one the
+  reference takes, and the loops are chained by the shortest hops as
+  there (`reorder_by_shortest_traverse`); they are solid fill
+  in name, speed and cooling, a part of their own. Turned off, narrow areas are filled with the same lines as
   wide ones, as before. A port of the reference's `split_solid_surface`
   and `filter_vibrating_extrusions`, of where `group_fills` uses them
   (Fill/Fill.cpp) and of Fill/FillConcentricInternal.cpp. So a 20 mm
@@ -3433,7 +3434,7 @@ the retraction, wipe and lift before it, as in the reference since
 aceRage/EdgeSlicer#1041 (GCode.cpp `append_tcr2`; before it, the stop
 came after the change G-code). The
 copies on a layer come in the reference's order (2026-11-16,
-`copy_order.rs`): their middles chained as ShortestPath.cpp
+`chain_points.rs`): their middles chained as ShortestPath.cpp
 `chain_print_object_instances` chains them, its k-d tree and heap ported
 for the ties and, with no prime tower, for which end the chain starts
 from. And the copies a tool prints on a layer with a prime tower are

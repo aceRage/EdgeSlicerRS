@@ -27,7 +27,6 @@ mod circle;
 mod clock;
 mod contour;
 mod cooling;
-mod copy_order;
 mod curled;
 mod decimals;
 mod even;

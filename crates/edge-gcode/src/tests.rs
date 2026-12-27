@@ -7247,7 +7247,7 @@ fn each_copy_is_labelled_round_its_own_islands() {
         );
     }
     // The same lines laid, the copies in the reference's order: of two,
-    // the second first (`copy_order.rs`).
+    // the second first (`chain_points.rs`).
     let laid = |text: &str| -> f64 {
         moves(text)
             .filter_map(|line| word(line, 'E'))
@@ -7332,7 +7332,7 @@ fn copies_are_named_in_comments_without_being_labelled_for_cancelling() {
         .collect();
     // Two copies chain the same either way round; the reference's queue
     // leaves the second on top (ShortestPath.cpp
-    // `chain_print_object_instances`, `copy_order.rs`).
+    // `chain_print_object_instances`, `chain_points.rs`).
     assert_eq!(
         marks,
         [
