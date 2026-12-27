@@ -7310,6 +7310,40 @@ fn what_a_change_is_flushed_into_goes_before_every_copys_own() {
     }
 }
 
+/// Where paint cuts a part in pieces that one filament lays, the walls of all
+/// of them go before the fill of any (GCode.cpp `process_layer`: an island's
+/// `by_region` has all a region lays on it). Two parts are laid one by one.
+#[test]
+fn the_walls_of_all_pieces_of_an_island_go_before_their_fill() {
+    let walls = [wall(0.0, 0.0, 10.0, 0), wall(12.0, 0.0, 10.0, 0)];
+    let infill = [
+        line((2.0, 5.0), (8.0, 5.0), Role::SparseInfill),
+        line((14.0, 5.0), (20.0, 5.0), Role::SparseInfill),
+    ];
+    let whole = square(-0.5, -0.5, 23.0);
+    let apart = [square(-0.5, -0.5, 11.0), square(11.5, -0.5, 11.0)].concat();
+    let mut settings = basic();
+    settings.plate.labels = vec![copy_at("a", 0, 7, 0.0)];
+    for labels in [None, Some(Labelling::Klipper)] {
+        settings.labels = labels;
+        let kinds = |outline: &[ExPolygon]| -> Vec<String> {
+            let own = one_layer(&walls, &[0..1, 1..2], &infill);
+            let own = Layer {
+                outline,
+                ..own.into_iter().next().unwrap()
+            };
+            (print(&[own], &settings).0.lines())
+                .filter_map(|line| line.strip_prefix(";TYPE:"))
+                .filter(|kind| *kind != "Custom")
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(kinds(&whole), ["Outer wall", "Sparse infill"]);
+        let (wall, fill) = ("Outer wall", "Sparse infill");
+        assert_eq!(kinds(&apart), [wall, fill, wall, fill]);
+    }
+}
+
 #[test]
 fn copies_are_named_in_comments_without_being_labelled_for_cancelling() {
     // `gcode_label_objects` on and `exclude_object` off, as on most

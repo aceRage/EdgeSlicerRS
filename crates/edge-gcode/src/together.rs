@@ -47,6 +47,36 @@ pub(crate) fn walls_are_loose(layer: &Layer<'_>, homes: &[usize]) -> bool {
         })
 }
 
+/// Whether some of `islands`, a region's own, lie together on one island of
+/// the layer, as where paint cuts a part in pieces: the walls of all of them
+/// go before the fill of any (`by_region` of an island has all of a region's
+/// there).
+pub(crate) fn in_pieces(layer: &Layer<'_>, islands: &[usize]) -> bool {
+    let count = layer.outline.len();
+    if islands.len() < 2 || count == 0 {
+        return false;
+    }
+    let mut met = vec![false; count];
+    let mut next = 0;
+    islands.iter().any(|island| {
+        let loops = &layer.loops[layer.islands[*island].clone()];
+        let Some(begins) = loops.iter().find_map(|wall| wall.polygon.points.first()) else {
+            return false;
+        };
+        // Most often they come in the outline's order.
+        let place = (next..count)
+            .chain(0..next)
+            .find(|at| on(&layer.outline[*at], *begins));
+        next = place.map_or(next, |place| (place + 1) % count);
+        place.is_some_and(|place| std::mem::replace(&mut met[place], true))
+    })
+}
+
+fn on(island: &ExPolygon, point: Point2) -> bool {
+    inside::within(&island.contour, point)
+        && !island.holes.iter().any(|hole| inside::within(hole, point))
+}
+
 /// One region's entry, as [`Writer::regions_together`] takes it.
 pub(crate) struct Entry<'l> {
     pub layer: &'l Layer<'l>,
@@ -146,12 +176,7 @@ fn shared_out<'l>(entries: &[Entry<'l>], curved: impl Fn(&ExtrusionPath) -> bool
     let mut found = Found::new();
     for (at, entry) in entries.iter().enumerate() {
         let layer = entry.layer;
-        let place = |point: Point2| {
-            (layer.outline.iter()).position(|own| {
-                inside::within(&own.contour, point)
-                    && !own.holes.iter().any(|hole| inside::within(hole, point))
-            })
-        };
+        let place = |point: Point2| (layer.outline.iter()).position(|own| on(own, point));
         for &island in &entry.islands {
             let loops = &layer.loops[layer.islands[island].clone()];
             let begins = loops.iter().find_map(|wall| wall.polygon.points.first());

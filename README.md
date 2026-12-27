@@ -1122,7 +1122,8 @@ Working:
   the block's fill was down before the walls in a modifier with walls of
   its own were laid against it, and a copy was begun once for each region
   (`EXCLUDE_OBJECT_START`: 60 times on a U1 part with two modifiers, 19
-  in the reference and now).
+  in the reference and now). So are the pieces paint cuts one region in: the walls of all of
+  them on an island, then their fill.
   - Modifiers take what of their own object's parts lies inside them on
     each layer, every region they meet becoming one with the modifier's
     settings over its own, a later modifier laid over an earlier where
