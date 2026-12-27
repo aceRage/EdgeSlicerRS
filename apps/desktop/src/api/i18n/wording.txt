@@ -14,6 +14,14 @@
 # language until a pin bump brings catalogs that have them.
 # The switch over a filament's pages (settings.js).
 Nozzle size	GUI/Tab.cpp:1806
+# Its values for each nozzle (settings.js, settings.rs).
+Edit nozzles separately	GUI/Tab.cpp:1490
+Link nozzles	GUI/Tab.cpp:1490
+Give each nozzle its own speeds, accelerations and jerk in this process. Every nozzle starts from the values it prints with now.	GUI/Tab.cpp:1492
+Edit all nozzles together again: every nozzle takes the values of the nozzle shown.	GUI/Tab.cpp:1491
+Use the %1% values for all nozzles? The other nozzles' own values will be discarded.	GUI/Tab.cpp:1364
+The process is edited by nozzle size. Link the sizes first to edit nozzles separately.	GUI/Tab.cpp:1531
+%1% takes its speeds, accelerations, jerk and its wall, infill, top surface, support and first-layer line widths from "%2%". Layer height, walls and infill settings come from this process.	GUI/Tab.cpp:1469
 # A place of a rack, in a filament's menu (filaments.js).
 Slot %d	GUI/Plater.cpp:5516
 # A printer's excluded bed area as it is typed (settings.rs).
@@ -1807,6 +1815,9 @@ slot %s	GUI/Plater.cpp:5622
 slots %s	GUI/Plater.cpp:5622
 slot %d	GUI/Plater.cpp:5691
 Extruder settings	GUI/ExtruderSettingsDialog.cpp:258
+The nozzles in this project. The printer preset is not changed.	GUI/ExtruderSettingsDialog.cpp:268
+Nozzles in this project	GUI/Tab.cpp:8841
+The nozzle size and type each extruder carries in the current project, and the nozzles in a nozzle rack. The printer preset is not changed. Saved with the project and remembered for this printer model. Also in the Prepare sidebar's nozzle strip, or synced from a connected printer.	GUI/Tab.cpp:8842
 Left extruder	GUI/ExtruderSettingsDialog.cpp:295
 Right extruder	GUI/ExtruderSettingsDialog.cpp:295
 Toolhead T%d	GUI/ExtruderSettingsDialog.cpp:297
@@ -1822,6 +1833,29 @@ Direct Override	GUI/filamentsync/SyncFilamentColorDialog.cpp:149
 Add filaments from the remaining toolheads to the software filament list	GUI/filamentsync/SyncFilamentColorDialog.cpp:223
 Sync Now	GUI/filamentsync/SyncFilamentColorDialog.cpp:353
 Filament types and colors have been successfully synced from the printer.	GUI/Plater.cpp:12169
+
+# A plate for a U1 with multiACE (hosts/multiace.rs, the send dialog).
+This is not an address EdgeSlicer can send to. Enter the printer's IP address or host name, for example 192.168.1.50.	GUI/MultiAceSendDialog.cpp
+Enter the printer's IP address or host name.	GUI/MultiAceSendDialog.cpp
+There is no multiACE slicer inbox at %s. Either multiACE is not installed on this printer, or its version is too old to take files from a slicer. Install or update multiACE on the printer, or export the G-code and upload it in the multiACE web page.	Utils/MultiAceSend.cpp
+multiACE refused the file: the file name, its extension or its content is not valid. It takes a G-code file (.gcode) that is not empty.	Utils/MultiAceSend.cpp
+multiACE has already processed this file. Send the original export from EdgeSlicer again (slice and send the plate), not a file saved from multiACE.	Utils/MultiAceSend.cpp
+The file is too large for the multiACE inbox. The size limit is a setting of multiACE on the printer.	Utils/MultiAceSend.cpp
+multiACE did not take the file (HTTP %u).	Utils/MultiAceSend.cpp
+multiACE says:	Utils/MultiAceSend.cpp
+Could not reach multiACE at %s. Check that the printer is on and on the same network as this computer.	Utils/MultiAceSend.cpp
+multiACE answered: its slicer inbox is ready.	Utils/MultiAceSend.cpp
+Could not reach the multiACE slicer inbox.	Utils/MultiAceSend.cpp
+Sent %s to multiACE.	Utils/MultiAceSend.cpp
+It replaced %s, which was waiting.	Utils/MultiAceSend.cpp
+Open the multiACE preflight on the printer to match the spools and start the print.	Utils/MultiAceSend.cpp
+The plate goes to the multiACE inbox on the printer. multiACE matches the filaments to the loaded spools and plans the swaps in its preflight; nothing prints until you start it there.	GUI/MultiAceSendDialog.cpp
+Printer address	GUI/MultiAceSendDialog.cpp
+The printer's IP address or host name, as in http://<printer>/multiace/. EdgeSlicer sends no password or key: multiACE's inbox is open on the local network.	GUI/MultiAceSendDialog.cpp
+Only one file waits at a time; a new upload replaces it.	GUI/MultiAceSendDialog.cpp
+Snapmaker print dialog: no multiACE preflight, tools T0-T3 only.	GUI/MultiAceSendDialog.cpp
+Send to multiACE	GUI/MultiAceSendDialog.cpp
+Snapmaker print dialog	GUI/MultiAceSendDialog.cpp
 
 [own]
 # This app's own words on the static page, with no counterpart in the

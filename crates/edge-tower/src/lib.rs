@@ -3429,7 +3429,10 @@ pub fn plan_changes(
             if hop > WT_EPSILON && (owed > WT_EPSILON || whole) {
                 let speed = f64::from(feed) / 60.0;
                 (x, y, rightward) = (start_x, start_y, start_rightward);
-                wipe.go(at(x, y), Some(speed));
+                // As fast as the last row was really laid, which may be
+                // slower than the tower asks: the reference's travel there
+                // names no speed.
+                wipe.go(at(x, y), None);
                 let top = start_y + hop;
                 while y + 1e-4 < top {
                     let before = x;
@@ -4159,6 +4162,20 @@ mod tests {
             );
             // What it skipped is filled after: the same rows are laid.
             assert_eq!(rows(&a, layer, change), rows(&b, layer, change));
+            // The way back to it after the last row names no speed
+            // (WipeTower2.cpp `toolchange_Wipe`, "Wrap-around").
+            let strokes = &(b.layers[layer].changes[change].wipe.as_ref())
+                .unwrap()
+                .strokes;
+            let laid = |stroke: &TowerStroke| matches!(stroke, TowerStroke::Lay(..));
+            let back: Vec<&TowerStroke> = (strokes.iter())
+                .skip_while(|stroke| !laid(stroke))
+                .filter(|stroke| matches!(stroke, TowerStroke::Move(..)))
+                .collect();
+            let [TowerStroke::Move(to, None)] = back[..] else {
+                panic!("{layer} {change}: {back:?}");
+            };
+            assert_eq!(to.y, first_row(&a, layer, change));
         }
         // The nozzle comes in level with where it starts.
         assert_eq!(a.footprint, b.footprint);

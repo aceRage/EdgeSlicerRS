@@ -77,6 +77,7 @@ mod nozzle_edits;
 mod nozzle_features;
 mod nozzle_process;
 mod nozzle_set;
+mod nozzle_split;
 mod nozzle_values;
 mod object_temperature;
 mod object_towers;
@@ -220,6 +221,7 @@ pub use nozzle_process::{
     plate_replacement,
 };
 pub use nozzle_set::flows_shared_out;
+pub use nozzle_split::{link_nozzles, nozzles_differ, nozzles_split, split_by_size, split_nozzles};
 pub use nozzle_values::{
     ForNozzles, filament_value_for, filament_value_sizes, filament_values_set_for, goes_by_nozzle,
     set_filament_value_for,

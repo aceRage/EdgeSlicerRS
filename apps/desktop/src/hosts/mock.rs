@@ -314,6 +314,9 @@ pub struct U1Setup {
     pub state: &'static str,
     /// What each toolhead holds: type, `RRGGBBAA`, loaded.
     pub toolheads: Vec<(&'static str, &'static str, bool)>,
+    /// The nozzle of each toolhead: its diameter (0: not reported) and its
+    /// flow (empty: not reported).
+    pub nozzles: [(f64, &'static str); 4],
     /// The key it wants (`X-Api-Key`), if any.
     pub key: Option<&'static str>,
     pub login_required: bool,
@@ -357,6 +360,7 @@ impl Default for U1Setup {
                 ("PLA", "0000FFFF", true),
                 ("", "", false),
             ],
+            nozzles: [(0.4, ""); 4],
             key: None,
             login_required: false,
             refuse_script: false,
@@ -509,9 +513,18 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
                             }),
                             extruder if extruder.starts_with("extruder") => {
                                 let target = u1.targets.get(extruder).copied().unwrap_or(0.0);
-                                serde_json::json!({
-                                    "temperature": if target > 0.0 { target } else { 25.0 }, "target": target, "nozzle_diameter": 0.4,
-                                })
+                                let at = extruder["extruder".len()..].parse().unwrap_or(0);
+                                let (size, flow) = setup.nozzles.get(at).copied().unwrap_or((0.0, ""));
+                                let mut said = serde_json::json!({
+                                    "temperature": if target > 0.0 { target } else { 25.0 }, "target": target,
+                                });
+                                if size > 0.0 {
+                                    said["nozzle_diameter"] = size.into();
+                                }
+                                if !flow.is_empty() {
+                                    said["nozzle_volume_type"] = flow.into();
+                                }
+                                said
                             }
                             generic if generic.starts_with("heater_generic ") => {
                                 let target = u1.targets.get(generic).copied().unwrap_or(0.0);

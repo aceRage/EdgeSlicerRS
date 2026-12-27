@@ -237,6 +237,11 @@ pub struct FileFilament {
     pub color: String,
     pub filament_type: String,
     pub used: bool,
+    /// The nozzle diameter it was sliced for, 0 when not known.
+    pub nozzle: f64,
+    /// The flow it was sliced with (`standard`, `high_flow`), empty when not
+    /// known.
+    pub flow: String,
 }
 
 fn rgb_of(hex: &str) -> Option<[f64; 3]> {
@@ -264,94 +269,144 @@ fn color_distance(a: &str, b: &str) -> f64 {
         .sqrt()
 }
 
+/// Fills in what the sliced file says about nozzles (SnapmakerLan.cpp
+/// `apply_sliced_nozzles`): the size and flow each filament was sliced for,
+/// and, for a toolhead whose size the printer does not report, the size the
+/// file's printer preset gives it.
+pub fn apply_sliced_nozzles(
+    filaments: &mut [FileFilament],
+    heads: &mut [Toolhead],
+    settings: &edge_config::Settings,
+) {
+    let sizes: Vec<f64> = (settings.texts("nozzle_diameter").unwrap_or_default())
+        .iter()
+        .map(|size| size.trim().parse().unwrap_or(0.0))
+        .collect();
+    let flows = settings.texts("filament_volume_type").unwrap_or_default();
+    for filament in filaments {
+        // The file's filaments are numbered by its tools, each a nozzle; with
+        // more of them than nozzles, the one it was sliced on
+        // (WorkListPage.cpp `sliced_nozzle`).
+        let nozzle = edge_config::variants::process_extruder(settings, sizes.len(), filament.index);
+        filament.nozzle = sizes.get(nozzle).copied().unwrap_or(0.0);
+        filament.flow = match flows.get(filament.index) {
+            _ if flows.is_empty() => String::new(),
+            Some(flow) if !flow.trim().is_empty() => flow.trim().to_owned(),
+            _ => "standard".to_owned(),
+        };
+    }
+    for (head, size) in heads.iter_mut().zip(&sizes) {
+        if head.nozzle <= 0.0 {
+            head.nozzle = *size;
+            head.nozzle_from_preset = true;
+        }
+    }
+}
+
+/// Why a filament cannot print from a toolhead (SnapmakerLan.cpp
+/// `nozzle_misfit`): another nozzle diameter, or a High Flow slice on a
+/// Standard nozzle. A Standard slice prints on a High Flow one, and what
+/// either side does not say is no reason.
+pub fn nozzle_misfit(filament: &FileFilament, head: &Toolhead) -> Option<String> {
+    let (number, toolhead) = (filament.number, head.index + 1);
+    let known = filament.nozzle > 0.0 && head.nozzle > 0.0;
+    // NozzleStripModel.cpp `same_nozzle_diameter`.
+    if known && (filament.nozzle - head.nozzle).abs() > 0.001 {
+        let by = if head.nozzle_from_preset {
+            "by the printer preset; the printer does not report it"
+        } else {
+            "as set on the printer"
+        };
+        return Some(format!(
+            "Filament {number} was sliced for a {want} mm nozzle, but toolhead {toolhead} has a {} mm one ({by}); pick a toolhead with a {want} mm nozzle or slice for this one.",
+            head.nozzle,
+            want = filament.nozzle,
+        ));
+    }
+    if filament.flow == "high_flow" && !head.flow.is_empty() && head.flow != "high_flow" {
+        return Some(format!(
+            "Filament {number} was sliced for a High Flow nozzle, but toolhead {toolhead} has a Standard one (as set on the printer); pick a toolhead with a High Flow nozzle or slice for this one."
+        ));
+    }
+    None
+}
+
+/// The first used filament whose toolhead has a nozzle it was not sliced
+/// for (RemoteSend.cpp `nozzle_refusal`). Sending "all the same" does not
+/// cover it: the print would come out wrong.
+pub fn nozzle_problem(
+    filaments: &[FileFilament],
+    mapping: &[i32],
+    heads: &[Toolhead],
+) -> Option<String> {
+    (filaments.iter()).filter(|f| f.used).find_map(|filament| {
+        let head = usize::try_from(*mapping.get(filament.index)?).ok()?;
+        nozzle_misfit(filament, heads.get(head)?)
+    })
+}
+
 /// Which toolhead prints which filament, as the reference first offers it
 /// (SnapmakerLan.cpp `auto_match`): each used filament the nearest free
-/// loaded colour; a filament of exactly the same colour as one placed
-/// shares its toolhead; anything left the first loaded toolhead (0 when
-/// none is loaded). Type never decides; it only earns a warning.
+/// loaded colour whose nozzle fits, those with the fewest toolheads to go to
+/// first; a filament of exactly the same colour as one placed shares its
+/// toolhead; anything left the first loaded toolhead that fits, else one the
+/// send refuses with the reason. Type never decides; it only earns a
+/// warning.
 pub fn auto_match(filaments: &[FileFilament], heads: &[Toolhead]) -> Vec<i32> {
-    let mut out = vec![-1; filaments.len()];
+    let mut out: Vec<Option<usize>> = vec![None; filaments.len()];
     let mut taken = vec![false; heads.len()];
-    for (i, filament) in filaments.iter().enumerate() {
-        if !filament.used {
+    let fits = |i: usize, h: usize| nozzle_misfit(&filaments[i], &heads[h]).is_none();
+    let mut order: Vec<usize> = (0..filaments.len()).collect();
+    order.sort_by_key(|&i| {
+        (0..heads.len())
+            .filter(|&h| heads[h].loaded && fits(i, h))
+            .count()
+    });
+    for i in order {
+        if !filaments[i].used {
             continue;
         }
         let mut best = 1e9;
-        let mut pick = None;
         for (h, head) in heads.iter().enumerate() {
-            if !head.loaded || taken[h] {
+            if !head.loaded || taken[h] || !fits(i, h) {
                 continue;
             }
-            let distance = color_distance(&filament.color, &head.color);
+            let distance = color_distance(&filaments[i].color, &head.color);
             if distance < best {
                 best = distance;
-                pick = Some(h);
+                out[i] = Some(h);
             }
         }
-        if let Some(h) = pick {
-            out[i] = h as i32;
+        if let Some(h) = out[i] {
             taken[h] = true;
         }
     }
     for i in 0..filaments.len() {
-        if out[i] >= 0 || !filaments[i].used || filaments[i].color.is_empty() {
+        if out[i].is_some() || !filaments[i].used || filaments[i].color.is_empty() {
             continue;
         }
-        let twin = (0..filaments.len()).find(|&j| {
-            j != i && out[j] >= 0 && filaments[j].color.eq_ignore_ascii_case(&filaments[i].color)
-        });
-        if let Some(j) = twin {
-            out[i] = out[j];
-        }
+        out[i] = (0..filaments.len())
+            .filter(|&j| j != i && filaments[j].color.eq_ignore_ascii_case(&filaments[i].color))
+            .find_map(|j| out[j].filter(|&h| fits(i, h)));
     }
-    let first_loaded = heads
-        .iter()
-        .position(|head| head.loaded)
-        .map_or(0, |h| h as i32);
+    let first = |want: &dyn Fn(usize) -> bool| (0..heads.len()).find(|&h| want(h));
     for (i, filament) in filaments.iter().enumerate() {
-        if out[i] < 0 && filament.used {
-            out[i] = first_loaded;
+        if out[i].is_none() && filament.used {
+            out[i] = first(&|h| heads[h].loaded && fits(i, h))
+                .or_else(|| first(&|h| fits(i, h)))
+                .or_else(|| first(&|h| heads[h].loaded))
+                .or(Some(0));
         }
     }
-    out
+    out.iter().map(|h| h.map_or(-1, |h| h as i32)).collect()
 }
 
-/// The nozzle of each tool as the file is sliced for them ("0.6 mm", "0.4
-/// mm High Flow"), where they are not all alike; empty where they are.
-pub fn unlike_nozzles(settings: &edge_config::Settings) -> Vec<String> {
-    let flows = settings.texts("nozzle_volume_type").unwrap_or_default();
-    let nozzles: Vec<String> = (settings.texts("nozzle_diameter").unwrap_or_default())
-        .iter()
-        .enumerate()
-        .map(
-            |(tool, size)| match flows.get(tool).map(|flow| flow.trim()) {
-                None | Some("" | "Standard") => format!("{} mm", size.trim()),
-                Some(flow) => format!("{} mm {flow}", size.trim()),
-            },
-        )
-        .collect();
-    if nozzles.iter().all(|nozzle| Some(nozzle) == nozzles.first()) {
-        Vec::new()
-    } else {
-        nozzles
-    }
-}
-
-/// The toolheads first offered: with nozzles that are not alike, or
-/// filaments `placed` on tools by hand, each filament's own tool, which it
-/// was sliced for, else the nearest colours
-/// ([`auto_match`]).
-///
-/// Not as the reference, which goes by colour alone (SnapmakerLan.cpp
-/// `auto_match`) and so prints a filament sliced for a 0.6 mm nozzle from a
-/// 0.4 mm one that holds its colour.
-pub fn first_offer(
-    filaments: &[FileFilament],
-    heads: &[Toolhead],
-    nozzles: &[String],
-    placed: bool,
-) -> Vec<i32> {
-    if nozzles.is_empty() && !placed {
+/// The toolheads first offered: with filaments `placed` on tools by hand
+/// each filament's own tool, as the reference's window hands its device page
+/// the toolheads chosen on Prepare (`filament_extruder_map`), else
+/// [`auto_match`].
+pub fn first_offer(filaments: &[FileFilament], heads: &[Toolhead], placed: bool) -> Vec<i32> {
+    if !placed {
         return auto_match(filaments, heads);
     }
     (filaments.iter())
@@ -360,27 +415,6 @@ pub fn first_offer(
             false => -1,
         })
         .collect()
-}
-
-/// Why a mapping cannot be sent to nozzles that are not alike: a filament
-/// on a toolhead with another nozzle than it was sliced for.
-pub fn nozzle_problem(
-    filaments: &[FileFilament],
-    mapping: &[i32],
-    nozzles: &[String],
-) -> Option<String> {
-    (filaments.iter()).filter(|f| f.used).find_map(|filament| {
-        let sliced = nozzles.get(filament.index)?;
-        let head = usize::try_from(*mapping.get(filament.index)?).ok()?;
-        let there = nozzles.get(head)?;
-        (sliced != there).then(|| {
-            format!(
-                "Filament {} is sliced for a {sliced} nozzle, and toolhead {} has a {there} one.",
-                filament.number,
-                head + 1
-            )
-        })
-    })
 }
 
 /// Why a mapping cannot be sent, as the reference refuses it before the
@@ -459,6 +493,26 @@ pub fn mapping_warnings(
                 filament.filament_type,
                 head.index + 1,
                 head.filament_type
+            ));
+        }
+    }
+    // Beyond the reference, which shares a toolhead without a word: with more
+    // filaments than toolheads two of them come out alike.
+    for (at, one) in filaments.iter().enumerate().filter(|(_, f)| f.used) {
+        let on = |f: &FileFilament| mapping.get(f.index).copied().filter(|head| *head >= 0);
+        let other = (filaments[at + 1..].iter()).find(|other| {
+            other.used
+                && on(one).is_some()
+                && on(one) == on(other)
+                && !(one.color.eq_ignore_ascii_case(&other.color)
+                    && (one.filament_type).eq_ignore_ascii_case(&other.filament_type))
+        });
+        if let (Some(other), Some(head)) = (other, on(one)) {
+            out.push(format!(
+                "Filaments {} and {} both print from toolhead {}, in what it holds.",
+                one.number,
+                other.number,
+                head + 1
             ));
         }
     }

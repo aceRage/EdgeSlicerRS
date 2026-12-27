@@ -373,6 +373,12 @@ pub fn same(a: &Value, b: &Value) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| same_text(x, y))
 }
 
+/// What lays a process out by nozzle, which the reference lists in no
+/// settings block while it is not in use, and so is not among its known
+/// settings here; a preset is written with it (Preset.cpp
+/// `s_Preset_print_options`).
+const UNLISTED: [&str; 2] = ["process_extruder_values", "print_extruder_nozzle_diameter"];
+
 /// What of `full` a preset laid over `parent` writes (Preset.cpp
 /// `Preset::save` with the parent's config): every setting the reference
 /// knows whose value differs from the parent's, and one the parent lacks
@@ -389,7 +395,8 @@ pub fn differences(full: &Settings, parent: Option<&Settings>, kind: Kind) -> Se
     };
     let mut own = Settings::default();
     for (key, value) in full.iter() {
-        if HEADER_KEYS.contains(&key) || key == id_key(kind) || !crate::reference_knows(key) {
+        let known = crate::reference_knows(key) || UNLISTED.contains(&key);
+        if HEADER_KEYS.contains(&key) || key == id_key(kind) || !known {
             continue;
         }
         let differs = match parent {

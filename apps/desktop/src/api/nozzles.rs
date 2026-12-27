@@ -1340,7 +1340,10 @@ impl Session {
 
     /// Sets one nozzle (`nozzle`, from 1) of a project: its `size` in mm,
     /// its `flow`, or both; or its `process`, by the preset's name, "" for
-    /// the one picked for its size. Answers the project.
+    /// the one picked for its size. Or every nozzle's size and flow at once
+    /// (`nozzles`, a list in their order), as the "Extruder settings" window
+    /// gives them: one after another they could be all alike on the way,
+    /// which picks another preset. Answers the project.
     pub(super) fn nozzle_set(&self, args: &Value) -> Result<Value, String> {
         let (id, choices, file) = {
             let state = lock(&self.state);
@@ -1348,8 +1351,18 @@ impl Session {
             (project.id, project.choices.clone(), project.file.clone())
         };
         let basis = self.basis(&choices, file.as_deref())?;
-        let set = Set::any(&choices, &basis).ok_or("the printer has one nozzle")?;
+        let mut set = Set::any(&choices, &basis).ok_or("the printer has one nozzle")?;
         let count = set.preset.len();
+        if let Some(all) = args.get("nozzles") {
+            let all = (all.as_array())
+                .filter(|all| all.len() == count && count > 1)
+                .ok_or_else(|| format!("nozzles is not a list of {count}"))?;
+            let mut next = choices.nozzles.clone();
+            for (nozzle, change) in all.iter().enumerate() {
+                Self::nozzle_put(&mut next, &mut set, &basis, nozzle, change)?;
+            }
+            return self.nozzles_fit(id, &choices, &basis, next, &set);
+        }
         let holds = numbers(basis.printer(), "extruder_max_nozzle_count");
         let racked = holds.first().is_some_and(|holds| *holds >= 2.0) && args.get("rack").is_some();
         if count == 1 && args.get("flow").is_none() && !racked {
@@ -1383,44 +1396,69 @@ impl Session {
         let mut next = choices.nozzles.clone();
         if let Some(rack) = args.get("rack") {
             Self::rack_put(&mut next, &set, &basis, nozzle, rack)?;
-        } else if let Some(size) = args.get("size") {
+        }
+        Self::nozzle_put(&mut next, &mut set, &basis, nozzle, args)?;
+        self.nozzles_fit(id, &choices, &basis, next, &set)
+    }
+
+    /// Puts one nozzle's `size`, its `flow` or both into `next`, and into
+    /// `set`, which the nozzle after it is set over. A size beside a `rack`
+    /// is the rack's to say.
+    fn nozzle_put(
+        next: &mut Nozzles,
+        set: &mut Set,
+        basis: &Basis,
+        nozzle: usize,
+        change: &Value,
+    ) -> Result<(), String> {
+        if let Some(size) = change.get("size").filter(|_| change.get("rack").is_none()) {
             let size = (size.as_f64())
                 .or_else(|| size.as_str()?.parse().ok())
                 .filter(|size| plausible(*size))
                 .ok_or_else(|| format!("{size} is no nozzle size"))?;
-            let mut own = set.own.clone();
-            own[nozzle] = if same(size, set.preset[nozzle]) {
+            // A rack set here that has not got the size: the places of the
+            // size before take it.
+            let places = set.places(basis).swap_remove(nozzle);
+            let before = set.size(nozzle);
+            set.own[nozzle] = if same(size, set.preset[nozzle]) {
                 0.0
             } else {
                 size
             };
-            next.sizes = Some(own);
-            // A rack set here that has not got the size: the places of the
-            // size before take it.
-            let places = set.places(&basis).swap_remove(nozzle);
+            next.sizes = Some(set.own.clone());
             if !set.racks[nozzle].is_empty() && !places.iter().any(|at| same(at.size, size)) {
-                let before = set.size(nozzle);
                 let sizes: Vec<RackPlace> = (places.iter())
                     .map(|at| RackPlace {
                         size: if same(at.size, before) { size } else { at.size },
                         kind: at.kind,
                     })
                     .collect();
-                let mut racks = set.racks.clone();
-                racks[nozzle] = edge_engine::rack_text(&sizes, &set.flows[nozzle]);
-                next.racks = Some(racks);
+                set.racks[nozzle] = edge_engine::rack_text(&sizes, &set.flows[nozzle]);
+                next.racks = Some(set.racks.clone());
             }
         }
-        if args.get("flow").is_some() {
-            let flow = needed(args, "flow")?;
+        if change.get("flow").is_some() {
+            let flow = needed(change, "flow")?;
             let offered = flow == STANDARD || (flow == HIGH_FLOW && set.high);
             if !offered && set.flows[nozzle] != flow {
                 return Err(format!("the printer has no {flow} nozzle"));
             }
-            let mut flows = set.flows.clone();
-            flow.clone_into(&mut flows[nozzle]);
-            next.flows = Some(flows);
+            flow.clone_into(&mut set.flows[nozzle]);
+            next.flows = Some(set.flows.clone());
         }
+        Ok(())
+    }
+
+    /// Puts the nozzles `next` on a project, whose printer follows them.
+    fn nozzles_fit(
+        &self,
+        id: u32,
+        choices: &Choices,
+        basis: &Basis,
+        mut next: Nozzles,
+        set: &Set,
+    ) -> Result<Value, String> {
+        let count = set.preset.len();
         // All of one size the printer has a preset for: that preset, with
         // no size of the project's own. Not from a preset with changes,
         // nor one of the person's own.
@@ -1429,7 +1467,7 @@ impl Session {
                 nozzles: next.clone(),
                 ..choices.clone()
             },
-            &basis,
+            basis,
         )
         .map(|set| (0..count).map(|at| set.size(at)).collect::<Vec<f64>>())
         .unwrap_or_default();
@@ -1437,9 +1475,9 @@ impl Session {
         if sizes.iter().all(|size| same(*size, one))
             && set.preset.iter().any(|preset| !same(*preset, one))
             && choices.printer_over.is_empty()
-            && self.is_vendors(&choices)
+            && self.is_vendors(choices)
             && let Some((_, variant)) =
-                (self.variants(&choices).into_iter()).find(|(size, _)| same(*size, one))
+                (self.variants(choices).into_iter()).find(|(size, _)| same(*size, one))
         {
             next.sizes = Some(Vec::new());
             self.nozzles_put(id, next.clone())?;

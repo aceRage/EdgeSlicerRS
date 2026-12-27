@@ -297,13 +297,28 @@ async function openSend() {
   // A U1: the toolheads for "Upload and Print", read from the printer
   // while the dialog is open; the preferences off, as its page starts them.
   const u1 = Boolean(info.toolheads && info.can_start);
-  $('send-u1').hidden = !u1;
   hostsState.toolheads = null;
   hostsState.mapping = [];
   for (const id of ['send-bed-level', 'send-flow', 'send-time-lapse']) $(id).checked = false;
-  if (u1) loadToolheads(project.id, project.plate ?? undefined);
   $('send-device').checked = remembered.get('open_device_tab_post_upload') !== '0';
-  $('send-print').hidden = !info.can_start;
+  // With multiACE the plate goes to its inbox; the toolhead map is one
+  // button away, for a plate on T0 to T3.
+  const route = (ace) => {
+    $('send-multiace').hidden = !ace;
+    // Off too: Enter presses the form's first button that is not.
+    $('send-ace').hidden = !ace;
+    $('send-ace').disabled = !ace;
+    $('send-snapmaker').hidden = !ace;
+    $('send-upload').hidden = ace;
+    $('send-print').hidden = ace || !info.can_start;
+    $('send-u1').hidden = ace || !u1;
+    $('send-unload-row').hidden = ace || !unload;
+    if (!ace && u1) loadToolheads(project.id, project.plate ?? undefined);
+  };
+  $('send-ace-address').title = t('The printer\'s IP address or host name, as in http://<printer>/multiace/. EdgeSlicer sends no password or key: multiACE\'s inbox is open on the local network.');
+  $('send-ace-address').value = remembered.get('multiace_host') || info.connection.print_host.replace(/:7125\/?$/, '');
+  $('send-snapmaker').onclick = () => route(false);
+  route(Boolean(info.multiace));
   $('send-to').textContent = `To ${info.printer}, at ${info.connection.print_host}.`;
 
   const dialog = $('send-dialog');
@@ -346,7 +361,10 @@ function showToolheads() {
   const answer = hostsState.toolheads;
   if (!answer) return;
   const heads = answer.toolheads;
-  const label = (head) => `${head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}`;
+  // The nozzles are named where they are not all alike.
+  const nozzle = (head) => (head.nozzle ? ` · ${head.nozzle} mm${head.flow === 'high_flow' ? ` ${t('High Flow')}` : ''}` : '');
+  const unlike = new Set(heads.map(nozzle)).size > 1;
+  const label = (head) => `${head.index + 1}: ${head.loaded ? [head.vendor, head.type, head.sub_type].filter(Boolean).join(' ') || '?' : t('Empty')}${unlike ? nozzle(head) : ''}`;
   $('send-map').replaceChildren(...answer.filaments.filter((filament) => filament.used).map((filament) => {
     const select = el('select', { ariaLabel: `Toolhead for filament ${filament.number}` });
     fill(select, heads.map((head) => String(head.index)), String(hostsState.mapping[filament.index]), heads.map(label));
@@ -393,6 +411,7 @@ $('send-form').addEventListener('submit', (event) => {
     if (!name) return;
     if (!(await nameAccepted(name))) return;
     const start = how === 'print';
+    const multiace = how === 'multiace' ? $('send-ace-address').value.trim() : undefined;
     const options = {
       unload_at_end: !$('send-unload-row').hidden && $('send-unload').checked,
       timelapse: !$('send-elegoo').hidden && $('send-timelapse').checked,
@@ -428,9 +447,11 @@ $('send-form').addEventListener('submit', (event) => {
       name,
       start,
       options,
+      multiace,
       crossing: hostsState.crossing,
     });
     if (!sent) return;
+    if (multiace) remembered.set('multiace_host', multiace);
     $('send-dialog').close('ok');
     hostsState.watching.add(sent.id);
     hostsState.queue = sent.queue;
@@ -492,7 +513,10 @@ function watchQueue() {
     for (const job of hostsState.queue.jobs) {
       if (!hostsState.watching.has(job.id) || !['completed', 'error', 'canceled'].includes(job.state)) continue;
       hostsState.watching.delete(job.id);
-      if (job.state === 'completed') say(job.start ? `${job.name} was uploaded to ${job.host} and the print was started.` : `${job.name} was uploaded to ${job.host}.`);
+      if (job.state === 'completed' && job.page) {
+        say(job.message);
+        openPreflight(job);
+      } else if (job.state === 'completed') say(job.start ? `${job.name} was uploaded to ${job.host} and the print was started.` : `${job.name} was uploaded to ${job.host}.`);
       if (job.state === 'canceled') say(`The upload of ${job.name} was canceled.`);
       if (job.state === 'error') {
         say(job.message.replace(/\n/g, ' '), true);
@@ -503,6 +527,21 @@ function watchQueue() {
     if ($('queue-dialog').open) renderQueue();
     if (hostsState.queue.busy || $('queue-dialog').open || hostsState.watching.size) watchQueue();
   }, 400);
+}
+
+// multiACE has the plate: its preflight page, in Device's frame, when that is
+// the printer of the project (Plater.cpp `open_multiace_preflight_in_app`);
+// otherwise where to open it.
+function openPreflight(job) {
+  const url = hostsState.info && hostsState.info.device_url;
+  if (!url || !framable(url) || new URL(url).origin !== new URL(job.page).origin) {
+    inform(t('Send to multiACE'), `${job.message}\n${job.page}`);
+    return;
+  }
+  hostsState.preflight = job.page;
+  hostsState.frameUrl = '';
+  hostsState.deviceTab = 'page';
+  if (state.tab === 'device') showPrinterPage();
 }
 
 $('queue-close').addEventListener('click', () => $('queue-dialog').close());
@@ -560,14 +599,16 @@ function showPrinterPage() {
   for (const [name, id] of Object.entries(panes)) $(id).hidden = hostsState.deviceTab !== name;
   // Nothing is asked of the printer until Device is looked at.
   if (state.tab !== 'device') return;
-  if (hostsState.deviceTab === 'page' && hostsState.frameUrl !== url) {
+  const preflight = hostsState.preflight;
+  const page = url && preflight && new URL(preflight).origin === new URL(url).origin ? preflight : url;
+  if (hostsState.deviceTab === 'page' && hostsState.frameUrl !== page) {
     if (!framable(url)) {
       $('device-frame').removeAttribute('src');
       say('The printer\'s page is shown after the page is loaded again.', true);
       return;
     }
-    hostsState.frameUrl = url;
-    $('device-frame').src = url;
+    hostsState.frameUrl = page;
+    $('device-frame').src = page;
   }
   if (hostsState.deviceTab === 'storage') showStorage();
   if (native && typeof watchDevice === 'function') watchDevice(true);

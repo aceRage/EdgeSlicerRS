@@ -39,6 +39,10 @@ const FLOW_WORDS = {
   differNozzle: t('Standard and High flow settings of this nozzle differ. Choose which values to keep for both flow modes. This will overwrite the other mode.'),
   useStandard: t('Use Standard values'),
   useHigh: t('Use High-flow values'),
+  separate: t('Edit nozzles separately'),
+  separateTip: t('Give each nozzle its own speeds, accelerations and jerk in this process. Every nozzle starts from the values it prints with now.'),
+  link: t('Link nozzles'),
+  linkTip: t('Edit all nozzles together again: every nozzle takes the values of the nozzle shown.'),
   label: 'Nozzle flow whose speeds are shown',
   readers: 'Printing with these values now: filament',
   noReaders: 'No filament prints with these values now.',
@@ -582,6 +586,31 @@ function towerDefaultsRow() {
   return towerDefaultsNode;
 }
 
+// "Nozzles in this project", under an extruder's size: what this project
+// has on it, and the window that sets it for every extruder (Tab.cpp
+// `build_unregular_pages`). `at` is the extruder's place, from 0.
+const nozzleLines = [];
+function projectNozzleRow(at) {
+  const held = el('span', { className: 'held' });
+  const button = el('button', { type: 'button', textContent: `${t('Extruder settings')}…` });
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.addEventListener('click', () => attempt(extruderSettings));
+  const title = t('The nozzle size and type each extruder carries in the current project, and the nozzles in a nozzle rack. The printer preset is not changed. Saved with the project and remembered for this printer model. Also in the Prepare sidebar\'s nozzle strip, or synced from a connected printer.');
+  const node = el('div', { className: 'project-nozzle', hidden: true, title },
+    el('span', { textContent: t('Nozzles in this project') }), held, button);
+  nozzleLines.push({ node, held, at });
+  return node;
+}
+function showProjectNozzles() {
+  const fitted = state.settled && state.settled.nozzles;
+  for (const { node, held, at } of nozzleLines) {
+    const tile = fitted && fitted.tiles[at];
+    node.hidden = !tile;
+    held.textContent = tile ? `${tile.size} mm, ${flowName(tile.flow)}` : '';
+    held.classList.toggle('own', Boolean(tile && tile.own));
+  }
+}
+
 // A page's groups and rows, built when the page is first opened.
 function buildSettingsPage(book, page) {
   const options = book.data.options;
@@ -619,6 +648,7 @@ function buildSettingsPage(book, page) {
       }
       body.append(box);
       if (book === processPages && line.keys[0] === 'enable_prime_tower') body.append(towerDefaultsRow());
+      if (book === printerPages && line.keys[0] === 'nozzle_diameter' && page.extruder !== null) body.append(projectNozzleRow(page.extruder));
       return { node: box, rows, title, label: line.label, first: line.keys[0] };
     });
     node.append(head, body);
@@ -671,6 +701,7 @@ function showSettingsPage(book) {
   $(`${prefix}-none`).hidden = shown !== 0;
   if (book === processPages && page.title === 'Support') SupportSets.show(Boolean(shownTool()));
   if (book === processPages && towerDefaultsNode) towerDefaultsNode.hidden = !answer.bambu_tower;
+  if (book === printerPages) showProjectNozzles();
   // Put in only when it is another page's turn: taking a page out and in
   // again would take the keys from the field they are in.
   if (built.node.parentNode !== $(`${prefix}-page`)) $(`${prefix}-page`).replaceChildren(built.node);
@@ -923,6 +954,13 @@ async function copyToHigh(book) {
   await setSettings(book, { copy: 'standard' });
 }
 
+// "Edit nozzles separately" and "Link nozzles" (Tab.cpp
+// `on_apply_nozzle_to_all`): linked, all take the values of the one shown.
+async function nozzlesApart(book, separate) {
+  await book.setting;
+  await setSettings(book, { separate });
+}
+
 const COPY_ICON = 'M5.5,5.5h8v8h-8ZM10.5,5.5v-3h-8v8h3';
 
 // The switch over a filament's pages: the values of one nozzle flow or of
@@ -968,7 +1006,10 @@ function showNozzles(book) {
 function showFlows(book) {
   if (book.prefix !== 'process') { showNozzles(book); return; }
   const box = $('process-flows');
-  const flows = book.answer && book.answer.flows;
+  const { separate = null } = book.answer || {};
+  // A process with one value of each setting has nothing to pick from, but
+  // its nozzles may be told apart.
+  const flows = (book.answer && book.answer.flows) || (separate && { flows: [], nozzles: [] });
   const searching = $('process-search').value.trim() !== '';
   box.hidden = !flows || book.page !== FLOW_PAGE || searching;
   if (box.hidden) { box.replaceChildren(); return; }
@@ -1019,6 +1060,14 @@ function showFlows(book) {
       copy.addEventListener('click', () => attempt(() => copyToHigh(book)));
       parts.push(copy);
     }
+  }
+  if (separate) {
+    const { on, refused, note } = separate;
+    const apart = el('button', { type: 'button', className: 'quiet', title: refused || (on ? FLOW_WORDS.linkTip : FLOW_WORDS.separateTip), disabled: Boolean(refused) }, on ? FLOW_WORDS.link : FLOW_WORDS.separate);
+    apart.dataset.pick = 'separate';
+    apart.addEventListener('click', () => attempt(() => nozzlesApart(book, !on)));
+    parts.push(apart);
+    if (refused || note) parts.push(el('p', { className: 'np-note' }, refused || note));
   }
   box.replaceChildren(...parts);
   if (focused) {

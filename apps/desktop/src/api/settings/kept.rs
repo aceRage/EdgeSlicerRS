@@ -10,7 +10,7 @@ use edge_config::{Settings, Value as Setting};
 use serde_json::{Value, json};
 
 use super::super::i18n::{fill, tr};
-use super::flows::{Layout, View, split};
+use super::flows::{Layout, PLACES, SEPARATE, View, split};
 use super::{
     Asked, Book, Session, address, for_nozzles, held, lock, over_of, pages, preset_values,
     printer_rules, unescaped, values_in,
@@ -124,6 +124,7 @@ pub(in crate::api) fn is_of(book: Book, key: &str) -> bool {
                 | "compatible_prints"
                 | "compatible_prints_condition"
         )
+        || book == Book::Process && (key == SEPARATE || PLACES.contains(&key))
 }
 
 /// The kind of preset a book is of.

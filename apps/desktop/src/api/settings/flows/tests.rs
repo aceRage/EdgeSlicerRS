@@ -704,3 +704,198 @@ fn a_high_flow_value_reaches_only_what_a_high_flow_nozzle_prints() {
     let unlike = made.iter().zip(&read).find(|(made, read)| made != read);
     assert_eq!((made.len(), unlike), (read.len(), None));
 }
+
+fn separate(session: &Arc<Session>, id: u64, args: Value) -> Value {
+    let mut all = json!({ "project": id });
+    for (key, value) in args.as_object().unwrap() {
+        all[key] = value.clone();
+    }
+    ask(session, "process_set", all)
+}
+
+fn set_for(session: &Arc<Session>, id: u64, nozzle: usize, key: &str, value: Value) -> Value {
+    let args = json!({ "nozzle": nozzle, "flow": "standard", "key": key, "value": value });
+    separate(session, id, args)
+}
+
+/// "Edit nozzles separately" and "Link nozzles" on a U1, whose processes
+/// have a value for each flow alone.
+#[test]
+fn a_u1s_toolheads_are_given_speeds_of_their_own_and_linked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = on(&session, U1);
+    let outer = || sliced_with(&session, id, "outer_wall_speed");
+    let shown = ask(&session, "process", json!({ "project": id }));
+    assert_eq!(shown["separate"]["on"], false);
+    assert_eq!(shown["flows"]["nozzles"], json!([]));
+    set(&session, id, "standard", "outer_wall_speed", json!(123));
+
+    // Each starts from what it prints with.
+    let apart = separate(&session, id, json!({ "separate": true }));
+    assert_eq!(apart["separate"]["on"], true, "{apart}");
+    let labels: Vec<&Value> = (apart["flows"]["nozzles"].as_array().unwrap().iter())
+        .map(|nozzle| &nozzle["label"])
+        .collect();
+    assert_eq!(labels, ["T1", "T2", "T3", "T4"]);
+    let same = ["123", "500", "123", "500", "123", "500", "123", "500"];
+    assert_eq!(outer(), same);
+    // Of a setting the preset does not name as well.
+    assert_eq!(sliced_with(&session, id, "ironing_speed").len(), 8);
+    let second = set_for(&session, id, 2, "outer_wall_speed", json!(77));
+    assert_eq!(second["set"]["outer_wall_speed"], "77");
+    let mut now = same;
+    now[2] = "77";
+    assert_eq!(outer(), now);
+    let args = json!({ "project": id, "nozzle": 3 });
+    let third = ask(&session, "process", args);
+    assert_eq!(third["set"]["outer_wall_speed"], "123");
+
+    // Linked: asked first, as the others lose theirs.
+    let link = json!({ "separate": false, "nozzle": 2 });
+    let question = &separate(&session, id, link.clone())["question"];
+    assert_eq!(
+        question["text"],
+        "Use the T2 values for all nozzles? The other nozzles' own values will be discarded."
+    );
+    assert_eq!(outer(), now);
+    let mut no = link.clone();
+    no["answers"] = json!(["no"]);
+    assert_eq!(separate(&session, id, no)["separate"]["on"], true);
+    let mut yes = link.clone();
+    yes["answers"] = json!(["yes"]);
+    let linked = separate(&session, id, yes);
+    assert_eq!(linked["separate"]["on"], false);
+    assert_eq!(
+        (&linked["set"], &linked["changed"]),
+        (&json!({ "outer_wall_speed": "77" }), &json!(1))
+    );
+    assert_eq!(outer(), ["77", "500"]);
+
+    // Nothing lost, nothing asked; and the preset as it was.
+    set(&session, id, "standard", "outer_wall_speed", Value::Null);
+    separate(&session, id, json!({ "separate": true }));
+    let back = separate(&session, id, json!({ "separate": false }));
+    assert_eq!((&back["set"], &back["changed"]), (&json!({}), &json!(0)));
+
+    // Given back to the preset, all of it goes.
+    separate(&session, id, json!({ "separate": true }));
+    set_for(&session, id, 4, "outer_wall_speed", json!(55));
+    let reset = separate(&session, id, json!({ "reset": true }));
+    assert_eq!(reset["separate"]["on"], false);
+    assert_eq!(outer(), ["200", "500"]);
+
+    // One nozzle: nothing to tell apart.
+    select(&session, id, A1);
+    let args = json!({ "project": id });
+    assert_eq!(ask(&session, "process", args)["separate"], Value::Null);
+}
+
+/// What is set for one nozzle stays its own in a preset, a project saved
+/// and opened again, and on another printer with several.
+#[test]
+fn a_nozzles_own_speeds_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let model = reference("resources/handy_models/OrcaToleranceTest.stl");
+    let id = (ask(&session, "project_open", json!({ "path": model }))["id"].as_u64()).unwrap();
+    select(&session, id, U1);
+    separate(&session, id, json!({ "separate": true }));
+    set_for(&session, id, 2, "outer_wall_speed", json!(77));
+    let now = sliced_with(&session, id, "outer_wall_speed");
+    assert_eq!((now.len(), now[2].as_str()), (8, "77"));
+
+    let path = dir.path().join("apart.3mf");
+    let args = json!({ "project": id, "path": path });
+    assert_eq!(ask(&session, "project_save", args)["saved"], true);
+    let again = Arc::new(Session::with_settings(None, None));
+    let read = (ask(&again, "project_open", json!({ "path": path }))["id"].as_u64()).unwrap();
+    assert_eq!(sliced_with(&again, read, "outer_wall_speed"), now);
+    let args = json!({ "project": read, "nozzle": 2 });
+    let shown = ask(&again, "process", args);
+    assert_eq!(shown["separate"]["on"], true);
+    assert_eq!(shown["values"]["outer_wall_speed"], "77");
+    // A file's own, linked over it and saved so.
+    let args = json!({ "separate": false, "nozzle": 2, "answers": ["yes"] });
+    assert_eq!(separate(&again, read, args)["separate"]["on"], false);
+    assert_eq!(sliced_with(&again, read, "process_extruder_values"), ["0"]);
+    let path = dir.path().join("linked.3mf");
+    let args = json!({ "project": read, "path": path });
+    assert_eq!(ask(&again, "project_save", args)["saved"], true);
+    let third = Arc::new(Session::with_settings(None, None));
+    let read = (ask(&third, "project_open", json!({ "path": path }))["id"].as_u64()).unwrap();
+    let shown = ask(&third, "process", json!({ "project": read }));
+    assert_eq!(shown["separate"]["on"], false);
+    assert_eq!(shown["values"]["outer_wall_speed"], "77");
+
+    // The right nozzle of an H2D is its second.
+    select(&session, id, H2D);
+    let args = json!({ "project": id, "nozzle": 2 });
+    let shown = ask(&session, "process", args);
+    assert_eq!(shown["separate"]["on"], true);
+    assert_eq!(shown["set"]["outer_wall_speed"], "77");
+    select(&session, id, U1);
+    assert_eq!(sliced_with(&session, id, "outer_wall_speed"), now);
+
+    let args = json!({ "project": id, "kind": "process", "name": "Apart" });
+    ask(&session, "preset_save", args);
+    let args = json!({ "project": id, "nozzle": 2 });
+    let shown = ask(&session, "process", args);
+    assert_eq!(
+        (&shown["name"], &shown["changed"]),
+        (&json!("Apart"), &json!(0))
+    );
+    assert_eq!(shown["separate"]["on"], true);
+    assert_eq!(shown["values"]["outer_wall_speed"], "77");
+    // Linked over a preset that has them apart, and apart again.
+    let args = json!({ "separate": false, "nozzle": 2, "answers": ["yes"] });
+    separate(&session, id, args);
+    let linked = sliced_with(&session, id, "outer_wall_speed");
+    assert_eq!(linked[0], "77");
+    separate(&session, id, json!({ "separate": true }));
+    let apart = sliced_with(&session, id, "outer_wall_speed");
+    assert!(
+        apart.iter().step_by(2).all(|speed| speed == "77"),
+        "{apart:?}"
+    );
+}
+
+/// Two filaments on two toolheads, each at its own toolhead's speed.
+#[test]
+fn a_toolhead_prints_at_its_own_speed() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let model = reference("tests/data/support_corpus/twopart_groups.3mf");
+    let id = (ask(&session, "project_open", json!({ "path": model }))["id"].as_u64()).unwrap();
+    select(&session, id, U1);
+    for (key, value) in [
+        ("enable_overhang_speed", json!(false)),
+        ("enable_prime_tower", json!(false)),
+        ("only_one_wall_top", json!(false)),
+        ("initial_layer_speed", json!(33)),
+        ("small_perimeter_speed", json!("100%")),
+    ] {
+        set(&session, id, "both", key, value);
+    }
+    for filament in [1, 2] {
+        ask(
+            &session,
+            "settings_set",
+            json!({ "project": id, "kind": "filament", "filament": filament, "key": "slow_down_for_layer_cooling", "value": false }),
+        );
+    }
+    let scene = ask(&session, "scene", json!({ "project": id }));
+    let object = scene["objects"][0]["id"].clone();
+    let part = scene["objects"][0]["part_list"][0]["id"].clone();
+    ask(
+        &session,
+        "scene_edit",
+        json!({ "project": id, "op": "part_filament", "object": object, "parts": [part], "filament": 2 }),
+    );
+    separate(&session, id, json!({ "separate": true }));
+    set_for(&session, id, 1, "outer_wall_speed", json!(71));
+    set_for(&session, id, 2, "outer_wall_speed", json!(61));
+    let [_, above] = walls(&gcode(&session, id), 0.5);
+    let above: Vec<_> = above.into_iter().collect();
+    assert_eq!(above, [(0, vec![71]), (1, vec![61])]);
+}

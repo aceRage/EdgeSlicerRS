@@ -38,6 +38,59 @@ use serde_json::{Value, json};
 
 use super::Described;
 
+/// "Edit nozzles separately" and "Link nozzles" (Tab.cpp
+/// `on_apply_nozzle_to_all`) are kept with what is set by hand under the
+/// setting that says the slicer reads each nozzle's places: "1" over a
+/// process with one set of values, "0" over one that has them apart. The
+/// process under the pages is then the one so laid out ([`switched`]), and
+/// each value goes by its name as ever.
+pub(in crate::api) const SEPARATE: &str = "process_extruder_values";
+
+/// The settings that lay out a process's places, one of the person's own
+/// presets' as well as [`SEPARATE`].
+pub(in crate::api) const PLACES: [&str; 3] = [
+    "print_extruder_id",
+    "print_extruder_variant",
+    "print_extruder_nozzle_diameter",
+];
+
+/// The process as the switch in `own` has it; none where that changes
+/// nothing (another printer has one nozzle, another preset is split).
+pub(in crate::api) fn switched(
+    process: &Settings,
+    own: &BTreeMap<String, String>,
+    nozzles: usize,
+) -> Option<Settings> {
+    match own.get(SEPARATE)?.as_str() {
+        "1" => edge_engine::split_nozzles(process, nozzles),
+        _ => edge_engine::link_nozzles(process),
+    }
+}
+
+/// Every value of the settings a nozzle may have its own of, for the
+/// process laid out as `next`: each nozzle starts from what it prints with
+/// now, or (`from`, from 0) all go on with that one's.
+pub(super) fn relaid(
+    now: (&Layout, &Settings),
+    next: (&Layout, &Settings),
+    from: usize,
+) -> Vec<(&'static str, Place, String)> {
+    let mut out = Vec::new();
+    for key in PER_NOZZLE_PROCESS_KEYS {
+        let value = value_in(now.1, key);
+        for place in next.0.places(value_in(next.1, key)) {
+            let source = |nozzle, flow| now.0.get(value, Place { nozzle, flow });
+            let text = (source(from, place.flow))
+                .or_else(|| source(from, Flow::Standard))
+                .or_else(|| source(0, place.flow));
+            if let Some(text) = text {
+                out.push((key, place, text));
+            }
+        }
+    }
+    out
+}
+
 const STANDARD: &str = "standard";
 const HIGH_FLOW: &str = "high_flow";
 
@@ -115,6 +168,11 @@ impl View {
                 Flow::High => Shown::High,
             },
         }
+    }
+
+    /// The nozzle, from 0.
+    pub(super) fn nozzle(self) -> usize {
+        self.nozzle
     }
 
     fn flows(self) -> &'static [Flow] {
@@ -518,7 +576,7 @@ pub(super) fn value_in<'a>(settings: &'a Settings, key: &str) -> Option<&'a Sett
 /// What a nozzle is called on the selector (Tab.cpp
 /// `nozzle_switch_labels`): its side on a Bambu printer with two, else
 /// T1, T2, ..; with its size where they differ.
-fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> String {
+pub(super) fn nozzle_label(settled: &Settings, nozzle: usize, count: usize) -> String {
     let sided = count == 2
         && (settled.texts("extruder_variant_list")).is_some_and(|lists| {
             let names: BTreeSet<&str> = (lists.iter())

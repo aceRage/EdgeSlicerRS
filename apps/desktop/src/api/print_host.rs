@@ -96,6 +96,47 @@ pub(super) fn printed_in(sliced: &edge_engine::Sliced) -> Vec<usize> {
     slots
 }
 
+/// Whether a printer preset has more tools than nozzles, which a multiACE
+/// feeds (ToolSlots.cpp `has_virtual_tools`).
+fn has_virtual_tools(settings: &edge_config::Settings) -> bool {
+    let tools = |key: &str| settings.texts(key).map_or(0, <[_]>::len);
+    tools("physical_extruder_map") > tools("nozzle_diameter")
+}
+
+/// A plate for a multiACE that prints on T4 or up: no toolhead map reaches
+/// those tools (MultiAceSendDialog.cpp: "tools T0-T3 only"), so it is refused
+/// here, where the reference's own dialog leaves it to the person. On a plain
+/// U1 a filament past the fourth is put on a toolhead like any other, as the
+/// reference does.
+fn past_the_toolheads(file: &[FileFilament], settings: &edge_config::Settings) -> Option<String> {
+    if !has_virtual_tools(settings) {
+        return None;
+    }
+    let past = (file.iter()).find(|f| f.used && f.index >= snapmaker::TOOLHEADS)?;
+    Some(format!(
+        "Filament {} prints on tool T{}, which only multiACE can load: use \"Send to multiACE\".",
+        past.number, past.index
+    ))
+}
+
+/// Why a mapping cannot be sent, in the reference's order: a filament
+/// without a toolhead or on one the printer has not got, a nozzle it was not
+/// sliced for (which `force` does not cover), an empty toolhead.
+fn send_problem(
+    file: &[FileFilament],
+    mapping: &[i32],
+    heads: &[Toolhead],
+    printer: &str,
+    force: bool,
+    settings: &edge_config::Settings,
+) -> Option<String> {
+    let problem = |force| snapmaker::mapping_problem(file, mapping, heads, printer, force);
+    past_the_toolheads(file, settings)
+        .or_else(|| problem(true))
+        .or_else(|| snapmaker::nozzle_problem(file, mapping, heads))
+        .or_else(|| problem(force))
+}
+
 /// The file's filaments, each with its colour and type and whether the
 /// print uses it (RemoteSend.cpp `file_filaments_of`).
 fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
@@ -110,6 +151,7 @@ fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
             color: colours.get(index).cloned().unwrap_or_default(),
             filament_type: types.get(index).cloned().unwrap_or_default(),
             used: used.contains(&index),
+            ..FileFilament::default()
         })
         .collect()
 }
@@ -198,7 +240,7 @@ impl Session {
         Ok((host, shown))
     }
 
-    /// `{ printer, model, from ("kept", "preset"), connection { host_type,
+    /// `{ multiace, printer, model, from ("kept", "preset"), connection { host_type,
     /// print_host, print_host_webui, printhost_cafile, has_api_key },
     /// host_types [{ value, label, built }], built, can_send, can_start,
     /// device_url, route, offers { elegoo, unload }, bed_in_force, problem }`.
@@ -241,7 +283,11 @@ impl Session {
         let unload = (route == "snapmaker").then(|| {
             json!({ "default": printer.settings.flag("unload_filaments_at_end").ok().flatten().unwrap_or(false) })
         });
+        // Tools that multiACE feeds: the plate goes to its inbox first
+        // (Plater.cpp `send_gcode_legacy`, `has_virtual_tools`).
+        let multiace = route == "snapmaker" && has_virtual_tools(&printer.settings);
         Ok(json!({
+            "multiace": multiace,
             "printer": printer.name,
             "model": model,
             "from": from,
@@ -416,13 +462,28 @@ impl Session {
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;
         let (connection, _) = self.connection(&printer);
-        let host = hosts::make(&connection, self.hosts.timeouts)?;
+        // "Send to multiACE": the plate as sliced, to the changer's inbox at
+        // the address given, whose own page starts the print.
+        let inbox = args["multiace"].as_str();
+        let host: Box<dyn hosts::Host> = match inbox {
+            Some(typed) => Box::new(hosts::multiace::MultiAce::new(
+                typed,
+                &connection.printhost_cafile,
+                self.hosts.timeouts,
+            )?),
+            None => hosts::make(&connection, self.hosts.timeouts)?,
+        };
         if start && !host.can_start() {
             return Err("This printer cannot be started from here.".into());
         }
-        let shown = hosts::Address::parse(&connection.print_host)?
-            .shown()
-            .to_owned();
+        let (name, address) = match inbox {
+            Some(typed) => (
+                hosts::multiace::inbox_name(&name),
+                hosts::multiace::origin(typed)?,
+            ),
+            None => (name, connection.print_host.clone()),
+        };
+        let shown = hosts::Address::parse(&address)?.shown().to_owned();
         let flag = |key: &str| args["options"][key].as_bool().unwrap_or(false);
         let filaments = printed_in(&done.sliced);
         // "Upload and Print" to a U1: the toolhead of each filament, as
@@ -430,26 +491,28 @@ impl Session {
         // what the printer holds before anything is sent (RemoteSend.cpp
         // `prepare_snapmaker`).
         let mapping = if start && snapmaker::is_u1(&connection.printer_model) {
-            let file = file_filaments(&done.sliced);
-            let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
-            let heads = match host.toolheads() {
+            let mut file = file_filaments(&done.sliced);
+            let mut heads = match host.toolheads() {
                 Some(Ok(heads)) => heads,
                 Some(Err(error)) => return Err(error),
                 None => Vec::new(),
             };
+            snapmaker::apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
             let mapping = match args["options"]["mapping"].as_array() {
                 Some(chosen) => chosen
                     .iter()
                     .map(|t| t.as_i64().map_or(-1, |t| t as i32))
                     .collect(),
-                None => {
-                    snapmaker::first_offer(&file, &heads, &nozzles, done.sliced.tools.is_some())
-                }
+                None => snapmaker::first_offer(&file, &heads, done.sliced.tools.is_some()),
             };
-            if let Some(problem) =
-                snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, flag("force"))
-                    .or_else(|| snapmaker::nozzle_problem(&file, &mapping, &nozzles))
-            {
+            if let Some(problem) = send_problem(
+                &file,
+                &mapping,
+                &heads,
+                &printer.name,
+                flag("force"),
+                &done.sliced.settings,
+            ) {
                 return Err(problem);
             }
             mapping
@@ -480,9 +543,8 @@ impl Session {
     /// `{ printer, state, toolheads [{ index, type, sub_type, vendor, color,
     /// loaded, nozzle }], filaments [{ index, number, color, type, used }], mapping,
     /// own_tools, warnings, problem }`. `mapping` given is checked; else the
-    /// first offer is answered: by colour, or, with nozzles that are not
-    /// alike or filaments put on tools by hand (`own_tools`), each filament
-    /// on the tool it was sliced for. A filament's `index` is the G-code's,
+    /// first offer is answered: by colour among the nozzles that fit, or, with
+    /// filaments put on tools by hand (`own_tools`), each on its own tool. A filament's `index` is the G-code's,
     /// its `number` the project's.
     fn printer_toolheads(&self, args: &Value) -> Result<Value, String> {
         let (done, _) = self.done(args)?;
@@ -490,21 +552,21 @@ impl Session {
         let printer = self
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;
-        let heads = host
+        let mut heads = host
             .toolheads()
             .ok_or("This printer does not say what its toolheads hold.")??;
         let state = match host.status() {
             Some(Ok(status)) => status.state,
             _ => String::new(),
         };
-        let file = file_filaments(&done.sliced);
-        let nozzles = snapmaker::unlike_nozzles(&done.sliced.settings);
+        let mut file = file_filaments(&done.sliced);
+        snapmaker::apply_sliced_nozzles(&mut file, &mut heads, &done.sliced.settings);
         let mapping: Vec<i32> = match args.get("mapping").and_then(Value::as_array) {
             Some(chosen) => chosen
                 .iter()
                 .map(|t| t.as_i64().map_or(-1, |t| t as i32))
                 .collect(),
-            None => snapmaker::first_offer(&file, &heads, &nozzles, done.sliced.tools.is_some()),
+            None => snapmaker::first_offer(&file, &heads, done.sliced.tools.is_some()),
         };
         let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
         Ok(json!({
@@ -514,9 +576,8 @@ impl Session {
             "filaments": file.iter().map(|f| json!({ "index": f.index, "number": f.number, "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
-            "own_tools": !nozzles.is_empty() || done.sliced.tools.is_some(),
-            "problem": snapmaker::mapping_problem(&file, &mapping, &heads, &printer.name, force)
-                .or_else(|| snapmaker::nozzle_problem(&file, &mapping, &nozzles)),
+            "own_tools": done.sliced.tools.is_some(),
+            "problem": send_problem(&file, &mapping, &heads, &printer.name, force, &done.sliced.settings),
         }))
     }
 
@@ -706,6 +767,7 @@ fn toolhead_json(head: &Toolhead) -> Value {
         "loaded": head.loaded,
         "official": head.official,
         "nozzle": head.nozzle,
+        "flow": head.flow,
     })
 }
 
