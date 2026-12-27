@@ -1459,3 +1459,55 @@ fn a_mix_in_thinner_layers_is_told_of_where_the_heights_vary() {
     let said = told(&model, WHOLE_PARTS);
     assert_eq!(said.len(), 1, "{said:?}");
 }
+
+/// The filaments of the first object's layers, each layer's in their turn.
+fn turns_in_order(gcode: &str) -> Vec<Vec<usize>> {
+    let mut layers: Vec<Vec<usize>> = Vec::new();
+    let (mut tool, mut first) = (1, false);
+    for line in gcode.lines() {
+        if line.starts_with(";LAYER_CHANGE") {
+            layers.push(Vec::new());
+        } else if line.starts_with("; printing object ") {
+            first = line.contains("block0");
+        } else if line.starts_with("; stop printing object") {
+            first = false;
+        } else if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = number + 1;
+        } else if first && line.starts_with("G1 X") && line.contains(" E") && !line.contains(" E-")
+        {
+            let layer = layers.last_mut().unwrap();
+            if layer.last() != Some(&tool) {
+                layer.push(tool);
+            }
+        }
+    }
+    layers.retain(|layer| !layer.is_empty());
+    layers
+}
+
+/// Object by object, a copy's filaments go in the order worked out for it
+/// alone, not in that of the plate's layers, where the other objects have a
+/// say (ToolOrdering.cpp, the constructor for one object).
+#[test]
+fn object_by_object_the_other_objects_have_no_say_in_the_order() {
+    let set = |more: &str| format!(r#"{{"enable_prime_tower": "0"{more}}}"#);
+    let row = "1,2,1,25";
+    let painted = || {
+        let mut model = painted_block(row);
+        let block = ids(&model)[0];
+        let own = [("solid_infill_filament".to_owned(), Some("1".to_owned()))];
+        model.set_object_settings(None, block, &own).unwrap();
+        model
+    };
+    let alone = turns_in_order(&sliced(&painted(), &set("")).0);
+    // Two filaments on most layers, and the mix's other one on some.
+    let of = |many: usize| alone.iter().filter(|layer| layer.len() == many).count();
+    assert!(of(2) > 0 && of(3) > 0, "{alone:?}");
+    let mut both = painted();
+    both.import(Some(&BED), &blocks(&[2.0], row), None).unwrap();
+    let beside = ids(&both)[1];
+    both.rename(None, beside, "beside").unwrap();
+    both.set_filament(None, beside, 2).unwrap();
+    let (gcode, _) = sliced(&both, &set(r#", "print_sequence": "by object""#));
+    assert_eq!(turns_in_order(&gcode), alone);
+}

@@ -9227,9 +9227,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         .is_some_and(|plan| plan.towers.iter().any(|tower| tower.at.is_some()));
     // Printing object by object, what prints on each object's own layers, by
     // the plate's: on one of nothing but supports any that begins it.
-    let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some()
-        && (by_nozzle || with_towers || !kept.is_empty())
-    {
+    let printed_on: Vec<Vec<crate::by_object::Turns>> = match sequence.is_some() {
         true => {
             let mut on: Vec<Vec<crate::by_object::Turns>> =
                 vec![vec![Default::default(); layers.len()]; middles.len().max(1)];
