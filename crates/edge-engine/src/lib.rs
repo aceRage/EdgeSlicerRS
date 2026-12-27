@@ -233,7 +233,9 @@ pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
-pub use rack::{HeightLimits, RackPlace, height_limits, rack_places, rack_text};
+pub use rack::{
+    HeightLimits, RackPlace, has_thick_places, height_limits, rack_place, rack_places, rack_text,
+};
 pub use refusal::{BadLine, BadReset, Refusal, TooHigh};
 pub use regions::{Scope, Settable, scope, settable, unfollowed_note};
 pub use scene::{Mark, Placing, Scene, SceneObject, ScenePlate, plate_position};

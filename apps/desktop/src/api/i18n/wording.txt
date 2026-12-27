@@ -14,6 +14,8 @@
 # language until a pin bump brings catalogs that have them.
 # The switch over a filament's pages (settings.js).
 Nozzle size	GUI/Tab.cpp:1806
+# A place of a rack, in a filament's menu (filaments.js).
+Slot %d	GUI/Plater.cpp:5516
 # A printer's excluded bed area as it is typed (settings.rs).
 The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon.	GUI/Field.cpp:786
 # What hangs over, in Preview's legend (gl/toolpath.js).
@@ -2202,3 +2204,5 @@ Turn on the object's support fins, fin walls or brim fins before baking them.
 %d drawings of this text are missing here and leave a gap in it.
 # The nozzles of a rack (printers.js).
 Every nozzle of the rack has the flow of its extruder.
+A TPU285 nozzle takes 2.85 mm filament only. Every other nozzle of the rack has the flow of its extruder.
+The nozzle of the rack this filament prints with.

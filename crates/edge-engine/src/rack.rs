@@ -289,11 +289,71 @@ pub fn rack_places(settings: &Settings) -> Vec<Vec<RackPlace>> {
         .collect()
 }
 
-/// The text of a rack of these sizes, all of the extruder's own kind
-/// (ToolSlots.cpp `format_rack_nozzles`).
-pub fn rack_text(sizes: &[f64]) -> String {
-    let sizes: Vec<String> = sizes.iter().map(|size| size_text(*size)).collect();
-    sizes.join(",")
+/// The text of a rack that holds these, on an extruder of kind `own`
+/// (ToolSlots.cpp `format_rack_nozzles`): a place of another kind has its
+/// word, "0.4,0.4:tpu285".
+pub fn rack_text(places: &[RackPlace], own: &str) -> String {
+    let text = |place: &RackPlace| {
+        let size = size_text(place.size);
+        match VolumeType::from_name(place.kind) {
+            Some(kind) if place.kind != own => format!("{size}:{}", word_of(kind)),
+            _ => size,
+        }
+    };
+    places.iter().map(text).collect::<Vec<_>>().join(",")
+}
+
+/// A place of a rack as a text names it, "0.4" or "0.4:tpu285"; one without
+/// a kind is of kind `own`.
+pub fn rack_place(text: &str, own: &'static str) -> Option<RackPlace> {
+    let [nozzle] = parse(text)[..] else {
+        return None;
+    };
+    Some(RackPlace {
+        size: nozzle.diameter,
+        kind: match nozzle.kind_given {
+            true => nozzle.kind.name(),
+            false => own,
+        },
+    })
+}
+
+/// Whether the printer has a place for 2.85 mm filament (the H3C's eighth,
+/// `default_nozzle_volume_type` "TPU285").
+pub fn has_thick_places(settings: &Settings) -> bool {
+    (settings.texts("default_nozzle_volume_type")).is_some_and(|kinds| {
+        (kinds.iter()).any(|kind| VolumeType::from_name(kind.trim()) == Some(VolumeType::TPU_285))
+    })
+}
+
+/// Refuses a filament that came to print on a nozzle it does not fit, on a
+/// printer with a nozzle for 2.85 mm filament: that takes no other, and no
+/// other takes that (ToolSlots.cpp `validate_tpu285_nozzles`, which looks
+/// only whether the rack has one that fits, so a filament of 1.75 mm set to
+/// the thick one's slot goes through there).
+pub(crate) fn check_thick(settings: &Settings, result: &GroupResult) -> Result<(), Failure> {
+    let thick_place = |nozzle: &NozzleInfo| nozzle.volume_type == VolumeType::TPU_285;
+    if !result.nozzles.iter().any(thick_place) && !has_thick_places(settings) {
+        return Ok(());
+    }
+    let diameters = numbers(settings, "filament_diameter");
+    for filament in &result.used {
+        let diameter = diameters.get(*filament as usize).copied().unwrap_or(0.0);
+        let Some(nozzle) = result.nozzle_for(i64::from(*filament)) else {
+            continue;
+        };
+        if diameter > 0.0 && (diameter > 2.5) != thick_place(nozzle) {
+            return Err(format!(
+                "The {} nozzle can not print filament {} ({} mm). (filament_rack_nozzle_slot); \
+                 no G-code was written",
+                nozzle.volume_type.name(),
+                filament + 1,
+                size_text(diameter)
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Whether some rack holds nozzles of more than one size
@@ -302,6 +362,19 @@ pub(crate) fn mixed_sizes(racks: &[Vec<RackNozzle>]) -> bool {
     racks
         .iter()
         .any(|rack| rack.iter().any(|n| !same(n.diameter, rack[0].diameter)))
+}
+
+/// Whether, on a printer of one extruder, some filament is set to a rack
+/// nozzle of another size than the extruder's.
+pub(crate) fn of_another_size(settings: &Settings) -> bool {
+    let nozzles = numbers(settings, "nozzle_diameter");
+    let [own] = nozzles[..] else {
+        return false;
+    };
+    let racks = racks(settings);
+    let filaments = settings.texts("filament_diameter").map_or(0, <[_]>::len);
+    mixed_sizes(&racks)
+        && (0..filaments).any(|filament| !same(filament_size(settings, &racks, filament), own))
 }
 
 /// Each filament's extruder, from 0, by `filament_map` (`crate::nozzle_process::extruders_of`;
@@ -472,7 +545,6 @@ pub(crate) fn validate(settings: &Settings, used: &[u32]) -> Result<(), Failure>
             continue;
         }
         let (_, key) = text_of(settings, extruder);
-        let own_text = key.is_some();
         let key = key.unwrap_or("extruder_max_nozzle_count");
         let holds = counts.get(extruder).copied().unwrap_or(1) as usize;
         if rack.len() > holds {
@@ -492,11 +564,11 @@ pub(crate) fn validate(settings: &Settings, used: &[u32]) -> Result<(), Failure>
                 kind
             }
         };
-        // The printer's own slot for 2.85 mm TPU (the H3C's eighth) is no
-        // mixed rack: no 1.75 mm filament is grouped onto it.
-        let other = |nozzle: &RackNozzle| {
-            nozzle.kind != own_kind && (own_text || nozzle.kind != VolumeType::TPU_285)
-        };
+        // A place for 2.85 mm TPU (the H3C's eighth) is no mixed rack: no
+        // 1.75 mm filament is grouped onto it, nor printed from it
+        // ([`check_thick`]).
+        let other =
+            |nozzle: &RackNozzle| nozzle.kind != own_kind && nozzle.kind != VolumeType::TPU_285;
         if rack.iter().any(other) {
             return Err(format!(
                 "{key}: extruder {}'s rack holds nozzles of another kind than its own: a rack \
@@ -1062,9 +1134,14 @@ pub(crate) fn check(settings: &Settings, result: &GroupResult) -> Result<(), Fai
 /// different sizes in a print, so the file would stop the printer at the
 /// first such change. Refused here instead, as G-code goes to a real
 /// printer (owner: "the rack_group_mixes_nozzle_diameters refusal").
+/// On one extruder with a rack (the H3C, the P3C) too: the reference slices
+/// it as "Experimental: this printer's nozzle rack holds nozzles of
+/// different diameters. [...] Bambu firmware support for this is not
+/// confirmed.", with a prime tower that rams and purges at each nozzle's own
+/// widths (WipeTower.cpp), which the tower here does not do for one extruder.
 pub(crate) fn check_one_size(settings: &Settings, result: &GroupResult) -> Result<(), Failure> {
     let counts = counts(settings);
-    if counts.len() != 2 {
+    if counts.len() > 2 {
         return Ok(());
     }
     for (extruder, count) in counts.iter().enumerate() {
@@ -1084,6 +1161,17 @@ pub(crate) fn check_one_size(settings: &Settings, result: &GroupResult) -> Resul
             {
                 sizes.push(d);
             }
+        }
+        if sizes.len() >= 2 && counts.len() == 1 {
+            let sizes: Vec<String> = sizes.iter().map(|size| size_text(*size)).collect();
+            return Err(format!(
+                "This plate uses rack nozzles of two sizes ({} mm). A change of nozzle size \
+                 during a print is not done yet on a printer of one extruder. Set its filaments \
+                 to nozzles of one size, or split the plate by nozzle diameter. \
+                 (filament_rack_nozzle_diameter); no G-code was written",
+                sizes.join(" and ")
+            )
+            .into());
         }
         if sizes.len() >= 2 {
             return Err(format!(
@@ -1112,7 +1200,7 @@ pub(crate) fn check_one_size(settings: &Settings, result: &GroupResult) -> Resul
 pub(crate) fn physical_nozzles(settings: &Settings) -> Option<String> {
     let racks = racks(settings);
     let nozzles = numbers(settings, "nozzle_diameter");
-    if racks.iter().all(Vec::is_empty) || nozzles.len() < 2 {
+    if racks.iter().all(Vec::is_empty) || (nozzles.len() < 2 && !mixed_sizes(&racks)) {
         return None;
     }
     let semm = settings

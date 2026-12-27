@@ -250,14 +250,19 @@ pub(crate) fn size_text(diameter: f64) -> String {
 
 /// The diameters of the nozzles, when the printer is one this is done for:
 /// two extruders or more, not one nozzle fed by many filaments
-/// (NozzleProcess.cpp `has_several_process_extruders`).
+/// (NozzleProcess.cpp `has_several_process_extruders`), or one extruder
+/// with a rack some filament prints from with another size than the
+/// extruder's (the H3C, the P3C; `single_extruder_nozzle_rack`).
 fn extruder_sizes(settings: &Settings) -> Result<Option<Vec<f64>>, Failure> {
     let diameters: Vec<f64> = (settings.floats("nozzle_diameter")?.unwrap_or_default())
         .into_iter()
         .map(|diameter| diameter.unwrap_or(0.0))
         .collect();
-    let fits =
-        diameters.len() >= 2 && settings.flag("single_extruder_multi_material")? != Some(true);
+    let fits = match diameters.len() {
+        0 => false,
+        1 => crate::rack::of_another_size(settings),
+        _ => settings.flag("single_extruder_multi_material")? != Some(true),
+    };
     Ok(fits.then_some(diameters))
 }
 

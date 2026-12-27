@@ -360,6 +360,20 @@ const Filaments = (() => {
     const now = nozzles.by_hand[index] || 0;
     const set = (nozzle) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle }));
     const size = (tile) => `${tile.size} mm`;
+    // One extruder with a rack: a size in it, or one of its slots
+    // (Plater.cpp `append_filament_rack_menu`).
+    if (nozzles.alone) {
+      const { sizes, kinds } = nozzles.tiles[0].rack || { sizes: [], kinds: [] };
+      if (sizes.length < 2) return [];
+      const pin = nozzles.pins[index] || { size: '', slot: 0 };
+      const on = (place) => () => attempt(() => edit({ op: 'nozzle', filament: index + 1, nozzle: 1, ...place }));
+      const items = [[t('Auto'), on({}), { checked: !pin.slot && !pin.size }],
+        ...(new Set(sizes).size > 1 ? [...new Set(sizes)].sort() : []).map((held) => [`${held} mm`, on({ size: Number(held) }), { checked: !pin.slot && pin.size === held }]),
+        null,
+        ...sizes.map((held, at) => [`${fmt(t('Slot %d'), at + 1)}  ${held} mm${kinds[at] === 'TPU285' ? '  TPU285' : ''}`,
+          on({ slot: at + 1 }), { checked: pin.slot === at + 1 }])];
+      return [[t('Print on'), null, { items, title: 'The nozzle of the rack this filament prints with.' }]];
+    }
     if (nozzles.sides) {
       const pin = nozzles.pins[index] || { size: '', slot: 0 };
       const items = [[t('Auto'), set(0), { checked: now === 0 }],

@@ -1198,7 +1198,7 @@ fn a_racks_nozzles_are_set_and_filaments_pinned_to_them() {
     assert_eq!(shown(&session, id)["tiles"][0]["rack"], Value::Null);
     assert_eq!(
         rack(&session),
-        json!({ "holds": 6, "sizes": vec!["0.4"; 6] })
+        json!({ "holds": 6, "sizes": vec!["0.4"; 6], "kinds": vec!["Standard"; 6] })
     );
     let set = |args: Value| {
         let mut args = args;
@@ -1270,6 +1270,109 @@ fn a_racks_nozzles_are_set_and_filaments_pinned_to_them() {
     assert_eq!(shown(&session, id), Value::Null);
     select(&session, id, H2C);
     assert_eq!(rack(&session)["sizes"], json!(["0.4", "0.6"]));
+}
+
+/// One extruder with a rack, the H3C's: its places are shown and set, the
+/// one for 2.85 mm filament stays one, a filament goes on a size or a place
+/// of it, and it is saved and sliced so.
+#[test]
+fn one_extruders_rack_is_set_and_filaments_go_on_its_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let h3c = ("BBL", "Bambu Lab H3C");
+    let models = json!([{ "vendor": h3c.0, "model": h3c.1 }, { "vendor": X1C.0, "model": X1C.1 }]);
+    ask(&session, "printers_save", json!({ "models": models }));
+    let id = new_project(&session);
+    select(&session, id, X1C);
+    let part = json!({ "project": id, "op": "add", "path": reference("resources/handy_models/OrcaToleranceTest.stl") });
+    ask(&session, "scene_edit", part);
+    assert_eq!(shown(&session, id), Value::Null);
+    let rack_of = |args: Value| {
+        let mut args = args;
+        args["project"] = json!(id);
+        session.call("nozzle_set", &args)
+    };
+    // A printer without one has none to set.
+    assert!(rack_of(json!({ "nozzle": 1, "rack": [0.4] })).is_err());
+    select(&session, id, h3c);
+    let now = shown(&session, id);
+    assert_eq!((&now["alone"], &now["thick"]), (&json!(true), &json!(true)));
+    let mut kinds = vec!["Standard"; 9];
+    kinds[7] = "TPU285";
+    let usual = json!({ "holds": 9, "sizes": vec!["0.4"; 9], "kinds": kinds });
+    assert_eq!(now["tiles"][0]["rack"], usual);
+
+    for wrong in [
+        json!({ "nozzle": 1, "rack": ["0.4:TPU285"] }),
+        json!({ "nozzle": 1, "rack": ["0.4", "0.4:high_flow"] }),
+        json!({ "nozzle": 1, "rack": ["0.6"] }),
+        json!({ "nozzle": 1, "size": 0.6 }),
+    ] {
+        assert!(rack_of(wrong.clone()).is_err(), "{wrong}");
+    }
+    rack_of(json!({ "nozzle": 1, "rack": ["0.4", "0.6", "0.4:TPU285"] })).unwrap();
+    let set = json!({ "holds": 9, "sizes": ["0.4", "0.6", "0.4"], "kinds": ["Standard", "Standard", "TPU285"] });
+    assert_eq!(shown(&session, id)["tiles"][0]["rack"], set);
+
+    let pin = |place: Value| {
+        let mut args = json!({ "project": id, "op": "nozzle", "filament": 1, "nozzle": 1 });
+        for (key, value) in place.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        session.call("filament_edit", &args)
+    };
+    assert!(pin(json!({ "size": 0.8 })).is_err());
+    assert!(pin(json!({ "slot": 4 })).is_err());
+    pin(json!({ "size": 0.6 })).unwrap();
+    let pinned = json!({ "size": "0.6", "slot": 0 });
+    assert_eq!(shown(&session, id)["pins"][0], pinned);
+    // The place for 2.85 mm filament goes to the slice as one.
+    let gcode = slice(&session, id, &dir.path().join("size.gcode"));
+    assert!(
+        gcode.contains("; extruder_rack_nozzle_override = \"0.4,0.6,0.4:tpu285\"")
+            || gcode.contains("; extruder_rack_nozzle_override = 0.4,0.6,0.4:tpu285")
+    );
+    // It is laid at the widths of the process for 0.6 mm nozzles.
+    assert!(gcode.contains("; LINE_WIDTH: 0.62"));
+
+    // Saved and read again, it is all there.
+    let file = dir.path().join("rack.3mf");
+    let args = json!({ "project": id, "path": file, "accept": true });
+    ask(&session, "project_save", args);
+    let fresh = self::session(&dir.path().join("other"));
+    let read = ask(&fresh, "project_open", json!({ "path": file }))["id"].as_u64();
+    let read = shown(&fresh, read.unwrap());
+    assert_eq!(read["tiles"][0]["rack"], set);
+    assert_eq!(read["pins"][0], pinned);
+
+    // On the place for 2.85 mm filament this one is refused, in words.
+    pin(json!({ "slot": 3 })).unwrap();
+    ask(&session, "slice", json!({ "project": id }));
+    let status = loop {
+        let status = ask(&session, "status", json!({ "project": id }));
+        if status["state"] != "slicing" {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let why = "The TPU285 nozzle can not print filament 1 (1.75 mm)";
+    assert!(status.to_string().contains(why), "{status}");
+    pin(json!({ "slot": 1 })).unwrap();
+    slice(&session, id, &dir.path().join("slot.gcode"));
+
+    // As the printer has it, it is not written; kept with the printer.
+    let all: Vec<Value> = (0..9)
+        .map(|at| json!(if at == 7 { "0.4:TPU285" } else { "0.4" }))
+        .collect();
+    rack_of(json!({ "nozzle": 1, "rack": all })).unwrap();
+    let kept = || std::fs::read_to_string(dir.path().join("settings.json")).unwrap_or_default();
+    assert!(!kept().contains("extruder_rack_nozzle_override"));
+    rack_of(json!({ "nozzle": 1, "rack": ["0.4", "0.4:TPU285"] })).unwrap();
+    select(&session, id, X1C);
+    assert_eq!(shown(&session, id), Value::Null);
+    select(&session, id, h3c);
+    let sizes = json!(["0.4", "0.4"]);
+    assert_eq!(shown(&session, id)["tiles"][0]["rack"]["sizes"], sizes);
 }
 
 /// One nozzle's flow: chosen where the printer takes High Flow nozzles, and
