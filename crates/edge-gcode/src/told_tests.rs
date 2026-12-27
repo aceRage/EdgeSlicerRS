@@ -4,9 +4,10 @@
 // A list holding one island reads as `&[0..1]`, which is what is meant.
 #![allow(clippy::single_range_in_vec_init)]
 
+use edge_extrusion::Role;
 use edge_geom::Point2;
 
-use crate::tests::{basic, one_layer, wall};
+use crate::tests::{basic, line, one_layer, wall};
 use crate::{Labelling, Layer, ObjectLabel, PrintSettings, TowerVisit, write_tools};
 
 /// A copy labelled for cancelling, a 10 mm square at `x`.
@@ -40,6 +41,43 @@ fn tools(layers: &[Layer<'_>], settings: &[PrintSettings]) -> String {
     let mut out = Vec::new();
     write_tools(&mut out, layers, settings).unwrap();
     String::from_utf8(out).unwrap()
+}
+
+/// From one copy to the next in the same filament it is the travel there
+/// that pulls back, wipes and lifts (GCode.cpp `travel_to`), though a turn
+/// of the layer ends between the two, as after what a change is flushed into.
+#[test]
+fn on_to_the_next_copy_in_a_turn_of_its_own_the_nozzle_is_wiped_and_lifted() {
+    let infill = [line((2.0, 5.0), (8.0, 5.0), Role::SparseInfill)];
+    let walls = [wall(30.0, 0.0, 10.0, 0)];
+    let mut settings = wiping();
+    settings.bambu = true;
+    settings.labels = Some(Labelling::Bambu);
+    settings.plate.labels = vec![copy_at(0, 0.0), copy_at(1, 30.0)];
+    let flushed = Layer {
+        ahead: true,
+        ..one_layer(&[], &[], &infill)[0]
+    };
+    // With a second filament in the print the blocks are kept neutral: the
+    // stop of one that was come to pulled back itself pulls back where
+    // nothing did before.
+    let other = one_layer(&walls, &[0..1], &[])[0];
+    let second = Layer {
+        filament: 1,
+        ..other
+    };
+    let layers = [other, flushed, other, second];
+    let text = tools(&layers, &[settings.clone(), settings]);
+    let laid = text.find("; FEATURE: Sparse infill").expect(&text);
+    let next = laid + text[laid..].find("M624 ").expect(&text);
+    let block = &text[laid..next];
+    assert!(block.contains("; WIPE_START"), "{block}");
+    let next = laid + text[laid..].find("G1 X30.000 Y0.000").expect(&text);
+    assert!(
+        text[laid..next].contains("G1 Z0.600"),
+        "{}",
+        &text[laid..next]
+    );
 }
 
 /// Off to Bambu's tower to finish what the old filament lays there, before

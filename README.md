@@ -3377,7 +3377,10 @@ first, belonging to none), support, walls and fill are printed between its
 start and stop, copy after copy; the skirt and the prime tower belong to
 none. The start is written with the copy's first travel, after the
 retraction; the stop with the next travel, at the layer change, or before
-a tool change. The `; printing object` and `; stop printing object`
+a tool change. The travel on to another copy is wiped and lifted as any
+other, also where a filament's turn on the layer is laid in two parts
+(since 2026-12-26; until then such a one was gone at the layer's own
+height, on Bambu Lab printers: 24 of the ways on one H2D plate). The `; printing object` and `; stop printing object`
 comments (`gcode_label_objects`) are written whenever that setting is on,
 labels or not, as the reference writes them (GCode.cpp `process_layer`);
 with them on and labels off the copies are printed copy after copy all the

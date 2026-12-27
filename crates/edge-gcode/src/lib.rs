@@ -6102,14 +6102,17 @@ impl<'a> Writer<'a> {
                     && (self.object_layer).is_some_and(|(number, _)| number < blocks.outside_from);
                 self.leave_block(inside)?;
             } else {
-                // Off to the tower with no change: pulled back within the
-                // block, as before any travel (GCode.cpp `append_tcr`).
+                // Off to the tower with no change yet: pulled back within
+                // the block, as before any travel (GCode.cpp `append_tcr`).
+                // On to the next copy with the same filament it is the
+                // travel there that pulls back, wipes and lifts, and writes
+                // the stop between the two (GCode.cpp `travel_to`).
                 let to_tower = !layer.tower.is_empty() || !layer.visits.is_empty();
-                if to_tower && self.state.label_end.is_some() {
-                    self.back_to_tower(|writer| writer.retract(false))?;
-                }
-                self.flush_labels()?;
                 if to_tower {
+                    if self.state.label_end.is_some() {
+                        self.back_to_tower(|writer| writer.retract(false))?;
+                    }
+                    self.flush_labels()?;
                     self.end_object_retraction()?;
                     self.filament_state()?;
                 }
