@@ -88,10 +88,10 @@ textarea.code { font: var(--size-small)/1.5 var(--font-mono); white-space: pre; 
 .process-flows .segmented > button.set { padding-right: 13px; }
 /* Whose process the pages show (settings.js `showTools`). */
 #process-tools:not([hidden]) { margin-bottom: var(--space-2); }
-#process-tools .quiet { height: var(--control-s); padding: 0 var(--space-1); font-size: var(--size-small); }
+#process-tools .quiet, #process-flows .quiet { height: var(--control-s); padding: 0 var(--space-1); font-size: var(--size-small); }
 #process-tools small { color: var(--text-3); font: 500 var(--size-caps) var(--font-mono); }
 #process-tools [aria-pressed="true"] small { color: inherit; }
-#process-tools .np-note { flex-basis: 100%; }
+#process-tools .np-note, #process-flows .np-note { flex-basis: 100%; }
 .process-flows .dots { display: inline-flex; align-items: center; gap: 2px; }
 .process-flows .dots span { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line-2); }
 /* The process each nozzle prints with (printers.js `showNozzleProcesses`):

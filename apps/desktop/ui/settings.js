@@ -39,6 +39,10 @@ const FLOW_WORDS = {
   differNozzle: t('Standard and High flow settings of this nozzle differ. Choose which values to keep for both flow modes. This will overwrite the other mode.'),
   useStandard: t('Use Standard values'),
   useHigh: t('Use High-flow values'),
+  separate: t('Edit nozzles separately'),
+  separateTip: t('Give each nozzle its own speeds, accelerations and jerk in this process. Every nozzle starts from the values it prints with now.'),
+  link: t('Link nozzles'),
+  linkTip: t('Edit all nozzles together again: every nozzle takes the values of the nozzle shown.'),
   label: 'Nozzle flow whose speeds are shown',
   readers: 'Printing with these values now: filament',
   noReaders: 'No filament prints with these values now.',
@@ -923,6 +927,13 @@ async function copyToHigh(book) {
   await setSettings(book, { copy: 'standard' });
 }
 
+// "Edit nozzles separately" and "Link nozzles" (Tab.cpp
+// `on_apply_nozzle_to_all`): linked, all take the values of the one shown.
+async function nozzlesApart(book, separate) {
+  await book.setting;
+  await setSettings(book, { separate });
+}
+
 const COPY_ICON = 'M5.5,5.5h8v8h-8ZM10.5,5.5v-3h-8v8h3';
 
 // The switch over a filament's pages: the values of one nozzle flow or of
@@ -968,7 +979,10 @@ function showNozzles(book) {
 function showFlows(book) {
   if (book.prefix !== 'process') { showNozzles(book); return; }
   const box = $('process-flows');
-  const flows = book.answer && book.answer.flows;
+  const { separate = null } = book.answer || {};
+  // A process with one value of each setting has nothing to pick from, but
+  // its nozzles may be told apart.
+  const flows = (book.answer && book.answer.flows) || (separate && { flows: [], nozzles: [] });
   const searching = $('process-search').value.trim() !== '';
   box.hidden = !flows || book.page !== FLOW_PAGE || searching;
   if (box.hidden) { box.replaceChildren(); return; }
@@ -1019,6 +1033,14 @@ function showFlows(book) {
       copy.addEventListener('click', () => attempt(() => copyToHigh(book)));
       parts.push(copy);
     }
+  }
+  if (separate) {
+    const { on, refused, note } = separate;
+    const apart = el('button', { type: 'button', className: 'quiet', title: refused || (on ? FLOW_WORDS.linkTip : FLOW_WORDS.separateTip), disabled: Boolean(refused) }, on ? FLOW_WORDS.link : FLOW_WORDS.separate);
+    apart.dataset.pick = 'separate';
+    apart.addEventListener('click', () => attempt(() => nozzlesApart(book, !on)));
+    parts.push(apart);
+    if (refused || note) parts.push(el('p', { className: 'np-note' }, refused || note));
   }
   box.replaceChildren(...parts);
   if (focused) {

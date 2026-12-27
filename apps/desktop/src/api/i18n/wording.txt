@@ -14,6 +14,14 @@
 # language until a pin bump brings catalogs that have them.
 # The switch over a filament's pages (settings.js).
 Nozzle size	GUI/Tab.cpp:1806
+# Its values for each nozzle (settings.js, settings.rs).
+Edit nozzles separately	GUI/Tab.cpp:1490
+Link nozzles	GUI/Tab.cpp:1490
+Give each nozzle its own speeds, accelerations and jerk in this process. Every nozzle starts from the values it prints with now.	GUI/Tab.cpp:1492
+Edit all nozzles together again: every nozzle takes the values of the nozzle shown.	GUI/Tab.cpp:1491
+Use the %1% values for all nozzles? The other nozzles' own values will be discarded.	GUI/Tab.cpp:1364
+The process is edited by nozzle size. Link the sizes first to edit nozzles separately.	GUI/Tab.cpp:1531
+%1% takes its speeds, accelerations, jerk and its wall, infill, top surface, support and first-layer line widths from "%2%". Layer height, walls and infill settings come from this process.	GUI/Tab.cpp:1469
 # A place of a rack, in a filament's menu (filaments.js).
 Slot %d	GUI/Plater.cpp:5516
 # A printer's excluded bed area as it is typed (settings.rs).

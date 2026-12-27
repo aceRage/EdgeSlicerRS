@@ -610,7 +610,7 @@ pub(crate) fn flow_mode(variant: &str) -> Option<Mode> {
 }
 
 /// PrintConfig.cpp `process_variant_fill_mode`.
-fn fill_mode(variant: &str) -> Mode {
+pub(crate) fn fill_mode(variant: &str) -> Mode {
     if let Some(mode) = flow_mode(variant) {
         return mode;
     }
@@ -651,7 +651,7 @@ impl Layout {
     /// [`of`](Self::of), with the flows of a process that does not list them
     /// (Bambu's) by the names of its first two places (BambuFlowSupport.cpp
     /// `derive`).
-    fn with_flows(settings: &Settings) -> Self {
+    pub(crate) fn with_flows(settings: &Settings) -> Self {
         let mut layout = Self::of(settings);
         let of = |at: usize| (layout.variants.get(at)).and_then(|name| flow_mode(name));
         if layout.flow_support.len() < 2
@@ -693,7 +693,7 @@ impl Layout {
     }
 
     /// The extruders of a valid layout (ids 1, 1, .., 2, .., n, n >= 2), else 0.
-    fn extruder_count(&self) -> usize {
+    pub(crate) fn extruder_count(&self) -> usize {
         if self.ids.is_empty() || self.ids.len() != self.variants.len() {
             return 0;
         }
@@ -710,7 +710,7 @@ impl Layout {
 
     /// One slot for each extruder and flow the process declares, Standard
     /// where it declares none.
-    fn for_each_extruder(&self, extruders: usize) -> (Vec<usize>, Vec<String>) {
+    pub(crate) fn for_each_extruder(&self, extruders: usize) -> (Vec<usize>, Vec<String>) {
         let variant = |mode: &String| match mode.as_str() {
             "high_flow" => "Direct Drive High Flow".to_owned(),
             _ => "Direct Drive Standard".to_owned(),
@@ -2391,7 +2391,7 @@ fn fill_slots(settings: &mut Settings, sources: &Sources, filament_tools: &[usiz
 
 /// PrintConfig.cpp `process_extruder_slots_differ`: whether an extruder's
 /// Standard or High Flow slot holds another value than extruder 1's.
-fn slots_differ(settings: &Settings) -> bool {
+pub(crate) fn slots_differ(settings: &Settings) -> bool {
     let layout = Layout::of(settings);
     if layout.extruder_count() < 2 {
         return false;

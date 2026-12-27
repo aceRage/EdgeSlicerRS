@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use edge_config::{Settings, Value as Setting, carry};
 use serde_json::Value;
 
-use super::super::settings::{kept::set_over, overrides};
+use super::super::settings::{flows::SEPARATE, kept::set_over, overrides};
 use super::super::{Choices, File, Session, i18n, presets::Offered};
 
 /// What the last change of printer took along in a project
@@ -141,8 +141,19 @@ impl Session {
         to: &Choices,
         file: Option<&File>,
     ) -> Result<(BTreeMap<String, String>, Taken), String> {
-        let basis = self.basis(to, file)?;
-        let over = overrides(to, &basis);
+        // Nozzles edited separately stay so on another printer with several,
+        // each value going to the nozzle of its number. The reference takes
+        // the flag along without the places, so that on a U1 every nozzle
+        // is left with the first one's values.
+        let mut to = to.clone();
+        if edge_engine::nozzles_split(&leaving.settings) {
+            to.over.insert(SEPARATE.into(), "1".into());
+        }
+        let mut basis = self.basis(&to, file)?;
+        if basis.relaid.is_empty() && to.over.remove(SEPARATE).is_some() {
+            basis = self.basis(&to, file)?;
+        }
+        let over = overrides(&to, &basis);
         let there = edge_engine::settled(&basis.chosen, &over, basis.project.as_deref())
             .map_err(|failure| failure.to_string())?;
         let model = |settings: &Settings| settings.text("printer_model").map(str::to_owned);
@@ -155,7 +166,7 @@ impl Session {
             same_size,
             old.is_none() || old == new,
         );
-        let over = set_over(&there, &carried.set);
+        let mut over = set_over(&there, &carried.set);
         let mut keys: Vec<&str> = over
             .keys()
             .map(|name| name.split('#').next().unwrap_or(name))
@@ -166,6 +177,9 @@ impl Session {
             taken.last.insert(printer, leaving.process.clone());
         }
         taken.said = (!keys.is_empty()).then_some((keys.len(), leaving.process, !same_size));
+        if let Some(apart) = to.over.remove(SEPARATE) {
+            over.insert(SEPARATE.into(), apart);
+        }
         taken.onto.clone_from(&to.process);
         taken.put_off = (carried.put_off.into_iter())
             .map(|(key, wanted)| {
