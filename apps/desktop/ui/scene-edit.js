@@ -735,6 +735,7 @@
     // Whether a tool can be opened for what is selected. "Lay on face" is
     // for a whole object (GLGizmoFlatten.cpp `is_selection_supported`).
     usable(tool, chosen = this.chosen()) {
+      if (tool === 'rotate' && !chosen && this.towerToTurn()) return true;
       // "Emboss" opens on a text part, on one object to add a text to, or
       // with nothing selected to make an object of a text.
       if (TOOLS[tool].text) {
@@ -1262,6 +1263,7 @@
       // Page Up and Page Down turn it by 45 degrees (GLCanvas3D.cpp `on_key`).
       const turns = { PageUp: 45, PageDown: -45 };
       if (turns[key] && this.chosen()) take(() => this.turn(turns[key]));
+      else if (turns[key] && this.towerToTurn()) take(() => GL.plateTowers.rotate(this.towerToTurn().tower, turns[key], (args) => this.commit(args)));
     },
 
     // The filament of what is selected by its number (GLCanvas3D.cpp
@@ -1394,6 +1396,7 @@
     },
 
     selectionChanged() {
+      if (GL.plateTowers) GL.plateTowers.selectionChanged();
       if (GL.sculptor && GL.sculptor.active()) GL.sculptor.chosen();
       if (GL.texter && GL.texter.active()) GL.texter.follow();
       if (GL.svger && GL.svger.active()) GL.svger.follow();
@@ -1442,6 +1445,8 @@
         b[tool].disabled = !this.usable(tool, chosen);
         b[tool].setAttribute('aria-pressed', String(this.tool === tool));
       }
+      const tower = GL.plateTowers && GL.plateTowers.picked();
+      b.rotate.title = `${t('Rotate')} [R]${tower && !tower.turns ? `\n${t('The Bambu Lab prime tower cannot be rotated.')}` : ''}`;
       if (this.tool === 'flatten' && chosen && chosen.copies.length === 1) this.wantFaces(chosen.copies[0]);
       if (this.tool === 'cut' && GL.cutter) GL.cutter.panel();
       if (GL.mesher && GL.mesher.active()) GL.mesher.panel();
@@ -1504,6 +1509,15 @@
       return [(at[0] * 0.5 + 0.5) * width, (1 - (at[1] * 0.5 + 0.5)) * height];
     },
 
+    // The prime tower that is selected, for "Rotate".
+    towerToTurn: () => (GL.plateTowers ? GL.plateTowers.toTurn() : null),
+
+    // What the tool that is open has its handles on.
+    handled() {
+      if (!this.tool) return null;
+      return this.chosen() || (this.tool === 'rotate' ? this.towerToTurn() : null);
+    },
+
     // The handles of the tool that is open, for what is selected: each
     // with what it is (`kind`), its id, and where it is.
     handles(chosen) {
@@ -1517,10 +1531,11 @@
         }));
       }
       if (this.tool === 'rotate') {
-        const held = this.held && this.held.kind === 'rotate' ? this.held : null;
+        const held = this.held && ['rotate', 'towerTurn'].includes(this.held.kind) ? this.held : null;
         const centre = held ? held.centre : chosen.pivot;
         const radius = held ? held.radius : RING_OFFSET + chosen.radius;
-        return [0, 1, 2].map((axis) => ({ kind: 'rotate', id: `rotate-${axis}`, axis, centre, radius }));
+        // A prime tower turns on the bed alone.
+        return (chosen.tower ? [2] : [0, 1, 2]).map((axis) => ({ kind: 'rotate', id: `rotate-${axis}`, axis, centre, radius }));
       }
       if (this.tool === 'scale') {
         const one = chosen.copies.length === 1 ? chosen.copies[0] : null;
@@ -1590,7 +1605,7 @@
       if (GL.ears && GL.ears.active()) { GL.ears.hover(x, y); return false; }
       if (GL.measurer && GL.measurer.active()) { GL.measurer.hover(x, y); return false; }
       if (GL.shaper && GL.shaper.active()) { GL.shaper.hover(x, y); return false; }
-      const chosen = this.tool && !this.busy ? this.chosen() : null;
+      const chosen = this.busy ? null : this.handled();
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       const hot = handle ? handle.id : null;
       if (hot === this.hot) return false;
@@ -1619,13 +1634,17 @@
       if (this.tool && TOOLS[this.tool].measure) return null;
       // So does "Edit", but for its arrow.
       if (this.tool === 'shape') return GL.shaper.grab(x, y);
-      const chosen = this.tool ? this.chosen() : null;
+      const chosen = this.handled();
       const handle = chosen ? this.handleAt(x, y, chosen) : null;
       if (handle && handle.kind === 'face') {
         // A face is laid on the bed as the button goes down, as the
         // reference does (GLGizmoFlatten.cpp `on_mouse`); nothing is dragged.
         this.layOn(chosen.copies[0], handle.face);
         return { kind: 'face', cancelled: true, x, y };
+      }
+      if (handle && chosen.tower) {
+        const turn = this.around(chosen.pivot, handle.axis, x, y);
+        return turn && { kind: 'towerTurn', handle, tower: chosen.tower, centre: chosen.pivot, radius: handle.radius, from: turn.angle, x, y };
       }
       // With Ctrl a scale leaves the far side where it is ("Single sided
       // scaling").
@@ -1714,12 +1733,36 @@
       return { angle: Math.atan2(M.dot(out, w), M.dot(out, u)), far: M.length(out) };
     },
 
+    // How far a ring held is turned with the pointer at a pixel.
+    turnedBy(grab, x, y) {
+      const turn = this.around(grab.centre, grab.handle.axis, x, y);
+      if (!turn) return null;
+      const angle = turn.angle - grab.from;
+      // GLGizmoRotate.cpp `on_dragging`: near the middle the turn goes
+      // by eighths, just outside the ring by 5 degrees.
+      const [r, eighth, fine] = [grab.radius, Math.PI / 4, Math.PI / 36];
+      let step = 0;
+      if (turn.far >= r / 3 && turn.far <= (2 * r) / 3) step = eighth;
+      else if (turn.far >= r && turn.far <= r * 1.1) step = fine;
+      const stepped = step ? step * Math.round(angle / step) : angle;
+      return Math.atan2(Math.sin(stepped), Math.cos(stepped));
+    },
+
     drag(grab, x, y, event) {
       if (grab.cancelled) return;
       if (grab.kind === 'cut') { GL.cutter.drag(grab, x, y, event); return; }
       if (grab.kind === 'ears') { GL.ears.drag(grab, x, y); return; }
       if (grab.kind === 'tower') { GL.towers.drag(grab, x, y); return; }
       if (grab.kind === 'plateTower') { GL.plateTowers.drag(grab, x, y); return; }
+      if (grab.kind === 'towerTurn') {
+        this.held = grab;
+        const angle = this.turnedBy(grab, x, y);
+        if (angle === null) return;
+        grab.angle = angle;
+        GL.plateTowers.spin(angle);
+        this.showFields(true);
+        return;
+      }
       if (grab.kind === 'shape') { this.held = grab; GL.shaper.drag(grab, x, y); return; }
       if (!grab.begun && !this.begin(grab)) { grab.cancelled = true; return; }
       const set = (matrixOf) => {
@@ -1752,15 +1795,8 @@
         }
         grab.said = grab.kind === 'move' && grab.handle.axis === 2 ? `Z ${round(by[2])} mm` : `${round(by[0])}, ${round(by[1])} mm`;
       } else if (grab.kind === 'rotate') {
-        const turn = this.around(grab.centre, grab.handle.axis, x, y);
-        if (!turn) return;
-        let angle = turn.angle - grab.from;
-        // GLGizmoRotate.cpp `on_dragging`: near the middle the turn goes
-        // by eighths, just outside the ring by 5 degrees.
-        const [r, eighth, fine] = [grab.radius, Math.PI / 4, Math.PI / 36];
-        if (turn.far >= r / 3 && turn.far <= (2 * r) / 3) angle = eighth * Math.round(angle / eighth);
-        else if (turn.far >= r && turn.far <= r * 1.1) angle = fine * Math.round(angle / fine);
-        angle = Math.atan2(Math.sin(angle), Math.cos(angle));
+        const angle = this.turnedBy(grab, x, y);
+        if (angle === null) return;
         const spin = about(grab.centre, linear(M.rows.about(UNIT[grab.handle.axis], angle)));
         set((start) => M.multiply(spin, start.matrix));
         grab.angle = angle;
@@ -1809,6 +1845,7 @@
     },
 
     revert(grab) {
+      if (grab.kind === 'towerTurn') GL.plateTowers.spin(0);
       for (const start of grab.starts || []) {
         delete start.copy.stands;
         start.copy.matrix = start.matrix;
@@ -1826,6 +1863,11 @@
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
       if (grab.kind === 'plateTower') { await GL.plateTowers.drop(grab, done, (args) => this.commit(args)); return; }
+      if (grab.kind === 'towerTurn') {
+        await GL.plateTowers.rotate(grab.tower, done && !grab.cancelled ? degrees(grab.angle || 0) : 0, (args) => this.commit(args));
+        this.refresh();
+        return;
+      }
       if (grab.kind === 'shape') { GL.shaper.drop(grab, done); this.stage.frame(); return; }
       if (GL.clearances) GL.clearances.still(done && grab.begun && !grab.cancelled);
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
@@ -1885,7 +1927,7 @@
       if (GL.measurer && GL.measurer.active()) { if (this.editing()) GL.measurer.draw(frame); return; }
       if (GL.shaper && GL.shaper.active()) { if (this.editing()) GL.shaper.draw(frame); return; }
       if (GL.sculptor && GL.sculptor.active()) { GL.sculptor.draw(frame); return; }
-      const chosen = this.tool && this.editing() ? this.chosen() : null;
+      const chosen = this.editing() ? this.handled() : null;
       if (!chosen) return;
       const r = this.stage.renderer;
       const gl = r.gl;
@@ -2021,7 +2063,9 @@
       // A painting tool has its own panel (paint.js), and so has "Cut"
       // (cut.js).
       const chosen = this.tool && !TOOLS[this.tool].paint && !TOOLS[this.tool].cut && !TOOLS[this.tool].boolean && !TOOLS[this.tool].text && !TOOLS[this.tool].svg && !TOOLS[this.tool].measure && !TOOLS[this.tool].shape && !TOOLS[this.tool].ears && this.editing() ? this.chosen() : null;
-      this.panel.hidden = !chosen;
+      const turning = !chosen && this.tool === 'rotate' && this.editing() ? this.towerToTurn() : null;
+      this.panel.hidden = !chosen && !turning;
+      if (turning) { this.towerFields(turning.tower); return; }
       if (!chosen) return;
       const { el } = this.host;
       const of = `${this.tool}|${[...this.stage.selection()].join(',')}|${[...this.stage.parts()].join(',')}|${this.fields.frame}`;
@@ -2129,6 +2173,24 @@
       // volume, several a group.
       const title = !this.partMode() ? t('Object Operations') : chosen.copies.length === 1 ? t('Volume Operations') : t('Group Operations');
       this.panel.replaceChildren(GL.panels.head(title), grid, ...foot);
+    },
+
+    // How far the prime towers are turned.
+    towerFields(tower) {
+      const { el } = this.host;
+      const by = this.held && this.held.kind === 'towerTurn' ? degrees(this.held.angle || 0) : 0;
+      const whole = (tower.turned + by) % 360;
+      const angle = whole > 180 ? whole - 360 : whole <= -180 ? whole + 360 : whole;
+      const input = el('input', { type: 'number', step: 'any', value: String(round(angle, 2)), disabled: this.busy });
+      input.setAttribute('aria-label', t('Wipe tower rotation angle'));
+      const turn = (to) => GL.plateTowers.rotate(tower, to - tower.turned, (args) => this.commit(args));
+      input.addEventListener('change', () => { if (Number.isFinite(input.valueAsNumber)) turn(input.valueAsNumber); });
+      const back = el('button', { type: 'button', textContent: t('Reset'), disabled: this.busy || !tower.turned });
+      back.addEventListener('click', () => turn(0));
+      this.fields.of = null;
+      this.panel.replaceChildren(GL.panels.head(t('Prime Tower')),
+        el('div', { className: 'arrange-row' }, el('span', { className: 'edit-label', textContent: t('Rotate') }),
+          el('span', { className: 'unit' }, input, ' °'), back));
     },
 
     // A number typed into a field, or one of the reset buttons.

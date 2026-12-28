@@ -122,6 +122,8 @@ struct Step {
     /// For a step that gave the printer another number of extruders, what
     /// was set over it on its far side.
     counted: Option<super::settings::extruder_count::Counted>,
+    /// How far the prime towers are turned, for a step that turned them.
+    turned: Option<super::plate_towers::Turned>,
     /// The page's tool as it was on this side of the step, when the page
     /// said (`tool_state` of the edit, of undo and redo): the reference's
     /// snapshot keeps the open gizmo and its state with the model
@@ -153,6 +155,7 @@ pub(super) fn push_step(
         processes: None,
         synced: None,
         counted: None,
+        turned: None,
         tool: None,
         other_tool: None,
     });
@@ -1001,6 +1004,8 @@ pub(super) struct Outcome {
     unchanged: bool,
     /// The cut put back to be made again ("Edit cut...").
     recipe: Option<Value>,
+    /// How far the prime towers are to be turned.
+    turned: Option<super::plate_towers::Turned>,
 }
 
 impl Outcome {
@@ -2226,6 +2231,14 @@ impl Session {
                 name: "Move Object".into(),
                 ..Outcome::default()
             }
+        } else if op == super::plate_towers::TURN {
+            let turned = self.turn_plate_towers(&mut model, args)?;
+            Outcome {
+                name: "Gizmo-Rotate".into(),
+                unchanged: turned.is_none(),
+                turned,
+                ..Outcome::default()
+            }
         } else if op == "paste" {
             self.paste(&mut model, bed.as_ref(), stage.plate, args)?
         } else if op == "fill_bed" {
@@ -2341,6 +2354,12 @@ impl Session {
                 outcome.name = "Edit cut".into();
             }
             push_step(project, &outcome.name, before, None);
+            if let Some(turned) = outcome.turned.take() {
+                let before = turned.swap(project);
+                if let Some(step) = project.history.undo.last_mut() {
+                    step.turned = Some(before);
+                }
+            }
             // A model added lets the calibration go, as the reference's
             // `load_files` does ("ugly fix so we can exist pa calib mode").
             if text(args, "op") == Some("add") {
@@ -2822,6 +2841,7 @@ impl Session {
                 .map(|synced| Box::new(super::nozzles::swap_synced(&mut state, at, *synced)));
             let project = &mut state.projects[at];
             let counted = step.counted.map(|counted| counted.swap(project));
+            let turned = step.turned.map(|turned| turned.swap(project));
             let history = &mut project.history;
             let onto = if back {
                 &mut history.redo
@@ -2835,6 +2855,7 @@ impl Session {
                 processes,
                 synced,
                 counted,
+                turned,
                 // The tool on this side: as it was when the step was
                 // last here, else as the page has it now.
                 tool: step.other_tool.or_else(|| args.get("tool_state").cloned()),

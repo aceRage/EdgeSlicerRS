@@ -369,3 +369,97 @@ fn on_another_printer_a_tower_is_held_to_its_bed() {
     let (_, tower) = on("Snapmaker", MACHINE);
     assert_eq!(numbers(&tower["corner"]), put);
 }
+
+/// Turned by hand, every plate's tower turns about its own middle, and one
+/// step of the history takes the angle and the places back together.
+#[test]
+fn towers_turned_by_hand_keep_their_middles_and_come_back_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    set(&session, project, "enable_prime_tower", "1");
+    edit(&session, json!({ "op": "plate_duplicate", "plate": 1 }));
+    dropped(&session, 1, [60.0, 60.0]);
+    dropped(&session, 2, [324.0 + 180.0, 190.0]);
+    let angle = || {
+        let rows = ask(&session, "project", json!({ "project": project }));
+        rows["choices"]["over"]["wipe_tower_rotation_angle"].clone()
+    };
+    let stand = || {
+        (towers(&session, project).iter())
+            .map(|tower| {
+                let (corner, middle) = (numbers(&tower["corner"]), numbers(&tower["middle"]));
+                (tower["turned"].as_f64().unwrap(), corner, middle)
+            })
+            .collect::<Vec<_>>()
+    };
+    let turn = |angle: f64| {
+        edit(
+            &session,
+            json!({ "op": "plate_tower_turn", "angle": angle }),
+        )
+    };
+    let was = stand();
+    assert_eq!(was.len(), 2);
+    assert_eq!(towers(&session, project)[0]["turns"], true);
+    turn(390.0);
+    let now = stand();
+    for (was, now) in was.iter().zip(&now) {
+        assert_eq!((was.0, now.0), (0.0, 30.0));
+        for axis in [0, 1] {
+            assert!((was.2[axis] - now.2[axis]).abs() < 0.01, "{was:?} {now:?}");
+        }
+        assert!((was.1[0] - now.1[0]).abs() > 1.0, "{was:?} {now:?}");
+    }
+    let set_to = angle();
+    // Turned so already, nothing is done.
+    assert_eq!(turn(30.0)["done"], Value::Null);
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(stand(), was);
+    assert_eq!(angle(), Value::Null);
+    ask(&session, "redo", json!({ "project": project }));
+    assert_eq!(stand(), now);
+    assert_eq!(angle(), set_to);
+    // Back to none by hand it is the process's own again.
+    turn(0.0);
+    assert_eq!(angle(), Value::Null);
+    // Near the edge it is held to the bed.
+    dropped(&session, 1, [900.0, 900.0]);
+    turn(45.0);
+    let bed = numbers(&ask(&session, "scene", json!({}))["bed"]["box"]);
+    let tower = towers(&session, project)[0].clone();
+    assert_eq!(tower["moved"], Value::Null, "{tower}");
+    for at in tower["ground"].as_array().unwrap() {
+        let at = numbers(at);
+        assert!(at[0] <= bed[2] + 0.01 && at[1] <= bed[3] + 0.01, "{at:?}");
+    }
+    // The slice lays it there.
+    sliced(&session, project, Some(1));
+    let laid = towers(&session, project)[0].clone();
+    assert_eq!(
+        (&laid["laid"], &laid["turned"]),
+        (&json!(true), &json!(45.0))
+    );
+    assert_eq!(laid["corner"], tower["corner"]);
+}
+
+/// A tower of Bambu's kind stands square.
+#[test]
+fn a_bambu_tower_is_not_turned() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    set(&session, project, "enable_prime_tower", "1");
+    let kind = json!({
+        "project": project, "kind": "printer", "key": "wipe_tower_type", "value": "type1",
+        "answers": ["yes"],
+    });
+    ask(&session, "settings_set", kind);
+    assert_eq!(towers(&session, project)[0]["turns"], false);
+    let turn = json!({ "op": "plate_tower_turn", "angle": 30.0 });
+    let refused = session.call("scene_edit", &turn);
+    assert!(
+        format!("{refused:?}").contains("cannot be rotated"),
+        "{refused:?}"
+    );
+}
