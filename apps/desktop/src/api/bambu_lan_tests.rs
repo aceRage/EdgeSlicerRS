@@ -27,7 +27,7 @@ use crate::ultranet::{
 const SMALL: &str = "tests/data/support_corpus/twopart_groups.3mf";
 const P1S: &str = "Bambu Lab P1S 0.4 nozzle";
 const SERIAL: &str = "01P09C470100142";
-const CODE: &str = "12345678";
+pub(super) const CODE: &str = "12345678";
 const WRONG: &str = "87654321";
 
 fn reference(path: &str) -> std::path::PathBuf {
@@ -36,7 +36,7 @@ fn reference(path: &str) -> std::path::PathBuf {
         .join(path)
 }
 
-fn quick() -> Timeouts {
+pub(super) fn quick() -> Timeouts {
     Timeouts {
         hello: Duration::from_secs(5),
         ask: Duration::from_secs(5),
@@ -48,7 +48,7 @@ fn quick() -> Timeouts {
 }
 
 /// A session and every answer it gave, to search for the code.
-struct Probe {
+pub(super) struct Probe {
     session: Arc<Session>,
     answers: Mutex<Vec<String>>,
     _dir: tempfile::TempDir,
@@ -87,7 +87,7 @@ impl Probe {
         }
     }
 
-    fn new(mock: Option<&Mock>) -> Self {
+    pub(super) fn new(mock: Option<&Mock>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let session = match mock {
             Some(mock) => {
@@ -112,12 +112,12 @@ impl Probe {
         answer
     }
 
-    fn ask(&self, name: &str, args: Value) -> Value {
+    pub(super) fn ask(&self, name: &str, args: Value) -> Value {
         self.call(name, args.clone())
             .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
     }
 
-    fn refused(&self, name: &str, args: Value) -> String {
+    pub(super) fn refused(&self, name: &str, args: Value) -> String {
         self.call(name, args).expect_err("should be refused")
     }
 
@@ -141,10 +141,15 @@ impl Probe {
     /// The small project on a P1S's presets with the first filament whose
     /// name starts with `filament`, sliced.
     fn sliced_project_in(&self, filament: &str) -> u64 {
+        self.sliced_for(P1S, filament)
+    }
+
+    /// The same on another printer's presets.
+    pub(super) fn sliced_for(&self, machine: &str, filament: &str) -> u64 {
         let id = self.ask("project_open", json!({ "path": reference(SMALL) }))["id"]
             .as_u64()
             .unwrap();
-        let presets = self.ask("presets", json!({ "vendor": "BBL", "machine": P1S }));
+        let presets = self.ask("presets", json!({ "vendor": "BBL", "machine": machine }));
         let pla = presets["filaments"]
             .as_array()
             .unwrap()
@@ -160,7 +165,7 @@ impl Probe {
         self.ask(
             "project_set",
             json!({
-                "project": id, "source": "presets", "vendor": "BBL", "machine": P1S,
+                "project": id, "source": "presets", "vendor": "BBL", "machine": machine,
                 "process": presets["processes"][0], "filaments": [pla], "initial": true,
                 "bed_type": bed,
             }),
@@ -185,7 +190,7 @@ impl Probe {
     }
 
     /// Connected, and its first report read.
-    fn connected(&self) -> Value {
+    pub(super) fn connected(&self) -> Value {
         let state = self.ask("bambu_connect", json!({}));
         assert_eq!(state["session"], "connected", "{state}");
         self.until("the first report", || {
@@ -197,7 +202,7 @@ impl Probe {
         })
     }
 
-    fn until<T>(&self, what: &str, ready: impl FnMut() -> Option<T>) -> T {
+    pub(super) fn until<T>(&self, what: &str, ready: impl FnMut() -> Option<T>) -> T {
         self.until_within(what, Duration::from_secs(20), ready)
     }
 
@@ -222,7 +227,7 @@ impl Probe {
         }
     }
 
-    fn task_end(&self, task: u64) -> Value {
+    pub(super) fn task_end(&self, task: u64) -> Value {
         self.until("the send to end", || {
             let progress = self.ask("bambu_task", json!({ "task": task }));
             (progress["done"] == true).then_some(progress)
@@ -1324,3 +1329,26 @@ fn the_reference_warning_accepted_is_the_only_question() {
     assert_eq!(mock.requests("start_local_print").len(), 1);
     probe.never_said_a_code();
 }
+
+/// What goes to the bridge for a P1S, whole: racks and two nozzles must
+/// change nothing of it.
+#[test]
+fn what_is_sent_to_a_printer_with_one_nozzle_stays_as_it_was() {
+    let mock = Mock::new(Setup::default());
+    let probe = Probe::new(Some(&mock));
+    probe.add_printer(CODE);
+    probe.connected();
+    let project = probe.sliced_project();
+    let task = probe.ask(
+        "bambu_send",
+        json!({ "project": project, "mapping": [1], "confirmed": "warning" }),
+    )["task"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(probe.task_end(task)["ok"], true);
+    let mut params = mock.requests("start_local_print")[0]["params"].clone();
+    params["filename"] = json!("");
+    assert_eq!(params.to_string(), SENT_TO_A_P1S);
+}
+
+const SENT_TO_A_P1S: &str = r#"{"ams_mapping":"[1,-1]","ams_mapping2":"[{\"ams_id\":0,\"slot_id\":1},{\"ams_id\":255,\"slot_id\":255}]","ams_mapping_info":"[{\"ams\":1,\"filamentId\":\"GFA00\",\"filamentType\":\"PLA\",\"sourceColor\":\"#F2754E\",\"targetColor\":\"00FF00FF\"},{\"ams\":-1,\"filamentId\":\"\",\"filamentType\":\"\",\"targetColor\":\"\"}]","auto_bed_leveling":0,"auto_flow_cali":0,"auto_offset_cali":0,"comments":"","config_filename":"","connection_type":"lan","dev_id":"01P09C470100142","dev_ip":"192.168.1.20","dev_name":"Workshop P1S","dst_file":"","extra_options":"","extruder_cali_manual_mode":0,"filename":"","ftp_file":"","ftp_file_md5":"","ftp_folder":"sdcard/","nozzle_mapping_request":"","nozzles_info":"[]","origin_model_id":"","origin_profile_id":0,"password":"12345678","plate_index":1,"preset_name":"twopart_groups_plate_1","print_type":"from_normal","project_name":"twopart_groups","stl_design_id":0,"task_bed_leveling":true,"task_bed_type":"cool_plate","task_flow_cali":true,"task_layer_inspect":true,"task_name":"","task_record_timelapse":true,"task_use_ams":true,"task_vibration_cali":false,"use_ssl_for_ftp":true,"use_ssl_for_mqtt":true,"username":"bblp"}"#;

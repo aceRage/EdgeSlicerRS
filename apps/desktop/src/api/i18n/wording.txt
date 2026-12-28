@@ -2276,3 +2276,12 @@ The nozzle of the rack this filament prints with.
 # A U1's toolheads taken for the project's filaments (filaments.js).
 The mixed filaments are deleted with the filaments they are made of.
 No preset for it: the one there is stays
+# Bambu Lab printers with a nozzle rack or two extruders (bambu_lan.rs).
+This app cannot send to a printer with two extruders yet: it does not choose the AMS slots of each side. Export the plate's sliced file and print it another way.
+The printer has an AMS this app does not know, so its slots cannot be chosen here.
+The printer has a nozzle rack and the plate was sliced for a printer without one.
+The printer has not said which slot feeds each nozzle of its rack, so the plate cannot be sent.
+This app cannot send to a nozzle rack fed by spool holders alone yet.
+Slot %s feeds a nozzle for 1.75 mm filament, and its filament is 2.85 mm thick. Choose a slot that feeds a TPU285 nozzle.
+Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another slot.
+Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
