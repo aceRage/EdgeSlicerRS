@@ -162,10 +162,11 @@ impl super::State {
             if !choices.from_presets {
                 continue;
             }
-            let machine = choices.machine.iter().map(|name| (Kind::Machine, name));
-            let process = (choices.process.iter().chain(choices.nozzles.processes()))
+            let machine = (choices.machine.iter()).map(|name| (Kind::Machine, name.as_str()));
+            let process = (choices.process.iter().map(String::as_str))
+                .chain(choices.nozzles.process_names())
                 .map(|name| (Kind::Process, name));
-            let filaments = choices.filaments.iter().map(|name| (Kind::Filament, name));
+            let filaments = (choices.filaments.iter()).map(|name| (Kind::Filament, name.as_str()));
             if (machine.chain(process).chain(filaments)).any(|(kind, name)| changed(kind, name)) {
                 project.forget();
             }

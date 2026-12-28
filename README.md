@@ -4043,7 +4043,8 @@ desktop app's "Process per nozzle"; one of another layer height has a larger
 nozzle lay that many of the plate's layers at a time, 0.4 mm on 0.1 mm
 layers four, where its size alone would say two; also one of the person's
 own, which the desktop app hands to the slice; the command line knows only
-the vendor's and says so), else one picked for its
+the vendor's and says so), and for another size of its rack the one named for
+that (`nozzle_slot_process_presets`), else one picked for its
 size: by the plate's process, or by the one
 a person's own process inherits. Single settings of one nozzle's process
 (`nozzle_process_edits`; the nozzle's page in the desktop app's Process
