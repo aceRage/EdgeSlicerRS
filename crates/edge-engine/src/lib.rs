@@ -93,6 +93,7 @@ mod paint;
 mod picture;
 mod pipeline;
 mod planned_towers;
+mod plate_tower;
 mod plate_warnings;
 mod presets;
 mod preview;
@@ -238,6 +239,7 @@ pub use overhangs::{Overhangs, Overlay, Places};
 pub use pace::{Accelerated, Made, Pace, Spent, pace};
 pub use pipeline::{FirstLayer, Gcode, Sliced, Timings, slice};
 pub use planned_towers::{PlannedTower, planned_towers};
+pub use plate_tower::{PlateTower, Slab, plate_tower};
 pub use presets::{Library, ModelPreset, PrinterModel, Shelf};
 pub use preview::Stroke;
 pub use rack::{
