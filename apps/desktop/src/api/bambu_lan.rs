@@ -65,6 +65,18 @@ pub(super) struct Bambu {
     pub(super) account: Mutex<super::bambu_account::AccountState>,
     tasks: Mutex<HashMap<u64, Task>>,
     next_task: AtomicU64,
+    /// What the send dialog last asked a printer of its nozzles.
+    asked: Mutex<Option<Asked>>,
+}
+
+/// A `get_auto_nozzle_mapping` the send dialog asked.
+struct Asked {
+    /// The printer, the slice and the request but for its order, which
+    /// comes from the slice.
+    of: (String, u64, String),
+    /// Its number; none where it could not be sent.
+    sequence: Option<String>,
+    at: std::time::Instant,
 }
 
 impl Bambu {
@@ -84,6 +96,7 @@ impl Bambu {
             account: Mutex::default(),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(1),
+            asked: Mutex::default(),
         }
     }
 
@@ -1028,6 +1041,70 @@ impl Session {
         }
     }
 
+    /// How the printer takes a plate's nozzles, asked while the dialog is
+    /// open (`check_nozzle_mapping`): the note under the status and whether
+    /// it warns. It never stops the send: the bridge asks again as it sends,
+    /// and does without an answer.
+    fn bambu_nozzle_note(
+        &self,
+        args: &Value,
+        printer: &Printer,
+        machine: &Machine,
+        plate: &PlateInfo,
+        mapped: &[Mapped],
+    ) -> Option<(String, bool)> {
+        // A printer out of Developer Mode takes no such message unsigned.
+        if machine.secured == Some(true) || !rack_request::applies(machine, &plate.printed, mapped)
+        {
+            return None;
+        }
+        let (done, _) = self.done(args).ok()?;
+        let flow_cali = (args.get("flow_cali").and_then(Value::as_bool))
+            .or(lock(&self.bambu.kept).options.flow_cali)
+            .unwrap_or(true);
+        let request = |order: &[u32]| {
+            rack_request::build(&rack_request::Request {
+                calibration: flow_cali,
+                order,
+                mapped,
+                printed: &plate.printed,
+                nozzles: &machine.nozzles,
+            })
+        };
+        let of = (printer.dev_id.clone(), done.number, request(&[]));
+        let mut asked = lock(&self.bambu.asked);
+        if asked.as_ref().is_none_or(|asked| asked.of != of) {
+            // Its order is read from the G-code, once for each question.
+            let order = edge_engine::sliced_file::filament_order(&done.gcode.as_ref().ok()?.text);
+            let mut message: Value = serde_json::from_str(&request(&order)).ok()?;
+            let number = sequence();
+            message["print"]["sequence_id"] = json!(number);
+            let sent = self.bambu.client.publish(&printer.dev_id, &message, 0) == Ok(0);
+            *asked = Some(Asked {
+                of,
+                sequence: sent.then_some(number),
+                at: std::time::Instant::now(),
+            });
+        }
+        let asked = asked.as_ref()?;
+        let number = asked.sequence.as_ref()?;
+        match &machine.nozzle_reply {
+            Some(reply) if reply.sequence == *number => reply.refused.then(|| {
+                let mut said = tr("The printer did not confirm how it maps the filaments to its nozzles");
+                if !reply.reason.is_empty() {
+                    said = format!("{said} ({})", reply.reason);
+                }
+                let after = tr("The job can still be sent: it goes out without a nozzle mapping, as before. To use other extruders or AMS slots, change the filament arrangement.");
+                (format!("{said}. {after}"), true)
+            }),
+            _ if asked.at.elapsed() > Duration::from_secs(15) => None,
+            _ => Some((
+                tr("Asking the printer how it maps the filaments to its nozzles..."),
+                false,
+            )),
+        }
+    }
+
     /// `update_show_status`, for a printer in LAN mode with one extruder.
     fn bambu_status(
         &self,
@@ -1224,7 +1301,7 @@ impl Session {
     /// filaments [{ id, color, type, tray, tray_name, tray_color, tray_type }],
     /// trays [{ tray, name, type, color, exists }], options { bed_leveling,
     /// flow_cali, timelapse, use_ams: { shown, value } }, status { key,
-    /// message, warning, can_send }, refused }`. `use_ams` and `mapping` as
+    /// message, warning, can_send }, note { message, warning }, refused }`. `use_ams`, `flow_cali` and `mapping` as
     /// the page has them; else the reference's first offer.
     fn bambu_send_prepare(&self, args: &Value) -> Result<Value, String> {
         self.bambu_project(args)?;
@@ -1282,6 +1359,10 @@ impl Session {
             timelapse,
             (&mapped, valid),
         );
+        let note = (plate.as_ref())
+            .filter(|_| status.can_send && use_ams)
+            .and_then(|plate| self.bambu_nozzle_note(args, &printer, machine, plate, &mapped))
+            .map(|(message, warning)| json!({ "message": message, "warning": warning }));
         let filaments: Vec<Value> = plate
             .as_ref()
             .map(|plate| {
@@ -1341,6 +1422,7 @@ impl Session {
                 "use_ams": { "shown": machine.has_ams() && !machine.is_rack() && !machine.is_two(), "value": use_ams },
             },
             "status": { "key": status.key, "message": status.message, "warning": status.warning, "can_send": status.can_send },
+            "note": note,
             "refused": remote.refused,
         }))
     }

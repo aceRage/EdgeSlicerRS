@@ -48,8 +48,8 @@ dialog.bambu-send { width: min(620px, calc(100vw - 32px)); }
 .bambu-filament .swatch { width: 14px; height: 14px; }
 .bambu-type { min-width: 72px; }
 .bambu-filament > select { flex: 1; min-width: 0; }
-#bambu-send-status { margin: 0; }
-#bambu-send-status.warn { color: var(--warn); }
+#bambu-send-status, #bambu-send-note { margin: 0; }
+#bambu-send-status.warn, #bambu-send-note.warn { color: var(--warn); }
 #bambu-send-status.error, #bambu-send-message.error { color: var(--danger); }
 .bambu-sending { display: flex; flex-direction: column; gap: var(--space-1); }
 .bambu-sending[hidden] { display: none; }
