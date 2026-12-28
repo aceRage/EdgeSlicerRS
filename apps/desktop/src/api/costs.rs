@@ -21,6 +21,15 @@ fn of(settings: &Settings, key: &str, slot: usize) -> Option<f64> {
     settings.floats(key).ok()??.get(slot).copied().flatten()
 }
 
+/// The filament a print uses, in grams, by each filament's own density.
+pub(super) fn grams(summary: &Summary, settings: &Settings) -> f64 {
+    (summary.filaments.iter().enumerate())
+        .map(|(slot, used)| {
+            used.total * 0.001 * of(settings, "filament_density", slot).unwrap_or(0.0)
+        })
+        .sum()
+}
+
 /// What `summary` comes to. `number` is a slot's filament in the project,
 /// both from 1.
 pub(super) fn of_plate(

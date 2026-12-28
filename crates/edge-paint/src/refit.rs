@@ -20,6 +20,15 @@ const TOUCH: Coord = 10_000;
 /// has room everywhere.
 const HAIR: Coord = 20_000;
 
+/// Half of how wide the thin end of a piece that changes hands has to be, in
+/// nanometres, to go with it: further out it is a hair.
+const TIP: Coord = 500;
+
+/// How far over its edge a piece that changes hands is taken, in nanometres,
+/// so that no hair of rounding is left between it and what it goes to
+/// (twice the reference's `SCALED_EPSILON`).
+const OVER: Coord = 200;
+
 /// How wide an area has to be for walls to go round it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Least {
@@ -132,8 +141,71 @@ fn narrow_in(island: &[ExPolygon], least: Least, short: bool) -> Result<Vec<ExPo
         return Ok(Vec::new());
     }
     let fits = offset2(island, -half, half, Join::MITER)?;
-    let left = difference(island, &fits)?;
-    opening(&left, width / 8, Join::MITER)
+    whole(&difference(island, &fits)?, width)
+}
+
+/// The pieces of `left`, what no line `width` wide fits in, that are more
+/// than hairs and the tips of corners, each with its thin ends as far as they
+/// go: what stayed of a wedge's would be a needle in the area beside it,
+/// which the walls there go round.
+fn whole(left: &[ExPolygon], width: Coord) -> Result<Vec<ExPolygon>, ClipError> {
+    let cores = opening(left, width / 8, Join::MITER)?;
+    if cores.is_empty() {
+        return Ok(cores);
+    }
+    let mut parts = Vec::new();
+    for part in opening(left, TIP, Join::MITER)? {
+        let single = std::slice::from_ref(&part);
+        if !intersection(single, &round(&part, &cores, 0))?.is_empty() {
+            parts.push(part);
+        }
+    }
+    let mut pieces = intersection(&offset(&parts, 2 * TIP, Join::MITER)?, left)?;
+    // The very points too, or they stay as specks.
+    let points: Vec<ExPolygon> = (difference(left, &pieces)?.into_iter())
+        .filter(|rest| {
+            (rest.extents()).is_some_and(|(from, to)| (to.x - from.x).max(to.y - from.y) < width)
+                && pieces.iter().any(|part| part.may_reach(rest, 0))
+        })
+        .collect();
+    if !points.is_empty() {
+        pieces.extend(points);
+        pieces = union_ex(&pieces)?;
+    }
+    Ok(pieces)
+}
+
+/// Whether `piece` is a scrap at the end of an area of `own` that is laid,
+/// inside `outline`: no longer than some lines are wide.
+fn scrap(
+    piece: &ExPolygon,
+    own: &[ExPolygon],
+    outline: &[ExPolygon],
+    least: Least,
+) -> Result<bool, ClipError> {
+    let width = edge_geom::unscaled(least.width);
+    if piece.area_mm2() > 3.0 * width * width {
+        return Ok(false);
+    }
+    let single = std::slice::from_ref(piece);
+    let grown = offset(single, TOUCH, Join::MITER)?;
+    if !difference(&grown, outline)?.is_empty() {
+        return Ok(false);
+    }
+    let rest = difference(&round(piece, own, 0), &grown)?;
+    let beside = offset(single, 2 * TOUCH, Join::MITER)?;
+    let mut laid = 0.0;
+    for island in round(piece, &rest, 2 * TOUCH) {
+        if !intersection(std::slice::from_ref(&island), &beside)?.is_empty() {
+            laid += island.area_mm2();
+        }
+    }
+    Ok(laid > piece.area_mm2())
+}
+
+/// `pieces` of `outline`, each a little over its edge.
+fn over(pieces: &[ExPolygon], outline: &[ExPolygon]) -> Result<Vec<ExPolygon>, ClipError> {
+    intersection(&offset(pieces, OVER, Join::MITER)?, outline)
 }
 
 /// Whether an area that is bare in `bare` leaves most of `piece` laid.
@@ -417,9 +489,10 @@ fn layer(
                 let others = beside(*colour);
                 if !others.is_empty() {
                     let lost = narrow(&joined(own, &others, shares)?, *least)?;
-                    pieces = opening(&intersection(&lost, own)?, least.width / 8, Join::MITER)?;
+                    pieces = whole(&intersection(&lost, own)?, least.width)?;
                 }
             }
+            let pieces = over(&pieces, outline)?;
             taken.extend(pieces.into_iter().map(|piece| (*colour, piece)));
         }
     }
@@ -460,7 +533,14 @@ fn layer(
     if let Some(theirs) = least.get(&0)
         && hands.shares.iter().any(|(colour, _)| *colour > 0)
     {
-        for piece in narrow(&own(outline, hands.shares, &[])?, *theirs)? {
+        let mine = own(outline, hands.shares, &[])?;
+        let pieces = narrow(&mine, *theirs)?;
+        for piece in over(&pieces, outline)? {
+            // What a line's end leaves there is less than the walls beside it
+            // would go out of their way for.
+            if scrap(&piece, &mine, outline, *theirs)? {
+                continue;
+            }
             if !as_it_is(&piece, hands.shares, least, beside)? {
                 changed |= give(&piece, 0, &mut hands, least, beside)?;
             }
@@ -551,6 +631,112 @@ mod tests {
         // Nothing is said of a colour that has room everywhere.
         let mut shares = vec![vec![(1, vec![block(3.0, 3.6)])]];
         assert!(!refit(&[&outline], &mut shares, &BTreeMap::new(), &none, &alone).unwrap());
+    }
+
+    #[test]
+    fn a_scrap_at_the_end_of_a_line_stays_as_it_is() {
+        // The part's own is 6 mm wide and goes on as a strip 0.4 mm wide
+        // between two of the colour's areas, up to the edge or for 0.6 mm.
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| ExPolygon {
+            contour: Polygon {
+                points: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .to_vec(),
+            },
+            holes: Vec::new(),
+        };
+        let outline = [block(0.0, 20.0)];
+        let least = least([0.42, 0.42]);
+        let none = BTreeSet::new();
+        let alone = |_: usize, _: usize| Vec::new();
+        let painted = |to: f64| {
+            let own = [rect(0.0, 0.0, 6.0, 10.0), rect(6.0, 5.0, to, 5.4)];
+            vec![vec![(1, difference(&outline, &own).unwrap())]]
+        };
+        let mut shares = painted(6.6);
+        let before = shares.clone();
+        assert!(!refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(shares, before);
+        // One as long as some lines are wide is laid, and so is one at the
+        // outside, where it would be a slot in the wall.
+        let mut shares = painted(12.0);
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(areas(&shares[0]), [(1, 140.0)]);
+        let own = [rect(0.0, 0.0, 6.0, 10.0), rect(5.0, 9.6, 6.6, 10.0)];
+        let mut shares = vec![vec![(1, difference(&outline, &own).unwrap())]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(areas(&shares[0]), [(1, 140.0)]);
+    }
+
+    /// A triangle in mm.
+    fn wedge(corners: [(f64, f64); 3]) -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: (corners.iter())
+                    .map(|&(x, y)| Point2::from_mm(x, y))
+                    .collect(),
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_wedge_changes_hands_to_its_very_point() {
+        // 0.3 mm wide where it is widest and 9 mm long, off the axes: a
+        // needle of it, thinner than a tenth of a line, stayed its colour's.
+        let outline = [block(0.0, 20.0)];
+        let sliver = [wedge([(5.0, 0.0), (5.3, 0.0), (6.1, 9.0)])];
+        let least = least([0.42, 0.42, 0.42]);
+        let alone = |_: usize, _: usize| Vec::new();
+        let none = BTreeSet::new();
+        let mut shares = vec![vec![(1, sliver.to_vec())]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        assert_eq!(shares, [vec![]]);
+        // In another colour that has all the rest there is no slit left in
+        // that, nor a hair of the part's own.
+        let rest = difference(&outline, &sliver).unwrap();
+        let mut shares = vec![vec![(1, sliver.to_vec()), (2, rest)]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        let [(2, all)] = &shares[0][..] else {
+            panic!("{shares:?}");
+        };
+        assert_eq!(difference(&outline, all).unwrap(), []);
+        assert_eq!((all.len(), all[0].holes.len()), (1, 0));
+    }
+
+    #[test]
+    fn no_hair_is_left_beside_a_piece_that_changes_hands() {
+        // Two wedges side by side between two blocks, as where a border
+        // between quarters crosses a facet: both too narrow near the
+        // middle. What the part's own takes there is one with its block.
+        let turn = |x: f64, y: f64| {
+            let (sin, cos) = 0.3f64.sin_cos();
+            (10.0 + x * cos - y * sin, 10.0 + x * sin + y * cos)
+        };
+        let shape = |corners: &[(f64, f64)]| ExPolygon {
+            contour: Polygon {
+                points: (corners.iter())
+                    .map(|&(x, y)| turn(x, y))
+                    .map(|(x, y)| Point2::from_mm(x, y))
+                    .collect(),
+            },
+            holes: Vec::new(),
+        };
+        let outline = [shape(&[(-8.0, 0.0), (8.0, 0.0), (8.0, 8.0), (-8.0, 8.0)])];
+        let painted = vec![
+            shape(&[(-8.0, 0.0), (0.0, 0.0), (0.0, 8.0), (-8.0, 8.0)]),
+            shape(&[(0.0, 0.0), (1.04, 8.0), (0.52, 8.0)]),
+        ];
+        let least = least([0.42, 0.42]);
+        let alone = |_: usize, _: usize| Vec::new();
+        let none = BTreeSet::new();
+        let mut shares = vec![vec![(1, painted)]];
+        assert!(refit(&[&outline], &mut shares, &least, &none, &alone).unwrap());
+        let painted = &shares[0][0].1;
+        // The block and the end of the wedge a line fits in.
+        assert_eq!(painted.len(), 2, "{painted:?}");
+        let theirs = difference(&outline, painted).unwrap();
+        assert_eq!(theirs.len(), 1, "{theirs:?}");
     }
 
     #[test]

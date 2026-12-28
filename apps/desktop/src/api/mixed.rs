@@ -4,22 +4,99 @@
 //! one at the bottom to another at the top ("Gradient"). Each edit is a
 //! `filament_edit`, one step of the history like those of the loaded ones.
 //!
-//! What a row holds beside these (split layers, bias, a curve) is kept as it
-//! is. A row this dialog has no page for (a gradient of several colours, a mix
-//! of three by weight, a picture) is listed, chosen and deleted, not changed.
+//! What a row holds beside these (a curve, weights) is kept as it is. Of a mix
+//! of three or more by weight the dialog has the method, the bias and the limit
+//! of its thinner layers; a row it has no page for (a gradient of several
+//! colours, a picture) is listed, chosen and deleted, not changed.
+//!
+//! **Differs** from the reference: `mixed_filament_component_bias_enabled`,
+//! without which no bias is used, is on none of its pages. Here the dialog that
+//! holds the bias has it too, set in the same step of the history.
 
 use edge_config::Settings;
-use edge_config::mixed::{Curve, Mixed, Row, Turns, Way};
+use edge_config::mixed::{Curve, Mixed, Row, Turns, Way, most_bias};
 use edge_engine::Model;
 use serde_json::{Value, json};
 
 use super::i18n::tr;
 use super::{needed, whole};
 
+/// Whether the bias of mixes is used: a setting of the process.
+pub(super) const BIAS: &str = "mixed_filament_component_bias_enabled";
+
+fn on(settled: Option<&Settings>, key: &str) -> bool {
+    (settled.and_then(|settled| settled.text(key))).is_some_and(|text| text.trim() == "1")
+}
+
+/// What the settings a slice reads say of the bias of mixes.
+#[derive(Default)]
+pub(super) struct Bias {
+    asked: bool,
+    /// Layers are split in turns, which leaves the surface where it is.
+    split: bool,
+    /// How wide each nozzle is, mm.
+    widths: Vec<f64>,
+}
+
+impl Bias {
+    pub(super) fn of(settled: Option<&Settings>) -> Self {
+        let widths = settled.and_then(|settled| settled.floats("nozzle_diameter").ok().flatten());
+        Self {
+            asked: on(settled, BIAS),
+            split: on(settled, "dithering_local_z_mode"),
+            widths: widths.unwrap_or_default().into_iter().flatten().collect(),
+        }
+    }
+
+    pub(super) fn is_used(&self) -> bool {
+        self.asked && !self.split
+    }
+
+    /// The nozzle a row's first filament prints from: mixes on nozzles of two
+    /// sizes are not sliced.
+    fn width(&self, row: &Row) -> f64 {
+        let own = self.widths.get(row.a.saturating_sub(1));
+        own.or(self.widths.first()).copied().unwrap_or(0.4)
+    }
+
+    /// The shares a pair looks like where its bias shifts them, percent.
+    fn apparent(&self, row: &Row) -> Option<(i32, i32)> {
+        let width = self.width(row);
+        let shifts = self.is_used() && row.is_seen_by_shares() && row.bias_within(width) != 0.0;
+        shifts.then(|| row.apparent(width))
+    }
+
+    /// The colour of a mixed filament.
+    fn colour(
+        &self,
+        mixed: &Mixed,
+        number: usize,
+        loaded: &[String],
+        walls: usize,
+    ) -> Option<String> {
+        match mixed.row(number) {
+            Some(row) if self.is_used() => {
+                mixed.colour_with_bias(number, loaded, walls, self.width(row))
+            }
+            _ => mixed.colour(number, loaded, walls),
+        }
+    }
+}
+
+/// Whether any mix of a model has a bias, and so may look other than its
+/// shares ([`listed_with`], [`colours_with`]).
+pub(super) fn any_bias(model: &Model) -> bool {
+    model.mixed().numbered().any(|(_, row)| row.bias() != 0.0)
+}
+
 /// The mixed filaments of a model for the page, in the order of their numbers.
 pub(super) fn listed(model: &Model) -> Vec<Value> {
+    listed_with(model, &Bias::default())
+}
+
+pub(super) fn listed_with(model: &Model, bias: &Bias) -> Vec<Value> {
     let mixed = model.mixed();
-    let colours = colours(model);
+    let colours = colours_with(model, bias);
     (mixed.numbered())
         .map(|(number, row)| {
             let mut said = json!({
@@ -32,7 +109,14 @@ pub(super) fn listed(model: &Model) -> Vec<Value> {
                 "mix": row.mix_b,
                 "method": method(row.way),
                 "in_order": row.in_order,
+                // To the thousandth, as the dialog has it.
+                "bias": (f64::from(row.bias()) * 1e3).round() / 1e3,
+                // At most so many thinner layers before its turns begin again.
+                "limit": row.most_split,
             });
+            if let Some((first, second)) = bias.apparent(row) {
+                said["apparent"] = json!([first, second]);
+            }
             if !row.pattern.is_empty() {
                 said["pattern"] = json!(typed(row));
             }
@@ -53,13 +137,17 @@ pub(super) fn listed(model: &Model) -> Vec<Value> {
 /// The colour of every number a filament has: the loaded ones', then the mixed
 /// ones' as they look laid in turns.
 pub(super) fn colours(model: &Model) -> Vec<String> {
+    colours_with(model, &Bias::default())
+}
+
+pub(super) fn colours_with(model: &Model, bias: &Bias) -> Vec<String> {
     let mixed = model.mixed();
     let mut colours = model.filament_colours();
     colours.truncate(model.filament_count());
     let loaded = colours.clone();
     let walls = walls(model);
     colours.extend((mixed.numbered()).map(|(number, _)| {
-        (mixed.colour(number, &loaded, walls)).unwrap_or_else(|| "#26A69A".to_owned())
+        (bias.colour(&mixed, number, &loaded, walls)).unwrap_or_else(|| "#26A69A".to_owned())
     }));
     colours
 }
@@ -71,7 +159,7 @@ fn way(row: &Row) -> Option<&'static str> {
     } else if !row.pattern.is_empty() {
         Some("cycle")
     } else if row.takes_several() {
-        None
+        Some("several")
     } else if row.gradient {
         Some("gradient")
     } else {
@@ -122,13 +210,13 @@ pub(super) fn edited(
             if way(&rows[at]).is_none() {
                 return Err(tr("This mix cannot be changed here."));
             }
-            set(&mut rows[at], args)?;
+            set(&mut rows[at], args, &Bias::of(settled))?;
             check(&rows[at], model, settled)?;
             "Edit Mix"
         }
         _ => {
             let mut row = Row::pair(1, 2, 50);
-            set(&mut row, args)?;
+            set(&mut row, args, &Bias::of(settled))?;
             check(&row, model, settled)?;
             rows.push(row);
             "Add Mix"
@@ -138,14 +226,31 @@ pub(super) fn edited(
 }
 
 /// Sets what the dialog holds on a row.
-fn set(row: &mut Row, args: &Value) -> Result<(), String> {
+fn set(row: &mut Row, args: &Value, bias: &Bias) -> Result<(), String> {
     let part = |key: &str| Ok::<_, String>((whole(args, key)?.min(100)) as i32);
     let way = needed(args, "way")?;
     set_method(row, args)?;
     // A row the reference made by itself is one made by hand from here on, as
     // when it is edited there.
     row.custom = true;
+    if way == "several" {
+        if self::way(row) != Some("several") {
+            return Err(tr("This mix cannot be changed here."));
+        }
+        if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+            row.most_split = match limit {
+                0 => 0,
+                limit => limit.clamp(2, 999) as _,
+            };
+        }
+        return set_bias(row, args, bias);
+    }
     if way == "cycle" {
+        if row.pattern.is_empty() {
+            // Its pair is another from here on, and the dialog has no bias
+            // for a pattern, as in the reference.
+            (row.inset_a, row.inset_b) = (0.0, 0.0);
+        }
         let mut read = Row::pair(1, 2, 50);
         if !read.set_pattern(needed(args, "pattern")?) {
             return Err(tr(
@@ -174,6 +279,14 @@ fn set(row: &mut Row, args: &Value) -> Result<(), String> {
         row.mix_b = 50;
     } else {
         row.mix_b = part("mix")?;
+    }
+    set_bias(row, args, bias)
+}
+
+/// Takes the bias, where it is said: no more than the pair's nozzles allow.
+fn set_bias(row: &mut Row, args: &Value, bias: &Bias) -> Result<(), String> {
+    if let Some(asked) = args.get("bias").and_then(Value::as_f64) {
+        row.set_bias(asked as f32, bias.width(row));
     }
     Ok(())
 }
@@ -205,9 +318,7 @@ fn set_method(row: &mut Row, args: &Value) -> Result<(), String> {
 /// How `row` is laid with the process as it is set (MixedSublayerUi.cpp
 /// `effective_method`): never "auto".
 fn laid(model: &Model, row: &Row, settled: Option<&Settings>) -> &'static str {
-    let on = |key: &str| {
-        (settled.and_then(|settled| settled.text(key))).is_some_and(|text| text.trim() == "1")
-    };
+    let on = |key: &str| on(settled, key);
     let number = model.filament_count() + 1;
     let alone: Mixed = model.mixed().with_rows(vec![row.clone()]);
     let way = alone.way(
@@ -244,14 +355,23 @@ fn check(row: &Row, model: &Model, settled: Option<&Settings>) -> Result<(), Str
 
 /// The colour a mix would have (`Session::mix_preview`).
 pub(super) fn preview(model: &Model, args: &Value, settled: Option<&Settings>) -> Value {
-    let mut row = Row::pair(1, 2, 50);
-    if let Err(error) = set(&mut row, args).and_then(|()| check(&row, model, settled)) {
+    let mut bias = Bias::of(settled);
+    if let Some(asked) = args.get("bias_on").and_then(Value::as_bool) {
+        bias.asked = asked;
+    }
+    // Of a mix by weight the dialog says only what it changes.
+    let mixed = model.mixed();
+    let held = (args.get("filament").and_then(Value::as_u64))
+        .and_then(|number| mixed.row(number as usize))
+        .filter(|row| args["way"] == "several" && way(row) == Some("several"));
+    let mut row = held.cloned().unwrap_or_else(|| Row::pair(1, 2, 50));
+    if let Err(error) = set(&mut row, args, &bias).and_then(|()| check(&row, model, settled)) {
         return json!({ "error": error });
     }
     let ends = row.gradient.then(|| {
         [row.start, row.end].map(|share| {
             let of_b = ((1.0 - share) * 100.0).round() as i32;
-            colour_of(model, Row::pair(row.a, row.b, of_b))
+            colour_of(model, Row::pair(row.a, row.b, of_b), &Bias::default())
         })
     });
     let auto = Row {
@@ -266,16 +386,26 @@ pub(super) fn preview(model: &Model, args: &Value, settled: Option<&Settings>) -
         "whole_parts": row.gradient && laid(model, &row, settled) == "shared"
             || (settled.and_then(|settled| settled.text("dithering_local_z_whole_objects")))
                 .is_some_and(|text| text.trim() == "1"),
-        "colour": colour_of(model, row),
         "ends": ends,
+        "bias": {
+            "asked": bias.asked,
+            "most": (f64::from(most_bias(bias.width(&row))) * 1e3).round() / 1e3,
+            // Splitting layers in turns leaves the surface where it is.
+            "split": bias.split,
+            // The filament that is moved in; with no bias, the one that a
+            // positive one would move, as in the reference.
+            "of": if row.bias() < 0.0 { row.a } else { row.b },
+            "apparent": bias.apparent(&row).map(|(first, second)| [first, second]),
+        },
+        "colour": colour_of(model, row, &bias),
     })
 }
 
 /// The colour a row would have among the model's mixed filaments.
-fn colour_of(model: &Model, row: Row) -> Option<String> {
+fn colour_of(model: &Model, row: Row, bias: &Bias) -> Option<String> {
     let count = model.filament_count();
     let alone: Mixed = model.mixed().with_rows(vec![row]);
-    alone.colour(count + 1, &model.filament_colours(), walls(model))
+    bias.colour(&alone, count + 1, &model.filament_colours(), walls(model))
 }
 
 /// How many walls a pattern with an order for each is seen over.

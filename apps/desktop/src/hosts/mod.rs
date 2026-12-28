@@ -211,6 +211,8 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// What it is doing after the file is sent ("Starting the print").
     pub stage: Mutex<String>,
+    /// The file is on the printer, whatever becomes of the start.
+    pub arrived: AtomicBool,
 }
 
 impl Progress {
@@ -353,6 +355,12 @@ pub trait Host: Send + Sync {
     }
     /// The printer's toolheads and what each holds, when this host says.
     fn toolheads(&self) -> Option<Result<Vec<Toolhead>, String>> {
+        None
+    }
+    /// The nozzle of each toolhead, when this host says: its size in mm (0
+    /// where that is not given or cannot be read) and its flow (`standard`,
+    /// `high_flow`, or empty).
+    fn nozzles(&self) -> Option<Result<Vec<(f64, String)>, String>> {
         None
     }
     /// What the printer is doing, when this host says. Asks only; never
