@@ -530,3 +530,41 @@ fn a_bare_models_plate_is_known_before_it_is_made() {
         assert_eq!(model.plate_fingerprint(Some(&U1), Some(2)), "");
     }
 }
+
+/// Each plate keeps the place of its prime tower through what is done with
+/// the plates, and a new one's goes where a new project's does.
+#[test]
+fn the_places_of_the_prime_towers_follow_the_plates() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = mcbrim();
+    let bed = Some(&U1);
+    let places = |model: &Model| -> [Vec<String>; 2] {
+        let (back, _) = round_trip(model, dir.path(), "towers.3mf");
+        let own = back.settings().unwrap().clone();
+        edge_engine::TOWER_PLACE.map(|key| own.texts(key).unwrap().to_vec())
+    };
+    while model.plates().len() > 1 {
+        model.remove_plate(bed, 1).unwrap();
+    }
+    model.place_tower(1, [40.0, 60.0]).unwrap();
+    let (copy, _) = model.duplicate_plate(bed, 1).unwrap();
+    model.place_tower(copy, [150.5, 170.0]).unwrap();
+    assert_eq!(places(&model), [["40", "150.5"], ["60", "170"]]);
+    model.add_plate(bed).unwrap();
+    let new = if model.settings().unwrap().text("printer_structure") == Some("i3") {
+        ["0", "250"]
+    } else {
+        ["13", "214.5"]
+    };
+    assert_eq!(
+        places(&model),
+        [["40", "150.5", new[0]], ["60", "170", new[1]]]
+    );
+    model.move_plate_to_front(bed, 3).unwrap();
+    assert_eq!(
+        places(&model),
+        [[new[0], "40", "150.5"], [new[1], "60", "170"]]
+    );
+    model.remove_plate(bed, 2).unwrap();
+    assert_eq!(places(&model), [[new[0], "150.5"], [new[1], "170"]]);
+}

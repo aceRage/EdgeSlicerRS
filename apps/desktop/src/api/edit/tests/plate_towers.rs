@@ -300,3 +300,72 @@ fn a_tower_that_no_longer_fits_is_said_to_be_moved_and_ringed_there() {
         );
     }
 }
+
+/// Each plate's tower goes where its plate goes.
+#[test]
+fn towers_follow_their_plates() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    set(&session, project, "enable_prime_tower", "1");
+    set(&session, project, "wipe_tower_wall_type", "rectangle");
+    // Where the towers stand on their plates, 324 mm from one to the next.
+    let stand = || -> Vec<[f64; 2]> {
+        (towers(&session, project).iter())
+            .map(|tower| {
+                let corner = numbers(&tower["corner"]);
+                let column = tower["plate"].as_f64().unwrap() - 1.0;
+                [corner[0] - 324.0 * column, corner[1]]
+            })
+            .collect()
+    };
+    let (first, second) = ([40.0, 60.0], [150.0, 190.0]);
+    dropped(&session, 1, first);
+    // A copy of a plate has its tower beside the same objects.
+    edit(&session, json!({ "op": "plate_duplicate", "plate": 1 }));
+    assert_eq!(stand(), [first, first]);
+    dropped(&session, 2, [second[0] + 324.0, second[1]]);
+    assert_eq!(stand(), [first, second]);
+    edit(&session, json!({ "op": "plate_front", "plate": 2 }));
+    assert_eq!(stand(), [second, first]);
+    edit(&session, json!({ "op": "delete_plate", "plate": 1 }));
+    assert_eq!(stand(), [first]);
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(stand(), [second, first]);
+}
+
+/// On a printer with a smaller bed the tower is held to that bed, and back on
+/// the first it stands where it was put.
+#[test]
+fn on_another_printer_a_tower_is_held_to_its_bed() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    set(&session, project, "enable_prime_tower", "1");
+    let put = [215.0, 215.0];
+    dropped(&session, 1, put);
+    let on = |vendor: &str, machine: &str| {
+        let presets = json!({ "vendor": vendor, "machine": machine });
+        let presets = ask(&session, "presets", presets);
+        let pla = (presets["filaments"].as_array().unwrap().iter())
+            .find(|name| name.as_str().unwrap().starts_with("Generic PLA"))
+            .unwrap();
+        let to = json!({
+            "project": project, "source": "presets", "vendor": vendor, "machine": machine,
+            "process": presets["processes"][0], "filaments": [pla, pla],
+        });
+        ask(&session, "project_set", to);
+        set(&session, project, "enable_prime_tower", "1");
+        let bed = numbers(&ask(&session, "scene", json!({}))["bed"]["box"]);
+        (bed, towers(&session, project)[0].clone())
+    };
+    let (bed, tower) = on("Elegoo", "Elegoo Neptune 4 (0.4 nozzle)");
+    assert!(bed[2] < 250.0, "{bed:?}");
+    for at in tower["ground"].as_array().unwrap() {
+        let at = numbers(at);
+        assert!(at[0] <= bed[2] && at[1] <= bed[3], "{tower} {bed:?}");
+    }
+    assert!(tower["moved"].is_string());
+    let (_, tower) = on("Snapmaker", MACHINE);
+    assert_eq!(numbers(&tower["corner"]), put);
+}

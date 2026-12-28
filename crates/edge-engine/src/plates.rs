@@ -279,6 +279,7 @@ impl Model {
             return Err(refused("the plate is at the front already"));
         }
         self.settle(bed);
+        self.change_tower_places(|places, _| places[..=at].rotate_right(1));
         let moved = self.plates.remove(at);
         self.plates.insert(0, moved);
         for (at, plate) in self.plates.iter_mut().enumerate() {
@@ -305,6 +306,9 @@ impl Model {
         let on: Vec<u64> = self.plates[from].order.clone();
         let id = self.add_plate(bed)?;
         let to = self.plate_at(id)?;
+        // Its tower stands as it did beside the same objects; the reference
+        // puts it at the default place, which may be in one of them.
+        self.change_tower_places(|places, _| places[to] = places[from]);
         let origin = self.plates[to].origin.unwrap_or((0.0, 0.0));
         let mut made = Vec::new();
         // One new object for each object with copies there, in the list's
