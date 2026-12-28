@@ -502,7 +502,9 @@ function showSettingsRow(book, name, { force = false, row: given = null } = {}) 
   row.follow.hidden = !said;
   row.follow.title = said;
   row.follow.setAttribute('aria-label', said);
-  const tip = [said, shared ? TOOL_WORDS.shared : '', fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
+  // Some say why they are greyed out.
+  const grey = (off && answer.grey && answer.grey[key]) || '';
+  const tip = [grey, said, shared ? TOOL_WORDS.shared : '', fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
   row.label.title = tip;
 }
 
