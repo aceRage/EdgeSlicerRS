@@ -232,11 +232,18 @@ fn a_plate_goes_to_the_side_it_was_sliced_for() {
     ] {
         let (mock, probe) = with(model, samples::h2d());
         let project = probe.sliced_for(preset, PLA);
+        // The slice names its nozzles, but it is no plate for a rack.
+        let plate = (probe.session)
+            .bambu_plate(&json!({ "project": project }))
+            .unwrap();
+        assert_eq!(plate.printed.len(), 1, "{preset}");
+        assert!(!plate.rack && !super::rack_untold(&plate, &Default::default()));
         let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
         assert_eq!(
             dialog["status"]["key"], "ams_mapping_success",
             "{preset}: {dialog}"
         );
+        assert_eq!(dialog["note"], Value::Null);
         let side = dialog["filaments"][0]["side"].as_str().unwrap().to_owned();
         // One slot of each side, by the AMS's extruder (0 right, 1 left).
         let (own, other, unit, nozzle) = match side.as_str() {
