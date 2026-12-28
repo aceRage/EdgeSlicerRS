@@ -14,6 +14,8 @@
   // GLCanvas3D.cpp: TRACKBALLSIZE, the margins a view is fitted with.
   const ORBIT = (Math.PI * 0.8) / 180;
   const MARGIN = { box: 1.25, bed: 2.0, plate: 1.25 };
+  // On Device and Printers the stage is not looked at.
+  const offPlater = (model) => model.tab !== 'prepare' && model.tab !== 'preview';
   // A press that moves less than this is a click.
   const CLICK = 4;
   // How many prints' moves are kept on the graphics card at once.
@@ -247,7 +249,7 @@
       const before = this.model;
       this.model = model;
       const project = model.project;
-      if (!project || model.tab === 'device') return;
+      if (!project || offPlater(model)) return;
       const mine = this.mine();
       if (GL.edit) GL.edit.shown(model);
       // Each project keeps its own camera; the two tabs share it.
@@ -1322,7 +1324,7 @@
     },
 
     key(event) {
-      if (!this.active || !this.model || this.model.tab === 'device' || document.querySelector('dialog[open]')) return;
+      if (!this.active || !this.model || offPlater(this.model) || document.querySelector('dialog[open]')) return;
       if (event.target.matches('input, select, textarea') || event.altKey || forList(event)) return;
       const command = event.ctrlKey || event.metaKey;
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
@@ -1386,7 +1388,7 @@
       const r = this.renderer;
       const model = this.model;
       r.resize();
-      if (!model || !model.project || model.tab === 'device' || r.css[0] < 2 || r.css[1] < 2) return;
+      if (!model || !model.project || offPlater(model) || r.css[0] < 2 || r.css[1] < 2) return;
       const frame = this.matrices();
       const mine = this.mine();
       const plate = this.plateId();

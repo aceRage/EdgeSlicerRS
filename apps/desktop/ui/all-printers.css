@@ -1,0 +1,45 @@
+/* "Printers" (all-printers.js): a card for each printer. Colours and sizes
+   are style.css's tokens. */
+
+#all-printers { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+#all-printers[hidden] { display: none; }
+.ap-bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-5) 0; }
+#ap-counts { flex: 1; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; padding: 0; list-style: none; color: var(--text-2); font-size: var(--size-label); }
+label.ap-sort { flex-direction: row; align-items: center; gap: var(--space-2); white-space: nowrap; }
+#ap-none { margin: 0; padding: var(--space-4) var(--space-5); }
+#ap-none[hidden] { display: none; }
+#ap-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: var(--space-3); align-items: stretch; padding: var(--space-3) var(--space-5) var(--space-5); }
+
+.ap-card { --state: var(--text-3); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-3); }
+.ap-card p { margin: 0; }
+/* One card is one thing: no hairlines between its lines. */
+.ap-card > * + * { border-top: 0; }
+.ap-card > header { display: flex; align-items: flex-start; gap: var(--space-2); }
+.ap-card > header > div { flex: 1; min-width: 0; }
+.ap-card h3 { margin: 0; color: var(--text-1); font-size: var(--size-body); text-transform: none; letter-spacing: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-card header .quiet { overflow-wrap: anywhere; font-size: var(--size-small); }
+.ap-state { flex: none; max-width: 50%; display: flex; align-items: center; gap: var(--space-1); color: var(--state); font-size: var(--size-label); }
+.ap-state::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--state); }
+.state-printing, .state-preparing, .state-busy { --state: var(--accent); }
+.state-paused { --state: var(--warn); }
+.state-error { --state: var(--danger); }
+.state-finished { --state: var(--ok); }
+#ap-counts > li { color: var(--state, var(--text-2)); }
+.ap-card.state-error { border-color: var(--danger); }
+.ap-card.state-offline h3 { color: var(--text-2); }
+
+.ap-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-card .queue-bar { flex: none; height: 6px; }
+.ap-line { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text-2); font-size: var(--size-label); }
+.ap-line > :last-child { margin-left: auto; }
+.ap-heaters { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--size-small); }
+.ap-heaters > div { display: flex; gap: var(--space-1); }
+.ap-heaters dt { color: var(--text-3); }
+.ap-heaters dd { margin: 0; color: var(--text-2); }
+.ap-heaters .on dd { color: var(--text-1); }
+.ap-slots { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.ap-slots .swatch { width: 16px; height: 16px; }
+.ap-slots .swatch.active { box-shadow: 0 0 0 1px var(--surface-raised), 0 0 0 2px var(--accent); }
+.ap-note { font-size: var(--size-small); overflow-wrap: anywhere; white-space: pre-line; }
+.ap-note.error { color: var(--danger); }
+.ap-card > .row { margin-top: auto; padding-top: var(--space-1); }

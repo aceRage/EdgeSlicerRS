@@ -110,21 +110,28 @@ impl Session {
 
     /// `{ printers: [{ row, kind ("host", "bambu", "account"), name, model,
     /// address, host_label, connect, answer }] }`. `answer` is as
-    /// `device_read`'s, null while the printer is asked for the first time.
+    /// `device_read`'s, null while the printer is asked for the first time;
+    /// `waiting` then, and while it is asked after a command.
     /// `connect`: nothing is asked until the person says so, for its key is
     /// in the system's store, which may ask them, or it is a Bambu printer
-    /// without a session.
-    pub(super) fn all_printers(&self) -> Result<Value, String> {
+    /// without a session. With `connect` the person has said so, for every
+    /// print host: their keys are one entry of the store.
+    pub(super) fn all_printers(&self, args: &Value) -> Result<Value, String> {
         self.find_models();
         let devices: Vec<_> = lock(&self.hosts.kept)
             .all()
             .map(|(_, device)| device.clone())
             .collect();
-        let at_hand = lock(&self.bambu.kept).codes_at_hand();
+        let at_hand = args.get("connect").and_then(Value::as_bool) == Some(true)
+            || lock(&self.bambu.kept).codes_at_hand();
         let mut rows = Vec::new();
         for device in &devices {
             let locked = (device.has_key || device.has_login) && !at_hand;
-            let answer = if locked { None } else { self.look(&device.id) };
+            let (answer, waiting) = if locked {
+                (None, false)
+            } else {
+                self.look(&device.id)
+            };
             rows.push(json!({
                 "row": device.id,
                 "kind": "host",
@@ -134,6 +141,7 @@ impl Session {
                 "host_label": hosts::label_of(&device.host_type),
                 "connect": locked,
                 "answer": answer,
+                "waiting": waiting,
             }));
         }
         // Gone from the list: forgotten.
@@ -142,16 +150,16 @@ impl Session {
         Ok(json!({ "printers": rows }))
     }
 
-    /// What a print host last answered, and has it asked again when that is
-    /// old.
-    fn look(&self, id: &str) -> Option<Value> {
+    /// What a print host last answered, and whether its next answer is
+    /// waited for; has it asked again when the last is old.
+    fn look(&self, id: &str) -> (Option<Value>, bool) {
         let offline = |error: String| json!({ "online": false, "said": crate::api::i18n::tr("Offline"), "error": error });
         let reach = match self
             .chosen_of_all(id)
             .and_then(|chosen| self.reach(&chosen))
         {
             Ok(reach) => reach,
-            Err(error) => return Some(offline(error)),
+            Err(error) => return (Some(offline(error)), false),
         };
         let mut board = lock(&self.devices.board);
         let known = board.entry(id.to_owned()).or_default();
@@ -162,6 +170,7 @@ impl Session {
             };
         }
         let answer = known.answer.clone();
+        let waiting = known.answered.is_none();
         if known.due() {
             // What it has is asked again after it was away.
             let refresh = !known.online();
@@ -182,7 +191,16 @@ impl Session {
                 }
             });
         }
-        answer
+        (answer, waiting)
+    }
+
+    /// A printer was told something: what it said before is old, and an
+    /// answer on its way may be from before.
+    pub(super) fn told(&self, row: &str) {
+        if let Some(known) = lock(&self.devices.board).get_mut(row) {
+            known.answered = None;
+            known.asked = None;
+        }
     }
 
     /// The Bambu printers added, then the account's others. UltraNet holds
@@ -207,6 +225,15 @@ impl Session {
             let session = self.bambu.client.remote(dev_id).session;
             let connecting = running && matches!(session, Link::Connecting);
             let connected = running && matches!(session, Link::Connected);
+            // The one selected is dialled by itself, as on Device: not
+            // where that would start a bridge that is absent or ask the
+            // system's store.
+            let dial = !connected
+                && !connecting
+                && printer["selected"] == true
+                && printer["has_access_code"] == true
+                && listed["secrets"]["at_hand"] == true
+                && listed["bridge"]["state"] != "absent";
             let answer = if connected {
                 Some(self.devices.read(self.found(&json!({ "row": row })), true))
             } else {
@@ -221,6 +248,7 @@ impl Session {
                 "address": printer["ip"],
                 "connect": !connected && !connecting,
                 "connecting": connecting,
+                "dial": dial,
                 "failed": running && matches!(session, Link::Failed(_)),
                 // To be dialled again (`bambu_state` with `redial`).
                 "lost": running && matches!(session, Link::Lost),

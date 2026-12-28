@@ -323,6 +323,9 @@ impl Session {
             return Ok(json!({ "confirm": confirm.json() }));
         }
         found.device.command(&caps, &command)?;
+        if let Some(row) = args.get("row").and_then(Value::as_str) {
+            self.told(row);
+        }
         Ok(json!({ "sent": args["action"] }))
     }
 

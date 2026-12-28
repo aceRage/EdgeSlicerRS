@@ -258,6 +258,12 @@ fn pause_resume_and_stop_reach_the_printer_meant_whatever_the_project() {
         .unwrap_or_else(|error| panic!("{action}: {error}"));
         assert_eq!(posts(&right).len(), before + 1, "{action}");
     }
+    // Shown at once: what it said before the command is not taken for new.
+    let row = shop.row(&right_id);
+    assert_eq!(row["waiting"], true);
+    shop.until(&right_id, "the stop shown", |row| {
+        row["waiting"] == false && row["answer"]["reading"]["state"] == "cancelled"
+    });
     assert!(posts(&left).is_empty());
     assert_eq!(
         left_state.lock().unwrap().printing.as_deref(),

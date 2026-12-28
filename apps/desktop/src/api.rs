@@ -1694,7 +1694,7 @@ impl Session {
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if bambu_account::JSON.contains(&name) => self.bambu_account_json(name, args),
             name if device::JSON.contains(&name) => self.device_json(name, args),
-            "all_printers" => self.all_printers(),
+            "all_printers" => self.all_printers(args),
             name if scene::JSON.contains(&name) => self.scene_json(name, args),
             name if compare::JSON.contains(&name) => self.compare_json(name, args),
             name if masses::JSON.contains(&name) => self.masses_call(name, args),

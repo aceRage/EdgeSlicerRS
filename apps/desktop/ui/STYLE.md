@@ -984,6 +984,21 @@ that sets no background. "Storage" is a `.data-table` in a well, its row's
 "Print" and "Delete" plain buttons at the right; what is wrong or empty is
 said in the well.
 
+Where a model has several printers, "Printer:" and its list stand after the
+tabs, each entry a name and its address.
+
+### Every printer (Printers)
+
+A grid of cards (`.ap-card`, 280 px and up) under a line with the counts and
+"Sort by". A card is one thing: no hairlines between its lines. Its name as
+it was typed, model and address in `--text-3`, the state at the right with a
+dot in the colour it means (`--accent` working, `--warn` paused, `--danger`
+wrong, `--ok` finished, `--text-3` the rest); only a card with an error has a
+border of its colour. A heater that is on is read in `--text-1`, one that is
+off in `--text-2`. The buttons stand at the foot, plain; what came of the last
+one pressed is said under them. A card is drawn again only when something of
+it changed, and the keys stay on the button they were on.
+
 ### The upload queue
 
 A large dialog (`#queue-dialog`): a `.data-table` in a well, a row selected

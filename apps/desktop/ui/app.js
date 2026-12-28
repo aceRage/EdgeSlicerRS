@@ -828,7 +828,7 @@ async function showProject() {
     mine.restored = true;
   }
   // On Prepare or Preview: the tab the project was on. On Device: stay.
-  if (state.tab !== 'device') state.tab = project.tab;
+  if (onPlater()) state.tab = project.tab;
   await showSidebar();
   if (turn !== showing) return;
   showTabs();
@@ -1149,14 +1149,18 @@ async function loadLibrary(library) {
 
 // ---- tabs ----
 
+// Prepare and Preview show the project's plate; Device and Printers do not.
+const onPlater = () => state.tab === 'prepare' || state.tab === 'preview';
+
 function showTabs() {
   for (const tab of document.querySelectorAll('#tabs [role="tab"]')) {
     const selected = tab.dataset.tab === state.tab;
     tab.setAttribute('aria-selected', String(selected));
     tab.tabIndex = selected ? 0 : -1;
   }
-  $('plater').hidden = state.tab === 'device';
+  $('plater').hidden = !onPlater();
   $('device').hidden = state.tab !== 'device';
+  $('all-printers').hidden = state.tab !== 'printers';
   showButtons();
 }
 
@@ -1178,6 +1182,10 @@ async function selectTab(tab) {
   showTabs();
   if (tab === 'device') {
     showDevice();
+    return;
+  }
+  if (tab === 'printers') {
+    AllPrinters.show();
     return;
   }
   const project = state.project;
@@ -1238,11 +1246,10 @@ async function refreshHeld() {
 function showButtons() {
   const project = state.project;
   AutoSlice.look(project);
-  const onPlater = state.tab !== 'device';
   const plates = sliceable(project).filter((plate) => !heldBack(plate));
   const busy = slicingNow();
   let can = false;
-  if (project && onPlater && !busy) {
+  if (project && onPlater() && !busy) {
     can = state.sliceAll
       ? plates.some((plate) => !isSliced(project, plate))
       // The plate shown, unless it is sliced already or holds nothing.
@@ -1259,7 +1266,7 @@ function showButtons() {
   // "Export all sliced file": every plate that holds something sliced
   // (`can_export_all_gcode`).
   const allSliced = Boolean(project) && plates.length > 0 && plates.every((plate) => isSliced(project, plate));
-  const ready = Boolean(project && onPlater && !busy && (action === 'all_sliced' ? allSliced : project.sliced && !failed));
+  const ready = Boolean(project && onPlater() && !busy && (action === 'all_sliced' ? allSliced : project.sliced && !failed));
   $('export').textContent = t(PRINT_ACTIONS[action] || 'Export G-code file');
   $('export').disabled = !ready;
   $('export').title = sending && hostsState.info ? `Send the plate to ${hostsState.info.target || hostsState.info.printer}` : '';
@@ -1614,7 +1621,7 @@ async function newProject() {
     listing = await call('project_new');
     if (listing.full) return;
   }
-  if (state.tab === 'device') state.tab = 'prepare';
+  if (!onPlater()) state.tab = 'prepare';
   state.project = null;
   await applyListing(listing);
 }
@@ -1643,7 +1650,7 @@ async function openProject(path = null) {
   // "Keep my printer when opening project files".
   if (!listing.already && !listing.preview_only) listing = { ...listing, ...await call('kept_printer', { project: listing.id }) };
   // A file opened is looked at: on Device, the window goes to it.
-  if (state.tab === 'device') state.tab = 'prepare';
+  if (!onPlater()) state.tab = 'prepare';
   state.project = null;
   await applyListing(listing);
   if (listing.preview_only) {
@@ -2007,7 +2014,7 @@ let staging = 0;
 async function showStage({ entering = false } = {}) {
   const turn = ++staging;
   const project = state.project;
-  if (!project || state.tab === 'device') return;
+  if (!project || !onPlater()) return;
   const mine = here();
   const preview = state.tab === 'preview';
   showPlates();
@@ -2725,7 +2732,7 @@ function draw() {
   }
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.clearRect(0, 0, width, height);
-  if (!state.project || state.tab === 'device') return;
+  if (!state.project || !onPlater()) return;
   const mine = here();
   const preview = state.tab === 'preview';
   const summary = preview ? mine.summary : null;
@@ -2848,7 +2855,7 @@ for (const end of ['pointerup', 'pointercancel']) {
 }
 new ResizeObserver(() => {
   if (stage3d.active) return;
-  const view = state.project && state.tab !== 'device' ? here().camera[state.tab] : undefined;
+  const view = state.project && onPlater() ? here().camera[state.tab] : undefined;
   if (view === null) fit(state.tab === 'preview' && here().summary ? 'part' : 'bed');
   else if (view && view.fitted) fit(view.fitted);
   else draw();
@@ -2991,8 +2998,8 @@ document.addEventListener('keydown', (event) => {
   // Cmd+Tab goes round the applications.
   if (event.ctrlKey && !event.altKey && key === 'Tab') {
     event.preventDefault();
-    const pages = ['prepare', 'preview', 'device'];
-    attempt(() => selectTab(pages[(pages.indexOf(state.tab) + (event.shiftKey ? 2 : 1)) % 3]));
+    const pages = ['prepare', 'preview', 'device', 'printers'];
+    attempt(() => selectTab(pages[(pages.indexOf(state.tab) + (event.shiftKey ? pages.length - 1 : 1)) % pages.length]));
     return;
   }
   // Slice plate.
@@ -3001,7 +3008,7 @@ document.addEventListener('keydown', (event) => {
     if (!$('slice').disabled) attempt(() => slice(false));
     return;
   }
-  if (typing || command || event.altKey || state.tab === 'device') return;
+  if (typing || command || event.altKey || !onPlater()) return;
   // Tab goes between Prepare and Preview while the plate has the keys
   // (it was clicked), as in the reference; anywhere else it moves on.
   if (key === 'Tab' && !event.shiftKey && (event.target === canvas || event.target === $('view3d'))) {
