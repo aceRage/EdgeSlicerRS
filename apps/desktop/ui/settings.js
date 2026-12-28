@@ -20,7 +20,7 @@
 // Loaded before app.js, whose `call`, `$`, `el`, `state`, `listbox`,
 // `say` and the rest are used once the page runs.
 
-// The "Advance" switch, one for every page as the reference's is.
+// The "Advanced" switch, one for every page as the reference's is.
 const settingsMode = { advanced: false };
 
 // The words over the "Speed" page (Tab.cpp `refresh_flow_variant_view`,
@@ -659,7 +659,7 @@ function buildSettingsPage(book, page) {
   return { node, groups };
 }
 
-// Whether an option is shown in the mode the "Advance" switch is in.
+// Whether an option is shown in the mode the "Advanced" switch is in.
 // Developer options are shown with it on in Preferences' "Develop mode"
 // (`user_mode` "develop", GUI_App.cpp `save_mode`).
 const inMode = (option) => option.mode === 'simple'

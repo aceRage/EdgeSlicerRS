@@ -181,7 +181,7 @@
               <button type="button" id="process-reset" class="icon tool" title="Click to reset all settings to the last saved preset." aria-label="Reset all process settings to the preset" hidden>
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5,8a4.5,4.5 0 1 0 1.4,-3.3M3.2,2.6v2.5h2.5"/></svg>
               </button>
-              <label class="switch" title="Shows the advanced settings with the simple ones">Advance <input type="checkbox" id="process-advanced" role="switch"></label>
+              <label class="switch" title="Shows the advanced settings with the simple ones">Advanced <input type="checkbox" id="process-advanced" role="switch"></label>
             </h2>
             <div class="fold-body">
               <!-- "Global" / "Objects": the project's settings, or those of what is selected (objsettings.js). -->
@@ -237,7 +237,7 @@
               <button type="button" id="preset-reset" class="icon tool" title="Click to reset all settings to the last saved preset." aria-label="Reset all of these settings to the preset" hidden>
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5,8a4.5,4.5 0 1 0 1.4,-3.3M3.2,2.6v2.5h2.5"/></svg>
               </button>
-              <label class="switch" title="Shows the advanced settings with the simple ones">Advance <input type="checkbox" id="preset-advanced" role="switch"></label>
+              <label class="switch" title="Shows the advanced settings with the simple ones">Advanced <input type="checkbox" id="preset-advanced" role="switch"></label>
             </header>
             <div id="preset-filaments" role="group" aria-label="Filaments" hidden></div>
             <div id="preset-tools" class="fold-body">
@@ -1130,7 +1130,7 @@
 <dialog id="about" aria-labelledby="about-title">
   <form method="dialog">
     <h2 id="about-title"></h2>
-    <p data-no-t>EdgeSlicerRS: a slicer for EdgeSlicer, written anew in Rust. It follows the C++ EdgeSlicer it is built beside, 2.4.9.14.</p>
+    <p data-no-t>EdgeSlicerRS: a slicer for EdgeSlicer, written anew in Rust. It follows the C++ EdgeSlicer it is built beside, 2.4.9.15.</p>
     <p data-no-t id="about-build" hidden></p>
     <p data-no-t class="quiet">Licence: AGPL-3.0.</p>
     <div class="row end"><button type="submit" value="ok" class="primary">OK</button></div>
@@ -1152,7 +1152,7 @@
 
 <!-- "Filament Selection", the guide's last page (resources/web/guide/22): setup.js. -->
 <dialog id="fs-dialog" class="setup-dialog" aria-labelledby="fs-title">
-  <h2 id="fs-title" data-no-t>Filament Selection</h2>
+  <h2 id="fs-title">Filament Selection</h2>
   <div class="fs-filters">
     <div class="fs-line" id="fs-printers"><span class="fs-name">Printer</span><div class="fs-values"></div></div>
     <div class="fs-line" id="fs-types"><span class="fs-name">Filament type</span><div class="fs-values"></div></div>
@@ -1176,8 +1176,8 @@
     <p data-no-t>At least one filament must be selected.</p>
     <p data-no-t>Do you want to use default filament ?</p>
     <div class="row end">
-      <button id="fs-yes" type="button" class="primary" data-no-t>yes</button>
-      <button id="fs-no" type="button" data-no-t>no</button>
+      <button id="fs-yes" type="button" class="primary">yes</button>
+      <button id="fs-no" type="button">no</button>
     </div>
   </div>
 </dialog>

@@ -403,11 +403,6 @@ pub struct PrintSettings {
     /// take is the way it is narrowest (`edge_tower::Tower::body`), in mm:
     /// the wait over it goes to and fro on that. None for the head to stand.
     pub tower_body: Option<f64>,
-    /// The minimum layer time a layer is paused to make up, in seconds
-    /// (`min_layer_time_pause`, `pause.rs`); 0 for none. And where the head
-    /// waits meanwhile.
-    pub min_layer_time_pause: f64,
-    pub pause_park: crate::pause::Park,
     /// Where the nozzle goes round on its way into the prime tower
     /// (`edge_tower::Tower::envelope`): min x, min y, max x, max y in mm.
     /// Set by the pipeline; none for no tower, Bambu Lab's tower, or a
@@ -1030,8 +1025,6 @@ impl Default for PrintSettings {
             tower_footprint: None,
             tower_mesh_bottom: None,
             tower_body: None,
-            min_layer_time_pause: 0.0,
-            pause_park: crate::pause::Park::Away,
             tower_envelope: None,
             tower_turned: None,
             final_purge: None,
@@ -1566,26 +1559,6 @@ impl PrintSettings {
             })
             .into_iter()
             .collect();
-        let pause_park = match settings.text("min_layer_time_pause_park") {
-            None | Some("away") => crate::pause::Park::Away,
-            Some("prime_tower") => crate::pause::Park::PrimeTower,
-            Some("custom") => crate::pause::Park::Custom([
-                settings
-                    .float("min_layer_time_pause_park_x")?
-                    .unwrap_or(0.0),
-                settings
-                    .float("min_layer_time_pause_park_y")?
-                    .unwrap_or(0.0),
-            ]),
-            Some(other) => {
-                return Err(ConfigError::BadValue {
-                    key: "min_layer_time_pause_park".into(),
-                    found: other.to_owned(),
-                    expected: "away, prime_tower or custom",
-                });
-            }
-        };
-
         // The bed temperature lives under a key named after the plate in use
         // (PrintConfig.hpp `get_bed_temp_key`, `get_bed_temp_1st_layer_key`).
         // The reference falls back to the High Temp Plate's keys for a plate
@@ -2116,8 +2089,6 @@ impl PrintSettings {
             tower_footprint: None,
             tower_mesh_bottom: None,
             tower_body: None,
-            min_layer_time_pause: settings.float("min_layer_time_pause")?.unwrap_or(0.0),
-            pause_park,
             tower_envelope: None,
             tower_turned: None,
             final_purge: None,

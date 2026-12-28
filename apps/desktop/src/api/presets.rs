@@ -1251,7 +1251,7 @@ impl Session {
             return Ok(json!({
                 "deleted": false,
                 "title": fill(&tr("%1% Preset"), &[&action]),
-                "ask": fill(&tr("Are you sure to %1% the selected preset?"), &[&action]),
+                "ask": tr("Are you sure to delete the selected preset?"),
             }));
         }
         let (vendor, machine) =
@@ -1432,7 +1432,7 @@ impl Session {
                     "Are you sure to delete the selected preset? \nIf the preset corresponds to a filament currently in use on your printer, please reset the filament information for that slot.",
                 )
             } else {
-                fill(&tr("Are you sure to %1% the selected preset?"), &[&action])
+                tr("Are you sure to delete the selected preset?")
             };
             let used = self.used_by(book, &name, args)?;
             if !used.is_empty() {

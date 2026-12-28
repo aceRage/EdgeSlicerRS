@@ -1340,6 +1340,8 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
                 "consistent_layer_time_start_layer",
                 "consistent_layer_time_max_speedup",
                 "consistent_layer_time_max_slowdown",
+                "consistent_layer_time_infill_lines_max",
+                "consistent_layer_time_infill_density_max",
                 "consistent_layer_time_wait",
                 "consistent_layer_time_wait_retract",
                 "consistent_layer_time_dip",
@@ -1413,13 +1415,6 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
         t.line("layer_time_speed_max_slowdown", slow_down);
         t.line("layer_time_speed_max_time_increase", slow_down);
         t.line("layer_time_speed_slowdown_scope", slow_down);
-    }
-
-    // The custom pause position only for Custom X/Y.
-    {
-        let custom_park = config.is("min_layer_time_pause_park", "custom");
-        t.line("min_layer_time_pause_park_x", custom_park);
-        t.line("min_layer_time_pause_park_y", custom_park);
     }
 
     // Flushing into objects is set object by object.

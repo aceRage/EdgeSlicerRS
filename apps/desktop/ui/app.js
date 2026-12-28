@@ -1975,8 +1975,8 @@ const spareColours = ['#ff7d38', '#4da3ff', '#3ddc5a', '#ffe64d', '#e06fd0', '#8
 const viewTypes = {
   'Line Type': { title: 'Line Type' },
   'Filament': { title: 'Filament' },
-  'Layer Height': { title: 'Layer Height (mm)', range: (summary) => summary.heights },
-  'Line Width': { title: 'Line Width (mm)', range: (summary) => summary.widths },
+  'Layer Height': { title: 'Layer height (mm)', range: (summary) => summary.heights },
+  'Line Width': { title: 'Line width (mm)', range: (summary) => summary.widths },
 };
 
 function rangeColour(value, range) {

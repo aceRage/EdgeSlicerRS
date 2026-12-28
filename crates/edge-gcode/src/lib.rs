@@ -511,7 +511,7 @@ pub struct Summary {
     pub timed: Option<TimeModel>,
     /// Layers slowed down to give them time to cool.
     pub slowed_layers: usize,
-    /// Layers paused to make up a minimum layer time (`pause.rs`).
+    /// Layers that end with a wait for the time they lack (`pause.rs`).
     pub paused_layers: usize,
     /// How the layers brought to one time came out
     /// (`consistent_layer_time`).
@@ -1426,7 +1426,7 @@ fn pass(
         spiral_layer: false,
         object_layer: None,
         current_run: None,
-        pause_target: 0.0,
+        wait_target: 0.0,
         photos,
     };
     let several = layers.iter().any(|layer| layer.filament > 0);
@@ -2659,7 +2659,7 @@ struct Writer<'a> {
     even: Option<even::Run>,
     factor: Option<f64>,
     reaches: Vec<Option<even::Reach>>,
-    /// Whether the pause laid out at the layer's end is the wait for that.
+    /// Whether the layer may end with a wait for that.
     evens_out: bool,
     /// Whether the layer ends with the tower that is there for the time its
     /// loops take.
@@ -2754,9 +2754,9 @@ struct Writer<'a> {
     /// The timelapse photos of a Bambu Lab printer of two nozzles
     /// (`timelapse`); none elsewhere.
     photos: Option<timelapse::Photos>,
-    /// The minimum layer time the layer being laid is paused to make up,
-    /// in seconds (`pause.rs`); 0 where it is not paused.
-    pause_target: f64,
+    /// The time the layer being laid may wait up to at its end, in seconds
+    /// (`pause.rs`); 0 where it does not wait.
+    wait_target: f64,
 }
 
 /// What the file says about the print outside its G-code.
@@ -5630,17 +5630,14 @@ impl<'a> Writer<'a> {
             self.lies_on(layer);
         }
 
-        // A layer that may still be too short once slowed ends with a
-        // pause laid out for it, kept or dropped once its time is known
-        // (GCode.cpp `process_layer`, `min_layer_time_pause`): not on the
-        // first layer or the last, nor in spiral vase mode; as long as the
-        // longest any region on the layer asks for.
         let last = match self.object_layer {
             Some((number, count)) => number + 1 == count,
             None => index + 1 == self.layer_count,
         };
-        // One brought to the time all the layers are to take waits for that
-        // instead, where it may (`even.rs`).
+        // A layer brought to the time all the layers are to take waits for
+        // what it still lacks at its end, where it may (`even.rs`): the
+        // wait is laid out with the layer, kept or dropped once its time is
+        // known. Not on the first layer or the last.
         let controlled = self.even.as_ref().filter(|even| even.controls(own));
         let target = controlled.map(|even| even.target(index));
         // The tower that is there for the time its loops take comes last
@@ -5655,18 +5652,10 @@ impl<'a> Writer<'a> {
             && (parts.iter()).all(|part| part.filament == self.state.tool);
         self.evens_out =
             own > 0 && !last && controlled.is_some_and(|even| even.asked.wait != even::Wait::Off);
-        self.pause_target = if own == 0 || last || s.spiral.is_some() {
-            0.0
-        } else if self.evens_out {
+        self.wait_target = if self.evens_out {
             target.unwrap_or(0.0).max(1.0)
         } else {
-            (parts.iter())
-                .map(|part| {
-                    (part.region.and_then(|at| self.regions.get(at)))
-                        .or_else(|| self.all.get(part.filament))
-                        .map_or(0.0, |own| own.min_layer_time_pause)
-                })
-                .fold(0.0, f64::max)
+            0.0
         };
 
         // Lay the layer out to see how long it takes; if that is too short
@@ -5736,7 +5725,7 @@ impl<'a> Writer<'a> {
                     .map(|s| s.fan_cooling_layer_time),
             )
             .chain((self.regions.iter().filter(own_slows)).map(|s| s.slow_down_layer_time))
-            .fold(self.pause_target, f64::max);
+            .fold(self.wait_target, f64::max);
         let longest = match self.even {
             // How long every layer takes is told in the end.
             Some(_) => f64::INFINITY,
@@ -5843,9 +5832,9 @@ impl<'a> Writer<'a> {
                 (None, Some(seconds)) => Some(pause::waited(text, false, seconds)),
                 (None, None) => None,
             };
-            pause::settle_by(&mut self.out, head, |_| waited.clone())
+            pause::settle(&mut self.out, head, waited.as_deref())
         } else {
-            self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds)
+            false
         };
         if paused {
             self.state.summary.paused_layers += 1;
@@ -6555,8 +6544,8 @@ impl<'a> Writer<'a> {
             self.flush_labels()?;
             self.travel(over, false, None)?;
         }
-        if self.pause_target > 0.0 {
-            self.pause_block()?;
+        if self.wait_target > 0.0 {
+            self.wait_block()?;
         }
         if over.is_some() {
             self.out.extend_from_slice(clock::ONLY_END);
@@ -6626,7 +6615,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The minimum layer time pause laid out at the layer's end, after its
+    /// The wait laid out at the layer's end, after its
     /// last line and before any picture taken there, between the markers
     /// [`pause::settle`] keeps or drops it by (GCode.cpp
     /// `min_layer_time_pause_block`, GCodeWriter.cpp `park_and_return`):
@@ -6635,37 +6624,18 @@ impl<'a> Writer<'a> {
     /// Nothing of it counts in the layer's time, and it leaves the writer
     /// as it found it. Not laid where the head is not known to be
     /// anywhere, or no free spot is found to park at.
-    fn pause_block(&mut self) -> io::Result<()> {
+    fn wait_block(&mut self) -> io::Result<()> {
         let s = self.settings;
         let (Some(at), Some(head_z)) = (self.state.position, self.state.height) else {
             return Ok(());
         };
-        let current = self.current_run.and_then(|run| {
-            let copy = self.all[0].plate.by_object.get(run)?.copy;
-            let hull = &self.copies().get(copy)?.hull;
-            (hull.iter().map(|p| [unscaled(p.x), unscaled(p.y)])).fold(
-                None,
-                |b: Option<[f64; 4]>, [x, y]| {
-                    Some(match b {
-                        None => [x, y, x, y],
-                        Some([a, b, c, d]) => [
-                            f64::min(a, x),
-                            f64::min(b, y),
-                            f64::max(c, x),
-                            f64::max(d, y),
-                        ],
-                    })
-                },
-            )
-        });
         let sites = self.sites();
         let from = [unscaled(at.x), unscaled(at.y)];
-        // A layer brought to one time waits over the prime tower where it
-        // may, else where the pause parks.
+        // Over the prime tower where it may, else away from the print.
         let even = self.even.as_ref().filter(|_| self.evens_out);
         let cools = even.is_some() && self.tower_last;
         let over_tower = even
-            .filter(|even| even.asked.wait == even::Wait::PrimeTower && current.is_none())
+            .filter(|even| even.asked.wait == even::Wait::PrimeTower)
             .and_then(|_| sites.over_tower());
         // Over the tower that is there for its loops the wait may be a slow
         // way to and fro, 1 mm inside the tower's body at most, whichever
@@ -6687,7 +6657,7 @@ impl<'a> Writer<'a> {
                 ],
                 ..way
             });
-        let park = over_tower.or_else(|| sites.park_point(s.pause_park, from, current));
+        let park = over_tower.or_else(|| sites.park_point(from));
         let Some(park) = park else {
             return Ok(());
         };
@@ -6768,7 +6738,7 @@ impl<'a> Writer<'a> {
         writeln!(
             self.out,
             "{:.3} {:.0}",
-            pause::target_as_read(self.pause_target),
+            pause::target_as_read(self.wait_target),
             self.state.feedrate.abs()
         )?;
         self.out.extend_from_slice(there.as_bytes());

@@ -319,7 +319,7 @@ fn a_preset_is_renamed_and_deleted_and_the_projects_follow() {
     assert_eq!(asked["title"], "Delete Preset");
     assert_eq!(
         asked["ask"],
-        "Are you sure you want to Delete the selected preset?\n\nUsed by:\n - The plate's process"
+        "Are you sure to delete the selected preset?\n\nUsed by:\n - The plate's process"
     );
     assert!(folder.join("Second.json").exists());
     let deleted = ask(

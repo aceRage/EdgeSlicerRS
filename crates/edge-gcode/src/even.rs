@@ -25,7 +25,7 @@ pub enum Wait {
     Off,
     /// Over the prime tower; away from the print where there is none.
     PrimeTower,
-    /// Where the minimum layer time pause parks.
+    /// Away from the print, at the bed's edge.
     Away,
 }
 

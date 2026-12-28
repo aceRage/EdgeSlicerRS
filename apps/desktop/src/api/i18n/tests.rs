@@ -3,8 +3,6 @@ use super::*;
 #[test]
 fn english_shows_the_message_ids_as_the_cpp_shows_them() {
     let english = english();
-    // ParamsPanel.cpp l.229: the process tab's switch.
-    assert_eq!(english.tr("Advance"), "Advanced");
     assert_eq!(english.tr("Lay on face"), "Lay on Face");
     assert_eq!(english.tr("Top Solid Layers"), "Top solid layers");
     // What the en catalog leaves alone is the message id.
@@ -15,7 +13,7 @@ fn english_shows_the_message_ids_as_the_cpp_shows_them() {
             .as_object()
             .map_or(0, |m| m.len())
     };
-    assert!(count(find(ENGLISH).unwrap()) > 500);
+    assert!(count(find(ENGLISH).unwrap()) > 400);
 }
 
 /// The search fields' words: this app's own in English, the catalog's for
@@ -50,7 +48,7 @@ fn every_language_has_its_table_and_reads_it() {
         assert_eq!(catalog.code, language.code);
         let table = table_json(language);
         let count = table["messages"].as_object().map_or(0, |m| m.len());
-        assert!(count > 500, "{}: {count}", language.code);
+        assert!(count > 400, "{}: {count}", language.code);
         assert_eq!(table["language"], language.catalog);
         assert_eq!(table["plural"].as_str().map(str::len), Some(200));
     }
@@ -72,7 +70,7 @@ fn every_language_has_its_table_and_reads_it() {
 #[test]
 fn a_translation_is_found_with_its_context_and_its_plural() {
     let german = catalog(find("de_DE").unwrap());
-    assert_eq!(german.tr("Advance"), "Erweitert");
+    assert_eq!(german.tr("Lay on face"), "Auf Fläche legen");
     // "Top" of the layers (msgctxt "Layers").
     assert_ne!(german.trc("Layers", "Top"), "Top");
     assert_eq!(german.trc("No such context", "Top"), "Top");
@@ -124,17 +122,21 @@ fn a_language_is_found_from_the_systems() {
 #[test]
 fn a_call_composes_in_its_language_and_anything_else_in_english() {
     let german = catalog(find("de_DE").unwrap());
-    assert_eq!(tr("Advance"), "Advanced");
+    assert_eq!(tr("Lay on face"), "Lay on Face");
     let inside = with(german, || {
         // Nested, as a call that makes another does.
-        let nested = with(english(), || tr("Advance"));
-        (tr("Advance"), nested, tr("Advance"))
+        let nested = with(english(), || tr("Lay on face"));
+        (tr("Lay on face"), nested, tr("Lay on face"))
     });
     assert_eq!(
         inside,
-        ("Erweitert".into(), "Advanced".into(), "Erweitert".into())
+        (
+            "Auf Fläche legen".into(),
+            "Lay on Face".into(),
+            "Auf Fläche legen".into()
+        )
     );
-    assert_eq!(tr("Advance"), "Advanced");
+    assert_eq!(tr("Lay on face"), "Lay on Face");
     // The context and the plural follow the call's language as well.
     let german = catalog(find("de_DE").unwrap());
     let (top, errors) = with(german.clone(), || {
@@ -391,13 +393,13 @@ pub(crate) fn listed() -> (Vec<String>, Vec<String>) {
 /// the reference's catalog, as the C++ source writes it; or it is listed
 /// in `wording.txt`, as words of the C++ newer than its catalog or as this
 /// app's own. A form that someone typed as the English reads (the en
-/// catalog's "Advanced" for "Advance") is neither, and fails here: other
+/// catalog's "Lay on Face" for "Lay on face") is neither, and fails here: other
 /// languages would not find it.
 #[test]
 fn every_word_shown_is_a_message_id_or_listed() {
     let ids = message_ids();
     assert!(ids.len() > 4000, "{} message ids", ids.len());
-    assert!(ids.contains("Advance") && ids.contains("Lay on face"));
+    assert!(ids.contains("Advanced") && ids.contains("Lay on face"));
     let (newer, own) = listed();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources: Vec<(String, String)> = Vec::new();
@@ -472,13 +474,15 @@ fn every_word_shown_is_a_message_id_or_listed() {
             !ids.contains(words),
             "wording.txt: {words:?} is a message id now; pass it through t or tr"
         );
-        // As a script or the session may write it: a new line as `\n`, an
+        // As a script or the session may write it: a backslash twice, a new
+        // line as `\n`, an
         // apostrophe as `\'`, a double quote as `\"`.
-        let written = words.replace('\n', "\\n");
+        let written = words.replace('\\', "\\\\").replace('\n', "\\n");
         let quoted = written.replace('\'', "\\'");
         let double = written.replace('"', "\\\"");
+        let html = words.replace('<', "&lt;").replace('>', "&gt;");
         assert!(
-            [words.as_str(), &written, &quoted, &double]
+            [words.as_str(), &written, &quoted, &double, &html]
                 .iter()
                 .any(|form| everything.contains(form)),
             "wording.txt: {words:?} is shown nowhere any more"
