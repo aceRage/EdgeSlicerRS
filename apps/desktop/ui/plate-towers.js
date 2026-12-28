@@ -14,6 +14,7 @@
   const SIDE = 0.82;
   const BRIM = 0.5;
   const EDGE = [1, 1, 1, 0.55];
+  const HELD = [1, 1, 1, 1];
   const BRIM_HIGH = 0.2;
 
   // What of a convex polygon lies where `side` is not negative; `side` runs
@@ -136,10 +137,11 @@
     draw(frame) {
       if (!this.list.length) return;
       const r = this.stage.renderer;
-      const matrix = M.multiply(frame.projection, frame.view);
+      const whole = M.multiply(frame.projection, frame.view);
       const colours = this.stage.scene.data ? this.stage.scene.data.colours : [];
       this.list.forEach((tower) => {
         const shapes = this.shapes(tower);
+        const matrix = this.shifted(whole, tower);
         const paint = (filament, bright) => [...GL.filamentColour(colours, filament).map((part) => part * bright), ALPHA];
         const all = () => {
           r.drawFlat(shapes.brim, matrix, paint(tower.filaments[0], BRIM));
@@ -155,9 +157,54 @@
         r.gl.colorMask(true, true, true, true);
         r.blend(true);
         all();
-        r.drawLines(shapes.edges, matrix, EDGE, 1.25);
+        r.drawLines(shapes.edges, matrix, tower.by ? HELD : EDGE, 1.25);
         r.blend(false);
       });
+    },
+
+    // Moved by as much as it is being dragged.
+    shifted: (matrix, { by }) => (by ? M.multiply(matrix, M.translation(by[0], by[1], 0)) : matrix),
+
+    // Every tower in the colour of its number, for what is under the pointer.
+    drawPicked(matrix, first) {
+      this.list.forEach((tower, index) => {
+        const { bands, brim } = this.shapes(tower);
+        const at = this.shifted(matrix, tower);
+        [brim, ...bands.flatMap((band) => [band.top, band.side])]
+          .forEach((mesh) => this.stage.renderer.drawFlat(mesh, at, GL.Renderer.pickColour(first + index)));
+      });
+    },
+
+    // Taken where the pointer meets it, so that it stays under the pointer:
+    // how high the line of sight enters the box round it.
+    grab(tower, x, y) {
+      const ray = this.stage.camera.ray(x, y);
+      const [low, high] = [Math.min, Math.max].map((most) => [0, 1].map((axis) => most(...tower.ground.map((at) => at[axis]))));
+      const near = [[...low, 0], [...high, tower.height]].reduce((ends, end) => ends.map((times, axis) => [...times, (end[axis] - ray.origin[axis]) / ray.direction[axis]]), [[], [], []])
+        .reduce((most, times) => (times.some(Number.isNaN) ? most : Math.max(most, Math.min(...times))), -Infinity);
+      const height = Math.min(Math.max(ray.origin[2] + ray.direction[2] * near, 0), tower.height);
+      return { kind: 'plateTower', tower, height, x, y };
+    },
+
+    drag(grab, x, y) {
+      const { camera } = this.stage;
+      const { tower } = grab;
+      if (!grab.from) grab.from = camera.onGround(grab.x, grab.y, grab.height);
+      const at = camera.onGround(x, y, grab.height);
+      if (!grab.from || !at || !tower.room) return;
+      const [low, high] = tower.room;
+      tower.by = tower.corner.map((from, axis) => Math.min(Math.max(from + at[axis] - grab.from[axis], low[axis]), high[axis]) - from);
+      this.stage.frame();
+    },
+
+    async drop({ tower }, done, commit) {
+      const { by } = tower;
+      // It is drawn where it was dropped until the session has said where it
+      // stands.
+      const moved = done && by && Math.hypot(...by) > 0.01;
+      if (moved && await commit({ op: 'plate_tower_move', plate: tower.plate, corner: tower.corner.map((from, axis) => from + by[axis]) })) return;
+      tower.by = null;
+      this.stage.frame();
     },
   };
   GL.plateTowers = towers;

@@ -827,25 +827,98 @@ pub fn relocate(
     if !tower.enabled {
         return Ok(None);
     }
-    let Some((w, depth, brim)) = footprint(settings, tower, ground)? else {
+    let Some(takes) = Takes::of(settings, tower, ground)? else {
         return Ok(None);
     };
-    // Nor may the nozzle leave the bed where it scrapes on its side.
-    let brim = brim.max(crate::type1::scrape_reach(settings)? as f32);
-    let size = Size {
-        width: f64::from(w),
-        depth: f64::from(depth),
-        brim: f64::from(brim),
-        turned: tower.turned,
-        cone: cone_of(tower, w, depth, ground.height),
-    };
-    let box_of = (tower.turned == 0.0 && size.cone == [0.0; 2]).then_some([w, depth, brim]);
-    let takes = Takes {
-        reach: size.bounds((0.0, 0.0)),
-        shape: size.outline((0.0, 0.0), 0.0).points,
-        box_of,
-    };
     place(settings, tower, ground.bed, skirt, &takes, obstacles)
+}
+
+/// Where the corner of a tower may be, so that [`relocate`] leaves it there:
+/// min x, min y, max x, max y in mm, the edge of a bed that is no box apart.
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub corner: [f64; 4],
+    reach: [f64; 4],
+    edge: Option<BedEdge>,
+    margin: f64,
+}
+
+/// A hair more than the bed's margin, for a place that is written rounded.
+const HAIR: f64 = 0.01;
+
+/// The [`Room`] a tower has, which one moved by hand is held in
+/// (Selection.cpp `translate`, the wipe tower); none for a plate without one.
+/// The reference takes the corner for the least the tower covers, so its brim
+/// could be put over the bed's left and front edge; here all of it stays on.
+pub fn room(
+    settings: &Settings,
+    tower: &TowerSettings,
+    ground: &Ground,
+    skirt: f64,
+) -> Result<Option<Room>, PlaceError> {
+    if !tower.enabled {
+        return Ok(None);
+    }
+    let Some(takes) = Takes::of(settings, tower, ground)? else {
+        return Ok(None);
+    };
+    let [left, front, right, back] = placement_box(settings, ground.bed)?;
+    let margin = f64::from(MARGIN) + HAIR;
+    let [x0, y0, x1, y1] = takes.reach;
+    let (x, y) = (left + margin - x0, front + margin - y0);
+    Ok(Some(Room {
+        corner: [
+            x,
+            y,
+            (right - margin - x1).max(x),
+            (back - margin - y1).max(y),
+        ],
+        reach: takes.reach,
+        edge: BedEdge::of(settings),
+        margin: margin + skirt,
+    }))
+}
+
+impl Room {
+    /// The place nearest `at` for the corner, to a thousandth of a mm.
+    pub fn hold(&self, at: [f64; 2]) -> [f64; 2] {
+        let mut held: [f64; 2] =
+            std::array::from_fn(|axis| at[axis].clamp(self.corner[axis], self.corner[axis + 2]));
+        if let Some(edge) = &self.edge {
+            let stands = std::array::from_fn(|side| self.reach[side] + held[side % 2]);
+            let by = edge.pull_in(stands, self.margin);
+            held = [held[0] + by[0], held[1] + by[1]];
+        }
+        held.map(|value| (value * 1e3).round() / 1e3)
+    }
+}
+
+impl Takes {
+    /// What a tower takes as it is reckoned before slicing.
+    fn of(
+        settings: &Settings,
+        tower: &TowerSettings,
+        ground: &Ground,
+    ) -> Result<Option<Self>, PlaceError> {
+        let Some((w, depth, brim)) = footprint(settings, tower, ground)? else {
+            return Ok(None);
+        };
+        // Nor may the nozzle leave the bed where it scrapes on its side.
+        let brim = brim.max(crate::type1::scrape_reach(settings)? as f32);
+        let size = Size {
+            width: f64::from(w),
+            depth: f64::from(depth),
+            brim: f64::from(brim),
+            turned: tower.turned,
+            cone: cone_of(tower, w, depth, ground.height),
+        };
+        let box_of = (tower.turned == 0.0 && size.cone == [0.0; 2]).then_some([w, depth, brim]);
+        Ok(Some(Self {
+            reach: size.bounds((0.0, 0.0)),
+            shape: size.outline((0.0, 0.0), 0.0).points,
+            box_of,
+        }))
+    }
 }
 
 /// The place for a tower that came out larger than it was estimated
@@ -1436,6 +1509,56 @@ mod tests {
     /// On a round bed the tower goes where the bed is, clear of the parts
     /// and with room for the skirt (the reference pulls it in last, onto
     /// whatever stands there).
+    /// Wherever a person lets go of a tower, [`relocate`] leaves it where it is
+    /// then held.
+    #[test]
+    fn a_tower_held_to_the_bed_is_not_moved_again() {
+        let round: Vec<String> = (0..72)
+            .map(|k| {
+                let turn = f64::from(k) * std::f64::consts::PI / 36.0;
+                let (x, y) = (128.0 + 100.0 * turn.cos(), 128.0 + 100.0 * turn.sin());
+                format!("\"{x:.4}x{y:.4}\"")
+            })
+            .collect();
+        for (area, skirt) in [(round.join(","), 6.0), (String::new(), 0.0)] {
+            for (turned, wall) in [("0", "rectangle"), ("30", "rib"), ("0", "cone")] {
+                let of = |at: [f64; 2]| {
+                    let area = match area.as_str() {
+                        "" => String::new(),
+                        area => format!(r#", "printable_area": [{area}]"#),
+                    };
+                    tower(&format!(
+                        r#"{{"enable_prime_tower": "1", "prime_tower_width": "35",
+                            "wipe_tower_x": ["{}"], "wipe_tower_y": ["{}"],
+                            "wipe_tower_rotation_angle": "{turned}", "wipe_tower_wall_type": "{wall}",
+                            "prime_volume": "45", "nozzle_diameter": ["0.4"],
+                            "filament_diameter": ["1.75", "1.75"], "prime_tower_brim_width": "3"
+                            {area}}}"#,
+                        at[0], at[1]
+                    ))
+                };
+                let bed = match area.is_empty() {
+                    true => ground(),
+                    false => Ground {
+                        bed: [28.0, 28.0, 228.0, 228.0],
+                        ..ground()
+                    },
+                };
+                for wished in [[-90.0, 40.0], [500.0, 500.0], [128.0, -7.0], [100.0, 110.0]] {
+                    let (settings, tower) = of(wished);
+                    let room = room(&settings, &tower, &bed, skirt).unwrap().unwrap();
+                    let held = room.hold(wished);
+                    let (settings, tower) = of(held);
+                    let moved = relocate(&settings, &tower, &bed, skirt, || Ok(Vec::new()));
+                    assert!(moved.unwrap().is_none(), "{wished:?} {held:?} {turned}");
+                    if wished == [100.0, 110.0] {
+                        assert_eq!(held, wished);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn on_a_round_bed_a_tower_is_moved_clear_of_the_edge_and_the_parts() {
         let corners: Vec<String> = (0..72)

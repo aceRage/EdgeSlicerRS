@@ -725,6 +725,9 @@ impl ModelPlate {
     }
 }
 
+/// The settings that say where each plate's prime tower is put.
+pub const TOWER_PLACE: [&str; 2] = ["wipe_tower_x", "wipe_tower_y"];
+
 /// What a plate's slice depends on: equal for two models exactly when the
 /// plate would slice alike in both.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -740,6 +743,8 @@ pub struct PlateStamp {
     copies: Vec<(u64, [u64; 12])>,
     /// A bare model, which slicing puts in the middle of the bed.
     lone: bool,
+    /// Where its prime tower was put.
+    tower: [u64; 2],
 }
 
 /// A part's paint, and with [`Model::set_airbrush`] the field it is of.
@@ -790,7 +795,8 @@ pub struct Model {
     /// is made.
     loose_custom_gcode: Option<CustomGcode>,
     /// Whether its filaments were changed here ([`Model::add_filament`]
-    /// and the rest), so that its settings are no longer its file's.
+    /// and the rest) or a prime tower was moved, so that its settings are no
+    /// longer its file's.
     filaments_edited: bool,
     /// For a model without settings of its own, what says what its
     /// filaments are once they were changed: their colours and what is
@@ -898,6 +904,54 @@ impl Model {
         } else {
             self.filament_lists = Some(Arc::new(settings));
         }
+    }
+
+    /// Where the prime towers of the plates are put (`wipe_tower_x`, `_y`),
+    /// at least `count` of them: a plate without a place of its own has the
+    /// first one's, as in the reference.
+    pub(crate) fn tower_places(&self, count: usize) -> [Vec<f64>; 2] {
+        TOWER_PLACE.map(|key| {
+            let read = |settings: &Settings| -> Option<Vec<f64>> {
+                (settings.texts(key)?.iter())
+                    .map(|text| text.trim().parse().ok())
+                    .collect()
+            };
+            let mut places = (self.underlying().and_then(|own| read(own)))
+                .or_else(|| read(edge_config::reference_defaults()))
+                .filter(|places| !places.is_empty())
+                .unwrap_or_else(|| vec![0.0]);
+            let first = places[0];
+            places.resize(places.len().max(count), first);
+            places
+        })
+    }
+
+    /// Writes where the prime towers of the plates are put.
+    pub(crate) fn put_towers(&mut self, places: [Vec<f64>; 2]) {
+        let mut own = self
+            .underlying()
+            .map(|own| (**own).clone())
+            .unwrap_or_default();
+        for (key, places) in TOWER_PLACE.into_iter().zip(places) {
+            let places = places.iter().map(|at| format!("{at}")).collect();
+            own.insert(key, edge_config::Value::Many(places));
+        }
+        self.set_underlying(own);
+        // Saved as they are now, not as the file has them.
+        self.filaments_edited = true;
+    }
+
+    /// Puts the corner of a plate's prime tower at `at` on the plate; the
+    /// other plates' stay where they are.
+    pub fn place_tower(&mut self, plate: u32, at: [f64; 2]) -> Result<(), Failure> {
+        let index = (self.plate_index(plate))
+            .ok_or_else(|| refused(format!("there is no plate {plate}")))?;
+        let mut places = self.tower_places(self.plates.len());
+        for (places, at) in places.iter_mut().zip(at) {
+            places[index] = at;
+        }
+        self.put_towers(places);
+        Ok(())
     }
 
     /// A bare model that nothing has been done to: it has no place on a
@@ -1022,10 +1076,15 @@ impl Model {
             copy.printable
                 .then(|| (object.shape.stamp, bits(&copy.world)))
         };
+        let tower = |index: usize| {
+            let places = self.tower_places(index + 1);
+            [places[0][index].to_bits(), places[1][index].to_bits()]
+        };
         match plate.and_then(|id| self.plate_index(id)) {
             Some(index) => {
                 let plate = &self.plates[index];
                 PlateStamp {
+                    tower: tower(index),
                     index,
                     first_layer_sequence: plate.first_layer_sequence.clone(),
                     own: load::plate_config(plate.kept.as_deref()),
@@ -1048,6 +1107,7 @@ impl Model {
                     .filter_map(entry)
                     .collect(),
                 lone: self.bare,
+                tower: tower(0),
                 ..PlateStamp::default()
             },
         }

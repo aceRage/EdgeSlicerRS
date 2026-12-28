@@ -7,6 +7,10 @@
 (function (GL) {
   const M = GL.math;
 
+  // What the plates' prime towers are numbered from where a pixel is asked
+  // what is under it; the plates themselves come at 0x800000.
+  const TOWERS = 0x700000;
+
   // GLCanvas3D.cpp DEFAULT_BG_LIGHT_COLOR, DEFAULT_BG_LIGHT_COLOR_DARK.
   const BACKGROUND = { light: [0.906, 0.906, 0.906], dark: [0.329, 0.329, 0.353] };
   // 3DBed.cpp DEFAULT_MODEL_COLOR, DEFAULT_MODEL_COLOR_DARK, GROUND_Z.
@@ -840,8 +844,9 @@
     }
 
     // What is under a pixel: { placing } for a copy of an object, { plate }
-    // for a plate's bed, or null.
-    pick(camera, frame, x, y, { plates }) {
+    // for a plate's bed, { tower } for a plate's prime tower where those are
+    // asked for, or null.
+    pick(camera, frame, x, y, { plates, towers = false }) {
       if (!this.data) return null;
       const r = this.renderer;
       const hit = r.pick(x, y, frame.projection, (projection) => {
@@ -852,8 +857,10 @@
           });
         }
         this.drawPicked(matrix);
+        if (towers) GL.plateTowers.drawPicked(matrix, TOWERS);
       });
       if (!hit) return null;
+      if (hit >= TOWERS && hit < 0x800000) return { tower: GL.plateTowers.list[hit - TOWERS] };
       if (hit >= 0x800000) return { plate: this.plates[hit - 0x800000] };
       return { placing: hit - 1 };
     }

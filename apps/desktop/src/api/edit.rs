@@ -291,8 +291,16 @@ pub(super) fn follow_bed(project: &mut Project, bed: [f64; 4]) {
 fn settle(project: &mut Project, before: Option<&File>) {
     // The model's settings (its filaments) are in every plate's slice.
     let settings_of = |file: Option<&File>| file.and_then(|file| file.model.settings().cloned());
+    // Where the prime towers stand is each plate's own, and in its stamp.
+    let but_towers = |settings: &edge_config::Settings| {
+        let mut kept = settings.clone();
+        for key in edge_engine::TOWER_PLACE {
+            kept.remove(key);
+        }
+        kept
+    };
     if !match (settings_of(before), settings_of(project.file.as_deref())) {
-        (Some(was), Some(now)) => Arc::ptr_eq(&was, &now),
+        (Some(was), Some(now)) => Arc::ptr_eq(&was, &now) || but_towers(&was) == but_towers(&now),
         (None, None) => true,
         _ => false,
     } {
@@ -2210,6 +2218,12 @@ impl Session {
                 name: name.unwrap_or_default().to_owned(),
                 note,
                 unchanged: name.is_none(),
+                ..Outcome::default()
+            }
+        } else if op == super::plate_towers::MOVE {
+            self.move_plate_tower(&mut model, args)?;
+            Outcome {
+                name: "Move Object".into(),
                 ..Outcome::default()
             }
         } else if op == "paste" {
