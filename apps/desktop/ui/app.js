@@ -1262,7 +1262,7 @@ function showButtons() {
   const ready = Boolean(project && onPlater && !busy && (action === 'all_sliced' ? allSliced : project.sliced && !failed));
   $('export').textContent = t(PRINT_ACTIONS[action] || 'Export G-code file');
   $('export').disabled = !ready;
-  $('export').title = sending && hostsState.info ? `Send the plate to ${hostsState.info.printer}` : '';
+  $('export').title = sending && hostsState.info ? `Send the plate to ${hostsState.info.target || hostsState.info.printer}` : '';
   $('export-more').disabled = !project || project.preview_only;
 }
 

@@ -1,7 +1,9 @@
 //! Where this app keeps a secret: a Bambu Lab printer's LAN access code,
 //! by the printer's serial (`ultranet::printers`), and the Bambu Lab
 //! account's session and access codes, under the id [`ACCOUNT_ID`]
-//! (ULTRANET_BRIDGE.md section 16.4).
+//! (ULTRANET_BRIDGE.md section 16.4); and a print host's API key, and the
+//! user and password its address was typed with, by the device
+//! (`hosts::kept::key_id`, `login_id`).
 //!
 //! One small interface, [`Secrets`] (get, set, delete by id), with three
 //! stores behind it:

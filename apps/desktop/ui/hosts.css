@@ -44,12 +44,30 @@ p.warn { margin: 0; color: var(--warn); }
 .queue-canceled td, .queue-canceling td { color: var(--text-3); }
 #queue-dialog .dialog-foot .grow { display: flex; gap: var(--space-2); }
 
+/* -- "Devices": the printers of a model -- */
+
+#devices-dialog { width: min(820px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: var(--space-4); display: none; flex-direction: column; gap: var(--space-3); }
+#devices-dialog[open] { display: flex; }
+#devices-dialog h2 { font-size: var(--size-title); }
+#devices-dialog > p { margin: 0; }
+#devices-table th:nth-child(3) { width: 132px; }
+#devices-table th:nth-child(4) { width: 112px; }
+#devices-dialog .dialog-foot .grow { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+#devices-result { white-space: pre-line; overflow-wrap: anywhere; }
+#devices-result.ok { color: var(--ok); }
+#send-printer-row { display: flex; align-items: center; gap: var(--space-2); }
+#send-printer-row[hidden] { display: none; }
+#send-printer-row > .lb { flex: 1; min-width: 0; }
+
 /* -- Device with a connection: a bar over the printer's page -- */
 
 #device:has(#device-view:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
 #device-bar { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); border-bottom: 1px solid var(--line-1); background: var(--surface-panel); }
 #device-bar[hidden] { display: none; }
 #device-bar .tabs { border-bottom: 0; flex: none; }
+label.device-pick { flex-direction: row; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-2); font-size: var(--size-label); }
+label.device-pick[hidden] { display: none; }
+.device-pick > .lb { width: 220px; min-width: 96px; }
 #device-address { flex: 0 1 auto; max-width: 30%; margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--size-label) var(--font-mono); color: var(--text-3); text-align: right; }
 #device-bar button.tool { color: var(--text-2); }
 #device-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }

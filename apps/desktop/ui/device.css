@@ -12,6 +12,8 @@
 .dv-card h3 { margin: 0; }
 .dv-wide { grid-column: 1 / -1; }
 #device-native.offline .dv-card { opacity: 0.75; }
+/* Nothing is known of the printer yet: its progress card says so alone. */
+#device-native.waiting .dv-card:not(:has(#dv-file)) { display: none; }
 #dv-message { margin: 0; white-space: pre-line; }
 #dv-message[hidden] { display: none; }
 #dv-left:empty, #dv-layer:empty { display: none; }

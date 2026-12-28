@@ -366,6 +366,8 @@
         <button type="button" role="tab" id="device-tab-update" aria-selected="false">Update</button>
         <button type="button" role="tab" id="device-tab-page" aria-selected="true" title="The printer's own page">Printer page</button>
       </div>
+      <!-- The printers of the model ("Devices"), where there are several. -->
+      <label id="device-pick" class="device-pick" hidden><span>Printer:</span><select id="device-choice"></select></label>
       <span id="device-status" hidden></span>
       <span id="device-address" class="quiet"></span>
       <button type="button" id="device-reload" class="icon tool" title="Reload the printer's page" aria-label="Reload the printer's page">
@@ -785,13 +787,37 @@
   <div id="pt-pop" class="popover" hidden></div>
 </dialog>
 
-<!-- "Physical Printer": the "Print Host upload" group of PhysicalPrinterDialog.cpp, for the printer preset of the project shown. -->
+<!-- "Devices": the printers of the project's printer model, by address (PrintHostDevicesDialog.cpp). -->
+<dialog id="devices-dialog" aria-labelledby="devices-title">
+  <h2 id="devices-title">Devices</h2>
+  <p id="devices-model" class="quiet"></p>
+  <div class="queue-scroll">
+    <table class="data-table" id="devices-table">
+      <thead><tr><th>Name</th><th>Hostname, IP or URL</th><th>Host Type</th><th>Status</th></tr></thead>
+      <tbody id="devices-body"></tbody>
+    </table>
+    <p id="devices-none" class="quiet"></p>
+  </div>
+  <p id="devices-result" role="status" hidden></p>
+  <div class="dialog-foot">
+    <div class="grow">
+      <button type="button" id="devices-add">Add</button>
+      <button type="button" id="devices-edit" disabled>Edit</button>
+      <button type="button" id="devices-remove" disabled>Remove</button>
+      <button type="button" id="devices-test" disabled>Test</button>
+    </div>
+    <button type="button" id="devices-close" class="primary">Close</button>
+  </div>
+</dialog>
+
+<!-- A device's connection: the "Print Host upload" group of PhysicalPrinterDialog.cpp, with a name (`PrintHostDeviceEditDialog`). -->
 <dialog id="host-dialog" class="host-dialog" aria-labelledby="host-title">
   <form method="dialog" id="host-form">
-    <h2 id="host-title">Physical Printer</h2>
+    <h2 id="host-title">Add a device</h2>
     <p id="host-printer" class="quiet"></p>
     <h3 class="caps">Print Host upload</h3>
     <div class="card">
+      <div class="card-row"><label for="host-name">Name</label><span class="host-field"><input id="host-name" type="text" autocomplete="off" spellcheck="false"></span></div>
       <div class="card-row"><label for="host-type" title="EdgeSlicer can upload G-code files to a printer host. This field must contain the kind of the host.">Host Type</label><select id="host-type"></select></div>
       <div class="card-row"><label for="host-address" title="EdgeSlicer can upload G-code files to a printer host. This field should contain the hostname, IP address or URL of the printer host instance. Print host behind HAProxy with basic auth enabled can be accessed by putting the user name and password into the URL in the following format: https://username:password@your-octopi-address/">Hostname, IP or URL</label><span class="host-field"><input id="host-address" type="text" autocomplete="off" spellcheck="false"><button type="button" id="host-test">Test</button></span></div>
       <div class="card-row"><label for="host-webui" title="Specify the URL of your device user interface if it's not same as print_host.">Device UI</label><span class="host-field"><input id="host-webui" type="text" autocomplete="off" spellcheck="false"></span></div>
@@ -802,7 +828,7 @@
     <p id="host-note" class="quiet"></p>
     <p id="host-result" role="status" hidden></p>
     <div class="dialog-foot">
-      <div class="grow"><button type="button" id="host-forget" class="link" hidden>Use the preset's connection</button></div>
+      <div class="grow"></div>
       <button type="submit" value="ok" class="primary">OK</button>
       <button type="submit" value="cancel" formnovalidate>Cancel</button>
     </div>
@@ -813,6 +839,7 @@
 <dialog id="send-dialog" class="host-dialog" aria-labelledby="send-title">
   <form method="dialog" id="send-form">
     <h2 id="send-title">Send G-code to printer host</h2>
+    <div id="send-printer-row" hidden><label for="send-printer">Printer:</label><select id="send-printer"></select></div>
     <label for="send-name">Upload to Printer Host with the following filename:</label>
     <input id="send-name" type="text" autocomplete="off" spellcheck="false">
     <p class="quiet">Please do not include the special characters #, *, ;, \, /, :, ", &lt;, &gt;, or | in filenames.</p>
