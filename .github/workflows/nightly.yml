@@ -59,7 +59,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       reference: ${{ steps.plan.outputs.reference }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Decide
         id: plan
         env:
@@ -111,8 +111,11 @@ jobs:
     steps:
       - &unchanged
         name: Files as they are in the repository
-        run: git config --global core.autocrlf false && git config --global core.longpaths true
-      - uses: actions/checkout@v5
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
       - &reference
         name: The reference's source and resources
         env:
@@ -122,7 +125,7 @@ jobs:
           cd reference/EdgeSlicer
           git init -q .
           git remote add origin https://github.com/aceRage/EdgeSlicer.git
-          git sparse-checkout set resources src tests
+          git sparse-checkout set resources src tests localization
           git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
           git checkout -q FETCH_HEAD
           ls resources | wc -l
@@ -142,7 +145,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - *unchanged
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - *reference
       - name: Build and pack
         env:
@@ -151,7 +154,7 @@ jobs:
         run: python3 tools/package.py --version "$VERSION" --build "$ABOUT" --out dist
       - name: Start it and slice
         run: python3 tools/check_package.py dist/EdgeSlicerRS_*.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.system }}
           path: dist/*.zip
@@ -166,7 +169,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: package-*
           path: dist

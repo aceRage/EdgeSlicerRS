@@ -88,12 +88,15 @@ class Page:
                 time.sleep(0.2)
         self.token = re.search(r'name="edge-token" content="([0-9a-f]+)"', page).group(1)
 
-    def ask(self, name, **args):
+    def bytes(self, name, folder="bytes", **args):
         request = urllib.request.Request(
-            f"{self.at}/api/{name}", data=json.dumps(args).encode("utf-8"),
+            f"{self.at}/{folder}/{name}", data=json.dumps(args).encode("utf-8"),
             headers={"Content-Type": "application/json", "X-Edge-Token": self.token},
         )
-        answer = json.loads(urllib.request.urlopen(request, timeout=300).read().decode("utf-8"))
+        return urllib.request.urlopen(request, timeout=300).read()
+
+    def ask(self, name, **args):
+        answer = json.loads(self.bytes(name, "api", **args).decode("utf-8"))
         if "error" in answer:
             sys.exit(f"{name}: {answer['error']}")
         return answer["ok"]
@@ -108,6 +111,12 @@ def check(page, resources, work):
     print(f"{len(library['vendors'])} vendors, catalogue of {len(json.dumps(models))} bytes")
     if len(library["vendors"]) < 50:
         sys.exit("vendors are missing")
+    # What is read beside the profiles only once it is asked for.
+    templates = page.ask(
+        "create_printer_presets", vendor="BBL", model="Bambu Lab P1S @ 0.4 nozzle", template=True
+    )
+    texture = min((resources / "textures/displacement").glob("*.png")).stem
+    print(f"{len(templates['filaments'])} filament templates, a texture of {len(page.bytes('texture_image', library=texture))} bytes")
     model = resources / "calib/pressure_advance/tower_with_seam.stl"
     for vendor, machine, filament in PRINTERS:
         project = page.ask("project_open", path=str(model))["id"]

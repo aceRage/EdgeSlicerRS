@@ -6,7 +6,7 @@
 On a Mac: EdgeSlicerRS_Mac_arm64_<version>.zip with the app bundle
 (tools/make_app.sh). On Windows: EdgeSlicerRS_Windows_x64_<version>.zip with
 the program and its folder. Both hold the reference's resources the app reads
-(profiles, fonts, calibration models, HMS texts), its licence and those of the
+(profiles, fonts, calibration models, textures, HMS texts), its licence and those of the
 crates in it. Nothing is signed. The UltraNet bridge is never put in.
 Standard library only.
 """
@@ -25,8 +25,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DESKTOP = ROOT / "apps" / "desktop"
 REFERENCE = ROOT / "reference" / "EdgeSlicer"
-# What apps/desktop reads beside the profiles (`resources_dir`).
-RESOURCES = ["profiles", "fonts", "calib", "hms", "printers", "shapes"]
+# What apps/desktop reads beside the profiles when it runs. A folder it comes
+# to read has to be named here too.
+RESOURCES = [
+    "profiles", "profiles_template", "fonts", "calib", "hms", "printers", "shapes", "textures/displacement",
+]
 NAME = "EdgeSlicerRS"
 
 
