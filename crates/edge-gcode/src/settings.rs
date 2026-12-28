@@ -391,6 +391,11 @@ pub struct PrintSettings {
     /// How tall a print the printer takes (`printable_height`); 0 for no
     /// limit.
     pub printable_height: f64,
+    /// How far the head reaches round the nozzle, which a copy printed
+    /// before is kept clear of object by object
+    /// (`extruder_clearance_radius`; on a Bambu Lab printer
+    /// `extruder_clearance_max_radius`).
+    pub head_clearance: f64,
     /// The ground the prime tower takes, brim included
     /// (`edge_tower::Tower::footprint`): min x, min y, max x, max y in mm.
     /// Set by the pipeline; none for no tower.
@@ -1022,6 +1027,7 @@ impl Default for PrintSettings {
             bed_outline: Vec::new(),
             bed_exclusions: Vec::new(),
             printable_height: 0.0,
+            head_clearance: 0.0,
             tower_footprint: None,
             tower_mesh_bottom: None,
             tower_body: None,
@@ -1642,11 +1648,9 @@ impl PrintSettings {
             None => None,
         };
         // ConsistentLayerTime.cpp `consistent_layer_time_effective_target`:
-        // off in spiral vase mode and object by object.
-        let even = if flag("consistent_layer_time", false)?
-            && !flag("spiral_mode", false)?
-            && settings.text("print_sequence") != Some("by object")
-        {
+        // off in spiral vase mode. Object by object, as with more filaments
+        // than one, short layers only wait (`even::Waits`).
+        let even = if flag("consistent_layer_time", false)? && !flag("spiral_mode", false)? {
             let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
                 Ok(match settings.float_or_percent(key)? {
                     Some(FloatOrPercent::Percent(value) | FloatOrPercent::Value(value)) => {
@@ -1659,6 +1663,7 @@ impl PrintSettings {
                 Ok(settings.float(key)?.unwrap_or(default))
             };
             Some(ConsistentLayerTime {
+                by_object: settings.text("print_sequence") == Some("by object"),
                 target: settings
                     .float("consistent_layer_time_target")?
                     .filter(|target| *target > 0.0),
@@ -2086,6 +2091,18 @@ impl PrintSettings {
             bed_outline,
             bed_exclusions,
             printable_height: settings.float("printable_height")?.unwrap_or(0.0),
+            head_clearance: {
+                // PrintConfig.cpp `sequential_clearance_radius`.
+                let bambu = (settings.text("printer_model"))
+                    .is_some_and(|model| model.starts_with("Bambu Lab"));
+                let widest = settings
+                    .float("extruder_clearance_max_radius")?
+                    .filter(|radius| bambu && *radius > 0.0);
+                match widest {
+                    Some(radius) => radius,
+                    None => settings.float("extruder_clearance_radius")?.unwrap_or(0.0),
+                }
+            },
             tower_footprint: None,
             tower_mesh_bottom: None,
             tower_body: None,

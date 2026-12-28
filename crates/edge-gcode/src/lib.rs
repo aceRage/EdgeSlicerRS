@@ -1337,6 +1337,7 @@ fn pass(
         factor: None,
         reaches: Vec::new(),
         evens_out: false,
+        paused: false,
         tower_last: false,
         loop_rate: None,
         wall_speeds: Vec::new(),
@@ -1427,6 +1428,7 @@ fn pass(
         object_layer: None,
         current_run: None,
         wait_target: 0.0,
+        waits: even::Waits::of(layers, settings),
         photos,
     };
     let several = layers.iter().any(|layer| layer.filament > 0);
@@ -1696,7 +1698,10 @@ fn pass(
         let mut layer = Some(LaidLayer {
             index,
             own: writer.number(writer.object_layer.map_or(index, |(number, _)| number)),
-            slowed: !writer.slowdowns.is_empty() || !writer.held_walls.is_empty(),
+            // One that waited is as long as it should be too.
+            slowed: !writer.slowdowns.is_empty()
+                || !writer.held_walls.is_empty()
+                || (writer.waits.is_some() && writer.paused),
             joins: !parts.iter().any(|part| part.has_object()) && !writer.of_a_raft(&parts),
         });
         // Extrusion rate smoothing holds each layer until it has seen the
@@ -2661,6 +2666,8 @@ struct Writer<'a> {
     reaches: Vec<Option<even::Reach>>,
     /// Whether the layer may end with a wait for that.
     evens_out: bool,
+    /// Whether the layer just written ends with a wait.
+    paused: bool,
     /// Whether the layer ends with the tower that is there for the time its
     /// loops take.
     tower_last: bool,
@@ -2757,6 +2764,9 @@ struct Writer<'a> {
     /// The time the layer being laid may wait up to at its end, in seconds
     /// (`pause.rs`); 0 where it does not wait.
     wait_target: f64,
+    /// What short layers wait for where the layers are not brought to one
+    /// time.
+    waits: Option<even::Waits>,
 }
 
 /// What the file says about the print outside its G-code.
@@ -5652,10 +5662,15 @@ impl<'a> Writer<'a> {
             && (parts.iter()).all(|part| part.filament == self.state.tool);
         self.evens_out =
             own > 0 && !last && controlled.is_some_and(|even| even.asked.wait != even::Wait::Off);
-        self.wait_target = if self.evens_out {
-            target.unwrap_or(0.0).max(1.0)
-        } else {
-            0.0
+        // Where the layers are not brought to one time a short one of an
+        // object only waits.
+        let short = (self.waits)
+            .filter(|waits| own > 0 && !last && waits.holds(own))
+            .filter(|_| parts.iter().any(|part| part.has_object()));
+        self.wait_target = match short {
+            Some(waits) => waits.target,
+            None if self.evens_out => target.unwrap_or(0.0).max(1.0),
+            None => 0.0,
         };
 
         // Lay the layer out to see how long it takes; if that is too short
@@ -5833,9 +5848,14 @@ impl<'a> Writer<'a> {
                 (None, None) => None,
             };
             pause::settle(&mut self.out, head, waited.as_deref())
+        } else if let Some(waits) = short {
+            let target = pause::target_as_read(waits.target);
+            let waited = waits.missing(target, asked.longest_layer_time(), seconds);
+            pause::settle(&mut self.out, head, waited.map(pause::wait).as_deref())
         } else {
             false
         };
+        self.paused = paused;
         if paused {
             self.state.summary.paused_layers += 1;
         }
@@ -6610,7 +6630,8 @@ impl<'a> Writer<'a> {
             bed: s.bed,
             bed_outline: s.bed_outline.clone(),
             objects: s.plate.objects.clone(),
-            tower: s.tower_footprint,
+            // A copy's own is no taller than the copy is by then.
+            tower: s.tower_footprint.filter(|_| !s.plate.own_towers),
             exclusions: s.bed_exclusions.clone(),
         }
     }
@@ -6633,9 +6654,11 @@ impl<'a> Writer<'a> {
         let from = [unscaled(at.x), unscaled(at.y)];
         // Over the prime tower where it may, else away from the print.
         let even = self.even.as_ref().filter(|_| self.evens_out);
+        let asked = even.map(|even| even.asked);
+        let asked = asked.or(self.waits.map(|waits| waits.asked));
         let cools = even.is_some() && self.tower_last;
-        let over_tower = even
-            .filter(|even| even.asked.wait == even::Wait::PrimeTower)
+        let over_tower = asked
+            .filter(|asked| asked.wait == even::Wait::PrimeTower && !asked.by_object)
             .and_then(|_| sites.over_tower());
         // Over the tower that is there for its loops the wait may be a slow
         // way to and fro, 1 mm inside the tower's body at most, whichever
@@ -6657,13 +6680,28 @@ impl<'a> Writer<'a> {
                 ],
                 ..way
             });
-        let park = over_tower.or_else(|| sites.park_point(from));
+        // Object by object beside the copy being printed, clear of those that
+        // stand there already.
+        let park = match (asked.filter(|asked| asked.by_object)).and(self.current_run) {
+            Some(run) => {
+                let runs = &s.plate.by_object;
+                let towers = (runs.iter().enumerate())
+                    .filter(|(at, _)| *at != run)
+                    .filter_map(|(_, run)| run.tower.as_ref()?.ground())
+                    .collect::<Vec<_>>();
+                sites.beside(runs[run].copy, &towers, s.head_clearance, from)
+            }
+            None if asked.is_some_and(|asked| asked.by_object) => {
+                sites.beside(0, &[], s.head_clearance, from)
+            }
+            None => over_tower.or_else(|| sites.park_point(from)),
+        };
         let Some(park) = park else {
             return Ok(());
         };
         // Pulled back further there, and given back there before the way
         // back (GCodeWriter.cpp `park_and_return`, `extra_retract`).
-        let further = (even.map(|even| even.asked.wait_retract))
+        let further = (asked.map(|asked| asked.wait_retract))
             .filter(|length| *length > 1e-4 && s.firmware_retraction.is_none());
         let nominal = self.state.z;
         let clearance = s.z_hop.max(1.0);

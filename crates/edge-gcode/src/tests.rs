@@ -10673,6 +10673,7 @@ fn said_of(text: &str, key: &str) -> Vec<f64> {
 
 fn one_time(target: Option<f64>, wait: Wait) -> ConsistentLayerTime {
     ConsistentLayerTime {
+        by_object: false,
         target,
         tolerance: 0.4,
         start_layer: 2,
@@ -10842,6 +10843,45 @@ fn the_one_time_is_worked_out_where_none_is_set() {
         in_filaments(&[&[0, 1], &[1, 0]], &tools).0
     };
     assert_eq!(two(one_time(None, Wait::Away).into()), two(None));
+}
+
+/// With more filaments than one the layers are laid as without it, and a
+/// short one waits for what it lacks (`consistent_layer_time_wait_only`);
+/// not the first or the last, nor one before the first retimed.
+#[test]
+fn with_two_filaments_short_layers_only_wait() {
+    let print = |even: Option<ConsistentLayerTime>| {
+        let mut tools = two_tools(None).map(|tool| PrintSettings { even, ..tool });
+        for tool in &mut tools {
+            tool.bed = Some([0.0, 0.0, 200.0, 200.0]);
+            tool.plate.objects = vec![[90.0, 90.0, 110.0, 110.0]];
+        }
+        in_filaments(&[&[0, 1], &[1, 0], &[0, 1], &[1, 0]], &tools).0
+    };
+    let waits = |text: &str| -> Vec<usize> {
+        (layers_of(text).iter())
+            .map(|layer| layer.matches(";CONSISTENT_LAYER_TIME_WAIT ").count())
+            .collect()
+    };
+    let plain = print(None);
+    let text = print(one_time(Some(500.0), Wait::Away).into());
+    assert_eq!(waits(&text), [0, 1, 1, 0]);
+    let late = ConsistentLayerTime {
+        start_layer: 3,
+        ..one_time(Some(500.0), Wait::Away)
+    };
+    assert_eq!(waits(&print(Some(late))), [0, 0, 1, 0]);
+    // Turned off, or with nothing to wait for, it is as without.
+    assert_eq!(print(one_time(Some(500.0), Wait::Off).into()), plain);
+    // Every line but the waits' is there as without it.
+    let speeds = |text: &str| {
+        (text.lines())
+            .filter(|line| line.starts_with("G1 X") && line.contains(" E"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(speeds(&text), speeds(&plain));
+    assert!(!text.contains("; CONSISTENT_LAYER_TIME t_raw"));
 }
 
 /// The printer goes on at the speed its template last named, whatever the
