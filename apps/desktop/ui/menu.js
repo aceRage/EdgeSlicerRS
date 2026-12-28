@@ -783,9 +783,12 @@ const Menu = (() => {
   }
 
   // "About EdgeSlicerRS".
-  function showAbout() {
+  async function showAbout() {
     const item = find('app.about') || find('help.about');
     $('about-title').textContent = item ? item.label : 'EdgeSlicerRS';
+    const { build } = await call('startup');
+    $('about-build').hidden = !build;
+    $('about-build').textContent = build ? `Build: ${build}` : '';
     $('about').showModal();
   }
 

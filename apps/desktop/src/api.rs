@@ -478,8 +478,6 @@ fn shown(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The profiles this build was made beside, when they are still there:
-/// the reference's, in the repository.
 /// The system's language from the environment, for when the page gives
 /// none: `LC_ALL`, `LC_MESSAGES`, then `LANG`, as the C library reads them.
 fn system_language() -> Option<String> {
@@ -489,10 +487,34 @@ fn system_language() -> Option<String> {
         .find(|value| !value.is_empty() && value != "C" && value != "POSIX")
 }
 
+/// The profiles that came with the app (`tools/package.py`): in a Mac
+/// bundle's `Resources`, else beside the program. The other resources
+/// (fonts, calibration models, HMS texts) are found from them.
+fn profiles_packed(program: &Path) -> Option<PathBuf> {
+    let beside = program.parent()?;
+    [
+        beside.join("../Resources/resources/profiles"),
+        beside.join("resources/profiles"),
+    ]
+    .into_iter()
+    .find(|dir| dir.is_dir())
+}
+
+/// The profiles that came with the app, else those this build was made
+/// beside, when they are still there: the reference's, in the repository.
 fn profiles_beside() -> Option<PathBuf> {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
-    dir.is_dir().then(|| dir.canonicalize().unwrap_or(dir))
+    let packed = std::env::current_exe()
+        .ok()
+        .and_then(|program| profiles_packed(&program));
+    let dir = packed.unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles")
+    });
+    // Windows would answer with a `\\?\` path, which its shell does not open.
+    match dir.is_dir() {
+        true if cfg!(windows) => Some(std::path::absolute(&dir).unwrap_or(dir)),
+        true => Some(dir.canonicalize().unwrap_or(dir)),
+        false => None,
+    }
 }
 
 /// Two spellings of one file are one project: separators and, on Windows,
@@ -1422,7 +1444,10 @@ impl Session {
         }
         match name {
             "crossing" => Ok(self.crossing(args).unwrap_or_default()),
-            "startup" => Ok(json!({ "model": self.startup.as_deref().map(shown) })),
+            // `build`: which nightly this is, in a packaged one (tools/package.py).
+            "startup" => Ok(
+                json!({ "model": self.startup.as_deref().map(shown), "build": option_env!("EDGE_BUILD") }),
+            ),
             "language" => self.language(args),
             "language_set" => self.language_set(args),
             "layout" => Ok(self.layout()),
@@ -3046,6 +3071,33 @@ mod tests {
     const THREE_PLATES: &str = "tests/mcbrim_test.3mf";
     const BARE: &str = "resources/handy_models/OrcaToleranceTest.stl";
     const MACHINE: &str = "Snapmaker U1 (0.4 nozzle)";
+
+    /// A packaged app reads what came with it, wherever it is put.
+    #[test]
+    fn a_packaged_app_has_its_profiles_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mac = dir.path().join("EdgeSlicerRS.app/Contents");
+        let windows = dir.path().join("EdgeSlicerRS");
+        for (program, profiles) in [
+            (
+                mac.join("MacOS/edge-desktop"),
+                mac.join("Resources/resources/profiles"),
+            ),
+            (
+                windows.join("EdgeSlicerRS.exe"),
+                windows.join("resources/profiles"),
+            ),
+        ] {
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            assert_eq!(profiles_packed(&program), None);
+            std::fs::create_dir_all(&profiles).unwrap();
+            let found = profiles_packed(&program).unwrap();
+            assert_eq!(
+                found.canonicalize().unwrap(),
+                profiles.canonicalize().unwrap()
+            );
+        }
+    }
 
     fn reference(path: &str) -> String {
         Path::new(env!("CARGO_MANIFEST_DIR"))

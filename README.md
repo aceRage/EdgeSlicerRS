@@ -115,6 +115,15 @@ a double click or `open target/EdgeSlicerRS.app`. The bundle finds the
 profiles in `reference/EdgeSlicer` of the source tree it was built from, so
 it works while that tree stays where it is; build it again after pulling.
 
+`tools/package.py --version <name>` packs the app with the resources it
+reads (profiles, fonts, calibration models, HMS texts), so that it runs
+anywhere: a zip with the bundle on a Mac, with the program and its folder on
+Windows. `tools/check_package.py <zip>` starts one from a new folder, slices
+with it and opens its window. `.github/workflows/nightly.yml` does both each
+night `main` has changed, after the tests on both systems, and replaces the
+files of the `nightly` pre-release. Those are not signed, and hold no
+UltraNet bridge.
+
 A first pass at the C++ application's main window, not yet the
 application: `apps/desktop/UI_PARITY.md` lists, for each of its tabs and
 for the project strip, what the C++ offers, what is here, and what is
@@ -248,8 +257,8 @@ layouts).
 
 It has no editing or saving of presets (a setting changed is the open
 project's) and no installer. The
-vendor profiles are found in `reference/EdgeSlicer` beside the source, or
-wherever `EDGE_PROFILES` points; the folder can be changed in the window,
+vendor profiles are those packed with the app, else found in
+`reference/EdgeSlicer` beside the source, or wherever `EDGE_PROFILES` points; the folder can be changed in the window,
 and is then kept.
 
 What the app keeps between runs is in a file of its own, `settings.json`:
