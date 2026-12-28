@@ -420,3 +420,51 @@ fn a_report_that_names_no_nozzle_changes_nothing() {
     );
     assert_eq!(probe.ask("project", json!({}))["choices"], before);
 }
+
+#[test]
+fn mixes_and_objects_filaments_stay_valid() {
+    let four = one_ams(json!([
+        slot("0", "GFA00", "PLA", "FF0000FF"),
+        slot("1", "GFA00", "PLA", "00FF00FF"),
+        slot("2", "GFA00", "PLA", "0000FFFF"),
+        slot("3", "GFA00", "PLA", "FFFFFFFF"),
+    ]));
+    let (mock, probe) = with("C12", four);
+    probe.sliced_for(P1S, PLA);
+    take(&probe, &look(&probe), true);
+    let mix = json!({ "op": "mix_add", "way": "ratio", "a": 1, "b": 2, "mix": 25 });
+    probe.ask("filament_edit", mix);
+    let mixes = |project: &Value| project["mixed"].as_array().unwrap().len();
+    // Two are left: the mix of those two stays, and nothing prints in a
+    // filament that is no more.
+    push(
+        &mock,
+        &probe,
+        one_ams(json!([
+            slot("0", "GFA00", "PLA", "102030FF"),
+            slot("1", "GFA00", "PLA", "405060FF"),
+        ])),
+    );
+    let answer = look(&probe);
+    assert_eq!(answer["mixes"], true);
+    let project = take(&probe, &answer, true);
+    // The mixed one is listed after the two.
+    assert_eq!(project["colours"][1], "#405060");
+    assert_eq!(project["colours"].as_array().unwrap().len(), 3);
+    assert_eq!(project["choices"]["filaments"].as_array().unwrap().len(), 2);
+    assert_eq!(mixes(&project), 1, "{project}");
+    for used in project["used"].as_array().unwrap() {
+        assert!(used.as_u64().unwrap() <= 3, "{project}");
+    }
+    // One is left: the mix goes with its second filament.
+    push(
+        &mock,
+        &probe,
+        one_ams(json!([slot("0", "GFA00", "PLA", "102030FF")])),
+    );
+    let project = take(&probe, &look(&probe), true);
+    assert_eq!(project["colours"], json!(["#102030"]));
+    assert_eq!(mixes(&project), 0, "{project}");
+    probe.ask("undo", json!({}));
+    assert_eq!(mixes(&probe.ask("project", json!({}))), 1);
+}
