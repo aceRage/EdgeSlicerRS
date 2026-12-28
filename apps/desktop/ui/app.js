@@ -2611,10 +2611,10 @@ stage3d.init({
   filamentColour: (summary, filament) => filamentColour(summary, filament),
 });
 
-// What is set over the printer that its nozzles go by.
-const nozzlesOver = (choices) => Object.entries(choices.printer_over || {}).filter(([name]) => /^(extruders_count|single_extruder_multi_material|nozzle_diameter)(#|$)/.test(name));
+// What is set over the printer that its nozzles, or its bed as drawn, go by.
+const printerOver = (choices) => Object.entries(choices.printer_over || {}).filter(([name]) => /^(extruders_count|single_extruder_multi_material|nozzle_diameter|bed_exclude_area)(#|$)/.test(name));
 // What the sidebar lists of a project: it is shown anew when this changes.
-const sidebarOf = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments, shown.choices.machine, shown.choices.nozzle_processes, shown.choices.nozzle_set, nozzlesOver(shown.choices)]) : '');
+const sidebarOf = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments, shown.choices.machine, shown.choices.nozzle_processes, shown.choices.nozzle_set, printerOver(shown.choices)]) : '');
 
 // The tools that change what stands on the plates (scene-edit.js) and
 // the object list (objects.js). An edit answers with the project as it

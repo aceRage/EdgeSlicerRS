@@ -2421,14 +2421,20 @@ impl Session {
         choices: &Choices,
         file: Option<&File>,
     ) -> Result<Option<(&'static str, Arc<Settings>)>, String> {
-        // How high it prints may be set over its preset.
-        let over = |settings: Arc<Settings>| match choices.printer_over.get("printable_height") {
-            Some(height) => {
-                let mut settings = (*settings).clone();
-                settings.insert("printable_height", edge_config::Value::One(height.clone()));
-                Arc::new(settings)
+        // How high it prints and what it keeps clear may be set over its
+        // preset.
+        let over = |settings: Arc<Settings>| {
+            let set: Vec<_> = (["printable_height", "bed_exclude_area"].into_iter())
+                .filter_map(|key| Some((key, choices.printer_over.get(key)?)))
+                .collect();
+            if set.is_empty() {
+                return settings;
             }
-            None => settings,
+            let mut settings = (*settings).clone();
+            for (key, value) in set {
+                settings.insert(key, edge_config::Value::One(value.clone()));
+            }
+            Arc::new(settings)
         };
         if !choices.from_presets {
             return Ok(file
@@ -2493,6 +2499,8 @@ impl Session {
                 "variant": text("printer_variant"),
                 "nozzle_diameter": settings.texts("nozzle_diameter"),
                 "bed": bed_of(&settings),
+                // With the bed, what the scene is drawn anew for.
+                "excluded": settings.texts("bed_exclude_area").map(|points| points.join(",")),
                 "height": number("printable_height"),
                 "gcode_flavor": text("gcode_flavor"),
                 // Where the printer is, when its preset says: nothing is

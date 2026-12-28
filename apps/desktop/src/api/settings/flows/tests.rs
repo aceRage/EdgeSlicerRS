@@ -355,6 +355,51 @@ fn arranging_clear_of_what_one_nozzle_reaches_is_offered_where_it_matters() {
     assert_eq!(options(&session), (true, false));
 }
 
+/// A part of the bed kept clear that is typed over the printer's own is
+/// drawn as the slice has it, on every make of printer, and the page is told
+/// that the bed is another.
+#[test]
+fn an_excluded_area_typed_in_is_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let id = on(&session, X1C);
+    let drawn = || {
+        let excluded = ask(&session, "scene", json!({ "project": id }))["bed"]["excluded"].clone();
+        let corners = (excluded.as_array().unwrap().iter())
+            .flat_map(|piece| piece.as_array().unwrap())
+            .map(|at| [at[0].as_f64().unwrap(), at[1].as_f64().unwrap()]);
+        corners.fold(None, |all: Option<[f64; 4]>, [x, y]| {
+            let [a, b, c, d] = all.unwrap_or([x, y, x, y]);
+            Some([a.min(x), b.min(y), c.max(x), d.max(y)])
+        })
+    };
+    let told = || ask(&session, "settled", json!({ "project": id }))["printer"]["excluded"].clone();
+    let printers = [X1C, H2D, U1, ("Elegoo", "Elegoo Centauri Carbon")];
+    let models: Vec<Value> = (printers.iter())
+        .map(|(vendor, model)| json!({ "vendor": vendor, "model": model }))
+        .collect();
+    ask(&session, "printers_save", json!({ "models": models }));
+    for printer in printers {
+        select(&session, id, printer);
+        let name = printer.1;
+        let own = (drawn(), told());
+        let set = json!({ "project": id, "kind": "printer", "key": "bed_exclude_area",
+            "value": "30x40,60x40,60x90,30x90" });
+        ask(&session, "settings_set", set);
+        assert_eq!(drawn(), Some([30.0, 40.0, 60.0, 90.0]), "{name}");
+        assert_ne!(told(), own.1, "{name}");
+        // None at all over the printer's own.
+        let set = json!({ "project": id, "kind": "printer", "key": "bed_exclude_area",
+            "value": "0x0" });
+        ask(&session, "settings_set", set);
+        assert_eq!(drawn(), None, "{name}");
+        let reset = json!({ "project": id, "kind": "printer", "key": "bed_exclude_area",
+            "value": null });
+        ask(&session, "settings_set", reset);
+        assert_eq!((drawn(), told()), own, "{name}");
+    }
+}
+
 /// The saved project says the flows itself, so it is sliced the same when
 /// it is opened again, by its own settings.
 #[test]
