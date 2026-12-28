@@ -15,5 +15,5 @@
 #spools-table .lb { display: block; }
 .spool-missing td:first-child { color: var(--text-3); }
 
-/* Its address in Preferences: room for "http://192.168.100.100:7912/spoolman". */
+/* Its address in Preferences: room for "http://spoolman.example:7912/path". */
 #prefs #pref-spoolman_url { width: 300px; }
