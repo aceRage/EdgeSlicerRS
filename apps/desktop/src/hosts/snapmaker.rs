@@ -640,6 +640,24 @@ impl Host for SnapmakerLan {
         )
     }
 
+    /// What is set on each toolhead (`extruder<N>`, SnapmakerLan.cpp
+    /// `toolheads_of`); of a printer that says it nowhere there, what its
+    /// `product_info` does (SSWCP.cpp `query_machine_info`).
+    fn nozzles(&self) -> Option<Result<Vec<(f64, String)>, String>> {
+        let query = format!("printer/objects/query?{}", moonraker::QUERY_TOOLHEADS);
+        let heads = match self.result(&query) {
+            Ok(result) => moonraker::nozzles_of(&result["status"], TOOLHEADS),
+            Err(why) => return Some(Err(why)),
+        };
+        if heads.iter().any(|(size, _)| *size > 0.0) {
+            return Some(Ok(heads));
+        }
+        Some(
+            self.result("machine/system_info")
+                .map(|result| moonraker::product_nozzles(&result)),
+        )
+    }
+
     fn status(&self) -> Option<Result<Status, String>> {
         Some(moonraker_status(&self.http))
     }

@@ -802,6 +802,13 @@ Please input valid values:\n0 <= minimum < maximum <= 100\nlength >= 10 mm	GUI/c
 Marks every 20%% would be less than 10 mm apart: use a length of at least %1% mm.	GUI/calib_dlg.cpp:1965
 A band %1% mm long makes a test %2% mm long, which does not fit on the bed. Use at most %3% mm.	GUI/calib_dlg.cpp:1980
 The two-band ironing flow test does not fit on the bed in Y. Use a printer with a deeper bed.	GUI/calib_dlg.cpp:1987
+# "Synchronize nozzle information" of a Snapmaker U1 (src/api/nozzles/sync.rs, ui/printers.js).
+Printer not connected. Please go to the home page or the device page to connect the printer.	GUI/Plater.cpp:2749
+No nozzle information detected. Please go to the printer settings to configure the nozzle.	GUI/Plater.cpp:2783
+This printer reports different nozzle diameters on its tool heads. Pick the base nozzle size for the printer preset; you can then give each head its own diameter under Printer settings -> Extruder N, and route each feature to a head under Filaments for Features.	GUI/Plater.cpp:2826
+Set Nozzle Diameter	GUI/Plater.cpp:2829
+Nozzle settings synchronized successfully	GUI/Plater.cpp:2899
+Note	GUI/Plater.cpp:2751
 # The nozzle tiles of the Printer section (ui/printers.js).
 Click to change the nozzle.	GUI/Plater.cpp:6160
 Print on nozzle	GUI/GUI_Factories.cpp:2779

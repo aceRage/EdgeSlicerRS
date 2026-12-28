@@ -121,10 +121,11 @@ function showPrinterBlock() {
   sync.dataset.from = ams ? 'ams' : 'heads';
   sync.title = ams ? t('Synchronize filament list from AMS') : t('Sync Filament Information');
   sync.setAttribute('aria-label', sync.title);
-  // "Synchronize nozzle information": a Bambu Lab printer's (Plater.cpp
-  // `m_printerinfo_syncbtn`; a U1's is not there yet).
+  // "Synchronize nozzle information": the same printers' (Plater.cpp
+  // `m_printerinfo_syncbtn`).
   const nozzleSync = $('nozzle-sync');
-  nozzleSync.hidden = !ams;
+  nozzleSync.hidden = sync.hidden;
+  nozzleSync.dataset.from = sync.dataset.from;
   nozzleSync.title = t('Synchronize nozzle information');
   nozzleSync.setAttribute('aria-label', nozzleSync.title);
 
@@ -462,16 +463,27 @@ async function setNozzle(change) {
   if (again) again.focus();
 }
 
-// The nozzles of the Bambu Lab printer picked in Device, taken for the
-// project's (Plater.cpp `sync_nozzle_sizes_from_bambu_printer`).
+// The nozzles of the Bambu Lab printer picked in Device or of the U1
+// connected to, taken for the project's (Plater.cpp
+// `sync_nozzle_sizes_from_bambu_printer`, `m_printerinfo_syncbtn`).
 async function syncNozzles() {
-  const answer = await call('nozzle_sync', { project: activeId() });
+  const project = activeId();
+  const title = $('nozzle-sync').dataset.from === 'ams' ? t('Sync nozzle sizes') : t('Note');
+  let answer = await call('nozzle_sync', { project });
+  // Nozzles no preset has together: which size the preset is to be of.
+  while (answer.pick) {
+    const { sizes } = answer.pick;
+    const picked = await confirmBox(answer.pick.title, answer.pick.text, t('OK'), t('Cancel'),
+      sizes.map((size) => `${t('Nozzle')}: ${size}mm`));
+    if (picked === null) return;
+    answer = await call('nozzle_sync', { project, base: sizes[picked] });
+  }
   if (answer.problem) {
-    await inform(t('Sync nozzle sizes'), answer.problem);
+    await inform(title, answer.problem);
     return;
   }
   if (answer.changed) await nozzlesChanged(answer.project);
-  await inform(t('Sync nozzle sizes'), answer.said.join('\n'));
+  await inform(title, answer.said.join('\n'));
 }
 
 // Puts the project shown on a printer and shows what came of it: the

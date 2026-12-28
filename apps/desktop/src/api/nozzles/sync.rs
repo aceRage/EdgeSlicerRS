@@ -1,8 +1,14 @@
-//! "Synchronize nozzle information" for a Bambu Lab printer (Plater.cpp
+//! "Synchronize nozzle information". For a Bambu Lab printer (Plater.cpp
 //! `Sidebar::sync_nozzle_sizes_from_bambu_printer`): each extruder's nozzle
 //! size and the nozzles in its rack, as the printer picked in Device last
 //! reported them, become the project's. Only what a report names; nothing
 //! is asked of the printer.
+//!
+//! For a Snapmaker U1 (Plater.cpp `m_printerinfo_syncbtn`, NozzleSync.cpp):
+//! the nozzle of each toolhead, asked of the printer. All of one size, or a
+//! mix its model has a preset for ("0.4+0.6"), and that preset is chosen;
+//! with any other mix the person picks the preset's size ("Set Nozzle
+//! Diameter") and each toolhead has its own over it.
 //!
 //! **Differs** from the reference:
 //! - An extruder's flow is taken with its size. The reference puts it in by
@@ -12,6 +18,10 @@
 //! - On a printer with one nozzle of a size its model has no preset for, or
 //!   on a preset with changes or of the person's own, that is said and
 //!   nothing changed; there the size is set over the preset's.
+//! - A U1's preset with changes, or of the person's own, stays, with the
+//!   sizes set over it; there another is put in its place and the changes
+//!   are gone without a word. A U1 that does not answer is said to; there
+//!   nothing at all happens.
 
 use std::sync::Arc;
 
@@ -21,7 +31,10 @@ use serde_json::{Value, json};
 use super::super::filament_sync::OWN_SETTINGS;
 use super::super::{Choices, File, Session, State, edit, i18n::tr, lock, settings::Basis};
 use super::{HIGH_FLOW, STANDARD, Set, THICK, numbers, plausible, same, shown};
-use crate::ultranet::machine::{Machine, Nozzle};
+use crate::{
+    hosts::snapmaker::is_u1,
+    ultranet::machine::{Machine, Nozzle},
+};
 
 /// What a step of the history calls it.
 const STEP: &str = "Synchronize nozzle information";
@@ -29,6 +42,13 @@ const STEP: &str = "Synchronize nozzle information";
 const NOT_REPORTED: &str = "No printer is connected, or it has not reported its nozzles yet. Connect the printer on the Device page, then sync again.";
 const NO_SIZES: &str = "The printer did not report its nozzle sizes.";
 const NO_PRESET: &str = "The printer has a %s mm nozzle, and no preset of its model for that size can be put in place of the one chosen. Choose the printer preset by hand.";
+
+const NOT_CONNECTED: &str =
+    "Printer not connected. Please go to the home page or the device page to connect the printer.";
+const NO_NOZZLES: &str =
+    "No nozzle information detected. Please go to the printer settings to configure the nozzle.";
+const DIFFERENT: &str = "This printer reports different nozzle diameters on its tool heads. Pick the base nozzle size for the printer preset; you can then give each head its own diameter under Printer settings -> Extruder N, and route each feature to a head under Filaments for Features.";
+const SYNCED: &str = "Nozzle settings synchronized successfully";
 
 /// What a project was sliced with before its nozzles were taken from the
 /// printer, or after.
@@ -144,10 +164,50 @@ fn reported(machine: &Machine, physical: &[i64]) -> Reported {
     found
 }
 
+/// What nozzles of several sizes are set over.
+enum Mix {
+    /// The preset of this variant, or the one there is.
+    On(Option<String>),
+    /// One of these, for the person to say.
+    Pick(Vec<String>),
+}
+
+/// The nozzles a U1 names, by toolhead (NozzleSync.cpp `plan`). Where all it
+/// names are of one size, that is the size of those it does not name too.
+fn of_toolheads(heads: &[(f64, String)], count: usize) -> Reported {
+    let mut sizes: Vec<Option<f64>> = (0..count)
+        .map(|at| heads.get(at).map(|head| head.0))
+        .map(|size| size.filter(|size| plausible(*size)))
+        .collect();
+    if let Some(one) = uniform(&sizes) {
+        sizes.fill(Some(one));
+    }
+    let flow = |at: usize| match heads.get(at)?.1.as_str() {
+        "standard" => Some(STANDARD),
+        "high_flow" => Some(HIGH_FLOW),
+        _ => None,
+    };
+    Reported {
+        sizes,
+        flows: (0..count).map(flow).collect(),
+        racks: vec![Vec::new(); count],
+        mounted: vec![true; count],
+    }
+}
+
+/// The one size of all that are named.
+fn uniform(sizes: &[Option<f64>]) -> Option<f64> {
+    let mut named = sizes.iter().flatten().copied();
+    let first = named.next()?;
+    named.all(|size| same(size, first)).then_some(first)
+}
+
 impl Session {
     /// `nozzle_sync`: the nozzles of the printer picked in Device put in the
     /// project. Answers `{ project, changed, said [line] }`, or
-    /// `{ problem }` with nothing changed.
+    /// `{ problem }` with nothing changed. Of a U1 whose nozzles no preset
+    /// has together, `{ pick { title, text, sizes } }`, and it is asked
+    /// again with the `base` picked of them.
     pub(in crate::api) fn nozzle_sync(&self, args: &Value) -> Result<Value, String> {
         let problem = |text: String| Ok(json!({ "problem": text }));
         let (id, choices, file, replaced) = {
@@ -170,21 +230,47 @@ impl Session {
         let model = (basis.printer())
             .and_then(|printer| printer.text("printer_model"))
             .unwrap_or_default();
-        let machine = match self.bambu_here(model, NOT_REPORTED) {
-            Ok((_, machine)) => machine,
-            Err(why) => return problem(why),
-        };
         let count = set.preset.len();
-        let physical: Vec<i64> = match numbers(basis.printer(), "physical_extruder_map") {
-            map if map.len() == count => map.iter().map(|one| *one as i64).collect(),
-            _ if count == 2 => vec![1, 0],
-            _ => (0..count as i64).collect(),
+        let u1 = is_u1(model);
+        let found = if u1 {
+            let (_, chosen) = self.target(args)?;
+            if chosen.connection.print_host.trim().is_empty() {
+                return problem(tr(NOT_CONNECTED));
+            }
+            let heads = self.host(args)?.nozzles().transpose()?;
+            of_toolheads(&heads.unwrap_or_default(), count)
+        } else {
+            let machine = match self.bambu_here(model, NOT_REPORTED) {
+                Ok((_, machine)) => machine,
+                Err(why) => return problem(why),
+            };
+            let physical: Vec<i64> = match numbers(basis.printer(), "physical_extruder_map") {
+                map if map.len() == count => map.iter().map(|one| *one as i64).collect(),
+                _ if count == 2 => vec![1, 0],
+                _ => (0..count as i64).collect(),
+            };
+            reported(&machine, &physical)
         };
-        let found = reported(&machine, &physical);
         if found.sizes.iter().all(Option::is_none) {
-            return problem(tr(NO_SIZES));
+            return problem(tr(if u1 { NO_NOZZLES } else { NO_SIZES }));
         }
-        let done = self.nozzles_as(id, &choices, &basis, set, &found);
+        let variant = match u1 && uniform(&found.sizes).is_none() {
+            true => match self.mixed_preset(args, &choices, file.as_deref(), &found.sizes)? {
+                Mix::Pick(sizes) => {
+                    return Ok(json!({ "pick": {
+                        "title": tr("Set Nozzle Diameter"),
+                        "text": tr(DIFFERENT),
+                        "sizes": sizes,
+                    } }));
+                }
+                Mix::On(variant) => variant,
+            },
+            false => None,
+        };
+        let done = match variant {
+            None => self.nozzles_as(id, &choices, &basis, set, &found),
+            Some(variant) => self.nozzles_on(id, &variant, &found),
+        };
         let mut state = lock(&self.state);
         let at = (state.index_of(id)).ok_or_else(|| format!("there is no project {id}"))?;
         let project = &mut state.projects[at];
@@ -210,8 +296,67 @@ impl Session {
         Ok(json!({
             "project": detail,
             "changed": changed,
-            "said": self.nozzles_said(&now.0, now.1, &found)?,
+            "said": (u1.then(|| tr(SYNCED)).into_iter())
+                .chain(self.nozzles_said(&now.0, now.1, &found)?)
+                .collect::<Vec<_>>(),
         }))
+    }
+
+    /// The preset for a U1 whose nozzles are of several sizes: the one of
+    /// its model with just these (NozzleSync.cpp `match_machine_variant`),
+    /// else the size the person picked, else what there is to pick from.
+    /// None to leave the one it has.
+    fn mixed_preset(
+        &self,
+        args: &Value,
+        choices: &Choices,
+        file: Option<&File>,
+        sizes: &[Option<f64>],
+    ) -> Result<Mix, String> {
+        let (Some(vendor), Some(machine)) = (&choices.vendor, &choices.machine) else {
+            return Ok(Mix::On(None));
+        };
+        let located = (self.located(vendor, machine))
+            .filter(|_| choices.printer_over.is_empty() && self.is_vendors(choices));
+        let Some((model, now)) = located else {
+            return Ok(Mix::On(None));
+        };
+        for preset in &model.machines {
+            let on = Choices {
+                machine: Some(preset.name.clone()),
+                ..choices.clone()
+            };
+            let own = numbers(self.basis(&on, file)?.printer(), "nozzle_diameter");
+            if own.len() == sizes.len()
+                && (own.iter().zip(sizes))
+                    .all(|(own, size)| size.is_none_or(|size| same(size, *own)))
+            {
+                return Ok(Mix::On(
+                    (preset.variant != now).then(|| preset.variant.clone()),
+                ));
+            }
+        }
+        let mut offered: Vec<(f64, String)> = (self.variants(choices).into_iter())
+            .filter(|(one, _)| sizes.iter().flatten().any(|size| same(*size, *one)))
+            .collect();
+        offered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let offered: Vec<String> = offered.into_iter().map(|(_, variant)| variant).collect();
+        Ok(match args.get("base").and_then(Value::as_str) {
+            Some(base) if offered.iter().any(|one| one == base) => {
+                Mix::On((base != now).then(|| base.to_owned()))
+            }
+            _ if offered.is_empty() => Mix::On(None),
+            _ => Mix::Pick(offered),
+        })
+    }
+
+    /// Puts what was reported in a project on another preset of its model.
+    fn nozzles_on(&self, id: u32, variant: &str, found: &Reported) -> Result<(), String> {
+        self.printer_select(&json!({ "project": id, "variant": variant }))?;
+        let (choices, file) = self.chosen_now(id)?;
+        let basis = self.basis(&choices, file.as_deref())?;
+        let set = Set::any(&choices, &basis).ok_or_else(|| tr(NO_NOZZLES))?;
+        self.nozzles_as(id, &choices, &basis, set, found)
     }
 
     /// Puts what was reported in a project.
@@ -235,6 +380,7 @@ impl Session {
                 self.printer_select(&json!({ "project": id, "variant": variant.1 }))?;
             }
         }
+        let before = (set.own.clone(), set.flows.clone());
         for nozzle in 0..set.preset.len() {
             let mut change = json!({});
             if let Some(size) = found.sizes[nozzle].filter(|_| !set.alone()) {
@@ -248,6 +394,13 @@ impl Session {
                 change["flow"] = json!(flow);
             }
             Self::nozzle_put(&mut next, &mut set, basis, nozzle, &change)?;
+        }
+        // What says the same stays as it was written.
+        if set.own == before.0 {
+            next.sizes.clone_from(&choices.nozzles.sizes);
+        }
+        if set.flows == before.1 {
+            next.flows.clone_from(&choices.nozzles.flows);
         }
         self.nozzles_fit(id, choices, basis, next, &set)?;
         if found.racks.iter().all(|rack| rack.len() < 2) {
