@@ -223,6 +223,7 @@ fn passed_over(key: &str) -> bool {
             | "filament_settings_id"
             | "different_settings_to_system"
             | "profile_vendor_versions"
+            | "flashforge_serial_number"
     ) || key.starts_with("print_host")
         || key.starts_with("printhost_")
 }

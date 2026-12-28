@@ -97,11 +97,11 @@ pub struct Written {
     pub entries: Vec<String>,
 }
 
-/// The settings a project's file names that would reach a printer: the
-/// reference takes them out of a project it saves
-/// (PresetBundle.cpp `full_config_secure`) and does not read them from one
-/// (Preset.cpp `load_external_preset`).
-pub const SECRETS: [&str; 7] = [
+/// The settings a project's file names that would reach a printer or say
+/// whose it is: the reference takes them out of a project it saves, its
+/// presets among them, and does not read them from one (PrintConfig.cpp
+/// `printer_identity_keys`).
+pub const SECRETS: [&str; 8] = [
     "print_host",
     "print_host_webui",
     "printhost_apikey",
@@ -109,6 +109,7 @@ pub const SECRETS: [&str; 7] = [
     "printhost_user",
     "printhost_password",
     "printhost_port",
+    "flashforge_serial_number",
 ];
 
 /// `Metadata/project_settings.config` for settings, as the reference
@@ -1248,7 +1249,12 @@ fn package<W: Write + Seek>(
                     file.carry != Carry::Preset && !crate::bambu::left_out(&file.name)
                 });
             if wanted && file.name != PROJECT_SETTINGS && !zip.entries.contains(&file.name) {
-                zip.add(&file.name, &file.bytes)?;
+                match file.carry {
+                    Carry::Preset => {
+                        zip.add(&file.name, &crate::inside::without_the_printer(&file.bytes))?
+                    }
+                    _ => zip.add(&file.name, &file.bytes)?,
+                }
             }
         }
     }

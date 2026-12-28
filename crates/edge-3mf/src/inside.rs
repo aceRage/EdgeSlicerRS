@@ -12,10 +12,12 @@
 //! preset it inherits, with its name, `inherits` and the kind's id; one
 //! that inherits nothing, every setting.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use edge_config::{Kind, Settings, Value, user};
 
+use crate::SECRETS;
 use crate::kept::{Carry, Kept};
 
 /// One preset kept inside a project.
@@ -54,11 +56,13 @@ const OLD_PROCESS: &str = "metadata/print_setting_";
 
 impl InsidePreset {
     /// The preset's JSON, as `save_to_json(file, name, "project", version)`
-    /// writes it: the header and every value, the keys in order.
+    /// writes it: the header and every value, the keys in order; not what
+    /// would reach a printer or say whose it is ([`SECRETS`]).
     pub fn text(&self) -> String {
         let mut values: BTreeMap<String, Value> = self
             .own
             .iter()
+            .filter(|(key, _)| !SECRETS.contains(key))
             .map(|(key, value)| (key.to_owned(), value.clone()))
             .collect();
         values.insert("name".into(), Value::One(self.name.clone()));
@@ -79,7 +83,8 @@ impl InsidePreset {
     }
 
     /// Reads one entry: its kind from its name, its preset from the JSON
-    /// (the name from the kind's id, as the reference takes it).
+    /// (the name from the kind's id, as the reference takes it). A
+    /// printer's address and keys are not taken from a project.
     pub fn read(entry: &str, bytes: &[u8]) -> Result<Option<Self>, String> {
         let lower = entry.to_ascii_lowercase();
         if lower.starts_with(OLD_PROCESS) {
@@ -112,7 +117,7 @@ impl InsidePreset {
             .filter(|parent| !parent.is_empty())
             .map(str::to_owned);
         let version = own.text("version").map(str::to_owned);
-        for key in ["name", "from", "version", "inherits"] {
+        for key in (["name", "from", "version", "inherits"].into_iter()).chain(SECRETS) {
             own.remove(key);
         }
         Ok(Some(Self {
@@ -122,6 +127,22 @@ impl InsidePreset {
             version,
             own,
         }))
+    }
+}
+
+/// An entry of a preset as it is in the file, but for what would reach a
+/// printer or say whose it is.
+pub(crate) fn without_the_printer(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes));
+    match Settings::from_json(&text) {
+        Ok(own) if SECRETS.iter().any(|key| own.get(key).is_some()) => {
+            let values = (own.iter())
+                .filter(|(key, _)| !SECRETS.contains(key))
+                .map(|(key, value)| (key.to_owned(), value.clone()))
+                .collect();
+            Cow::Owned(user::to_json(&values).into_bytes())
+        }
+        _ => Cow::Borrowed(bytes),
     }
 }
 
@@ -214,6 +235,32 @@ mod tests {
         assert_eq!(filament.kind, Kind::Filament);
         assert_eq!(filament.name, "Project PLA");
         assert_eq!(filament.text(), FILAMENT);
+    }
+
+    /// A printer's address, keys and serial number stay out of what is
+    /// written, and are not taken from a file.
+    #[test]
+    fn a_printer_preset_says_nothing_of_whose_it_is() {
+        let entry = "Metadata/machine_settings_1.config";
+        let mut text =
+            String::from("{\"printer_settings_id\": \"Mine\", \"nozzle_type\": \"brass\"");
+        for key in SECRETS {
+            text += &format!(", \"{key}\": \"told\"");
+        }
+        text += "}";
+        let read = InsidePreset::read(entry, text.as_bytes()).unwrap().unwrap();
+        assert!(SECRETS.iter().all(|key| read.own.get(key).is_none()));
+        let mut held = read.clone();
+        for key in SECRETS {
+            held.own.insert(key, Value::One("told".into()));
+        }
+        assert_eq!(held.text(), read.text());
+        assert!(read.text().contains("nozzle_type") && !held.text().contains("told"));
+        let carried = without_the_printer(text.as_bytes());
+        let carried = String::from_utf8_lossy(&carried);
+        assert!(carried.contains("nozzle_type") && !carried.contains("told"));
+        // One that says nothing of it goes as it was, byte for byte.
+        assert_eq!(without_the_printer(PROCESS.as_bytes()), PROCESS.as_bytes());
     }
 
     #[test]
