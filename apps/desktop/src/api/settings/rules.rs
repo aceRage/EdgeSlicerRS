@@ -1415,13 +1415,6 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
         t.line("layer_time_speed_slowdown_scope", slow_down);
     }
 
-    // The custom pause position only for Custom X/Y.
-    {
-        let custom_park = config.is("min_layer_time_pause_park", "custom");
-        t.line("min_layer_time_pause_park_x", custom_park);
-        t.line("min_layer_time_pause_park_y", custom_park);
-    }
-
     // Flushing into objects is set object by object.
     t.line("flush_into_objects", !global);
 

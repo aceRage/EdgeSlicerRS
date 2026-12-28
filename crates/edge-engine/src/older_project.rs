@@ -51,12 +51,13 @@ const NOT_SAID: [&str; 10] = [
 
 /// Percentages that are written with their sign or without (`coPercent`); of
 /// the others the sign tells a share from a length.
-const PERCENT: [&str; 51] = [
+const PERCENT: [&str; 52] = [
     "accel_to_decel_factor",
     "adaptive_infill_interior_density",
     "bottom_surface_density",
     "bridge_density",
     "consistent_layer_time_auto_percentile",
+    "consistent_layer_time_infill_density_max",
     "consistent_layer_time_max_slowdown",
     "consistent_layer_time_max_speedup",
     "consistent_layer_time_max_time_increase",

@@ -47,6 +47,7 @@ close_optional_fan_first_x_layers
 complete_print_exhaust_fan_speed
 consistent_layer_time_dip
 consistent_layer_time_dip_min_wait
+consistent_layer_time_infill_lines_max
 consistent_layer_time_start_layer
 consistent_layer_time_target
 consistent_layer_time_tolerance
@@ -353,9 +354,6 @@ mcp_port
 min_exposure_time
 min_initial_exposure_time
 min_layer_height
-min_layer_time_pause
-min_layer_time_pause_park_x
-min_layer_time_pause_park_y
 min_length_factor
 min_resonance_avoidance_speed
 min_skirt_length

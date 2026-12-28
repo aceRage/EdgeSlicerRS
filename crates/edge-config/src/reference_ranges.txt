@@ -45,6 +45,8 @@ complete_print_exhaust_fan_speed ints 0 100
 consistent_layer_time_auto_percentile percent 50 100
 consistent_layer_time_dip int 0 80
 consistent_layer_time_dip_min_wait float 10 600
+consistent_layer_time_infill_density_max percent 0 100
+consistent_layer_time_infill_lines_max int 1 5
 consistent_layer_time_max_slowdown percent 0 500
 consistent_layer_time_max_speedup percent 0 300
 consistent_layer_time_max_time_increase percent 0 1000
@@ -268,7 +270,6 @@ min_bead_width percent 0 -
 min_even_wall_line_width percent 0 100
 min_feature_size percent 0 -
 min_layer_height floats 0 -
-min_layer_time_pause float 0 600
 min_length_factor float 0 25
 min_odd_wall_line_width percent 0 100
 min_resonance_avoidance_speed float 0 -

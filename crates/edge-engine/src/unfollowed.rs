@@ -72,6 +72,19 @@ const SILENT: &[Silent] = &[
         with: Some(("gcode_flavor", Is("klipper"))),
         ..silent("silent_mode", Is("0"))
     },
+    // Taken out of the reference with 2.4.9.15, for the wait of consistent
+    // layer time (PrintConfig.cpp `handle_legacy`): a project or preset from
+    // before may still ask for it.
+    silent("min_layer_time_pause", Is("0")),
+    // ConsistentLayerTimeInfill.cpp: more sparse infill on short layers.
+    Silent {
+        with: Some(("consistent_layer_time", Is("0"))),
+        ..silent("consistent_layer_time_infill_lines_max", Is("1"))
+    },
+    Silent {
+        with: Some(("consistent_layer_time", Is("0"))),
+        ..silent("consistent_layer_time_infill_density_max", Is("0"))
+    },
     // Speed and motion.
     // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
     // of settings.

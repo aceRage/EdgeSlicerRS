@@ -61,6 +61,8 @@ process consistent_layer_time
 process consistent_layer_time_auto_percentile
 process consistent_layer_time_dip
 process consistent_layer_time_dip_min_wait
+process consistent_layer_time_infill_density_max
+process consistent_layer_time_infill_lines_max
 process consistent_layer_time_max_slowdown
 process consistent_layer_time_max_speedup
 process consistent_layer_time_max_time_increase
@@ -244,10 +246,6 @@ process max_volumetric_extrusion_rate_slope_segment_length
 process min_bead_width
 process min_even_wall_line_width
 process min_feature_size
-process min_layer_time_pause
-process min_layer_time_pause_park
-process min_layer_time_pause_park_x
-process min_layer_time_pause_park_y
 process min_length_factor
 process min_odd_wall_line_width
 process min_skirt_length

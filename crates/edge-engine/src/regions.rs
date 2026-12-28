@@ -304,7 +304,7 @@ pub const OBJECT_KEYS: [&str; 268] = [
 /// The settings of the reference's `PrintRegionConfig` (PrintConfig.hpp),
 /// which an object, a part, a modifier or a height range may set, in order
 /// of name.
-pub const REGION_KEYS: [&str; 224] = [
+pub const REGION_KEYS: [&str; 223] = [
     "adaptive_infill_gradient",
     "adaptive_infill_interior_density",
     "adaptive_infill_mode",
@@ -410,7 +410,6 @@ pub const REGION_KEYS: [&str; 224] = [
     "locked_skeleton_infill_pattern",
     "locked_skin_infill_pattern",
     "make_overhang_printable",
-    "min_layer_time_pause",
     "min_width_top_surface",
     "minimum_sparse_infill_area",
     "nozzle_bridge_line_width",
@@ -689,7 +688,7 @@ pub(crate) fn per_region(key: &str) -> bool {
 /// outer wall is always retracted, whether walls over ones that curl up
 /// are slowed (GCode.cpp `_extrude`, `slowdown_for_curled_perimeters`), and
 /// what is laid on supports.
-const WALLS_WRITTEN_BY_REGION: [&str; 29] = [
+const WALLS_WRITTEN_BY_REGION: [&str; 28] = [
     "seam_gap",
     "seam_slope_type",
     "seam_slope_conditional",
@@ -713,7 +712,6 @@ const WALLS_WRITTEN_BY_REGION: [&str; 29] = [
     "overhang_shadow_inner_wall",
     "overhang_shadow_distance",
     "overhang_shadow_speed_ratio",
-    "min_layer_time_pause",
     "retract_after_outer_wall",
     "fine_detail_speed",
     "over_support_flow",
