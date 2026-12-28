@@ -294,4 +294,46 @@ mod tests {
         let found = model.clearances(&BED, 0, &settings, &sunk).unwrap();
         assert!((found.unwrap().copies[0].top - 25.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn a_dragged_copy_is_told_to_stand_over_the_edge_before_it_is_let_go() {
+        use crate::{BedEdge, Standing, Stands};
+        let (model, moved) = blocks(40.0, &[[130.0, 130.0]]);
+        let (copy, start) = moved[0];
+        let plate = model.plates()[0].id();
+        let at = |x: f64, z: f64, edge: Option<&BedEdge>, height: f64| {
+            let to = start.then(&Transform::translation([x, 0.0, z]));
+            let stands = model.stands_at(&BED, edge, Some(height), copy, &to);
+            stands.unwrap()
+        };
+        let on = |how: Standing| Stands {
+            plate: Some(plate),
+            how,
+        };
+        assert_eq!(at(0.0, 0.0, None, 270.0), on(Standing::On));
+        assert_eq!(at(127.0, 0.0, None, 270.0), on(Standing::On));
+        assert_eq!(at(140.0, 0.0, None, 270.0), on(Standing::OverTheEdge));
+        // Lifted, or on a printer that is not so high.
+        assert_eq!(at(0.0, 240.0, None, 270.0), on(Standing::TooHigh));
+        assert_eq!(at(0.0, 0.0, None, 39.0), on(Standing::TooHigh));
+        assert_eq!(at(0.0, 0.0, None, 40.0), on(Standing::On));
+        // Sunk so far that what is over the bed is not so high.
+        assert_eq!(at(0.0, -5.0, None, 36.0), on(Standing::On));
+        // Beside the bed it is on no plate, and nothing is wrong with it.
+        let off = Stands {
+            plate: None,
+            how: Standing::Off,
+        };
+        assert_eq!(at(400.0, 0.0, None, 270.0), off);
+        // A round bed ends before the corners of the box round it.
+        let round = BedEdge::Round {
+            middle: [135.0, 135.0],
+            radius: 135.0,
+        };
+        assert_eq!(at(120.0, 0.0, Some(&round), 270.0), on(Standing::On));
+        let corner = start.then(&Transform::translation([110.0, 110.0, 0.0]));
+        let stands = |edge| model.stands_at(&BED, edge, None, copy, &corner).unwrap();
+        assert_eq!(stands(Some(&round)), on(Standing::OverTheEdge));
+        assert_eq!(stands(None), on(Standing::On));
+    }
 }

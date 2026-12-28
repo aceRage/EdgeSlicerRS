@@ -257,6 +257,65 @@ fn within(reach: &Reach, bed: [f64; 4]) -> bool {
     reach[0][0] >= bed[0] && reach[1][0] <= bed[2] && reach[0][1] >= bed[1] && reach[1][1] <= bed[3]
 }
 
+/// How a copy stands to a plate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Wholly on it and no higher than the printer prints.
+    On,
+    /// Partly over its edge.
+    OverTheEdge,
+    /// Higher than the printer prints.
+    TooHigh,
+    /// Wholly beside every plate: not printed.
+    Off,
+}
+
+/// Where a copy that is dragged stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stands {
+    /// The number of the plate; none beside all of them, and for a bare
+    /// model, which has none.
+    pub plate: Option<u32>,
+    pub how: Standing,
+}
+
+/// Whether `shape`, at `local` on a plate, reaches over the sides of its
+/// bed's box. Of a sunk one only what is over the bed counts (PartPlate.cpp
+/// `check_outside`).
+fn over_the_side(shape: &Shape, local: &Transform, reach: &Reach, bed: &Bed) -> bool {
+    let reach = match reach[0][2] < SINKING {
+        true => shape.reach_over_bed(local),
+        false => Some(*reach),
+    };
+    reach.is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
+}
+
+/// The same for the edge of a bed that is no box.
+fn over_the_round(shape: &Shape, local: &Transform, reach: &Reach, edge: &BedEdge) -> bool {
+    let [low, high] = reach;
+    // Its box wholly on the bed, it is too: neither kind of bed has a dent.
+    let corners = [low[0], high[0]].map(|x| [low[1], high[1]].map(|y| edge.off([x, y])));
+    if corners == [[false; 2]; 2] {
+        return false;
+    }
+    match shape.hull() {
+        Some(hull) if low[2] >= SINKING => (hull.points.iter())
+            .map(|point| local.apply(*point))
+            .any(|[x, y, _]| edge.off([x, y])),
+        _ => {
+            let mut off = false;
+            shape.over_bed(local, |[x, y, _]| off = off || edge.off([x, y]));
+            off
+        }
+    }
+}
+
+/// Whether what reaches so far rises over `height`, how high the printer
+/// prints in mm; not where it does not say.
+fn too_high(reach: &Reach, height: Option<f64>) -> bool {
+    height.is_some_and(|height| height > 0.0 && reach[1][2] >= height + 1e-4)
+}
+
 /// An object's geometry: its parts, each with what it is and the filament
 /// it prints in. Shared by every copy of the model that has not changed it.
 #[derive(Debug)]
@@ -1154,18 +1213,11 @@ impl Model {
         else {
             return false;
         };
-        let (shape, copy) = (
-            &self.objects[object].shape,
-            &self.objects[object].copies[at],
-        );
-        // Of a sunk one only what is over the bed counts (PartPlate.cpp
-        // `check_outside`).
-        let reach = match copy.reach {
-            Some([low, _]) if low[2] < SINKING => shape.reach_over_bed(&copy.local),
-            reach => reach,
-        };
-        reach.is_some_and(|reach| !within(&reach, bed.at((0.0, 0.0))))
-            && !self.stands_off(Some(bed), copy.id)
+        let object = &self.objects[object];
+        let held = &object.copies[at];
+        (held.reach).is_some_and(|reach| {
+            !bed.clear_of(&reach) && over_the_side(&object.shape, &held.local, &reach, bed)
+        })
     }
 
     /// Whether a copy on a plate reaches over the edge of a bed that is no
@@ -1177,41 +1229,70 @@ impl Model {
         let (Some(_), Some((object, at))) = (self.plate_of(copy), self.find(copy)) else {
             return false;
         };
-        let (shape, held) = (
-            &self.objects[object].shape,
-            &self.objects[object].copies[at],
-        );
-        let Some([low, high]) = held.reach else {
-            return false;
-        };
-        // Its box wholly on the bed, it is too: neither kind of bed has a dent.
-        let corners = [low[0], high[0]].map(|x| [low[1], high[1]].map(|y| edge.off([x, y])));
-        if corners == [[false; 2]; 2] || self.stands_off(bed, copy) {
-            return false;
-        }
-        match shape.hull() {
-            Some(hull) if low[2] >= SINKING => (hull.points.iter())
-                .map(|point| held.local.apply(*point))
-                .any(|[x, y, _]| edge.off([x, y])),
-            _ => {
-                let mut off = false;
-                shape.over_bed(&held.local, |[x, y, _]| off = off || edge.off([x, y]));
-                off
-            }
-        }
+        let object = &self.objects[object];
+        let held = &object.copies[at];
+        (held.reach).is_some_and(|reach| {
+            !self.stands_off(bed, copy) && over_the_round(&object.shape, &held.local, &reach, edge)
+        })
     }
 
     /// Whether a copy that stands on a plate rises over what the printer
-    /// prints to, `height` in mm: such a plate is not sliced either
-    /// (BuildVolume.cpp `object_state`). None or 0 is no limit.
+    /// prints to, in mm; not where the printer does not say.
     pub fn rises_over(&self, height: Option<f64>, copy: u64) -> bool {
-        let Some(height) = height.filter(|height| *height > 0.0) else {
-            return false;
-        };
         let (Some(_), Some((object, at))) = (self.plate_of(copy), self.find(copy)) else {
             return false;
         };
-        (self.objects[object].copies[at].reach).is_some_and(|reach| reach[1][2] >= height + 1e-4)
+        (self.objects[object].copies[at].reach).is_some_and(|reach| too_high(&reach, height))
+    }
+
+    /// How a copy would stand were it at `to` in the scene, where it is
+    /// dragged to: by the rules it is held to once it is let go
+    /// ([`Model::overhangs`], [`Model::over_the_curve`],
+    /// [`Model::rises_over`]). None for one there is not, or without
+    /// anything printed.
+    pub fn stands_at(
+        &self,
+        bed: &Bed,
+        edge: Option<&BedEdge>,
+        height: Option<f64>,
+        copy: u64,
+        to: &Transform,
+    ) -> Option<Stands> {
+        let (object, _) = self.find(copy)?;
+        let shape = &self.objects[object].shape;
+        let count = self.plates.len();
+        let scene = shape.reach(to)?;
+        // The plate it is on while it still touches that one, then the
+        // first one it does touch, as when it is let go.
+        let own = self.plate_of(copy).map(Some);
+        let plates = own.into_iter().chain((0..count).map(Some));
+        // A bare model has no plates and stands on the one bed there is.
+        for plate in plates.chain((count == 0).then_some(None)) {
+            let (x, y) = self.standing(Some(bed), plate);
+            let back = |[a, b, c]: [f64; 3]| [a - x, b - y, c];
+            let reach = scene.map(back);
+            if bed.clear_of(&reach) {
+                continue;
+            }
+            let local = to.then(&Transform::translation([-x, -y, 0.0]));
+            let how = if over_the_side(shape, &local, &reach, bed)
+                || edge.is_some_and(|edge| over_the_round(shape, &local, &reach, edge))
+            {
+                Standing::OverTheEdge
+            } else if too_high(&reach, height) {
+                Standing::TooHigh
+            } else {
+                Standing::On
+            };
+            return Some(Stands {
+                plate: plate.map(|plate| self.plates[plate].id),
+                how,
+            });
+        }
+        Some(Stands {
+            plate: None,
+            how: Standing::Off,
+        })
     }
 
     /// Puts what the file has on no plate, or on one it stands wholly

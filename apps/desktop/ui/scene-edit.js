@@ -1447,22 +1447,44 @@
       if (GL.mesher && GL.mesher.active()) GL.mesher.panel();
       if (GL.texter && GL.texter.active()) GL.texter.panel();
       if (GL.svger && GL.svger.active()) GL.svger.panel();
+      this.warn();
+      this.showFields();
+    },
+
+    // Where the session says the copies being dragged stand: said and shown
+    // while they are, not only once they are let go.
+    stand(stands) {
+      const data = this.data();
+      if (!data || !this.held) return;
+      const by = new Map(stands.map((one) => [one.id, one]));
+      data.placings.forEach((placing) => { if (by.has(placing.id)) placing.stands = by.get(placing.id); });
+      this.warn();
+    },
+
+    // What is wrong with the plate shown, over the stage.
+    warn() {
+      const project = this.host.project();
+      const data = this.data();
       // A plate with an object over its edge cannot be printed
       // (Plater.cpp `validate_current_plate`).
-      const over = data && data.placings.some((placing) => placing.over && placing.plate === project.plate);
+      const on = this.stage.scene;
+      const over = data && data.placings.some((placing) => {
+        const stands = on.stands(placing);
+        return stands.over && stands.plate === project.plate;
+      });
+      const moving = data && data.placings.some((placing) => placing.stands);
+      const beyond = t('An object is laid over the boundary of plate or exceeds the height limit.\nPlease solve the problem by moving it totally on or off the plate, and confirming that the height is within the build volume.');
       // Nor can one the session holds back for its filaments (held.rs);
       // of another it may have something to say.
       const plate = project.plates.length ? project.plate : 0;
-      const held = this.host.held(plate) || this.host.warned(plate);
-      this.warning.classList.toggle('advice', !over && !this.host.held(plate));
-      if (over) {
-        this.warning.textContent = t('An object is laid over the boundary of plate or exceeds the height limit.\nPlease solve the problem by moving it totally on or off the plate, and confirming that the height is within the build volume.');
-        this.warning.hidden = false;
-      } else if (held) {
-        this.warning.textContent = held;
-        this.warning.hidden = false;
-      }
-      this.showFields();
+      // What it said of an edge an object is just being dragged off is out
+      // of date.
+      const back = this.host.held(plate) === beyond && moving && !over ? '' : this.host.held(plate);
+      const said = over ? beyond : back || this.host.warned(plate);
+      this.warning.classList.toggle('advice', !over && !back);
+      // Read out (`role=status`) when it changes, not at every step.
+      if (said && this.warning.textContent !== said) this.warning.textContent = said;
+      this.warning.hidden = !said;
     },
 
     // ---- the handles ----
@@ -1783,6 +1805,7 @@
 
     revert(grab) {
       for (const start of grab.starts || []) {
+        delete start.copy.stands;
         start.copy.matrix = start.matrix;
         start.copy.box = start.box;
       }
