@@ -323,6 +323,8 @@ How far in the cut travels from the drawn line before it turns onto the flat mid
 How far the barrel sits out from the cut plane's centre, towards the edge of the cut face. The halves can only fold shut when the barrel is at (or past) that edge.	GUI/Gizmos/GLGizmoCut.cpp:7624
 How far the cut surface reaches past the line. An open line needs enough of this to reach across the part, or the cut will not separate it.	GUI/Gizmos/GLGizmoCut.cpp:5242
 How far the lid pushes straight in before it can be turned. It has to be at least the lug's own thickness.	GUI/Gizmos/GLGizmoCut.cpp:7555
+Filament %s was sliced for the %s extruder, but its AMS slot feeds the other extruder. Pick a slot on the %s extruder's AMS, or re-slice with the printer connected so the grouping follows the AMS.	GUI/SelectMachine.cpp:1886
+Nozzle Offset Calibration	GUI/SelectMachine.cpp:499
 How far the lid turns to lock, in degrees. 60 to 90 is the usual quarter-turn range; it is clamped so the track cannot run into the next lug's channel.	GUI/Gizmos/GLGizmoCut.cpp:7553
 How far the ring lip reaches into the groove.	GUI/Gizmos/GLGizmoCut.cpp:7668
 How far the thread rises per turn. A coarse pitch prints far better than a fine one: 2 mm is the floor on a 0.4 mm nozzle, 3 to 4 mm is the comfortable range.	GUI/Gizmos/GLGizmoCut.cpp:7489
@@ -2277,11 +2279,14 @@ The nozzle of the rack this filament prints with.
 The mixed filaments are deleted with the filaments they are made of.
 No preset for it: the one there is stays
 # Bambu Lab printers with a nozzle rack or two extruders (bambu_lan.rs).
-This app cannot send to a printer with two extruders yet: it does not choose the AMS slots of each side. Export the plate's sliced file and print it another way.
+This app cannot send to a printer with two extruders and a nozzle rack (H2C) yet: it does not choose the rack's nozzles. Export the plate's sliced file and print it another way.
+The printer and the plate do not both have two extruders, by what the printer reports and what the plate was sliced for.
+Which extruder prints each filament is not known, so the plate cannot be sent.
+The plate was sliced for a %s nozzle on the %s extruder, and the printer reports another kind.
 The printer has an AMS this app does not know, so its slots cannot be chosen here.
 The printer has a nozzle rack and the plate was sliced for a printer without one.
 The printer has not said which slot feeds each nozzle of its rack, so the plate cannot be sent.
-This app cannot send to a nozzle rack fed by spool holders alone yet.
+This app cannot send to a printer fed by spool holders alone yet.
 Slot %s feeds a nozzle for 1.75 mm filament, and its filament is 2.85 mm thick. Choose a slot that feeds a TPU285 nozzle.
 Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another slot.
 Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.

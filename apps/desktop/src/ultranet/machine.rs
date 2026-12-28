@@ -90,6 +90,9 @@ pub struct Ams {
     /// 6 AMS 3H, 7 AMS 3P (`info` bits 0-3, AmsTypes.hpp).
     pub kind: i64,
     pub exists: bool,
+    /// `info` bits 8-11: the extruder it feeds, as the printer counts them
+    /// (0 the main one, on the right of a printer with two; 1 the left).
+    pub extruder: i64,
     pub trays: Vec<Tray>,
 }
 
@@ -173,6 +176,17 @@ impl Nozzle {
     }
 }
 
+/// The external spool holder of a printer with two extruders
+/// (BambuExtruderMap.cpp `external_spool_physical_extruder`): 255 feeds the
+/// main one (0, the right), 254 the other (1, the left).
+pub fn holder_extruder(id: i64) -> Option<i64> {
+    match id {
+        255 => Some(0),
+        254 => Some(1),
+        _ => None,
+    }
+}
+
 /// What is known of a printer (`MachineObject`).
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
@@ -215,6 +229,8 @@ pub struct Machine {
     pub nozzles: Vec<Nozzle>,
     /// `device.extruder.state` bits 0-3: how many extruders it has.
     pub extruders: Option<i64>,
+    /// `device.extruder.info`: (the extruder, its nozzle's id in `nozzles`).
+    pub mounted: Vec<(i64, i64)>,
     /// `tray_now`.
     pub tray_now: String,
     /// Push reports read (`m_push_count`).
@@ -357,10 +373,46 @@ impl Machine {
         self.ams.iter().any(Ams::is_rack) || self.holders.len() > 2
     }
 
+    /// `is_multi_extruders`: two, a left and a right one.
+    pub fn is_two(&self) -> bool {
+        self.extruders.is_some_and(|n| n > 1)
+    }
+
+    /// Whether a number is that of an external spool holder a filament can
+    /// be sent to: a rack's, or one of a printer's with two extruders.
+    fn holds(&self, number: i64) -> bool {
+        (self.is_rack() && is_holder(number))
+            || (self.is_two() && holder_extruder(number).is_some())
+    }
+
+    /// `has_nozzle_rack`: a nozzle sits in a rack.
+    pub fn has_rack(&self) -> bool {
+        self.nozzles.iter().any(|n| (n.id >> 4) & 0xF == 1)
+    }
+
+    /// The nozzle on an extruder, as the printer counts them.
+    pub fn nozzle_on(&self, extruder: i64) -> Option<&Nozzle> {
+        let (_, id) = self.mounted.iter().find(|(e, _)| *e == extruder)?;
+        self.nozzles.iter().find(|nozzle| nozzle.id == *id)
+    }
+
+    /// The extruder the slot with this number feeds, as the printer counts
+    /// them.
+    pub fn extruder_of(&self, number: i64) -> Option<i64> {
+        if self.holds(number) {
+            return holder_extruder(number);
+        }
+        let (unit, _) = self.slot(number);
+        self.ams
+            .iter()
+            .find(|ams| ams.id == unit)
+            .map(|ams| ams.extruder)
+    }
+
     /// `tray_index_of`: the number a send names a slot by.
     pub fn number(&self, ams_id: &str, slot: &str) -> i64 {
         let id: i64 = ams_id.parse().unwrap_or(0);
-        if self.is_rack() && is_holder(id) {
+        if self.holds(id) {
             return id;
         }
         let kind = self
@@ -380,7 +432,7 @@ impl Machine {
                 return (ams.id.clone(), slot);
             }
         }
-        if self.is_rack() && is_holder(number) {
+        if self.holds(number) {
             return (number.to_string(), "0".into());
         }
         ((number / 4).to_string(), (number % 4).to_string())
@@ -390,7 +442,7 @@ impl Machine {
     /// holder.
     pub fn tray(&self, number: i64) -> Option<&Tray> {
         let (unit, slot) = self.slot(number);
-        if self.is_rack() && is_holder(number) {
+        if self.holds(number) {
             return self.holders.iter().find(|tray| tray.id == unit);
         }
         let ams = self.ams.iter().find(|ams| ams.id == unit)?;
@@ -405,6 +457,13 @@ impl Machine {
                 28..=36 => return (number - 27).to_string(),
                 37..=45 => return (number - 36).to_string(),
                 247..=255 => return format!("{}-Ext", 256 - number),
+                _ => {}
+            }
+        }
+        if self.is_two() {
+            match number {
+                254 => return "Ext-L".into(),
+                255 => return "Ext-R".into(),
                 _ => {}
             }
         }
@@ -477,12 +536,12 @@ impl Machine {
                 }
             }
         }
-        if self.is_rack() {
+        if self.is_rack() || self.is_two() {
             let mut holders: Vec<i64> = self
                 .holders
                 .iter()
                 .filter_map(|tray| tray.id.parse().ok())
-                .filter(|id| is_holder(*id) && feeds(*id, 0))
+                .filter(|id| self.holds(*id) && (!self.is_rack() || feeds(*id, 0)))
                 .collect();
             holders.sort_unstable();
             numbers.extend(holders);
@@ -696,6 +755,12 @@ impl Machine {
         if let Some(state) = device["extruder"]["state"].as_i64() {
             self.extruders = Some(state & 0xF);
         }
+        if let Some(list) = device["extruder"]["info"].as_array() {
+            self.mounted = list
+                .iter()
+                .filter_map(|item| Some((item["id"].as_i64()?, item["hnow"].as_i64()?)))
+                .collect();
+        }
     }
 
     /// `upgrade_state`, as l.4580-4670 read it (without the reference's
@@ -813,6 +878,7 @@ impl Machine {
             let id_number: i64 = id.parse().unwrap_or(0);
             let ams = &mut self.ams[index];
             ams.kind = kind;
+            ams.extruder = nozzle;
             if let Some(bits) = ams_bits
                 && let Some(at) = unit_bit(kind, id_number)
             {
