@@ -27,6 +27,15 @@ pub struct Tray {
     pub exists: bool,
     /// 0..100, -1 unknown.
     pub remain: i64,
+    /// `nozzle_temp_min`, `nozzle_temp_max`: the filament's range, none
+    /// where the printer says none or 0.
+    pub range: Option<(i64, i64)>,
+    /// `tag_uid`: the RFID tag of a Bambu spool; "" or zeros for any other.
+    pub tag: String,
+    /// Whether a spool is in an AMS HT, by its own bit of `tray_exist_bits`
+    /// (AmsTypes.hpp `tray_bit`), where the printer sends one. `exists`
+    /// keeps to what its tray says, for what is sent.
+    pub present: Option<bool>,
 }
 
 impl Tray {
@@ -52,6 +61,20 @@ impl Tray {
             .filter_map(text)
             .collect();
         self.remain = integer(&slot["remain"]).unwrap_or(-1);
+        self.range = integer(&slot["nozzle_temp_min"])
+            .zip(integer(&slot["nozzle_temp_max"]))
+            .filter(|(low, high)| *low > 0 && *high > 0);
+        self.tag = text(&slot["tag_uid"]).unwrap_or_default();
+    }
+
+    /// `is_bbl_filament`: a Bambu spool, read by its tag.
+    pub fn tagged(&self) -> bool {
+        self.tag.chars().any(|c| c != '0')
+    }
+
+    /// Whether a spool is there, by the best the printer says.
+    pub fn there(&self) -> bool {
+        self.present.unwrap_or(self.exists)
     }
 
     /// `AmsTray::is_tray_info_ready`: a colour and a type.
@@ -99,9 +122,78 @@ pub struct Ams {
     /// (0 the main one, on the right of a printer with two; 1 the left).
     pub extruder: i64,
     pub trays: Vec<Tray>,
+    pub dry: Dry,
+    /// `humidity`: 1 the dampest, 5 the driest.
+    pub humidity: Option<i64>,
+    /// `humidity_raw`, in percent.
+    pub damp: Option<i64>,
+    /// `temp`, in °C.
+    pub temp: Option<f64>,
+}
+
+/// What an AMS says of its drying (AmsDrying.cpp `parse_dry_fields`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dry {
+    /// `info` bits 4-7: 0 off, 1 checking, 2 drying, 3 cooling, 4 stopping,
+    /// 5 an error, 6 cannot stop (heat out of control), 7 testing.
+    pub status: Option<i64>,
+    /// `info` bits 22-23: 1 heating, 2 dehumidifying.
+    pub part: i64,
+    /// `dry_time`: minutes left.
+    pub left: Option<i64>,
+    /// `dry_setting`: the filament, °C and hours it dries with.
+    pub filament: String,
+    pub degrees: Option<i64>,
+    pub hours: Option<i64>,
+    /// `dry_sf_reason`: why it cannot dry now.
+    pub reasons: Option<Vec<i64>>,
 }
 
 impl Ams {
+    /// The humidity, the temperature and the drying of a unit; of an AMS
+    /// 3H, which says them of its zones, the dampest one's.
+    fn read_drying(&mut self, unit: &Value) {
+        if let Some(info) = (unit["info"].as_str()).and_then(|v| i64::from_str_radix(v, 16).ok()) {
+            self.dry.status = Some((info >> 4) & 0xF);
+            self.dry.part = (info >> 22) & 0x3;
+        }
+        if let Some(v) = integer(&unit["dry_time"]) {
+            self.dry.left = Some(v);
+        }
+        if unit["dry_setting"].is_object() {
+            let set = &unit["dry_setting"];
+            if let Some(v) = text(&set["dry_filament"]) {
+                self.dry.filament = v;
+            }
+            self.dry.degrees = integer(&set["dry_temperature"]).or(self.dry.degrees);
+            self.dry.hours = integer(&set["dry_duration"]).or(self.dry.hours);
+        }
+        if let Some(list) = unit["dry_sf_reason"].as_array() {
+            self.dry.reasons = Some(list.iter().filter_map(integer).collect());
+        }
+        let zones = unit["zone_info"].as_array();
+        let said = if unit.get("humidity").is_some() || unit.get("humidity_raw").is_some() {
+            Some(unit)
+        } else {
+            (zones.into_iter().flatten()).max_by_key(|zone| {
+                (
+                    integer(&zone["humidity_raw"]).unwrap_or(-1),
+                    -integer(&zone["humidity"]).unwrap_or(5),
+                )
+            })
+        };
+        let Some(said) = said else {
+            return;
+        };
+        self.humidity = integer(&said["humidity"])
+            .filter(|v| (1..=5).contains(v))
+            .or(self.humidity);
+        self.damp = integer(&said["humidity_raw"]).or(self.damp);
+        self.temp = number(&unit["temp"])
+            .or_else(|| number(&said["temp"]))
+            .or(self.temp);
+    }
+
     /// `is_rack_ams`.
     pub fn is_rack(&self) -> bool {
         matches!(self.kind, RACK_A | RACK_B)
@@ -235,6 +327,11 @@ pub struct Extruder {
     pub loaded: Option<(i64, i64)>,
     /// Whether a hotend is in it: it takes no target else.
     pub hotend: bool,
+    /// Whether filament is at it (`info` bit 1, `ext_has_filament`).
+    pub filament: Option<bool>,
+    /// What the AMS is doing for it: `stat` bits 8-15, as `ams_status` has
+    /// them (`ams_stat`).
+    pub doing: Option<i64>,
 }
 
 /// Two numbers in one, as `device` has every temperature: now in the low 16
@@ -318,6 +415,36 @@ pub struct Machine {
     pub nozzle_reply: Option<NozzleReply>,
     /// `tray_now`.
     pub tray_now: String,
+    /// `ams_status`, its main part (bits 8-15, `_parse_ams_status`): 0 idle,
+    /// 1 changing filament, 2 reading a tag, ...
+    pub ams_status: Option<i64>,
+    /// `hw_switch_state`: filament at the extruder of a printer with one.
+    pub switch: Option<bool>,
+    /// The newer reports (`check_enable_np`: `cfg`, `fun`, `aux` and `stat`
+    /// in one), which name each extruder's own slot.
+    pub newer: bool,
+    /// `flag3` bit 3 (`is_support_filament_setting_inprinting`).
+    pub edit_in_print: bool,
+    /// `support_user_preset`, `home_flag` bit 22 or `fun` bit 11: a slot
+    /// can be set to a filament of the person's own.
+    pub user_filaments: bool,
+    /// `insert_flag`, `power_on_flag`, `calibrate_remain_flag` (`home_flag`
+    /// bit 7) and AMS filament backup (`home_flag` bit 10); of the newer
+    /// reports `cfg` bits 0, 1, 18 and 19.
+    pub read_insert: Option<bool>,
+    pub read_start: Option<bool>,
+    pub read_remain: Option<bool>,
+    pub backup: Option<bool>,
+    /// `support_update_remain`, `support_filament_backup`.
+    pub has_remain: bool,
+    pub has_backup: bool,
+    /// "Calibration" (`Calibration`).
+    pub calibration: Calibration,
+    /// "Print Options" (`Watch`).
+    pub watch: Watch,
+    /// `fun2` bit 5: an AMS dries when told from here
+    /// (`is_support_remote_dry`).
+    pub remote_dry: bool,
     /// Push reports read (`m_push_count`).
     pub reports: u64,
     /// The printer answered `get_version` (`module_vers`).
@@ -348,6 +475,109 @@ pub struct Machine {
     pub modules: Vec<(String, String, String, String)>,
     /// `upgrade_state` (DeviceManager.cpp l.4580-4670).
     pub upgrade: Upgrade,
+}
+
+/// What a printer can calibrate of itself, and what it says while it does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Calibration {
+    /// `support_lidar_calibration`, `support_auto_leveling`,
+    /// `support_motor_noise_cali` (`home_flag` bit 21, `fun` bit 10).
+    pub lidar: bool,
+    pub leveling: bool,
+    pub noise: bool,
+    /// `stg`: the stages it goes through, by number.
+    pub stages: Vec<i64>,
+    /// `mc_print_stage`: 1 idle, 2 printing, 3 paused.
+    pub at: Option<i64>,
+    /// `calibration_done`: the last job was one, and is over.
+    pub done: bool,
+}
+
+/// What a printer watches a print for: whether it can (`support_*`, or a
+/// bit), and whether it does, none where it has not said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Watch {
+    pub has_ai: bool,
+    pub ai: Option<bool>,
+    /// `halt_print_sensitivity`: "never_halt", "low", "medium", "high".
+    pub level: Option<String>,
+    pub has_plate: bool,
+    pub plate: Option<bool>,
+    pub has_first_layer: bool,
+    pub first_layer: Option<bool>,
+    pub has_recovery: bool,
+    pub recovery: Option<bool>,
+    pub has_sound: bool,
+    pub sound: Option<bool>,
+    pub has_tangle: bool,
+    pub tangle: Option<bool>,
+}
+
+impl Watch {
+    /// `newer`: the newer reports, whose `cfg` and `fun` stand for
+    /// `home_flag` (DeviceManager.cpp l.1598-1636, l.5274-5315, l.6526-6600).
+    fn read(&mut self, p: &Value, newer: bool) {
+        for (key, has) in [
+            ("support_ai_monitoring", &mut self.has_ai),
+            ("support_build_plate_marker_detect", &mut self.has_plate),
+            ("support_first_layer_inspect", &mut self.has_first_layer),
+            ("support_auto_recovery_step_loss", &mut self.has_recovery),
+            ("support_prompt_sound", &mut self.has_sound),
+            ("support_filament_tangle_detect", &mut self.has_tangle),
+        ] {
+            if let Some(v) = p[key].as_bool() {
+                *has = v;
+            }
+        }
+        let xcam = &p["xcam"];
+        if let Some(v) = xcam["printing_monitor"].as_bool() {
+            self.ai = Some(v);
+        } else if let Some(v) = xcam["spaghetti_detector"].as_bool() {
+            // The old way of saying it.
+            self.ai = Some(v);
+            if xcam["print_halt"] == true {
+                self.level = Some("medium".into());
+            }
+        }
+        if let Some(v) = text(&xcam["halt_print_sensitivity"]) {
+            self.level = Some(v);
+        }
+        if let Some(v) = xcam["first_layer_inspector"].as_bool() {
+            self.first_layer = Some(v);
+        }
+        if let Some(v) = xcam["buildplate_marker_detector"].as_bool() {
+            self.plate = Some(v);
+            self.has_plate = true;
+        }
+        let bits = |key: &str| {
+            (p[key].as_str())
+                .and_then(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok())
+        };
+        if newer {
+            if let Some(cfg) = bits("cfg") {
+                let on = |at: u32| Some((cfg >> at) & 1 == 1);
+                self.first_layer = on(13);
+                self.level = ["never_halt", "low", "medium", "high"]
+                    .get(((cfg >> 14) & 3) as usize)
+                    .map(|v| (*v).to_owned());
+                self.ai = on(16);
+                self.recovery = on(17);
+                self.sound = on(23);
+                self.tangle = on(24);
+            }
+            if let Some(fun) = bits("fun") {
+                self.has_sound = (fun >> 8) & 1 == 1;
+                self.has_tangle = (fun >> 9) & 1 == 1;
+            }
+        } else if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0) {
+            let on = |at: u32| (v >> at) & 1 == 1;
+            self.recovery = Some(on(4));
+            self.sound = Some(on(17));
+            self.has_sound = on(18);
+            self.has_tangle = on(19);
+            self.tangle = Some(on(20));
+        }
+    }
 }
 
 /// What a printer says of its firmware update (`upgrade_state`).
@@ -441,6 +671,47 @@ impl Machine {
         )
     }
 
+    /// `is_calibration_running`.
+    pub fn calibrating(&self) -> bool {
+        self.own_calibration() && self.stage.is_some_and(|stage| stage != 0) && self.printing()
+    }
+
+    /// The file on it is its own calibration.
+    fn own_calibration(&self) -> bool {
+        self.gcode_file.contains("auto_cali_for_user")
+    }
+
+    /// `parse_state_changed_event`, once the rest of a report is read.
+    fn read_calibration(&mut self, p: &Value) {
+        for (key, has) in [
+            ("support_lidar_calibration", &mut self.calibration.lidar),
+            ("support_auto_leveling", &mut self.calibration.leveling),
+            ("support_motor_noise_cali", &mut self.calibration.noise),
+        ] {
+            if let Some(v) = p[key].as_bool() {
+                *has = v;
+            }
+        }
+        if let Some(fun) = p["fun"].as_str().filter(|_| self.newer)
+            && let Ok(bits) = u64::from_str_radix(fun.trim().trim_start_matches("0x"), 16)
+        {
+            self.calibration.noise = (bits >> 10) & 1 == 1;
+        } else if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0 && !self.newer) {
+            self.calibration.noise = (v >> 21) & 1 == 1;
+        }
+        if let Some(list) = p["stg"].as_array() {
+            self.calibration.stages = list.iter().filter_map(integer).collect();
+        }
+        if let Some(at) = integer(&p["mc_print_stage"])
+            && self.calibration.at.replace(at) != Some(at)
+        {
+            self.calibration.done = at == 1 && self.own_calibration();
+        }
+        if !self.own_calibration() && self.stage.is_some_and(|stage| stage != 0) {
+            self.calibration.done = false;
+        }
+    }
+
     /// `can_resume`.
     pub fn paused(&self) -> bool {
         self.print_status == "PAUSE"
@@ -479,6 +750,61 @@ impl Machine {
         (self.hotends.iter())
             .filter_map(|e| e.loaded)
             .any(|(unit, slot)| self.number(&unit.to_string(), &slot.to_string()) == number)
+    }
+
+    /// Whether the filament of a slot is the one in an extruder, by the
+    /// unit's and the slot's own ids (RemoteControl.cpp `slot_loaded`);
+    /// `None` when the printer has not said what is loaded.
+    pub fn feeding(&self, unit: i64, slot: i64) -> Option<bool> {
+        if (self.newer || self.is_two() || self.is_rack()) && !self.hotends.is_empty() {
+            return Some(
+                (self.hotends.iter())
+                    .filter_map(|e| e.loaded)
+                    .any(|(u, s)| u == unit && (s == slot || is_holder(unit))),
+            );
+        }
+        let now = self.tray_now.parse::<i64>().ok()?;
+        // `tray_now_of`.
+        Some(now == if unit < 16 { unit * 4 + slot } else { unit })
+    }
+
+    /// What the AMS is doing (`ams_status_main`): 1 is changing filament. By
+    /// each extruder where the printer has no word for the whole.
+    pub fn ams_doing(&self) -> Option<i64> {
+        self.ams_status.or_else(|| {
+            let mut each = self.hotends.iter().map(|e| e.doing);
+            let first = each.next()??;
+            each.try_fold(first, |all, one| Some(if one? == 1 { 1 } else { all }))
+        })
+    }
+
+    /// Whether filament is at the extruder of a printer with one
+    /// (`hw_switch_state`, or the extruder's own word in the newer reports,
+    /// where the other means nothing).
+    pub fn at_the_extruder(&self) -> Option<bool> {
+        if self.newer && !self.hotends.is_empty() {
+            return self.hotends[0].filament;
+        }
+        self.switch
+    }
+
+    /// The tray the printer prints from now (`get_curr_tray`).
+    pub fn current_tray(&self) -> Option<&Tray> {
+        if self.tray_now == "254" {
+            return self.external.as_ref();
+        }
+        let now: i64 = self.tray_now.parse().ok()?;
+        self.ams.iter().find_map(|ams| {
+            let unit: i64 = ams.id.parse().ok()?;
+            let slot = if unit < 16 {
+                now - unit * 4
+            } else {
+                now - unit
+            };
+            ((0..4).contains(&slot))
+                .then(|| ams.trays.iter().find(|tray| tray.id == slot.to_string()))
+                .flatten()
+        })
     }
 
     /// What an AMS unit is called: by its model and the letter its slots
@@ -760,6 +1086,7 @@ impl Machine {
         if let Some(v) = integer(&p["stg_cur"]) {
             self.stage = Some(v);
         }
+        self.read_calibration(p);
         let pair = |now: &Value, target: &Value, was: Option<(f64, f64)>| match (
             number(now),
             number(target),
@@ -783,6 +1110,7 @@ impl Machine {
         if let Some(fun) = p["fun"].as_str()
             && let Ok(bits) = u64::from_str_radix(fun.trim().trim_start_matches("0x"), 16)
         {
+            self.user_filaments |= (bits >> 11) & 1 == 1;
             self.homing = (bits >> 32) & 1 == 1;
             self.rack_told = (bits >> 60) & 1 == 1;
         }
@@ -793,6 +1121,62 @@ impl Machine {
                 .last()
                 .and_then(|c| c.to_digit(16))
                 .is_some_and(|d| d & 1 == 1);
+            // Bit 5, in the second digit from the right.
+            self.remote_dry = (digits.chars().rev().nth(1))
+                .and_then(|c| c.to_digit(16))
+                .is_some_and(|d| d & 2 == 2);
+        }
+        if ["cfg", "fun", "aux", "stat"]
+            .iter()
+            .all(|key| p.get(key).is_some())
+        {
+            self.newer = true;
+        }
+        for (key, flag) in [
+            ("support_update_remain", &mut self.has_remain),
+            ("support_filament_backup", &mut self.has_backup),
+        ] {
+            if let Some(v) = p[key].as_bool() {
+                *flag = v;
+            }
+        }
+        for (key, flag) in [
+            ("insert_flag", &mut self.read_insert),
+            ("power_on_flag", &mut self.read_start),
+            ("calibrate_remain_flag", &mut self.read_remain),
+        ] {
+            if let Some(v) = p["ams"][key].as_bool() {
+                *flag = Some(v);
+            }
+        }
+        self.watch.read(p, self.newer);
+        if let Some(cfg) = p["cfg"].as_str().filter(|_| self.newer)
+            && let Ok(bits) = u64::from_str_radix(cfg.trim().trim_start_matches("0x"), 16)
+        {
+            let on = |at: u32| Some((bits >> at) & 1 == 1);
+            self.read_insert = on(0);
+            self.read_start = on(1);
+            self.read_remain = on(18);
+            self.backup = on(19);
+        } else if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0 && !self.newer) {
+            self.read_remain = Some((v >> 7) & 1 == 1);
+            self.backup = Some((v >> 10) & 1 == 1);
+        }
+        if let Some(v) = integer(&p["ams_status"]) {
+            self.ams_status = Some((v >> 8) & 0xFF);
+        }
+        // l.1530: 1 there, 0 not; anything else says nothing.
+        if let Some(v) = integer(&p["hw_switch_state"]) {
+            self.switch = [Some(false), Some(true)].get(v as usize).copied().flatten();
+        }
+        if let Some(v) = integer(&p["flag3"]) {
+            self.edit_in_print = (v >> 3) & 1 == 1;
+        }
+        if let Some(v) = p["support_user_preset"].as_bool() {
+            self.user_filaments = v;
+        }
+        if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0) {
+            self.user_filaments |= (v >> 22) & 1 == 1;
         }
         if let Some(v) = p["support_print_without_sd"].as_bool() {
             self.without_sd = v;
@@ -939,6 +1323,8 @@ impl Machine {
                             .map(|snow| ((snow >> 8) & 0xFF, snow & 0xFF))
                             .filter(|(_, slot)| *slot != 255),
                         hotend: item["info"].as_i64().is_some_and(|v| (v >> 3) & 1 == 1),
+                        filament: item["info"].as_i64().map(|v| (v >> 1) & 1 == 1),
+                        doing: item["stat"].as_i64().map(|v| (v >> 8) & 0xFF),
                     })
                 })
                 .collect();
@@ -1086,6 +1472,7 @@ impl Machine {
             let ams = &mut self.ams[index];
             ams.kind = kind;
             ams.extruder = nozzle;
+            ams.read_drying(unit);
             if let Some(bits) = ams_bits
                 && let Some(at) = unit_bit(kind, id_number)
             {
@@ -1119,6 +1506,9 @@ impl Machine {
                     // A unit that says nothing: a tray it describes is there.
                     _ => tray.ready(),
                 };
+                tray.present = tray_bits
+                    .filter(|_| at.is_none() && id_number >= 128)
+                    .map(|bits| bit(bits, 16 + id_number - 128));
             }
             ams.trays.retain(|tray| tray_seen.contains(&tray.id));
             ams.trays.sort_by(|a, b| a.id.cmp(&b.id));

@@ -22,6 +22,8 @@ const deviceState = {
   device: undefined,
   fresh: false,
   busy: false,
+  // The AMS slot picked (`slotKey`).
+  slot: null,
   // Bambu's camera through the bridge: started, and the frame poll.
   frames: false,
   frameTimer: null,
@@ -315,20 +317,398 @@ function drawAxes(caps, r) {
 
 function drawSlots(caps, r) {
   $('dv-slots-card').hidden = !caps.slots;
+  drawWithdraw(r);
+  drawPanels(r);
   if (!caps.slots) return;
   $('dv-slots-title').textContent = caps.slots === 'ams' ? t('AMS') : t('Toolheads');
   const groups = r ? r.slots : [];
-  const units = groups.map((group) => el('div', { className: 'dv-unit' },
-    el('span', { className: 'quiet dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }),
-    el('div', { className: 'bambu-unit' }, ...group.slots.map((slot) => el('div', {
-      className: `bambu-tray${slot.active ? ' active' : ''}${slot.loaded ? '' : ' empty'}`,
-      title: [slot.name, slot.loaded ? slot.type : t('Empty'), slot.detail, slot.remain >= 0 ? `${slot.remain}%` : ''].filter(Boolean).join(' '),
-    },
-    el('span', { className: 'swatch', style: slot.loaded && slot.color ? `background:${slot.color}` : '' }),
-    el('span', { className: 'bambu-tray-name', textContent: slot.name }),
-    el('span', { className: 'bambu-tray-type', textContent: slot.loaded ? (slot.type || '?') : t('Empty') }))))));
-  $('dv-slots').replaceChildren(...(units.length ? units : [el('p', { className: 'quiet', textContent: t('N/A') })]));
+  const box = $('dv-slots');
+  const drawn = JSON.stringify([groups, deviceState.slot, r && r.panels ? r.panels.drying : null]);
+  if (box.dataset.for !== drawn) {
+    // Drawn again only when something changed: the keys stay where they are.
+    const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.slot : null;
+    box.dataset.for = drawn;
+    const units = groups.map((group) => el('div', { className: 'dv-unit' },
+      el('span', { className: 'quiet dv-unit-name', textContent: group.name === $('dv-slots-title').textContent ? '' : group.name }),
+      ...airOf(r, group),
+      el('div', { className: 'bambu-unit' }, ...group.slots.map(slotTile))));
+    box.replaceChildren(...(units.length ? units : [el('p', { className: 'quiet', textContent: t('N/A') })]));
+    if (focused) box.querySelector(`[data-slot="${focused}"]`)?.focus();
+  }
+  drawSlot(r);
 }
+
+const slotKey = (slot) => (slot.can ? `${slot.can.unit}/${slot.can.slot}` : '');
+
+// A slot; one of an AMS is picked with a click, for the buttons under it.
+function slotTile(slot) {
+  const key = slotKey(slot);
+  const picked = Boolean(key) && key === deviceState.slot;
+  const tile = el(key ? 'button' : 'div', {
+    className: `bambu-tray${slot.active ? ' active' : ''}${slot.loaded ? '' : ' empty'}${picked ? ' picked' : ''}`,
+    title: [slot.name, slot.loaded ? slot.type : t('Empty'), slot.detail, slot.remain >= 0 ? `${slot.remain}%` : ''].filter(Boolean).join(' '),
+  },
+  el('span', { className: 'swatch', style: slot.loaded && slot.color ? `background:${slot.color}` : '' }),
+  el('span', { className: 'bambu-tray-name', textContent: slot.name }),
+  el('span', { className: 'bambu-tray-type', textContent: slot.loaded ? (slot.type || '?') : t('Empty') }));
+  if (!key) return tile;
+  tile.type = 'button';
+  tile.dataset.slot = key;
+  tile.setAttribute('aria-pressed', String(picked));
+  tile.addEventListener('click', () => {
+    deviceState.slot = picked ? null : key;
+    drawSlots(deviceState.caps, deviceState.reading);
+  });
+  return tile;
+}
+
+function pickedSlot(r) {
+  return (r ? r.slots : []).flatMap((group) => group.slots).find((slot) => slot.can && slotKey(slot) === deviceState.slot) || null;
+}
+
+// The picked slot's "Load", "Unload" and "Edit", each off with why.
+function drawSlot(r) {
+  const slot = pickedSlot(r);
+  $('dv-slot').hidden = !slot;
+  if (!slot) return;
+  $('dv-slot-name').textContent = [slot.name, slot.loaded ? slot.type : t('Empty')].filter(Boolean).join(' · ');
+  for (const [id, why] of [['dv-load', slot.can.load], ['dv-unload', slot.can.unload], ['dv-edit', slot.can.edit]]) {
+    $(id).disabled = deviceState.busy || Boolean(why);
+    $(id).title = why || '';
+  }
+  $('dv-slot-why').textContent = [...new Set([slot.can.load, slot.can.unload, slot.can.edit].filter(Boolean))].join(' ');
+}
+
+function drawWithdraw(r) {
+  const button = $('dv-withdraw');
+  const withdraw = r ? r.withdraw : null;
+  button.hidden = !withdraw;
+  button.disabled = deviceState.busy || !withdraw || Boolean(withdraw.why);
+  button.title = withdraw && withdraw.why ? withdraw.why : '';
+}
+
+// A unit's humidity, temperature and drying, and "Drying" of one with a
+// heater, pressed also where it cannot start: the dialog says why.
+function airOf(r, group) {
+  const can = group.slots.length ? group.slots[0].can : null;
+  const air = can && r.panels ? r.panels.drying.find((one) => one.unit === can.unit) : null;
+  if (!air) return [];
+  const humidity = air.percent !== null ? `${air.percent} %` : air.humidity !== null ? `${t('Humidity')} ${air.humidity}/5` : '';
+  const line = el('span', { className: 'quiet dv-air', textContent: [
+    humidity, air.temp !== null ? `${Math.round(air.temp)} °C` : '',
+    air.drying ? [air.said, leftText(air.left)].filter(Boolean).join(' ') : '',
+  ].filter(Boolean).join(' · ') });
+  line.title = [t('Humidity'), t('Temperature')].join(', ');
+  if (!air.heater) return line.textContent ? [line] : [];
+  const button = el('button', { type: 'button', className: 'dv-dry', textContent: t('Drying'), title: air.name });
+  button.dataset.slot = `dry/${air.unit}`;
+  button.addEventListener('click', () => openDrying(air.unit));
+  return [el('span', { className: 'dv-air-row' }, line, button)];
+}
+
+const leftText = (left) => (left ? `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}` : '');
+
+// The dialogs of a Bambu Lab printer, drawn again with every report while
+// they are open; closed when the printer is another or has them no more.
+const panels = { open: null, unit: null, on: null };
+
+function drawPanels(r) {
+  const all = (r && r.panels) || {};
+  $('dv-ams-settings').hidden = !all.ams;
+  $('dv-print-options').hidden = !all.print;
+  $('dv-calibration').hidden = !all.calibration;
+  $('dv-parts').hidden = !all.parts;
+  $('dv-calibration').textContent = all.calibration && all.calibration.running ? t('Calibrating') : t('Calibration');
+  if (!panels.open) return;
+  const same = JSON.stringify(onDevice()) === panels.on;
+  if (panels.open === 'dry') {
+    const air = same && (all.drying || []).find((one) => one.unit === panels.unit && one.heater);
+    if (air) drawDrying(air);
+    else $('dry-dialog').close();
+  } else if (panels.open === 'calibration') {
+    if (same && all.calibration) drawCalibration(all.calibration);
+    else $('calibration-dialog').close();
+  } else if (panels.open === 'parts') {
+    if (same && all.parts) drawParts(all.parts);
+    else $('parts-dialog').close();
+  } else if (same && all[panels.open]) drawSwitches(all[panels.open]);
+  else $('switches-dialog').close();
+}
+
+function openPanel(which, dialog, unit = null) {
+  Object.assign(panels, { open: which, unit, on: JSON.stringify(onDevice()) });
+  $(dialog).onclose = () => { panels.open = null; };
+  $(dialog).showModal();
+}
+
+function openSwitches(which) {
+  $('switches-list').dataset.for = '';
+  drawSwitches(deviceState.reading.panels[which]);
+  openPanel(which, 'switches-dialog');
+}
+
+function drawSwitches(panel) {
+  const list = $('switches-list');
+  const drawn = JSON.stringify([panel, deviceState.busy]);
+  if (list.dataset.for === drawn) return;
+  const focused = list.contains(document.activeElement) ? document.activeElement.id : null;
+  list.dataset.for = drawn;
+  $('switches-title').textContent = panel.title;
+  list.replaceChildren(...panel.switches.map((one) => {
+    const box = el('input', { type: 'checkbox', id: `switch-${one.key}`, checked: one.on === true, disabled: Boolean(one.why) || deviceState.busy });
+    box.indeterminate = one.on === null;
+    box.addEventListener('change', () => {
+      const on = box.checked;
+      // Shown as it is until the printer says otherwise.
+      box.checked = !on;
+      send(on, null);
+    });
+    const send = (on, level) => attempt(() => deviceCommand({ action: 'set', key: one.key, on, unit: amsShown(), level }));
+    let levels = '';
+    if (one.levels) {
+      const select = el('select', { id: `switch-${one.key}-level`, disabled: box.disabled || !one.on });
+      select.append(...one.levels.values.map(({ value, label }) => new Option(label, value)));
+      if (!one.levels.values.some(({ value }) => value === one.level)) select.prepend(new Option('', ''));
+      select.value = one.levels.values.some(({ value }) => value === one.level) ? one.level : '';
+      select.addEventListener('change', () => {
+        const level = select.value;
+        select.value = one.levels.values.some(({ value }) => value === one.level) ? one.level : '';
+        send(true, level);
+      });
+      levels = el('label', { className: 'dv-level' }, el('span', { className: 'quiet', textContent: one.levels.label }), select);
+      // With none told, one can be picked before it is turned on.
+      if (!one.on && !select.value && !box.disabled) {
+        select.disabled = false;
+      }
+    }
+    return el('div', { className: 'dv-switch' },
+      el('label', { className: 'check' }, box, el('span', { textContent: one.label })),
+      levels,
+      one.note ? el('p', { className: 'quiet', textContent: one.note }) : '',
+      one.why ? el('p', { className: 'quiet', textContent: one.why }) : '');
+  }));
+  if (focused) $(focused)?.focus();
+}
+
+// "Calibration": the steps stay as ticked while the reports come.
+function drawCalibration(panel) {
+  const list = $('calibration-steps');
+  const keys = panel.steps.map((step) => step.key).join();
+  if (list.dataset.for !== keys) {
+    list.dataset.for = keys;
+    list.replaceChildren(...panel.steps.map((step) => el('div', { className: 'dv-switch' },
+      el('label', { className: 'check' }, el('input', { type: 'checkbox', value: step.key, checked: true, id: `step-${step.key}` }), el('span', { textContent: step.label })))));
+  }
+  for (const box of list.querySelectorAll('input')) box.disabled = Boolean(panel.why);
+  $('calibration-flow').hidden = !panel.flow.length;
+  $('calibration-flow').replaceChildren(...panel.flow.map((stage) => {
+    const item = el('li', { textContent: stage.name });
+    if (stage.now) item.setAttribute('aria-current', 'step');
+    return item;
+  }));
+  const none = !list.querySelector('input:checked');
+  $('calibration-go').textContent = panel.running ? t('Calibrating') : t('Start Calibration');
+  $('calibration-go').disabled = Boolean(panel.why) || none || deviceState.busy;
+  $('calibration-why').textContent = panel.why || (none ? t('No step selected') : '') || $('calibration-why').dataset.said || (panel.done ? t('Completed') : '');
+}
+
+$('calibration-steps').addEventListener('change', () => drawCalibration(deviceState.reading.panels.calibration));
+$('dv-calibration').addEventListener('click', () => {
+  $('calibration-steps').dataset.for = '';
+  $('calibration-about').textContent = t('The calibration program detects the status of your device automatically to minimize deviation.\nIt keeps the device performing optimally.');
+  $('calibration-why').dataset.said = '';
+  drawCalibration(deviceState.reading.panels.calibration);
+  openPanel('calibration', 'calibration-dialog');
+});
+// What a dialog's order was refused with stands in the dialog: the line of
+// the page is behind it.
+function order(line, args) {
+  attempt(async () => {
+    $(line).dataset.said = '';
+    try {
+      await deviceCommand(args);
+    } catch (error) {
+      $(line).dataset.said = error.message;
+      $(line).textContent = error.message;
+      throw error;
+    }
+  });
+}
+$('calibration-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  order('calibration-why', { action: 'calibrate', steps: [...$('calibration-steps').querySelectorAll('input:checked')].map((box) => box.value) });
+});
+$('calibration-close').addEventListener('click', () => $('calibration-dialog').close());
+
+// "Printer Parts": what the printer has, until the person picks another.
+function drawParts(panel) {
+  const now = JSON.stringify([panel.steel, panel.size]);
+  if ($('parts-dialog').dataset.for !== now) {
+    $('parts-dialog').dataset.for = now;
+    $('parts-steel').replaceChildren(...(panel.steel ? [] : [new Option('', '')]), ...panel.nozzles.map((one) => new Option(one.label, one.steel)));
+    $('parts-steel').value = panel.steel || '';
+    nozzleSizes(panel, panel.size);
+  }
+  for (const id of ['parts-steel', 'parts-size']) $(id).disabled = Boolean(panel.why);
+  $('parts-go').disabled = Boolean(panel.why) || deviceState.busy || !$('parts-steel').value || !$('parts-size').value;
+  $('parts-why').textContent = panel.why || $('parts-why').dataset.said || '';
+}
+
+function nozzleSizes(panel, size) {
+  const one = panel.nozzles.find((nozzle) => nozzle.steel === $('parts-steel').value);
+  const sizes = one ? one.sizes : [];
+  const known = sizes.includes(size);
+  $('parts-size').replaceChildren(...(known ? [] : [new Option('', '')]), ...sizes.map((value) => new Option(`${value.toFixed(1)} mm`, String(value))));
+  $('parts-size').value = known ? String(size) : '';
+}
+
+$('dv-parts').addEventListener('click', () => {
+  $('parts-dialog').dataset.for = '';
+  $('parts-why').dataset.said = '';
+  drawParts(deviceState.reading.panels.parts);
+  openPanel('parts', 'parts-dialog');
+});
+$('parts-steel').addEventListener('change', () => {
+  // The size stays where the other material has it too.
+  nozzleSizes(deviceState.reading.panels.parts, Number($('parts-size').value));
+  drawParts(deviceState.reading.panels.parts);
+});
+$('parts-size').addEventListener('change', () => drawParts(deviceState.reading.panels.parts));
+$('parts-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  order('parts-why', { action: 'nozzle', steel: $('parts-steel').value, size: Number($('parts-size').value) });
+});
+$('parts-close').addEventListener('click', () => $('parts-dialog').close());
+
+// The AMS the picked slot is of, else the first (`GetCurentShowAms`).
+function amsShown() {
+  const units = deviceState.reading.panels.drying.map((one) => one.unit);
+  const slot = pickedSlot(deviceState.reading);
+  return slot && units.includes(slot.can.unit) ? slot.can.unit : units[0];
+}
+
+function openDrying(unit) {
+  const air = deviceState.reading.panels.drying.find((one) => one.unit === unit);
+  if (!air || !air.heater) return;
+  const select = $('dry-filament');
+  select.replaceChildren(...air.heater.filaments.map((one) => new Option(one.type, one.type)));
+  select.value = air.heater.first;
+  $('dry-rotate').checked = false;
+  $('dry-dialog').dataset.idle = '';
+  $('dry-why').dataset.said = '';
+  dryValues(air);
+  drawDrying(air);
+  openPanel('dry', 'dry-dialog', unit);
+}
+
+function dryValues(air) {
+  const one = air.heater.filaments.find((filament) => filament.type === $('dry-filament').value);
+  if (!one) return;
+  $('dry-degrees').value = one.degrees;
+  $('dry-hours').value = one.hours;
+}
+
+function drawDrying(air) {
+  const { heater } = air;
+  const on = air.drying === true;
+  $('dry-name').textContent = air.name;
+  $('dry-now').replaceChildren(...[
+    [t('Status'), air.said],
+    [t('Humidity'), air.percent !== null ? `${air.percent} %` : air.humidity !== null ? `${air.humidity}/5` : t('N/A')],
+    [t('Temperature'), air.temp !== null ? `${Math.round(air.temp)} °C` : t('N/A')],
+    ...(on ? [[t('Remaining Time'), leftText(air.left) || t('N/A')]] : []),
+  ].flatMap(([name, value]) => [el('dt', { textContent: name }), el('dd', { textContent: value })]));
+  for (const id of ['dry-filament', 'dry-degrees', 'dry-hours', 'dry-rotate']) $(id).disabled = on;
+  Object.assign($('dry-degrees'), { min: heater.min, max: heater.max });
+  Object.assign($('dry-hours'), { min: heater.hours[0], max: heater.hours[1] });
+  const was = $('dry-dialog').dataset.idle;
+  if (on) {
+    // What it dries with.
+    if (heater.filaments.some((one) => one.type === heater.set.filament)) $('dry-filament').value = heater.set.filament;
+    if (heater.set.degrees > 0) $('dry-degrees').value = heater.set.degrees;
+    if (heater.set.hours > 0) $('dry-hours').value = heater.set.hours;
+  } else if (was === 'no') {
+    $('dry-filament').value = heater.first;
+    dryValues(air);
+  }
+  if (was !== (on ? 'no' : 'yes')) $('dry-why').dataset.said = '';
+  $('dry-dialog').dataset.idle = on ? 'no' : 'yes';
+  const why = on ? heater.stop : heater.start;
+  $('dry-go').textContent = on ? t('Stop') : t('Start');
+  $('dry-go').disabled = Boolean(why) || deviceState.busy;
+  $('dry-why').textContent = why || $('dry-why').dataset.said || (on ? '' : `${heater.min} - ${heater.bound ? Math.min(heater.max, heater.bound) : heater.max} °C, ${heater.hours[0]} - ${heater.hours[1]} h`);
+}
+
+$('dry-filament').addEventListener('change', () => {
+  const air = deviceState.reading.panels.drying.find((one) => one.unit === panels.unit);
+  if (air) dryValues(air);
+});
+$('dry-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const at = { action: 'dry', unit: panels.unit };
+  const args = $('dry-dialog').dataset.idle === 'no' ? { ...at, stop: true } : {
+    ...at, filament: $('dry-filament').value, degrees: Math.round(Number($('dry-degrees').value)),
+    hours: Math.round(Number($('dry-hours').value)), rotate: $('dry-rotate').checked,
+  };
+  order('dry-why', args);
+});
+$('dry-close').addEventListener('click', () => $('dry-dialog').close());
+$('switches-close').addEventListener('click', () => $('switches-dialog').close());
+$('dv-ams-settings').addEventListener('click', () => openSwitches('ams'));
+$('dv-print-options').addEventListener('click', () => openSwitches('print'));
+
+// "AMS Materials Setting": the filaments made for the printer, a colour;
+// the nozzle temperatures are the preset's, shown as in the reference.
+async function editSlot() {
+  const slot = pickedSlot(deviceState.reading);
+  if (!slot) return;
+  const at = { unit: slot.can.unit, slot: slot.can.slot };
+  const held = await call('device_slot', { ...onDevice(), ...at });
+  const select = $('slot-filament');
+  select.replaceChildren(new Option('', ''), ...held.filaments.map((one) => {
+    const option = new Option(one.refused ? `${one.name} - ${one.refused}` : one.name, one.id);
+    option.disabled = Boolean(one.refused);
+    return option;
+  }));
+  select.value = held.filaments.some((one) => one.id === held.filament) ? held.filament : '';
+  $('slot-name').textContent = [held.name, held.type].filter(Boolean).join(' · ');
+  $('slot-color').value = held.color || '#ffffff';
+  $('slot-colors').replaceChildren(...held.colors.map((color) => {
+    const swatch = el('button', { type: 'button', className: 'swatch', style: `background:${color}`, title: color });
+    swatch.addEventListener('click', () => { $('slot-color').value = color; });
+    return swatch;
+  }));
+  const range = () => {
+    const one = held.filaments.find((filament) => filament.id === select.value);
+    $('slot-range').textContent = one ? `${t('Nozzle')}: ${one.low} - ${one.high} °C` : '';
+    $('slot-ok').disabled = !one;
+  };
+  select.onchange = range;
+  range();
+  let reset = false;
+  $('slot-reset').onclick = () => {
+    reset = true;
+    $('slot-dialog').close('ok');
+  };
+  if (!await modal($('slot-dialog'))) return;
+  await deviceCommand(reset
+    ? { action: 'holds', ...at }
+    : { action: 'holds', ...at, filament: select.value, color: $('slot-color').value });
+}
+
+for (const [id, action] of [['dv-load', 'load'], ['dv-unload', 'unload']]) {
+  $(id).addEventListener('click', () => attempt(async () => {
+    const slot = pickedSlot(deviceState.reading);
+    if (slot) await deviceCommand({ action, unit: slot.can.unit, slot: slot.can.slot });
+  }));
+}
+$('dv-edit').addEventListener('click', () => attempt(editSlot));
+$('dv-withdraw').addEventListener('click', () => attempt(() => deviceCommand({ action: 'withdraw' })));
+$('slot-ok').addEventListener('click', (event) => {
+  event.preventDefault();
+  $('slot-dialog').close('ok');
+});
+$('slot-cancel').addEventListener('click', () => $('slot-dialog').close('cancel'));
 
 // The camera: a plain stream the printer names, in a frame of its own
 // (no scripts: the sandbox allows its own origin only, which a browser

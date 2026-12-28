@@ -46,6 +46,21 @@
 .dv-unit { display: flex; flex-direction: column; gap: var(--space-1); }
 .dv-unit-name { font-size: var(--size-small); }
 
+/* The slot picked, and what can be done with it. */
+button.bambu-tray { height: auto; background: none; font: inherit; color: inherit; cursor: pointer; }
+button.bambu-tray:hover { background: var(--fill-hover); }
+button.bambu-tray.picked { background: var(--fill-active); outline: 1px solid var(--accent); outline-offset: 1px; }
+button.bambu-tray.empty { color: var(--text-off); }
+.dv-slot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line-2); }
+.dv-slot[hidden], #dv-withdraw[hidden] { display: none; }
+#dv-slot-name { min-width: 96px; font-weight: 600; }
+#dv-slot-why { flex: 1 1 240px; font-size: var(--size-small); }
+#slot-dialog { width: min(440px, calc(100vw - 32px)); }
+#slot-filament { width: 100%; min-width: 0; }
+.dv-swatches { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.dv-swatches:empty { display: none; }
+.dv-swatches .swatch { width: 22px; height: 22px; padding: 0; cursor: pointer; }
+
 .dv-list { display: flex; flex-direction: column; gap: var(--space-2); max-width: 880px; }
 .dv-hms { display: grid; grid-template-columns: 88px 1fr max-content; gap: var(--space-3); align-items: baseline; padding: var(--space-2) var(--space-3); border: 1px solid var(--line-2); border-left: 2px solid var(--warn); border-radius: var(--radius-m); background: var(--surface-raised); }
 .dv-hms-level { color: var(--text-2); font-size: var(--size-label); }
@@ -59,3 +74,20 @@
 #dv-camera-note { margin: 0; white-space: pre-line; }
 .dv-update { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
 #dv-update-line { margin: 0; white-space: pre-line; }
+
+/* The dialogs of a Bambu Lab printer, and what stands by its AMS units. */
+.dv-card-head { display: flex; align-items: center; gap: var(--space-3); }
+.dv-card-head h3 { flex: 1; }
+.dv-air-row { display: flex; align-items: center; gap: var(--space-2); }
+.dv-switches { display: grid; gap: var(--space-3); max-width: 34rem; }
+.dv-switch { display: grid; gap: var(--space-1); }
+.dv-switch p { margin: 0 0 0 1.6rem; }
+.dv-lines { white-space: pre-line; max-width: 26rem; }
+.dv-switch label.check, #dry-rotate-row { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); color: var(--text); }
+#switches-list { margin-top: var(--space-3); }
+#dv-slots { align-items: end; }
+#switches-list + .row { margin-top: var(--space-4); }
+.dv-flow { margin: var(--space-3) 0 0; padding-left: 1.4rem; display: grid; gap: var(--space-1); color: var(--text-2); }
+.dv-flow [aria-current] { color: var(--accent); font-weight: 600; }
+.dv-card-head { flex-wrap: wrap; gap: var(--space-2); }
+.dv-card-head button, #parts-form .fill-row > span { white-space: nowrap; }

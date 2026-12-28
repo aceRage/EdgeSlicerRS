@@ -20,6 +20,7 @@ mod arrange;
 mod arrangement;
 mod bake;
 mod bambu_account;
+mod bambu_ams;
 mod bambu_lan;
 mod bringing;
 mod calib;

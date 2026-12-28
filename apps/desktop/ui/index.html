@@ -423,7 +423,7 @@
           </div>
           <div class="dv-column">
             <section class="card dv-card">
-              <h3 class="caps">Control</h3>
+              <div class="dv-card-head"><h3 class="caps">Control</h3><button type="button" id="dv-parts" hidden>Printer Parts</button><button type="button" id="dv-print-options" hidden>Print Options</button><button type="button" id="dv-calibration" hidden>Calibration</button></div>
               <div id="dv-heaters" class="dv-rows"></div>
               <div id="dv-rack" hidden></div>
               <div id="dv-fans" class="dv-rows"></div>
@@ -435,13 +435,21 @@
               <div class="dv-jog">
                 <div class="dv-ring" id="dv-ring"></div>
                 <div class="dv-z"><span id="dv-z-label" class="quiet"></span><div id="dv-z"></div></div>
-                <div class="dv-z" id="dv-e-box"><span class="quiet">Extruder</span><div id="dv-e"></div></div>
+                <div class="dv-z" id="dv-e-box"><span class="quiet">Extruder</span><div id="dv-e"></div><button type="button" id="dv-withdraw" hidden>Unload</button></div>
               </div>
             </section>
           </div>
           <section class="card dv-card dv-wide" id="dv-slots-card" hidden>
-            <h3 class="caps" id="dv-slots-title"></h3>
+            <div class="dv-card-head"><h3 class="caps" id="dv-slots-title"></h3><button type="button" id="dv-ams-settings" hidden>AMS Settings</button></div>
             <div id="dv-slots" class="bambu-ams"></div>
+            <!-- The slot picked: AMSControl's "Load" and "Unload", and the pencil of its filament. -->
+            <div id="dv-slot" class="dv-slot" hidden>
+              <span id="dv-slot-name"></span>
+              <button type="button" id="dv-load">Load</button>
+              <button type="button" id="dv-unload">Unload</button>
+              <button type="button" id="dv-edit">Edit</button>
+              <span id="dv-slot-why" class="quiet"></span>
+            </div>
           </section>
         </div>
       </div>
@@ -597,6 +605,72 @@
       <button type="button" id="clone-fill" class="aside" title="Fill bed with instances">Fill</button>
       <button type="submit" class="primary">OK</button>
       <button type="button" id="clone-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<!-- Switches a Bambu Lab printer keeps ("AMS Settings", AMSSetting.cpp): drawn from what it reports, each turn asked first. -->
+<dialog id="switches-dialog" aria-labelledby="switches-title">
+  <h2 id="switches-title"></h2>
+  <div id="switches-list" class="dv-switches"></div>
+  <div class="row end"><button type="button" id="switches-close">Close</button></div>
+</dialog>
+<!-- "Calibration" (Calibration.cpp): the steps the printer reports, and what it goes through. -->
+<dialog id="calibration-dialog" aria-labelledby="calibration-title">
+  <form id="calibration-form" method="dialog">
+    <h2 id="calibration-title">Calibration</h2>
+    <p id="calibration-about" class="quiet dv-lines"></p>
+    <div id="calibration-steps" class="dv-switches"></div>
+    <ol id="calibration-flow" class="dv-flow" aria-label="Calibration Flow"></ol>
+    <p id="calibration-why" class="quiet dv-lines" role="status"></p>
+    <div class="row end">
+      <button type="submit" id="calibration-go" class="primary">Start Calibration</button>
+      <button type="button" id="calibration-close">Close</button>
+    </div>
+  </form>
+</dialog>
+<!-- "Printer Parts" (PrinterPartsDialog): the nozzle the printer is told it has. -->
+<dialog id="parts-dialog" aria-labelledby="parts-title">
+  <form id="parts-form" method="dialog">
+    <h2 id="parts-title">Printer Parts</h2>
+    <label class="fill-row"><span>Nozzle Type</span><select id="parts-steel"></select></label>
+    <label class="fill-row"><span>Nozzle Diameter</span><select id="parts-size"></select></label>
+    <p id="parts-why" class="quiet dv-lines" role="status"></p>
+    <div class="row end">
+      <button type="submit" id="parts-go" class="primary">Confirm</button>
+      <button type="button" id="parts-close">Close</button>
+    </div>
+  </form>
+</dialog>
+<!-- "AMS Dryness Control" (AMSDryCtrlDialog.cpp). -->
+<dialog id="dry-dialog" aria-labelledby="dry-title">
+  <form id="dry-form" method="dialog">
+    <h2 id="dry-title">AMS Dryness Control</h2>
+    <p id="dry-name" class="quiet"></p>
+    <dl id="dry-now" class="bambu-temps"></dl>
+    <label class="fill-row"><span>Filament</span><select id="dry-filament"></select></label>
+    <label class="fill-row"><span>Temperature</span><span class="unit"><input type="number" id="dry-degrees" step="1"> °C</span></label>
+    <label class="fill-row"><span>Time</span><span class="unit"><input type="number" id="dry-hours" step="1"> h</span></label>
+    <label class="check" id="dry-rotate-row" title="The AMS will automatically rotate the stored filament slots to enhance the drying performance."><input type="checkbox" id="dry-rotate"> <span>Rotate spool when drying</span></label>
+    <p id="dry-why" class="quiet dv-lines" role="status"></p>
+    <div class="row end">
+      <button type="submit" id="dry-go" class="primary">Start</button>
+      <button type="button" id="dry-close">Close</button>
+    </div>
+  </form>
+</dialog>
+<!-- What a slot of a Bambu Lab printer holds (AMSMaterialsSetting.cpp). -->
+<dialog id="slot-dialog" aria-labelledby="slot-title">
+  <form id="slot-form" method="dialog">
+    <h2 id="slot-title">AMS Materials Setting</h2>
+    <p id="slot-name" class="quiet"></p>
+    <label class="fill-row"><span>Filament</span><select id="slot-filament"></select></label>
+    <label class="fill-row"><span>Color</span><input type="color" id="slot-color"></label>
+    <div id="slot-colors" class="dv-swatches"></div>
+    <p id="slot-range" class="quiet"></p>
+    <div class="row end">
+      <button type="button" id="slot-reset" class="aside">Reset</button>
+      <button type="submit" id="slot-ok" class="primary">Confirm</button>
+      <button type="button" id="slot-cancel">Close</button>
     </div>
   </form>
 </dialog>

@@ -19,6 +19,10 @@ use serde_json::{Value, json};
 use crate::api::i18n::{fill, tr};
 
 pub mod bambu;
+pub mod bambu_ams;
+pub mod bambu_drying;
+pub mod bambu_options;
+pub mod bambu_service;
 pub mod klipper;
 pub mod octo;
 pub mod prusalink;
@@ -120,6 +124,8 @@ pub struct Slot {
     pub remain: i64,
     /// More about it (vendor, sub-type, nozzle).
     pub detail: String,
+    /// What can be done with it: a Bambu Lab printer's AMS.
+    pub can: Option<bambu_ams::Allowed>,
 }
 
 /// One nozzle of a rack (BambuRackTemps.hpp `rack_heaters`): looked at only,
@@ -174,6 +180,12 @@ pub struct Reading {
     pub homed: Option<String>,
     /// Groups of slots (an AMS each, or the toolheads), with their names.
     pub slots: Vec<(String, Vec<Slot>)>,
+    /// "Unload" beside the extruder's buttons, where it stands: why it
+    /// cannot be pressed, or nothing.
+    pub withdraw: Option<Option<String>>,
+    /// A Bambu Lab printer's own dialogs, as the page draws them
+    /// (`bambu_options`, `bambu_drying`).
+    pub panels: Value,
     pub camera: Option<String>,
     pub hms: Vec<Hms>,
     /// (module, software version, hardware version, serial).
@@ -216,6 +228,9 @@ pub enum Command {
     Update {
         version: String,
     },
+    /// What a Bambu Lab printer alone is told: asked for by `Device::ask`,
+    /// not `gate`.
+    Bambu(bambu_ams::Order),
 }
 
 /// A file on the printer as `Device::files` lists it (Bambu's storage).
@@ -238,6 +253,10 @@ pub trait Device: Send + Sync {
     /// Tells the printer. Called only once `gate` let it through and the
     /// person confirmed it.
     fn command(&self, caps: &Caps, command: &Command) -> Result<(), String>;
+    /// The question a `Command::Bambu` asks first, or why it cannot be.
+    fn ask(&self, _order: &bambu_ams::Order, _printer: &str) -> Result<Confirm, String> {
+        Err(tr(NOT_HERE))
+    }
     /// The camera as frames (`caps.camera_frames`): "start", "frame"
     /// (`{ seq, picture }`, the picture a `data:` URL), "stop".
     fn camera(&self, _action: &str) -> Result<Value, String> {
@@ -334,7 +353,10 @@ pub fn command_of(args: &Value) -> Result<Command, String> {
         "update" => Command::Update {
             version: text("version")?,
         },
-        other => return Err(format!("there is no command {other}")),
+        other => match bambu_ams::read(other, args)? {
+            Some(order) => Command::Bambu(order),
+            None => return Err(format!("there is no command {other}")),
+        },
     })
 }
 
@@ -345,7 +367,7 @@ fn on_job(state: &str) -> bool {
 
 /// The sentence every command that moves or heats the printer ends with:
 /// what to look at on the printer first.
-const CHECK: &str = "Before you go on, look at the printer: the bed and the space around the toolhead should be clear, and nobody's hands near it.";
+pub(crate) const CHECK: &str = "Before you go on, look at the printer: the bed and the space around the toolhead should be clear, and nobody's hands near it.";
 
 /// Whether `command` may be sent to a printer that can do `caps` and is
 /// doing `reading`, and the question to ask first (every command is
@@ -374,6 +396,7 @@ pub fn gate(
     let set =
         |what: &str, value: String| fill(&tr("Set %s to %s on %s?"), &[&what, &value, &printer]);
     match command {
+        Command::Bambu(_) => refuse(&tr(NOT_HERE)),
         Command::Pause => {
             if !caps.pause {
                 return refuse(&tr(NOT_HERE));
@@ -686,8 +709,11 @@ pub fn reading_json(reading: &Reading) -> Value {
             "slots": slots.iter().map(|s| json!({
                 "name": s.name, "type": s.kind, "color": s.color, "loaded": s.loaded,
                 "active": s.active, "remain": s.remain, "detail": s.detail,
+                "can": s.can.as_ref().map(bambu_ams::Allowed::json),
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
+        "withdraw": reading.withdraw.as_ref().map(|why| json!({ "why": why })),
+        "panels": reading.panels,
         "camera": reading.camera,
         "hms": reading.hms.iter().map(|h| json!({ "code": h.code, "level": h.level, "module": h.module, "text": h.text })).collect::<Vec<_>>(),
         "versions": reading.versions.iter().map(|(name, sw, hw, sn)| json!({ "name": name, "sw": sw, "hw": hw, "sn": sn })).collect::<Vec<_>>(),
