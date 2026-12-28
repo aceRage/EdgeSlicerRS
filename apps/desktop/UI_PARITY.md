@@ -630,8 +630,7 @@ printers on 127.0.0.1. None was ever sent to a printer.
   reference's sentence before anything is sent. The camera, "Storage" and
   firmware updating are built (pass 2) against ULTRANET_BRIDGE.md section
   15, proposed, and unavailable with why on a bridge of protocol 1.0.
-  **not built**: "Calibration", "Print Options", "Printer Parts", the
-  thumbnail.
+  **not built**: "Calibration", "Printer Parts", the thumbnail.
 - **The AMS on Device** (`src/device/bambu_ams.rs`, `src/api/bambu_ams.rs`;
   StatusPanel.cpp l.3264-3400 and l.3975-4130, AMSMaterialsSetting.cpp,
   FilamentCommands.hpp): a slot is picked with a click, an external spool
@@ -668,6 +667,16 @@ printers on 127.0.0.1. None was ever sent to a printer.
   switch the printer has not told the state of cannot be turned, nor one
   whose message would carry such a value. "Air Printing Detection" is off
   in the reference's code too.
+- **"Print Options"** (`src/device/bambu_options.rs`;
+  PrintOptionsDialog.cpp): a button on the Control card, there when the
+  printer reports one of them: AI monitoring with "Sensitivity of pausing
+  is", the build plate's position, the first layer (`xcam_control_set`),
+  step loss, prompt sound, filament tangle (`print_option`). Each by its own
+  `support_*` or bit, as there; `cfg` and `fun` of the newer reports.
+  **differs**: each is asked first; one whose state is not told cannot be
+  turned; with "never pause" (which the reference's list has not) a
+  sensitivity is picked first, where it would send "Low". Nozzle clumping
+  detection is off in the reference's code too.
 - **Drying** (`src/device/bambu_drying.rs`; AmsDrying.cpp,
   AMSDryCtrlDialog.cpp, uiAmsHumidityPopup.cpp): every unit shows its
   humidity (percent, else the level of 5; an AMS 3H the dampest zone's),

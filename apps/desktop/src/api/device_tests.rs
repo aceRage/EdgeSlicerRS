@@ -2221,3 +2221,35 @@ fn drying_and_ams_settings_are_sent_only_once_confirmed() {
         ]
     );
 }
+
+#[test]
+fn a_print_option_is_sent_only_once_confirmed() {
+    let mock = Mock::new(Setup::default());
+    let probe = bambu_connected(&mock);
+    let ai = json!({ "action": "set", "key": "ai", "on": false });
+    mock.report(json!({
+        "support_ai_monitoring": true,
+        "xcam": { "printing_monitor": true, "halt_print_sensitivity": "low" },
+    }));
+    let switch = probe.until("the switch", || {
+        let panel = probe.read()["reading"]["panels"]["print"].clone();
+        (panel["switches"][0]["key"] == "ai").then(|| panel["switches"][0].clone())
+    });
+    assert_eq!(
+        (&switch["on"], &switch["level"]),
+        (&json!(true), &json!("low"))
+    );
+    let asked = probe.ask("device_command", ai.clone());
+    assert_eq!(
+        asked["confirm"]["lines"][0],
+        "Turn off \"Enable AI monitoring of printing\" on Workshop P1S?"
+    );
+    assert!(sent_as(&mock, "xcam_control_set").is_empty());
+    probe.confirmed(ai);
+    assert_eq!(
+        sent_as(&mock, "xcam_control_set"),
+        [
+            json!({ "command": "xcam_control_set", "module_name": "printing_monitor", "control": false, "enable": false, "print_halt": true, "halt_print_sensitivity": "low" })
+        ]
+    );
+}

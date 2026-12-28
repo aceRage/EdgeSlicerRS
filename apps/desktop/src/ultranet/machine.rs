@@ -438,6 +438,8 @@ pub struct Machine {
     /// `support_update_remain`, `support_filament_backup`.
     pub has_remain: bool,
     pub has_backup: bool,
+    /// "Print Options" (`Watch`).
+    pub watch: Watch,
     /// `fun2` bit 5: an AMS dries when told from here
     /// (`is_support_remote_dry`).
     pub remote_dry: bool,
@@ -471,6 +473,93 @@ pub struct Machine {
     pub modules: Vec<(String, String, String, String)>,
     /// `upgrade_state` (DeviceManager.cpp l.4580-4670).
     pub upgrade: Upgrade,
+}
+
+/// What a printer watches a print for: whether it can (`support_*`, or a
+/// bit), and whether it does, none where it has not said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Watch {
+    pub has_ai: bool,
+    pub ai: Option<bool>,
+    /// `halt_print_sensitivity`: "never_halt", "low", "medium", "high".
+    pub level: Option<String>,
+    pub has_plate: bool,
+    pub plate: Option<bool>,
+    pub has_first_layer: bool,
+    pub first_layer: Option<bool>,
+    pub has_recovery: bool,
+    pub recovery: Option<bool>,
+    pub has_sound: bool,
+    pub sound: Option<bool>,
+    pub has_tangle: bool,
+    pub tangle: Option<bool>,
+}
+
+impl Watch {
+    /// `newer`: the newer reports, whose `cfg` and `fun` stand for
+    /// `home_flag` (DeviceManager.cpp l.1598-1636, l.5274-5315, l.6526-6600).
+    fn read(&mut self, p: &Value, newer: bool) {
+        for (key, has) in [
+            ("support_ai_monitoring", &mut self.has_ai),
+            ("support_build_plate_marker_detect", &mut self.has_plate),
+            ("support_first_layer_inspect", &mut self.has_first_layer),
+            ("support_auto_recovery_step_loss", &mut self.has_recovery),
+            ("support_prompt_sound", &mut self.has_sound),
+            ("support_filament_tangle_detect", &mut self.has_tangle),
+        ] {
+            if let Some(v) = p[key].as_bool() {
+                *has = v;
+            }
+        }
+        let xcam = &p["xcam"];
+        if let Some(v) = xcam["printing_monitor"].as_bool() {
+            self.ai = Some(v);
+        } else if let Some(v) = xcam["spaghetti_detector"].as_bool() {
+            // The old way of saying it.
+            self.ai = Some(v);
+            if xcam["print_halt"] == true {
+                self.level = Some("medium".into());
+            }
+        }
+        if let Some(v) = text(&xcam["halt_print_sensitivity"]) {
+            self.level = Some(v);
+        }
+        if let Some(v) = xcam["first_layer_inspector"].as_bool() {
+            self.first_layer = Some(v);
+        }
+        if let Some(v) = xcam["buildplate_marker_detector"].as_bool() {
+            self.plate = Some(v);
+            self.has_plate = true;
+        }
+        let bits = |key: &str| {
+            (p[key].as_str())
+                .and_then(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok())
+        };
+        if newer {
+            if let Some(cfg) = bits("cfg") {
+                let on = |at: u32| Some((cfg >> at) & 1 == 1);
+                self.first_layer = on(13);
+                self.level = ["never_halt", "low", "medium", "high"]
+                    .get(((cfg >> 14) & 3) as usize)
+                    .map(|v| (*v).to_owned());
+                self.ai = on(16);
+                self.recovery = on(17);
+                self.sound = on(23);
+                self.tangle = on(24);
+            }
+            if let Some(fun) = bits("fun") {
+                self.has_sound = (fun >> 8) & 1 == 1;
+                self.has_tangle = (fun >> 9) & 1 == 1;
+            }
+        } else if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0) {
+            let on = |at: u32| (v >> at) & 1 == 1;
+            self.recovery = Some(on(4));
+            self.sound = Some(on(17));
+            self.has_sound = on(18);
+            self.has_tangle = on(19);
+            self.tangle = Some(on(20));
+        }
+    }
 }
 
 /// What a printer says of its firmware update (`upgrade_state`).
@@ -1000,6 +1089,7 @@ impl Machine {
                 *flag = Some(v);
             }
         }
+        self.watch.read(p, self.newer);
         if let Some(cfg) = p["cfg"].as_str().filter(|_| self.newer)
             && let Ok(bits) = u64::from_str_radix(cfg.trim().trim_start_matches("0x"), 16)
         {
