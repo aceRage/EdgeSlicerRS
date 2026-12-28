@@ -1346,9 +1346,9 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
 /// [`slice`], once.
 fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
-    match run(job, watch, false)? {
+    match run(job, watch, Until::Sliced)? {
         Ran::Sliced(sliced) => Ok(*sliced),
-        Ran::Tower(_) => unreachable!("only asked for on its own"),
+        _ => unreachable!("only asked for on its own"),
     }
 }
 
@@ -1359,21 +1359,43 @@ pub(crate) fn tower_before_slicing(
     // What else the plate would be refused for is not asked here: it may be
     // put right with the tower in sight.
     job.trial = true;
-    match run(job, &crate::Unwatched, true)? {
+    match run(job, &crate::Unwatched, Until::Tower)? {
         Ran::Tower(tower) => Ok(tower.map(|tower| *tower)),
-        Ran::Sliced(_) => unreachable!("stopped before it slices"),
+        _ => unreachable!("stopped before it slices"),
     }
+}
+
+/// [`crate::model::arrangement::kept_off`].
+pub(crate) fn kept_off_before_slicing(
+    mut job: Job,
+) -> Result<crate::model::arrangement::KeptOff, Failure> {
+    job.trial = true;
+    match run(job, &crate::Unwatched, Until::Reach)? {
+        Ran::KeptOff(found) => Ok(*found),
+        _ => unreachable!("stopped before it slices"),
+    }
+}
+
+/// How far [`run`] goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Until {
+    /// To where everything the prime tower is reckoned by is settled, before
+    /// anything is cut.
+    Tower,
+    /// As far, for which nozzle each filament is to be kept off.
+    Reach,
+    Sliced,
 }
 
 /// What [`run`] came to.
 enum Ran {
     Sliced(Box<Sliced>),
     Tower(Option<Box<crate::plate_tower::PlateTower>>),
+    KeptOff(Box<crate::model::arrangement::KeptOff>),
 }
 
-/// Slices the plate of `job`, or with `only_tower` stops where everything
-/// its prime tower is reckoned by is settled, before anything is cut.
-fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> {
+/// Slices the plate of `job`, as far as `until`.
+fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
     let Job {
         mut loaded,
         is_project,
@@ -1649,7 +1671,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
             (own_towers.as_ref()).map_or_else(Vec::new, |plan| plan.outlines(copies.len()));
         // One copy is printed the same either way. (A copy in the way of
         // another, or on ground kept clear, says nothing of the tower.)
-        let order = match only_tower {
+        let order = match until != Until::Sliced {
             true => None,
             false => {
                 crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
@@ -1867,7 +1889,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         print.seam,
         settings.flag("seam_prefer_part_joints")?.unwrap_or(true),
     );
-    let measuring = (rayon::current_num_threads() > 1 && !only_tower).then(|| {
+    let measuring = (rayon::current_num_threads() > 1 && until == Until::Sliced).then(|| {
         let seams = Arc::clone(&seams);
         // On threads of its own, half as many as slicing has, so that
         // neither waits on the other's work queued ahead of its own.
@@ -2058,9 +2080,10 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
             object.filaments = used;
         }
     }
-    if only_tower {
+    if until != Until::Sliced {
         // Copies printed one after another have none but their own.
-        if copies_at.len() > 1 && crate::sequential::by_object(&settings) {
+        let one_by_one = copies_at.len() > 1 && crate::sequential::by_object(&settings);
+        if one_by_one && until == Until::Tower {
             return Ok(Ran::Tower(None));
         }
         let filaments = crate::plate_tower::filaments(&settings, &printed)?;
@@ -2081,7 +2104,56 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
             own: &own,
             labels: &instance_labels,
         };
-        return Ok(Ran::Tower(plate_of.tower(plate)?.map(Box::new)));
+        let tower = match one_by_one {
+            true => None,
+            false => plate_of.tower(plate)?,
+        };
+        if until == Until::Tower {
+            return Ok(Ran::Tower(tower.map(Box::new)));
+        }
+        let outlines: Vec<_> = (bodies.iter())
+            .filter_map(|body| crate::model::arrangement::outline(body, min[2]))
+            .collect();
+        // What else is printed in an object's outline: its features and
+        // supports in filaments of their own, and its paint.
+        let mut also: Vec<crate::model::arrangement::Outline> = Vec::new();
+        for (body, outline) in bodies.iter().zip(&outlines) {
+            let place = body.object.unwrap_or(0);
+            let own_of = own.iter().find(|own| own.object == place);
+            let others = (body_filaments(&settings, &own, body).into_iter())
+                .chain(support_filaments(&settings, own_of));
+            also.extend(others.filter(|other| *other > 0).map(|other| {
+                let (_, points, top, object) = outline.clone();
+                (other as u32 - 1, points, top, object)
+            }));
+        }
+        for object in &painted {
+            for facet in object.facets.iter().filter(|facet| facet.filament > 0) {
+                let points = facet.corners.map(|at| [f64::from(at[0]), f64::from(at[1])]);
+                let top = facet
+                    .corners
+                    .iter()
+                    .fold(f32::MIN, |top, at| top.max(at[2]));
+                let loaded = crate::mixed::loaded_of(&settings, [usize::from(facet.filament)]);
+                also.extend(loaded.into_iter().filter(|own| *own > 0).map(|own| {
+                    let top = f64::from(top - min[2]);
+                    (
+                        own as u32 - 1,
+                        points.to_vec(),
+                        top,
+                        object.object.unwrap_or(0),
+                    )
+                }));
+            }
+        }
+        let found = crate::model::arrangement::Printing {
+            settings: &settings,
+            filaments,
+            bodies: outlines,
+            also,
+            tower: tower.map(|tower| tower.bounds()),
+        };
+        return Ok(Ran::KeptOff(Box::new(found.kept_off()?)));
     }
     // An object's own supports are refused in vase mode as the plate's.
     if vase {
@@ -8238,18 +8310,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
             let reach: Vec<(u32, Vec<[f64; 2]>, f64, usize)> =
                 if by_plate_map || !crate::rack::automatic(&settings) {
                     (bodies.iter())
-                        .filter_map(|body| {
-                            let (_, high) = body.solid.bounds()?;
-                            let points = (body.solid.vertices.iter())
-                                .map(|v| [f64::from(v[0]), f64::from(v[1])])
-                                .collect();
-                            Some((
-                                body.filament.checked_sub(1)? as u32,
-                                points,
-                                f64::from(high[2] - min[2]),
-                                body.object.unwrap_or(0),
-                            ))
-                        })
+                        .filter_map(|body| crate::model::arrangement::outline(body, min[2]))
                         .collect()
                 } else {
                     Vec::new()

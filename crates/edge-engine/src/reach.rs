@@ -543,20 +543,31 @@ impl Reach {
         filaments: &[u32],
         tower: [f64; 4],
     ) -> Result<(), Failure> {
+        let filaments: Vec<String> = filaments.iter().map(|f| (f + 1).to_string()).collect();
+        match self.tower_refusal(extruder, tower) {
+            Some(refusal) => Err(format!(
+                "{}; no G-code was written",
+                refusal.replace("%1%", &filaments.join(", "))
+            )
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    /// What is said of it, `%1%` for the filaments; none where `extruder`
+    /// reaches it.
+    pub(crate) fn tower_refusal(&self, extruder: usize, tower: [f64; 4]) -> Option<String> {
         if self.holds_tower(extruder, tower) {
-            return Ok(());
+            return None;
         }
         let [x0, y0, x1, y1] = self.bounds(extruder);
-        let filaments: Vec<String> = filaments.iter().map(|f| (f + 1).to_string()).collect();
-        Err(format!(
+        Some(format!(
             "The prime tower is outside what the {} nozzle can reach (X:{x0:.0}-{x1:.0}, \
-             Y:{y0:.0}-{y1:.0}), and filament {} (assigned to that nozzle) prints on the tower. \
+             Y:{y0:.0}-{y1:.0}), and filament %1% (assigned to that nozzle) prints on the tower. \
              Move the prime tower toward the middle of the plate, or change the filament \
-             grouping.; no G-code was written",
+             grouping.",
             self.name(extruder),
-            filaments.join(", "),
-        )
-        .into())
+        ))
     }
 
     /// Refuses a part in a filament whose nozzle cannot reach it, with the

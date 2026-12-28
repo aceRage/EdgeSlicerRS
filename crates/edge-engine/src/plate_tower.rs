@@ -58,6 +58,15 @@ pub struct PlateTower {
 }
 
 impl PlateTower {
+    /// The box round the ground it takes, as a nozzle's reach is asked of
+    /// it (`Size::bounds`).
+    pub(crate) fn bounds(&self) -> [f64; 4] {
+        (self.ground.iter()).fold(
+            [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+            |[a, b, c, d], [x, y]| [a.min(*x), b.min(*y), c.max(*x), d.max(*y)],
+        )
+    }
+
     /// The middle of what it covers without its brim, on the plate: what it is
     /// turned about by hand.
     pub fn middle(&self) -> [f64; 2] {

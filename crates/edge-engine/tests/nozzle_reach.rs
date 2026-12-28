@@ -63,8 +63,8 @@ fn sliced(model: &Model, filaments: usize, set: &str) -> Result<String, String> 
     said(model, filaments, set).map(|(text, _)| text)
 }
 
-/// The file, and what is said of the plate.
-fn said(model: &Model, filaments: usize, set: &str) -> Result<(String, Vec<String>), String> {
+/// The plate made ready to slice.
+fn ready(model: &Model, filaments: usize, set: &str) -> Result<edge_engine::Job, String> {
     let vendor = Vendor::open(&reference("resources/profiles"), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let chosen = Chosen {
@@ -84,8 +84,13 @@ fn said(model: &Model, filaments: usize, set: &str) -> Result<(String, Vec<Strin
         profiles: Some(reference("resources/profiles")),
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
-        .map_err(|error| error.to_string())?;
+    edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides)
+        .map_err(|error| error.to_string())
+}
+
+/// The file, and what is said of the plate.
+fn said(model: &Model, filaments: usize, set: &str) -> Result<(String, Vec<String>), String> {
+    let job = ready(model, filaments, set)?;
     let sliced = edge_engine::slice(job, &Unwatched).map_err(|error| error.to_string())?;
     let written = sliced
         .gcode("2001-01-01 at 00:00:00")
@@ -239,6 +244,54 @@ fn a_map_set_by_hand_is_held_to_the_reach_too() {
         said.starts_with("Filament 1 is assigned to the right nozzle, but object 1 is outside"),
         "{said}"
     );
+}
+
+/// What a plate's filaments are kept off by before it is sliced is what its
+/// slice refuses, in the same words, whichever way they are arranged.
+#[test]
+fn an_arrangement_is_kept_off_what_its_slice_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let sets = |found: &edge_engine::KeptOff| {
+        [0, 1].map(|side| found.off[side].iter().copied().collect::<Vec<_>>())
+    };
+    let plates: [(&[Block], &str, [&[usize]; 2]); 5] = [
+        (&[LEFT, MIDDLE], "{}", [&[], &[1]]),
+        (&[of(RIGHT, 2), of(MIDDLE, 1)], "{}", [&[2], &[]]),
+        (&[LEFT, of(RIGHT, 2)], "{}", [&[2], &[1]]),
+        // Out of reach of both: neither is better.
+        (&[LEFT, RIGHT, MIDDLE], "{}", [&[], &[]]),
+        (&[of(MIDDLE, 1), MIDDLE], "{}", [&[], &[]]),
+    ];
+    for (parts, set, off) in plates {
+        let model = blocks(dir.path(), parts);
+        let found = edge_engine::kept_off(ready(&model, 2, set).unwrap()).unwrap();
+        assert_eq!(sets(&found), off.map(<[usize]>::to_vec), "{parts:?}");
+        for map in [[1, 1], [1, 2], [2, 1], [2, 2]] {
+            let set = format!(
+                r#"{{"filament_map_mode": "Manual", "filament_map": ["{}", "{}"]}}"#,
+                map[0], map[1]
+            );
+            let refused =
+                (found.filaments.iter()).find_map(|own| found.refused[map[own - 1] - 1].get(own));
+            match (sliced(&model, 2, &set), refused) {
+                (Ok(text), None) => {
+                    let laid = read(&text).map;
+                    for own in &found.filaments {
+                        assert_eq!(laid[own - 1], map[own - 1], "{parts:?} {map:?}");
+                    }
+                }
+                (Err(said), Some(_)) => {
+                    let any = (found.filaments.iter())
+                        .filter_map(|own| found.refused[map[own - 1] - 1].get(own))
+                        .any(|refused| said == format!("{refused}; no G-code was written"));
+                    assert!(any, "{parts:?} {map:?}: {said}");
+                }
+                (sliced, refused) => {
+                    panic!("{parts:?} {map:?}: {refused:?}, but {:?}", sliced.err())
+                }
+            }
+        }
+    }
 }
 
 #[test]
