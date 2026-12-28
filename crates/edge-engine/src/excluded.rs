@@ -5,10 +5,10 @@
 //! `is_valid_bed_exclude_area`, `bed_exclude_area_polygons`,
 //! `bed_exclude_area_boxes`).
 
-use edge_config::Settings;
+use edge_config::{Settings, Value};
 use edge_geom::{ExPolygon, Point2, Polygon, unscaled};
 
-use crate::Failure;
+use crate::{Failure, Model};
 
 /// Less than this apart is the same place (`EPSILON`), in mm.
 const EPSILON: f64 = 1e-4;
@@ -103,6 +103,26 @@ pub fn is_valid_excluded(texts: &[String]) -> bool {
     count < 2
         || (!points.is_empty() && areas(&points).is_ok_and(|areas| !areas.is_empty()))
         || rectangles(&points).is_some()
+}
+
+impl Model {
+    /// Lets go of an excluded area of the project's settings that crosses
+    /// itself or takes no ground, as the reference does when it opens a
+    /// project (Plater.cpp l.16072); whether there was one.
+    pub fn drop_invalid_excluded(&mut self) -> bool {
+        const KEY: &str = "bed_exclude_area";
+        let Some(own) = self.underlying() else {
+            return false;
+        };
+        if is_valid_excluded(own.texts(KEY).unwrap_or_default()) {
+            return false;
+        }
+        // The default: nothing is excluded.
+        let mut own = Settings::clone(own);
+        own.insert(KEY, Value::Many(vec!["0x0".to_owned()]));
+        self.set_underlying(own);
+        true
+    }
 }
 
 /// The excluded ground.
@@ -203,6 +223,24 @@ mod tests {
 
     fn read(text: &str) -> Vec<[f64; 2]> {
         points(&[text.to_owned()])
+    }
+
+    #[test]
+    fn a_projects_crossed_area_is_let_go_of_and_a_good_one_kept() {
+        let project = |area: &str| {
+            let json = format!(r#"{{"bed_exclude_area": [{area}]}}"#);
+            let mut model = Model::new();
+            model.set_underlying(Settings::from_json(&json).unwrap());
+            let dropped = model.drop_invalid_excluded();
+            let own = model.underlying().unwrap();
+            (dropped, own.texts("bed_exclude_area").unwrap().join(","))
+        };
+        let strip = r#""0x0", "6x0", "6x100", "0x100""#;
+        assert_eq!(project(strip), (false, "0x0,6x0,6x100,0x100".to_owned()));
+        assert_eq!(project(r#""0x0""#), (false, "0x0".to_owned()));
+        let crossed = r#""0x0", "6x0", "1x100", "6x100""#;
+        assert_eq!(project(crossed), (true, "0x0".to_owned()));
+        assert!(!Model::new().drop_invalid_excluded());
     }
 
     #[test]

@@ -256,6 +256,7 @@ fn pick(
 #[tauri::command(async)]
 fn hand_off(
     webview: tauri::Webview,
+    session: tauri::State<'_, Arc<Session>>,
     connect: Option<String>,
     page: Option<String>,
     studio: Option<String>,
@@ -270,7 +271,12 @@ fn hand_off(
         _ => return "failed:".into(),
     };
     match outside::perform(&what) {
-        outside::Outcome::Launched => "launched".into(),
+        outside::Outcome::Launched => {
+            if let outside::HandOff::Connect(url) = &what {
+                session.handed_over(url);
+            }
+            "launched".into()
+        }
         outside::Outcome::NotFound => "not_found".into(),
         outside::Outcome::Failed(found) => format!("failed:{found}"),
     }

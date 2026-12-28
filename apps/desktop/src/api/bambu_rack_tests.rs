@@ -175,6 +175,40 @@ fn a_slot_that_feeds_another_kind_of_nozzle_is_warned_of() {
     }
 }
 
+/// In a project whose rack holds both kinds, a filament set to no place is
+/// checked by the nozzle the slice put it on.
+#[test]
+fn a_mixed_racks_filament_goes_by_the_nozzle_it_was_sliced_for() {
+    let mut report = samples::h3c();
+    report["device"]["nozzle"]["info"][1]["type"] = json!("HH01");
+    let (_mock, probe) = with("N10", report);
+    let project = probe.sliced_for(H3C, PLA);
+    probe.ask(
+        "nozzle_set",
+        json!({ "project": project, "nozzle": 1, "rack": ["0.4", "0.4", "0.4:High Flow"] }),
+    );
+    for (kind, other) in [("High Flow", 28), ("Standard", 29)] {
+        probe.ask(
+            "filament_edit",
+            json!({ "project": project, "op": "nozzle", "filament": 1, "nozzle": 1, "kind": kind }),
+        );
+        probe.sliced_again(project);
+        for slot in [28, 29] {
+            let asked = probe.ask(
+                "bambu_send",
+                json!({ "project": project, "mapping": [slot] }),
+            );
+            assert_eq!(asked["confirm"]["blocking"], false, "{asked}");
+            let said = format!("feeds another kind of nozzle than the {kind} one");
+            assert_eq!(
+                asked["confirm"]["lines"].to_string().contains(&said),
+                slot == other,
+                "{kind} {slot}: {asked}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_printer_this_app_does_not_map_is_never_sent_to() {
     let refuses = |model: &str, report: Value, preset: &str, said: &str| {
@@ -232,11 +266,18 @@ fn a_plate_goes_to_the_side_it_was_sliced_for() {
     ] {
         let (mock, probe) = with(model, samples::h2d());
         let project = probe.sliced_for(preset, PLA);
+        // The slice names its nozzles, but it is no plate for a rack.
+        let plate = (probe.session)
+            .bambu_plate(&json!({ "project": project }))
+            .unwrap();
+        assert_eq!(plate.printed.len(), 1, "{preset}");
+        assert!(!plate.rack && !super::rack_untold(&plate, &Default::default()));
         let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
         assert_eq!(
             dialog["status"]["key"], "ams_mapping_success",
             "{preset}: {dialog}"
         );
+        assert_eq!(dialog["note"], Value::Null);
         let side = dialog["filaments"][0]["side"].as_str().unwrap().to_owned();
         // One slot of each side, by the AMS's extruder (0 right, 1 left).
         let (own, other, unit, nozzle) = match side.as_str() {

@@ -6,14 +6,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use edge_config::variants::{PRINTER_EXTRUDER_VARIANT_KEYS, extruder_entry};
 use edge_config::{Settings, Value as Setting};
 use serde_json::{Value, json};
 
 use super::super::i18n::{fill, tr};
 use super::flows::{Layout, PLACES, SEPARATE, View, split};
 use super::{
-    Asked, Book, Session, address, for_nozzles, held, lock, over_of, pages, preset_values,
-    printer_rules, unescaped, values_in,
+    Asked, Book, Session, address, extruder_count, for_nozzles, held, lock, over_of, pages,
+    preset_values, printer_rules, unescaped, values_in,
 };
 
 /// A preset with what is set over it put in, each value as the preset's
@@ -31,9 +32,14 @@ pub(in crate::api) fn with_edits(
         Book::Process => Layout::of(preset),
         _ => Layout::default(),
     };
+    let counted = (book == Book::Printer).then(|| extruder_count::counted(preset, own));
+    let preset = counted.as_ref().unwrap_or(preset);
     let mut out = preset.clone();
     for (name, value) in own {
         let (key, extruder) = address(name);
+        if key == extruder_count::COUNT {
+            continue;
+        }
         let Some(option) = pages(book).options.get(key) else {
             continue;
         };
@@ -61,7 +67,14 @@ pub(in crate::api) fn with_edits(
                     let last = items.last().cloned().unwrap_or_default();
                     items.resize(extruder + 1, last);
                 }
-                items[extruder] = value.clone();
+                // Of a list with a value for each nozzle variant, the
+                // extruder's own (Tab.cpp `extruder_field_index`).
+                let texts = |key: &str| preset.texts(key).unwrap_or_default();
+                let at = match PRINTER_EXTRUDER_VARIANT_KEYS.contains(&key) {
+                    true => extruder_entry(texts, items.len(), extruder),
+                    false => extruder,
+                };
+                items[at] = value.clone();
                 Setting::Many(items)
             }
             None => held(option, value, under),
@@ -134,6 +147,14 @@ pub(in crate::api) fn set_over_presets(
             tool: None,
             nozzles: Default::default(),
         };
+        // Of another number of extruders: against the preset with that many.
+        let count = printer_rules::extruders(was);
+        let other = book == Book::Printer && count != printer_rules::extruders(there);
+        let mut counted = there.clone();
+        if other {
+            edge_config::extruders::set_extruder_count(&mut counted, count);
+        }
+        let there = if other { &counted } else { there };
         let presets = values_in(asked, Some(there));
         let layout = match book {
             Book::Process => Layout::of(there),
@@ -156,6 +177,7 @@ pub(in crate::api) fn set_over_presets(
                 };
                 differs && (place.is_some() || !layout.holds(key))
             })
+            .chain(other.then(|| (extruder_count::COUNT.to_owned(), count.to_string())))
             .collect::<BTreeMap<_, _>>()
     };
     let mut each: Vec<_> = (0..filaments).map(|at| own(Book::Filament, at)).collect();
@@ -182,6 +204,7 @@ pub(in crate::api) fn is_of(book: Book, key: &str) -> bool {
                 | "compatible_prints_condition"
         )
         || book == Book::Process && (key == SEPARATE || PLACES.contains(&key))
+        || book == Book::Printer && extruder_count::is_of(key)
 }
 
 /// The kind of preset a book is of.
@@ -284,6 +307,25 @@ fn by_page(
     Value::Array(out)
 }
 
+/// Another number of extruders, before all else and by the words the
+/// reference has for it here (`update_tree`, "process changes of extruders
+/// count").
+fn with_count(listed: Value, was: Option<&String>, now: Option<&String>) -> Value {
+    let (Some(was), Some(now), Value::Array(mut listed)) = (was, now, listed.clone()) else {
+        return listed;
+    };
+    if was != now {
+        let row = json!({
+            "key": extruder_count::COUNT, "label": "Extruders count", "old": was, "new": now,
+            "flow": null, "nozzle": null,
+        });
+        let group = json!({ "title": "Capabilities", "rows": [row] });
+        let page = json!({ "title": "General", "extruder": null, "groups": [group] });
+        listed.insert(0, page);
+    }
+    Value::Array(listed)
+}
+
 /// What is set over a preset, against the preset's own values: the list
 /// of "Transfer or discard changes".
 pub(in crate::api) fn changes(
@@ -298,11 +340,13 @@ pub(in crate::api) fn changes(
             .cloned()
             .collect()
     };
-    by_page(book, extruders, apart, |name| {
-        let new = own.get(name)?;
+    let count = extruder_count::COUNT;
+    let listed = by_page(book, extruders, apart, |name| {
+        let new = own.get(name).filter(|_| name != count)?;
         let old = preset_values.get(name).cloned().unwrap_or_default();
         Some((old, new.clone()))
-    })
+    });
+    with_count(listed, preset_values.get(count), own.get(count))
 }
 
 /// Where two presets of a kind differ, each as the pages show it: the
@@ -326,8 +370,12 @@ pub(in crate::api) fn differences(book: Book, left: &Settings, right: &Settings)
             .cloned()
             .collect()
     };
-    by_page(book, extruders, told, |name| {
-        pages_kind.options.get(address(name).0)?;
+    let count = extruder_count::COUNT;
+    let listed = by_page(book, extruders, told, |name| {
+        pages_kind
+            .options
+            .get(address(name).0)
+            .filter(|_| name != count)?;
         let (a, b) = (old.get(name), new.get(name));
         if a == b {
             return None;
@@ -336,7 +384,8 @@ pub(in crate::api) fn differences(book: Book, left: &Settings, right: &Settings)
             a.cloned().unwrap_or_default(),
             b.cloned().unwrap_or_default(),
         ))
-    })
+    });
+    with_count(listed, old.get(count), new.get(count))
 }
 
 /// Of a list of settings found by page, how many rows there are.

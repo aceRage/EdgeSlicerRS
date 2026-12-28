@@ -21,6 +21,7 @@
     settings: 'M2,4.5h7M12,4.5h2M2,11.5h2M7,11.5h7M9,2.5v4h3v-4ZM4,9.5v4h3v-4Z',
     name: 'M2.5,13.5l1-3.5l7.5-7.5l2.5,2.5l-7.5,7.5ZM9.5,4l2.5,2.5',
     front: 'M8,13.5v-9M4.5,8l3.5-3.5l3.5,3.5M2.5,2h11',
+    history: 'M2.5,8a5.5,5.5,0,1,0,1.7,-4M2.5,2v2.8h2.8M8,5v3.3l2.2,1.4',
     add: 'M8,3v10M3,8h10',
     remove_row: 'M3,8h10',
   };
@@ -53,6 +54,7 @@
       this.buildTools();
       this.buildName();
       this.buildSettings();
+      this.buildHistory();
       GL.plates = this;
     },
 
@@ -105,6 +107,7 @@
         [plate.locked ? t('Unlock') : t('Lock'), () => this.commit({ op: 'plate_lock', plate: id, value: !plate.locked })],
         [t('Edit Plate Name'), () => this.rename(id)],
         [t('Customize current plate'), () => this.customize(id)],
+        [t('Print history'), () => this.history(id)],
         [t('Move plate to the front'), () => this.commit({ op: 'plate_front', plate: id }), { disabled: id === 1 }],
         [t('Duplicate Current Plate'), () => this.commit({ op: 'plate_duplicate', plate: id }, { select: true }), { title: t('Duplicate the current plate') }],
       ]);
@@ -141,10 +144,11 @@
         settings: tool('settings', t('Customize current plate'), ICONS.settings, (id) => this.customize(id)),
         name: tool('name', t('Edit current plate name'), ICONS.name, (id) => this.rename(id)),
         front: tool('front', t('Move plate to the front'), ICONS.front, (id) => this.commit({ op: 'plate_front', plate: id })),
+        history: tool('history', t('Print history'), ICONS.history, (id) => this.history(id)),
       };
       const tools = this.tools;
       this.bar = el('div', { className: 'toolbar vertical plate-tools', id: 'plate-tools', hidden: true },
-        tools.remove, tools.orient, tools.arrange, tools.lock, tools.settings, tools.name, tools.front);
+        tools.remove, tools.orient, tools.arrange, tools.lock, tools.settings, tools.name, tools.front, tools.history);
       this.bar.setAttribute('role', 'toolbar');
       this.bar.setAttribute('aria-label', t('Plate'));
       this.host.stageNode.append(this.bar);
@@ -175,6 +179,13 @@
       // A plate with settings of its own shows it on its tool, as the
       // reference draws its "changed" icon.
       tools.settings.classList.toggle('set', Boolean(plate.customized));
+      // Green once the plate was sent to a printer; only looked at, so
+      // never off.
+      const sent = Boolean(plate.was_sent);
+      const historyLabel = sent ? t('Print history (this plate was sent to a printer)') : t('Print history');
+      tools.history.title = historyLabel;
+      tools.history.setAttribute('aria-label', historyLabel);
+      tools.history.classList.toggle('sent', sent);
       this.bar.dataset.plate = String(plate.id);
     },
 
@@ -239,6 +250,64 @@
       this.nameField.setSelectionRange(this.nameField.value.length, this.nameField.value.length);
       if (!(await answered)) return;
       await this.commit({ op: 'plate_rename', plate: id, name: this.nameField.value });
+    },
+
+    // ---- "Print history" ----
+
+    buildHistory() {
+      const { el } = this.host;
+      this.historyTitle = el('h2', { id: 'print-history-title' });
+      this.historyList = el('div', { className: 'history-list', tabIndex: 0 });
+      this.historyList.setAttribute('role', 'region');
+      this.historyList.setAttribute('aria-labelledby', 'print-history-title');
+      this.historyClear = el('button', { type: 'button', textContent: t('Clear history') });
+      this.historyClear.addEventListener('click', () => this.clearHistory());
+      this.historyDialog = el('dialog', { id: 'print-history', className: 'print-history' },
+        el('form', { method: 'dialog' },
+          this.historyTitle,
+          this.historyList,
+          el('div', { className: 'dialog-foot' },
+            this.historyClear,
+            el('span', { className: 'grow' }),
+            el('button', { type: 'submit', className: 'primary', textContent: t('OK'), autofocus: true }))));
+      this.historyDialog.setAttribute('aria-labelledby', 'print-history-title');
+      document.body.append(this.historyDialog);
+    },
+
+    // When, where and as what a plate was sent or written to a file, the
+    // newest first (PlatePrintHistoryDialog.cpp).
+    async history(id) {
+      const project = this.project();
+      if (!project) return;
+      this.historyOf = { project: project.id, plate: id };
+      this.showHistory(await call('print_history', this.historyOf));
+      if (!this.historyDialog.open) this.historyDialog.showModal();
+      this.historyList.scrollTop = 0;
+    },
+
+    showHistory(answer) {
+      const { el } = this.host;
+      this.historyTitle.textContent = answer.title;
+      this.historyClear.disabled = !answer.entries.length;
+      const entries = answer.entries.map((entry) => el('article', {},
+        el('header', {},
+          el('strong', { textContent: entry.time }),
+          el('span', { className: entry.printer ? 'sent' : '', textContent: entry.said })),
+        el('dl', {}, ...entry.lines.flatMap(([label, value]) => [
+          el('dt', { textContent: label }),
+          el('dd', { textContent: value }),
+        ]))));
+      this.historyList.replaceChildren(
+        ...(answer.changed ? [el('p', { className: 'changed', textContent: answer.changed })] : []),
+        ...(entries.length ? entries : [el('p', { className: 'none', textContent: t('Not printed yet') })]),
+      );
+    },
+
+    async clearHistory() {
+      const text = t('Clear the print history of this plate? The list of sends recorded for it is removed, and this is not part of undo.');
+      if (!await confirmBox(t('Clear history'), text, t('Yes'), t('No'))) return;
+      this.showHistory(await call('print_history_clear', this.historyOf));
+      await refreshSent();
     },
 
     // ---- "Plate Settings" ("Customize current plate") ----
