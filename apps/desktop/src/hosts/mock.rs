@@ -470,6 +470,9 @@ pub fn u1(setup: U1Setup) -> (Printer, Arc<Mutex<U1State>>) {
             let ok = |result: Value| (200, serde_json::json!({ "result": result }).to_string());
             match (got.method.as_str(), path) {
                 ("GET", "/server/info") => ok(serde_json::json!({ "klippy_state": "ready" })),
+                ("GET", "/machine/system_info") => ok(serde_json::json!({
+                    "system_info": { "product_info": { "machine_type": "Snapmaker U1" } },
+                })),
                 ("GET", "/access/info") => {
                     ok(serde_json::json!({ "login_required": setup.login_required, "trusted": true }))
                 }

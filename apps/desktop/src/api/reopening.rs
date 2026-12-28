@@ -60,7 +60,8 @@ impl Session {
                         "dirty": project.dirty(),
                         "plate": project.plate,
                     });
-                    Some((project.id, about, file, project.choices.clone()))
+                    let prints = project.prints.lists();
+                    Some((project.id, about, file, project.choices.clone(), prints))
                 })
                 .collect();
             (projects, state.active)
@@ -73,13 +74,14 @@ impl Session {
         // A copy that could not be opened again is still there under its
         // number, and is left alone.
         let mut free = (1..).map(|number| format!("{number}.3mf"));
-        for (id, mut about, file, choices) in projects {
+        for (id, mut about, file, choices, prints) in projects {
             let name = free
                 .find(|name| !dir.join(name).exists())
                 .expect("there is always another number");
             let written = self.saving(&choices, Some(&file)).and_then(|saving| {
                 let mut model = file.model.clone();
                 model.set_inside(choices.inside.clone());
+                model.set_print_histories(prints);
                 model
                     .save(&dir.join(&name), &saving, None)
                     .map_err(|error| error.to_string())
