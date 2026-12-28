@@ -1414,8 +1414,19 @@ Working:
   beside a mix. Over a raft the thinner layers lie on it. The mixed slots of a
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
   nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
-  height goes nozzle by nozzle. Not done yet, and said in a note: component
-  bias and surface indentation, which neither program has a control for. The desktop app lists them under the loaded filaments,
+  height goes nozzle by nozzle. A mix's own limits are kept: how many thinner
+  layers its turns take at most ("Max sublayers", `z` in its row), and its
+  bias (`crates/edge-engine/src/mix_bias.rs`), which with
+  `mixed_filament_component_bias_enabled` moves the object's surface in where
+  one of its pair is laid, up to 0.35 mm or its nozzle's width. The bias is
+  not used with `dithering_local_z_mode` or an order for each wall, as in the
+  reference, and that is said. On purpose it goes by the filament that is
+  laid, where the reference takes it from the number of the object's layer
+  and so moves the other one's layers of paint and gradients in as well; it
+  leaves no gap where the mix meets the rest of the object; and it is not used
+  where a layer holds each filament of the mix. Not done yet, and said in a
+  note: surface indentation, which neither program has a control for. The
+  desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
