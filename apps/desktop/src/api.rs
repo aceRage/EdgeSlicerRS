@@ -15,6 +15,7 @@
 //! [`Session::call_bytes`], which is `call` in every other way.
 
 mod all_printers;
+mod ams_sync;
 mod arrange;
 mod bake;
 mod bambu_account;
@@ -366,6 +367,7 @@ impl Choices {
             "bed_type": self.bed_type,
             // Those chosen here for each nozzle; the file's own are in `settled`.
             "nozzle_processes": self.nozzles.processes(),
+            "nozzle_set": self.nozzles.told(),
             "layer_height": number("layer_height"),
             "first_layer_height": number("initial_layer_print_height"),
             "wall_loops": number("wall_loops"),
@@ -1602,6 +1604,7 @@ impl Session {
             "settled" => self.settled(args),
             "held" => self.held(args),
             "nozzle_set" => self.nozzle_set(args),
+            "nozzle_sync" => self.nozzle_sync(args),
             "nozzle_processes_reset" => self.nozzle_processes_reset(args),
             "plate_view" => self.plate_view(args),
             "slice" => self.slice(args),

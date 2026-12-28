@@ -113,9 +113,20 @@ function showPrinterBlock() {
   // The picture of the model the project is on, where it is known.
   const onModel = selected && selected.vendor && selected.model ? selected : null;
   showCover($('printer-cover'), onModel ? onModel.vendor : '', onModel ? onModel.model : '');
-  // The one printer whose toolheads say what they hold (Plater.cpp
-  // `m_bpButton_sync_filament`).
-  $('filament-sync').hidden = !(onModel && onModel.model === 'Snapmaker U1');
+  // The printers that say what they hold: a U1's toolheads, a Bambu Lab
+  // printer's AMS (Plater.cpp `update_filament_sync_button`).
+  const ams = Boolean(onModel && onModel.vendor === 'BBL');
+  const sync = $('filament-sync');
+  sync.hidden = !(ams || (onModel && onModel.model === 'Snapmaker U1'));
+  sync.dataset.from = ams ? 'ams' : 'heads';
+  sync.title = ams ? t('Synchronize filament list from AMS') : t('Sync Filament Information');
+  sync.setAttribute('aria-label', sync.title);
+  // "Synchronize nozzle information": a Bambu Lab printer's (Plater.cpp
+  // `m_printerinfo_syncbtn`; a U1's is not there yet).
+  const nozzleSync = $('nozzle-sync');
+  nozzleSync.hidden = !ams;
+  nozzleSync.title = t('Synchronize nozzle information');
+  nozzleSync.setAttribute('aria-label', nozzleSync.title);
 
   // Nozzles: the sizes the model has presets for, which pick among them;
   // on a printer with several nozzles, each of them as the preset has it.
@@ -449,6 +460,18 @@ async function setNozzle(change) {
   // The tile was made anew: the keys go on from where they were.
   const again = $('nozzle-tiles').children[change.nozzle - 1];
   if (again) again.focus();
+}
+
+// The nozzles of the Bambu Lab printer picked in Device, taken for the
+// project's (Plater.cpp `sync_nozzle_sizes_from_bambu_printer`).
+async function syncNozzles() {
+  const answer = await call('nozzle_sync', { project: activeId() });
+  if (answer.problem) {
+    await inform(t('Sync nozzle sizes'), answer.problem);
+    return;
+  }
+  if (answer.changed) await nozzlesChanged(answer.project);
+  await inform(t('Sync nozzle sizes'), answer.said.join('\n'));
 }
 
 // Puts the project shown on a printer and shows what came of it: the
@@ -881,6 +904,7 @@ function initPrinters() {
   listbox($('nozzle-diameter'), { bare: true });
   $('printer').addEventListener('change', () => attempt(printerPicked));
   listbox($('nozzle-flow'), { bare: true });
+  $('nozzle-sync').addEventListener('click', () => attempt(syncNozzles));
   $('nozzle-flow').addEventListener('change', () => attempt(() => nozzlesChanged(call('nozzle_set', { project: activeId(), nozzle: 1, flow: $('nozzle-flow').value }))));
   $('nozzle-diameter').addEventListener('change', () => attempt(() => selectPrinter({ variant: $('nozzle-diameter').value })));
   $('printer-settings').addEventListener('click', () => attempt(openPrinterSelection));

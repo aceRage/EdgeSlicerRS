@@ -28,25 +28,31 @@ pub(super) const OWN_SETTINGS: &str =
     "The project is sliced with its own settings: choose a printer preset for it first, then sync.";
 
 /// A filament preset the printer can print with, as the match goes by it.
-struct Candidate {
-    name: String,
+pub(super) struct Candidate {
+    pub(super) name: String,
     vendor: String,
-    kind: String,
+    pub(super) kind: String,
     colour: String,
-    system: bool,
+    pub(super) system: bool,
+    /// Its filament's id ("GFA00"), the same for every printer.
+    pub(super) id: String,
+    /// The preset's own ("GFSA00"), which older versions wrote for it.
+    pub(super) setting_id: String,
+    /// Made from no other preset (`get_preset_base`).
+    pub(super) root: bool,
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(super) fn same(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
 /// A preset's name without the printer it is for.
-fn base_name(name: &str) -> &str {
+pub(super) fn base_name(name: &str) -> &str {
     name.split('@').next().unwrap_or_default().trim()
 }
 
 /// Red, green and blue of `#RRGGBB` or `RRGGBBAA`.
-fn rgb(text: &str) -> Option<[u8; 3]> {
+pub(super) fn rgb(text: &str) -> Option<[u8; 3]> {
     let hex = text.trim();
     let hex = hex.strip_prefix('#').unwrap_or(hex);
     if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -197,7 +203,11 @@ fn matched(filaments: &[(String, String)], heads: &[Toolhead]) -> Vec<Option<usi
 /// ones there are in turn and the mixed filaments going.
 pub(super) struct Asked {
     filaments: Vec<(Option<String>, String)>,
+    /// The colours of each that has several, where they are told.
+    several: Option<Vec<Vec<String>>>,
     whole: bool,
+    /// The mixed filaments stay, but for those of filaments that go.
+    keep_mixes: bool,
 }
 
 impl Asked {
@@ -207,12 +217,20 @@ impl Asked {
             .as_array()
             .ok_or("filaments: a list is needed")?;
         let mut filaments = Vec::with_capacity(list.len());
+        let mut several = Vec::with_capacity(list.len());
         for one in list {
             let colour = needed(one, "colour")?;
             if rgb(colour).is_none() {
                 return Err(format!("{colour}: not a colour"));
             }
             filaments.push((one["preset"].as_str().map(str::to_owned), colour.to_owned()));
+            let own: Vec<String> = (one["colours"].as_array().into_iter().flatten())
+                .filter_map(|colour| colour.as_str().map(str::to_owned))
+                .collect();
+            if let Some(odd) = own.iter().find(|colour| rgb(colour).is_none()) {
+                return Err(format!("{odd}: not a colour"));
+            }
+            several.push(own);
         }
         // The list never gets empty, nor shorter than the project's where
         // each filament has its toolhead.
@@ -222,7 +240,12 @@ impl Asked {
         if filaments.len() > 64 {
             return Err("A project has 64 filaments at the most.".into());
         }
-        Ok(Self { filaments, whole })
+        Ok(Self {
+            filaments,
+            several: args["ams"].is_object().then_some(several),
+            whole,
+            keep_mixes: args["ams"].is_object(),
+        })
     }
 
     pub(super) fn count(&self) -> usize {
@@ -265,7 +288,7 @@ impl Asked {
                 *number = table.get(*number - 1).copied().unwrap_or(0);
             }
         };
-        if self.whole && !model.mixed().is_empty() {
+        if self.whole && !self.keep_mixes && !model.mixed().is_empty() {
             let table = model.renumbered_by_mixing(&[]);
             model.set_mixed(bed, Vec::new()).map_err(failed)?;
             after(&table);
@@ -286,6 +309,11 @@ impl Asked {
                 .set_filament_colour(bed, at + 1, colour, volumes.then_some(basis))
                 .map_err(failed)?;
         }
+        for (at, colours) in self.several.iter().flatten().enumerate() {
+            model
+                .set_filament_multi_colours(at + 1, colours)
+                .map_err(failed)?;
+        }
         wanted.over.resize_with(self.count(), BTreeMap::new);
         let last = wanted.presets.last().cloned().unwrap_or_default();
         wanted.presets.resize(self.count(), last);
@@ -302,7 +330,7 @@ impl Asked {
 
 impl Session {
     /// The filament presets that go with the project's printer.
-    fn candidates(&self, choices: &Choices) -> Result<Vec<Candidate>, String> {
+    pub(super) fn candidates(&self, choices: &Choices) -> Result<Vec<Candidate>, String> {
         let (Some(vendor), Some(machine)) = (&choices.vendor, &choices.machine) else {
             return Ok(Vec::new());
         };
@@ -310,17 +338,29 @@ impl Session {
         let base = self.system_printer(machine);
         let mut found: Vec<Candidate> = (shelf.filaments_for(&base).into_iter())
             .map(|name| {
-                let colour = (shelf.resolve(Kind::Filament, name).ok())
-                    .and_then(|own| own.texts("default_filament_colour")?.first().cloned());
+                let own = shelf.resolve(Kind::Filament, name).ok();
+                let first = |key: &str| {
+                    (own.as_ref())
+                        .and_then(|own| own.texts(key)?.first().cloned())
+                        .unwrap_or_default()
+                };
+                let one = |key: &str| {
+                    let text = own.as_ref().and_then(|own| own.text(key));
+                    text.unwrap_or_default().to_owned()
+                };
                 Candidate {
                     name: name.to_owned(),
                     vendor: shelf.filament_vendor(name).unwrap_or_default().to_owned(),
                     kind: shelf.filament_type(name).unwrap_or_default().to_owned(),
-                    colour: colour.unwrap_or_default(),
+                    colour: first("default_filament_colour"),
                     system: true,
+                    id: one("filament_id"),
+                    setting_id: one("setting_id"),
+                    root: true,
                 }
             })
             .collect();
+        let users = self.users();
         for name in self.offered(&shelf, machine).user_filaments {
             let own = self.resolve_named(&shelf, Kind::Filament, &name).ok();
             let first = |key: &str| {
@@ -333,6 +373,14 @@ impl Session {
                 kind: first("filament_type"),
                 colour: first("default_filament_colour"),
                 system: false,
+                id: (own.as_ref())
+                    .and_then(|own| own.text("filament_id"))
+                    .unwrap_or_default()
+                    .to_owned(),
+                setting_id: String::new(),
+                root: (users.get(Kind::Filament, &name))
+                    .and_then(|user| user.own.text("inherits"))
+                    .is_none_or(str::is_empty),
                 name,
             });
         }
@@ -439,6 +487,9 @@ mod tests {
             kind: "PLA".into(),
             colour: colour.into(),
             system,
+            id: String::new(),
+            setting_id: String::new(),
+            root: true,
         };
         let presets = [
             preset("My PLA @U1", "Snapmaker", "#FF0000", false),

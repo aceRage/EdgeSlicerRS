@@ -2296,9 +2296,25 @@ The printer has an AMS this app does not know, so its slots cannot be chosen her
 The printer has a nozzle rack and the plate was sliced for a printer without one.
 The printer has not said which slot feeds each nozzle of its rack, so the plate cannot be sent.
 This app cannot send to a printer fed by spool holders alone yet.
+The printer names no AMS and no spool holder to print from.
+The printer has not said which nozzles are in its rack. Check that it has those this plate was sliced for.
 Slot %s feeds a nozzle for 1.75 mm filament, and its filament is 2.85 mm thick. Choose a slot that feeds a TPU285 nozzle.
 Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another slot.
 Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
 Slot %s feeds another kind of nozzle than the %s one its filament was sliced for.
 Nozzle rack
 In the extruder
+Unknown filament: name it on the printer first
+No preset of this printer is made for it
+Unknown filament: the generic preset is used
+"Sync" keeps %s
+Filaments synced from the AMS of %s.
+The printer selected on the Device page (%s) is not a %s. Select that printer on the Device page, or select its printer profile here, then sync again.
+No printer is connected, or it has not reported its nozzles yet. Connect the printer on the Device page, then sync again.
+The printer did not report its nozzle sizes.
+The printer has a %s mm nozzle, and no preset of its model for that size can be put in place of the one chosen. Choose the printer preset by hand.
+Nozzle sizes in this project: %s mm.
+Rack of extruder %d: %s mm (slot 1 is the mounted nozzle).
+Rack of extruder %d: %s mm (slots in rack order).
+Sync nozzle sizes
+Synchronize nozzle information

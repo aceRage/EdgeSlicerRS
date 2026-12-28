@@ -611,6 +611,54 @@ impl Model {
         Ok(())
     }
 
+    /// Sets the colours a filament (from 1) itself has: several for a spool
+    /// of more than one, else none beside its colour (PresetBundle.cpp
+    /// `sync_ams_list`, `reset_colour_split_where_colours_changed`: other
+    /// colours take equal parts of it).
+    pub fn set_filament_multi_colours(
+        &mut self,
+        filament: usize,
+        colours: &[String],
+    ) -> Result<(), Failure> {
+        let main = self.filament_colours();
+        if filament == 0 || filament > main.len() {
+            return Err(refused(format!("there is no filament {filament}")));
+        }
+        if let Some(odd) = colours.iter().find(|colour| !is_colour(colour)) {
+            return Err(refused(format!("{odd} is not a colour (#RRGGBB)")));
+        }
+        let mut settings =
+            (self.underlying()).map_or_else(Settings::default, |own| (**own).clone());
+        let held = (settings.texts("filament_multi_colors"))
+            .filter(|multi| multi.len() == main.len())
+            .map(<[String]>::to_vec);
+        if held.is_none() && colours.len() < 2 {
+            return Ok(());
+        }
+        let mut multi = held.unwrap_or_else(|| main.clone());
+        let own = if colours.len() < 2 {
+            main[filament - 1].clone()
+        } else {
+            colours.join(" ").to_ascii_uppercase()
+        };
+        if multi[filament - 1] == own {
+            return Ok(());
+        }
+        multi[filament - 1] = own;
+        settings.insert("filament_multi_colors", Value::Many(multi));
+        if let Some(mut split) = settings
+            .texts("filament_colour_split")
+            .map(<[String]>::to_vec)
+            && let Some(parts) = split.get_mut(filament - 1)
+        {
+            parts.clear();
+            settings.insert("filament_colour_split", Value::Many(split));
+        }
+        self.set_underlying(settings);
+        self.filaments_edited = true;
+        Ok(())
+    }
+
     /// What is flushed to and from `filaments` (numbers from 1) worked out
     /// again from the colours, as after another preset is chosen for them
     /// (`auto_calc_flushing_volumes`). Answers whether a volume changed.

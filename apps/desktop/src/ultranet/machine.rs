@@ -20,6 +20,8 @@ pub struct Tray {
     pub setting_id: String,
     /// "RRGGBBAA".
     pub color: String,
+    /// `cols`: every colour of it, as `color`.
+    pub colors: Vec<String>,
     pub sub_brands: String,
     /// Whether a spool is in it (`tray_exist_bits`).
     pub exists: bool,
@@ -46,6 +48,9 @@ impl Tray {
         }
         self.sub_brands = text(&slot["tray_sub_brands"]).unwrap_or_default();
         self.color = text(&slot["tray_color"]).unwrap_or_default();
+        self.colors = (slot["cols"].as_array().into_iter().flatten())
+            .filter_map(text)
+            .collect();
         self.remain = integer(&slot["remain"]).unwrap_or(-1);
     }
 
@@ -174,7 +179,7 @@ pub struct Nozzle {
 }
 
 impl Nozzle {
-    fn on_rack(&self) -> bool {
+    pub fn on_rack(&self) -> bool {
         (self.id >> 4) & 0xF == 1 || self.addr.is_some()
     }
 
@@ -197,7 +202,8 @@ impl Nozzle {
         }
     }
 
-    fn place(&self) -> i64 {
+    /// Its place in the rack, from 0.
+    pub fn place(&self) -> i64 {
         self.addr.unwrap_or(self.id & 0xF)
     }
 
@@ -289,6 +295,10 @@ pub struct Machine {
     /// `vir_slot`: the external spool holders, one for each extruder of a
     /// printer with two, one for each place of a rack.
     pub holders: Vec<Tray>,
+    /// `vt_tray`: the external spool of a printer with one extruder, none
+    /// where the last report that names its AMS has none
+    /// (`ams_support_virtual_tray`).
+    pub external: Option<Tray>,
     /// `device.nozzle.info`.
     pub nozzles: Vec<Nozzle>,
     /// `device.extruder.state` bits 0-3: how many extruders it has.
@@ -810,6 +820,18 @@ impl Machine {
                     Some(tray)
                 })
                 .collect();
+        }
+        // l.5404: in a report of the AMS, or by itself.
+        if p.get("vt_tray").is_some() {
+            let mut tray = Tray {
+                id: "254".into(),
+                ..Tray::default()
+            };
+            tray.read(&p["vt_tray"]);
+            tray.exists = tray.ready();
+            self.external = Some(tray);
+        } else if p.get("ams").is_some() {
+            self.external = None;
         }
         self.read_device(&p["device"]);
         // DeviceManager.cpp l.4383: `fan_gear` packs the three, else each.

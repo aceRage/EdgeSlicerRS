@@ -285,6 +285,27 @@ fn a_model_without_settings_is_given_the_lists_of_its_filaments() {
         .unwrap();
     assert_eq!(model.filament_colours()[1], "#FFFFFF");
     assert!(model.set_filament_colour(None, 3, "#FFFFFF", None).is_err());
+    // A spool of two colours, then one of a plain colour again.
+    let several = |model: &Model| {
+        let own = model.underlying().unwrap();
+        own.texts("filament_multi_colors").map(<[String]>::to_vec)
+    };
+    let two = ["#ff0000".to_owned(), "#00FF00".to_owned()];
+    model.set_filament_multi_colours(1, &[]).unwrap();
+    assert_eq!(several(&model), None);
+    model.set_filament_multi_colours(2, &two).unwrap();
+    assert_eq!(
+        several(&model).unwrap(),
+        ["#F2754E", "#FF0000 #00FF00"].map(str::to_owned)
+    );
+    assert!(model.set_filament_multi_colours(3, &two).is_err());
+    assert!(
+        model
+            .set_filament_multi_colours(1, &["red".to_owned()])
+            .is_err()
+    );
+    model.set_filament_multi_colours(2, &[]).unwrap();
+    assert_eq!(several(&model).unwrap()[1], "#FFFFFF");
     model.remove_filament(Some(&U1), 2, None).unwrap();
     assert_eq!(model.filament_count(), 1);
     assert!(model.remove_filament(Some(&U1), 1, None).is_err());

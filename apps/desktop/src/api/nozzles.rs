@@ -286,6 +286,12 @@ impl Nozzles {
         self.edits = Some(edits.stored());
     }
 
+    /// The sizes, flows and racks set here, for the page to tell one state
+    /// from the next.
+    pub(super) fn told(&self) -> Value {
+        json!([self.sizes, self.flows, self.racks])
+    }
+
     /// The processes chosen here.
     pub(super) fn processes(&self) -> &[String] {
         self.processes.as_deref().unwrap_or_default()
@@ -1732,6 +1738,9 @@ pub(super) fn dropped_json(project: &Project) -> Value {
         .map(|dropped| json!({ "nozzle": dropped.nozzle, "process": dropped.process }))
         .collect()
 }
+
+mod sync;
+pub(super) use sync::{Synced, swap_synced};
 
 #[cfg(test)]
 mod tests;

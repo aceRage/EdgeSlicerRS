@@ -116,6 +116,9 @@ struct Step {
     /// For a step that chose a nozzle's process, what was chosen on its
     /// far side.
     processes: Option<super::nozzles::Processes>,
+    /// For a step that took the nozzles from the printer, what the project
+    /// was sliced with on its far side.
+    synced: Option<Box<super::nozzles::Synced>>,
     /// The page's tool as it was on this side of the step, when the page
     /// said (`tool_state` of the edit, of undo and redo): the reference's
     /// snapshot keeps the open gizmo and its state with the model
@@ -145,6 +148,7 @@ pub(super) fn push_step(
         file: before.clone(),
         filaments,
         processes: None,
+        synced: None,
         tool: None,
         other_tool: None,
     });
@@ -166,6 +170,19 @@ pub(super) fn push_nozzle_step(
     push_step(project, name, project.file.clone(), None);
     if let Some(step) = project.history.undo.last_mut() {
         step.processes = Some(before);
+    }
+}
+
+/// Puts nozzles taken from the printer on a project's undo history.
+pub(super) fn push_synced(
+    project: &mut Project,
+    name: &str,
+    file: Option<Arc<File>>,
+    before: super::nozzles::Synced,
+) {
+    push_step(project, name, file, None);
+    if let Some(step) = project.history.undo.last_mut() {
+        step.synced = Some(Box::new(before));
     }
 }
 
@@ -2770,6 +2787,8 @@ impl Session {
             // And the processes of the nozzles.
             let processes = (step.processes)
                 .map(|processes| super::nozzles::swap_processes(&mut state, at, processes));
+            let synced = (step.synced)
+                .map(|synced| Box::new(super::nozzles::swap_synced(&mut state, at, *synced)));
             let project = &mut state.projects[at];
             let history = &mut project.history;
             let onto = if back {
@@ -2782,6 +2801,7 @@ impl Session {
                 file: before.clone(),
                 filaments: filaments.clone(),
                 processes,
+                synced,
                 // The tool on this side: as it was when the step was
                 // last here, else as the page has it now.
                 tool: step.other_tool.or_else(|| args.get("tool_state").cloned()),
