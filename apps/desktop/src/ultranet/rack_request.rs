@@ -27,6 +27,9 @@ pub struct Request<'a> {
     pub printed: &'a [PrintedNozzle],
     /// `device.nozzle.info`.
     pub nozzles: &'a [Nozzle],
+    /// Each extruder's own nozzle by the preset (number, size, kind), for a
+    /// printer that names none.
+    pub preset: &'a [(i64, f64, String)],
 }
 
 /// `diameter_str`: two decimals.
@@ -103,7 +106,7 @@ pub fn build(request: &Request<'_>) -> String {
                 })
         })
         .collect();
-    let nozzles: Vec<Value> = (usable(request.nozzles).into_iter())
+    let mut nozzles: Vec<Value> = (usable(request.nozzles).into_iter())
         .map(|(position, nozzle)| {
             json!({
                 "pos": position,
@@ -115,6 +118,13 @@ pub fn build(request: &Request<'_>) -> String {
             })
         })
         .collect();
+    if request.nozzles.is_empty() {
+        nozzles = (request.preset.iter())
+            .map(|(position, diameter, kind)| {
+                json!({ "pos": position, "nozzle_d": size(*diameter), "nozzle_v": kind })
+            })
+            .collect();
+    }
     json!({ "print": {
         "command": "get_auto_nozzle_mapping",
         // The bridge puts its own in.
@@ -198,6 +208,7 @@ mod tests {
             mapped: &[mapped(1, "0", "1", "GFL01", "161616FF")],
             printed: &[printed(1, 1, 1, 0.4)],
             nozzles: &[nozzle(1, "00000000"), nozzle(0, "00000000")],
+            preset: &[],
         });
         let mut slots = vec![65535; 33];
         slots[2] = 1;
@@ -238,6 +249,7 @@ mod tests {
                     printed(9, 0, 0, 0.4),
                 ],
                 nozzles,
+                preset: &[],
             })["print"]
                 .clone()
         };
@@ -287,7 +299,15 @@ mod tests {
             ],
             printed: &[printed(1, 1, 5, 0.8), printed(2, 1, 6, 0.6)],
             nozzles: &[],
+            preset: &[(1, 0.4, "Standard".into()), (0, 0.4, "High Flow".into())],
         });
+        assert_eq!(
+            request["print"]["nozzle_info"],
+            json!([
+                { "pos": 1, "nozzle_d": "0.40", "nozzle_v": "Standard" },
+                { "pos": 0, "nozzle_d": "0.40", "nozzle_v": "High Flow" },
+            ])
+        );
         let filaments = &request["print"]["fila_info"];
         for (at, id, group, size) in [(0, 2, 5, "0.80"), (1, 3, 6, "0.60")] {
             assert_eq!(filaments[at]["id"], id);
