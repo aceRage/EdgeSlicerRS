@@ -293,3 +293,44 @@ fn code_that_is_not_the_vendors_is_told_of_unless_preferences_say_not_to() {
     std::fs::copy(&own, &again).unwrap();
     assert_eq!(open(&session, &again).0, Vec::<String>::new());
 }
+
+/// Said on opening, wherever in the project it is asked for, until it is
+/// put aside; not for a pause of no time, nor for a call that asks nothing.
+#[test]
+fn a_project_that_asks_for_the_removed_pause_is_told_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |name: &str, seconds: &str, part: bool| {
+        let mut model = edge_engine::Model::open(&reference(OLDER)).unwrap();
+        let object = model.objects()[0].id();
+        let own = [("min_layer_time_pause".to_owned(), Some(seconds.to_owned()))];
+        if part {
+            let part = model.objects()[0].shape().part_ids()[0];
+            model.set_part_settings(None, object, part, &own).unwrap();
+        } else {
+            model.set_object_settings(None, object, &own).unwrap();
+        }
+        let path = dir.path().join(name);
+        model.save(&path, &edge_engine::Saving::None, None).unwrap();
+        path
+    };
+    let asks = with("asks.3mf", "12", false);
+    let session = Arc::new(Session::new(None));
+    let (_, tile) = open(&session, &asks);
+    let said = &tile["removed_pause"];
+    assert!(
+        (said["text"].as_str().unwrap())
+            .starts_with("This project uses \"Minimum layer time (pause)\"."),
+        "{said}"
+    );
+    assert_eq!(said["key"], "consistent_layer_time");
+    assert_eq!(tile["dirty"], false);
+    let shut = ask(&session, "project_removed_pause_seen", json!({}));
+    assert_eq!(tile_of(&shut)["removed_pause"], Value::Null);
+
+    let (_, tile) = open(&session, &with("part.3mf", "0.5", true));
+    assert_ne!(tile["removed_pause"], Value::Null);
+    let (_, tile) = open(&session, &with("none.3mf", "0", false));
+    assert_eq!(tile["removed_pause"], Value::Null);
+    let quiet = ask(&session, "project_open", json!({ "path": asks }));
+    assert_eq!(tile_of(&quiet)["removed_pause"], Value::Null);
+}

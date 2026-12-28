@@ -806,15 +806,8 @@ fn tool_change_on_wipe_tower_says_where_an_unrammed_tool_is_changed() {
     for (_, over, low) in at_tower {
         assert!(!over && !low, "changed over the tower");
     }
-    // Bambu's tower is not planned for printers of more than two nozzles
-    // (a tool changer, here) yet, and says so.
-    let refused = slice(&model, &set(r#", "wipe_tower_type": "type1""#, true)).unwrap_err();
-    assert!(
-        refused.contains("4 nozzles") && refused.contains("Type 2"),
-        "{refused}"
-    );
-    // Where the tool is rammed, and on one nozzle, the setting changes
-    // nothing but its own line in the file.
+    // Where the tool is rammed, on one nozzle, and with Bambu's tower, the
+    // setting changes nothing but its own line in the file.
     let without = |gcode: &str| {
         gcode
             .lines()
@@ -825,6 +818,7 @@ fn tool_change_on_wipe_tower_says_where_an_unrammed_tool_is_changed() {
     for extra in [
         "",
         r#", "single_extruder_multi_material": "1", "enable_filament_ramming": "0", "ooze_prevention": "0""#,
+        r#", "wipe_tower_type": "type1""#,
     ] {
         let off = slice(&model, &set(extra, false)).unwrap();
         let on = slice(&model, &set(extra, true)).unwrap();

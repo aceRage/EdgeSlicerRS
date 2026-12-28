@@ -164,15 +164,21 @@ pub(crate) struct Costs<'a> {
 /// copy starts in the plate's order, which is settled by that copy's own
 /// pieces, and each after it with the filament in hand; the layers above are
 /// put in order as a plate's are, of what the copy itself prints on them
-/// ([`crate::order::layers`]). `first` says which filament a copy starts with
+/// ([`crate::order::layers`]). Where the plate's first layer has nothing of
+/// the first copy, all of it a slab's that ends higher up
+/// (`crate::slabs`), it starts with `begins`, the filament that layer would
+/// have started with (`ToolOrdering::reorder_extruders`: "All extruders are
+/// zero"). `first` says which filament a copy starts with
 /// if it has it on its first layer, given the copy and what prints there.
 pub(crate) fn turns_of(
     copies: &[&[Turns]],
     fixed: &Fixed,
+    begins: Option<usize>,
     first: &dyn Fn(usize, &[usize]) -> Option<usize>,
     costs: &Costs<'_>,
 ) -> Vec<CopyTurns> {
-    let mut held: Option<usize> = None;
+    let empty = |layers: &&[Turns]| layers.first().is_some_and(|layer| layer.tools.is_empty());
+    let mut held: Option<usize> = begins.filter(|_| copies.first().is_some_and(empty));
     (copies.iter().enumerate())
         .map(|(copy, layers)| {
             let own: Vec<(usize, &Turns)> = (layers.iter().enumerate())
@@ -635,10 +641,33 @@ mod tests {
             ..ALIKE
         };
         let (one, other) = ([all(), all()], [all(), all()]);
-        let turns = turns_of(&[&one, &other], &none, &|_, _| None, &costs);
+        let turns = turns_of(&[&one, &other], &none, None, &|_, _| None, &costs);
         assert_eq!(turns[0], [(0, vec![0, 1, 2]), (1, vec![2, 1, 0])]);
         // The next copy begins with 0, the others from the lowest up.
         assert_eq!(turns[1], [(0, vec![0, 1, 2]), (1, vec![2, 1, 0])]);
+    }
+
+    /// Where the plate's first layer has nothing of the first copy, it starts
+    /// with the filament that layer would have; else that one has no say.
+    #[test]
+    fn a_first_copy_that_begins_higher_up_starts_with_what_it_is_told() {
+        let on = |tools: &[usize]| Turns {
+            tools: tools.to_vec(),
+            any: false,
+            kept: false,
+        };
+        let none = Fixed::from_settings(
+            &Settings::from_json("{}").unwrap(),
+            3,
+            crate::Names::default(),
+        )
+        .unwrap();
+        let slab = [on(&[]), on(&[]), on(&[2, 0])];
+        let turns = turns_of(&[&slab, &slab], &none, Some(0), &|_, _| None, &ALIKE);
+        assert_eq!(turns, [[(2, vec![0, 2])], [(2, vec![2, 0])]]);
+        let layer = [on(&[2, 0])];
+        let turns = turns_of(&[&layer], &none, Some(0), &|_, _| None, &ALIKE);
+        assert_eq!(turns, [[(0, vec![2, 0])]]);
     }
 
     /// A layer that keeps its order keeps it round the circle: each copy, and
@@ -657,7 +686,7 @@ mod tests {
         )
         .unwrap();
         let copy = [on(&[2, 0, 1]), on(&[0, 2, 1])];
-        let turns = turns_of(&[&copy, &copy], &none, &|_, _| None, &ALIKE);
+        let turns = turns_of(&[&copy, &copy], &none, None, &|_, _| None, &ALIKE);
         assert_eq!(turns[0], [(0, vec![2, 0, 1]), (1, vec![1, 0, 2])]);
         assert_eq!(turns[1], [(0, vec![2, 0, 1]), (1, vec![1, 0, 2])]);
     }
@@ -680,7 +709,7 @@ mod tests {
         )
         .unwrap();
         let begins_with = |copies: &[&[Turns]], fixed: &Fixed| -> Vec<Option<usize>> {
-            (turns_of(copies, fixed, &|_, _| None, &ALIKE).iter())
+            (turns_of(copies, fixed, None, &|_, _| None, &ALIKE).iter())
                 .map(|turns| turns.first()?.1.first().copied())
                 .collect()
         };

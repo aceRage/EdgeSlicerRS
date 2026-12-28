@@ -238,8 +238,50 @@ fn word(words: &[&str], letter: u8) -> Option<f64> {
 /// How finely an arc is cut into straight moves, in mm.
 const ARC_STEP: f64 = 0.5;
 
+/// The nozzles a file prints with, as far as its settings say.
+#[derive(Default)]
+struct Nozzles {
+    /// A Bambu printer, whose firmware counts nozzles in its own order.
+    bambu: bool,
+    /// One nozzle takes every filament.
+    one: bool,
+    /// Which of two nozzles each filament prints with, as the firmware
+    /// counts them; empty where the file does not say.
+    of: Vec<u8>,
+}
+
+impl Nozzles {
+    /// GCodeProcessor.cpp `set_filament_physical_extruders`.
+    fn read(gcode: &[u8]) -> Self {
+        let Some(settings) = crate::settings_in(gcode) else {
+            return Self::default();
+        };
+        let bambu = (settings.text("printer_model"))
+            .is_some_and(|model| model.trim_matches('"').starts_with("Bambu Lab"));
+        let numbers = |key: &str| -> Vec<u8> {
+            (settings.texts(key).unwrap_or_default().iter())
+                .map_while(|text| text.trim().parse().ok())
+                .collect()
+        };
+        let nozzles = (settings.texts("nozzle_diameter")).map_or(0, |sizes| sizes.len());
+        let counted = numbers("physical_extruder_map");
+        let mut of = Vec::new();
+        if bambu && nozzles == 2 && counted.len() == 2 && counted[0] != counted[1] {
+            of = (numbers("filament_map").iter())
+                .map_while(|nozzle| counted.get(usize::from(*nozzle).checked_sub(1)?).copied())
+                .collect();
+        }
+        Self {
+            bambu,
+            one: nozzles == 1,
+            of,
+        }
+    }
+}
+
 struct Reader {
     out: Toolpath,
+    nozzles: Nozzles,
     at: [f64; 3],
     /// Whether the file has said where the nozzle is in x and y.
     placed: bool,
@@ -252,7 +294,8 @@ struct Reader {
     height: f64,
     wiping: bool,
     fan: u8,
-    temperature: u16,
+    /// What the nozzle of each filament was last set to, where it was.
+    temperatures: [Option<u16>; 256],
     filament: u8,
     /// Layer changes seen, and whether the last is still to start: a layer
     /// starts with its first line, as the reference counts them.
@@ -278,9 +321,10 @@ struct Reader {
 }
 
 impl Reader {
-    fn new() -> Self {
+    fn new(nozzles: Nozzles) -> Self {
         Reader {
             out: Toolpath::default(),
+            nozzles,
             at: [0.0; 3],
             placed: false,
             absolute: true,
@@ -292,7 +336,7 @@ impl Reader {
             height: 0.0,
             wiping: false,
             fan: 0,
-            temperature: 0,
+            temperatures: [None; 256],
             filament: 1,
             changes: 0,
             pending: false,
@@ -305,6 +349,60 @@ impl Reader {
             seam_armed: false,
             seam_first: None,
             line: 0,
+        }
+    }
+
+    /// The filament in hand, counted from 0.
+    fn on(&self) -> usize {
+        usize::from(self.filament.saturating_sub(1))
+    }
+
+    /// A nozzle is set to `degrees` by a line with these words; which one
+    /// (GCodeProcessor.cpp `set_nozzle_temperature`).
+    fn heat(&mut self, words: &[&str], degrees: f64) {
+        let degrees = Some(degrees.clamp(0.0, f64::from(u16::MAX)).round() as u16);
+        let named = |letter| word(words, letter).map(|number| number.round() as i64);
+        let current = self.on();
+        let of = &self.nozzles.of;
+        // Every filament of a nozzle has its temperature.
+        let nozzle = match self.nozzles.bambu {
+            true => {
+                // "M104 I<filament>": a hotend on the rack.
+                if let Some(filament) = named(b'I') {
+                    if let Some(kept) = (usize::try_from(filament).ok())
+                        .and_then(|filament| self.temperatures.get_mut(filament))
+                    {
+                        *kept = degrees;
+                    }
+                    return;
+                }
+                // "M104 T<nozzle>": with two nozzles, as the firmware
+                // counts them; else the one that prints.
+                (named(b'T').and_then(|nozzle| of.iter().find(|of| i64::from(**of) == nozzle)))
+                    .or(of.get(current))
+                    .copied()
+            }
+            false => {
+                // Another tool, and so another filament's.
+                let tool = named(b'T').map(usize::try_from);
+                if let Some(tool) = tool.filter(|tool| *tool != Ok(current) && !self.nozzles.one) {
+                    if let Some(kept) = (tool.ok()).and_then(|tool| self.temperatures.get_mut(tool))
+                    {
+                        *kept = degrees;
+                    }
+                    return;
+                }
+                None
+            }
+        };
+        match nozzle {
+            Some(nozzle) => {
+                for (filament, _) in (of.iter().enumerate()).filter(|(_, of)| **of == nozzle) {
+                    self.temperatures[filament] = degrees;
+                }
+            }
+            None if self.nozzles.one => self.temperatures = [degrees; 256],
+            None => self.temperatures[current] = degrees,
         }
     }
 
@@ -328,7 +426,7 @@ impl Reader {
             height: height as f32,
             feedrate: (self.feedrate / 60.0) as f32,
             fan: self.fan,
-            temperature: self.temperature,
+            temperature: self.temperatures[self.on()].unwrap_or(0),
             filament: self.filament,
             layer: (self.out.layers.len() - 1) as u32,
             turn: 0.0,
@@ -338,6 +436,15 @@ impl Reader {
     }
 
     fn comment(&mut self, text: &str) {
+        // ";VM109 S230", after a Bambu printer's change of filament: what
+        // its firmware heats the new filament's nozzle to by itself.
+        if self.nozzles.bambu && (text.starts_with("VM109 ") || text.starts_with("VM104 ")) {
+            let words: Vec<&str> = text.split_ascii_whitespace().skip(1).collect();
+            if let Some(degrees) = word(&words, b'S') {
+                self.heat(&[], degrees);
+            }
+            return;
+        }
         // A Bambu Lab printer's file has Bambu Studio's tags, which say the
         // same (GCodeProcessor.cpp `Reserved_Tags`): read as the others.
         let bambu = [
@@ -591,8 +698,9 @@ impl Reader {
             }
             "M107" => self.fan = 0,
             "M104" | "M109" => {
-                if let Some(degrees) = word(&words, b'S') {
-                    self.temperature = degrees.clamp(0.0, f64::from(u16::MAX)).round() as u16;
+                let cooled_to = (name == "M109").then(|| word(&words, b'R')).flatten();
+                if let Some(degrees) = cooled_to.or(word(&words, b'S')) {
+                    self.heat(&words, degrees);
                 }
             }
             _ => {
@@ -600,7 +708,11 @@ impl Reader {
                 if let Some(Ok(tool)) = name.strip_prefix('T').map(str::parse::<u8>) {
                     let filament = tool.saturating_add(1);
                     if filament != self.filament {
+                        // Until the file sets this one's, the last one's.
+                        let last = self.temperatures[self.on()];
                         self.filament = filament;
+                        let on = self.on();
+                        self.temperatures[on] = self.temperatures[on].or(last);
                         if self.placed {
                             self.push(MoveKind::ToolChange, self.at, self.width, self.height);
                         }
@@ -668,7 +780,7 @@ fn turns(moves: &mut [Move]) {
 /// Reads a G-code file's moves. What cannot be read as a move (a macro,
 /// a setting) is passed over: this is for looking at, not for planning.
 pub fn read_toolpath(gcode: &[u8]) -> Toolpath {
-    let mut reader = Reader::new();
+    let mut reader = Reader::new(Nozzles::read(gcode));
     for line in gcode.split(|byte| *byte == b'\n') {
         reader.line += 1;
         let line = String::from_utf8_lossy(line);
@@ -967,6 +1079,40 @@ mod tests {
             b"M83\nG1 X0 Y0 Z0.2\n;TYPE:Outer wall\nG1 X10 Y0 E1\nG1 X10 Y10 E1\nG1 X20 Y20 F9000\n",
         );
         assert!(!kinds(&open).contains(&MoveKind::Seam));
+    }
+
+    /// A line that heats the nozzle that waits says nothing of the one that
+    /// prints.
+    #[test]
+    fn a_waiting_nozzles_temperature_is_its_own() {
+        let printed = |settings: &str, code: &str| -> Vec<(u8, u16)> {
+            let mut file = String::from("; CONFIG_BLOCK_START\n");
+            for at in 0..90 {
+                file += &format!("; filler_{at} = 1\n");
+            }
+            file += &format!("{settings}; CONFIG_BLOCK_END\nM83\nG1 X0 Y0 Z0.2\n{code}");
+            let path = read_toolpath(file.as_bytes());
+            (path.moves.iter())
+                .filter(|step| step.kind == MoveKind::Extrude)
+                .map(|step| (step.filament, step.temperature))
+                .collect()
+        };
+        let one = "M104 S220\nG1 X1 E1\nM104 T1 S150\nG1 X2 E1\nT1\nG1 X3 E1\n";
+        // Tools, each with a filament.
+        let tools = "; printer_model = Snapmaker U1\n; nozzle_diameter = 0.4,0.4\n";
+        assert_eq!(printed(tools, one), [(1, 220), (1, 220), (2, 150)]);
+        // One nozzle for all: it is as hot as it was last set.
+        let single = "; printer_model = Any\n; nozzle_diameter = 0.4\n";
+        assert_eq!(printed(single, one), [(1, 220), (1, 150), (2, 150)]);
+        // An H2D: filaments 1 and 3 on the left, which its firmware calls 1.
+        let h2d = "; printer_model = Bambu Lab H2D\n; nozzle_diameter = 0.4,0.4\n\
+                   ; physical_extruder_map = 1,0\n; filament_map = 1,2,1\n";
+        let code = "M104 S220\nG1 X1 E1\nM104 T0 S250\nG1 X2 E1\nM104 T1 S225\nG1 X3 E1\n\
+                    T1\nG1 X4 E1\nT2\nG1 X5 E1\n;VM109 S240\nG1 X6 E1\n";
+        assert_eq!(
+            printed(h2d, code),
+            [(1, 220), (1, 220), (1, 225), (2, 250), (3, 225), (3, 240)]
+        );
     }
 
     #[test]

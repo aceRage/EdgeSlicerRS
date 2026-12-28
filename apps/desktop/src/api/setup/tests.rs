@@ -439,7 +439,7 @@ fn a_project_on_a_deleted_printer_of_ones_own_goes_to_its_system_printer() {
     );
     assert_eq!(
         asked["ask"],
-        "Are you sure you want to Delete the selected preset?\n\nUsed by:\n - Printer"
+        "Are you sure to delete the selected preset?\n\nUsed by:\n - Printer"
     );
     let done = ask(
         &session,

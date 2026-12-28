@@ -17,7 +17,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Done, Session, gcode_pictures::Drawn, lock, shown};
+use super::{Done, Session, gcode_pictures::Drawn, lock, print_history::Way, shown};
 
 /// The calls answered here.
 pub(super) const JSON: [&str; 5] = [
@@ -115,6 +115,13 @@ pub(super) struct SlicedProject {
 impl SlicedProject {
     pub(super) fn naming(&self) -> (&super::File, &str, Option<u32>) {
         (&self.file, &self.name, self.plate)
+    }
+
+    /// The plates in it, each with its slice.
+    pub(super) fn plates(&self) -> Vec<(Option<u32>, Arc<Done>)> {
+        (self.slices.iter())
+            .map(|(id, done)| (Some(*id), done.clone()))
+            .collect()
     }
 
     /// Writes the sliced file to `path` with `saving`'s settings, with
@@ -291,7 +298,9 @@ impl Session {
         let pictures = pictures(args)?;
         let ready = self.sliced_project(args, all)?;
         let saving = self.saving(&ready.choices, Some(&ready.file))?;
+        let sending = self.sending(args, &ready.plates(), &Way::file(&path))?;
         let (saved, notes) = ready.write(&path, saving, all, pictures, &Drawn::of(args)?)?;
+        self.sent(sending, None);
         Ok(json!({
             "path": shown(&path),
             "bytes": saved.bytes,
@@ -348,7 +357,7 @@ impl Session {
     /// reference saves it `Silence`d). `suggest`, `replace` and the
     /// answer as [`Session::export_sliced`]'s.
     fn export_generic(&self, args: &Value) -> Result<Value, String> {
-        let (file, choices, name) = {
+        let (file, choices, name, prints) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             let file = project
@@ -356,7 +365,12 @@ impl Session {
                 .clone()
                 .filter(|file| !file.model.objects().is_empty())
                 .ok_or("There are no objects in the project.")?;
-            (file, project.choices.clone(), project.name.clone())
+            (
+                file,
+                project.choices.clone(),
+                project.name.clone(),
+                project.prints.lists(),
+            )
         };
         if args
             .get("suggest")
@@ -378,8 +392,9 @@ impl Session {
             .printer_of(&choices, Some(&file))?
             .and_then(|(_, printer)| super::bed_of(&printer))
             .map(edge_engine::Bed::of);
-        let saved = file
-            .model
+        let mut model = file.model.clone();
+        model.set_print_histories(prints);
+        let saved = model
             .save_as(&path, &saving, bed.as_ref(), edge_engine::Layout::Core)
             .map_err(|error| error.to_string())?;
         Ok(json!({

@@ -37,6 +37,7 @@
 
 mod bed_leveling;
 pub(super) mod color_pattern;
+pub(super) mod extruder_count;
 mod filament_rules;
 pub(super) mod flow_curves;
 pub(super) mod flows;
@@ -50,6 +51,7 @@ mod own_needs;
 pub(crate) mod plate_vase;
 mod printer_rules;
 mod rules;
+mod short_layers;
 pub(super) mod support_groups;
 pub(super) mod support_sets;
 mod tower_defaults;
@@ -177,8 +179,6 @@ struct Pages {
 /// What the page says of an option that is set in a dialog of the
 /// reference's own.
 const IN_A_DIALOG: &str = "Set in a dialog of its own in the reference (the bed shape, the ramming, the compatible printers and processes), which is not built here yet; shown as the preset has it.";
-/// Of `extruders_count`.
-const EXTRUDER_COUNT: &str = "The printer preset's own number of extruders (one for each Nozzle diameter); another printer is picked in the Printer section.";
 /// Of a filament preset's setting that is not a filament's (the
 /// conditions on the printers and processes it is offered with).
 const THE_PRESETS_OWN: &str = "Says which printers and processes the preset is offered with: kept with a saved preset, and presets are not saved yet.";
@@ -198,6 +198,26 @@ fn read(book: Book, all: &Value) -> Pages {
                 _ => "default",
             });
         }
+    }
+    // On none of the reference's pages, though its tooltip is written for one:
+    // here it comes after the other settings of mixes, and is in the dialog of
+    // a mix too (`mixed.rs`).
+    if book == Book::Process {
+        let groups = (json["pages"].as_array_mut().into_iter().flatten())
+            .flat_map(|page| page["groups"].as_array_mut().into_iter().flatten());
+        for lines in groups.filter_map(|group| group["lines"].as_array_mut()) {
+            let of_mixes = |line: &Value| line["keys"][0] == "dithering_local_z_infill";
+            if let Some(at) = lines.iter().position(of_mixes) {
+                lines.insert(at + 1, json!({ "keys": [super::mixed::BIAS] }));
+            }
+        }
+        json["options"][super::mixed::BIAS] = json!({
+            "label": "Enable mixed filament bias",
+            "type": "bool",
+            "tooltip": "Show and apply the per-row mixed filament Bias control.\n\nWhen enabled, the selected filament in a mixed pair is recessed slightly so the other component becomes more visible.\n\nBias is ignored for grouped wall patterns, same-layer pointillisme, and Local Z dithering.",
+            "mode": "advanced",
+            "default": "0",
+        });
     }
     let options = json["options"]
         .as_object()
@@ -223,8 +243,6 @@ fn read(book: Book, all: &Value) -> Pages {
                 None
             } else if option["widget"].as_bool() == Some(true) {
                 Some(IN_A_DIALOG)
-            } else if option["own"].as_bool() == Some(true) {
-                Some(EXTRUDER_COUNT)
             } else if option["readonly"].as_bool() == Some(true) {
                 Some("It is not changed by hand.")
             } else if book == Book::Filament && !vector {
@@ -667,9 +685,35 @@ pub(super) struct Basis {
     /// The process's settings "Edit nozzles separately" or "Link nozzles"
     /// laid out anew ([`flows::switched`]).
     pub(super) relaid: Vec<String>,
+    /// The printer has its nozzles as they are set by hand
+    /// ([`extruder_count::laid`]): what its preset itself has there, by the
+    /// pages' names; none where nothing of them is set.
+    nozzles_were: Option<BTreeMap<String, String>>,
+    /// What objects, parts and height ranges have of their own of what
+    /// decides on more fill for short layers.
+    own_fill: short_layers::OwnFill,
 }
 
 impl Basis {
+    /// Whether the project's own settings are not as its file has them.
+    pub(super) fn is_laid(&self) -> bool {
+        !self.relaid.is_empty() || self.nozzles_were.is_some()
+    }
+
+    /// Whether all filaments go through one nozzle.
+    fn shares_nozzle(&self) -> bool {
+        let one = extruder_count::ONE_NOZZLE;
+        let set = self.printer().and_then(|own| own.flag(one).ok().flatten());
+        set.or_else(|| edge_config::reference_defaults().flag(one).ok().flatten()) == Some(true)
+    }
+
+    /// How many extruders the printer's preset has itself.
+    fn preset_extruders(&self) -> usize {
+        let own = self.nozzles_were.as_ref();
+        let own = own.and_then(|own| own.get(extruder_count::COUNT)?.parse().ok());
+        own.unwrap_or_else(|| self.printer().map_or(1, printer_rules::extruders))
+    }
+
     /// The printer's settings: the preset's, else the project's own.
     pub(super) fn printer(&self) -> Option<&Settings> {
         self.under(Book::Printer)
@@ -722,6 +766,10 @@ pub(super) fn overrides(choices: &Choices, basis: &Basis) -> Overrides {
             let Some(option) = pages(book).options.get(key) else {
                 continue;
             };
+            // The printer has that many already ([`Basis`]).
+            if key == extruder_count::COUNT {
+                continue;
+            }
             // A process's value for one nozzle flow: its place in the
             // list, over what is set for all of them (`key`, which comes
             // before `key#..`).
@@ -851,6 +899,17 @@ impl Session {
         let mut chosen = chosen;
         let mut project = file.and_then(|file| file.model.underlying().cloned());
         let own_processes = self.nozzles_own_processes(choices, project.as_deref());
+        // The printer with its nozzles as set by hand, before the process is
+        // laid out for them.
+        let printer = (chosen.machine.as_ref().map(|(_, printer)| printer)).or(project.as_deref());
+        let laid = printer.and_then(|own| extruder_count::laid(own, &choices.printer_over));
+        let nozzles_were = laid.map(|(printer, were)| {
+            match &mut chosen.machine {
+                Some((_, machine)) => *machine = printer,
+                None => project = Some(Arc::new(printer)),
+            }
+            were
+        });
         let mut relaid = Vec::new();
         if choices.over.contains_key(flows::SEPARATE) {
             let printer = (chosen.machine.as_ref().map(|(_, printer)| printer))
@@ -882,6 +941,8 @@ impl Session {
             profiles: self.profiles(),
             own_processes,
             relaid,
+            nozzles_were,
+            own_fill: file.map_or_else(Vec::new, |file| short_layers::own_fill(&file.model)),
         })
     }
 
@@ -999,6 +1060,8 @@ impl Session {
         let was = choices.clone();
         let basis = self.basis(&choices, file.as_deref())?;
         let (process, layout) = basis.flows();
+        let extruders = basis.printer().map_or(1, printer_rules::extruders);
+        let shares_nozzle = basis.shares_nozzle();
         if book == Book::Process {
             choices.over = layout.spread(&choices.over, process);
         }
@@ -1092,6 +1155,12 @@ impl Session {
             if let Some(why) = option.fixed {
                 return Err(format!("{} cannot be changed here. {why}", option.label));
             }
+            if key == extruder_count::COUNT && shares_nozzle {
+                return Err(format!(
+                    "{} cannot be changed while all filaments go through one nozzle",
+                    option.label
+                ));
+            }
             match args.get("value") {
                 None => return Err("value was not given".into()),
                 _ if !asked.nozzles.takes(name) => {
@@ -1137,6 +1206,10 @@ impl Session {
                         }
                     }
                     let own = over_mut(&mut choices, book, asked.filament);
+                    if key == extruder_count::COUNT {
+                        let preset = basis.preset_extruders();
+                        extruder_count::put(own, preset, extruders, preset);
+                    }
                     for name in &held_in {
                         own.remove(name);
                     }
@@ -1234,6 +1307,16 @@ impl Session {
                     for (name, value) in wanted {
                         give(own, &preset, name.clone(), value.clone());
                     }
+                    // One nozzle for all filaments is one extruder (Tab.cpp
+                    // l.8680, "If SEMM is enabled, we set extruder count to 1").
+                    let to = match key {
+                        extruder_count::COUNT => value.parse().ok(),
+                        extruder_count::ONE_NOZZLE if value == "1" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(to) = to {
+                        extruder_count::put(own, basis.preset_extruders(), extruders, to);
+                    }
                 }
             }
             tidy(&mut choices);
@@ -1244,24 +1327,28 @@ impl Session {
             // (the page says so, "refused"), as in the reference.
             if choices != was && !name.ends_with("_gcode") {
                 let in_filament = asked.filament + 1;
+                // The printer may have other nozzles now.
+                let next = (book == Book::Printer).then(|| self.basis(&choices, file.as_deref()));
+                let next = next.transpose()?;
+                let (before, basis) = (&basis, next.as_ref().unwrap_or(&basis));
                 // A process chosen for a nozzle that is not made for the
                 // new layer height is taken off, not a reason to refuse it.
-                let fitting = self.fitting(&choices, &basis);
+                let fitting = self.fitting(&choices, basis);
                 let next = fitting.as_ref().map_or(&choices, |(next, _)| next);
                 let now = edge_engine::followed_in(
                     &basis.chosen,
-                    &overrides(next, &basis),
+                    &overrides(next, basis),
                     basis.project.as_deref(),
                     in_filament,
                 );
                 if let Some(refused) = now.refused {
-                    let before = edge_engine::followed_in(
-                        &basis.chosen,
-                        &overrides(&was, &basis),
-                        basis.project.as_deref(),
+                    let was_refused = edge_engine::followed_in(
+                        &before.chosen,
+                        &overrides(&was, before),
+                        before.project.as_deref(),
                         in_filament,
                     );
-                    if before.refused.is_none() {
+                    if was_refused.refused.is_none() {
                         return Err(format!("{}: {refused}", option.label));
                     }
                 }
@@ -1286,6 +1373,22 @@ impl Session {
             }
             project.choices = current;
             project.kept_gaps.extend(declines);
+        }
+        let mut file = file;
+        let mut filaments = filaments;
+        if book == Book::Printer {
+            let next = self.basis(&choices, file.as_deref())?;
+            let now = next.printer().map_or(1, printer_rules::extruders);
+            if now != extruders {
+                let counts = (extruders, now);
+                self.count_changed(id, was, file, counts, next.shares_nozzle())?;
+                let state = lock(&self.state);
+                let at = (state.index_of(id)).ok_or_else(|| format!("there is no project {id}"))?;
+                let project = &state.projects[at];
+                choices = project.choices.clone();
+                file = project.file.clone();
+                filaments = project.filament_count();
+            }
         }
         let (choices, basis) = self.fitted(id, choices, file.as_deref())?;
         Ok(described(id, asked, &choices, &basis, filaments))
@@ -1579,7 +1682,11 @@ fn preset_values(asked: Asked, choices: &Choices, basis: &Basis) -> BTreeMap<Str
         }
     }
     let settled = edge_engine::settled(&basis.chosen, &unset, basis.project.as_deref()).ok();
-    values_in(asked, settled.as_ref())
+    let mut values = values_in(asked, settled.as_ref());
+    if let (Book::Printer, Some(were)) = (asked.book, &basis.nozzles_were) {
+        values.extend(were.clone());
+    }
+    values
 }
 
 /// Each option's value in `settled`, as the pages show it.
@@ -1644,6 +1751,7 @@ fn fingerprint(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filament
         choices.from_presets,
         &choices.bed_type,
         &basis.profiles,
+        &basis.own_fill,
     )
         .hash(&mut hasher);
     choices.over.hash(&mut hasher);
@@ -1747,11 +1855,20 @@ fn worked_out(
             (values_in(asked, Some(process)).into_iter()).filter(|(name, _)| of_nozzle(name)),
         );
     }
+    // Why a field is greyed out, for those that say so.
+    let mut grey: BTreeMap<&str, String> = BTreeMap::new();
     let (toggles, labels) = match asked.book {
-        Book::Process => (
-            rules::toggles(&layout.as_seen(&settled, asked.view), filaments, true),
-            BTreeMap::new(),
-        ),
+        Book::Process => {
+            let seen = layout.as_seen(&settled, asked.view);
+            let mut toggles = rules::toggles(&seen, filaments, true);
+            let mut whole = edge_config::reference_defaults().clone();
+            whole.overlay(&seen);
+            for (key, why) in short_layers::greyed(&rules::Config(&whole), &basis.own_fill) {
+                toggles.field(key, false);
+                grey.insert(key, why);
+            }
+            (toggles, BTreeMap::new())
+        }
         Book::Filament => filament_rules::toggles(&settled, asked.filament),
         Book::Printer => (printer_rules::toggles(&settled), BTreeMap::new()),
     };
@@ -1865,7 +1982,9 @@ fn worked_out(
         .copied()
         .filter(|key| {
             let key = address(key).0;
-            book.options[key].fixed.is_none() && !followed.read.contains(key)
+            book.options[key].fixed.is_none()
+                && key != extruder_count::COUNT
+                && !followed.read.contains(key)
         })
         .collect();
     let notes: BTreeMap<&str, Vec<&str>> = all
@@ -1954,6 +2073,7 @@ fn worked_out(
         "set": own,
         "hidden": hidden,
         "off": off,
+        "grey": grey,
         "unread": unread,
         // The flow a filament's values are for, where it is not Standard.
         "reads": reads,

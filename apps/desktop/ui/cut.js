@@ -1426,7 +1426,7 @@
       }
       // "Reset cut": the plane, and the connectors there are none of.
       const connected = o.connectors.length > 0;
-      const resetCut = el('button', { type: 'button', textContent: t('Reset cut'), title: t('Reset cutting plane and remove connectors'), disabled: busy || (this.atStart() && !connected) });
+      const resetCut = el('button', { type: 'button', textContent: t('Reset cut'), title: t('Reset the cutting plane, remove connectors, and clear part assignments.'), disabled: busy || (this.atStart() && !connected) });
       resetCut.addEventListener('click', () => {
         o.connectors = [];
         o.selected = new Set();

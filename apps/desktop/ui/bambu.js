@@ -563,6 +563,7 @@ async function followBambuSend() {
     $('bambu-send-go').disabled = false;
     return;
   }
+  await refreshSent();
   // "Successfully sent. Will automatically jump to the device page in 3s".
   setTimeout(async () => {
     if ($('bambu-send-dialog').open) $('bambu-send-dialog').close();

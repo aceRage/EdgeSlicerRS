@@ -194,21 +194,18 @@ impl Session {
         if let Some(answer) = place(&mut lock(&self.state), path) {
             return Ok(answer);
         }
-        let named = |what: &str| {
-            format!(
-                "{}:\n{}\n{}",
-                i18n::tr("The selected file"),
-                shown(path),
-                i18n::tr(what)
-            )
-        };
-        let about = std::fs::metadata(path).map_err(|_| named("does not exist."))?;
+        let named = |what: &str| what.replace("%1%", &shown(path));
+        let about = std::fs::metadata(path)
+            .map_err(|_| named(&i18n::tr("The selected file:\n%1%\ndoes not exist.")))?;
         if about.len() > MOST_BYTES {
             return Err(format!("{}: the file is too large", shown(path)));
         }
         let text = std::fs::read(path).map_err(|e| format!("{}: {e}", shown(path)))?;
-        let printed =
-            Printed::of(path, text, None).ok_or_else(|| named("does not contain valid G-code."))?;
+        let printed = Printed::of(path, text, None).ok_or_else(|| {
+            named(&i18n::tr(
+                "The selected file:\n%1%\ndoes not contain valid G-code.",
+            ))
+        })?;
         let model = if printed.settings.is_empty() {
             Model::new()
         } else {

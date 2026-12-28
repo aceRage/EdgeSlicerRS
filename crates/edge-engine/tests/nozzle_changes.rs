@@ -435,12 +435,17 @@ fn changes_to_what_the_plate_has_change_nothing() {
 /// The G-code with `plate` set for the plate, whose nozzles have the
 /// processes made for their sizes.
 fn sized(model: &Model, plate: &str) -> String {
+    sized_in(model, &u1(), plate)
+}
+
+/// The same with what is `chosen`.
+fn sized_in(model: &Model, chosen: &Chosen, plate: &str) -> String {
     let overrides = Overrides {
         settings: Settings::from_json(plate).unwrap(),
         profiles: Some(reference("resources/profiles")),
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(model.place(None).unwrap(), &u1(), &overrides).unwrap();
+    let job = edge_engine::prepare(model.place(None).unwrap(), chosen, &overrides).unwrap();
     let sliced = edge_engine::slice(job, &Unwatched).unwrap();
     String::from_utf8(sliced.gcode("2001-01-01 at 00:00:00").unwrap().text).unwrap()
 }
@@ -684,4 +689,108 @@ fn the_nozzles_a_file_is_for_are_listed() {
         listed(r#"{"nozzle_diameter": ["0.4", "0.6", "0.4", "0.4"]}"#),
         all("0.4", "0.6")
     );
+}
+
+/// Bambu's prime tower on a printer of four toolheads: each primes in lines
+/// of its own nozzle over the finest one's wall, and no toolhead that stands
+/// beside the bed is heated for it.
+#[test]
+fn bambus_tower_is_laid_by_four_toolheads() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let tower = |more: &str| {
+        let plate = format!(
+            r#"{{"enable_prime_tower": "1", "wipe_tower_type": "type1", "prime_volume": "15"{more}}}"#
+        );
+        let gcode = sized(&model, &plate);
+        assert!(!gcode.contains("reheat before wipe"), "{more}");
+        // In the marks of the printer's other lines.
+        assert!(!gcode.contains("; FEATURE: ") && !gcode.contains("; LINE_WIDTH: "));
+        assert!(!gcode.contains("G4 S0"), "{more}");
+        let widths = [1, 2].map(|tool| {
+            let (mut on, mut tower, mut width) = (0, false, String::new());
+            let mut found = BTreeSet::new();
+            for line in gcode.lines() {
+                match line {
+                    "T0" => on = 1,
+                    "T1" => on = 2,
+                    _ if line.starts_with(";TYPE:") => tower = line == ";TYPE:Prime tower",
+                    _ => {}
+                }
+                if let Some(own) = line.strip_prefix(";WIDTH:") {
+                    width = own.to_owned();
+                }
+                let lays = line.starts_with("G1 ") && line.contains(" X") && line.contains(" E");
+                if on == tool && tower && lays && !line.contains(" E-") {
+                    found.insert(width.clone());
+                }
+            }
+            found
+        });
+        (gcode, widths)
+    };
+    let (gcode, widths) = tower("");
+    assert!(gcode.contains("; CP TOOLCHANGE WIPE"));
+    let fine = BTreeSet::from(["0.500000".to_owned()]);
+    assert_eq!(widths, [fine.clone(), fine]);
+    let (_, [first, second]) = tower(r#", "nozzle_diameter_override": ["0", "0.6", "0", "0"]"#);
+    assert_eq!(first, BTreeSet::from(["0.500000".to_owned()]));
+    assert!(second.contains("0.750000"), "{second:?}");
+}
+
+/// Object by object, a first copy that begins with a slab, so that nothing
+/// of it ends with the plate's first layer, starts with the filament its own
+/// pieces say (ToolOrdering.cpp `generate_first_layer_tool_order` of an
+/// object), and that one lays the skirt. It went by the next copy's before.
+#[test]
+fn a_first_copy_that_begins_with_a_slab_starts_with_its_own_filament() {
+    let dir = tempfile::tempdir().unwrap();
+    // One object of two blocks in filaments 1 and 2, the first larger, and
+    // one of two in filament 3 from the finer nozzle.
+    let soup = [(60.0, 12.0), (80.0, 8.0), (200.0, 12.0), (220.0, 12.0)]
+        .into_iter()
+        .flat_map(|(x, wide)| cuboid([x, 120.0, 0.0], [x + wide, 132.0, 2.4]));
+    let path = dir.path().join("blocks.stl");
+    let mesh = Mesh::from_triangle_soup(soup);
+    std::fs::write(&path, edge_mesh::stl::to_binary(&mesh)).unwrap();
+    let mut model = Model::open(&path).unwrap();
+    let object = model.objects()[0].id();
+    model.split_to_objects(None, object).unwrap();
+    let objects: Vec<(u64, u64)> = (model.objects().iter())
+        .map(|object| (object.id(), object.copies()[0].id()))
+        .collect();
+    for (at, (object, _)) in objects.iter().enumerate() {
+        model.set_filament(None, *object, 3.min(at + 1)).unwrap();
+    }
+    for pair in objects.chunks(2) {
+        model.assemble(None, &[pair[0].1, pair[1].1]).unwrap();
+    }
+    let mut chosen = u1();
+    chosen.filaments.push(chosen.filaments[0].clone());
+    let gcode = sized_in(
+        &model,
+        &chosen,
+        r#"{"nozzle_diameter_override": ["0.8", "0.8", "0", "0"], "layer_height": "0.1",
+            "initial_layer_print_height": "0.1", "print_sequence": "by object",
+            "enable_prime_tower": "0", "skirt_loops": "1", "skirt_height": "1"}"#,
+    );
+    let lines: Vec<&str> = (gcode.lines())
+        .filter(|line| ["T0", "T1", "T2"].contains(line) || line.starts_with(";TYPE:"))
+        .collect();
+    let skirt = lines
+        .iter()
+        .position(|line| *line == ";TYPE:Skirt")
+        .unwrap();
+    let tools = |lines: &[&str]| -> Vec<String> {
+        let mut tools: Vec<String> = (lines.iter())
+            .filter(|line| line.starts_with('T'))
+            .map(|line| (*line).to_owned())
+            .collect();
+        tools.dedup();
+        tools
+    };
+    assert_eq!(tools(&lines[..skirt]), ["T0"]);
+    // The slab of either colour, and the finer nozzle's block at the end.
+    assert_eq!(tools(&lines)[..2], ["T0", "T1"]);
+    assert_eq!(tools(&lines).last().unwrap(), "T2");
 }

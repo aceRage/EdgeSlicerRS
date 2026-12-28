@@ -70,7 +70,12 @@ type Work = (
     Upload,
     Arc<Progress>,
     Arc<crate::api::i18n::Catalog>,
+    OnSent,
 );
+
+/// Told once that a file went where it was sent, and whether its print was
+/// started; not told of one that did not.
+pub type OnSent = Box<dyn FnOnce(bool) + Send>;
 
 #[derive(Default)]
 pub struct Queue {
@@ -92,6 +97,7 @@ impl Queue {
         printer: &str,
         device: Option<String>,
         upload: Upload,
+        sent: OnSent,
     ) -> u32 {
         let id = {
             let mut next = lock(&self.next);
@@ -120,16 +126,16 @@ impl Queue {
             let (sender, receiver) = channel::<Work>();
             let jobs = self.jobs.clone();
             std::thread::spawn(move || {
-                for (id, host, upload, progress, language) in receiver {
+                for (id, host, upload, progress, language, sent) in receiver {
                     crate::api::i18n::with(language, || {
-                        run(&jobs, id, host.as_ref(), &upload, &progress);
+                        run(&jobs, id, host.as_ref(), &upload, &progress, sent);
                     });
                 }
             });
             sender
         });
         let language = crate::api::i18n::current();
-        let _ = sender.send((id, host, upload, progress, language));
+        let _ = sender.send((id, host, upload, progress, language, sent));
         id
     }
 
@@ -194,7 +200,14 @@ impl Queue {
     }
 }
 
-fn run(jobs: &Mutex<Vec<Job>>, id: u32, host: &dyn Host, upload: &Upload, progress: &Progress) {
+fn run(
+    jobs: &Mutex<Vec<Job>>,
+    id: u32,
+    host: &dyn Host,
+    upload: &Upload,
+    progress: &Progress,
+    sent: OnSent,
+) {
     {
         let mut jobs = lock(jobs);
         let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
@@ -206,6 +219,15 @@ fn run(jobs: &Mutex<Vec<Job>>, id: u32, host: &dyn Host, upload: &Upload, progre
         job.state = State::Uploading;
     }
     let result = host.upload(upload, progress);
+    match &result {
+        Ok(()) => sent(upload.start),
+        Err(Failure::Error(_))
+            if progress.arrived.load(Ordering::Relaxed) && !progress.cancelled() =>
+        {
+            sent(false);
+        }
+        Err(_) => {}
+    }
     let mut jobs = lock(jobs);
     let Some(job) = jobs.iter_mut().find(|job| job.id == id) else {
         return;

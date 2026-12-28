@@ -35,12 +35,11 @@
 //!
 //! A filament takes the process of the nozzle `filament_map` puts it on, as
 //! in the reference with a map set by hand since aceRage/EdgeSlicer#1167.
-//! On an automatic map, with no more filaments than nozzles, the reference
-//! still takes the nozzle of the filament's own number (PrintConfig.cpp
-//! `physical_extruder_for_filament`), as the map is settled after the walls
-//! are laid.
+//! An automatic map the reference makes before the walls are laid, from the
+//! model (FilamentMapDecision.cpp `decide_filament_map`, #1684), by layer and
+//! by object.
 //!
-//! Not so here: on an automatic map without a rack the plate is sliced twice,
+//! Here, on an automatic map without a rack, the plate is sliced twice for it:
 //! first with the plate's process for every nozzle ([`unsettle`]), which
 //! shares the filaments out, and then with each filament on its nozzle as
 //! if by hand (`crate::slice`), so that no nozzle prints with the other's
@@ -3138,15 +3137,16 @@ pub(crate) fn filament_sizes(settings: &Settings) -> Result<Option<Vec<f64>>, Fa
 /// `nozzle_diameter_for_filament`). None where the settings serve as they
 /// are.
 ///
-/// On a toolchanger, whose tower is the reference's Type 2, the finest
-/// nozzle among the filaments that print (`used`, from 1): the reference
+/// On a toolchanger with the reference's Type 2 tower, the finest nozzle
+/// among the filaments that print (`used`, from 1): the reference
 /// lays the tower's structure at that one's width and each purge at its own
 /// nozzle's ([`tower_nozzles`]; WipeTower2.cpp `set_extruder`).
 pub(crate) fn tower_view(settings: &Settings, used: &[usize]) -> Result<Option<Settings>, Failure> {
     let Some(tools) = mixed(settings)?.filter(|tools| !tools.one_size) else {
         return Ok(None);
     };
-    let size = if crate::pipeline::groups_onto_nozzles(settings) {
+    let bambus = edge_tower::is_bambu_tower(settings);
+    let size = if bambus || crate::pipeline::groups_onto_nozzles(settings) {
         let Some(size) = tools.sizes.first().copied() else {
             return Ok(None);
         };

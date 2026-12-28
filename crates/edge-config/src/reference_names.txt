@@ -44,7 +44,6 @@ layer_time_speed_slowdown_scope one all|exclude_outer_walls
 layer_time_speed_smoothing one off|speed_up_exclude_outer|speed_up_all|slow_down
 locked_skeleton_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
 locked_skin_infill_pattern one monotonic|monotonicline|rectilinear|alignedrectilinear|zigzag|crosszag|lockedzag|line|grid|triangles|tri-hexagon|cubic|adaptivecubic|quartercubic|supportcubic|lightning|honeycomb|3dhoneycomb|lateral-honeycomb|lateral-lattice|crosshatch|tpmsd|tpmsfk|gyroid|concentric|contourconcentric|spiralinset|hilbertcurve|archimedeanchords|octagramspiral|wave|wavezigzag|onewayrectilinear|auto|same|default
-min_layer_time_pause_park one away|prime_tower|custom
 nozzle_type one undefine|hardened_steel|stainless_steel|brass
 nozzle_volume_type list Standard|High Flow|TPU High Flow|TPU285|Hybrid|E3D High Flow
 obj_dont_slow_down_outer_wall one follow|on|off

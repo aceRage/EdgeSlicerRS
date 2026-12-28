@@ -1589,6 +1589,8 @@ pub(crate) fn lay_together(mut stages: Vec<ObjectStage>) -> ObjectStage {
     first.support.unsupported = unsupported;
     ObjectStage {
         found: Vec::new(),
+        // Only an object alone on the plate is given more fill.
+        given: Vec::new(),
         open: Vec::new(),
         rises,
         mixes,

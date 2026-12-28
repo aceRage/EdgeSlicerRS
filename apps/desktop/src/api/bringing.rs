@@ -94,7 +94,7 @@ pub(super) struct Brought {
 }
 
 /// Several files' notices as one, under the first one's title.
-fn together(notices: Vec<Value>) -> Option<Value> {
+pub(super) fn together(notices: Vec<Value>) -> Option<Value> {
     let mut all = notices.into_iter();
     let mut first = all.next()?;
     let rest: Vec<String> = all

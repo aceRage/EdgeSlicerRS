@@ -25,13 +25,15 @@ pub enum Wait {
     Off,
     /// Over the prime tower; away from the print where there is none.
     PrimeTower,
-    /// Where the minimum layer time pause parks.
+    /// Away from the print, at the bed's edge.
     Away,
 }
 
 /// What the process profile asks for, each limit as a share: 25 % is 0.25.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConsistentLayerTime {
+    /// Whether the print goes object by object: short layers only wait then.
+    pub by_object: bool,
     /// `consistent_layer_time_target` in seconds; none for the automatic
     /// one (0).
     pub target: Option<f64>,
@@ -621,6 +623,53 @@ pub struct Evened {
     pub short: usize,
 }
 
+/// The wait short layers end with where the layers are not brought to one
+/// time: with more filaments than one in the print, or object by object
+/// (`consistent_layer_time_wait_only`). Each is laid and cooled as without
+/// any of this, and what it lacks then of the target is waited.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Waits {
+    /// The time set or the longest a filament of the print is slowed for,
+    /// whichever is longer (`consistent_layer_time_wait_target`).
+    pub target: f64,
+    pub asked: ConsistentLayerTime,
+}
+
+impl Waits {
+    /// None where nothing is waited for.
+    pub fn of(layers: &[crate::Layer<'_>], settings: &[crate::PrintSettings]) -> Option<Self> {
+        let first = layers.first()?.filament;
+        let asked = settings.get(first)?.even?;
+        let several = layers.iter().any(|layer| layer.filament != first);
+        if asked.wait == Wait::Off || !(asked.by_object || several) {
+            return None;
+        }
+        let floor = (settings.iter().enumerate())
+            .filter(|(_, own)| own.slow_down_for_layer_cooling)
+            .filter(|(filament, _)| layers.iter().any(|layer| layer.filament == *filament))
+            .map(|(_, own)| own.slow_down_layer_time)
+            .fold(0.0, f64::max);
+        let target = asked.target.unwrap_or(0.0).max(floor);
+        (target > 0.0).then_some(Self { target, asked })
+    }
+
+    /// Whether the layer that is the `own`-th of its copy, from 0, may wait.
+    pub fn holds(&self, own: usize) -> bool {
+        own + 1 >= self.asked.start_layer
+    }
+
+    /// How long a layer of `time` seconds waits (`short_layer_wait_gcode`):
+    /// `target` is as the block says it, `floor` the longest the layer was
+    /// slowed for. What is within the tolerance is left, but for a layer
+    /// that did not come to that.
+    pub fn missing(&self, target: f32, floor: f64, time: f64) -> Option<f64> {
+        let least = crate::pause::MIN_PAUSE_S;
+        let missing = target - (time as f32).max(0.0);
+        let counts = missing >= self.asked.tolerance as f32 || (time as f32) < floor as f32 - least;
+        (missing >= least && counts).then_some(f64::from(missing))
+    }
+}
+
 /// The line after the layers (`consistent_layer_time_summary_comment`):
 /// `target` where one was set, else as planned.
 pub(crate) fn summary(added: Added, target: f64, plan: Option<&Plan>) -> String {
@@ -660,7 +709,7 @@ impl Run {
         let own = settings.get(filament)?;
         let one = layers.iter().all(|layer| layer.filament == filament);
         Some(Self {
-            asked: own.even.filter(|_| one)?,
+            asked: own.even.filter(|asked| one && !asked.by_object)?,
             floor: if own.slow_down_for_layer_cooling {
                 own.slow_down_layer_time
             } else {
@@ -722,6 +771,36 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `short_layer_wait_gcode`: from half a second, and what is within the
+    /// tolerance only where the layer missed what it was slowed for.
+    #[test]
+    fn a_short_layer_waits_for_more_than_the_tolerance() {
+        let waits = Waits {
+            target: 20.0,
+            asked: ConsistentLayerTime {
+                by_object: true,
+                target: Some(20.0),
+                tolerance: 2.0,
+                start_layer: 2,
+                speedup: 0.5,
+                slowdown: 1.0,
+                share: 0.9,
+                increase: 1.0,
+                wait: Wait::Away,
+                wait_retract: 0.0,
+                tower_min_speed: 10.0,
+            },
+        };
+        let tolerance = waits.asked.tolerance;
+        let missing = |floor: f64, time: f64| waits.missing(20.0, floor, time);
+        assert_eq!(missing(0.0, 12.0), Some(8.0));
+        assert_eq!(missing(0.0, 20.0 - tolerance), Some(tolerance));
+        assert_eq!(missing(0.0, 20.0 - 0.9 * tolerance), None);
+        assert!(missing(20.0, 20.0 - 0.9 * tolerance).is_some());
+        assert_eq!(missing(20.0, 19.75), None);
+        assert_eq!(missing(0.0, 25.0), None);
+    }
 
     /// A layer of `fixed` seconds nothing changes and `free` seconds of
     /// inner lines, whose speed stops at `reach` times their own; the
@@ -913,6 +992,7 @@ mod tests {
             probe(1.2 * i, i, 1.2 * i, 1.2 * i)
         }));
         let asked = ConsistentLayerTime {
+            by_object: false,
             target: None,
             tolerance: 1.0,
             start_layer: 2,

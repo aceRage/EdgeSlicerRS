@@ -445,6 +445,7 @@ mod tests {
             ..crate::PrintSettings::default()
         };
         let layers = [crate::Layer {
+            given: None,
             pass: None,
             region: None,
             z: 0.2,

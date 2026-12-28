@@ -314,6 +314,7 @@ impl Model {
         if model.bare || model.plates.is_empty() {
             model.settle(bed);
         }
+        model.write_histories();
         let count = model.plates.len();
         let origins: Vec<Option<(f64, f64)>> = (0..count)
             .map(|index| plate_origin(index, count, settings).or(model.plates[index].origin))

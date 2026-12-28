@@ -1223,6 +1223,7 @@ mod tests {
             rack: Vec::new(),
         };
         let part = |filament: usize| Layer {
+            given: None,
             region: None,
             pass: None,
             z: 0.2,

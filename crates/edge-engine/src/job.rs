@@ -128,6 +128,10 @@ pub struct Job {
     /// refused for what stands on the plate, or for the nozzle or filament
     /// that prints it (`crate::refusal`), says nothing of them.
     pub(crate) trial: bool,
+    /// Whether this slice only shares the filaments out over two nozzles
+    /// that lay a part differently (`again`): the map comes of it, by object
+    /// too (FilamentMapDecision.cpp `decide_filament_map`).
+    pub(crate) sharing: bool,
     /// Where only the grouping settles which nozzle each filament, and so
     /// with which process, prints: what the job is made from again once it
     /// has ([`Again`]). `settings` are then the plate's process for all.
@@ -890,6 +894,7 @@ fn prepare_at(
         tools,
         high_flow: None,
         trial: false,
+        sharing: false,
         again: None,
         bake: None,
     })

@@ -391,6 +391,11 @@ pub struct PrintSettings {
     /// How tall a print the printer takes (`printable_height`); 0 for no
     /// limit.
     pub printable_height: f64,
+    /// How far the head reaches round the nozzle, which a copy printed
+    /// before is kept clear of object by object
+    /// (`extruder_clearance_radius`; on a Bambu Lab printer
+    /// `extruder_clearance_max_radius`).
+    pub head_clearance: f64,
     /// The ground the prime tower takes, brim included
     /// (`edge_tower::Tower::footprint`): min x, min y, max x, max y in mm.
     /// Set by the pipeline; none for no tower.
@@ -403,11 +408,6 @@ pub struct PrintSettings {
     /// take is the way it is narrowest (`edge_tower::Tower::body`), in mm:
     /// the wait over it goes to and fro on that. None for the head to stand.
     pub tower_body: Option<f64>,
-    /// The minimum layer time a layer is paused to make up, in seconds
-    /// (`min_layer_time_pause`, `pause.rs`); 0 for none. And where the head
-    /// waits meanwhile.
-    pub min_layer_time_pause: f64,
-    pub pause_park: crate::pause::Park,
     /// Where the nozzle goes round on its way into the prime tower
     /// (`edge_tower::Tower::envelope`): min x, min y, max x, max y in mm.
     /// Set by the pipeline; none for no tower, Bambu Lab's tower, or a
@@ -1027,11 +1027,10 @@ impl Default for PrintSettings {
             bed_outline: Vec::new(),
             bed_exclusions: Vec::new(),
             printable_height: 0.0,
+            head_clearance: 0.0,
             tower_footprint: None,
             tower_mesh_bottom: None,
             tower_body: None,
-            min_layer_time_pause: 0.0,
-            pause_park: crate::pause::Park::Away,
             tower_envelope: None,
             tower_turned: None,
             final_purge: None,
@@ -1566,26 +1565,6 @@ impl PrintSettings {
             })
             .into_iter()
             .collect();
-        let pause_park = match settings.text("min_layer_time_pause_park") {
-            None | Some("away") => crate::pause::Park::Away,
-            Some("prime_tower") => crate::pause::Park::PrimeTower,
-            Some("custom") => crate::pause::Park::Custom([
-                settings
-                    .float("min_layer_time_pause_park_x")?
-                    .unwrap_or(0.0),
-                settings
-                    .float("min_layer_time_pause_park_y")?
-                    .unwrap_or(0.0),
-            ]),
-            Some(other) => {
-                return Err(ConfigError::BadValue {
-                    key: "min_layer_time_pause_park".into(),
-                    found: other.to_owned(),
-                    expected: "away, prime_tower or custom",
-                });
-            }
-        };
-
         // The bed temperature lives under a key named after the plate in use
         // (PrintConfig.hpp `get_bed_temp_key`, `get_bed_temp_1st_layer_key`).
         // The reference falls back to the High Temp Plate's keys for a plate
@@ -1669,11 +1648,9 @@ impl PrintSettings {
             None => None,
         };
         // ConsistentLayerTime.cpp `consistent_layer_time_effective_target`:
-        // off in spiral vase mode and object by object.
-        let even = if flag("consistent_layer_time", false)?
-            && !flag("spiral_mode", false)?
-            && settings.text("print_sequence") != Some("by object")
-        {
+        // off in spiral vase mode. Object by object, as with more filaments
+        // than one, short layers only wait (`even::Waits`).
+        let even = if flag("consistent_layer_time", false)? && !flag("spiral_mode", false)? {
             let share = |key: &str, default: f64| -> Result<f64, ConfigError> {
                 Ok(match settings.float_or_percent(key)? {
                     Some(FloatOrPercent::Percent(value) | FloatOrPercent::Value(value)) => {
@@ -1686,6 +1663,7 @@ impl PrintSettings {
                 Ok(settings.float(key)?.unwrap_or(default))
             };
             Some(ConsistentLayerTime {
+                by_object: settings.text("print_sequence") == Some("by object"),
                 target: settings
                     .float("consistent_layer_time_target")?
                     .filter(|target| *target > 0.0),
@@ -2113,11 +2091,21 @@ impl PrintSettings {
             bed_outline,
             bed_exclusions,
             printable_height: settings.float("printable_height")?.unwrap_or(0.0),
+            head_clearance: {
+                // PrintConfig.cpp `sequential_clearance_radius`.
+                let bambu = (settings.text("printer_model"))
+                    .is_some_and(|model| model.starts_with("Bambu Lab"));
+                let widest = settings
+                    .float("extruder_clearance_max_radius")?
+                    .filter(|radius| bambu && *radius > 0.0);
+                match widest {
+                    Some(radius) => radius,
+                    None => settings.float("extruder_clearance_radius")?.unwrap_or(0.0),
+                }
+            },
             tower_footprint: None,
             tower_mesh_bottom: None,
             tower_body: None,
-            min_layer_time_pause: settings.float("min_layer_time_pause")?.unwrap_or(0.0),
-            pause_park,
             tower_envelope: None,
             tower_turned: None,
             final_purge: None,
@@ -3524,6 +3512,17 @@ fn unescaped(text: &str) -> String {
     out
 }
 
+/// The settings that are lists of points (PrintConfig.cpp, `coPoints`).
+const POINT_LISTS: [&str; 7] = [
+    "printable_area",
+    "bed_exclude_area",
+    "extruder_offset",
+    "start_end_points",
+    "print_mode_copy_exclude_area",
+    "print_mode_mirror_exclude_area",
+    "head_wrap_detect_zone",
+];
+
 /// Every setting under its own name, plus the names templates use that are
 /// not settings: the tool in use (always the first, for now) and the bed
 /// temperature of the plate in use. `filament` is the one a print that starts
@@ -3540,6 +3539,11 @@ fn variables(
     for (key, value) in settings.iter() {
         let decimal = edge_config::float_number(key);
         match value {
+            // Points (`coPoints`), which an expression writes its own way.
+            _ if POINT_LISTS.contains(&key) => {
+                let points = settings.texts(key).unwrap_or_default();
+                variables.set_points(key, points.iter().map(Value::text).collect());
+            }
             // A filament's option is a list in the reference, one entry
             // for each filament, even where only its default stands for
             // all of them: a template may ask for any filament's

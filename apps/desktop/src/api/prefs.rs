@@ -125,11 +125,11 @@ const VIEW_CHOICES: [(&str, &str, &str); 17] = [
     ("pressure_advance", "Pressure Advance", ""),
 ];
 
-/// "General": the reference's General Settings, Presets, Project, Dark
-/// Mode and Develop mode, as far as they are built.
+/// "General": the reference's General, Presets, Project, Appearance
+/// and Develop mode, as far as they are built.
 pub static GENERAL: [(&str, &[Pref]); 6] = [
     (
-        "General Settings",
+        "General",
         &[
             Pref {
                 key: "use_inches",
@@ -351,7 +351,7 @@ pub static GENERAL: [(&str, &[Pref]); 6] = [
         ],
     ),
     (
-        "Dark Mode",
+        "Appearance",
         &[
             Pref {
                 key: "dark_color_mode",
@@ -707,7 +707,8 @@ pub(super) fn left_behind(store: &super::store::Store) -> bool {
 }
 
 /// A project as it is backed up: its id, name, the project file it was
-/// opened from, its model, what was chosen for it, and whether it has
+/// opened from, its model, what was chosen for it, what its plates have
+/// been through, and whether it has
 /// unsaved changes.
 type Backed = (
     u32,
@@ -715,6 +716,7 @@ type Backed = (
     Option<String>,
     Option<std::sync::Arc<super::File>>,
     super::Choices,
+    std::collections::BTreeMap<u64, edge_engine::PrintHistory>,
     bool,
 );
 
@@ -829,6 +831,7 @@ impl Session {
                             .map(super::shown),
                         project.file.clone(),
                         project.choices.clone(),
+                        project.prints.lists(),
                         project.dirty(),
                     )
                 })
@@ -837,7 +840,7 @@ impl Session {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut written = Vec::new();
         let ids: Vec<u32> = projects.iter().map(|(id, ..)| *id).collect();
-        for (id, name, origin, file, choices, dirty) in projects {
+        for (id, name, origin, file, choices, prints, dirty) in projects {
             let (model_path, about) = backup_paths(&dir, id);
             let Some(file) = file.filter(|file| dirty && !file.model.objects().is_empty()) else {
                 let _ = std::fs::remove_file(&model_path);
@@ -847,6 +850,7 @@ impl Session {
             let saving = self.saving(&choices, Some(&file))?;
             let mut model = file.model.clone();
             model.set_inside(choices.inside.clone());
+            model.set_print_histories(prints);
             model
                 .save(&model_path, &saving, None)
                 .map_err(|error| error.to_string())?;

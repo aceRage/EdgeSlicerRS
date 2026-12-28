@@ -216,10 +216,7 @@ fn two_open_projects_with_a_same_named_preset_inside_do_not_mix() {
         json!({ "project": first, "kind": "process", "preset": "Walls" }),
     );
     assert_eq!(asked["deleted"], false);
-    assert_eq!(
-        asked["ask"],
-        "Are you sure you want to Delete the selected preset?"
-    );
+    assert_eq!(asked["ask"], "Are you sure to delete the selected preset?");
     let gone = ask(
         &session,
         "preset_delete",

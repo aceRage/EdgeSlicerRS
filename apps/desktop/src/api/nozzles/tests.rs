@@ -1699,3 +1699,131 @@ fn a_filaments_value_is_set_for_one_flow_or_size() {
     let refused = session.call("settings_set", &call).unwrap_err();
     assert!(refused.contains("one value for all nozzles"), "{refused}");
 }
+
+/// A session on a U1 of 0.4 mm that is connected to a mock with these
+/// nozzles.
+fn connected(
+    dir: &Path,
+    nozzles: [(f64, &'static str); 4],
+) -> (Arc<Session>, crate::hosts::mock::Printer) {
+    let (printer, _) = crate::hosts::mock::u1(crate::hosts::mock::U1Setup {
+        nozzles,
+        ..Default::default()
+    });
+    let session = session(dir);
+    let u1 = json!({ "vendor": U1.0, "model": U1.1, "variant": "0.4" });
+    ask(&session, "printer_select", u1);
+    ask(
+        &session,
+        "print_host_set",
+        json!({ "host_type": "octoprint", "print_host": printer.address() }),
+    );
+    (session, printer)
+}
+
+/// The preset a project is on, and each nozzle's size and flow.
+fn on(session: &Arc<Session>) -> (String, Vec<(f64, String)>) {
+    let project = ask(session, "project", json!({}));
+    let settled = ask(session, "settled", json!({}));
+    let tiles = settled["nozzles"]["tiles"].as_array().unwrap();
+    let tile = |tile: &Value| {
+        let size = &tile["size"];
+        let size = size.as_f64().or_else(|| size.as_str()?.parse().ok());
+        (size.unwrap(), tile["flow"].as_str().unwrap().to_owned())
+    };
+    (
+        project["choices"]["machine"].as_str().unwrap().to_owned(),
+        tiles.iter().map(tile).collect(),
+    )
+}
+
+fn sizes_of(session: &Arc<Session>) -> Vec<f64> {
+    on(session).1.into_iter().map(|(size, _)| size).collect()
+}
+
+#[test]
+fn a_u1s_nozzles_of_one_size_choose_its_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    // The one it says nothing of is taken to be like the others.
+    let (session, printer) = connected(
+        dir.path(),
+        [(0.6, "high_flow"), (0.6, "standard"), (0.0, ""), (0.6, "")],
+    );
+    let before = on(&session);
+    let done = ask(&session, "nozzle_sync", json!({}));
+    assert_eq!(done["changed"], true, "{done}");
+    assert_eq!(
+        done["said"],
+        json!([
+            "Nozzle settings synchronized successfully",
+            "Nozzle sizes in this project: 0.6, 0.6, 0.6, 0.6 mm."
+        ])
+    );
+    let (machine, nozzles) = on(&session);
+    assert_eq!(machine, "Snapmaker U1 (0.6 nozzle)");
+    assert!(nozzles.iter().all(|(size, _)| *size == 0.6), "{nozzles:?}");
+    let flows: Vec<&str> = nozzles.iter().map(|(_, flow)| flow.as_str()).collect();
+    assert_eq!(flows, ["High Flow", "Standard", "Standard", "Standard"]);
+    // Only asked, and one step of the history.
+    assert!(
+        printer
+            .got
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|got| got.method == "GET")
+    );
+    assert_eq!(ask(&session, "nozzle_sync", json!({}))["changed"], false);
+    ask(&session, "undo", json!({}));
+    assert_eq!(on(&session), before);
+}
+
+#[test]
+fn a_u1s_mixed_nozzles_go_on_their_toolheads() {
+    // A mix the model has a preset for.
+    let dir = tempfile::tempdir().unwrap();
+    let mix = [(0.4, ""), (0.4, ""), (0.6, ""), (0.6, "")];
+    let (session, _printer) = connected(dir.path(), mix);
+    let done = ask(&session, "nozzle_sync", json!({}));
+    assert_eq!(done["changed"], true, "{done}");
+    assert_eq!(on(&session).0, "Snapmaker U1 (0.4+0.6 nozzle)");
+    assert_eq!(sizes_of(&session), [0.4, 0.4, 0.6, 0.6]);
+
+    // One it has none for: the person says what the preset is of.
+    let dir = tempfile::tempdir().unwrap();
+    let mix = [(0.6, ""), (0.4, ""), (0.8, ""), (0.4, "")];
+    let (session, _printer) = connected(dir.path(), mix);
+    let before = on(&session);
+    let asked = ask(&session, "nozzle_sync", json!({}));
+    assert_eq!(asked["pick"]["title"], "Set Nozzle Diameter");
+    assert_eq!(asked["pick"]["sizes"], json!(["0.4", "0.6", "0.8"]));
+    assert_eq!(on(&session), before);
+    // A size the printer has not got is asked about again.
+    let other = ask(&session, "nozzle_sync", json!({ "base": "0.2" }));
+    assert!(other["pick"].is_object(), "{other}");
+    let done = ask(&session, "nozzle_sync", json!({ "base": "0.6" }));
+    assert_eq!(done["changed"], true, "{done}");
+    assert_eq!(on(&session).0, "Snapmaker U1 (0.6 nozzle)");
+    assert_eq!(sizes_of(&session), [0.6, 0.4, 0.8, 0.4]);
+    ask(&session, "undo", json!({}));
+    assert_eq!(on(&session), before);
+}
+
+#[test]
+fn a_u1_that_says_no_nozzles_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let alone = session(dir.path());
+    let u1 = json!({ "vendor": U1.0, "model": U1.1, "variant": "0.4" });
+    ask(&alone, "printer_select", u1);
+    let said = ask(&alone, "nozzle_sync", json!({}))["problem"].to_string();
+    assert!(said.contains("Printer not connected."), "{said}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (session, printer) = connected(dir.path(), [(0.0, ""); 4]);
+    let before = on(&session);
+    let said = ask(&session, "nozzle_sync", json!({}))["problem"].to_string();
+    assert!(said.contains("No nozzle information detected."), "{said}");
+    let asked = printer.got.lock().unwrap().last().unwrap().url.clone();
+    assert!(asked.contains("machine/system_info"), "{asked}");
+    assert_eq!(on(&session), before);
+}

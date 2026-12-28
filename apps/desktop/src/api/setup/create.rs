@@ -1688,7 +1688,7 @@ impl Session {
                     "{}\n{}",
                     tr("Presets inherited by other presets cannot be deleted"),
                     super::super::i18n::trn(
-                        "The following presets inherits this preset.",
+                        "The following presets inherit this preset.",
                         "The following preset inherits this preset.",
                         children.len() as u64,
                     )

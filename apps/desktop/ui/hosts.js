@@ -697,9 +697,11 @@ function watchQueue() {
     } catch {
       return;
     }
+    let ended = false;
     for (const job of hostsState.queue.jobs) {
       if (!hostsState.watching.has(job.id) || !['completed', 'error', 'canceled'].includes(job.state)) continue;
       hostsState.watching.delete(job.id);
+      ended = true;
       if (job.state === 'completed' && job.page) {
         say(job.message);
         openPreflight(job);
@@ -711,6 +713,8 @@ function watchQueue() {
       }
       if (state.tab === 'device' && hostsState.deviceTab === 'storage') showStorage();
     }
+    // What arrived is on its plate's history, also where its start failed.
+    if (ended) await refreshSent().catch(() => {});
     if ($('queue-dialog').open) renderQueue();
     if (hostsState.queue.busy || $('queue-dialog').open || hostsState.watching.size) watchQueue();
   }, 400);

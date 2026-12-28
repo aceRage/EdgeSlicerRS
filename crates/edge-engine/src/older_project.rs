@@ -51,12 +51,13 @@ const NOT_SAID: [&str; 10] = [
 
 /// Percentages that are written with their sign or without (`coPercent`); of
 /// the others the sign tells a share from a length.
-const PERCENT: [&str; 51] = [
+const PERCENT: [&str; 52] = [
     "accel_to_decel_factor",
     "adaptive_infill_interior_density",
     "bottom_surface_density",
     "bridge_density",
     "consistent_layer_time_auto_percentile",
+    "consistent_layer_time_infill_density_max",
     "consistent_layer_time_max_slowdown",
     "consistent_layer_time_max_speedup",
     "consistent_layer_time_max_time_increase",
@@ -465,6 +466,28 @@ pub fn vendor_versions(chosen: &crate::Chosen, profiles: &Path) -> Vec<String> {
 }
 
 impl crate::Model {
+    /// Whether the project asks for a pause that made up a layer's least
+    /// time, on the whole print, an object, a part or a height range
+    /// (`min_layer_time_pause`, Config.cpp `set_deserialize_nothrow`). It
+    /// was taken out with 2.4.9.15 and does nothing any more; short layers
+    /// wait with consistent layer time instead.
+    pub fn asks_for_the_removed_pause(&self) -> bool {
+        const KEY: &str = "min_layer_time_pause";
+        let asked = |text: &str| text.trim().parse::<f64>().is_ok_and(|time| time > 0.0);
+        let among =
+            |own: &[(String, String)]| (own.iter()).any(|(key, value)| key == KEY && asked(value));
+        (self.settings()).is_some_and(|own| own.text(KEY).is_some_and(asked))
+            || self.objects().iter().any(|object| {
+                among(&object.settings())
+                    || (object.layer_ranges().iter()).any(|range| among(&range.settings))
+                    || (object.shape().parts().iter()).any(|part| {
+                        part.kept
+                            .as_deref()
+                            .is_some_and(|kept| among(&kept.settings()))
+                    })
+            })
+    }
+
     /// Puts the settings of a project just opened to the installed
     /// presets' where it does not say that they were changed; what was.
     pub fn catch_up(&mut self, profiles: &Path) -> Vec<Replaced> {

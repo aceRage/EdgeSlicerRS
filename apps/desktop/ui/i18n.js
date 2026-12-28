@@ -7,7 +7,7 @@
 // Every string the page shows that is the C++ application's is written
 // as its message id, the source's own words, and passed through `t`; the
 // C++ shows its message ids the same way, English included (English is
-// the `en` catalog: "Advance" reads "Advanced"). A message id the table
+// the `en` catalog: "Lay on face" reads "Lay on Face"). A message id the table
 // has no translation for is shown as it is.
 //
 // The table comes first: this script asks for it, puts the static page
