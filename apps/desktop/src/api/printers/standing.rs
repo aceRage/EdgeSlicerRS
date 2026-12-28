@@ -204,6 +204,8 @@ impl Session {
         to.over = changes.process;
         to.filament_over = changes.filaments;
         to.printer_over = changes.printer;
+        // With as many extruders as the project has.
+        let basis = self.basis(&to, Some(file)).ok()?;
         let left = differing(&was, &settle(&to, &basis)?);
         left.is_empty().then_some((to, enable))
     }

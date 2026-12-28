@@ -27,7 +27,7 @@ use super::{
     Choices, Session, State,
     i18n::{fill, tr, trc, trn},
     lock, needed, printers,
-    settings::{Book, flows, kept},
+    settings::{Book, extruder_count, flows, kept},
     text,
 };
 
@@ -895,7 +895,8 @@ impl Session {
         let mut preset = self.resolve_in(&shelf, kind, &current, &choices.inside)?;
         if book == Book::Process && choices.over.contains_key(flows::SEPARATE) {
             let printer = self.resolve_in(&shelf, Kind::Machine, &machine, &choices.inside)?;
-            let nozzles = (printer.texts("nozzle_diameter")).map_or(1, <[String]>::len);
+            let printer = extruder_count::counted(&printer, &choices.printer_over);
+            let nozzles = edge_config::extruders::extruder_count(&printer);
             if let Some(laid) = flows::switched(&preset, &choices.over, nozzles) {
                 preset = laid;
             }
