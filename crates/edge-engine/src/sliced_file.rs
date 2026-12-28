@@ -145,6 +145,74 @@ fn per_extruder(settings: &Settings, key: &str, names: &[&str], extruders: usize
     values
 }
 
+/// The nozzle a filament prints from on a printer with a nozzle rack, as the
+/// slice's own grouping settled it (MultiNozzleUtils.hpp `NozzleInfo`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrintedNozzle {
+    /// The project's filament, from 0.
+    pub filament: usize,
+    /// The slicer's extruder, from 0 (left).
+    pub extruder: usize,
+    /// Its number among all the printer's nozzles (`group_id`).
+    pub group: u32,
+    /// Its place among its extruder's, from 1 (a rack's slot).
+    pub place: usize,
+    pub diameter: f64,
+    /// Its kind by the setting's name ("High Flow").
+    pub kind: &'static str,
+}
+
+impl Sliced {
+    /// The nozzle of each filament the plate prints with; empty on a printer
+    /// without a nozzle rack, and where nothing was grouped onto one.
+    pub fn printed_nozzles(&self) -> Vec<PrintedNozzle> {
+        let Some(map) = &self.plate_facts.nozzles else {
+            return Vec::new();
+        };
+        let places = crate::rack_places(&self.settings);
+        let printed: std::collections::BTreeSet<usize> = (self.used.iter())
+            .filter_map(|filament| filament.checked_sub(1))
+            .collect();
+        printed
+            .into_iter()
+            .filter_map(|filament| {
+                let group = u32::try_from(*map.nozzles.get(filament)?).ok()?;
+                let (diameter, kind) = map.rack.get(group as usize)?;
+                let extruder = map.extruder(filament);
+                let before: usize = (places.iter().take(extruder))
+                    .map(|rack| rack.len().max(1))
+                    .sum();
+                Some(PrintedNozzle {
+                    filament,
+                    extruder,
+                    group,
+                    place: (group as usize + 1).checked_sub(before)?,
+                    diameter: diameter.trim().parse().ok()?,
+                    kind: edge_group::VolumeType::from_name(kind)?.name(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Each filament as it is taken up, by number from 1, the first one too.
+fn taken_up(path: &toolpath::Toolpath) -> Vec<u32> {
+    let mut sequence: Vec<u32> = Vec::new();
+    for step in &path.moves {
+        let filament = u32::from(step.filament);
+        if step.kind == toolpath::MoveKind::Extrude && sequence.last() != Some(&filament) {
+            sequence.push(filament);
+        }
+    }
+    sequence
+}
+
+/// The filaments of a G-code file in the order it takes them up, by number
+/// from 1 (`filament_change_sequence` of a plate whose nozzles are grouped).
+pub fn filament_order(gcode: &[u8]) -> Vec<u32> {
+    taken_up(&toolpath::read_toolpath(gcode))
+}
+
 /// One plate's part of a sliced file. `copies`: the number and name of
 /// each printable copy on the plate, in the plate's order, as
 /// [`Sliced::first_layer_objects`] lists them.
@@ -178,7 +246,6 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
     let path = toolpath::read_toolpath(slice.gcode);
     let mut for_object = vec![false; filaments + 1];
     let mut for_support = vec![false; filaments + 1];
-    let mut sequence: Vec<u32> = Vec::new();
     for step in &path.moves {
         let at = usize::from(step.filament).min(filaments);
         if step.kind != toolpath::MoveKind::Extrude {
@@ -192,21 +259,33 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
             F::None | F::Custom | F::PrimeTower | F::Skirt | F::Brim => {}
             _ => for_object[at] = true,
         }
-        // Each filament as it is taken up, the first one too.
-        if sequence.last() != Some(&u32::from(step.filament)) {
-            sequence.push(u32::from(step.filament));
-        }
     }
+    let mut sequence = taken_up(&path);
+    // The nozzle of each filament where one of two extruders has a rack
+    // (the H2C): the printer finds a filament's nozzle by it.
+    let racked: Vec<PrintedNozzle> = match diameters.len() {
+        2 => slice.sliced.printed_nozzles(),
+        _ => Vec::new(),
+    };
+    let nozzle_of = |filament: usize| racked.iter().find(|n| n.filament == filament);
     // One filament taken up is no order to keep (GCode.cpp records a
-    // change only where there is one).
-    if sequence
-        .iter()
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        < 2
+    // change only where there is one); on nozzles that are grouped it
+    // records the first one too (`_do_export`, beside ";VT").
+    if racked.is_empty()
+        && sequence
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            < 2
     {
         sequence.clear();
     }
+    let nozzle_sequence: Vec<u32> = match racked.is_empty() {
+        true => Vec::new(),
+        false => (sequence.iter())
+            .map(|filament| nozzle_of(*filament as usize - 1).map_or(0, |n| n.group))
+            .collect(),
+    };
 
     let text = |key: &str, at: usize| {
         settings
@@ -223,6 +302,7 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
             continue;
         }
         let extruder = maps.get(at).copied().unwrap_or(1).max(1);
+        let nozzle = nozzle_of(at);
         used.push(SliceFilament {
             id: at as u32 + 1,
             tray_info_idx: text("filament_ids", at),
@@ -230,20 +310,52 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
             colour: text("filament_colour", at),
             used_m: mm / 1000.0,
             used_g: grams,
-            group_id: extruder - 1,
-            nozzle_diameter: diameters
-                .get(extruder as usize - 1)
-                .copied()
-                .unwrap_or(diameters[0]),
-            volume_type: "Standard".into(),
+            group_id: nozzle.map_or(extruder - 1, |n| n.group),
+            nozzle_diameter: nozzle.map(|n| n.diameter).unwrap_or(
+                diameters
+                    .get(extruder as usize - 1)
+                    .copied()
+                    .unwrap_or(diameters[0]),
+            ),
+            volume_type: nozzle.map_or("Standard", |n| n.kind).into(),
             used_for_object: for_object[at + 1],
             used_for_support: for_support[at + 1],
         });
     }
     // Every toolhead the map names, on a printer of several alike
     // (bbs_3mf.cpp: "Build the same list from the reported map").
-    let mut nozzles = Vec::new();
-    if diameters.len() >= 2 {
+    let mut nozzles: Vec<SliceNozzle> = Vec::new();
+    // With a rack, the nozzles printed from (`get_used_nozzles_in_extruder`).
+    let mut diameters = diameters;
+    for filament in &used {
+        let Some(own) = nozzle_of(filament.id as usize - 1) else {
+            continue;
+        };
+        if nozzles.iter().all(|nozzle| nozzle.id != own.group) {
+            nozzles.push(SliceNozzle {
+                id: own.group,
+                extruder_id: own.extruder as u32 + 1,
+                diameter: own.diameter,
+                volume_type: own.kind.into(),
+            });
+        }
+    }
+    nozzles.sort_by_key(|nozzle| nozzle.id);
+    // An extruder that prints none of its own size is given by the first
+    // nozzle it does print from.
+    for (extruder, size) in diameters.iter_mut().enumerate() {
+        let own = |n: &&PrintedNozzle| n.extruder == extruder;
+        let mut printed = (sequence.iter())
+            .filter_map(|filament| nozzle_of(*filament as usize - 1))
+            .filter(own);
+        if let Some(first) = printed.next()
+            && (first.diameter - *size).abs() >= 0.001
+            && printed.all(|n| (n.diameter - *size).abs() >= 0.001)
+        {
+            *size = first.diameter;
+        }
+    }
+    if racked.is_empty() && diameters.len() >= 2 {
         let named: std::collections::BTreeSet<u32> = maps.iter().copied().collect();
         for extruder in named {
             nozzles.push(SliceNozzle {
@@ -304,6 +416,7 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
         filaments: used,
         nozzles,
         sequence,
+        nozzle_sequence,
     };
 
     // The first layer's boxes: each copy's, and the tower's.
