@@ -46,12 +46,39 @@ pub struct PlateTower {
     pub height: f64,
     /// How far it is turned about its corner, in degrees.
     pub turned: f64,
+    /// Whether it can be turned: Bambu's own kind stands square (PartPlate.cpp
+    /// `wipe_tower_rotation_supported`). False for one that is laid.
+    pub turns: bool,
     /// The ground it takes, brim and all.
     pub ground: Vec<[f64; 2]>,
     /// Its walls from the bed up: a cone's grow narrower.
     pub slabs: Vec<Slab>,
     /// The filaments that go through it, from 1.
     pub filaments: Vec<usize>,
+}
+
+impl PlateTower {
+    /// The middle of what it covers without its brim, on the plate: what it is
+    /// turned about by hand.
+    pub fn middle(&self) -> [f64; 2] {
+        let [x, y] = self.to_middle();
+        [self.corner[0] + x, self.corner[1] + y]
+    }
+
+    /// Where its corner is, turned as it is, when its middle is at `middle`.
+    pub fn corner_about(&self, middle: [f64; 2]) -> [f64; 2] {
+        let [x, y] = self.to_middle();
+        [middle[0] - x, middle[1] - y]
+    }
+
+    fn to_middle(&self) -> [f64; 2] {
+        let (sin, cos) = self.turned.to_radians().sin_cos();
+        let [x, y] = [
+            self.offset[0] + self.width / 2.0,
+            self.offset[1] + self.depth / 2.0,
+        ];
+        [x * cos - y * sin, x * sin + y * cos]
+    }
 }
 
 /// A part of a tower with one outline from its bottom to its top, in mm.
@@ -394,6 +421,7 @@ impl Plate<'_> {
             brim: size.brim,
             height: self.height,
             turned: size.turned,
+            turns: !edge_tower::is_bambu_tower(self.settings),
             ground: in_mm(&size.outline(at, 0.0)),
             slabs,
             filaments: self.filaments.to_vec(),
@@ -483,6 +511,7 @@ impl Sliced {
             brim: left - low,
             height,
             turned: own.turned,
+            turns: false,
             ground,
             slabs,
             filaments,

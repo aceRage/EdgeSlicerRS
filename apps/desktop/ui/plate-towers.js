@@ -60,6 +60,9 @@
     stage: null,
     key: '',
     turn: 0,
+    // The plate whose tower is selected, and the one that is being.
+    plate: null,
+    choosing: null,
     // Which moved towers were spoken of.
     said: new Set(),
     list: [],
@@ -71,12 +74,13 @@
       const { project, settled } = stage.model;
       const whole = `${key}:${(project.plates || []).map((plate) => (plate.sliced ? plate.id : '')).join()}:${project.sliced}`;
       if (whole === this.key && settled === this.settled) return;
-      if (this.project !== project.id) this.take([]);
+      if (this.project !== project.id) { this.take([]); this.plate = null; }
       Object.assign(this, { key: whole, settled, project: project.id });
       const turn = ++this.turn;
       stage.call('plate_towers', { project: project.id }).then((answer) => {
         if (turn !== this.turn) return;
         this.take(answer.towers);
+        if (this.plate !== null && GL.edit) GL.edit.refresh();
         answer.towers.filter((tower) => tower.moved).forEach((tower) => {
           const once = `${project.id}:${tower.moved}:${tower.corner}`;
           if (this.said.has(once)) return;
@@ -95,6 +99,44 @@
         [tower.meshes.brim, tower.meshes.edges].forEach((mesh) => r.drop(mesh));
       });
       this.list = list;
+    },
+
+    // The tower that is selected. Nothing else is with it.
+    picked() {
+      return this.list.find((tower) => tower.plate === this.plate) || null;
+    },
+
+    choose(tower) {
+      if (this.plate === tower.plate) return;
+      this.choosing = tower.plate;
+      this.stage.select([]);
+    },
+
+    // The selection has changed: a tower stays selected only if it is what
+    // was selected.
+    selectionChanged() {
+      [this.plate, this.choosing] = [this.choosing, null];
+    },
+
+    // What "Rotate" turns: the tower selected, where it can be turned.
+    toTurn() {
+      const tower = this.picked();
+      if (!tower || !tower.turns) return null;
+      const middle = [...tower.middle, tower.height / 2];
+      return { tower, copies: [], pivot: middle, centre: middle, radius: Math.hypot(tower.width, tower.depth, tower.height) / 2 };
+    },
+
+    // Every plate's turned with the one that is, by as much as it is being
+    // turned; one setting has them all.
+    spin(angle) {
+      this.list.forEach((tower) => { tower.spin = angle; });
+      this.stage.frame();
+    },
+
+    // It is drawn turned until the session has said where it stands.
+    async rotate(tower, by, commit) {
+      if (Math.abs(by) >= 0.005 && await commit({ op: 'plate_tower_turn', angle: tower.turned + by })) return;
+      this.spin(0);
     },
 
     // Its brim, and of each filament its part of the top and the sides, as
@@ -167,13 +209,19 @@
         r.gl.colorMask(true, true, true, true);
         r.blend(true);
         all();
-        r.drawLines(shapes.edges, matrix, tower.by ? HELD : EDGE, 1.25);
+        r.drawLines(shapes.edges, matrix, tower.by || tower.plate === this.plate ? HELD : EDGE, tower.plate === this.plate ? 2 : 1.25);
         r.blend(false);
       });
     },
 
-    // Moved by as much as it is being dragged.
-    shifted: (matrix, { by }) => (by ? M.multiply(matrix, M.translation(by[0], by[1], 0)) : matrix),
+    // Moved and turned by as much as it is being.
+    shifted(matrix, { by, spin, middle: [x, y] }) {
+      const moved = by ? M.multiply(matrix, M.translation(by[0], by[1], 0)) : matrix;
+      if (!spin) return moved;
+      const [sin, cos] = [Math.sin(spin), Math.cos(spin)];
+      const turned = [cos, sin, 0, 0, -sin, cos, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+      return M.chain(moved, M.translation(x, y, 0), turned, M.translation(-x, -y, 0));
+    },
 
     // Every tower in the colour of its number, for what is under the pointer.
     drawPicked(matrix, first) {
@@ -193,12 +241,14 @@
       const near = [[...low, 0], [...high, tower.height]].reduce((ends, end) => ends.map((times, axis) => [...times, (end[axis] - ray.origin[axis]) / ray.direction[axis]]), [[], [], []])
         .reduce((most, times) => (times.some(Number.isNaN) ? most : Math.max(most, Math.min(...times))), -Infinity);
       const height = Math.min(Math.max(ray.origin[2] + ray.direction[2] * near, 0), tower.height);
-      return { kind: 'plateTower', tower, height, x, y };
+      // A click selects it.
+      return { kind: 'plateTower', tower, height, x, y, tap: () => this.choose(tower) };
     },
 
     drag(grab, x, y) {
       const { camera } = this.stage;
       const { tower } = grab;
+      this.choose(tower);
       if (!grab.from) grab.from = camera.onGround(grab.x, grab.y, grab.height);
       const at = camera.onGround(x, y, grab.height);
       if (!grab.from || !at || !tower.room) return;
