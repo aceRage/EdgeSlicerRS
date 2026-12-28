@@ -1255,6 +1255,18 @@ fn over(args: &Value, key: &str, least: f64) -> Result<Option<Option<f64>>, Stri
     }
 }
 
+/// What the person is told of an excluded bed area that a project came with
+/// and that says nothing (Plater.cpp l.16918).
+fn excluded_notice() -> Value {
+    let wrong = i18n::tr(
+        "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon.",
+    );
+    let gone = i18n::tr(
+        "The invalid area has been removed, so please define it again using a valid polygon.",
+    );
+    json!({ "title": i18n::tr("Error"), "text": format!("{wrong}\n{gone}") })
+}
+
 impl Session {
     /// A session that keeps its settings where this user's are kept. A
     /// test build keeps them for the run only, so no test reads or
@@ -1885,6 +1897,8 @@ impl Session {
             true => self.caught_up(model),
             false => (model, None),
         };
+        let mut model = model;
+        let crossed = model.drop_invalid_excluded();
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
@@ -1903,17 +1917,23 @@ impl Session {
         if changed {
             state.projects[at].opened = None;
         }
-        if !repaired {
-            return Ok(match notice {
-                Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
-                None => state.listing_with(json!({ "id": id })),
-            });
+        let mut notices: Vec<Value> = notice.into_iter().collect();
+        if repaired || crossed {
+            // It differs from its file now.
+            state.projects[at].opened = None;
         }
-        // It differs from its file now, and new projects on its printer
-        // start with the volumes as they are.
-        state.projects[at].opened = None;
-        printers::remember(&mut state, at, &json!({ "colours": true }));
-        Ok(state.listing_with(json!({ "id": id, "notice": flushing::notice() })))
+        if repaired {
+            // New projects on its printer start with the volumes as they are.
+            printers::remember(&mut state, at, &json!({ "colours": true }));
+            notices.push(flushing::notice());
+        }
+        if crossed {
+            notices.push(excluded_notice());
+        }
+        Ok(match bringing::together(notices) {
+            Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
+            None => state.listing_with(json!({ "id": id })),
+        })
     }
 
     /// A backup opened as a project of its own (Preferences' "Auto-Backup"):
