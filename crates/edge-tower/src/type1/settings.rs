@@ -1053,6 +1053,37 @@ mod tests {
         Settings::from_settings(&Config::from_json(json).unwrap(), 0).unwrap()
     }
 
+    /// Rack nozzles of two sizes on one extruder: the tower's lines are of
+    /// Bambu's table (0.4 mm for a 0.2 mm nozzle, 0.8 mm for 0.4 to 0.8),
+    /// whatever the process says, and purged at the filament's own pace.
+    #[test]
+    fn a_rack_of_two_sizes_has_the_tables_line_widths() {
+        let json = r#"{"nozzle_diameter": ["0.4"], "filament_diameter": ["1.75", "1.75", "1.75", "1.75"],
+            "handle_hotend_as_extruder": "1", "prime_tower_line_width": "0.6",
+            "prime_tower_feedrate_factor": "0.7", "printer_model": "Bambu Lab H3C"}"#;
+        let mut s = Settings::from_settings(&Config::from_json(json).unwrap(), 0).unwrap();
+        let widths = |s: &Settings| [0, 1, 2, 3].map(|own| s.tool_line_width(own));
+        let sizes = [0.4, 0.2, 0.8, 0.5];
+        s.map_nozzles(&[0; 4], &sizes);
+        assert_eq!((widths(&s), s.line_width), ([0.6; 4], 0.6));
+        assert_eq!(s.feedrate_factor(0), 0.7);
+        s.slabs = Some(crate::type1::Slabs {
+            grid: 0.2,
+            foundation: true,
+            ladders: Vec::new(),
+        });
+        s.map_nozzles(&[0; 4], &sizes);
+        // A nozzle not in the table goes by the process.
+        assert_eq!((widths(&s), s.line_width), ([0.8, 0.4, 0.8, 0.6], 0.4));
+        assert_eq!(
+            [0, 1, 2, 3].map(|own| s.feedrate_factor(own)),
+            [1.0, 1.0, 1.0, 0.7]
+        );
+        // On two extruders each keeps its own.
+        s.hotend_as_extruder = false;
+        assert_eq!(widths(&s), [0.6; 4]);
+    }
+
     /// The X2D's drives, as its preset lists them; a project the reference
     /// saved has no `extruder_type`.
     #[test]

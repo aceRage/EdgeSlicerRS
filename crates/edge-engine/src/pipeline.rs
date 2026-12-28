@@ -278,6 +278,9 @@ pub struct Sliced {
     /// Whether a mixed filament is laid in layers thinner than the print's
     /// (`crate::sublayers`).
     pub(crate) thin_passes: bool,
+    /// The prime tower is laid in slabs of several layers, each saying its
+    /// height, so that what is printed after one says its own again.
+    pub(crate) tower_in_slabs: bool,
     pub layer_height: f64,
     pub first_layer_height: f64,
     /// Each layer's own height and top: the two above, but for the last
@@ -8813,6 +8816,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     // Bambu's tower (WipeTower.cpp) is planned and laid by edge-tower's
     // `type1` and written as its visits; the other by `plan_changes`.
     let mut bambu_visits: Vec<Vec<edge_gcode::TowerVisit>> = Vec::new();
+    let mut tower_in_slabs = false;
     let mut flushes_zeroed = false;
     // The tower as it is laid: of the nozzle size the filaments print from
     // (`tower_view`), where it stands.
@@ -9044,6 +9048,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             None => None,
         };
+        tower_in_slabs = slabs.is_some();
         let lay = |at: &TowerSettings| {
             crate::bambu_tower::plan(
                 tower_source,
@@ -10714,6 +10719,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         settings,
         tools: put_on_tools,
         thin_passes: !rises.is_empty(),
+        tower_in_slabs,
         layer_height,
         first_layer_height,
         heights,
@@ -11687,8 +11693,9 @@ impl Sliced {
     }
 
     /// Whether some lines are laid thinner or thicker than their layer while
-    /// the layers are the print's own: a mixed filament's passes, or infill
-    /// laid for several layers at once (`infill_combination`).
+    /// the layers are the print's own: a mixed filament's passes, infill laid
+    /// for several layers at once (`infill_combination`), or a prime tower in
+    /// slabs.
     fn lays_other_heights(&self) -> bool {
         let thicker = |(layer, paths): (usize, &Vec<ExtrusionPath>)| {
             let height = self.height_of(layer);
@@ -11700,6 +11707,7 @@ impl Sliced {
             })
         };
         self.thin_passes
+            || self.tower_in_slabs
             || (self.fills_by.iter()).any(|layers| layers.iter().enumerate().any(thicker))
     }
 

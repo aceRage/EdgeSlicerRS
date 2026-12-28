@@ -3160,6 +3160,63 @@ mod tests {
         }
     }
 
+    /// In slabs on a rack whose hotends count as extruders, the end of a
+    /// visit is slowed by what its own nozzle lays: a slab of two layers that
+    /// reaches down to the bed is not, though its layer is the second, and
+    /// the next is (WipeTower.cpp `generate_new`).
+    #[test]
+    fn a_visits_end_is_slowed_but_on_a_slab_on_the_bed() {
+        use super::super::merge::Ladder;
+        let json =
+            super::super::plan::tests::H2D_TWO.replace(r#"["0.4", "0.4"]"#, r#"["0.4", "0.8"]"#);
+        let mut s = Settings::from_settings(&Config::from_json(&json).unwrap(), 0).unwrap();
+        let ladder = |min, max, band| Ladder { min, max, band };
+        s.slabs = Some(Slabs {
+            grid: 0.2,
+            foundation: false,
+            ladders: vec![ladder(0.08, 0.28, 1), ladder(0.16, 0.56, 2)],
+        });
+        let mut changes = super::super::plan::tests::across(layers(8));
+        for (at, layer) in changes.iter_mut().enumerate() {
+            (layer.z, layer.height) = (0.2 * (at + 1) as f32, 0.2);
+            // Each nozzle in turn on every second layer.
+            if at % 2 == 0 {
+                layer.changes.clear();
+            } else {
+                (layer.changes[0].old, layer.changes[0].new) = (at / 2 % 2, 1 - at / 2 % 2);
+            }
+        }
+        let laid = |s: &Settings| {
+            let planned = plan(s, &changes, 0).unwrap();
+            let visits = lay(&planned, s).unwrap();
+            let on_bed: Vec<Vec<bool>> = (visits.iter().enumerate())
+                .map(|(at, visits)| {
+                    let own = |visit: &Visit| {
+                        let height = planned.merged.height(s, visit.new_tool, at, 0.2);
+                        planned.on_bed(at, height)
+                    };
+                    visits.iter().map(own).collect()
+                })
+                .collect();
+            (on_bed, visits)
+        };
+        let (on_bed, plain) = laid(&s);
+        s.tail = Some(super::super::Tail {
+            volume: 10.0,
+            factor: 0.5,
+        });
+        let (_, slowed) = laid(&s);
+        let mut told = [0, 0];
+        for (at, beds) in on_bed.iter().enumerate() {
+            for (nth, bed) in beds.iter().enumerate() {
+                let same = plain[at][nth].gcode == slowed[at][nth].gcode;
+                assert_eq!(same, *bed || !plain[at][nth].lays(), "{at} {nth}");
+                told[usize::from(*bed && at > 0)] += 1;
+            }
+        }
+        assert!(told[0] > 0 && told[1] > 0, "{told:?}");
+    }
+
     /// A purge on a layer the nozzle has no height for, the second of 0.1 mm
     /// for a 0.8 mm nozzle, goes to the lane that is there and does not make
     /// the tower deeper by one of its own.
