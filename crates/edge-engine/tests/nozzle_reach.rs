@@ -295,6 +295,91 @@ fn an_arrangement_is_kept_off_what_its_slice_refuses() {
     }
 }
 
+/// A roof on a post just inside of what the right (`left`) or the left
+/// nozzle reaches, whose supports stick out of it, in filament 1.
+fn roof(left: bool) -> [Block; 2] {
+    match left {
+        true => [
+            ([44.0, 150.0, 0.0], [50.0, 166.0, 5.0], 1),
+            ([25.3, 150.5, 4.0], [49.0, 165.5, 5.2], 1),
+        ],
+        false => [
+            ([300.0, 150.0, 0.0], [306.0, 166.0, 5.0], 1),
+            ([301.0, 150.5, 4.0], [324.7, 165.5, 5.2], 1),
+        ],
+    }
+}
+
+/// Supports that name no filament are refused where everything is on the
+/// nozzle that does not reach them, and there alone: known beforehand, in
+/// the words of the slice.
+#[test]
+fn an_arrangement_counts_supports_without_a_filament() {
+    let dir = tempfile::tempdir().unwrap();
+    let normal = r#""enable_support": "1", "support_type": "normal(auto)""#;
+    let tree = r#""enable_support": "1", "support_type": "tree(auto)", "support_style": "organic""#;
+    let brim = r#""brim_type": "outer_only", "brim_width": "5""#;
+    let ([a, b], [c, d]) = (roof(true), roof(false));
+    // What stands on the bed there, for a brim.
+    let edge = ([25.3, 150.0, 0.0], [40.0, 166.0, 3.0], 1);
+    let plates: [(&[Block], &str, Option<usize>); 6] = [
+        (&[a, b], normal, Some(1)),
+        (&[c, d], normal, Some(0)),
+        (&[a, b, MIDDLE], normal, Some(1)),
+        (&[a, b], tree, Some(1)),
+        (&[a, b], "", None),
+        // A brim is cut there.
+        (&[edge, MIDDLE], brim, None),
+    ];
+    for (parts, set, bad) in plates {
+        let model = blocks(dir.path(), parts);
+        let on = |map: [usize; 2]| {
+            format!(
+                r#"{{"filament_map_mode": "Manual", "filament_map": ["{}", "{}"]{}{set}}}"#,
+                map[0],
+                map[1],
+                if set.is_empty() { "" } else { ", " }
+            )
+        };
+        let found = edge_engine::kept_off_with_supports(
+            ready(&model, 2, &format!("{{{set}}}")).unwrap(),
+            |side| Ok(ready(&model, 2, &on([side + 1; 2])).unwrap()),
+        )
+        .unwrap();
+        for side in 0..2 {
+            assert_eq!(found.support[side].is_some(), bad == Some(side), "{set}");
+            assert_eq!(found.off[side].contains(&1), bad == Some(side), "{set}");
+            assert!(!found.off[side].contains(&2) && found.refused[side].is_empty());
+        }
+        for map in [[1, 1], [1, 2], [2, 1], [2, 2]] {
+            let all = (found.filaments.iter()).all(|own| map[own - 1] == map[0]);
+            let refused = (found.support[map[0] - 1].as_ref())
+                .filter(|_| all)
+                .map(|refused| format!("{refused}; no G-code was written"));
+            let ends = sliced(&model, 2, &on(map));
+            assert_eq!(
+                ends.as_ref().err(),
+                refused.as_ref(),
+                "{parts:?} {set} {map:?}"
+            );
+        }
+    }
+}
+
+/// A plate whose supports cannot come out of either reach is not sliced to
+/// know its arrangement.
+#[test]
+fn supports_in_the_middle_need_no_slice_to_arrange() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = blocks(dir.path(), &[MIDDLE]);
+    for kind in ["normal(auto)", "tree(auto)"] {
+        let set = format!(r#"{{"enable_support": "1", "support_type": "{kind}"}}"#);
+        let job = ready(&model, 2, &set).unwrap();
+        let found = edge_engine::kept_off_with_supports(job, |_| panic!("sliced")).unwrap();
+        assert_eq!(found.support, [None, None]);
+    }
+}
+
 #[test]
 fn a_tower_only_one_nozzle_reaches_is_moved_to_both() {
     let dir = tempfile::tempdir().unwrap();

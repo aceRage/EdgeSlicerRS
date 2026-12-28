@@ -602,14 +602,20 @@ impl Session {
         }
         let basis = self.basis(choices, Some(file))?;
         let overrides = settings::overrides(choices, &basis);
-        // The plate as it is without a map of its own.
-        let mut model: Model = file.model.clone();
-        model
-            .arrange_filaments(plate, None)
-            .map_err(|e| e.to_string())?;
-        let off = (model.place_for(Some(plate), &basis.chosen, &overrides))
-            .and_then(|loaded| edge_engine::prepare(loaded, &basis.chosen, &overrides))
-            .and_then(edge_engine::kept_off)
+        // The plate as it is without a map of its own, or with this one.
+        let job = |map: Option<Vec<usize>>| {
+            let mut model: Model = file.model.clone();
+            model.arrange_filaments(plate, map.as_deref().map(|map| (map, "")))?;
+            let loaded = model.place_for(Some(plate), &basis.chosen, &overrides)?;
+            edge_engine::prepare(loaded, &basis.chosen, &overrides)
+        };
+        let filaments = file.model.filament_count().max(1);
+        let off = job(None)
+            .and_then(|own| {
+                edge_engine::kept_off_with_supports(own, |side| {
+                    job(Some(vec![side + 1; filaments]))
+                })
+            })
             .map_err(|error| error.to_string());
         *lock(&self.arrangement) = Some(Kept {
             project,
@@ -1044,6 +1050,10 @@ impl Look {
                 wrong.extend(
                     (here.iter()).filter_map(|own| off.refused[side].get(&own.filament).cloned()),
                 );
+                // Any filament on the other nozzle lays them there.
+                if on(1 - side).is_empty() {
+                    wrong.extend(off.support[side].clone());
+                }
                 if let Some(tower) = &off.tower[side] {
                     let numbers: Vec<String> =
                         here.iter().map(|own| own.filament.to_string()).collect();
