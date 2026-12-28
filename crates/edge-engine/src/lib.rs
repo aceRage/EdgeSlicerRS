@@ -218,7 +218,7 @@ pub use names::Names;
 pub use nozzle_edits::{NozzleEdits, is_nozzles_own, nozzle_id};
 pub use nozzle_process::{
     NozzleOffer, NozzleProcess, NozzleProcesses, OwnProcess, ProcessReplacement, plate_nozzle,
-    plate_replacement,
+    plate_replacement, rack_size_id,
 };
 pub use nozzle_set::flows_shared_out;
 pub use nozzle_split::{link_nozzles, nozzles_differ, nozzles_split, split_by_size, split_nozzles};
