@@ -119,10 +119,23 @@ fn filaments_are_kept_off_what_the_rack_is_pinned_to() {
         off(r#", "filament_rack_nozzle_slot": ["0", "1"]"#),
         [vec![2], vec![]]
     );
+    let six = r#", "filament_rack_nozzle_slot": ["0", "6"]"#;
+    assert_eq!(off(six), [vec![2], vec![1]]);
+    // Put there by hand it is refused, in the slice's words.
+    let settings = r#"{ "extruder_rack_nozzle_override": ["", "0.4,0.4,0.4,0.4,0.8,0.6"],
+        "filament_map_mode": "Manual", "filament_map": ["1", "1"],
+        "filament_rack_nozzle_slot": ["0", "6"] }"#;
+    let job = || ready(1.0, "H2C", [Some(1), Some(2)], settings);
+    let kept = edge_engine::kept_off(job()).unwrap();
+    let said = match edge_engine::slice(job(), &Unwatched) {
+        Ok(_) => panic!("filament 2 has no slot 6 on the left"),
+        Err(refused) => refused.to_string(),
+    };
     assert_eq!(
-        off(r#", "filament_rack_nozzle_slot": ["0", "6"]"#),
-        [vec![2], vec![1]]
+        said,
+        format!("{}; no G-code was written", kept.refused[0][&2])
     );
+    assert!(kept.refused[0].len() == 1 && kept.refused[1].is_empty());
 }
 
 fn nozzle(filament: usize, extruder: usize, group: u32, place: usize, size: f64) -> PrintedNozzle {

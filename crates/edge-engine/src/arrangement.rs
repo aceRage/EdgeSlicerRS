@@ -138,6 +138,22 @@ impl Printing<'_> {
         let limits: Vec<BTreeSet<i32>> = (found.off.iter())
             .map(|own| own.iter().map(|filament| *filament as i32 - 1).collect())
             .collect();
+        // A pin (`filament_rack_nozzle_slot`, `..._diameter`) the nozzle a
+        // filament is put on does not have.
+        for side in 0..2 {
+            let mut on = self.settings.clone();
+            on.insert(MODE, Value::One("Manual".into()));
+            on.insert(
+                "filament_map",
+                Value::Many(vec![(side + 1).to_string(); count.max(1)]),
+            );
+            for own in &used {
+                if let Err(refusal) = crate::rack::validate(&on, &[*own]) {
+                    (found.refused[side].entry(*own as usize + 1))
+                        .or_insert_with(|| said(&refusal));
+                }
+            }
+        }
         // A pin no nozzle can take is the slice's to refuse.
         if let Ok(bars) = crate::rack::pin_bars(&settings, &used, 2, &limits) {
             for (side, bar) in bars.iter().enumerate().take(2) {
