@@ -111,6 +111,9 @@ pub struct Session {
     /// "Cut"'s curved previews: the copy's parts made ready for them, the
     /// one under way (to stop), the last made.
     cut_preview: Mutex<edit::Previews>,
+    /// The plates last written for Bambu Connect, by the URL that hands
+    /// them over, until it is opened.
+    handing: Mutex<Option<(String, print_history::Sending)>>,
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
     step: Mutex<step::Held>,
@@ -203,6 +206,8 @@ struct Project {
     opened: Option<Arc<File>>,
     /// The edits made to its model, to take back, and those taken back.
     history: edit::History,
+    /// What its plates have been through ("Print history"), outside undo.
+    prints: print_history::Prints,
     /// The plate it is on, by number; none for a file without plates.
     plate: Option<u32>,
     choices: Choices,
@@ -570,6 +575,7 @@ mod crossing;
 mod head_risk;
 mod held;
 pub mod i18n;
+mod print_history;
 mod print_host;
 mod printers;
 mod settings;
@@ -709,6 +715,7 @@ impl Project {
             file: None,
             opened: None,
             history: edit::History::default(),
+            prints: print_history::Prints::default(),
             plate: None,
             choices: Choices {
                 from_presets: true,
@@ -746,7 +753,7 @@ impl Project {
             (None, None) => false,
             _ => true,
         };
-        edited || !self.choices.settle_as(&self.baseline)
+        edited || self.prints.unsaved() || !self.choices.settle_as(&self.baseline)
     }
 
     /// New, empty and untouched: opening a file takes its place.
@@ -847,6 +854,7 @@ impl Project {
         // Where a project's objects stand is on the bed of its own printer.
         self.bed = file.settings.as_deref().and_then(bed_of);
         self.baseline = self.choices.clone();
+        self.prints = print_history::Prints::of(&file.model);
         self.opened = Some(file.clone());
         self.file = Some(file);
         self.history = edit::History::default();
@@ -924,6 +932,8 @@ impl Project {
                             "sliced": self.has_print(Some(plate.id)),
                             "failed": self.failures.get(&plate.id),
                             "locked": held.is_some_and(|held| held.locked()),
+                            // For its history's icon: green once it was sent.
+                            "was_sent": self.prints.was_sent(held.map(|held| held.key())),
                             // What it sets for itself ("Customize current
                             // plate"), and whether it sets anything
                             // (PartPlate.cpp `render_icons`,
@@ -1357,6 +1367,7 @@ impl Session {
             baking: Mutex::new(None),
             image_fill: image_fill::Chosen::default(),
             seen: file_colours::Seen::default(),
+            handing: Mutex::default(),
             mesh_jobs: Mutex::default(),
             step: Mutex::default(),
             bringing: Mutex::default(),
@@ -1674,8 +1685,14 @@ impl Session {
                 };
                 let (text, notes) = gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
                 let path = Path::new(needed(args, "path")?);
+                let sending = self.sending(
+                    args,
+                    &[(plate, done.clone())],
+                    &print_history::Way::file(path),
+                )?;
                 // Whole or not at all.
                 menu::write_whole(path, &text)?;
+                self.sent(sending, None);
                 Ok(json!({ "path": shown(path), "bytes": text.len(), "notes": notes }))
             }
             name if gcode_pictures::JSON.contains(&name) => self.gcode_pictures(args),
@@ -1719,6 +1736,7 @@ impl Session {
             name if ticks::JSON.contains(&name) => self.ticks_json(name, args),
             name if filaments::JSON.contains(&name) => self.filaments_json(name, args),
             name if print_host::JSON.contains(&name) => self.print_host_json(name, args),
+            name if print_history::JSON.contains(&name) => self.print_history_json(name, args),
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if bambu_account::JSON.contains(&name) => self.bambu_account_json(name, args),
             name if device::JSON.contains(&name) => self.device_json(name, args),

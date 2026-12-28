@@ -17,8 +17,10 @@ use std::{
 use edge_config::Value as Setting;
 use serde_json::{Value, json};
 
+use edge_engine::PrintAction;
+
 use super::{Session, lock, pictures, suggested_sliced};
-use crate::api::i18n::tr;
+use crate::api::{i18n::tr, print_history::Way};
 use crate::outside::{self, Installed};
 
 /// The calls answered here.
@@ -169,6 +171,15 @@ impl Session {
         };
         saving = with_compatible(saving, ready.file.settings.as_deref(), system);
         let pictures = pictures(args)?;
+        let sending = self.sending(
+            args,
+            &ready.plates(),
+            &Way {
+                action: PrintAction::UploadedOnly,
+                connection: "bambu_connect",
+                ..Way::file(&path)
+            },
+        )?;
         ready
             .write(&path, saving, all, pictures, &Default::default())
             .map_err(|_| tr("Failed to export the sliced file for Bambu Connect."))?;
@@ -176,11 +187,22 @@ impl Session {
             return Err(tr("Failed to export the sliced file for Bambu Connect."));
         }
         let shown = path.to_string_lossy().into_owned();
+        let url = outside::connect_url(&shown, &display);
+        // On the plates' lists once Bambu Connect has it.
+        *lock(&self.handing) = Some((url.clone(), sending));
         Ok(json!({
-            "url": outside::connect_url(&shown, &display),
+            "url": url,
             "name": display,
             "path": shown,
         }))
+    }
+
+    /// Bambu Connect was opened with a file, by its URL.
+    pub fn handed_over(&self, url: &str) {
+        let held = lock(&self.handing).take_if(|(own, _)| own == url);
+        if let Some((_, sending)) = held {
+            self.sent(sending, None);
+        }
     }
 
     /// Whether every plate that holds something is sliced

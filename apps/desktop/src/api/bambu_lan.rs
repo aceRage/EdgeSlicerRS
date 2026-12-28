@@ -22,10 +22,10 @@ use std::{
     time::Duration,
 };
 
-use edge_engine::sliced_file::PrintedNozzle;
+use edge_engine::{PrintAction, sliced_file::PrintedNozzle};
 use serde_json::{Value, json};
 
-use super::{Session, lock, needed};
+use super::{Session, lock, needed, print_history::Way};
 use crate::api::i18n::tr;
 use crate::ultranet::{
     client::{Client, Launcher, Remote, Session as Link, State, Timeouts, sequence},
@@ -521,7 +521,11 @@ fn too_hard(plate: &PlateInfo, sides: &Sides, machine: &Machine) -> Option<(Stri
 }
 
 impl Session {
-    pub(super) fn bambu_lan_json(&self, name: &str, args: &Value) -> Result<Value, String> {
+    pub(super) fn bambu_lan_json(
+        self: &Arc<Self>,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
         match name {
             "bambu_bridge" => {
                 if args.get("retry").and_then(Value::as_bool) == Some(true) {
@@ -1483,7 +1487,7 @@ impl Session {
     /// `confirmed` is its `answer`, or at once a blocking one; then the
     /// sliced file written and the send started: `{ task }`. Never sent
     /// without a question answered.
-    fn bambu_send(&self, args: &Value) -> Result<Value, String> {
+    fn bambu_send(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
         self.bambu_project(args)?;
         let printer = self.bambu_printer(args)?;
         let code = self
@@ -1915,10 +1919,26 @@ impl Session {
         let cancel = Arc::new(AtomicBool::new(false));
         lock(&self.bambu.tasks).insert(task, (progress.clone(), cancel.clone()));
         let client = self.bambu.client.clone();
+        let way = Way {
+            action: PrintAction::SentAndStarted,
+            connection: "bambu_lan",
+            // Never its serial number, which stands for a name it has not.
+            printer: Some(printer.name.clone())
+                .filter(|name| !name.eq_ignore_ascii_case(&printer.dev_id))
+                .unwrap_or_default(),
+            file: project_name,
+        };
+        let sending = self.sending(args, &ready.plates(), &way)?;
+        let session = Arc::downgrade(self);
+        let sent = move || {
+            if let Some(session) = session.upgrade() {
+                session.sent(sending, None);
+            }
+        };
         let language = lock(&self.language).clone();
         std::thread::spawn(move || {
             crate::api::i18n::with(language, || {
-                send::run(&client, plan, &progress, &cancel);
+                send::run(&client, plan, &progress, &cancel, sent);
             });
             let _ = std::fs::remove_dir_all(folder);
         });

@@ -164,7 +164,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   `UI_PARITY.md`). An STL, OBJ, STEP, glTF, AMF or 3MF file opens
   as a project; "Save Project" and "Save Project as..." write it as a
   3MF the C++ application opens as its own, asking first about anything
-  its file held that would not be kept (section 15).
+  its file held that would not be kept (section 15). Each plate's "Print
+  history", when, where and as what it was sent or written to a file, is
+  kept in the project, and either application reads the other's.
 - **Preview**: going there slices the plate. The print in 3D, read back
   from its G-code as the C++ application's is: every line as wide and
   as high as it is laid, by line type, filament, speed, acceleration,

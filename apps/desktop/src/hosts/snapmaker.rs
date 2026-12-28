@@ -577,6 +577,7 @@ impl Host for SnapmakerLan {
         if !answer.ok() {
             return Err(Failure::Error(http_error(&answer)));
         }
+        progress.arrived.store(true, Ordering::Relaxed);
         if !upload.start {
             return Ok(());
         }

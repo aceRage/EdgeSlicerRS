@@ -1354,6 +1354,7 @@ async function exportGcode() {
     if (!written) return;
     exported.textContent = [`Saved ${written.path} (${number(written.bytes / 1e6, 2)} MB).`, ...written.notes].join(' ');
     exported.className = 'quiet';
+    await refreshSent();
   } catch (error) {
     exported.textContent = error.message;
     exported.className = 'error';
@@ -1368,6 +1369,15 @@ async function refreshProject() {
   showButtons();
   showPlates();
 }
+
+// After a plate was sent or written to a file: its history is longer and
+// the project has something to save.
+async function refreshSent() {
+  await refreshStrip();
+  await refreshProject();
+  window.EdgeGL.plateTools.refresh();
+}
+window.refreshSent = refreshSent;
 
 let settledNote = null;
 
