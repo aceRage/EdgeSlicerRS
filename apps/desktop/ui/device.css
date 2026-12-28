@@ -87,3 +87,7 @@ button.bambu-tray.empty { color: var(--text-off); }
 #switches-list { margin-top: var(--space-3); }
 #dv-slots { align-items: end; }
 #switches-list + .row { margin-top: var(--space-4); }
+.dv-flow { margin: var(--space-3) 0 0; padding-left: 1.4rem; display: grid; gap: var(--space-1); color: var(--text-2); }
+.dv-flow [aria-current] { color: var(--accent); font-weight: 600; }
+.dv-card-head { flex-wrap: wrap; gap: var(--space-2); }
+.dv-card-head button, #parts-form .fill-row > span { white-space: nowrap; }

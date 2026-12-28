@@ -460,3 +460,12 @@ Turn off "%s" on %s?
 °C
 Pick how easily it pauses a print first.
 Change how %s watches a print?
+Calibrate %s now? It moves and heats by itself until it is done.
+Its firmware does not take single steps: it runs its whole calibration.
+This printer has more than one nozzle, and the message does not say which one is meant. Set them on the printer.
+There is no such nozzle for this printer.
+Tell %s that its nozzle is %s, %s mm?
+It goes by this for every print. Only say what is really in it.
+The printer is calibrating already.
+The printer is printing: it cannot be calibrated now.
+The printer has not said its firmware version yet.

@@ -416,12 +416,21 @@ function drawPanels(r) {
   const all = (r && r.panels) || {};
   $('dv-ams-settings').hidden = !all.ams;
   $('dv-print-options').hidden = !all.print;
+  $('dv-calibration').hidden = !all.calibration;
+  $('dv-parts').hidden = !all.parts;
+  $('dv-calibration').textContent = all.calibration && all.calibration.running ? t('Calibrating') : t('Calibration');
   if (!panels.open) return;
   const same = JSON.stringify(onDevice()) === panels.on;
   if (panels.open === 'dry') {
     const air = same && (all.drying || []).find((one) => one.unit === panels.unit && one.heater);
     if (air) drawDrying(air);
     else $('dry-dialog').close();
+  } else if (panels.open === 'calibration') {
+    if (same && all.calibration) drawCalibration(all.calibration);
+    else $('calibration-dialog').close();
+  } else if (panels.open === 'parts') {
+    if (same && all.parts) drawParts(all.parts);
+    else $('parts-dialog').close();
   } else if (same && all[panels.open]) drawSwitches(all[panels.open]);
   else $('switches-dialog').close();
 }
@@ -480,6 +489,96 @@ function drawSwitches(panel) {
   }));
   if (focused) $(focused)?.focus();
 }
+
+// "Calibration": the steps stay as ticked while the reports come.
+function drawCalibration(panel) {
+  const list = $('calibration-steps');
+  const keys = panel.steps.map((step) => step.key).join();
+  if (list.dataset.for !== keys) {
+    list.dataset.for = keys;
+    list.replaceChildren(...panel.steps.map((step) => el('div', { className: 'dv-switch' },
+      el('label', { className: 'check' }, el('input', { type: 'checkbox', value: step.key, checked: true, id: `step-${step.key}` }), el('span', { textContent: step.label })))));
+  }
+  for (const box of list.querySelectorAll('input')) box.disabled = Boolean(panel.why);
+  $('calibration-flow').hidden = !panel.flow.length;
+  $('calibration-flow').replaceChildren(...panel.flow.map((stage) => {
+    const item = el('li', { textContent: stage.name });
+    if (stage.now) item.setAttribute('aria-current', 'step');
+    return item;
+  }));
+  const none = !list.querySelector('input:checked');
+  $('calibration-go').textContent = panel.running ? t('Calibrating') : t('Start Calibration');
+  $('calibration-go').disabled = Boolean(panel.why) || none || deviceState.busy;
+  $('calibration-why').textContent = panel.why || (none ? t('No step selected') : '') || $('calibration-why').dataset.said || (panel.done ? t('Completed') : '');
+}
+
+$('calibration-steps').addEventListener('change', () => drawCalibration(deviceState.reading.panels.calibration));
+$('dv-calibration').addEventListener('click', () => {
+  $('calibration-steps').dataset.for = '';
+  $('calibration-about').textContent = t('The calibration program detects the status of your device automatically to minimize deviation.\nIt keeps the device performing optimally.');
+  $('calibration-why').dataset.said = '';
+  drawCalibration(deviceState.reading.panels.calibration);
+  openPanel('calibration', 'calibration-dialog');
+});
+// What a dialog's order was refused with stands in the dialog: the line of
+// the page is behind it.
+function order(line, args) {
+  attempt(async () => {
+    $(line).dataset.said = '';
+    try {
+      await deviceCommand(args);
+    } catch (error) {
+      $(line).dataset.said = error.message;
+      $(line).textContent = error.message;
+      throw error;
+    }
+  });
+}
+$('calibration-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  order('calibration-why', { action: 'calibrate', steps: [...$('calibration-steps').querySelectorAll('input:checked')].map((box) => box.value) });
+});
+$('calibration-close').addEventListener('click', () => $('calibration-dialog').close());
+
+// "Printer Parts": what the printer has, until the person picks another.
+function drawParts(panel) {
+  const now = JSON.stringify([panel.steel, panel.size]);
+  if ($('parts-dialog').dataset.for !== now) {
+    $('parts-dialog').dataset.for = now;
+    $('parts-steel').replaceChildren(...(panel.steel ? [] : [new Option('', '')]), ...panel.nozzles.map((one) => new Option(one.label, one.steel)));
+    $('parts-steel').value = panel.steel || '';
+    nozzleSizes(panel, panel.size);
+  }
+  for (const id of ['parts-steel', 'parts-size']) $(id).disabled = Boolean(panel.why);
+  $('parts-go').disabled = Boolean(panel.why) || deviceState.busy || !$('parts-steel').value || !$('parts-size').value;
+  $('parts-why').textContent = panel.why || $('parts-why').dataset.said || '';
+}
+
+function nozzleSizes(panel, size) {
+  const one = panel.nozzles.find((nozzle) => nozzle.steel === $('parts-steel').value);
+  const sizes = one ? one.sizes : [];
+  const known = sizes.includes(size);
+  $('parts-size').replaceChildren(...(known ? [] : [new Option('', '')]), ...sizes.map((value) => new Option(`${value.toFixed(1)} mm`, String(value))));
+  $('parts-size').value = known ? String(size) : '';
+}
+
+$('dv-parts').addEventListener('click', () => {
+  $('parts-dialog').dataset.for = '';
+  $('parts-why').dataset.said = '';
+  drawParts(deviceState.reading.panels.parts);
+  openPanel('parts', 'parts-dialog');
+});
+$('parts-steel').addEventListener('change', () => {
+  // The size stays where the other material has it too.
+  nozzleSizes(deviceState.reading.panels.parts, Number($('parts-size').value));
+  drawParts(deviceState.reading.panels.parts);
+});
+$('parts-size').addEventListener('change', () => drawParts(deviceState.reading.panels.parts));
+$('parts-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  order('parts-why', { action: 'nozzle', steel: $('parts-steel').value, size: Number($('parts-size').value) });
+});
+$('parts-close').addEventListener('click', () => $('parts-dialog').close());
 
 // The AMS the picked slot is of, else the first (`GetCurentShowAms`).
 function amsShown() {
@@ -551,17 +650,7 @@ $('dry-form').addEventListener('submit', (event) => {
     ...at, filament: $('dry-filament').value, degrees: Math.round(Number($('dry-degrees').value)),
     hours: Math.round(Number($('dry-hours').value)), rotate: $('dry-rotate').checked,
   };
-  attempt(async () => {
-    $('dry-why').dataset.said = '';
-    try {
-      await deviceCommand(args);
-    } catch (error) {
-      // Said in the dialog too: the line of the page is behind it.
-      $('dry-why').dataset.said = error.message;
-      $('dry-why').textContent = error.message;
-      throw error;
-    }
-  });
+  order('dry-why', args);
 });
 $('dry-close').addEventListener('click', () => $('dry-dialog').close());
 $('switches-close').addEventListener('click', () => $('switches-dialog').close());
