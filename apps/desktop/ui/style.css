@@ -1501,4 +1501,4 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .uses .more, .uses p { color: var(--text-2); font-size: var(--size-small); }
 
 /* A long path or URL in a question wraps inside the box. */
-#confirm-text { overflow-wrap: anywhere; white-space: pre-line; }
+#confirm-text, #memory-text { overflow-wrap: anywhere; white-space: pre-line; }

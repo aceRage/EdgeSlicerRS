@@ -127,7 +127,7 @@ const VIEW_CHOICES: [(&str, &str, &str); 17] = [
 
 /// "General": the reference's General, Presets, Project, Appearance
 /// and Develop mode, as far as they are built.
-pub static GENERAL: [(&str, &[Pref]); 6] = [
+pub static GENERAL: [(&str, &[Pref]); 7] = [
     (
         "General",
         &[
@@ -351,6 +351,18 @@ pub static GENERAL: [(&str, &[Pref]); 6] = [
         ],
     ),
     (
+        "Slicing",
+        &[
+            // Preferences.cpp l.2931; nothing here slices for a phone.
+            flag(
+                LOW_MEMORY,
+                "Warn when memory is low during slicing",
+                "When the PC is nearly out of free memory during slicing, pause and ask whether to continue. Turn this off to keep slicing without asking (a notice is still shown). The trade-off: if the PC really runs out of memory, the slicer may freeze or crash and unsaved work can be lost.",
+                true,
+            ),
+        ],
+    ),
+    (
         "Appearance",
         &[
             Pref {
@@ -528,6 +540,10 @@ const ASKED: [(&str, &str, &str); 1] = [(
 /// Whether infill that makes the printer vibrate is warned of
 /// (InfillVibration.hpp `INFILL_VIBRATION_WARN_CONFIG_KEY`).
 pub(super) const VIBRATES: &str = "warn_infill_vibration";
+
+/// Whether running out of memory while slicing is asked about
+/// (MemoryGuardPolicy.hpp `MEMORY_GUARD_WARN_CONFIG_KEY`).
+pub(super) const LOW_MEMORY: &str = "warn_low_memory_slicing";
 
 /// Whether G-code says what its filament costs (Print.cpp
 /// `set_gcode_filament_prices`).
