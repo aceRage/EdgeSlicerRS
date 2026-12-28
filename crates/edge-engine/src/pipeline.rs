@@ -7150,9 +7150,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             })
             .collect()
     };
+    let tower_filaments: Vec<usize> = tools.iter().map(|filament| filament - 1).collect();
+    let rack_sizes = crate::nozzle_process::rack_sizes(&settings, &tower_filaments)?;
     let ground_with = |purge_factor: f64| edge_tower::Ground {
         bed: print.bed.unwrap_or_default(),
-        filaments: tools.iter().map(|filament| filament - 1).collect(),
+        filaments: tower_filaments.clone(),
+        nozzles: rack_sizes.clone(),
         layer_height: finest_layer,
         first_layer_height,
         height: f64::from(max[2] - min[2]),

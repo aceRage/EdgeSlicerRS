@@ -417,6 +417,16 @@ pub fn scrape_reach(config: &Config) -> Result<f64, ConfigError> {
     Ok(side_scrape(config)?.map_or(0.0, |scrape| f64::from(scrape.reach())))
 }
 
+/// How wide a nozzle lays the tower's lines on a rack of two sizes
+/// (`multi_nozzle_prime_tower_line_width`): 0.4 mm for one of 0.2 mm, 0.8 mm
+/// for one of 0.4, 0.6 or 0.8 mm, none for any other.
+pub(crate) fn rack_line_width(nozzle: f32) -> Option<f32> {
+    [(0.2, 0.4), (0.4, 0.8), (0.6, 0.8), (0.8, 0.8)]
+        .into_iter()
+        .find(|(size, _): &(f32, f32)| (nozzle - size).abs() < 1e-3)
+        .map(|(_, width)| width)
+}
+
 impl Settings {
     /// Reads what is present; anything absent keeps the reference's
     /// default. The tower's place is kept per plate, and `plate` picks
@@ -933,11 +943,7 @@ impl Settings {
         if self.slabs.is_none() || !self.hotend_as_extruder {
             return None;
         }
-        let nozzle = self.nozzle_of(filament);
-        [(0.2, 0.4), (0.4, 0.8), (0.6, 0.8), (0.8, 0.8)]
-            .into_iter()
-            .find(|(size, _): &(f32, f32)| (nozzle - size).abs() < 1e-3)
-            .map(|(_, width)| width)
+        rack_line_width(self.nozzle_of(filament))
     }
 
     /// How much faster or slower than its plastic flows `filament` is

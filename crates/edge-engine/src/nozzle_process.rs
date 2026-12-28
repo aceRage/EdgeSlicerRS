@@ -2556,6 +2556,22 @@ pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Fai
     Ok(sizes.any(|size| (size - first).abs() > EPSILON))
 }
 
+/// The size of the nozzle each of `filaments`, from 0, prints from, where they
+/// are rack nozzles of two sizes on a printer whose rack hotends count as
+/// extruders; else none: what the prime tower's place is worked out with
+/// (WipeTowerEstimate.cpp).
+pub(crate) fn rack_sizes(settings: &Settings, filaments: &[usize]) -> Result<Vec<f64>, Failure> {
+    let used: Vec<usize> = filaments.iter().map(|filament| filament + 1).collect();
+    if !settings.hotends_as_extruders()? || !two_sizes(settings, &used)? {
+        return Ok(Vec::new());
+    }
+    Ok(mixed(settings)?.map_or_else(Vec::new, |tools| {
+        used.iter()
+            .map(|filament| tools.size_of(*filament))
+            .collect()
+    }))
+}
+
 /// The nozzle `filament` (from 1) prints from, as the changes of its
 /// process name it: "nozzle T2".
 pub(crate) fn nozzle_of(settings: &Settings, filament: usize) -> String {

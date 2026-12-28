@@ -32,6 +32,9 @@ pub struct Ground {
     pub bed: [f64; 4],
     /// The filaments the plate prints in, counting from 0.
     pub filaments: Vec<usize>,
+    /// The size of the nozzle each of them prints from, where one extruder's
+    /// rack holds nozzles of two sizes they print from; else empty.
+    pub nozzles: Vec<f64>,
     /// The thinnest layer the plate's objects are sliced at, and the
     /// first layer's height.
     pub layer_height: f64,
@@ -95,10 +98,23 @@ fn footprint(
         crate::Wall::Box | crate::Wall::Cone { .. } => None,
     };
     // Bambu Studio's prime_tower_line_width (Type1 only; 0 is from the nozzle).
-    let line_width = if type1 {
+    let set_width = if type1 {
         number("prime_tower_line_width", 0.0)?.max(0.0) as f32
     } else {
         0.0
+    };
+    // A rack of two sizes on one extruder has a block for each and each
+    // nozzle's own line width, the finest's for the structure
+    // (WipeTowerEstimate.cpp, "PR-C").
+    let two_sizes = type1 && ground.nozzles.len() == count && count > 1;
+    let own_width = |size: f64| match crate::type1::rack_line_width(size as f32) {
+        Some(width) => width,
+        None if set_width > 0.0 => set_width,
+        None => size as f32 * 1.25,
+    };
+    let line_width = match two_sizes {
+        true => own_width(ground.nozzles.iter().copied().fold(f64::MAX, f64::min)),
+        false => set_width,
     };
     let pw = if line_width > 0.0 {
         line_width
@@ -213,12 +229,12 @@ fn footprint(
         let dual = settings.texts("nozzle_diameter").map_or(0, <[String]>::len) == 2;
         let mut ramming = 0.0f32;
         let mut longest = 0;
+        let length = |filament: usize| {
+            at("filament_change_length", filament)
+                .and_then(|text| text.trim().parse::<f32>().ok())
+                .unwrap_or(0.0)
+        };
         if dual {
-            let length = |filament: usize| {
-                at("filament_change_length", filament)
-                    .and_then(|text| text.trim().parse::<f32>().ok())
-                    .unwrap_or(0.0)
-            };
             let mut nozzles = std::collections::BTreeSet::new();
             for (i, filament) in ground.filaments.iter().enumerate() {
                 nozzles.insert(
@@ -234,12 +250,21 @@ fn footprint(
                 ramming = grown(length(ground.filaments[longest]) * (nozzles.len() - 1) as f32);
             }
         }
-        if ramming > 0.0 {
+        if ramming > 0.0 || two_sizes {
             let estimates: Vec<crate::type1::PurgeEstimate> = (purges.iter().enumerate())
                 .map(|(i, purge)| crate::type1::PurgeEstimate {
                     prime_volume: *purge,
                     category: categories[i] as i32,
-                    filament_change_length: if i == longest { ramming } else { 0.0 },
+                    // From a rack each filament leaves its nozzle once a layer.
+                    filament_change_length: match two_sizes {
+                        true => grown(length(ground.filaments[i])),
+                        false if i == longest => ramming,
+                        false => 0.0,
+                    },
+                    nozzle_diameter: two_sizes.then(|| ground.nozzles[i] as f32).unwrap_or(0.0),
+                    line_width: two_sizes
+                        .then(|| own_width(ground.nozzles[i]))
+                        .unwrap_or(0.0),
                     filament_diameter: at("filament_diameter", ground.filaments[i])
                         .and_then(|text| text.trim().parse().ok())
                         .unwrap_or(1.75),
@@ -1125,6 +1150,7 @@ mod tests {
         Ground {
             bed: [0.0, 0.0, 256.0, 256.0],
             filaments: vec![0, 1],
+            nozzles: Vec::new(),
             layer_height: 0.2,
             first_layer_height: 0.2,
             height: 6.0,
@@ -1443,6 +1469,38 @@ mod tests {
             x1 <= -19.99 || x0 >= 39.99 || y1 <= 19.99 || y0 >= 79.99,
             "{moved:?}"
         );
+    }
+
+    /// Rack nozzles of two sizes on one extruder: a block for each, its lines
+    /// 0.8 mm wide, and every filament rams as it leaves its nozzle
+    /// (WipeTowerEstimate.cpp, "PR-C"). At 0.2 mm a line of 0.8 mm holds
+    /// 0.2 x (0.8 - 0.2 x 0.2146) = 0.1514 mm³ a millimetre: 45 mm³ over
+    /// rows of 33.4 mm take 9 of them.
+    #[test]
+    fn a_rack_of_two_sizes_is_estimated_a_block_for_each() {
+        let (settings, tower) = tower(
+            r#"{"enable_prime_tower": "1", "prime_tower_width": "35", "wipe_tower_type": "type1",
+                "printer_model": "Bambu Lab H3C", "nozzle_diameter": ["0.4"],
+                "handle_hotend_as_extruder": "1", "filament_diameter": ["1.75", "1.75"],
+                "filament_type": ["PLA", "PLA"], "filament_prime_volume": ["45", "45"],
+                "filament_change_length": ["0", "0"], "prime_tower_infill_gap": "100%",
+                "wipe_tower_wall_type": "rectangle", "prime_tower_line_width": "0.5"}"#,
+        );
+        let depth = |nozzles: Vec<f64>| {
+            let on = Ground {
+                nozzles,
+                height: 1.0,
+                ..ground()
+            };
+            estimated_size(&settings, &tower, &on)
+                .unwrap()
+                .unwrap()
+                .depth
+        };
+        // Two blocks of 9 rows behind the structure's own line.
+        let two = depth(vec![0.4, 0.6]);
+        assert!((two - (18.0 * 0.8 + 0.8)).abs() < 0.81, "{two}");
+        assert!(two > depth(Vec::new()) + 0.5, "{two}");
     }
 
     #[test]
