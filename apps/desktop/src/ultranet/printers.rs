@@ -367,6 +367,34 @@ impl Kept {
         }
     }
 
+    /// A print host's secret (`hosts::kept::key_id`, `login_id`), kept in
+    /// the one store with the access codes: two of them open at once would
+    /// write over each other. Never handed to the bridge.
+    pub fn host_secret(&mut self, id: &str) -> Result<Option<String>, String> {
+        self.move_old_codes();
+        self.with_store(|store| store.get(id))
+            .map_err(|_| "The printer's API key or password could not be read.".into())
+    }
+
+    /// Keeps a print host's secret, or with none forgets it. What was
+    /// written is read back, so that a caller may drop its own copy.
+    pub fn set_host_secret(&mut self, id: &str, secret: Option<&str>) -> Result<(), String> {
+        self.move_old_codes();
+        self.with_store(|store| {
+            match secret {
+                Some(secret) => store.set(id, secret)?,
+                None => store.delete(id)?,
+            }
+            store.reread();
+            if store.get(id)?.as_deref() == secret {
+                Ok(())
+            } else {
+                Err(Refused("it did not give back what was written".into()))
+            }
+        })
+        .map_err(|_| "The printer's API key or password could not be saved.".into())
+    }
+
     /// The file in place of the system's store, for the rest of the run.
     fn fall_back(&mut self, why: &str) {
         self.secrets = match &self.dir {

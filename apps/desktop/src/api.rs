@@ -4722,4 +4722,6 @@ mod tests {
         assert_eq!(host["connection"]["has_api_key"], false);
         assert!(session.frame_origins().is_empty());
     }
+
+    mod devices;
 }

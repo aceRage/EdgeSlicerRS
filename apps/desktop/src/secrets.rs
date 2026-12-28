@@ -288,7 +288,10 @@ impl Secrets for FileStore {
         Ok(())
     }
     fn reread(&mut self) {
-        self.read = None;
+        // With no file, what was read is all there is.
+        if self.path.is_some() {
+            self.read = None;
+        }
     }
     fn kind(&self) -> Kind {
         Kind::File
