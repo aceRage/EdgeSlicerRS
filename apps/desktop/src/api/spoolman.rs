@@ -337,7 +337,7 @@ impl Session {
         if !failed.is_empty() {
             said.push(tr("Not deducted: %1%").replace("%1%", &failed));
         }
-        Ok(json!({ "text": said.join(" "), "error": !failed.is_empty() }))
+        Ok(json!({ "text": said.join(" · "), "error": !failed.is_empty() }))
     }
 }
 

@@ -139,10 +139,10 @@ const Spools = (() => {
       while (again) {
         again = false;
         const answer = await call('spoolman_said');
-        for (const one of answer.said) {
-          say(one.text, one.error);
-          if (one.error && !$('confirm').open) inform(t('Spool Manager'), one.text);
-        }
+        // One line for what came off and what did not; that is also asked to be read.
+        const wrong = answer.said.filter((one) => one.error).map((one) => one.text).join('\n');
+        if (answer.said.length) say(answer.said.map((one) => one.text).join(' · '), Boolean(wrong));
+        if (wrong && !$('confirm').open) inform(t('Spool Manager'), wrong);
         if (answer.said.length && $('spools-dialog').open) refresh();
         if (answer.pending) {
           again = true;
