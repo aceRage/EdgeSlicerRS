@@ -262,3 +262,161 @@ fn the_list_goes_by_unit_and_slot() {
     );
     assert!(machine.external.is_none());
 }
+
+/// The tiles of the project's nozzles: (size, flow, rack).
+fn tiles(probe: &Probe) -> Vec<(f64, String, Value)> {
+    let settled = probe.ask("settled", json!({}));
+    (settled["nozzles"]["tiles"].as_array().unwrap().iter())
+        .map(|tile| {
+            let rack = &tile["rack"];
+            let rack = json!([rack["sizes"], rack["kinds"]]);
+            let size = &tile["size"];
+            let size = size.as_f64().or_else(|| size.as_str()?.parse().ok());
+            (
+                size.unwrap(),
+                tile["flow"].as_str().unwrap().to_owned(),
+                rack,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_h2ds_nozzles_go_to_their_sides() {
+    let mut report = samples::h2d();
+    // The printer counts the right one 0, the project the left one first.
+    report["device"]["nozzle"]["info"] = json!([
+        { "id": 0, "type": "HS00", "diameter": 0.6, "stat": 0, "wear": 0 },
+        { "id": 1, "type": "HH01", "diameter": 0.4, "stat": 0, "wear": 0 },
+    ]);
+    let (mock, probe) = with("O1D", report);
+    probe.sliced_for(H2D, PLA);
+    let before = tiles(&probe);
+    let choices = probe.ask("project", json!({}))["choices"].clone();
+    let sent = mock.requests("send_message_to_printer").len();
+    let done = probe.ask("nozzle_sync", json!({}));
+    assert_eq!(done["changed"], true, "{done}");
+    assert_eq!(
+        done["said"],
+        json!(["Nozzle sizes in this project: 0.4, 0.6 mm."])
+    );
+    let now = tiles(&probe);
+    assert_eq!((now[0].0, now[0].1.as_str()), (0.4, "High Flow"));
+    assert_eq!((now[1].0, now[1].1.as_str()), (0.6, "Standard"));
+    // The same report again changes nothing and makes no step.
+    assert_eq!(probe.ask("nozzle_sync", json!({}))["changed"], false);
+    probe.ask("undo", json!({}));
+    assert_eq!(tiles(&probe), before);
+    assert_eq!(probe.ask("project", json!({}))["choices"], choices);
+    probe.ask("redo", json!({}));
+    assert_eq!(tiles(&probe), now);
+    assert_eq!(mock.requests("send_message_to_printer").len(), sent);
+}
+
+#[test]
+fn an_h3cs_rack_keeps_its_places() {
+    let mut report = samples::h3c();
+    let list = report["device"]["nozzle"]["info"].as_array_mut().unwrap();
+    for one in list.iter_mut() {
+        match one["addr_id"].as_i64() {
+            Some(1) => one["diameter"] = json!(0.6),
+            Some(3) => one["type"] = json!("HH01"),
+            _ => {}
+        }
+    }
+    // The printer calls the nozzle at place 5 unfit.
+    list.iter_mut().find(|one| one["addr_id"] == 4).unwrap()["stat"] = json!(2);
+    let (_mock, probe) = with("N10", report);
+    probe.sliced_for(H3C, PLA);
+    let done = probe.ask("nozzle_sync", json!({}));
+    assert_eq!(done["changed"], true, "{done}");
+    let rack = &tiles(&probe)[0].2;
+    let text = rack.to_string();
+    assert!(text.contains("0.6") && text.contains("High Flow"), "{text}");
+    assert_eq!(rack[0].as_array().unwrap().len(), 9, "{text}");
+    assert_eq!(rack[1][3], "High Flow", "{text}");
+    assert!(
+        done["said"][1]
+            .as_str()
+            .unwrap()
+            .contains("slots in rack order"),
+        "{done}"
+    );
+    probe.ask("undo", json!({}));
+    assert_ne!(tiles(&probe)[0].2.to_string(), text);
+}
+
+#[test]
+fn an_h2cs_rack_starts_with_the_nozzle_in_the_extruder() {
+    let mut report = samples::h2c();
+    let list = report["device"]["nozzle"]["info"].as_array_mut().unwrap();
+    list[3]["diameter"] = json!(0.6);
+    let (_mock, probe) = with("O1C2", report);
+    probe.sliced_for("Bambu Lab H2C 0.4 nozzle", PLA);
+    let done = probe.ask("nozzle_sync", json!({}));
+    assert_eq!(done["changed"], true, "{done}");
+    // Mounted 0.4, then places 1 (0.4), 2 (0.6) and on; the rack of the
+    // right extruder, six at the most.
+    let sizes: Vec<String> = (tiles(&probe)[1].2[0].as_array().unwrap().iter())
+        .map(|size| {
+            size.as_str()
+                .map_or_else(|| size.to_string(), str::to_owned)
+        })
+        .collect();
+    assert_eq!(sizes, ["0.4", "0.4", "0.6", "0.4", "0.4", "0.4"]);
+    assert!(
+        done["said"][1]
+            .as_str()
+            .unwrap()
+            .contains("slot 1 is the mounted"),
+        "{done}"
+    );
+}
+
+#[test]
+fn a_printer_with_one_nozzle_brings_its_preset() {
+    let mut report = one_ams(json!([slot("0", "GFA00", "PLA", "FF0000FF")]));
+    let (mock, probe) = with("C12", report.clone());
+    probe.sliced_for(P1S, PLA);
+    report["nozzle_diameter"] = json!("0.6");
+    push(&mock, &probe, report.clone());
+    let machine = |probe: &Probe| probe.ask("project", json!({}))["choices"]["machine"].clone();
+    let done = probe.ask("nozzle_sync", json!({}));
+    assert_eq!(done["changed"], true, "{done}");
+    assert_eq!(machine(&probe), "Bambu Lab P1S 0.6 nozzle");
+    probe.ask("undo", json!({}));
+    assert_eq!(machine(&probe), P1S);
+    // A size the model has no preset for is said.
+    report["nozzle_diameter"] = json!("0.5");
+    push(&mock, &probe, report);
+    let odd = probe.ask("nozzle_sync", json!({}));
+    assert!(odd["problem"].as_str().unwrap().contains("0.5 mm"), "{odd}");
+    assert_eq!(machine(&probe), P1S);
+}
+
+#[test]
+fn nozzles_of_no_printer_or_another_are_not_taken() {
+    let mock = Mock::new(Setup::default());
+    let probe = Probe::new(Some(&mock));
+    probe.sliced_for(H2D, PLA);
+    let said = |probe: &Probe| probe.ask("nozzle_sync", json!({}))["problem"].to_string();
+    assert!(said(&probe).contains("No printer is connected"));
+    let (_mock, probe) = with("N10", samples::h3c());
+    probe.sliced_for(H2D, PLA);
+    assert!(said(&probe).contains("is not a Bambu Lab H2D"));
+}
+
+#[test]
+fn a_report_that_names_no_nozzle_changes_nothing() {
+    let mut report = samples::h2d();
+    report["device"]["nozzle"]["info"] = json!([]);
+    let (_mock, probe) = with("O1D", report);
+    probe.sliced_for(H2D, PLA);
+    let before = probe.ask("project", json!({}))["choices"].clone();
+    let none = probe.ask("nozzle_sync", json!({}));
+    assert_eq!(
+        none["problem"],
+        "The printer did not report its nozzle sizes."
+    );
+    assert_eq!(probe.ask("project", json!({}))["choices"], before);
+}

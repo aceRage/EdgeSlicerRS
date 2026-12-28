@@ -214,7 +214,11 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   through UltraNet, a Snapmaker U1 and any Klipper printer (Moonraker),
   OctoPrint, the Elegoo Centauri Carbon (SDCP), PrusaLink (readings
   only). A Bambu printer with two extruders or a nozzle rack, or
-  both (H2C), shows each nozzle, unit and spool holder. Every command is asked first. The printer's own page stays as
+  both (H2C), shows each nozzle, unit and spool holder. What a Bambu
+  printer last reported can be taken for the project: its AMS slots as
+  the filaments, its nozzles and rack as the project's (the sync buttons
+  of "Filament Management" and "Printer"). Every command is asked first.
+  The printer's own page stays as
   "Printer page" in an isolated frame, without the key, and its files
   as "Storage" (sort, print time, filament, "Print", "Delete"); without
   a connection, the printer of the project shown as its preset
