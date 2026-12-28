@@ -69,11 +69,22 @@ fn changed(choices: &Choices, basis: &Basis) -> Changed {
         printer: choices
             .printer_over
             .keys()
-            .map(|key| {
-                key.split_once('#')
-                    .map_or(key.as_str(), |(key, _)| key)
-                    .to_owned()
-            })
+            .flat_map(
+                |key| match key.split_once('#').map_or(key.as_str(), |(key, _)| key) {
+                    // Every list with a value for each extruder is longer or
+                    // shorter. The reference lists only those with a value the
+                    // preset's first extruder does not have (Preset.cpp
+                    // `add_correct_opts_to_diff`), so its project does not say
+                    // that there are more extruders.
+                    settings::extruder_count::COUNT => {
+                        edge_config::extruders::EXTRUDER_KEYS.to_vec()
+                    }
+                    key => vec![key],
+                },
+            )
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect(),
     }
 }
@@ -106,6 +117,29 @@ fn changed_in_presets(
     }
 }
 
+/// The flushing volumes made to fit the project's filaments, where they are
+/// for another number of them (PresetBundle.cpp
+/// `update_multi_material_filament_presets`): a model without settings of
+/// its own has the reference's defaults, which are for four, and those the
+/// reference's command line reads wrong for five.
+fn fit_flushing(settings: &mut edge_config::Settings, filaments: usize) {
+    const LISTS: [&str; 2] = ["flush_volumes_matrix", "flush_volumes_vector"];
+    let [matrix, vector] = LISTS.map(|key| -> Vec<f64> {
+        let list = settings.floats(key).ok().flatten().unwrap_or_default();
+        list.into_iter().map(Option::unwrap_or_default).collect()
+    });
+    let nozzles = settings.texts("nozzle_diameter").map_or(1, <[String]>::len);
+    let pairs = filaments * filaments;
+    if matrix.is_empty() || pairs == 0 || [pairs, pairs * nozzles].contains(&matrix.len()) {
+        return;
+    }
+    let (matrix, vector) = edge_engine::flush::resized(&matrix, &vector, filaments);
+    for (key, list) in LISTS.into_iter().zip([matrix, vector]) {
+        let list = list.iter().map(f64::to_string).collect();
+        settings.insert(key, edge_config::Value::Many(list));
+    }
+}
+
 impl Session {
     /// The settings a project is saved with: what it is sliced with.
     pub(super) fn saving(&self, choices: &Choices, file: Option<&File>) -> Result<Saving, String> {
@@ -129,10 +163,7 @@ impl Session {
             let basis = self.basis(choices, file)?;
             let overrides = settings::overrides(choices, &basis);
             // Its own, or as "Edit nozzles separately" lays its process out.
-            let laid = basis
-                .project
-                .as_deref()
-                .filter(|_| !basis.relaid.is_empty());
+            let laid = basis.project.as_deref().filter(|_| basis.is_laid());
             let settled = edge_engine::settled(&basis.chosen, &overrides, laid.or(Some(own)))
                 .map_err(|e| e.to_string())?;
             let mut settings = edge_engine::own_settings(own, &settled, &changed(choices, &basis));
@@ -182,6 +213,7 @@ impl Session {
             changed_in_presets(&mut changed, &basis.chosen, filaments, profiles);
         }
         let mut settings = edge_engine::project_settings(&settled, &changed);
+        fit_flushing(&mut settings, basis.filaments);
         if let Some(profiles) = &profiles {
             let versions = edge_engine::vendor_versions(&basis.chosen, profiles);
             if !versions.is_empty() {

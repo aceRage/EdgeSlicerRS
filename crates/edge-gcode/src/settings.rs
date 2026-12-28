@@ -3524,6 +3524,17 @@ fn unescaped(text: &str) -> String {
     out
 }
 
+/// The settings that are lists of points (PrintConfig.cpp, `coPoints`).
+const POINT_LISTS: [&str; 7] = [
+    "printable_area",
+    "bed_exclude_area",
+    "extruder_offset",
+    "start_end_points",
+    "print_mode_copy_exclude_area",
+    "print_mode_mirror_exclude_area",
+    "head_wrap_detect_zone",
+];
+
 /// Every setting under its own name, plus the names templates use that are
 /// not settings: the tool in use (always the first, for now) and the bed
 /// temperature of the plate in use. `filament` is the one a print that starts
@@ -3540,6 +3551,11 @@ fn variables(
     for (key, value) in settings.iter() {
         let decimal = edge_config::float_number(key);
         match value {
+            // Points (`coPoints`), which an expression writes its own way.
+            _ if POINT_LISTS.contains(&key) => {
+                let points = settings.texts(key).unwrap_or_default();
+                variables.set_points(key, points.iter().map(Value::text).collect());
+            }
             // A filament's option is a list in the reference, one entry
             // for each filament, even where only its default stands for
             // all of them: a template may ask for any filament's

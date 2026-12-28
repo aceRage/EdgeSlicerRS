@@ -148,7 +148,8 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   ("Quality" to "Others", 433 options, drawn from data made from its
   source), any of which is set over the preset for the project, with a
   mark on each option the engine does not read and the engine's note on
-  each it follows in part; the speeds for Standard and for High flow
+  each it follows in part; the filament's and the printer's pages too, with the
+  number of extruders of a printer of one's own (1 to 64); the speeds for Standard and for High flow
   nozzles apart ("Standard flow", "High flow", "Both", and each nozzle
   where the process has values for each), an object's own too; the scene in 3D: the printer's bed (the vendor's model
   and picture of it where its profile has them), every plate of the
@@ -3839,7 +3840,8 @@ no loops, the islands, the brim, the tower), `toolchange_count` counting
 the first tool taken up, each filament's own retraction laid over the
 printer's (`filament_long_retractions_when_cut` and the rest, so the A1
 and X1 now pull the filament back before the cut, `M620.11 S1 … E-18`),
-a list of choices as its number (`z_hop_types[…] == 0`), and every
+a list of choices as its number (`z_hop_types[…] == 0`), a point in
+braces with a comma (`{extruder_offset[1]}`: `[25, 0]`), and every
 number as a C++ stream writes it (six significant digits: `F523.843`).
 The print modes of the Sovol M1D (`print_mode`, `print_mode_tool`; PrintMode.cpp,
 `crates/edge-config/src/print_mode.rs`) are followed: Single prints everything

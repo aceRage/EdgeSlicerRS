@@ -1194,7 +1194,11 @@ async function settingsPut(book, answer, asked) {
   }
   // Before the project is read: it may take a nozzle's process off.
   await refreshNozzleProcesses();
+  const before = sidebarOf(state.project);
   state.project = await call('project', { project: state.project.id });
+  // Another number of extruders, or a nozzle of another size: the sidebar
+  // has the nozzles, and a filament more for each that came.
+  if (book === printerPages && sidebarOf(state.project) !== before) await showSidebar();
   refreshHeld();
   // The lists' "* " follows what is now set over each preset.
   Presets.refreshMarks();

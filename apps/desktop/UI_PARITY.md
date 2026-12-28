@@ -4244,7 +4244,7 @@ still takes.
 | G-code boxes; "Edit Custom G-code (%1%)" (EditGCodeDialog.cpp; GCodeTemplateLint.cpp for the check; Tab.cpp `edit_custom_gcode`, `validate_custom_gcode`) | **added**: a box of text in the fixed-width face, shown unescaped and held escaped, as profiles hold G-code; its pencil opens the window (`gcode-box.js`, `src/api/settings/gcode_box.rs`): the placeholders in the reference's groups, read from its source (`tools/make_placeholders.py`), with a search and what each one is; the text numbered, coloured and checked 0.3 s after the last key, the first problem under it and a click away. The check stops nothing. Comments only the slicer may write are told of once a G-code is set ("Reserved keywords found"). **differs**: a placeholder is put in with its braces unless the caret is in an expression (the C++ writes the bare name, which is plain text to it); a list's settings of one extruder stand under their page, not loose under "Printer settings"; a print host's user, password and key are not offered. A G-code the engine would stop at is kept, with the reason at the head of the page, and one may be emptied over the preset's |
 | "Max flow by layer height" (`filament_adaptive_flow_table`): rows of a layer height, a flow and the speed that flow is for the outer wall's line and the filament's flow ratio; either is typed, the other follows; "Add row", "Remove this row", "From a test…" ("Save max flowrate result" for this filament); without rows the filament's fit, or its one limit, is shown (FlowTableField.cpp; Tab.cpp `update_adaptive_flow_table`) | **added** (`flow-curves.js`, call `flow_table`). **added** beyond the C++: a table in a wrong format is said above the rows to be unread and unused; the C++ drops it without a word |
 | Set in a dialog of its own: "Printable area" (Bed Shape), the ramming ("Set…", RammingDialog), "Compatible printers" / "Compatible process profiles" (a checklist) | **differs**: shown, greyed, with the reason in the tooltip; not offered |
-| "Extruders" (`extruders_count`), which adds or removes extruder pages | **differs**: shown, not offered: the number of extruders is the printer preset's; another printer is picked in the Printer section |
+| "Extruders" (`extruders_count`, 1 to 64), which adds or removes extruder pages; shown and locked while "Single Extruder Multi Material" is on, which sets it to 1 (Tab.cpp l.8467, l.8644, l.9890) | **added** (`settings/extruder_count.rs`): over any printer preset, saved with a preset of one's own as the lists themselves, every list of the extruders as long as their number, those of a printer with a value for each nozzle's flow by extruder (`set_num_extruders`). A project of fewer filaments gets one for each new nozzle, never fewer; the nozzles, the pages and the marks follow at once, and all of it is one step of "Undo". In "Unsaved Changes" and "Compare presets" it is "Extruders count" under "Capabilities", handed over before the extruders' own settings. **differs**: an extruder of the preset's own that is put back has the preset's values, not the first extruder's; a filament put on a nozzle that is gone is put on one by itself |
 | A filament's "Compatible printers condition", "Compatible process profiles condition" | **differs**: shown, not offered: they decide which presets are offered with which, which matters to a saved preset only |
 | What a value may be (Field.cpp) | **added**, as for the process: refused in the page and by the session, with the reason; a point is "XxY" |
 | What the engine would stop at | **added**: refused with the engine's reason, asked with the block printed in the filament being set; a G-code is kept all the same |
@@ -4280,7 +4280,7 @@ does not use it, offers the vendors' leveling blocks or their whole start
 G-code (`bed_leveling.rs`). The input shaper's list holds the types of the
 printer's flavor. A value is changed with an edit alone: the reference also does so
 when a page is only shown.
-**not yet**: the number of extruders; "Motion ability" for
+**not yet**: "Motion ability" for
 another flavor than those named is hidden, and the pages keep their order.
 
 ### What the engine does with them
@@ -4302,11 +4302,11 @@ and extruder 1:
 | | All | 124 | 103 | 0 | 16 | 13 | 5 |
 | Printer | Basic information | 36 | 3 | 0 | 32 | 30 | 1 |
 | | Machine G-code | 11 | 5 | 0 | 6 | 6 | 0 |
-| | Multimaterial | 23 | 6 | 0 | 16 | 14 | 1 |
+| | Multimaterial | 23 | 7 | 0 | 16 | 14 | 0 |
 | | Extruder 1 | 25 | 17 | 0 | 8 | 6 | 0 |
 | | Motion ability | 26 | 16 | 0 | 10 | 4 | 0 |
 | | Notes | 1 | 0 | 0 | 1 | 1 | 0 |
-| | All (one extruder) | 122 | 47 | 0 | 73 | 62 | 2 |
+| | All (one extruder) | 122 | 48 | 0 | 73 | 62 | 1 |
 
 ### How it was checked
 

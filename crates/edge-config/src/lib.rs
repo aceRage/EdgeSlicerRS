@@ -5,6 +5,7 @@ pub mod bambu;
 pub mod bundle;
 pub mod carry;
 mod defaults;
+pub mod extruders;
 pub mod filaments;
 mod legacy;
 pub mod mixed;
