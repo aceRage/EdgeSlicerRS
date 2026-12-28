@@ -58,6 +58,8 @@ pub struct Options {
     pub bed_leveling: Option<bool>,
     pub flow_cali: Option<bool>,
     pub timelapse: Option<bool>,
+    /// "Nozzle Offset Calibration", a printer with two extruders.
+    pub nozzle_offset_cali: Option<bool>,
 }
 
 /// The account as Device shows it: who, and the account's printers
@@ -171,6 +173,7 @@ impl Kept {
                 bed_leveling: option("bed_leveling"),
                 flow_cali: option("flow_cali"),
                 timelapse: option("timelapse"),
+                nozzle_offset_cali: option("nozzle_offset_cali"),
             };
         }
         // The codes' file: which printers it has a code for (a list kept
@@ -583,6 +586,7 @@ impl Kept {
             ("bed_leveling", options.bed_leveling),
             ("flow_cali", options.flow_cali),
             ("timelapse", options.timelapse),
+            ("nozzle_offset_cali", options.nozzle_offset_cali),
         ] {
             if let Some(value) = value {
                 print.insert(key.into(), json!(value));

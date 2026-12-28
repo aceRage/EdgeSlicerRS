@@ -24,7 +24,7 @@
 
 use serde_json::{Value, json};
 
-use super::machine::{Machine, is_holder};
+use super::machine::{Machine, holder_extruder, is_holder};
 
 /// A filament of the plate (`FilamentInfo` as the send dialog makes it).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -150,6 +150,105 @@ struct Offered {
     slot_id: String,
 }
 
+/// Which extruder prints each filament of a plate sliced for a printer with
+/// two, and how the printer counts them (libslic3r/BambuExtruderMap.hpp).
+/// The slicer counts 0 left, 1 right (its `filament_map` 1 and 2); the
+/// printer 0 for its main extruder, which is the right one, and 1 for the
+/// left. The profile's `physical_extruder_map` says so: [1, 0] on every
+/// such printer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sides {
+    /// `filament_map` as sliced: 1 left, 2 right, each project filament.
+    map: Vec<i64>,
+    physical: [i64; 2],
+}
+
+impl Sides {
+    /// `None` unless the profile names both extruders and every used
+    /// filament has one: a side is never guessed. (The reference takes a
+    /// map that is missing as the printer counting as the slicer does.)
+    pub fn new(map: Vec<i64>, physical: &[i64], used: &[usize]) -> Option<Self> {
+        let physical: [i64; 2] = physical.try_into().ok()?;
+        let named = matches!(physical, [0, 1] | [1, 0]);
+        let all = used.iter().all(|f| matches!(map.get(*f), Some(1 | 2)));
+        (named && all).then_some(Sides { map, physical })
+    }
+
+    /// The slicer's extruder of a filament: 0 left, 1 right.
+    pub fn side(&self, filament: usize) -> usize {
+        usize::from(self.map.get(filament) == Some(&2))
+    }
+
+    /// The same as the printer counts them.
+    pub fn physical(&self, side: usize) -> i64 {
+        self.physical[side.min(1)]
+    }
+
+    /// The slicer's extruder of one of the printer's.
+    pub fn side_of(&self, physical: i64) -> Option<usize> {
+        self.physical.iter().position(|p| *p == physical)
+    }
+}
+
+/// BambuSendMapping.cpp `auto_map` for two extruders: the filaments of each
+/// side matched to the AMS units that feed it, and to its external spool
+/// holder when none does.
+pub fn auto_map_sides(machine: &Machine, filaments: &[Filament], sides: &Sides) -> Vec<Mapped> {
+    let mut result = Vec::new();
+    for side in 0..2 {
+        let own: Vec<Filament> = filaments
+            .iter()
+            .filter(|f| sides.side(f.id) == side)
+            .cloned()
+            .collect();
+        result.extend(match_to(machine, &own, Some(sides.physical(side))).1);
+    }
+    // As the plate lists them: `compose` and the page read both together.
+    result.sort_by_key(|m| filaments.iter().position(|f| f.id == m.id));
+    result
+}
+
+/// `filaments_on_wrong_extruder`: the filaments whose slot feeds another
+/// extruder than the one that prints them, or none that is known.
+pub fn wrong_side(machine: &Machine, result: &[Mapped], sides: &Sides) -> Vec<usize> {
+    result
+        .iter()
+        .filter(|m| m.tray_id >= 0)
+        .filter(|m| machine.extruder_of(m.tray_id) != Some(sides.physical(sides.side(m.id))))
+        .map(|m| m.id)
+        .collect()
+}
+
+/// `BambuSendMapping::nozzles_info`: both nozzles as a print task counts
+/// them (1 left, 0 right).
+pub fn nozzles_info(diameters: &[f64], kinds: &[String]) -> String {
+    let [left, right] = diameters else {
+        return "[]".into();
+    };
+    let one = |id: i64, diameter: f64, kind: Option<&String>| {
+        // `get_nozzle_volume_type_cloud_string`.
+        let flow = match kind.map_or("", |kind| kind.trim()) {
+            "High Flow" => "high_flow",
+            "TPU High Flow" => "tpu_high_flow",
+            "TPU285" => "tpu285_flow",
+            "E3D High Flow" => "e3d_high_flow",
+            "Hybrid" => "hybrid_flow",
+            _ => "standard_flow",
+        };
+        json!({ "id": id, "type": null, "flowSize": flow, "diameter": diameter })
+    };
+    json!([one(1, *left, kinds.first()), one(0, *right, kinds.get(1))]).to_string()
+}
+
+/// `BambuSendMapping::use_ams` for two extruders: whether any filament
+/// comes from an AMS.
+pub fn uses_ams(result: &[Mapped]) -> bool {
+    let holder =
+        |m: &Mapped| holder_extruder(m.tray_id).is_some() && m.ams_id == m.tray_id.to_string();
+    let mapped = || result.iter().filter(|m| m.tray_id >= 0);
+    !mapped().any(holder) || mapped().any(|m| !holder(m))
+}
+
 /// `ams_filament_mapping` for a printer with one extruder: the nearest
 /// colour of the same type among the trays that say what they hold, each
 /// tray once (a filament of exactly the same colour and type may share
@@ -157,6 +256,11 @@ struct Offered {
 /// colour matches kept. Answers the reference's code: 0 mapped, -1
 /// nothing to map.
 pub fn auto_map(machine: &Machine, filaments: &[Filament]) -> (i32, Vec<Mapped>) {
+    match_to(machine, filaments, None)
+}
+
+/// The same, on the units that feed the printer's extruder `only`.
+fn match_to(machine: &Machine, filaments: &[Filament], only: Option<i64>) -> (i32, Vec<Mapped>) {
     if filaments.is_empty() {
         return (-1, Vec::new());
     }
@@ -167,7 +271,8 @@ pub fn auto_map(machine: &Machine, filaments: &[Filament]) -> (i32, Vec<Mapped>)
     };
     // Every tray that says what it holds, by tray index.
     let mut offered: Vec<Offered> = Vec::new();
-    for ams in &machine.ams {
+    let here = |extruder: i64| only.is_none_or(|only| only == extruder);
+    for ams in machine.ams.iter().filter(|ams| here(ams.extruder)) {
         for tray in &ams.trays {
             let number = machine.number(&ams.id, &tray.id);
             // A rack's slot that feeds no nozzle cannot print.
@@ -184,8 +289,16 @@ pub fn auto_map(machine: &Machine, filaments: &[Filament]) -> (i32, Vec<Mapped>)
             });
         }
     }
-    // A rack's spool holders are slots like any other.
-    for number in feeds.iter().copied().filter(|n| is_holder(*n)) {
+    // A rack's spool holders are slots like any other; one of two extruders
+    // prints from its own when no AMS feeds it.
+    let own = only
+        .filter(|only| !machine.ams.iter().any(|ams| ams.extruder == *only))
+        .and_then(|only| {
+            [254, 255]
+                .into_iter()
+                .find(|id| holder_extruder(*id) == Some(only))
+        });
+    for number in feeds.iter().copied().filter(|n| is_holder(*n)).chain(own) {
         if let Some(tray) = machine.tray(number).filter(|tray| tray.ready()) {
             offered.push(Offered {
                 tray_id: number,
@@ -202,10 +315,18 @@ pub fn auto_map(machine: &Machine, filaments: &[Filament]) -> (i32, Vec<Mapped>)
     // reference numbers them (one after another). Never a rack's: a place
     // in a row is no number of its slots.
     let mut in_order: Vec<Offered> = Vec::new();
-    for ams in machine.ams.iter().filter(|ams| !ams.is_rack()) {
+    // One side's list is no whole row either: there each has its own.
+    for ams in machine
+        .ams
+        .iter()
+        .filter(|ams| !ams.is_rack() && here(ams.extruder))
+    {
         for tray in &ams.trays {
             in_order.push(Offered {
-                tray_id: in_order.len() as i64,
+                tray_id: match only {
+                    Some(_) => machine.number(&ams.id, &tray.id),
+                    None => in_order.len() as i64,
+                },
                 color: tray.color.clone(),
                 kind: tray.filament_type(),
                 filament_id: tray.setting_id.clone(),
@@ -352,6 +473,9 @@ pub fn is_valid(machine: &Machine, result: &mut [Mapped], check_empty: bool) -> 
         if machine.is_rack() && is_holder(mapped.tray_id) {
             continue; // `strip_unfed` has seen that it feeds a nozzle.
         }
+        if machine.is_two() && holder_extruder(mapped.tray_id).is_some() {
+            continue; // Not an AMS's (`is_external_spool_ams_id`).
+        }
         let (ams_id, slot) = machine.slot(mapped.tray_id);
         let Some(ams) = machine.ams.iter().find(|ams| ams.id == ams_id) else {
             mapped.tray_id = -1;
@@ -412,8 +536,7 @@ pub fn picked(machine: &Machine, id: usize, tray_id: i64) -> Mapped {
     }
 }
 
-/// The three strings of a print job (`BambuSendMapping::compose`), for a
-/// printer with one nozzle: the tray of each of the project's filaments
+/// The three strings of a print job (`BambuSendMapping::compose`): the tray of each of the project's filaments
 /// (`ams_mapping`), `[{ams_id, slot_id}]` (`ams_mapping2`), and each
 /// filament's colours and types (`ams_mapping_info`). `None` when nothing
 /// is mapped. The bool: every filament has a tray.
@@ -422,6 +545,7 @@ pub fn compose(
     filaments: &[Filament],
     project_count: usize,
     filament_ids: &[String],
+    sides: Option<&Sides>,
 ) -> Option<(String, String, String, bool)> {
     if result.is_empty() || result.iter().all(|r| r.tray_id == -1) {
         return None;
@@ -444,6 +568,10 @@ pub fn compose(
             item["filamentType"] = json!(filaments.get(k).map_or(&r.kind, |f| &f.kind));
             if let Some(id) = filament_ids.get(i) {
                 item["filamentId"] = json!(id);
+            }
+            // A print task counts 1 left, 0 right (`task_nozzle_id`).
+            if let Some(sides) = sides {
+                item["nozzleId"] = json!(1 - sides.side(i));
             }
             item["sourceColor"] = json!(filaments.get(k).map_or(&r.color, |f| &f.color));
             item["targetColor"] = json!(r.color);

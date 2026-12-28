@@ -10,6 +10,7 @@ use crate::ultranet::{
 };
 
 const H3C: &str = "Bambu Lab H3C 0.4 nozzle";
+const H2D: &str = "Bambu Lab H2D 0.4 nozzle";
 const P1S: &str = "Bambu Lab P1S 0.4 nozzle";
 const PLA: &str = "Bambu PLA Basic";
 
@@ -152,14 +153,122 @@ fn a_printer_this_app_does_not_map_is_never_sent_to() {
         assert!(mock.requests("start_local_print").is_empty());
     };
     let plain = || json!({ "ams": { "ams_exist_bits": "1", "tray_exist_bits": "1", "ams": [{ "id": "0", "info": "1001", "tray": [{ "id": "0", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_color": "000000FF" }] }] } });
-    // By the plate's preset, the report saying nothing of it.
-    refuses("O1D", plain(), "Bambu Lab H2D 0.4 nozzle", "two extruders");
-    // By the report alone.
-    refuses("C12", samples::h2d(), P1S, "two extruders");
+    // By the plate's preset, the report saying nothing of it, and by the
+    // report alone.
+    refuses("O1D", plain(), H2D, "do not both have two extruders");
+    refuses("C12", samples::h2d(), P1S, "do not both have two extruders");
+    // The H2C, whatever it reports, and a rack beside two extruders.
+    refuses("O1C2", samples::h2d(), "Bambu Lab H2C 0.4 nozzle", "(H2C)");
+    let mut racked = samples::h2d();
+    racked["device"]["nozzle"]["info"][1]["id"] = json!(16);
+    refuses("O1D", racked, H2D, "(H2C)");
+    let mut unnamed = samples::h2d();
+    unnamed["device"]["extruder"]["info"] = json!([]);
+    refuses("O1D", unnamed, H2D, "Which extruder prints each filament");
     refuses("C12", samples::h3c(), P1S, "without one");
     // A rack's preset, and a printer that has not said how it is fed.
     refuses("N10", plain(), H3C, "which slot feeds each nozzle");
     let mut silent = samples::h3c();
     silent["device"]["nozzle"]["info"] = json!([]);
     refuses("N10", silent, H3C, "which slot feeds each nozzle");
+}
+
+/// A plate on an H2D: its filament's side as the G-code itself says it, a
+/// slot of that side sent, one of the other refused.
+#[test]
+fn a_plate_goes_to_the_side_it_was_sliced_for() {
+    for (model, preset) in [
+        ("O1D", H2D),
+        ("O1E", "Bambu Lab H2D Pro 0.4 nozzle"),
+        ("N6", "Bambu Lab X2D 0.4 nozzle"),
+    ] {
+        let (mock, probe) = with(model, samples::h2d());
+        let project = probe.sliced_for(preset, PLA);
+        let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
+        assert_eq!(
+            dialog["status"]["key"], "ams_mapping_success",
+            "{preset}: {dialog}"
+        );
+        let side = dialog["filaments"][0]["side"].as_str().unwrap().to_owned();
+        // One slot of each side, by the AMS's extruder (0 right, 1 left).
+        let (own, other, unit, nozzle) = match side.as_str() {
+            "left" => (512, 1, r#"{"ams_id":128,"slot_id":0}"#, 1),
+            _ => (1, 512, r#"{"ams_id":0,"slot_id":1}"#, 0),
+        };
+        for tray in dialog["trays"].as_array().unwrap() {
+            let number = tray["tray"].as_i64().unwrap();
+            let left = number == 512 || number == 254;
+            assert_eq!(tray["side"], if left { "left" } else { "right" }, "{tray}");
+        }
+        assert_eq!(
+            dialog["options"]["nozzle_offset_cali"],
+            json!({ "shown": true, "value": true })
+        );
+        assert_eq!(dialog["options"]["use_ams"]["shown"], false);
+        let said = probe.refused(
+            "bambu_send",
+            json!({ "project": project, "mapping": [other], "confirmed": "warning" }),
+        );
+        assert!(
+            said.contains(&format!("sliced for the {side} extruder")),
+            "{said}"
+        );
+        let task = probe.ask(
+            "bambu_send",
+            json!({ "project": project, "mapping": [own], "confirmed": "warning" }),
+        )["task"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(probe.task_end(task)["ok"], true);
+        let sent = mock.requests("start_local_print");
+        assert_eq!(sent.len(), 1);
+        let params = &sent[0]["params"];
+        assert!(
+            params["ams_mapping2"].as_str().unwrap().contains(unit),
+            "{params}"
+        );
+        let info: Value =
+            serde_json::from_str(params["ams_mapping_info"].as_str().unwrap()).unwrap();
+        assert_eq!(info[0]["nozzleId"], nozzle);
+        let nozzles: Value =
+            serde_json::from_str(params["nozzles_info"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (&nozzles[0]["id"], &nozzles[1]["id"]),
+            (&json!(1), &json!(0))
+        );
+        assert_eq!(params["auto_offset_cali"], 2);
+        assert_eq!(params["nozzle_mapping_request"], "");
+        assert_eq!(params["task_use_ams"], true);
+    }
+}
+
+/// The side comes from the file sent, not from the project's settings.
+#[test]
+fn the_side_is_the_files_own() {
+    let map = |text: &str| super::sliced_map(text.as_bytes());
+    assert_eq!(map("; a = 1\n; filament_map = 2,1,2\nG1"), [2, 1, 2]);
+    assert_eq!(map("; a\n; filament_map = 1"), [1]);
+    assert!(map("; a\n; filament_map_mode = Manual\n").is_empty());
+}
+
+/// Each extruder's own nozzle is looked at, left and right not mixed up.
+#[test]
+fn the_nozzle_of_the_side_that_prints_is_checked() {
+    let (_mock, probe) = with("O1D", samples::h2d());
+    let project = probe.sliced_for(H2D, PLA);
+    let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
+    let side = dialog["filaments"][0]["side"].as_str().unwrap().to_owned();
+    // The printer's nozzle 0 is on the right.
+    let (own, other) = if side == "left" { (1, 0) } else { (0, 1) };
+    for (at, warned) in [(other, false), (own, true)] {
+        let mut report = samples::h2d();
+        report["device"]["nozzle"]["info"][at]["diameter"] = json!(0.6);
+        report["device"]["nozzle"]["info"][at]["type"] = json!("HH01");
+        let (_mock, probe) = with("O1D", report);
+        let project = probe.sliced_for(H2D, PLA);
+        let asked = probe.ask("bambu_send", json!({ "project": project }));
+        let lines = asked["confirm"]["lines"].to_string();
+        assert_eq!(lines.contains("nozzle memorized: 0.6"), warned, "{lines}");
+        assert_eq!(lines.contains("reports another kind"), warned, "{lines}");
+    }
 }

@@ -289,7 +289,7 @@ empty string, 0, false; `extruder_cali_manual_mode` 0).
 | `ams_mapping` | string | the v0 tray list, a JSON array as text (`"[0,-1,2]"`) |
 | `ams_mapping2` | string | the v1 list, JSON text (`[{"ams_id":0,"slot_id":0},...]`) |
 | `ams_mapping_info` | string | per filament: `[{"ams":0,"targetColor":"FF0000FF","filamentId":"GFA00","filamentType":"PLA","sourceColor":"#FF0000"},...]` |
-| `nozzles_info` | string | "[]" (a printer with one nozzle) |
+| `nozzles_info` | string | "[]" (a printer with one extruder); with two, `[{"diameter":0.4,"flowSize":"standard_flow","id":1,"type":null},...]`, left (1) then right (0) |
 | `connection_type` | string | "lan" |
 | `comments` | string | "" |
 | `origin_profile_id`, `stl_design_id` | int | 0 |
@@ -309,8 +309,9 @@ empty string, 0, false; `extruder_cali_manual_mode` 0).
 | `task_use_ams` | bool | "Enable AMS" on a printer with an AMS, else false |
 | `task_bed_type` | string | the plate's bed as the G-code names it (`cool_plate`, `eng_plate`, `hot_plate`, `textured_plate`, `textured_cool_plate`, `supertack_plate`) |
 | `extra_options` | string | "" |
-| `auto_bed_leveling`, `auto_flow_cali`, `auto_offset_cali` | int | 0 |
-| `nozzle_mapping_request` | string | "" |
+| `auto_bed_leveling`, `auto_flow_cali` | int | 0 |
+| `auto_offset_cali` | int | 2 with "Nozzle Offset Calibration" on a printer with two extruders, else 0 |
+| `nozzle_mapping_request` | string | "" (only an H2C needs one, and this app does not send to it) |
 | `extruder_cali_manual_mode` | int | 0 |
 
 The access-code check (`start_send_gcode_to_sdcard`) sends the same fields

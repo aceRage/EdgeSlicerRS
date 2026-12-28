@@ -28,8 +28,8 @@ use super::{Session, lock, needed};
 use crate::api::i18n::tr;
 use crate::ultranet::{
     client::{Client, Launcher, Remote, Session as Link, State, Timeouts, sequence},
-    machine::{Machine, is_holder, time_dhm},
-    mapping::{self, Filament, Mapped},
+    machine::{Machine, Nozzle, is_holder, time_dhm},
+    mapping::{self, Filament, Mapped, Sides},
     printers::{self, Kept, Model, Options, Printer},
     send::{self, Plan, Progress},
 };
@@ -229,16 +229,54 @@ struct PlateInfo {
     /// Of each used filament: 2.85 mm thick, and the size of the rack
     /// nozzle it was sliced for.
     rack_needs: Vec<(bool, Option<f64>)>,
+    /// Sliced for two extruders: which prints what, as far as the preset
+    /// and the slice say, and each one's nozzle, left first.
+    sides: Option<Sides>,
+    diameters: Vec<f64>,
+    flows: Vec<String>,
 }
 
-/// Why a plate cannot go to this printer from this app, in words: the slots
-/// of a printer with two extruders are not chosen rightly yet, and a rack's
-/// only once the printer has said which slot feeds which nozzle. By the
-/// report, the printer's model and the plate's preset, whichever says so;
-/// a rack must be on both sides.
+/// The extruder each filament prints from as the file itself says it, its
+/// `; filament_map =` line (1 left, 2 right): the settings sliced with name
+/// the project's map, which the grouping may have changed.
+fn sliced_map(gcode: &[u8]) -> Vec<i64> {
+    const LINE: &[u8] = b"\n; filament_map = ";
+    let Some(at) = gcode.windows(LINE.len()).position(|w| w == LINE) else {
+        return Vec::new();
+    };
+    let rest = &gcode[at + LINE.len()..];
+    let end = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+    String::from_utf8_lossy(&rest[..end])
+        .split(',')
+        .map(|v| v.trim().parse().unwrap_or(-1))
+        .collect()
+}
+
+/// What a slicer's extruder is called: 0 left, 1 right.
+fn side_name(side: usize) -> String {
+    tr(if side == 0 { "left" } else { "right" })
+}
+
+/// "Standard" and "High Flow" as the printer's letter for a nozzle names
+/// it; the E3D one is a High Flow nozzle there.
+fn same_flow(sliced: &str, nozzle: &Nozzle) -> bool {
+    match sliced.trim() {
+        "High Flow" | "E3D High Flow" => matches!(nozzle.flow, 'H' | 'E'),
+        "TPU High Flow" => nozzle.flow == 'U',
+        "Standard" => !matches!(nozzle.flow, 'H' | 'E' | 'U' | 'T'),
+        _ => true,
+    }
+}
+
+/// Why a plate cannot go to this printer from this app, in words. By the
+/// report, the printer's model and the plate's preset, whichever says so: a
+/// printer with two extruders needs all of them to agree on which side
+/// each slot feeds, a rack that the printer has said which slot feeds which
+/// nozzle. The H2C has both, and asks for a mapping of its rack's nozzles
+/// (`get_auto_nozzle_mapping`) that this app does not make yet.
 fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Option<String> {
-    // H2C, H2D, H2D Pro, X2D; H3C, P3C.
-    const TWO: [&str; 4] = ["O1C2", "O1D", "O1E", "N6"];
+    const BOTH: &str = "O1C2";
+    const TWO: [&str; 3] = ["O1D", "O1E", "N6"];
     const RACK: [&str; 2] = ["N10", "N11"];
     let model = |ids: &[&str]| {
         ids.contains(&printer.model.as_str())
@@ -247,15 +285,34 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
                 .as_deref()
                 .is_some_and(|id| ids.contains(&id))
     };
-    if machine.extruders.is_some_and(|n| n > 1) || plate.extruders > 1 || model(&TWO) {
+    let two = machine.is_two() || plate.extruders > 1 || model(&TWO);
+    if model(&[BOTH]) || (two && (plate.rack || machine.has_rack())) {
         return Some(tr(
-            "This app cannot send to a printer with two extruders yet: it does not choose the AMS slots of each side. Export the plate's sliced file and print it another way.",
+            "This app cannot send to a printer with two extruders and a nozzle rack (H2C) yet: it does not choose the rack's nozzles. Export the plate's sliced file and print it another way.",
         ));
     }
     if machine.ams.iter().any(|ams| ams.kind > 7) {
         return Some(tr(
             "The printer has an AMS this app does not know, so its slots cannot be chosen here.",
         ));
+    }
+    if two {
+        if !machine.is_two() || plate.extruders != 2 {
+            return Some(tr(
+                "The printer and the plate do not both have two extruders, by what the printer reports and what the plate was sliced for.",
+            ));
+        }
+        if plate.sides.is_none() || machine.mounted.len() != 2 {
+            return Some(tr(
+                "Which extruder prints each filament is not known, so the plate cannot be sent.",
+            ));
+        }
+        if !machine.has_ams() {
+            return Some(tr(
+                "This app cannot send to a printer fed by spool holders alone yet.",
+            ));
+        }
+        return None;
     }
     if !(machine.is_rack() || plate.rack || model(&RACK)) {
         return None;
@@ -272,7 +329,7 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
     }
     if !machine.has_ams() {
         return Some(tr(
-            "This app cannot send to a nozzle rack fed by spool holders alone yet.",
+            "This app cannot send to a printer fed by spool holders alone yet.",
         ));
     }
     None
@@ -347,6 +404,7 @@ impl Session {
                     bed_leveling: flag("bed_leveling").or(was.bed_leveling),
                     flow_cali: flag("flow_cali").or(was.flow_cali),
                     timelapse: flag("timelapse").or(was.timelapse),
+                    nozzle_offset_cali: flag("nozzle_offset_cali").or(was.nozzle_offset_cali),
                 })?;
                 Ok(json!({}))
             }
@@ -668,7 +726,8 @@ impl Session {
     /// The plate as "Send print job to" reads it.
     fn bambu_plate(&self, args: &Value) -> Result<PlateInfo, String> {
         let (done, plate) = self.done(args)?;
-        done.gcode
+        let gcode = done
+            .gcode
             .as_ref()
             .map_err(|_| tr("Cannot send the print job for empty plate"))?;
         let used = super::print_host::printed_in(&done.sliced);
@@ -734,6 +793,21 @@ impl Session {
                 )
             })
             .collect();
+        let numbers = |key: &str| -> Vec<i64> {
+            texts(key)
+                .iter()
+                .map(|v| v.trim().parse().unwrap_or(-1))
+                .collect()
+        };
+        let sides = Sides::new(
+            sliced_map(&gcode.text),
+            &numbers("physical_extruder_map"),
+            &used,
+        );
+        let diameters = (texts("nozzle_diameter").iter())
+            .filter_map(|d| d.trim().parse().ok())
+            .collect();
+        let flows = texts("nozzle_volume_type");
         let extruders = settings.texts("nozzle_diameter").map_or(1, <[String]>::len);
         let rack = texts("extruder_max_nozzle_count")
             .iter()
@@ -764,6 +838,9 @@ impl Session {
             extruders,
             rack,
             rack_needs,
+            sides: sides.filter(|_| extruders == 2),
+            diameters,
+            flows,
         })
     }
 
@@ -793,7 +870,10 @@ impl Session {
                 (result, valid)
             }
             None => {
-                let (_, mut result) = mapping::auto_map(machine, &plate.filaments);
+                let mut result = match &plate.sides {
+                    Some(sides) => mapping::auto_map_sides(machine, &plate.filaments, sides),
+                    None => mapping::auto_map(machine, &plate.filaments).1,
+                };
                 let valid = mapping::is_valid(machine, &mut result, false);
                 (result, valid)
             }
@@ -808,7 +888,7 @@ impl Session {
         plate: Option<&PlateInfo>,
         use_ams: bool,
         timelapse: bool,
-        valid: bool,
+        (mapped, valid): (&[Mapped], bool),
     ) -> Status {
         let client = &self.bambu.client;
         let plate = match plate {
@@ -945,6 +1025,24 @@ impl Session {
                 Status::new("ready", String::new(), false, true)
             };
         }
+        // `PrintStatusAmsMappingWrongExtruder`: the printer would otherwise
+        // share the filaments out anew by itself.
+        if let Some(sides) = &plate.sides {
+            let wrong = mapping::wrong_side(m, mapped, sides);
+            if let Some(first) = wrong.first() {
+                let list: Vec<String> = wrong.iter().map(|id| (id + 1).to_string()).collect();
+                let side = side_name(sides.side(*first));
+                return Status::new(
+                    "ams_mapping_wrong_extruder",
+                    tr("Filament %s was sliced for the %s extruder, but its AMS slot feeds the other extruder. Pick a slot on the %s extruder's AMS, or re-slice with the printer connected so the grouping follows the AMS.")
+                        .replacen("%s", &list.join(", "), 1)
+                        .replacen("%s", &side, 1)
+                        .replacen("%s", &side, 1),
+                    true,
+                    false,
+                );
+            }
+        }
         if valid {
             if tips {
                 return Status::new(
@@ -1017,7 +1115,9 @@ impl Session {
         // Each filament of a rack is fed by a slot of its own: there is
         // nothing to print from with the mapping off.
         let use_ams = machine.has_ams()
-            && (machine.is_rack() || args.get("use_ams").and_then(Value::as_bool).unwrap_or(true));
+            && (machine.is_rack()
+                || machine.is_two()
+                || args.get("use_ams").and_then(Value::as_bool).unwrap_or(true));
         let timelapse = args
             .get("timelapse")
             .and_then(Value::as_bool)
@@ -1026,8 +1126,14 @@ impl Session {
             Some(plate) if use_ams => self.bambu_mapping(args, machine, plate),
             _ => (Vec::new(), false),
         };
-        let status =
-            self.bambu_status(&printer, &remote, plate.as_ref(), use_ams, timelapse, valid);
+        let status = self.bambu_status(
+            &printer,
+            &remote,
+            plate.as_ref(),
+            use_ams,
+            timelapse,
+            (&mapped, valid),
+        );
         let filaments: Vec<Value> = plate
             .as_ref()
             .map(|plate| {
@@ -1039,6 +1145,7 @@ impl Session {
                         let m = mapped.get(at);
                         json!({
                             "id": f.id, "color": f.color, "type": f.kind,
+                            "side": plate.sides.as_ref().filter(|_| machine.is_two()).map(|s| ["left", "right"][s.side(f.id)]),
                             "tray": m.map_or(-1, |m| m.tray_id),
                             "tray_name": machine.tray_name(m.map_or(-1, |m| m.tray_id)),
                             "tray_color": m.map(|m| m.color.clone()),
@@ -1048,12 +1155,22 @@ impl Session {
                     .collect()
             })
             .unwrap_or_default();
+        // Of two extruders, the one a slot feeds and a filament is printed
+        // by ("left", "right"): the page offers a filament its own side's.
+        let sides = plate
+            .as_ref()
+            .and_then(|p| p.sides.as_ref())
+            .filter(|_| machine.is_two());
+        let side = |physical: Option<i64>| {
+            let side = sides?.side_of(physical?)?;
+            Some(if side == 0 { "left" } else { "right" })
+        };
         let trays: Vec<Value> = machine
             .offered()
             .into_iter()
             .filter_map(|id| {
                 let tray = machine.tray(id)?;
-                Some(json!({ "tray": id, "name": machine.tray_name(id), "type": tray.display_type(), "color": tray.color, "exists": tray.exists }))
+                Some(json!({ "tray": id, "name": machine.tray_name(id), "type": tray.display_type(), "color": tray.color, "exists": tray.exists, "side": side(machine.extruder_of(id)) }))
             })
             .collect();
         let bed = plate.as_ref().map(|p| p.bed.clone()).unwrap_or_default();
@@ -1072,7 +1189,8 @@ impl Session {
                 "bed_leveling": { "shown": true, "value": on(options.bed_leveling) },
                 "flow_cali": { "shown": true, "value": on(options.flow_cali) },
                 "timelapse": { "shown": true, "value": timelapse },
-                "use_ams": { "shown": machine.has_ams() && !machine.is_rack(), "value": use_ams },
+                "nozzle_offset_cali": { "shown": machine.is_two(), "value": on(options.nozzle_offset_cali) },
+                "use_ams": { "shown": machine.has_ams() && !machine.is_rack() && !machine.is_two(), "value": use_ams },
             },
             "status": { "key": status.key, "message": status.message, "warning": status.warning, "can_send": status.can_send },
             "refused": remote.refused,
@@ -1109,18 +1227,30 @@ impl Session {
         let machine = &remote.machine;
         let flag = |key: &str, default: bool| args["options"][key].as_bool().unwrap_or(default);
         let options = lock(&self.bambu.kept).options.clone();
-        let use_ams = machine.has_ams() && (machine.is_rack() || flag("use_ams", true));
+        let use_ams =
+            machine.has_ams() && (machine.is_rack() || machine.is_two() || flag("use_ams", true));
         let (bed_leveling, flow_cali, timelapse) = (
             flag("bed_leveling", options.bed_leveling.unwrap_or(true)),
             flag("flow_cali", options.flow_cali.unwrap_or(true)),
             flag("timelapse", options.timelapse.unwrap_or(true)),
+        );
+        let offset_cali = flag(
+            "nozzle_offset_cali",
+            options.nozzle_offset_cali.unwrap_or(true),
         );
         let (mapped, valid) = if use_ams {
             self.bambu_mapping(args, machine, &plate)
         } else {
             (Vec::new(), false)
         };
-        let status = self.bambu_status(&printer, &remote, Some(&plate), use_ams, timelapse, valid);
+        let status = self.bambu_status(
+            &printer,
+            &remote,
+            Some(&plate),
+            use_ams,
+            timelapse,
+            (&mapped, valid),
+        );
         if !status.can_send {
             return Err(status.message);
         }
@@ -1160,9 +1290,9 @@ impl Session {
                 if entry.action == "warning" {
                     lines.push(tr(&entry.said));
                 } else if entry.action == "prohibition"
-                    // About feeding through an AMS, which a rack's spool
-                    // holder does not.
-                    && !(machine.is_rack() && is_holder(m.tray_id))
+                    // About feeding through an AMS, which a spool holder
+                    // does not.
+                    && !((machine.is_rack() || machine.is_two()) && is_holder(m.tray_id))
                 {
                     prohibited = Some(tr(&entry.said));
                 }
@@ -1187,11 +1317,9 @@ impl Session {
         if unknown {
             lines.push(tr("There are some unknown filaments in the AMS mappings. Please check whether they are the required filaments. If they are okay, press \"Confirm\" to start printing."));
         }
-        if let Some(kind) = machine
-            .nozzle_type
-            .as_deref()
-            .filter(|k| !k.is_empty() && *k != "undefine" && !machine.is_rack())
-        {
+        if let Some(kind) = machine.nozzle_type.as_deref().filter(|k| {
+            !k.is_empty() && *k != "undefine" && !machine.is_rack() && !machine.is_two()
+        }) {
             if let (Some(sliced), Some(memorized)) =
                 (plate.nozzle_diameter, machine.nozzle_diameter)
                 && memorized > 0.0
@@ -1216,6 +1344,53 @@ impl Session {
                         .replacen("%s", material, 1)
                         .replacen("%s", &steel(kind), 1),
                 );
+            }
+        }
+        // Of two extruders each has its own nozzle (`is_same_nozzle_diameters`,
+        // `is_same_nozzle_type`), looked at when it prints anything.
+        if let Some(sides) = plate.sides.as_ref().filter(|_| machine.is_two()) {
+            for side in 0..2 {
+                let own = |f: &Filament| sides.side(f.id) == side;
+                let Some(nozzle) = machine.nozzle_on(sides.physical(side)) else {
+                    continue;
+                };
+                if !plate.filaments.iter().any(own) {
+                    continue;
+                }
+                if let Some(sliced) = plate.diameters.get(side)
+                    && nozzle.diameter > 0.0
+                    && (sliced - nozzle.diameter).abs() > 1e-6
+                {
+                    lines.push(format!(
+                        "{}\n    {}\n    {}\n",
+                        tr("Your nozzle diameter in sliced file is not consistent with memorized nozzle. If you changed your nozzle lately, please go to Device > Printer Parts to change settings."),
+                        tr("nozzle in preset: %.1f %s").replace("%.1f", &format!("{sliced:.1}")).replace("%s", &side_name(side)),
+                        tr("nozzle memorized: %.1f %s").replace("%.1f", &format!("{:.1}", nozzle.diameter)).replace("%s", &side_name(side)),
+                    ));
+                }
+                // The reference does not look at the flow.
+                if let Some(flow) = plate.flows.get(side)
+                    && !same_flow(flow, nozzle)
+                {
+                    lines.push(
+                        tr("The plate was sliced for a %s nozzle on the %s extruder, and the printer reports another kind.")
+                            .replacen("%s", &tr(flow.trim()), 1)
+                            .replacen("%s", &side_name(side), 1),
+                    );
+                }
+                let hard = plate
+                    .filaments
+                    .iter()
+                    .zip(&plate.hrc)
+                    .find(|(f, (_, hrc))| own(f) && hrc.abs() > nozzle_hrc(nozzle.steel));
+                if let Some((_, (material, _))) = hard.filter(|_| !nozzle.steel.is_empty()) {
+                    blocking = true;
+                    lines.push(
+                        tr("Printing high temperature material (%s material) with %s may cause nozzle damage")
+                            .replacen("%s", material, 1)
+                            .replacen("%s", &steel(nozzle.steel), 1),
+                    );
+                }
             }
         }
         // The nozzle of a rack each filament is fed to (the reference looks
@@ -1301,6 +1476,10 @@ impl Session {
             bed_leveling: Some(bed_leveling),
             flow_cali: Some(flow_cali),
             timelapse: Some(timelapse),
+            nozzle_offset_cali: match machine.is_two() {
+                true => Some(offset_cali),
+                false => options.nozzle_offset_cali,
+            },
         })?;
         // The sliced file, as "Export plate sliced file" writes it.
         let task = self.bambu.next_task.fetch_add(1, Ordering::SeqCst);
@@ -1348,6 +1527,7 @@ impl Session {
                 &plate.filaments,
                 plate.project_filaments,
                 &plate.filament_ids,
+                plate.sides.as_ref(),
             )
             .map(|(a, b, c, _)| (a, b, c))
             .unwrap_or_default()
@@ -1376,7 +1556,7 @@ impl Session {
             "ams_mapping": ams_mapping,
             "ams_mapping2": ams_mapping2,
             "ams_mapping_info": ams_mapping_info,
-            "nozzles_info": "[]",
+            "nozzles_info": mapping::nozzles_info(&plate.diameters, &plate.flows),
             "connection_type": "lan",
             "comments": "",
             "origin_profile_id": 0, "stl_design_id": 0, "origin_model_id": "",
@@ -1390,10 +1570,10 @@ impl Session {
             "task_vibration_cali": false,
             "task_layer_inspect": true,
             "task_record_timelapse": timelapse,
-            "task_use_ams": use_ams,
+            "task_use_ams": use_ams && (!machine.is_two() || mapping::uses_ams(&mapped)),
             "task_bed_type": bed_gcode(&plate.bed),
             "extra_options": "",
-            "auto_bed_leveling": 0, "auto_flow_cali": 0, "auto_offset_cali": 0,
+            "auto_bed_leveling": 0, "auto_flow_cali": 0, "auto_offset_cali": if machine.is_two() && offset_cali { 2 } else { 0 },
             "nozzle_mapping_request": "",
             "extruder_cali_manual_mode": 0,
         });

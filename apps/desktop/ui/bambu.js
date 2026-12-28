@@ -415,7 +415,9 @@ async function refreshBambuSend(connect = false, devId = null) {
       $('bambu-opt-flow').checked = o.flow_cali.value;
       $('bambu-opt-timelapse').checked = o.timelapse.value;
       $('bambu-opt-ams').checked = o.use_ams.value;
+      $('bambu-opt-offset').checked = o.nozzle_offset_cali.value;
     }
+    $('bambu-opt-offset-row').hidden = !o.nozzle_offset_cali.shown;
     $('bambu-opt-ams-row').hidden = !o.use_ams.shown;
   }
   drawBambuFilaments(answer);
@@ -436,11 +438,15 @@ function bambuCodeButton(refused, offered) {
 
 function drawBambuFilaments(answer) {
   const trays = answer.trays || [];
-  const useAms = $('bambu-opt-ams').checked && !$('bambu-opt-ams-row').hidden;
+  // Where "Enable AMS" is not offered, the slots are chosen all the same (a
+  // nozzle rack, two extruders).
+  const useAms = !!(answer.options && answer.options.use_ams.value);
   $('bambu-send-filaments').replaceChildren(...(answer.filaments || []).map((filament, at) => {
     const select = el('select', { disabled: !useAms, title: t('Filament') });
-    fill(select, ['-1', ...trays.map((tray) => String(tray.tray))], String(filament.tray),
-      ['-', ...trays.map((tray) => `${tray.name} ${tray.exists ? tray.type : t('Empty')}`)]);
+    // Of two extruders, the slots that feed this filament's.
+    const own = trays.filter((tray) => !filament.side || tray.side === filament.side);
+    fill(select, ['-1', ...own.map((tray) => String(tray.tray))], String(filament.tray),
+      ['-', ...own.map((tray) => `${tray.name} ${tray.exists ? tray.type : t('Empty')}`)]);
     select.addEventListener('change', () => {
       bambuState.picked = (answer.filaments || []).map((f) => f.tray);
       bambuState.picked[at] = Number(select.value);
@@ -449,6 +455,7 @@ function drawBambuFilaments(answer) {
     return el('div', { className: 'bambu-filament' },
       el('span', { className: 'swatch', style: `background:${filament.color.slice(0, 7)}` }),
       el('span', { className: 'bambu-type', textContent: filament.type }),
+      ...(filament.side ? [el('span', { className: 'quiet', textContent: t(filament.side) })] : []),
       el('span', { className: 'quiet', textContent: '→' }),
       el('span', { className: 'swatch', style: filament.tray_color ? `background:${trayColour(filament.tray_color)}` : '' }),
       select);
@@ -497,6 +504,7 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
       flow_cali: $('bambu-opt-flow').checked,
       timelapse: $('bambu-opt-timelapse').checked,
       use_ams: $('bambu-opt-ams').checked,
+      nozzle_offset_cali: $('bambu-opt-offset').checked,
     },
   };
   if (bambuState.picked) args.mapping = bambuState.picked;

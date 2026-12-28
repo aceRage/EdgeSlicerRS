@@ -189,6 +189,7 @@ fn the_auto_match_picks_the_nearest_colour_of_the_same_type() {
             String::new(),
             "GFG00".into(),
         ],
+        None,
     )
     .unwrap();
     assert!(valid);
@@ -202,7 +203,7 @@ fn the_auto_match_picks_the_nearest_colour_of_the_same_type() {
     assert_eq!(info[0]["targetColor"], "00FF00FF");
     assert_eq!(info[1]["ams"], -1);
     // Nothing mapped: nothing composed.
-    assert!(mapping::compose(&none, &[filament(0, "#FFFFFF", "TPU")], 1, &[]).is_none());
+    assert!(mapping::compose(&none, &[filament(0, "#FFFFFF", "TPU")], 1, &[], None).is_none());
 }
 
 #[test]
