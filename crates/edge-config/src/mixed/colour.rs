@@ -71,7 +71,7 @@ impl Mixed {
 }
 
 /// Colours mixed by their weights, one after another (`blend_color_multi`).
-fn blend(parts: Vec<(usize, usize)>, colours: &[String]) -> Option<String> {
+pub(super) fn blend(parts: Vec<(usize, usize)>, colours: &[String]) -> Option<String> {
     let parts: Vec<([u8; 3], usize)> = (parts.into_iter())
         .filter(|(_, weight)| *weight > 0)
         .filter_map(|(filament, weight)| {
