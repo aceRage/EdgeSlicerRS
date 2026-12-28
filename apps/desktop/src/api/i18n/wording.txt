@@ -22,6 +22,15 @@ Edit all nozzles together again: every nozzle takes the values of the nozzle sho
 Use the %1% values for all nozzles? The other nozzles' own values will be discarded.	GUI/Tab.cpp:1364
 The process is edited by nozzle size. Link the sizes first to edit nozzles separately.	GUI/Tab.cpp:1531
 %1% takes its speeds, accelerations, jerk and its wall, infill, top surface, support and first-layer line widths from "%2%". Layer height, walls and infill settings come from this process.	GUI/Tab.cpp:1469
+# A mix's own limits, in its dialog (mixed.js).
+Limit Local-Z	GUI/Plater.cpp:8094
+Store a per-color Local-Z cadence cap. It applies when Local-Z dithering mode is enabled in print settings.	GUI/Plater.cpp:8098
+Max sublayers	GUI/Plater.cpp:8101
+Maximum number of Local-Z sublayers this color may use before its cadence repeats.	GUI/Plater.cpp:8109
+Bias	GUI/Plater.cpp:8035
+Positive bias recesses the second filament in the pair; negative bias recesses the first filament.\n\nThe color chip shows which filament the current value affects.\n\nGrouped wall patterns and Local-Z dithering ignore it.	GUI/Plater.cpp:8031
+Enable mixed filament bias	libslic3r/PrintConfig.cpp:8783
+Show and apply the per-row mixed filament Bias control.\n\nWhen enabled, the selected filament in a mixed pair is recessed slightly so the other component becomes more visible.\n\nBias is ignored for grouped wall patterns, same-layer pointillisme, and Local Z dithering.	libslic3r/PrintConfig.cpp:8785
 # A place of a rack, in a filament's menu (filaments.js).
 Slot %d	GUI/Plater.cpp:5516
 # A printer's excluded bed area as it is typed (settings.rs).
