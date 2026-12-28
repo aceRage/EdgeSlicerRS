@@ -1452,11 +1452,13 @@
     },
 
     // Where the session says the copies being dragged stand: said and shown
-    // while they are, not only once they are let go.
-    stand(stands) {
+    // while they are, not only once they are let go; and what that makes of
+    // the plate.
+    stand(answer) {
       const data = this.data();
       if (!data || !this.held) return;
-      const by = new Map(stands.map((one) => [one.id, one]));
+      const by = new Map(answer.stands.map((one) => [one.id, one]));
+      this.live = answer;
       data.placings.forEach((placing) => { if (by.has(placing.id)) placing.stands = by.get(placing.id); });
       this.warn();
     },
@@ -1472,15 +1474,16 @@
         const stands = on.stands(placing);
         return stands.over && stands.plate === project.plate;
       });
-      const moving = data && data.placings.some((placing) => placing.stands);
       const beyond = t('An object is laid over the boundary of plate or exceeds the height limit.\nPlease solve the problem by moving it totally on or off the plate, and confirming that the height is within the build volume.');
       // Nor can one the session holds back for its filaments (held.rs);
       // of another it may have something to say.
       const plate = project.plates.length ? project.plate : 0;
-      // What it said of an edge an object is just being dragged off is out
+      // While something is dragged, what was said of where it stood is out
       // of date.
-      const back = this.host.held(plate) === beyond && moving && !over ? '' : this.host.held(plate);
-      const said = over ? beyond : back || this.host.warned(plate);
+      const placed = this.host.heldForPlace(plate);
+      const live = this.live && (this.live.plate || 0) === plate && (placed || !this.host.held(plate)) ? this.live : null;
+      const back = live ? live.refused : this.host.held(plate);
+      const said = over ? beyond : back || (live && (placed || live.advice) ? live.advice : this.host.warned(plate));
       this.warning.classList.toggle('advice', !over && !back);
       // Read out (`role=status`) when it changes, not at every step.
       if (said && this.warning.textContent !== said) this.warning.textContent = said;
@@ -1810,6 +1813,7 @@
         start.copy.box = start.box;
       }
       this.stage.scene.moving = null;
+      this.live = null;
     },
 
     // The button is let go: the edit is made, or with `done` false
@@ -1820,7 +1824,7 @@
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
       if (grab.kind === 'shape') { GL.shaper.drop(grab, done); this.stage.frame(); return; }
-      if (GL.clearances) GL.clearances.still();
+      if (GL.clearances) GL.clearances.still(done && grab.begun && !grab.cancelled);
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }
       if (!done) {
         this.revert(grab);

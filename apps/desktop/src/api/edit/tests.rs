@@ -3495,6 +3495,52 @@ fn a_dragged_copy_shows_the_room_the_head_needs() {
     assert_eq!(too_tall(&room(at(170.0, 170.0))), [false, false]);
     // Off the plate it needs none.
     assert_eq!(too_tall(&room(at(900.0, 40.0))), [false]);
+    // Why the plate would be refused is said while it is dragged there, and
+    // of the plate once it stands there: "Slice" is off for it.
+    let near = room(at(60.0, 40.0));
+    let said = "tall.stl is too close to others, and collisions may be caused.";
+    assert!(
+        near["refused"].as_str().unwrap().starts_with(said),
+        "{near}"
+    );
+    assert_eq!(near["copies"][0]["meets"], true);
+    assert_eq!(room(at(170.0, 170.0))["refused"], "");
+    let held = || ask(&session, "held", json!({ "project": project }));
+    let drop = |x: f64, y: f64| {
+        let copies = json!([
+            { "id": first, "matrix": at(40.0, 40.0) }, { "id": second, "matrix": at(x, y) },
+        ]);
+        edit(&session, json!({ "op": "transform", "copies": copies }));
+        held()
+    };
+    let close = drop(60.0, 40.0);
+    assert_eq!(
+        (&close["plates"]["1"], &close["standing"]),
+        (&near["refused"], &json!([1]))
+    );
+    // Level with each other they are too tall for the rods.
+    let level = drop(170.0, 40.0);
+    assert_eq!(
+        level["plates"]["1"],
+        "tall.stl is too tall, and collisions will be caused."
+    );
+    assert_eq!(drop(170.0, 170.0)["plates"], json!({}));
+    // A raft takes both higher, here past the lid.
+    let set = |kind: &str, key: &str, value: &str| {
+        let set = json!({ "project": project, "kind": kind, "key": key, "value": value });
+        ask(&session, "settings_set", set);
+    };
+    set("printer", "extruder_clearance_height_to_lid", "70");
+    assert_eq!(held()["plates"], json!({}));
+    set("process", "raft_layers", "100");
+    let raised = held();
+    assert!(
+        raised["plates"]["1"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("too tall"),
+        "{raised}"
+    );
 }
 
 /// While a copy is dragged the session says on which plate it stands and

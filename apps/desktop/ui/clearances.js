@@ -4,7 +4,11 @@
 // round the plate how high its rods and its lid are (PartPlate.cpp
 // `render_height_limit`), and while a copy is dragged the outline each copy
 // needs to itself, with a sheet across the copies that stand too tall at
-// the height they may have (GLCanvas3D.cpp `update_sequential_clearance`).
+// the height they may have (GLCanvas3D.cpp `update_sequential_clearance`);
+// the same round a prime tower that leaves out layers, with where the head
+// goes round it (`update_compacted_wipe_tower_clearance`). At rest what the
+// plate would be refused for stays marked, and the words over the stage say
+// it (scene-edit.js, `warn`).
 // The rule is the session's (`clearances`), the one the plate is sliced by.
 (function (GL) {
   const M = GL.math;
@@ -12,6 +16,11 @@
   const LID = [0.6, 0.6, 1, 1];
   const OUTLINE = [0.7, 0.7, 1, 1];
   const SHEET = [0.7, 0.7, 1, 0.5];
+  // Round a copy in another's way, and over the ground they share.
+  const WRONG = [1, 0.45, 0.4, 1];
+  const FILL = [1, 0.45, 0.4, 0.3];
+  // Round a prime tower the head goes back down to.
+  const RING = [1, 0.76, 0.35, 1];
   const GROUND = 0.02;
   const WIDE = 3;
   // A bed with more corners than this is round: it has a post at each
@@ -39,6 +48,7 @@
       stage.call('clearances', { project: project.id }).then((answer) => {
         if (turn !== this.turn) return;
         this.take(answer);
+        if (!this.asking && !this.next) this.atRest();
         stage.frame();
       }).catch((error) => { if (turn === this.turn) stage.host.say(error.message, true); });
     },
@@ -70,8 +80,8 @@
           this.next = null;
           const answer = await stage.call('clearances', { project, plate, moved });
           if (round === this.round) {
-            this.show(answer.copies);
-            GL.editor.stand(answer.stands);
+            this.show(answer.copies, answer.rings);
+            GL.editor.stand(answer);
             stage.frame();
           }
         }
@@ -82,25 +92,40 @@
       }
     },
 
-    // The drag is over.
-    still() {
+    // The drag is over; `moved` where something stands elsewhere now, of
+    // which the session is asked again.
+    still(moved) {
       if (!this.stage) return;
       this.next = null;
       this.round += 1;
-      this.show([]);
+      if (moved) this.show([], []);
+      else this.atRest();
     },
 
-    show(copies) {
+    // With nothing dragged only what the plate is refused for is marked, and
+    // filled (Plater.cpp `update_background_process`).
+    atRest() {
+      const { limits } = this;
+      if (!limits || !this.plate()) { this.show([], []); return; }
+      const wrong = limits.copies.filter((copy) => copy.too_tall || copy.meets);
+      this.show(wrong, wrong.length ? limits.rings : [], true);
+    },
+
+    // The outlines of `copies` and the rings round a lower prime tower, those
+    // in another's way in red.
+    show(copies, rings, filled = false) {
       const r = this.stage.renderer;
-      this.drawn.forEach((one) => { r.drop(one.line); r.drop(one.sheet); });
-      this.drawn = copies.filter((copy) => copy.outline.length > 2).map((copy) => {
-        const { outline } = copy;
-        const ends = outline.flatMap((a, at) => [...a, GROUND, ...outline[(at + 1) % outline.length], GROUND]);
-        const fan = copy.too_tall
-          ? outline.slice(2).flatMap((point, at) => [...outline[0], copy.allowed, ...outline[at + 1], copy.allowed, ...point, copy.allowed])
-          : null;
-        return { line: r.lines(ends), sheet: fan && r.triangles(fan) };
-      });
+      this.drawn.forEach((one) => { r.drop(one.line); r.drop(one.sheet); r.drop(one.fill); });
+      const closed = (outline) => r.lines(outline.flatMap((a, at) => [...a, GROUND, ...outline[(at + 1) % outline.length], GROUND]));
+      const fan = (outline, z) => r.triangles(outline.slice(2).flatMap((point, at) => [...outline[0], z, ...outline[at + 1], z, ...point, z]));
+      this.drawn = copies.filter((copy) => copy.outline.length > 2).map(({ outline, too_tall: tall, allowed, meets }) => ({
+        line: closed(outline),
+        colour: tall || meets ? WRONG : OUTLINE,
+        // How high it may stand; on the ground where that is nothing.
+        sheet: tall ? fan(outline, Math.max(allowed, GROUND)) : null,
+        fill: filled && meets ? fan(outline, GROUND) : null,
+      }));
+      this.drawn.push(...rings.filter((ring) => ring.length > 2).map((ring) => ({ line: closed(ring), colour: RING, sheet: null, fill: null })));
     },
 
     // The lines round the plate, once: posts up to the rods and on to the
@@ -144,9 +169,12 @@
         r.drawLines(rails.rod, matrix, ROD, WIDE);
         r.drawLines(rails.lid, matrix, LID, WIDE);
       }
-      this.drawn.forEach((one) => r.drawLines(one.line, matrix, OUTLINE, WIDE));
+      this.drawn.forEach((one) => r.drawLines(one.line, matrix, one.colour, WIDE));
       r.blend(true);
-      this.drawn.forEach((one) => { if (one.sheet) r.drawFlat(one.sheet, matrix, SHEET); });
+      this.drawn.forEach((one) => {
+        if (one.fill) r.drawFlat(one.fill, matrix, FILL);
+        if (one.sheet) r.drawFlat(one.sheet, matrix, SHEET);
+      });
       r.blend(false);
     },
   };

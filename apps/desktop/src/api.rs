@@ -102,6 +102,8 @@ pub struct Session {
     scene: scene::Cache,
     /// The slices that can be set against each other.
     compared: Mutex<compare::Store>,
+    /// What the head's room on a plate goes by, for the drags on it.
+    rooms: Mutex<clearances::Rooms>,
     /// What the objects weigh, as it was last summed.
     masses: Mutex<masses::Store>,
     /// The trees of the meshes last looked at for where they meet.
@@ -1327,6 +1329,7 @@ impl Session {
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
             scene: scene::Cache::default(),
             compared: Mutex::default(),
+            rooms: Mutex::default(),
             masses: Mutex::default(),
             touching: Mutex::default(),
             paint: paint::Cache::default(),
@@ -2744,14 +2747,15 @@ impl Session {
 fn with_a_way_out(why: String) -> String {
     let near = "is too close to others, and collisions may be caused.";
     match why.contains(near) {
-        true => {
-            let tip = i18n::tr(
-                "Print By Object: \nSuggest to use auto-arrange to avoid collisions when printing.",
-            );
-            format!("{why}\n{}", tip.replace(" \n", " "))
-        }
+        true => format!("{why}\n{}", way_out()),
         false => why,
     }
+}
+
+/// What helps objects printed one after the other that stand too close.
+fn way_out() -> String {
+    i18n::tr("Print By Object: \nSuggest to use auto-arrange to avoid collisions when printing.")
+        .replace(" \n", " ")
 }
 
 /// The features in the order the reference's legend lists them: that of

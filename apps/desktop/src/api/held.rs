@@ -196,7 +196,7 @@ impl Session {
             )
         };
         let Some(file) = file else {
-            return Ok(json!({ "project": id, "plates": {}, "warned": {} }));
+            return Ok(json!({ "project": id, "plates": {}, "warned": {}, "standing": [] }));
         };
         let printer = self.printer_of(&choices, Some(&file))?;
         let printer = printer.as_ref().map(|(_, printer)| printer);
@@ -210,9 +210,52 @@ impl Session {
             Ok((choices, basis)) => by_filaments(&choices, &basis, &file, mixing),
             Err(_) => Held::default(),
         };
+        // The plates whose text goes by where their objects stand, which
+        // may be out of date while one is dragged.
+        let mut standing: Vec<u32> = Vec::new();
         for plate in &file.plates {
+            let beside = |held: &mut Held, said: String| {
+                held.warned
+                    .entry(plate.id)
+                    .and_modify(|text| *text = format!("{text}\n\n{said}"))
+                    .or_insert(said);
+            };
             if edit::over_the_edge(&file, bed.as_ref(), edge.as_ref(), height, Some(plate.id)) {
                 held.plates.insert(plate.id, tr(edit::OVER_THE_EDGE));
+                standing.push(plate.id);
+            }
+            // Where the head would strike what stands on it (Print.cpp
+            // `Print::validate`), by the rule the slice refuses it by.
+            if let (Some(bed), None) = (&bed, held.plates.get(&plate.id)) {
+                let at = (file.model.plates().iter()).position(|own| own.id() == plate.id);
+                let found = at
+                    .zip(self.room_of(id, &file, plate.id))
+                    .and_then(|(at, room)| file.model.clearances(bed, at, &room, &[]).ok());
+                if let Some(found) = &found {
+                    let (refused, advice) = super::clearances::said_of(found);
+                    if !refused.is_empty() {
+                        held.plates.insert(plate.id, refused);
+                        standing.push(plate.id);
+                    } else if !advice.is_empty() {
+                        beside(&mut held, advice);
+                        standing.push(plate.id);
+                    }
+                }
+                // Printed layer by layer they may stand in one another's
+                // outline, but seldom are meant to.
+                if found.is_none_or(|found| !found.by_object) {
+                    let close = file.model.crowded(bed, plate.id).unwrap_or_default();
+                    let said: Vec<String> = (close.iter())
+                        .map(|name| {
+                            let said =
+                                " is too close to others, there may be collisions when printing.";
+                            format!("{name}{}", tr(said))
+                        })
+                        .collect();
+                    if !said.is_empty() {
+                        beside(&mut held, said.join("\n"));
+                    }
+                }
             }
             let strays = file.model.strays(bed.as_ref(), plate.id);
             if !strays.is_empty() {
@@ -220,12 +263,11 @@ impl Session {
                     "Off the plate, so left out of the print: %1%",
                     &strays.join(", "),
                 );
-                held.warned
-                    .entry(plate.id)
-                    .and_modify(|text| *text = format!("{text}\n\n{said}"))
-                    .or_insert(said);
+                beside(&mut held, said);
             }
         }
-        Ok(json!({ "project": id, "plates": held.plates, "warned": held.warned }))
+        Ok(json!({
+            "project": id, "plates": held.plates, "warned": held.warned, "standing": standing,
+        }))
     }
 }
