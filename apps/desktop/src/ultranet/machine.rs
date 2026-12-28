@@ -971,10 +971,13 @@ impl Machine {
                 Some(info) => (info & 0xF, (info >> 8) & 0xF),
                 None => (1, 0),
             };
-            // An AMS not set up yet.
-            if nozzle == 0xE {
-                continue;
-            }
+            // An AMS not set up yet; of a rack's it means the one extruder
+            // (`ParseAmsInfo`, DeviceManager.cpp l.3762).
+            let nozzle = match (kind, nozzle) {
+                (RACK_A | RACK_B, 0xE) => 0,
+                (_, 0xE) => continue,
+                (_, nozzle) => nozzle,
+            };
             seen.push(id.clone());
             let index = match self.ams.iter().position(|ams| ams.id == id) {
                 Some(index) => index,

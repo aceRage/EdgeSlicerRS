@@ -2291,5 +2291,6 @@ This app cannot send to a printer fed by spool holders alone yet.
 Slot %s feeds a nozzle for 1.75 mm filament, and its filament is 2.85 mm thick. Choose a slot that feeds a TPU285 nozzle.
 Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another slot.
 Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
+Slot %s feeds another kind of nozzle than the %s one its filament was sliced for.
 Nozzle rack
 In the extruder

@@ -226,9 +226,9 @@ struct PlateInfo {
     /// nozzles (`extruder_max_nozzle_count` over 1).
     extruders: usize,
     rack: bool,
-    /// Of each used filament: 2.85 mm thick, and the size of the rack
-    /// nozzle it was sliced for.
-    rack_needs: Vec<(bool, Option<f64>)>,
+    /// Of each used filament: 2.85 mm thick, and the size and flow of the
+    /// rack nozzle it was sliced for.
+    rack_needs: Vec<(bool, Option<f64>, Option<String>)>,
     /// Sliced for two extruders: which prints what, as far as the preset
     /// and the slice say, and each one's nozzle, left first.
     sides: Option<Sides>,
@@ -776,6 +776,14 @@ impl Session {
         let own: Option<f64> = settings
             .texts("nozzle_diameter")
             .and_then(|all| all.first().and_then(|d| d.trim().parse().ok()));
+        // The flow of a filament set to no place: the rack's, where all its
+        // nozzles for 1.75 mm filament have the same.
+        let mut flows = (places.first().into_iter().flatten())
+            .map(|place| place.kind)
+            .filter(|kind| *kind != "TPU285");
+        let shared = flows
+            .next()
+            .filter(|first| flows.all(|flow| flow == *first));
         let rack_needs = used
             .iter()
             .map(|&index| {
@@ -784,12 +792,11 @@ impl Session {
                         .and_then(|v| v.trim().parse::<f64>().ok())
                         .filter(|v| *v > 0.0)
                 };
-                let place = number(&slots)
-                    .and_then(|slot| places.first()?.get(slot as usize - 1))
-                    .map(|place| place.size);
+                let place = number(&slots).and_then(|slot| places.first()?.get(slot as usize - 1));
                 (
                     number(&diameters).is_some_and(|d| d > 2.0),
-                    place.or(number(&pins)).or(own),
+                    place.map(|p| p.size).or(number(&pins)).or(own),
+                    place.map(|p| p.kind).or(shared).map(str::to_owned),
                 )
             })
             .collect();
@@ -1401,7 +1408,7 @@ impl Session {
                     continue;
                 };
                 let slot = machine.tray_name(m.tray_id);
-                let (thick, size) = plate.rack_needs.get(at).copied().unwrap_or_default();
+                let (thick, size, flow) = plate.rack_needs.get(at).cloned().unwrap_or_default();
                 if thick != nozzle.thick() {
                     blocking = true;
                     let said = if thick {
@@ -1421,6 +1428,19 @@ impl Session {
                             .replacen("%s", &slot, 1)
                             .replacen("%g", &nozzle.diameter.to_string(), 1)
                             .replacen("%g", &size.to_string(), 1),
+                    );
+                }
+                // A warning, as for two extruders: the plate still prints,
+                // at speeds meant for the other kind.
+                if let Some(flow) = flow
+                    && !thick
+                    && !nozzle.thick()
+                    && !same_flow(&flow, nozzle)
+                {
+                    lines.push(
+                        tr("Slot %s feeds another kind of nozzle than the %s one its filament was sliced for.")
+                            .replacen("%s", &slot, 1)
+                            .replacen("%s", &tr(flow.trim()), 1),
                     );
                 }
                 if let Some((material, hrc)) = plate.hrc.get(at)

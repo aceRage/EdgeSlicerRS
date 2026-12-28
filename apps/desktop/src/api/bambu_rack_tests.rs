@@ -135,6 +135,30 @@ fn a_slot_that_feeds_the_wrong_nozzle_blocks_the_send() {
     assert!(mock.requests("start_local_print").is_empty());
 }
 
+/// A slot that feeds a High Flow nozzle, for a filament sliced for a
+/// Standard one: asked about, not refused.
+#[test]
+fn a_slot_that_feeds_another_kind_of_nozzle_is_warned_of() {
+    let mut report = samples::h3c();
+    report["device"]["nozzle"]["info"][1]["type"] = json!("HH01");
+    let (_mock, probe) = with("N10", report);
+    let project = probe.sliced_for(H3C, PLA);
+    for (slot, warned) in [(28, false), (29, true)] {
+        let asked = probe.ask(
+            "bambu_send",
+            json!({ "project": project, "mapping": [slot] }),
+        );
+        assert_eq!(asked["confirm"]["blocking"], false, "{asked}");
+        assert_eq!(
+            asked["confirm"]["lines"]
+                .to_string()
+                .contains("Slot 2 feeds another kind of nozzle than the Standard one"),
+            warned,
+            "{asked}"
+        );
+    }
+}
+
 #[test]
 fn a_printer_this_app_does_not_map_is_never_sent_to() {
     let refuses = |model: &str, report: Value, preset: &str, said: &str| {
