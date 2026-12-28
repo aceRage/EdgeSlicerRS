@@ -358,11 +358,9 @@ pub fn is_valid(machine: &Machine, result: &mut [Mapped], check_empty: bool) -> 
             valid = false;
             continue;
         };
-        if check_empty {
-            if !ams.trays.iter().any(|tray| tray.id == slot && tray.exists) {
-                mapped.tray_id = -1;
-                valid = false;
-            }
+        if check_empty && !ams.trays.iter().any(|tray| tray.id == slot && tray.exists) {
+            mapped.tray_id = -1;
+            valid = false;
         }
     }
     valid

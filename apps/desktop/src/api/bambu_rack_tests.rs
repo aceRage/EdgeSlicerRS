@@ -87,7 +87,10 @@ fn a_plate_goes_to_the_slots_of_a_rack() {
         assert_eq!(probe.task_end(task)["ok"], true);
         let params = &mock.requests("start_local_print")[0]["params"];
         assert_eq!(params["ams_mapping"], format!("[{},-1]", first + 1));
-        assert_eq!(params["ams_mapping2"], r#"[{"ams_id":32,"slot_id":1},{"ams_id":255,"slot_id":255}]"#);
+        assert_eq!(
+            params["ams_mapping2"],
+            r#"[{"ams_id":32,"slot_id":1},{"ams_id":255,"slot_id":255}]"#
+        );
         assert_eq!(params["task_use_ams"], true);
     }
 }
