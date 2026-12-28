@@ -409,6 +409,7 @@ Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
 Filament %d: slot %s holds another spool than when its arrangement was confirmed.
 Filament %d is another one than when slot %s was confirmed for it.
 The slots are matched by colour and type instead. Check them, or change the filament arrangement.
+The filament slots have changed since they were shown. Nothing was sent: check them and send again.
 Slot %s feeds another kind of nozzle than the %s one its filament was sliced for.
 Nozzle rack
 In the extruder
