@@ -169,6 +169,8 @@ pub struct Seen {
     pub light: bool,
     pub home_flag: i64,
     pub hms: Vec<(u64, u64)>,
+    /// `tray_now`: the slot loaded, "255" none.
+    pub tray_now: String,
     /// Every G-code line it was sent (`gcode_line`).
     pub gcode: Vec<String>,
     /// The card's files (section 15): (type, path, time, size).
@@ -203,6 +205,7 @@ impl Mock {
             bed_target: 55.0,
             speed: 2,
             home_flag: 0,
+            tray_now: "255".into(),
             files: vec![
                 (
                     "timelapse".into(),
@@ -338,10 +341,12 @@ impl Mock {
             "fun": if setup.secured { "20000000" } else { "0" },
             "nozzle_diameter": setup.nozzle_diameter.to_string(),
             "nozzle_type": setup.nozzle_type,
+            "ams_status": 0,
+            "hw_switch_state": i64::from(seen.tray_now != "255"),
             "ams": {
                 "ams_exist_bits": if trays.is_empty() { "0" } else { "1" },
                 "tray_exist_bits": format!("{tray_bits:x}"),
-                "tray_now": "255",
+                "tray_now": seen.tray_now,
                 "ams": if trays.is_empty() { json!([]) } else { json!([{ "id": "0", "info": "1001", "tray": trays }]) },
             },
         })
@@ -696,6 +701,13 @@ impl Mock {
                     seen.home_flag = 7;
                 }
             }
+            return true;
+        }
+        if sent["print"]["command"] == "ams_change_filament" {
+            seen.tray_now = match &sent["print"]["target"] {
+                target if sent["print"]["slot_id"] != json!(255) => target.to_string(),
+                _ => "255".into(),
+            };
             return true;
         }
         if sent["print"]["command"] == "print_speed" {

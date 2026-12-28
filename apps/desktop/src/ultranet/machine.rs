@@ -27,6 +27,15 @@ pub struct Tray {
     pub exists: bool,
     /// 0..100, -1 unknown.
     pub remain: i64,
+    /// `nozzle_temp_min`, `nozzle_temp_max`: the filament's range, none
+    /// where the printer says none or 0.
+    pub range: Option<(i64, i64)>,
+    /// `tag_uid`: the RFID tag of a Bambu spool; "" or zeros for any other.
+    pub tag: String,
+    /// Whether a spool is in an AMS HT, by its own bit of `tray_exist_bits`
+    /// (AmsTypes.hpp `tray_bit`), where the printer sends one. `exists`
+    /// keeps to what its tray says, for what is sent.
+    pub present: Option<bool>,
 }
 
 impl Tray {
@@ -52,6 +61,20 @@ impl Tray {
             .filter_map(text)
             .collect();
         self.remain = integer(&slot["remain"]).unwrap_or(-1);
+        self.range = integer(&slot["nozzle_temp_min"])
+            .zip(integer(&slot["nozzle_temp_max"]))
+            .filter(|(low, high)| *low > 0 && *high > 0);
+        self.tag = text(&slot["tag_uid"]).unwrap_or_default();
+    }
+
+    /// `is_bbl_filament`: a Bambu spool, read by its tag.
+    pub fn tagged(&self) -> bool {
+        self.tag.chars().any(|c| c != '0')
+    }
+
+    /// Whether a spool is there, by the best the printer says.
+    pub fn there(&self) -> bool {
+        self.present.unwrap_or(self.exists)
     }
 
     /// `AmsTray::is_tray_info_ready`: a colour and a type.
@@ -235,6 +258,11 @@ pub struct Extruder {
     pub loaded: Option<(i64, i64)>,
     /// Whether a hotend is in it: it takes no target else.
     pub hotend: bool,
+    /// Whether filament is at it (`info` bit 1, `ext_has_filament`).
+    pub filament: Option<bool>,
+    /// What the AMS is doing for it: `stat` bits 8-15, as `ams_status` has
+    /// them (`ams_stat`).
+    pub doing: Option<i64>,
 }
 
 /// Two numbers in one, as `device` has every temperature: now in the low 16
@@ -318,6 +346,19 @@ pub struct Machine {
     pub nozzle_reply: Option<NozzleReply>,
     /// `tray_now`.
     pub tray_now: String,
+    /// `ams_status`, its main part (bits 8-15, `_parse_ams_status`): 0 idle,
+    /// 1 changing filament, 2 reading a tag, ...
+    pub ams_status: Option<i64>,
+    /// `hw_switch_state`: filament at the extruder of a printer with one.
+    pub switch: Option<bool>,
+    /// The newer reports (`check_enable_np`: `cfg`, `fun`, `aux` and `stat`
+    /// in one), which name each extruder's own slot.
+    pub newer: bool,
+    /// `flag3` bit 3 (`is_support_filament_setting_inprinting`).
+    pub edit_in_print: bool,
+    /// `support_user_preset`, `home_flag` bit 22 or `fun` bit 11: a slot
+    /// can be set to a filament of the person's own.
+    pub user_filaments: bool,
     /// Push reports read (`m_push_count`).
     pub reports: u64,
     /// The printer answered `get_version` (`module_vers`).
@@ -479,6 +520,61 @@ impl Machine {
         (self.hotends.iter())
             .filter_map(|e| e.loaded)
             .any(|(unit, slot)| self.number(&unit.to_string(), &slot.to_string()) == number)
+    }
+
+    /// Whether the filament of a slot is the one in an extruder, by the
+    /// unit's and the slot's own ids (RemoteControl.cpp `slot_loaded`);
+    /// `None` when the printer has not said what is loaded.
+    pub fn feeding(&self, unit: i64, slot: i64) -> Option<bool> {
+        if (self.newer || self.is_two() || self.is_rack()) && !self.hotends.is_empty() {
+            return Some(
+                (self.hotends.iter())
+                    .filter_map(|e| e.loaded)
+                    .any(|(u, s)| u == unit && (s == slot || is_holder(unit))),
+            );
+        }
+        let now = self.tray_now.parse::<i64>().ok()?;
+        // `tray_now_of`.
+        Some(now == if unit < 16 { unit * 4 + slot } else { unit })
+    }
+
+    /// What the AMS is doing (`ams_status_main`): 1 is changing filament. By
+    /// each extruder where the printer has no word for the whole.
+    pub fn ams_doing(&self) -> Option<i64> {
+        self.ams_status.or_else(|| {
+            let mut each = self.hotends.iter().map(|e| e.doing);
+            let first = each.next()??;
+            each.try_fold(first, |all, one| Some(if one? == 1 { 1 } else { all }))
+        })
+    }
+
+    /// Whether filament is at the extruder of a printer with one
+    /// (`hw_switch_state`, or the extruder's own word in the newer reports,
+    /// where the other means nothing).
+    pub fn at_the_extruder(&self) -> Option<bool> {
+        if self.newer && !self.hotends.is_empty() {
+            return self.hotends[0].filament;
+        }
+        self.switch
+    }
+
+    /// The tray the printer prints from now (`get_curr_tray`).
+    pub fn current_tray(&self) -> Option<&Tray> {
+        if self.tray_now == "254" {
+            return self.external.as_ref();
+        }
+        let now: i64 = self.tray_now.parse().ok()?;
+        self.ams.iter().find_map(|ams| {
+            let unit: i64 = ams.id.parse().ok()?;
+            let slot = if unit < 16 {
+                now - unit * 4
+            } else {
+                now - unit
+            };
+            ((0..4).contains(&slot))
+                .then(|| ams.trays.iter().find(|tray| tray.id == slot.to_string()))
+                .flatten()
+        })
     }
 
     /// What an AMS unit is called: by its model and the letter its slots
@@ -783,6 +879,7 @@ impl Machine {
         if let Some(fun) = p["fun"].as_str()
             && let Ok(bits) = u64::from_str_radix(fun.trim().trim_start_matches("0x"), 16)
         {
+            self.user_filaments |= (bits >> 11) & 1 == 1;
             self.homing = (bits >> 32) & 1 == 1;
             self.rack_told = (bits >> 60) & 1 == 1;
         }
@@ -793,6 +890,28 @@ impl Machine {
                 .last()
                 .and_then(|c| c.to_digit(16))
                 .is_some_and(|d| d & 1 == 1);
+        }
+        if ["cfg", "fun", "aux", "stat"]
+            .iter()
+            .all(|key| p.get(key).is_some())
+        {
+            self.newer = true;
+        }
+        if let Some(v) = integer(&p["ams_status"]) {
+            self.ams_status = Some((v >> 8) & 0xFF);
+        }
+        // l.1530: 1 there, 0 not; anything else says nothing.
+        if let Some(v) = integer(&p["hw_switch_state"]) {
+            self.switch = [Some(false), Some(true)].get(v as usize).copied().flatten();
+        }
+        if let Some(v) = integer(&p["flag3"]) {
+            self.edit_in_print = (v >> 3) & 1 == 1;
+        }
+        if let Some(v) = p["support_user_preset"].as_bool() {
+            self.user_filaments = v;
+        }
+        if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0) {
+            self.user_filaments |= (v >> 22) & 1 == 1;
         }
         if let Some(v) = p["support_print_without_sd"].as_bool() {
             self.without_sd = v;
@@ -939,6 +1058,8 @@ impl Machine {
                             .map(|snow| ((snow >> 8) & 0xFF, snow & 0xFF))
                             .filter(|(_, slot)| *slot != 255),
                         hotend: item["info"].as_i64().is_some_and(|v| (v >> 3) & 1 == 1),
+                        filament: item["info"].as_i64().map(|v| (v >> 1) & 1 == 1),
+                        doing: item["stat"].as_i64().map(|v| (v >> 8) & 0xFF),
                     })
                 })
                 .collect();
@@ -1119,6 +1240,9 @@ impl Machine {
                     // A unit that says nothing: a tray it describes is there.
                     _ => tray.ready(),
                 };
+                tray.present = tray_bits
+                    .filter(|_| at.is_none() && id_number >= 128)
+                    .map(|bits| bit(bits, 16 + id_number - 128));
             }
             ams.trays.retain(|tray| tray_seen.contains(&tray.id));
             ams.trays.sort_by(|a, b| a.id.cmp(&b.id));

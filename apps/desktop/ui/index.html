@@ -435,13 +435,21 @@
               <div class="dv-jog">
                 <div class="dv-ring" id="dv-ring"></div>
                 <div class="dv-z"><span id="dv-z-label" class="quiet"></span><div id="dv-z"></div></div>
-                <div class="dv-z" id="dv-e-box"><span class="quiet">Extruder</span><div id="dv-e"></div></div>
+                <div class="dv-z" id="dv-e-box"><span class="quiet">Extruder</span><div id="dv-e"></div><button type="button" id="dv-withdraw" hidden>Unload</button></div>
               </div>
             </section>
           </div>
           <section class="card dv-card dv-wide" id="dv-slots-card" hidden>
             <h3 class="caps" id="dv-slots-title"></h3>
             <div id="dv-slots" class="bambu-ams"></div>
+            <!-- The slot picked: AMSControl's "Load" and "Unload", and the pencil of its filament. -->
+            <div id="dv-slot" class="dv-slot" hidden>
+              <span id="dv-slot-name"></span>
+              <button type="button" id="dv-load">Load</button>
+              <button type="button" id="dv-unload">Unload</button>
+              <button type="button" id="dv-edit">Edit</button>
+              <span id="dv-slot-why" class="quiet"></span>
+            </div>
           </section>
         </div>
       </div>
@@ -597,6 +605,22 @@
       <button type="button" id="clone-fill" class="aside" title="Fill bed with instances">Fill</button>
       <button type="submit" class="primary">OK</button>
       <button type="button" id="clone-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<!-- What a slot of a Bambu Lab printer holds (AMSMaterialsSetting.cpp). -->
+<dialog id="slot-dialog" aria-labelledby="slot-title">
+  <form id="slot-form" method="dialog">
+    <h2 id="slot-title">AMS Materials Setting</h2>
+    <p id="slot-name" class="quiet"></p>
+    <label class="fill-row"><span>Filament</span><select id="slot-filament"></select></label>
+    <label class="fill-row"><span>Color</span><input type="color" id="slot-color"></label>
+    <div id="slot-colors" class="dv-swatches"></div>
+    <p id="slot-range" class="quiet"></p>
+    <div class="row end">
+      <button type="button" id="slot-reset" class="aside">Reset</button>
+      <button type="submit" id="slot-ok" class="primary">Confirm</button>
+      <button type="button" id="slot-cancel">Close</button>
     </div>
   </form>
 </dialog>

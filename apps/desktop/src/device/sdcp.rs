@@ -205,6 +205,7 @@ impl Device for Sdcp {
             light: s["LightStatus"]["SecondLight"].as_i64().map(|on| on != 0),
             homed: None,
             slots: Vec::new(),
+            withdraw: None,
             camera: None,
             hms: Vec::new(),
             versions: Vec::new(),

@@ -418,3 +418,28 @@ The printer has a %s mm nozzle, and no preset of its model for that size can be 
 # dialog takes such characters out by itself: this one still asks.
 The filename '%s' contains special characters (#, *, ;, \, /, :, ", <, >, or |) which may cause issues.Do you wish to continue?
 Please do not include the special characters #, *, ;, \, /, :, ", <, >, or | in filenames.
+# A Bambu Lab printer's AMS slots on Device (device/bambu_ams.rs): the questions before
+# "Load", "Unload" and a slot's filament, and why one cannot be had.
+The printer's model is not known: remove the printer and add it again with its model.
+The printer has not said its nozzle size yet.
+There are no filament presets for %s with a %s mm nozzle.
+The printer has not said what it is doing yet.
+The printer is printing: filament cannot be loaded or unloaded now.
+A print is paused: only the external spool of a printer with one extruder can be loaded or unloaded now.
+The printer has not said what its AMS is doing.
+The AMS is already changing filament.
+The printer does not report this slot.
+The printer has not said which filament is loaded.
+This filament is loaded already.
+Another filament is loaded. Unload it first.
+This filament is not the one loaded.
+The printer has not said whether filament is at the extruder.
+There is no filament at the extruder.
+The slot is empty.
+Load %s on %s? The nozzle heats, and any other filament in it is drawn back first.
+Unload %s on %s? The nozzle heats, and the filament is cut and drawn back.
+Unload the filament in the extruder of %s? The nozzle heats, and the filament is drawn back.
+%s on %s.
+%s has no nozzle temperature range between %s and %s °C.
+Set %s on %s to %s, #%s, %s-%s °C?
+Set what this spool is first: the printer does not know its filament.

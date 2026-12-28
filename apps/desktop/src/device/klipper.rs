@@ -276,6 +276,7 @@ impl Device for Klipper {
             let heads: Vec<Slot> = moonraker::toolheads_of(s)
                 .iter()
                 .map(|head| Slot {
+                    can: None,
                     name: format!("T{}", head.index + 1),
                     kind: head.filament_type.clone(),
                     color: head.color.clone(),
@@ -310,6 +311,7 @@ impl Device for Klipper {
             light,
             homed: s["toolhead"]["homed_axes"].as_str().map(str::to_owned),
             slots,
+            withdraw: None,
             camera: if caps.camera { self.camera() } else { None },
             hms: Vec::new(),
             versions: Vec::new(),
@@ -374,7 +376,7 @@ impl Device for Klipper {
             // reference has no other Klipper page, so every Klipper gets
             // the U1's.
             Command::Extrude(mm) => self.script(&format!("M83\nG1 E{mm} F300")),
-            Command::Update { .. } => Err(tr(super::NOT_HERE)),
+            Command::Update { .. } | Command::Bambu(_) => Err(tr(super::NOT_HERE)),
         }
     }
 }

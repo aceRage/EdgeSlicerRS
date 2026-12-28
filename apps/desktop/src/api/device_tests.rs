@@ -2040,3 +2040,131 @@ fn a_prusalink_printer_is_shown_read_only_as_the_forks_status_reads_it() {
     );
     probe.never_said("wrong-key-1");
 }
+
+/// What the printer was sent under `command`, without the numbers.
+fn sent_as(mock: &Mock, command: &str) -> Vec<Value> {
+    (mock.seen.lock().unwrap().messages.iter())
+        .filter_map(|message| message.as_object()?.values().next())
+        .filter(|message| message["command"] == command)
+        .map(|message| {
+            let mut message = message.clone();
+            message.as_object_mut().unwrap().remove("sequence_id");
+            message
+        })
+        .collect()
+}
+
+#[test]
+fn an_ams_slot_is_loaded_unloaded_and_named_only_once_confirmed() {
+    let mock = Mock::new(Setup::default());
+    let probe = bambu_connected(&mock);
+    let first = json!({ "unit": 0, "slot": 0 });
+    let can = |read: &Value, slot: usize| read["reading"]["slots"][0]["slots"][slot]["can"].clone();
+    let read = probe.read();
+    assert_eq!(can(&read, 0)["load"], Value::Null);
+    assert_eq!(
+        can(&read, 0)["unload"],
+        "This filament is not the one loaded."
+    );
+    // Asked, not sent.
+    let load = json!({ "action": "load", "unit": 0, "slot": 0 });
+    let asked = probe.ask("device_command", load.clone());
+    let line = asked["confirm"]["lines"][0].as_str().unwrap();
+    assert!(line.starts_with("Load A1 (PLA) on Workshop P1S?"), "{line}");
+    assert!(sent_as(&mock, "ams_change_filament").is_empty());
+    probe.confirmed(load.clone());
+    let sent = sent_as(&mock, "ams_change_filament");
+    assert_eq!(
+        sent,
+        [
+            json!({ "command": "ams_change_filament", "curr_temp": -1, "tar_temp": -1, "ams_id": 0, "target": 0, "slot_id": 0 })
+        ]
+    );
+    probe.until("the slot loaded", || {
+        let read = probe.read();
+        (read["reading"]["slots"][0]["slots"][0]["active"] == true
+            && can(&read, 0)["unload"] == Value::Null)
+            .then_some(())
+    });
+    // A second "Load", confirmed though it cannot be now, is not sent.
+    let mut again = load;
+    again["confirmed"] = json!(true);
+    assert_eq!(
+        probe.refused("device_command", again),
+        "This filament is loaded already."
+    );
+    probe.confirmed(json!({ "action": "unload", "unit": 0, "slot": 0 }));
+    assert_eq!(sent_as(&mock, "ams_change_filament")[1]["target"], 255);
+
+    // What the slot holds: the presets made for a P1S with a 0.4 nozzle.
+    let held = probe.ask("device_slot", first.clone());
+    assert_eq!(held["name"], "A1");
+    assert_eq!(held["color"], "#FF0000");
+    let list = held["filaments"].as_array().unwrap();
+    let of = |id: &str| list.iter().find(|one| one["id"] == id).cloned();
+    let pla = of("GFL99").unwrap();
+    assert_eq!(pla["name"], "Generic PLA");
+    assert_eq!((&pla["low"], &pla["high"]), (&json!(190), &json!(240)));
+    assert_eq!(of("GFS00").unwrap()["type"], "PLA-S");
+    let tpu = list.iter().find(|one| one["type"] == "TPU").unwrap();
+    assert_eq!(tpu["refused"], "TPU is not supported by AMS.");
+    let holds =
+        json!({ "action": "holds", "unit": 0, "slot": 1, "filament": "GFL99", "color": "#11aa22" });
+    probe.ask("device_command", holds.clone());
+    assert!(sent_as(&mock, "ams_filament_setting").is_empty());
+    let confirm = probe.confirmed(holds.clone());
+    assert_eq!(
+        confirm["lines"][0],
+        "Set A2 on Workshop P1S to Generic PLA, #11AA22, 190-240 °C?"
+    );
+    let sent = &sent_as(&mock, "ams_filament_setting")[0];
+    assert!(
+        sent["setting_id"].as_str().unwrap().starts_with("GF"),
+        "{sent}"
+    );
+    let mut sent = sent.clone();
+    sent.as_object_mut().unwrap().remove("setting_id");
+    assert_eq!(
+        sent,
+        json!({ "command": "ams_filament_setting", "ams_id": 0, "slot_id": 1, "tray_id": 1,
+            "tray_info_idx": "GFL99", "tray_color": "11AA22FF",
+            "nozzle_temp_min": 190, "nozzle_temp_max": 240, "tray_type": "PLA" })
+    );
+    let mut soft = holds.clone();
+    soft["filament"] = tpu["id"].clone();
+    assert_eq!(
+        probe.refused("device_command", soft),
+        "TPU is not supported by AMS."
+    );
+    // While it prints: neither.
+    mock.report(json!({ "gcode_state": "RUNNING" }));
+    probe.until("the print", || {
+        (probe.read()["reading"]["state"] == "printing").then_some(())
+    });
+    assert!(
+        probe
+            .refused("device_command", holds)
+            .contains("while printing is not supported")
+    );
+    assert!(
+        probe
+            .refused("device_slot", first)
+            .contains("while printing")
+    );
+    probe.never_said(CODE);
+}
+
+#[test]
+fn a_printer_not_in_developer_mode_is_sent_no_ams_command() {
+    let mock = Mock::new(Setup {
+        secured: true,
+        ..Setup::default()
+    });
+    let probe = bambu_connected(&mock);
+    let said = probe.refused(
+        "device_command",
+        json!({ "action": "load", "unit": 0, "slot": 0, "confirmed": true }),
+    );
+    assert!(said.contains("Developer Mode"), "{said}");
+    assert!(sent_as(&mock, "ams_change_filament").is_empty());
+}
