@@ -315,6 +315,23 @@ impl TowerFor {
     }
 }
 
+/// The ground the prime tower of plate `plate` (from 0) takes there, its brim
+/// included, printed in filaments `used` (from 1) beside objects `height` mm
+/// high.
+pub(crate) fn tower_ground_of(
+    settings: &Settings,
+    bed: &Bed,
+    plate: usize,
+    used: &[usize],
+    height: f64,
+) -> Result<Option<Polygon>, Failure> {
+    let config = Config {
+        own: Some(settings),
+    };
+    let tower = TowerFor::of(plate, used, used.len(), height);
+    Ok(tower_ground(&config, &tower, bed, None)?.map(|(ground, _)| ground))
+}
+
 /// The ground a prime tower takes on a plate, its outline on the bed, and
 /// where it stands (PartPlate.cpp `estimate_wipe_tower_polygon`, with
 /// the size of WipeTowerEstimate.cpp `estimate_wipe_tower_footprint`). None

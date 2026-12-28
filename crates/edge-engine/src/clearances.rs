@@ -1,33 +1,45 @@
-//! What the head clears while a plate is printed object by object, for
-//! showing it before the plate is sliced: round which outline each copy
-//! needs room, and how high it may stand (GLCanvas3D.cpp
+//! What the head clears on a plate, for showing it before the plate is
+//! sliced: round which outline each copy printed object by object needs
+//! room, and how high it may stand (GLCanvas3D.cpp
 //! `update_sequential_clearance`, SequentialPrintClearance.hpp, and
-//! PartPlate.cpp `render_height_limit`).
+//! PartPlate.cpp `render_height_limit`); the same beside a prime tower that
+//! leaves out layers ("No sparse layers", GLCanvas3D.cpp
+//! `update_compacted_wipe_tower_clearance`); and why the plate would be
+//! refused as it stands (Print.cpp `Print::validate`).
 //!
 //! The reference holds the copies to the order of the object list there,
 //! though it prints them in the one the head allows, and so calls a copy
-//! too tall whose plate it then slices. Here the slice's own rule says it
-//! ([`crate::sequential`]). As there, neither a copy's raft nor a prime
-//! tower of its own is counted before slicing.
+//! too tall whose plate it then slices; and while a copy is dragged it
+//! counts neither its raft nor a prime tower of its own, which its check
+//! before slicing does. Here the slice's own rule says it, with both
+//! ([`crate::sequential`], `edge_tower::around`).
+
+use std::collections::BTreeMap;
 
 use edge_3mf::PartKind;
 use edge_config::Settings;
-use edge_geom::{scaled, unscaled};
-use edge_mesh::Transform;
+use edge_geom::{Polygon, unscaled};
+use edge_mesh::{Mesh, Transform};
+use edge_tower::TowerSettings;
 
-use crate::sequential::{self, Heights, Info};
-use crate::{Bed, Failure, Model, Shape};
+use crate::object_towers::{Plan, Wish};
+use crate::pipeline::{printing, tower_wish, wall_filaments};
+use crate::sequential::{self, Copy, Heights, InTheWay, Unit};
+use crate::{Bed, Chosen, Failure, Model, Overrides, Shape};
 
 /// One copy's room, in mm in the scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clearance {
     pub copy: u64,
-    /// The outline no other copy's may cross.
+    /// The outline no other copy's may cross, its own prime tower's ground
+    /// included; beside a lower prime tower no ring round that.
     pub outline: Vec<[f64; 2]>,
-    /// How far over the bed it ends.
+    /// How far over the bed it ends, raft and all.
     pub top: f64,
     /// How high it may stand in the order it is printed in.
     pub allowed: f64,
+    /// Whether it is too close to another.
+    pub meets: bool,
 }
 
 /// The room the head needs on a plate.
@@ -39,9 +51,59 @@ pub struct Clearances {
     pub lid: f64,
     /// Whether it is printed object by object.
     pub by_object: bool,
-    /// The copies on the plate; none where it is printed layer by layer
-    /// round a prime tower the head goes back down to.
+    /// Whether the head goes back down to a prime tower lower than the
+    /// print, so that rods and lid matter layer by layer too.
+    pub back_down: bool,
+    /// The copies on the plate; none where nothing asks for room.
     pub copies: Vec<Clearance>,
+    /// Round such a prime tower, where the nozzle and the head's body go.
+    pub rings: Vec<Vec<[f64; 2]>>,
+    /// Why the plate would not be sliced.
+    pub refused: Vec<InTheWay>,
+}
+
+impl Clearances {
+    /// Whether an object is in the head's way beside a lower prime tower.
+    pub fn tower_in_the_way(&self) -> bool {
+        self.back_down
+            && self
+                .copies
+                .iter()
+                .any(|copy| copy.top > copy.allowed + 1e-4)
+    }
+}
+
+/// What of a plate's settings and objects the room goes by, whichever way
+/// its copies are dragged: made once ([`Model::room`]).
+#[derive(Debug)]
+pub struct Room {
+    /// The settings the plate is sliced with.
+    settings: Settings,
+    first_layer_height: f64,
+    /// How far each object's raft lifts it, by its place in the project, and
+    /// the plate's own raft for one from another plate.
+    lifts: BTreeMap<usize, f64>,
+    raft: f64,
+    /// What each object's own prime tower depends on, and what they are all
+    /// laid by; none where the copies get none.
+    wishes: BTreeMap<usize, Wish>,
+    towers: Option<TowerSettings>,
+    /// The filaments printed in, from 1.
+    used: Vec<usize>,
+    /// How much larger the copies are printed for their plastic to shrink.
+    across: f64,
+}
+
+/// A copy as it would be printed where it stands now.
+struct Standing<'a> {
+    copy: u64,
+    object: usize,
+    name: &'a str,
+    /// The corners of its hull over the bed, on the plate.
+    mesh: Mesh,
+    middle: [f64; 2],
+    shape: &'a Shape,
+    placed: Transform,
 }
 
 /// The points of a copy over the bed, as far as they shape its outline.
@@ -89,7 +151,7 @@ fn printed<'a>(
 
 /// From the front to the back of what stands higher than `rod`: a triangle
 /// with a corner above it counts whole, as when slicing.
-fn above(shape: &Shape, placed: &Transform, rod: f64) -> Option<(i64, i64)> {
+fn above(shape: &Shape, placed: &Transform, rod: f64) -> Option<(f64, f64)> {
     let mut span: Option<(f64, f64)> = None;
     for (points, triangles) in printed(shape, placed) {
         for triangle in triangles {
@@ -101,105 +163,364 @@ fn above(shape: &Shape, placed: &Transform, rod: f64) -> Option<(i64, i64)> {
             }
         }
     }
-    span.map(|(lo, hi)| (scaled(lo), scaled(hi)))
+    span
+}
+
+/// Whether `key` is on.
+fn on(settings: &Settings, key: &str) -> bool {
+    settings.flag(key).ok().flatten() == Some(true)
+}
+
+/// Whether the head goes back down to a prime tower that is lower than what
+/// is printed in `filaments` filaments (Print.cpp
+/// `wipe_tower_sparse_layers_skipped`).
+fn goes_back_down(settings: &Settings, filaments: usize) -> bool {
+    on(settings, "enable_prime_tower")
+        && on(settings, "wipe_tower_no_sparse_layers")
+        && filaments > 1
 }
 
 impl Model {
+    /// Whether anything about plate `plate` (its number) with the project's
+    /// `settings` asks for a look at where its copies stand: most plates are
+    /// printed layer by layer on a bed without areas to keep clear.
+    pub fn needs_room(&self, plate: u32, settings: &Settings) -> bool {
+        let Some(own) = self.plates().iter().find(|own| own.id() == plate) else {
+            return false;
+        };
+        let sequence = own.settings().print_sequence;
+        sequence.as_deref().or(settings.text("print_sequence")) == Some("by object")
+            || crate::bed_marks(settings).is_ok_and(|marks| !marks.excluded.is_empty())
+            || goes_back_down(settings, 2)
+                && self.filaments_printed(Some(plate), settings).len() > 1
+    }
+
+    /// The objects on plate `plate` (its number) that stand in another's
+    /// outline, each named once, for a plate printed layer by layer
+    /// (Print.cpp `layered_print_cleareance_valid`): their paths may cross.
+    /// It is only a warning, as one may well stand in the hollow of another;
+    /// the finished paths are looked through for it.
+    pub fn crowded(&self, bed: &Bed, plate: u32) -> Result<Vec<&str>, Failure> {
+        let Some(at) = self.plates().iter().position(|own| own.id() == plate) else {
+            return Ok(Vec::new());
+        };
+        let origin = bed.origin(at, self.plates().len());
+        let mut before: Vec<(Polygon, [i64; 4])> = Vec::new();
+        let mut names = Vec::new();
+        for one in self.standing_on(bed, origin, &[]) {
+            let hull = sequential::hull_of(
+                (one.mesh.vertices.iter()).map(|v| (f64::from(v[0]), f64::from(v[1]))),
+            );
+            let (low_y, high_y) = (hull.points.iter()).fold((i64::MAX, i64::MIN), |(lo, hi), p| {
+                (lo.min(p.y), hi.max(p.y))
+            });
+            let (low_x, high_x) = (hull.points.iter()).fold((i64::MAX, i64::MIN), |(lo, hi), p| {
+                (lo.min(p.x), hi.max(p.x))
+            });
+            let reach = [low_x, low_y, high_x, high_y];
+            let region = |contour: &Polygon| edge_geom::ExPolygon {
+                contour: contour.clone(),
+                holes: Vec::new(),
+            };
+            for (other, b) in &before {
+                let apart =
+                    reach[0] >= b[2] || b[0] >= reach[2] || reach[1] >= b[3] || b[1] >= reach[3];
+                if !apart
+                    && !edge_clip::intersection(&[region(other)], &[region(&hull)])?.is_empty()
+                {
+                    if !names.contains(&one.name) {
+                        names.push(one.name);
+                    }
+                    break;
+                }
+            }
+            before.push((hull, reach));
+        }
+        Ok(names)
+    }
+
+    /// What the room on plate `plate` (its number) goes by, with the
+    /// project's `settings`. An error for a plate that holds nothing, or
+    /// that cannot be sliced for another reason.
+    pub fn room(&self, plate: u32, settings: &Settings) -> Result<Room, Failure> {
+        let on_bed = Overrides {
+            settings: settings.clone(),
+            ..Overrides::default()
+        };
+        let mut loaded = self.place_for(Some(plate), &Chosen::default(), &on_bed)?;
+        loaded.settings = Some(settings.clone());
+        let as_set = Overrides {
+            as_set: true,
+            ..Overrides::default()
+        };
+        let job = crate::prepare(loaded, &Chosen::default(), &as_set)?;
+        let (loaded, settings) = (&job.loaded, &job.settings);
+        let (layer_height, first_layer_height) = (job.layer_height.0, job.first_layer_height.0);
+        let on_plate = || {
+            let mut used: Vec<usize> =
+                (printing(settings, &loaded.own, &loaded.bodies, &loaded.painted).iter())
+                    .flat_map(|one| one.filaments.iter().copied())
+                    .collect();
+            used.sort_unstable();
+            used.dedup();
+            crate::nozzle_process::OnPlate {
+                used,
+                walls: wall_filaments(settings, &loaded.own, &loaded.bodies, &loaded.painted),
+            }
+        };
+        let used = on_plate().used;
+        let count = loaded.labels.len();
+        let mut beside = settings.clone();
+        crate::layering::settle_support_heights(&mut beside, used.len(), count)?;
+        let lift = |own: Option<&crate::OwnObject>| {
+            crate::layering::lift_of(&beside, &on_plate, own, layer_height, first_layer_height)
+        };
+        let mut room = Room {
+            settings: settings.clone(),
+            first_layer_height,
+            lifts: BTreeMap::new(),
+            raft: lift(None)?,
+            wishes: BTreeMap::new(),
+            towers: None,
+            across: (crate::shrinkage::stretch(settings, || used.clone())?.0)
+                .map_or(1.0, |stretch| stretch.across),
+            used,
+        };
+        let towers = crate::object_towers::requested(settings, room.used.len())?
+            && crate::object_towers::hindered(settings)?.is_none();
+        if towers {
+            room.towers = Some(crate::object_towers::settings_for(
+                settings,
+                loaded.plate,
+                &room.used,
+            )?);
+        }
+        for (at, label) in loaded.labels.iter().enumerate() {
+            if room.lifts.contains_key(&label.object) {
+                continue;
+            }
+            let own = loaded.own.iter().find(|own| own.object == at);
+            room.lifts.insert(label.object, lift(own)?);
+            if towers {
+                let wish = tower_wish(
+                    settings,
+                    &loaded.own,
+                    &loaded.bodies,
+                    &loaded.painted,
+                    at,
+                    layer_height,
+                );
+                room.wishes.insert(label.object, wish);
+            }
+        }
+        Ok(room)
+    }
+
     /// The room the head needs on plate `plate` (its place among the
-    /// plates) with the project's `settings`; none on one printed layer by
-    /// layer, unless the head goes back down to its prime tower at every
-    /// change of filament ("No sparse layers"). `moved` are copies that
-    /// stand elsewhere in the scene while they are dragged.
+    /// plates), and why it would be refused. `moved` are copies that stand
+    /// elsewhere in the scene while they are dragged.
     pub fn clearances(
         &self,
         bed: &Bed,
         plate: usize,
-        settings: &Settings,
+        room: &Room,
         moved: &[(u64, Transform)],
-    ) -> Result<Option<Clearances>, Failure> {
-        let Some(own) = self.plates().get(plate) else {
-            return Ok(None);
-        };
+    ) -> Result<Clearances, Failure> {
+        let settings = &room.settings;
         let limits = Heights::of(settings)?;
+        let by_object = sequential::by_object(settings);
         let mut found = Clearances {
             rod: limits.rod,
             lid: limits.lid,
-            by_object: true,
+            by_object,
+            back_down: !by_object && goes_back_down(settings, room.used.len()),
             copies: Vec::new(),
+            rings: Vec::new(),
+            refused: Vec::new(),
         };
-        let sequence = own.settings().print_sequence;
-        if sequence.as_deref().or(settings.text("print_sequence")) != Some("by object") {
-            let on = |key: &str| settings.flag(key).ok().flatten() == Some(true);
-            let back_down = on("enable_prime_tower")
-                && on("wipe_tower_no_sparse_layers")
-                && self.filaments_printed(Some(own.id()), settings).len() > 1;
-            found.by_object = false;
-            return Ok(back_down.then_some(found));
-        }
         let origin = bed.origin(plate, self.plates().len());
+        let standing = self.standing_on(bed, origin, moved);
+        let copies: Vec<Copy<'_>> = (standing.iter())
+            .map(|one| Copy {
+                name: one.name,
+                mesh: &one.mesh,
+                lift: room.lifts.get(&one.object).copied().unwrap_or(room.raft),
+                grown: (1.0, one.middle),
+            })
+            .collect();
+        // Larger about its middle where its plastic shrinks.
+        let printed = |copy: &Copy<'_>| -> Polygon {
+            let at = |v: &[f32; 3], c: usize| {
+                copy.grown.1[c] + (f64::from(v[c]) - copy.grown.1[c]) * room.across
+            };
+            sequential::hull_of((copy.mesh.vertices.iter()).map(|v| (at(v, 0), at(v, 1))))
+        };
+        let on_scene = |outline: &Polygon| -> Vec<[f64; 2]> {
+            (outline.points.iter())
+                .map(|p| [unscaled(p.x) + origin.0, unscaled(p.y) + origin.1])
+                .collect()
+        };
+        if !by_object {
+            // The first one alone, as when sliced.
+            for copy in &copies {
+                if crate::excluded::meets(settings, printed(copy))? {
+                    found.refused = vec![InTheWay::Excluded(copy.name.to_owned())];
+                    break;
+                }
+            }
+            if found.back_down {
+                self.beside_the_tower(bed, plate, room, &copies, &mut found, &on_scene)?;
+                for (kept, one) in found.copies.iter_mut().zip(&standing) {
+                    kept.copy = one.copy;
+                }
+            }
+            return Ok(found);
+        }
+        let towers = match &room.towers {
+            Some(tower) if copies.len() > 1 => {
+                let wishes: Vec<Wish> = (standing.iter())
+                    .map(|one| room.wishes.get(&one.object).cloned().unwrap_or_default())
+                    .collect();
+                crate::object_towers::plan(
+                    settings,
+                    tower,
+                    &copies,
+                    &wishes,
+                    room.first_layer_height,
+                )?
+            }
+            _ => Plan::default(),
+        }
+        .outlines(copies.len());
+        let units: Vec<Unit> = (copies.iter().zip(&standing).zip(&towers))
+            .map(|((copy, one), tower)| {
+                let tower = tower.as_ref();
+                // The whole shape is only looked through where it is so high.
+                let above = (copy.top() > limits.rod || copy.lift > 0.0)
+                    .then(|| above(one.shape, &one.placed, limits.rod - copy.lift))
+                    .flatten();
+                Unit {
+                    name: copy.name.to_owned(),
+                    outline: sequential::unit(printed(copy), tower),
+                    placed: sequential::unit(copy.placed(), tower),
+                    top: copy.top(),
+                    above: sequential::beside(above, tower),
+                }
+            })
+            .collect();
+        let judged = sequential::judge(units, settings)?;
+        found.refused = judged.refused;
+        if let Some(why) = sequential::smooth_timelapse(settings) {
+            found.refused = vec![InTheWay::Setting(why)];
+        } else if found.refused.is_empty()
+            && let Some(why) = sequential::shield_in_the_way(settings, copies.len())?
+        {
+            found.refused.push(InTheWay::Setting(why));
+        }
+        for (at, one) in standing.iter().enumerate() {
+            let info = &judged.infos[at];
+            found.copies.push(Clearance {
+                copy: one.copy,
+                outline: (info.grown.first())
+                    .map(|region| on_scene(&region.contour))
+                    .unwrap_or_default(),
+                top: info.height,
+                allowed: judged.allowed[at],
+                meets: judged.meets[at],
+            });
+        }
+        Ok(found)
+    }
+
+    /// The copies to be printed that touch the bed of the plate at `origin`,
+    /// in the project's order.
+    fn standing_on(
+        &self,
+        bed: &Bed,
+        origin: (f64, f64),
+        moved: &[(u64, Transform)],
+    ) -> Vec<Standing<'_>> {
+        let back = Transform::translation([-origin.0, -origin.1, 0.0]);
         let mut standing = Vec::new();
-        for object in self.objects() {
+        for (index, object) in self.objects().iter().enumerate() {
             for copy in object.copies().iter().filter(|copy| copy.printable()) {
                 let to = (moved.iter())
                     .find(|(id, _)| *id == copy.id())
                     .map(|(_, to)| *to)
                     .or_else(|| self.in_scene(Some(bed), copy.id()).map(|(to, _)| to));
                 let Some(to) = to else { continue };
-                let points = corners(object.shape(), &to);
-                let spans = |axis: usize| {
+                let placed = to.then(&back);
+                let points = corners(object.shape(), &placed);
+                let span = |axis: usize| {
                     (points.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), at| {
                         (lo.min(at[axis]), hi.max(at[axis]))
                     })
                 };
-                let on = |axis: usize, from: f64| {
-                    let (lo, hi) = spans(axis);
-                    lo < bed.max[axis] + from && hi > bed.min[axis] + from
-                };
-                if on(0, origin.0) && on(1, origin.1) {
-                    let top = spans(2).1;
-                    standing.push((copy.id(), object.shape(), to, points, top));
+                let (x, y) = (span(0), span(1));
+                let on =
+                    |(lo, hi): (f64, f64), axis: usize| lo < bed.max[axis] && hi > bed.min[axis];
+                if on(x, 0) && on(y, 1) {
+                    standing.push(Standing {
+                        copy: copy.id(),
+                        object: index,
+                        name: object.name(),
+                        mesh: Mesh {
+                            vertices: (points.iter()).map(|at| at.map(|v| v as f32)).collect(),
+                            triangles: Vec::new(),
+                        },
+                        middle: [(x.0 + x.1) / 2.0, (y.0 + y.1) / 2.0],
+                        shape: object.shape(),
+                        placed,
+                    });
                 }
             }
         }
-        let tops = standing.iter().map(|(.., top)| *top);
-        let (distance, _) = sequential::distance_of(tops, settings)?;
-        let mut infos = Vec::with_capacity(standing.len());
-        for (_, shape, to, points, top) in &standing {
-            let outline = sequential::hull_of(points.iter().map(|at| (at[0], at[1])));
-            let grown = sequential::grown(outline, distance)?;
-            let (min_y, max_y) = sequential::deep(&grown);
-            let above_rod = (*top > limits.rod)
-                .then(|| above(shape, to, limits.rod))
-                .flatten();
-            infos.push(Info {
-                grown,
-                min_y,
-                max_y,
-                height: *top,
-                above_rod,
-            });
-        }
-        let (_, allowed) = sequential::settle(&infos, &limits);
-        for (at, (copy, .., top)) in standing.iter().enumerate() {
-            let outline = (infos[at].grown.first())
-                .map(|region| &region.contour.points[..])
-                .unwrap_or_default();
-            found.copies.push(Clearance {
-                copy: *copy,
-                outline: (outline.iter())
-                    .map(|p| [unscaled(p.x), unscaled(p.y)])
-                    .collect(),
-                top: *top,
-                allowed: allowed[at],
-            });
-        }
-        Ok(Some(found))
+        standing
+    }
+
+    /// The room beside the plate's prime tower that leaves out layers: the
+    /// tower at the size it is planned at.
+    fn beside_the_tower(
+        &self,
+        bed: &Bed,
+        plate: usize,
+        room: &Room,
+        copies: &[Copy<'_>],
+        found: &mut Clearances,
+        on_scene: &dyn Fn(&Polygon) -> Vec<[f64; 2]>,
+    ) -> Result<(), Failure> {
+        let settings = &room.settings;
+        let height = copies.iter().map(Copy::tall).fold(0.0, f64::max);
+        let ground =
+            crate::model::arrange::tower_ground_of(settings, bed, plate, &room.used, height)?;
+        let Some(ground) = ground else { return Ok(()) };
+        let objects: Vec<edge_tower::Object> = (copies.iter())
+            .map(|copy| edge_tower::Object {
+                hull: copy.placed(),
+                top: copy.top(),
+            })
+            .collect();
+        let clearance = edge_tower::Clearance::from_settings(settings)?;
+        let Some(around) = edge_tower::around(&clearance, &ground, &objects)? else {
+            return Ok(());
+        };
+        found.rings = around.rings.iter().map(on_scene).collect();
+        found.copies = (around.objects.iter().zip(&objects))
+            .map(|(beside, object)| Clearance {
+                copy: 0,
+                outline: on_scene(&beside.outline),
+                top: object.top,
+                allowed: beside.allowed,
+                meets: false,
+            })
+            .collect();
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use edge_mesh::{Mesh, primitives};
+    use edge_mesh::primitives;
 
     use super::*;
 
@@ -251,11 +572,14 @@ mod tests {
         .unwrap()
     }
 
+    fn looked(model: &Model, settings: &Settings, moved: &[(u64, Transform)]) -> Clearances {
+        let room = model.room(model.plates()[0].id(), settings).unwrap();
+        model.clearances(&BED, 0, &room, moved).unwrap()
+    }
+
     fn room(height: f32, at: &[[f64; 2]]) -> Vec<Clearance> {
         let (model, moved) = blocks(height, at);
-        let settings = u1(r#""print_sequence": "by object""#);
-        let found = model.clearances(&BED, 0, &settings, &moved).unwrap();
-        found.unwrap().copies
+        looked(&model, &u1(r#""print_sequence": "by object""#), &moved).copies
     }
 
     #[test]
@@ -279,8 +603,24 @@ mod tests {
     fn a_plate_printed_layer_by_layer_has_no_room_to_show() {
         let (model, moved) = blocks(40.0, &[[50.0, 130.0]]);
         let settings = u1(r#""print_sequence": "by layer""#);
-        let found = model.clearances(&BED, 0, &settings, &moved).unwrap();
-        assert_eq!(found, None);
+        assert!(!model.needs_room(model.plates()[0].id(), &settings));
+        let found = looked(&model, &settings, &moved);
+        assert_eq!((found.copies, found.refused), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn objects_in_one_another_are_named_once() {
+        let names = |at: &[[f64; 2]]| {
+            let (mut model, moved) = blocks(10.0, at);
+            model.set_transforms(Some(&BED), &moved).unwrap();
+            let plate = model.plates()[0].id();
+            model.crowded(&BED, plate).unwrap().len()
+        };
+        assert_eq!(names(&[[50.0, 50.0], [80.0, 50.0]]), 0);
+        // Side by side they only touch.
+        assert_eq!(names(&[[50.0, 50.0], [65.0, 50.0]]), 0);
+        assert_eq!(names(&[[50.0, 50.0], [60.0, 50.0]]), 1);
+        assert_eq!(names(&[[50.0, 50.0], [60.0, 50.0], [70.0, 50.0]]), 1);
     }
 
     #[test]
@@ -291,8 +631,8 @@ mod tests {
             moved[0].1.then(&Transform::translation([0.0, 0.0, -15.0])),
         )];
         let settings = u1(r#""print_sequence": "by object""#);
-        let found = model.clearances(&BED, 0, &settings, &sunk).unwrap();
-        assert!((found.unwrap().copies[0].top - 25.0).abs() < 1e-6);
+        let found = looked(&model, &settings, &sunk);
+        assert!((found.copies[0].top - 25.0).abs() < 1e-6);
     }
 
     #[test]

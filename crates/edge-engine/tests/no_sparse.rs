@@ -377,6 +377,44 @@ fn a_tower_beside_the_print_is_refused_and_one_clear_of_it_is_not() {
     );
 }
 
+/// Prepare shows the same before the plate is sliced: rings round the tower,
+/// and which objects are in the head's way beside it.
+#[test]
+fn a_tower_beside_the_print_is_told_of_before_slicing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = bands(dir.path());
+    let bed = edge_engine::Bed {
+        min: [0.0, 0.0],
+        max: [270.0, 270.0],
+    };
+    // A plate to stand on.
+    let copy = model.objects()[0].copies()[0].id();
+    let (at, _) = model.in_scene(Some(&bed), copy).unwrap();
+    model.set_transforms(Some(&bed), &[(copy, at)]).unwrap();
+    let plate = model.plates()[0].id();
+    let (mut clear, mut close) = (0, 0);
+    for x in ["15", "60", "85", "160", "200", "235"] {
+        let set = format!(
+            r#"{{"wipe_tower_no_sparse_layers": "1", "wipe_tower_x": ["{x}"], "wipe_tower_y": ["126"]}}"#
+        );
+        let overrides = Overrides {
+            settings: Settings::from_json(&set).unwrap(),
+            ..Overrides::default()
+        };
+        let settings = edge_engine::settled(&u1(), &overrides, None).unwrap();
+        assert!(model.needs_room(plate, &settings));
+        let room = model.room(plate, &settings).unwrap();
+        let found = model.clearances(&bed, 0, &room, &[]).unwrap();
+        assert!(found.back_down && !found.rings.is_empty() && found.copies.len() == 1);
+        let refused = slice(&model, &set).is_err_and(|said| said == edge_tower::CLEARANCE_ERROR);
+        assert_eq!(found.tower_in_the_way(), refused, "{x}");
+        *(if refused { &mut close } else { &mut clear }) += 1;
+    }
+    assert!(clear > 0 && close > 0, "{clear} {close}");
+    let all = edge_engine::settled(&u1(), &Overrides::default(), None).unwrap();
+    assert!(!model.needs_room(plate, &all));
+}
+
 #[test]
 fn layers_without_a_change_are_laid_as_one_at_the_print_s_height() {
     let dir = tempfile::tempdir().unwrap();

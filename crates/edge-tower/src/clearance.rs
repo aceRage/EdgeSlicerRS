@@ -378,6 +378,77 @@ pub fn purge_drop_clears(
     Ok(true)
 }
 
+/// The room round one object beside such a tower.
+#[derive(Clone, Debug)]
+pub struct Beside {
+    /// Its outline grown by half of what it has to clear the tower by.
+    pub outline: Polygon,
+    /// How high it may stand there, in mm.
+    pub allowed: f64,
+}
+
+/// What the head needs clear round a tower that is laid lower than the print
+/// (GLCanvas3D.cpp `update_compacted_wipe_tower_clearance`).
+#[derive(Clone, Debug)]
+pub struct Around {
+    /// Round the tower: where the nozzle goes, and where the head's body does
+    /// if an object stands high enough for it to matter.
+    pub rings: Vec<Polygon>,
+    /// Of each object given, in their order.
+    pub objects: Vec<Beside>,
+}
+
+/// The room round a tower that takes `ground`, its brim included, by the
+/// rule [`estimate_clears`] refuses by; none on a plate printed object by
+/// object, which has no such tower. An outline and a ring that meet are too
+/// close.
+pub fn around(
+    clearance: &Clearance,
+    ground: &Polygon,
+    objects: &[Object],
+) -> Result<Option<Around>, ClipError> {
+    if !clearance.by_layer || ground.points.len() < 3 {
+        return Ok(None);
+    }
+    let first = |regions: Vec<ExPolygon>| regions.into_iter().next().map(|region| region.contour);
+    let ground = edge_clip::offset(
+        &[ExPolygon {
+            contour: ground.clone(),
+            holes: Vec::new(),
+        }],
+        scaled(clearance.padding + clearance.scrape),
+        Join::MITER,
+    )?;
+    let Some(ground) = first(ground) else {
+        return Ok(None);
+    };
+    let zone = Zone::new(clearance, &ground)?;
+    let mut by_body = false;
+    let mut kept = Vec::with_capacity(objects.len());
+    for object in objects {
+        let short = object.top <= clearance.nozzle_height + EPSILON;
+        by_body |= !short;
+        let reach = if short {
+            NOZZLE_CONE
+        } else {
+            clearance.body_radius
+        };
+        kept.push(Beside {
+            outline: first(grown(&object.hull, half(reach))?)
+                .unwrap_or_else(|| object.hull.clone()),
+            allowed: zone.allowed(clearance, &object.hull, object.top)?,
+        });
+    }
+    let rings = (zone.nozzle.iter())
+        .chain(zone.body.iter().filter(|_| by_body))
+        .map(|region| region.contour.clone())
+        .collect();
+    Ok(Some(Around {
+        rings,
+        objects: kept,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use edge_geom::Point2;
