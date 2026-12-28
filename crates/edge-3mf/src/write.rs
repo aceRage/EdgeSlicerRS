@@ -39,7 +39,8 @@ use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 use crate::{
     Error, Extras, Object, Part, PartKind, Plate, Project,
     inside::InsidePreset,
-    kept::{self, Carry, Entry, Kept, Left, ObjectKept, Picture},
+    print_history::PRINT_HISTORY,
+    kept::{self, DUAL_NOZZLE_CONFIRM, Carry, Entry, Kept, Left, ObjectKept, Picture},
     sliced::{self, SlicedFile, SlicedPlate},
 };
 
@@ -1835,6 +1836,15 @@ fn plate_settings(
     match &plate.kept {
         Some(own) => {
             let mut entries = own.entries.clone();
+            // What was done with the plate, and the printer it was
+            // confirmed for by its serial number, are the project's to
+            // keep: a sliced file is handed on.
+            if sliced.is_some() {
+                entries.retain(|entry| {
+                    !(entry.key())
+                        .is_some_and(|key| [PRINT_HISTORY, DUAL_NOZZLE_CONFIRM].contains(&key))
+                });
+            }
             // One filament map entry for each filament, as the reference
             // writes it.
             if let Some(Entry::Meta { value, .. }) = entries

@@ -12,9 +12,9 @@
 //! `set_first_layer_print_sequence`, `set_other_layers_print_sequence`,
 //! `lock`), `PartPlateList::move_plate_to_index`, `duplicate_plate`.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-use edge_3mf::PlateKept;
+use edge_3mf::{PRINT_HISTORY, PlateKept, PrintHistory};
 
 use super::{Bed, Model, ModelCopy, ModelObject, ModelPlate, fresh, refused};
 use crate::{Failure, load};
@@ -120,6 +120,14 @@ impl ModelPlate {
             .kept
             .get_or_insert_with(|| Arc::new(PlateKept::fresh(id, &first)));
         Arc::make_mut(kept)
+    }
+
+    /// What its file says it has been through.
+    fn read_history(&self) -> PrintHistory {
+        (self.kept.as_deref())
+            .and_then(|kept| kept.value(PRINT_HISTORY))
+            .map(PrintHistory::read)
+            .unwrap_or_default()
     }
 
     fn set(&mut self, key: &str, value: Option<&str>) {
@@ -340,5 +348,81 @@ impl Model {
             self.objects.push(new);
         }
         Ok((id, made))
+    }
+
+    /// The key ([`ModelPlate::key`]) of a plate; for none, or a model
+    /// without plates, that of the plate it would be given.
+    pub fn plate_key(&self, plate: Option<u32>) -> Option<u64> {
+        if self.plates.is_empty() {
+            return Some(self.loose_key);
+        }
+        let plate = plate.or_else(|| self.plates.first().map(|plate| plate.id))?;
+        (self.plates.iter().find(|own| own.id == plate)).map(|own| own.key)
+    }
+
+    /// What its file says each plate has been through, by the plate's key;
+    /// a plate nothing is said of is left out.
+    pub fn print_histories(&self) -> BTreeMap<u64, PrintHistory> {
+        (self.plates.iter())
+            .map(|plate| (plate.key, plate.read_history()))
+            .filter(|(_, history)| !history.is_empty())
+            .collect()
+    }
+
+    /// Says what each plate has been through, by its key, for when it is
+    /// saved: a plate that is not in it, nothing.
+    pub fn set_print_histories(&mut self, histories: BTreeMap<u64, PrintHistory>) {
+        self.histories = Some(Arc::new(histories));
+    }
+
+    /// Puts what was said of the plates where the file keeps it. What the
+    /// file has for one of the same stays as it is written there.
+    pub(crate) fn write_histories(&mut self) {
+        let Some(histories) = self.histories.take() else {
+            return;
+        };
+        for plate in &mut self.plates {
+            let now = histories.get(&plate.key).cloned().unwrap_or_default();
+            if plate.read_history() != now {
+                let text = now.text();
+                plate.set(PRINT_HISTORY, Some(text.as_str()).filter(|text| !text.is_empty()));
+            }
+        }
+    }
+
+    /// What a plate would be sliced from, in short
+    /// ([`edge_3mf::fingerprint`]): for telling whether it is still what
+    /// was sent. Empty for an empty plate or one that is not there. `bed`
+    /// is where a bare model would be put.
+    pub fn plate_fingerprint(&self, bed: Option<&Bed>, plate: Option<u32>) -> String {
+        let settled;
+        let model = if self.bare || self.plates.is_empty() {
+            let mut model = self.clone();
+            model.settle(bed);
+            settled = model;
+            &settled
+        } else {
+            self
+        };
+        let key = model.plate_key(plate);
+        let Some(plate) = model.plates.iter().find(|own| Some(own.key) == key) else {
+            return String::new();
+        };
+        let copies: Vec<(edge_3mf::Object, edge_mesh::Transform)> = (plate.order.iter())
+            .filter_map(|copy| model.find(*copy))
+            .map(|(object, copy)| {
+                let object = &model.objects[object];
+                let bare = edge_3mf::Object {
+                    id: 0,
+                    name: None,
+                    filament: object.filament,
+                    parts: object.shape.parts.clone(),
+                    instances: Vec::new(),
+                    kept: object.kept.clone(),
+                };
+                (bare, object.copies[copy].local)
+            })
+            .collect();
+        edge_3mf::fingerprint(copies.iter().map(|(object, local)| (object, *local)))
     }
 }

@@ -146,6 +146,7 @@ pub use clearances::{Clearance, Clearances};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::plate_gcodes;
+pub use edge_3mf::{PRINT_HISTORY, PrintAction, PrintEntry, PrintHistory};
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, EmbossBend, InsidePreset,

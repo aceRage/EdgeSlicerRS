@@ -673,12 +673,19 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
     let make = || {
         Box::new(OctoPrint::new(&connection("octoprint", &printer.address(), ""), quick()).unwrap())
     };
+    // Told of what went there alone, and whether it was started.
+    let (heard, hears) = std::sync::mpsc::channel();
+    let told = |name: &'static str| -> queue::OnSent {
+        let heard = heard.clone();
+        Box::new(move |started| heard.send((name, started)).unwrap())
+    };
     let first = queue.add(
         make(),
         "http://127.0.0.1/",
         "P",
         None,
         upload("one.gcode", mock::gcode(1000), false),
+        told("one"),
     );
     let second = queue.add(
         make(),
@@ -686,6 +693,7 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
         "P",
         None,
         upload("two.gcode", mock::gcode(1000), false),
+        told("two"),
     );
     queue.cancel(second).unwrap();
     let listing = loop {

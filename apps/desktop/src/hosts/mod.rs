@@ -211,6 +211,8 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// What it is doing after the file is sent ("Starting the print").
     pub stage: Mutex<String>,
+    /// The file is on the printer, whatever becomes of the start.
+    pub arrived: AtomicBool,
 }
 
 impl Progress {

@@ -18,6 +18,9 @@ use std::sync::Arc;
 use edge_config::Settings;
 use serde_json::{Value, json};
 
+use edge_engine::PrintAction;
+
+use super::print_history::{Way, way_to};
 use super::{Session, lock, needed};
 use crate::api::i18n::tr;
 use crate::hosts::{
@@ -195,7 +198,7 @@ fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
 }
 
 impl Session {
-    pub(super) fn print_host_json(&self, name: &str, args: &Value) -> Result<Value, String> {
+    pub(super) fn print_host_json(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "print_host" => self.print_host(args),
             "print_host_set" => self.print_host_set(args),
@@ -711,7 +714,7 @@ impl Session {
     /// "Upload" (`start` false) or "Upload and Print": the plate's G-code,
     /// the very bytes "Export G-code file" writes, put in the queue under
     /// `name`. `{ id, queue, notes }`.
-    fn print_send(&self, args: &Value) -> Result<Value, String> {
+    fn print_send(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
         let name = needed(args, "name")?.trim().to_owned();
         if name.is_empty() {
             return Err("The file name is empty.".into());
@@ -794,7 +797,28 @@ impl Session {
                 time_lapse: flag("time_lapse"),
             },
         };
-        let id = (self.hosts.queue).add(host, &shown, &chosen.name, chosen.id(), upload);
+        let way = Way {
+            action: PrintAction::UploadedOnly,
+            connection: match inbox {
+                Some(_) => "multiace",
+                None => way_to(&connection.host_type, &connection.printer_model),
+            },
+            printer: match inbox {
+                // Not at which address, as the reference has it.
+                Some(_) => "multiACE".into(),
+                None => chosen.name.clone(),
+            },
+            file: upload.name.clone(),
+        };
+        let sending = self.sending(args, &[(plate, done.clone())], &way)?;
+        let session = Arc::downgrade(self);
+        let sent = Box::new(move |started: bool| {
+            if let Some(session) = session.upgrade() {
+                let became = started.then_some(PrintAction::SentAndStarted);
+                session.sent(sending, became);
+            }
+        });
+        let id = (self.hosts.queue).add(host, &shown, &chosen.name, chosen.id(), upload, sent);
         // It is sent whether or not it can be noted as the last used.
         let _ = self.used(&printer, &chosen);
         Ok(json!({ "id": id, "queue": self.hosts.queue.listing(), "notes": notes }))

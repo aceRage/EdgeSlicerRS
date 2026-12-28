@@ -198,7 +198,14 @@ pub fn failure_text(
 const STAGE_PERCENT: [i64; 7] = [20, 30, 70, 75, 97, 100, 100];
 
 /// Sends `plan`, telling `progress` as it goes, until it ends.
-pub fn run(client: &Client, plan: Plan, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>) {
+/// `sent` is called once, when the printer has taken the job.
+pub fn run(
+    client: &Client,
+    plan: Plan,
+    progress: &Arc<Mutex<Progress>>,
+    cancel: &Arc<AtomicBool>,
+    sent: impl FnOnce(),
+) {
     let set = |update: &dyn Fn(&mut Progress)| {
         let mut p = progress.lock().unwrap_or_else(|poison| poison.into_inner());
         update(&mut p);
@@ -385,13 +392,17 @@ pub fn run(client: &Client, plan: Plan, progress: &Arc<Mutex<Progress>>, cancel:
     let refused = client.remote(&plan.dev_id).machine.refusals != refusals_before;
     finish(&plan);
     match code {
-        0 => set(&|p| {
-            p.percent = 100;
-            p.done = true;
-            p.ok = true;
-            p.message = tr("Successfully sent. Will automatically jump to the device page in %ss")
-                .replace("%s", "3");
-        }),
+        0 => {
+            sent();
+            set(&|p| {
+                p.percent = 100;
+                p.done = true;
+                p.ok = true;
+                p.message =
+                    tr("Successfully sent. Will automatically jump to the device page in %ss")
+                        .replace("%s", "3");
+            });
+        }
         -18 => fail(tr("Task canceled."), String::new(), -18, false),
         // Every other failure of the LAN route is told by the diagnosis
         // (`use_diag`, PrintJob.cpp l.716), the printer not taking the
