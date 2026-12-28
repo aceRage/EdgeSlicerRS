@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 use super::{Done, Session, costs, filament_of, i18n, i18n::tr, lock, prefs};
 use crate::hosts::{
+    UNPARSABLE,
     kept::{split_login, with_login},
     spoolman::{Spool, Spoolman, Trouble, timeouts},
 };
@@ -157,6 +158,11 @@ impl Session {
     /// are there; one without forgets them.
     pub(super) fn keep_spoolman_address(&self, typed: &str) -> Result<String, String> {
         let (address, login) = split_login(typed);
+        // A password with a "/" in it is not told from the path: it is
+        // not kept where it can be read.
+        if address.contains('@') {
+            return Err(tr(UNPARSABLE));
+        }
         let had = {
             let state = lock(&self.state);
             split_login(&prefs::text(&state.store.data.prefs, ADDRESS))

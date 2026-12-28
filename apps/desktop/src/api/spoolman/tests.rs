@@ -237,6 +237,11 @@ fn a_password_in_the_address_is_kept_apart_and_never_shown() {
     set(&session, ADDRESS, &at);
     assert_eq!(sent(&session), None);
     assert_eq!(lock(&session.bambu.kept).host_secret(LOGIN), Ok(None));
+    // One that cannot be told from the address is not kept at all.
+    let odd = json!({ "key": ADDRESS, "value": format!("http://me:hu/sh@{at}") });
+    assert!(session.call("preference_set", &odd).is_err());
+    let settings = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+    assert!(!settings.contains("hu/sh"));
     // The mask alone brings nothing back.
     let values = set(&session, ADDRESS, &format!("{MASK}@{at}"));
     assert_eq!(values[ADDRESS], at);
