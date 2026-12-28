@@ -96,6 +96,9 @@ pub struct SliceInfo {
     /// The filaments in the order they are taken up, from 1; empty for a
     /// plate printed in one.
     pub sequence: Vec<u32>,
+    /// The nozzle of each of them, by [`SliceNozzle::id`]; empty where every
+    /// change is written as on nozzle 0.
+    pub nozzle_sequence: Vec<u32>,
 }
 
 /// One filament a plate prints with.
@@ -368,15 +371,16 @@ pub(crate) fn filament_sequence(plate_ids: &[u32], plates: &[SlicedPlate<'_>]) -
         .iter()
         .enumerate()
         .map(|(at, id)| {
-            let sequence = plates
-                .iter()
-                .find(|plate| plate.plate == *id)
-                .map(|plate| plate.info.sequence.as_slice())
+            let info = plates.iter().find(|plate| plate.plate == *id);
+            let (sequence, nozzles) = info
+                .map(|plate| (&plate.info.sequence[..], &plate.info.nozzle_sequence[..]))
                 .unwrap_or_default();
-            // No nozzle grouping here: each change is on nozzle 0, as the
-            // reference records it without a grouping result
-            // (GCode.cpp `record_filament_change`).
-            let nozzles = vec!["0"; sequence.len()].join(",");
+            // Without a nozzle grouping each change is on nozzle 0, as the
+            // reference records it (GCode.cpp `record_filament_change`).
+            let nozzles = match nozzles.len() == sequence.len() {
+                true => joined(nozzles, ","),
+                false => vec!["0"; sequence.len()].join(","),
+            };
             format!(
                 r#""plate_{}":{{"nozzle_sequence":[{nozzles}],"optimal_assignment":[],"sequence":[{}]}}"#,
                 at + 1,
