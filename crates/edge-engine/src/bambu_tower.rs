@@ -202,19 +202,19 @@ pub(crate) fn plan(
     let started = type1::Settings::from_settings(&own, plate)?;
     t1.first_layer_speed = started.first_layer_speed;
     t1.travel_speed = started.travel_speed;
+    // Each filament at the size of nozzle it prints with: a toolhead's own,
+    // or the rack size it is pinned to (`crate::rack`).
+    let sizes: Vec<f32> = (crate::nozzle_process::filament_sizes(settings)?)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|size| size as f32)
+        .collect();
     // The grouping's nozzles, over the project's `filament_map` (Print.cpp
     // sets the map from the grouping before the tower).
-    if let Some(map) = nozzles {
-        let extruders: Vec<usize> = (0..t1.filaments.len())
-            .map(|filament| map.extruder(filament))
-            .collect();
-        // Each filament at the size of nozzle it prints with, a rack
-        // size it is pinned to included (`crate::rack`).
-        let sizes: Vec<f32> = (crate::nozzle_process::filament_sizes(settings)?)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|size| size as f32)
-            .collect();
+    let extruders: Vec<usize> = (t1.filaments.iter().enumerate())
+        .map(|(filament, own)| nozzles.map_or(own.extruder, |map| map.extruder(filament)))
+        .collect();
+    if nozzles.is_some() || !sizes.is_empty() {
         t1.map_nozzles(&extruders, &sizes);
     }
     // Print.cpp `_make_wipe_tower` (Bambu Studio's `is_need_ramming`): a

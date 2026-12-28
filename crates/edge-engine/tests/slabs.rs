@@ -1139,11 +1139,16 @@ fn stacked(set: &str) -> Result<String, String> {
 
 /// The tower of a U1 stands on the raised first layer and then on every
 /// layer that prints, the larger nozzle's slabs up to where the finer one
-/// comes, as the reference lays it; Bambu's is not laid on a printer of four
-/// nozzles, which is said by name.
+/// comes, as the reference lays it, and Bambu's as well.
 #[test]
 fn a_tower_stands_on_a_first_layer_raised_for_the_larger_nozzle() {
-    let text = stacked("{}").unwrap();
+    for kind in ["type2", "type1"] {
+        let text = stacked(&format!(r#"{{"wipe_tower_type": "{kind}"}}"#)).unwrap();
+        stands_on_a_raised_first_layer(&text, kind);
+    }
+}
+
+fn stands_on_a_raised_first_layer(text: &str, kind: &str) {
     // Where the tower's lines lie and how high they are, by the tool.
     let mut at: Vec<(usize, f64, f64)> = Vec::new();
     let (mut tool, mut z, mut height, mut on) = (0, 0.0, 0.0, false);
@@ -1166,7 +1171,7 @@ fn a_tower_stands_on_a_first_layer_raised_for_the_larger_nozzle() {
             }
         }
     }
-    let expected = [
+    let mut expected = vec![
         (0, 0.4, 0.4),
         (0, 0.8, 0.4),
         (0, 1.2, 0.4),
@@ -1176,12 +1181,11 @@ fn a_tower_stands_on_a_first_layer_raised_for_the_larger_nozzle() {
         (0, 2.6, 0.2),
         (1, 2.6, 0.2),
     ];
-    assert_eq!(at, expected);
-    let said = stacked(r#"{"wipe_tower_type": "type1"}"#).unwrap_err();
-    assert!(
-        said.contains("Bambu's prime tower") && said.contains("4 nozzles"),
-        "{said}"
-    );
+    if kind == "type1" {
+        // The tool put away lays nothing there first.
+        expected.remove(6);
+    }
+    assert_eq!(at, expected, "{kind}");
 }
 
 /// The tower's speeds are those of the filament that prints first: with a
