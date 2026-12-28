@@ -1,6 +1,8 @@
-//! What a plate sliced for the Bambu Lab H2C (two extruders, the right one
-//! with a nozzle rack) says of the nozzle each filament prints from: asked
-//! of the slice, and in the sliced file (test_h2c_rack_group_id.cpp).
+//! What a plate sliced for a Bambu Lab printer whose filaments are grouped
+//! onto nozzles (the H2C, with two extruders and a nozzle rack; the H3C and
+//! P3C with a rack; the H2D and X2D with two extruders; the P2S and H2S with
+//! one nozzle of several kinds) says of the nozzle each filament prints from:
+//! asked of the slice, and in the sliced file (test_h2c_rack_group_id.cpp).
 
 use std::path::{Path, PathBuf};
 
@@ -20,10 +22,11 @@ fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, 
     let vendor = Vendor::open(&profiles(), "BBL").unwrap();
     let preset = |kind, name: &str| (name.to_owned(), vendor.resolve(kind, name).unwrap());
     let filament = preset(Kind::Filament, &format!("Bambu PLA Basic @BBL {printer}"));
+    let model = printer.replace("X1C", "X1 Carbon");
     let chosen = Chosen {
         machine: Some(preset(
             Kind::Machine,
-            &format!("Bambu Lab {printer} 0.4 nozzle"),
+            &format!("Bambu Lab {model} 0.4 nozzle"),
         )),
         process: Some(preset(
             Kind::Process,
@@ -118,35 +121,137 @@ fn an_h2c_names_the_racks_own_nozzle() {
     assert_eq!(info.nozzle_sequence, on);
 }
 
-/// One filament on the right: the file names it and its nozzle; a printer
-/// without a rack answers nothing here and its file is as it was.
+/// What the sliced file has of the nozzles: each filament's number, nozzle,
+/// size and kind; the `<nozzle>` lines; the filaments' extruders.
+type Named = (
+    Vec<(u32, u32, f64, String)>,
+    Vec<(u32, u32, f64, String)>,
+    Vec<u32>,
+);
+
+fn file(sliced: &edge_engine::Sliced, gcode: &[u8]) -> (Named, Vec<u32>, Vec<u32>) {
+    let plate = sliced_plate(
+        &PlateSlice {
+            plate: 1,
+            sliced,
+            gcode,
+            seconds: 1.0,
+            first_layer_seconds: 1.0,
+            printer_model_id: None,
+        },
+        &[],
+    );
+    let info = plate.info;
+    let filaments = (info.filaments.into_iter())
+        .map(|f| (f.id, f.group_id, f.nozzle_diameter, f.volume_type))
+        .collect();
+    let nozzles = (info.nozzles.into_iter())
+        .map(|n| (n.id, n.extruder_id, n.diameter, n.volume_type))
+        .collect();
+    (
+        (filaments, nozzles, info.filament_maps),
+        info.sequence,
+        info.nozzle_sequence,
+    )
+}
+
+fn four(number: u32, at: u32, kind: &str) -> (u32, u32, f64, String) {
+    (number, at, 0.4, kind.to_owned())
+}
+
+/// One filament on the right: the file names it and its nozzle, with a rack
+/// or without; on an X1C, which has one nozzle of one kind, no nozzle, and
+/// the filament alone, for not being the project's first.
 #[test]
-fn one_filament_has_an_order_on_a_rack_only() {
+fn one_filament_has_an_order_where_nozzles_are_grouped() {
     let manual = r#"{ "filament_map_mode": "Manual", "filament_map": ["2", "2"] }"#;
-    for (printer, racked) in [("H2C", true), ("H2D", false)] {
+    for printer in ["H2C", "H2D"] {
         let (sliced, gcode) = sliced(printer, 2, manual);
-        let plate = sliced_plate(
-            &PlateSlice {
-                plate: 1,
-                sliced: &sliced,
-                gcode: &gcode,
-                seconds: 1.0,
-                first_layer_seconds: 1.0,
-                printer_model_id: None,
-            },
-            &[],
-        );
         assert_eq!(filament_order(&gcode), [2], "{printer}");
-        let printed = sliced.printed_nozzles();
-        if racked {
-            assert_eq!(printed, [nozzle(1, 1, 1, 1, 0.4)]);
-            assert_eq!(plate.info.sequence, [2]);
-            assert_eq!(plate.info.nozzle_sequence, [1]);
-            assert_eq!(plate.info.nozzles.len(), 1);
-        } else {
-            assert_eq!(printed, []);
-            assert!(plate.info.sequence.is_empty() && plate.info.nozzle_sequence.is_empty());
-        }
-        assert_eq!(plate.info.filaments[0].group_id, 1);
+        assert_eq!(sliced.printed_nozzles(), [nozzle(1, 1, 1, 1, 0.4)]);
+        let named = (
+            vec![four(2, 1, "Standard")],
+            vec![four(1, 2, "Standard")],
+            vec![2, 2],
+        );
+        assert_eq!(file(&sliced, &gcode), (named, vec![2], vec![1]));
     }
+}
+
+/// A nozzle of each kind on an H2D and an X2D, as the reference's file has
+/// them.
+#[test]
+fn two_extruders_name_their_nozzles_and_kinds() {
+    for printer in ["H2D", "X2D"] {
+        let (sliced, gcode) = sliced(
+            printer,
+            1,
+            r#"{ "filament_map_mode": "Manual", "filament_map": ["1", "2"],
+                 "nozzle_volume_type": ["High Flow", "Standard"] }"#,
+        );
+        let ((filaments, nozzles, maps), order, on) = file(&sliced, &gcode);
+        assert_eq!(filaments, [four(1, 0, "High Flow"), four(2, 1, "Standard")]);
+        assert_eq!(nozzles, [four(0, 1, "High Flow"), four(1, 2, "Standard")]);
+        assert_eq!(maps, [1, 2]);
+        assert!(order.contains(&2), "{order:?}");
+        let expected: Vec<u32> = order.iter().map(|filament| filament - 1).collect();
+        assert_eq!(on, expected, "{printer}");
+    }
+}
+
+/// On an automatic map the file has the extruders the slice settled on, as
+/// its G-code has, and not the project's.
+#[test]
+fn an_automatic_map_is_the_slices_own() {
+    let (sliced, gcode) = sliced("H2D", 1, "{}");
+    let ((filaments, _, maps), ..) = file(&sliced, &gcode);
+    let text = String::from_utf8(gcode).unwrap();
+    let told = (text.lines())
+        .find_map(|line| line.strip_prefix("; filament_map = "))
+        .unwrap();
+    let maps: Vec<String> = maps.iter().map(u32::to_string).collect();
+    assert_eq!(maps.join(","), told);
+    assert_ne!(told, "1,1");
+    for (id, group, ..) in filaments {
+        assert_eq!(maps[id as usize - 1], (group + 1).to_string());
+    }
+}
+
+/// The places of an H3C's and a P3C's rack, on their one extruder: the
+/// fifth, a High Flow nozzle, and the second.
+#[test]
+fn a_rack_on_one_extruder_names_its_places() {
+    for printer in ["H3C", "P3C"] {
+        let (sliced, gcode) = sliced(
+            printer,
+            1,
+            r#"{ "filament_map_mode": "Manual", "filament_map": ["1", "1"],
+                 "extruder_rack_nozzle_override": ["0.4,0.4,0.4,0.4,0.4:high_flow,0.4:high_flow"],
+                 "filament_rack_nozzle_slot": ["5", "2"] }"#,
+        );
+        let ((filaments, nozzles, maps), order, on) = file(&sliced, &gcode);
+        assert_eq!(filaments, [four(1, 4, "High Flow"), four(2, 1, "Standard")]);
+        assert_eq!(nozzles, [four(1, 1, "Standard"), four(4, 1, "High Flow")]);
+        assert_eq!(maps, [1, 1]);
+        let expected: Vec<u32> = (order.iter())
+            .map(|filament| if *filament == 1 { 4 } else { 1 })
+            .collect();
+        assert_eq!(on, expected, "{printer}");
+        assert!(order.windows(2).all(|two| two[0] != two[1]), "{order:?}");
+    }
+}
+
+/// A P2S has one nozzle, which its file names by its kind; an X1C's file
+/// lists none, but its filaments have the kind set.
+#[test]
+fn one_nozzle_is_named_by_its_kind() {
+    let high = r#"{ "nozzle_volume_type": ["High Flow"] }"#;
+    let (p2s, gcode) = sliced("P2S", 2, high);
+    let filaments = vec![four(2, 0, "High Flow")];
+    let named = (filaments.clone(), vec![four(0, 1, "High Flow")], vec![1, 1]);
+    assert_eq!(file(&p2s, &gcode), (named, vec![2], vec![0]));
+    let (x1c, gcode) = sliced("X1C", 2, high);
+    assert_eq!(x1c.printed_nozzles(), []);
+    let named = (filaments, Vec::new(), vec![1, 1]);
+    assert_eq!(file(&x1c, &gcode), (named, vec![2], Vec::new()));
 }
