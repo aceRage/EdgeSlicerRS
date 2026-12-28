@@ -42,6 +42,7 @@ mod masses;
 mod matching;
 mod max_flow;
 mod measure;
+mod memory;
 mod menu;
 mod mesh;
 mod mixed;
@@ -68,8 +69,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use edge_config::Settings;
@@ -102,6 +104,8 @@ pub struct Session {
     scene: scene::Cache,
     /// The slices that can be set against each other.
     compared: Mutex<compare::Store>,
+    /// How little memory is asked about while slicing, in bytes.
+    memory_floor: AtomicU64,
     /// What the head's room on a plate goes by, for the drags on it.
     rooms: Mutex<clearances::Rooms>,
     /// What the objects weigh, as it was last summed.
@@ -424,6 +428,8 @@ struct Footprint {
 struct Work {
     progress: Mutex<Progress>,
     cancel: AtomicBool,
+    /// Whether it waits for an answer, as memory ran low.
+    memory: memory::Guard,
 }
 
 #[derive(Clone, Default)]
@@ -455,7 +461,11 @@ impl Watcher for Watch<'_> {
     }
 
     fn cancelled(&self) -> bool {
-        self.0.cancel.load(Ordering::Relaxed)
+        let called_off = || self.0.cancel.load(Ordering::Relaxed);
+        while self.0.memory.waits() && !called_off() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        called_off()
     }
 }
 
@@ -904,6 +914,10 @@ impl Project {
             "revision": self.history.revision(),
             "changed": self.changed,
             "slicing": self.slicing(),
+            // Asked or told while it is sliced, as memory runs low.
+            "memory": (self.work.as_ref().filter(|_| self.slicing()))
+                .map_or(Value::Null, |work| work.memory.said()),
+            "run": self.run,
             "plates_with_objects": sliceable.len(),
             "plates_sliced": sliceable
                 .iter()
@@ -1373,6 +1387,7 @@ impl Session {
             traced: std::env::var_os("EDGE_DESKTOP_TRACE").is_some(),
             scene: scene::Cache::default(),
             compared: Mutex::default(),
+            memory_floor: AtomicU64::new(memory::floor()),
             rooms: Mutex::default(),
             masses: Mutex::default(),
             touching: Mutex::default(),
@@ -1726,6 +1741,7 @@ impl Session {
                 }
                 Ok(Value::Null)
             }
+            "memory_continue" => self.memory_continue(args),
             "status" => {
                 let state = lock(&self.state);
                 Ok(status_of(&state.projects[state.target(args)?]))
@@ -2734,6 +2750,7 @@ impl Session {
         let (work, run, prices) = {
             let mut state = lock(&self.state);
             let prices = prefs::on(&state.store.data.prefs, prefs::PRICES);
+            let asks = prefs::on(&state.store.data.prefs, prefs::LOW_MEMORY);
             let at = state
                 .index_of(id)
                 .ok_or_else(|| format!("there is no project {id}"))?;
@@ -2759,7 +2776,13 @@ impl Session {
                     error: None,
                 }),
                 cancel: AtomicBool::new(false),
+                memory: memory::Guard::default(),
             });
+            memory::watch(
+                work.clone(),
+                self.memory_floor.load(Ordering::Relaxed),
+                asks,
+            );
             for plate in &plates {
                 project.results.remove(&slot(*plate));
                 project.failures.remove(&slot(*plate));
@@ -3250,6 +3273,76 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// The project's entry in the strip once `is` holds of it.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn entry(session: &Arc<Session>, project: u64, is: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..12_000 {
+            let listing = ask(session, "projects", Value::Null);
+            let entries = listing["projects"].as_array().unwrap();
+            let one = entries.iter().find(|one| one["id"] == project).unwrap();
+            if is(one) {
+                return one.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("it never came");
+    }
+
+    /// Memory runs low while a plate is sliced (Plater.cpp `reslice`): the
+    /// slice waits for an answer, once, and goes on or stops by it.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_slice_that_runs_out_of_memory_waits_for_an_answer() {
+        let session = Arc::new(Session::new(None));
+        let project = open(&session, THREE_PLATES);
+        choose_presets(&session, project, 4);
+        session.memory_floor.store(u64::MAX, Ordering::Relaxed);
+        let of = json!({ "project": project });
+        let asked = |one: &Value| one["memory"]["title"] == "Memory Usage Warning";
+        ask(&session, "slice", of.clone());
+        let one = entry(&session, project, asked);
+        assert_eq!(one["memory"]["ok"], "Yes, Continue");
+        // It waits.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let at = ask(&session, "status", of.clone());
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let waits = ask(&session, "status", of.clone());
+        assert_eq!(
+            (&waits["state"], &waits["step"]),
+            (&json!("slicing"), &at["step"])
+        );
+        // "No, Stop".
+        ask(&session, "cancel", of.clone());
+        assert_eq!(wait(&session, project)["state"], "cancelled");
+        assert_eq!(entry(&session, project, |_| true)["memory"], Value::Null);
+
+        // "Yes, Continue": to the end, and not asked again of that slice. An
+        // answer to the one before does nothing.
+        ask(&session, "slice", of.clone());
+        let one = entry(&session, project, asked);
+        let run = one["run"].as_u64().unwrap();
+        let answer = |run: u64| json!({ "project": project, "run": run, "quiet": true });
+        ask(&session, "memory_continue", answer(run - 1));
+        assert!(asked(&entry(&session, project, |_| true)));
+        ask(&session, "memory_continue", answer(run));
+        assert_eq!(entry(&session, project, |_| true)["memory"], Value::Null);
+        assert_eq!(wait(&session, project)["state"], "done");
+
+        // With "Don't ask again" it is only said, and the slice goes on.
+        let values = ask(&session, "preferences", Value::Null)["values"].clone();
+        assert_eq!(values["warn_low_memory_slicing"], "false");
+        ask(&session, "slice", of.clone());
+        let one = entry(&session, project, |one| !one["memory"].is_null());
+        assert!(one["memory"]["notice"].is_string(), "{one}");
+        assert_eq!(wait(&session, project)["state"], "done");
+
+        // With enough left nothing is said.
+        session.memory_floor.store(1, Ordering::Relaxed);
+        ask(&session, "slice", of);
+        assert_eq!(wait(&session, project)["state"], "done");
+        assert_eq!(entry(&session, project, |_| true)["memory"], Value::Null);
     }
 
     /// The printer's usual process and filament, chosen for a project as

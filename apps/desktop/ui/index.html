@@ -681,6 +681,20 @@
   </form>
 </dialog>
 
+<!-- The computer runs out of memory while slicing: go on or stop. Stop is
+     the default. -->
+<dialog id="memory">
+  <form method="dialog">
+    <h2 id="memory-title"></h2>
+    <p id="memory-text"></p>
+    <label class="tick"><input type="checkbox" id="memory-quiet"><span id="memory-again"></span></label>
+    <div class="row end">
+      <button type="submit" value="ok" id="memory-ok"></button>
+      <button type="submit" value="cancel" class="primary" id="memory-cancel" autofocus></button>
+    </div>
+  </form>
+</dialog>
+
 <!-- "Sync Filament Information": the project's filaments from a U1's toolheads (SyncFilamentColorDialog.cpp). -->
 <dialog id="filament-sync-dialog">
   <form method="dialog">

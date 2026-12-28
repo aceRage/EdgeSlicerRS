@@ -141,6 +141,7 @@ impl Session {
         let work = Arc::new(Work {
             progress: Mutex::new(Progress::default()),
             cancel: AtomicBool::new(false),
+            memory: super::super::memory::Guard::default(),
         });
         {
             let mut auto = lock(&self.paint.auto);

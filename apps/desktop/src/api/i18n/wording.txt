@@ -33,6 +33,7 @@ Back to the sidebar [Esc]
 Browse ...
 Change…
 A Flexi joint needs a flat cut: its two halves are parted by a flat gap of its own.
+When the PC is nearly out of free memory during slicing, pause and ask whether to continue. Turn this off to keep slicing without asking (a notice is still shown). The trade-off: if the PC really runs out of memory, the slicer may freeze or crash and unsaved work can be lost.
 Left nozzle only area
 Right nozzle only area
 Collapse all groups

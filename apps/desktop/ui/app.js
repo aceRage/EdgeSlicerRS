@@ -195,6 +195,35 @@ async function confirmBox(title, text, ok, cancel, options = null, first = 0) {
   return yes && picked ? Number(picked.value) : null;
 }
 
+// A slice that ran the computer out of memory waits for an answer, or goes
+// on and says so (memory.rs); each slice once, whichever project it is of.
+let memorySaid = '';
+async function memoryLow(projects) {
+  const one = projects.find((project) => project.memory);
+  const box = $('memory');
+  if (!one) {
+    // It ended or was called off while the question stood.
+    if (box.open) box.close('gone');
+    return;
+  }
+  const slice = `${one.id}:${one.run}`;
+  if (memorySaid === slice) return;
+  memorySaid = slice;
+  const said = one.memory;
+  if (said.notice) { say(said.notice, true); return; }
+  $('memory-title').textContent = said.title;
+  $('memory-text').textContent = said.text;
+  $('memory-again').textContent = said.again;
+  $('memory-ok').textContent = said.ok;
+  $('memory-cancel').textContent = said.cancel;
+  $('memory-quiet').checked = false;
+  const goesOn = await modal(box);
+  if (box.returnValue === 'gone') return;
+  const of = { project: one.id };
+  if (goesOn) await call('memory_continue', { ...of, run: one.run, quiet: $('memory-quiet').checked });
+  else await call('cancel', of);
+}
+
 // Asked before a plate whose paths cross is printed or written to a file:
 // the session says which objects, where, and the words (crossing.rs).
 function crossingBox(crossing) {
@@ -2950,6 +2979,7 @@ async function tick() {
     const seen = changes;
     const listing = await call('projects');
     busy = listing.projects.some((project) => project.slicing);
+    memoryLow(listing.projects).catch((error) => say(error.message, true));
     if (seen !== changes) {
       schedule(150);
       return;

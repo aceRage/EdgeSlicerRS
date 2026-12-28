@@ -275,6 +275,7 @@ impl Session {
         let work = Arc::new(Work {
             progress: Mutex::new(Progress::default()),
             cancel: AtomicBool::new(false),
+            memory: super::memory::Guard::default(),
         });
         {
             let mut baking = lock(&self.baking);
