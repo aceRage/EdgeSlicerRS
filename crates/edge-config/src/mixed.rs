@@ -7,6 +7,7 @@
 //! What a layer is printed in is worked out here ([`Mixed::at`]); filaments
 //! count from 1 and layers from 0 throughout, as in the reference.
 
+mod bias;
 mod colour;
 mod curve;
 mod matching;
@@ -15,6 +16,7 @@ mod row;
 mod share;
 mod split;
 
+pub use bias::most as most_bias;
 pub use colour::blended;
 pub use curve::{Curve, Stop};
 pub use matching::{Match, Matcher, colour_distance, lab};

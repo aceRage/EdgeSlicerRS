@@ -74,6 +74,11 @@ dialog.rack-dialog .card-row > .lb { flex: 0 0 116px; }
 .nozzle-tile:hover { border-color: var(--text-3); }
 /* A size of the project's own, not the preset's. */
 .nozzle-tile.own b { color: var(--accent); }
+/* A place of a rack without a nozzle. */
+.nozzle-tile.empty { border-style: dashed; background: none; }
+.nozzle-tile.empty b { color: var(--text-3); }
+#nozzle-settings { margin-left: auto; padding: 0 7px 0 0; border: 0; background: none; color: var(--accent); font-size: var(--size-label); cursor: pointer; }
+#nozzle-settings:hover { text-decoration: underline; }
 /* The filaments that print from it. */
 .nozzle-tile .dots { display: flex; justify-content: flex-end; gap: 3px; overflow: hidden; padding: 1px; }
 .nozzle-tile .dots span { flex: none; width: 5px; height: 5px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line-2); }

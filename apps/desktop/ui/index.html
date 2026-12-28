@@ -121,6 +121,7 @@
               <div id="nozzles" hidden>
                 <div class="card-row nozzle-row">
                   <h3 id="nozzle-title">Nozzle</h3>
+                  <button type="button" id="nozzle-settings" class="quiet" aria-haspopup="dialog" hidden>Settings</button>
                   <div id="nozzle-tiles" hidden></div>
                 </div>
                 <div class="card-row">
@@ -131,7 +132,6 @@
                   <label for="nozzle-flow">Flow</label>
                   <select id="nozzle-flow"></select>
                 </div>
-                <div id="nozzle-racks" hidden></div>
               </div>
             </div>
           </div>
@@ -1026,6 +1026,14 @@
       <option value="shared">Ratio (one pass per filament)</option>
     </select></label>
     <label class="tick" id="mix-order-row" title="Off: the filament that ended a layer starts the next one, which saves a tool change per layer. On: every layer prints in ascending filament order, so the top colour never changes. Exposed top surfaces always use this order."><input type="checkbox" id="mix-order"><span>Bambu Studio order (higher filament on top)</span></label>
+    <div id="mix-limit-part">
+      <label class="tick" title="Store a per-color Local-Z cadence cap. It applies when Local-Z dithering mode is enabled in print settings."><input type="checkbox" id="mix-limited"><span>Limit Local-Z</span></label>
+      <label class="mix-row" title="Maximum number of Local-Z sublayers this color may use before its cadence repeats."><span>Max sublayers</span><input type="number" id="mix-limit" min="2" max="999" step="1"></label>
+    </div>
+    <div id="mix-bias-part">
+      <label class="tick"><input type="checkbox" id="mix-bias-on"><span>Enable mixed filament bias</span></label>
+      <label class="mix-row" id="mix-bias-row"><span>Bias</span><span class="mix-bias"><span class="swatch" id="mix-bias-of"></span><input type="number" id="mix-bias" step="0.001"><span class="quiet">mm</span></span><output id="mix-bias-text"></output></label>
+    </div>
     <p class="quiet" id="mix-info"></p>
     <div class="dialog-foot">
       <div class="grow"><p class="error" id="mix-error" hidden></p></div>
@@ -1123,6 +1131,7 @@
   <form method="dialog">
     <h2 id="about-title"></h2>
     <p data-no-t>EdgeSlicerRS: a slicer for EdgeSlicer, written anew in Rust. It follows the C++ EdgeSlicer it is built beside, 2.4.9.15.</p>
+    <p data-no-t id="about-build" hidden></p>
     <p data-no-t class="quiet">Licence: AGPL-3.0.</p>
     <div class="row end"><button type="submit" value="ok" class="primary">OK</button></div>
   </form>

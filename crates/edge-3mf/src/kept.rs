@@ -22,6 +22,7 @@ use edge_mesh::airbrush::Field;
 
 use crate::height_pattern::HeightPattern;
 use crate::model_settings::ByComponent;
+use crate::print_history::PRINT_HISTORY;
 use crate::{
     Error, Object,
     xml::{attributes, malformed},
@@ -1480,6 +1481,9 @@ impl PlateKept {
     }
 }
 
+/// Which printer a plate's nozzles were confirmed for.
+pub(crate) const DUAL_NOZZLE_CONFIRM: &str = "edgeslicer_dual_nozzle_confirm";
+
 /// The order the reference writes a plate's own metadata in, after its
 /// number and name (bbs_3mf.cpp `_add_model_config_file_to_archive`).
 const PLATE_ORDER: [&str; 11] = [
@@ -1492,8 +1496,8 @@ const PLATE_ORDER: [&str; 11] = [
     "spiral_mode",
     "filament_map_mode",
     "filament_maps",
-    "dual_nozzle_confirm",
-    "print_history",
+    DUAL_NOZZLE_CONFIRM,
+    PRINT_HISTORY,
 ];
 
 /// What kind of entry of the package a file is, for writing it back.
