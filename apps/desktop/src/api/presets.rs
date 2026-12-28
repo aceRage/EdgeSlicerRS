@@ -1816,13 +1816,20 @@ impl Session {
                 }
             }
         }
-        let keys: Vec<&str> = args
+        let mut keys: Vec<&str> = args
             .get("keys")
             .and_then(Value::as_array)
             .ok_or("keys were not given")?
             .iter()
             .filter_map(Value::as_str)
             .collect();
+        // The number of extruders before what is theirs, and before it
+        // whether all filaments go through one, which locks it.
+        keys.sort_by_key(|key| match *key {
+            extruder_count::ONE_NOZZLE => 0,
+            extruder_count::COUNT => 1,
+            _ => 2,
+        });
         let mut set = 0;
         for key in keys {
             let Some(value) = values.get(key) else {

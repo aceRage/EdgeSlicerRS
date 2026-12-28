@@ -27,7 +27,7 @@ use super::{Asked, Book, address, values_in};
 /// What the pages call it.
 pub(in crate::api) const COUNT: &str = "extruders_count";
 /// All filaments through one nozzle.
-pub(super) const ONE_NOZZLE: &str = "single_extruder_multi_material";
+pub(in crate::api) const ONE_NOZZLE: &str = "single_extruder_multi_material";
 const SIZE: &str = "nozzle_diameter";
 /// What a step of the history calls it.
 const STEP: &str = "Extruders count";

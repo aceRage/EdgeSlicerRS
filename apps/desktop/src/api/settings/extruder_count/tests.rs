@@ -360,3 +360,29 @@ fn a_project_is_saved_with_flushing_for_the_filaments_it_has() {
     assert_eq!(list(&saved, "flush_volumes_vector").len(), 4);
     assert_eq!(list(&saved, "nozzle_diameter").len(), 2);
 }
+
+#[test]
+fn compare_presets_hands_the_extruders_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = on(dir.path(), "Custom", GENERIC);
+    let own = ask(&session, "project", json!({}))["choices"]["machine"].clone();
+    set(&session, ONE_NOZZLE, json!(false));
+    set(&session, COUNT, json!(3));
+    set(&session, "retraction_length#2", json!(1.9));
+    let args = json!({ "kind": "printer", "name": "My three" });
+    ask(&session, "preset_save", args);
+    ask(
+        &session,
+        "printer_select",
+        json!({ "vendor": "Custom", "model": GENERIC, "machine": own }),
+    );
+    assert_eq!(over(&session), json!({}));
+    // In the order they are listed: the number is above what unlocks it.
+    let keys = ["retraction_length#2", COUNT, ONE_NOZZLE];
+    let args = json!({ "kind": "printer", "from": "My three", "to": own, "keys": keys });
+    assert_eq!(ask(&session, "preset_transfer", args)["transferred"], 3);
+    let now = settled(&session);
+    assert_eq!(list(&now, "nozzle_diameter").len(), 3);
+    assert_eq!(list(&now, "retraction_length")[2], "1.9");
+    assert_eq!(over(&session)[COUNT], "3");
+}
