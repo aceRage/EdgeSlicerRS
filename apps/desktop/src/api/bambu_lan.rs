@@ -2001,5 +2001,9 @@ mod tests;
 mod rack_tests;
 
 #[cfg(test)]
+#[path = "arrangement_tests.rs"]
+mod arrangement_tests;
+
+#[cfg(test)]
 #[path = "ams_sync_tests.rs"]
 mod ams_sync_tests;

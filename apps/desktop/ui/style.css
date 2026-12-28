@@ -1493,6 +1493,23 @@ dialog.match-dialog { width: min(560px, calc(100vw - 32px)); max-width: none; }
 .sync-map td { padding: 5px var(--space-2); border-bottom: 1px solid var(--line-1); }
 .sync-chip { display: inline-flex; align-items: center; gap: var(--space-2); }
 
+/* "Filament arrangement..." (`arrangement.js`): a column for each nozzle, a chip for each filament. */
+#arrange-dialog { width: min(780px, 94vw); max-width: none; }
+.arrange-sides { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--space-2); align-items: stretch; }
+.arrange-side { display: flex; flex-direction: column; gap: var(--space-2); min-height: 132px; padding: var(--space-3); background: var(--surface-well); border: 1px solid var(--line-1); border-radius: var(--radius-l); }
+.arrange-side.over { border-color: var(--accent); background: var(--accent-soft); }
+.arrange-side h3 { margin: 0; display: flex; justify-content: space-between; color: var(--text-3); font-size: var(--size-caps); letter-spacing: 0.06em; text-transform: uppercase; }
+.arrange-side .none { margin: auto; color: var(--text-3); font-size: var(--size-small); }
+.arrange-chip { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; padding: var(--space-2); background: var(--surface-raised); border: 1px solid var(--line-2); border-radius: var(--radius-m); cursor: grab; }
+.arrange-chip.wrong { border-color: var(--danger); }
+.arrange-chip.held { opacity: 0.4; }
+.arrange-chip > .swatch { display: grid; place-items: center; width: 22px; height: 22px; font-size: var(--size-small); font-weight: 650; }
+.arrange-swap { align-self: center; }
+#arrange-dialog .said { display: flex; flex-direction: column; gap: var(--space-1); }
+#arrange-dialog .spring { flex: 1; }
+#arrange-dialog .said:empty { display: none; }
+#arrange-dialog .synced::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: var(--space-2); border-radius: 50%; background: var(--ok); }
+
 /* Where a filament is used, asked before it is deleted (`filaments.js`). */
 #filament-gone h2 { display: flex; align-items: center; gap: var(--space-2); }
 #filament-gone h2 .swatch { display: grid; place-items: center; width: 20px; height: 20px; font-size: var(--size-small); font-weight: 650; }
