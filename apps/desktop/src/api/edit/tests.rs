@@ -3442,6 +3442,54 @@ fn an_object_beside_a_round_bed_holds_its_plate_back() {
     assert_eq!(to(115.0, 0.0), false);
 }
 
+/// Printed layer by layer, what stands on an area the printer keeps clear
+/// holds the plate back, one object in another's outline is only warned of,
+/// and a prime tower that leaves out layers is shown with its rings.
+#[test]
+fn what_is_in_the_way_layer_by_layer_is_said_before_slicing() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let block = [([0.0; 3], [20.0, 20.0, 60.0])];
+    let project = stl_project(&session, &boxes(&dir.path().join("block.stl"), &block));
+    let set = |kind: &str, key: &str, value: &str| {
+        let set = json!({ "project": project, "kind": kind, "key": key, "value": value });
+        ask(&session, "settings_set", set);
+    };
+    let first = ask(&session, "scene", json!({}))["placings"][0]["id"].clone();
+    let answer = edit(&session, json!({ "op": "clone", "copies": [first] }));
+    let second = answer["scene"]["placings"][1]["id"].clone();
+    let at = |x: f64, y: f64| [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., x, y, 0., 1.];
+    let held = |x: f64, y: f64| {
+        let copies = json!([
+            { "id": first, "matrix": at(100.0, 100.0) }, { "id": second, "matrix": at(x, y) },
+        ]);
+        edit(&session, json!({ "op": "transform", "copies": copies }));
+        ask(&session, "held", json!({ "project": project }))
+    };
+    let clear = held(150.0, 100.0);
+    assert_eq!(
+        (&clear["plates"], &clear["warned"]),
+        (&json!({}), &json!({}))
+    );
+    // Nothing is drawn round them where neither limit counts.
+    let room = ask(&session, "clearances", json!({}));
+    assert_eq!((&room["rod"], &room["rings"]), (&Value::Null, &json!([])));
+    let close = held(110.0, 100.0);
+    assert_eq!(close["plates"], json!({}));
+    assert_eq!(
+        close["warned"]["1"],
+        "block.stl is too close to others; there may be collisions when printing."
+    );
+    set("printer", "bed_exclude_area", "0x0,30x0,30x30,0x30");
+    assert_eq!(held(150.0, 100.0)["plates"], json!({}));
+    let kept_clear = held(10.0, 10.0);
+    assert_eq!(
+        kept_clear["plates"]["1"],
+        "block.stl is too close to exclusion area. There may be collisions when printing."
+    );
+    assert_eq!(kept_clear["standing"], json!([1]));
+}
+
 /// Printed object by object, Prepare shows the room each copy needs while
 /// one is dragged, and which stands too tall for the head to pass it
 /// (GLCanvas3D.cpp `update_sequential_clearance`).
@@ -3667,6 +3715,43 @@ fn an_objects_own_tower_is_shown_and_stays_where_it_is_dropped() {
     }
     let planned = towers();
     assert_eq!(planned.as_array().unwrap().len(), 2);
+    // The room round a copy takes in its tower, and the rails stand on.
+    let set = |key: &str, value: &str| {
+        let set = json!({ "project": project, "kind": "process", "key": key, "value": value });
+        ask(&session, "settings_set", set);
+    };
+    let room = || ask(&session, "clearances", json!({ "project": project }));
+    let wide = |room: &Value| {
+        let across: Vec<f64> = (room["copies"][0]["outline"].as_array().unwrap().iter())
+            .map(|at| at[0].as_f64().unwrap())
+            .collect();
+        across.iter().copied().fold(f64::MIN, f64::max)
+            - across.iter().copied().fold(f64::MAX, f64::min)
+    };
+    let with = room();
+    set("prime_tower_per_object", "0");
+    set("enable_prime_tower", "0");
+    let without = room();
+    assert!(wide(&with) > wide(&without) + 5.0, "{with} {without}");
+    assert!(with["rod"].as_f64().unwrap() > 0.0);
+    assert_eq!(
+        (&with["rod"], &with["lid"]),
+        (&without["rod"], &without["lid"])
+    );
+    // Layer by layer the head goes back down to a tower that leaves out
+    // layers: the same rails, and its rings.
+    set("print_sequence", "by layer");
+    set("enable_prime_tower", "1");
+    assert_eq!(room()["rod"], Value::Null);
+    set("wipe_tower_no_sparse_layers", "1");
+    let lower = room();
+    assert_eq!((&lower["rod"], &lower["lid"]), (&with["rod"], &with["lid"]));
+    assert_eq!(lower["by_object"], false);
+    assert!(!lower["rings"].as_array().unwrap().is_empty(), "{lower}");
+    set("wipe_tower_no_sparse_layers", "0");
+    set("print_sequence", "by object");
+    set("prime_tower_per_object", "1");
+    assert_eq!(towers(), planned);
     for (tower, (copy, middle)) in
         (planned.as_array().unwrap().iter()).zip([(&first, 50.0), (&second, 180.0)])
     {
