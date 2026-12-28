@@ -527,6 +527,21 @@ impl Writer<'_> {
         let code = line.split(';').next().unwrap_or("").trim();
         let command = code.split_whitespace().next().unwrap_or("");
         if !matches!(command, "G1" | "G2" | "G3") {
+            // The tower's writer marks its lines as Bambu Studio does; the
+            // files of other printers have the common marks, and none waits
+            // for its queue on Klipper (WipeTower.cpp `m_bbl_gcode_tags`,
+            // `flush_planner_queue`).
+            let mark = [
+                ("; FEATURE: ", ";TYPE:"),
+                ("; LINE_WIDTH: ", ";WIDTH:"),
+                ("; LAYER_HEIGHT: ", ";HEIGHT:"),
+            ]
+            .into_iter()
+            .filter(|_| !self.settings.bambu)
+            .find_map(|(bambus, common)| Some((common, line.strip_prefix(bambus)?)));
+            if self.settings.klipper && line == "G4 S0" {
+                return Ok(());
+            }
             if let Some(feature) = line.strip_prefix("; FEATURE: ") {
                 self.state.role =
                     (feature == "Prime tower").then_some(edge_extrusion::Role::PrimeTower);
@@ -537,7 +552,10 @@ impl Writer<'_> {
             } else if command == "G92" {
                 // E is relative throughout.
             }
-            writeln!(self.out, "{line}")?;
+            match mark {
+                Some((common, rest)) => writeln!(self.out, "{common}{rest}")?,
+                None => writeln!(self.out, "{line}")?,
+            }
             // The speed in force is not known until it is given.
             if line == PACE_START.trim_end() || line == PACE_END.trim_end() {
                 self.state.feedrate = -self.state.feedrate.abs();

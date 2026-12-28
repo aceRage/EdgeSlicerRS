@@ -171,6 +171,7 @@ mod tests {
             z: 0.2,
             height: 0.2,
             filament: 0,
+            given: None,
             ram: None,
             enter: &[],
             before: None,

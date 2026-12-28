@@ -1,5 +1,5 @@
-# The reference's defaults, as OrcaSlicer 2.4.9.14 (EdgeSlicer) writes them. Made by tools/make_defaults.py; do not edit.
-# producer: OrcaSlicer 2.4.9.14
+# The reference's defaults, as OrcaSlicer 2.4.9.15 (EdgeSlicer) writes them. Made by tools/make_defaults.py; do not edit.
+# producer: OrcaSlicer 2.4.9.15
 accel_to_decel_enable = 1
 accel_to_decel_factor = 50%
 activate_air_filtration = 0
@@ -95,6 +95,8 @@ consistent_layer_time = 0
 consistent_layer_time_auto_percentile = 90%
 consistent_layer_time_dip = 0
 consistent_layer_time_dip_min_wait = 30
+consistent_layer_time_infill_density_max = 0%
+consistent_layer_time_infill_lines_max = 1
 consistent_layer_time_max_slowdown = 100%
 consistent_layer_time_max_speedup = 50%
 consistent_layer_time_max_time_increase = 100%
@@ -499,10 +501,6 @@ min_bead_width = 85%
 min_even_wall_line_width = 0%
 min_feature_size = 25%
 min_layer_height = 0.07
-min_layer_time_pause = 0
-min_layer_time_pause_park = away
-min_layer_time_pause_park_x = 0
-min_layer_time_pause_park_y = 0
 min_length_factor = 0.5
 min_odd_wall_line_width = 0%
 min_resonance_avoidance_speed = 70

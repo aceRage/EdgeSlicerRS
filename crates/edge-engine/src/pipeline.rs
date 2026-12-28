@@ -362,6 +362,9 @@ pub struct Sliced {
     pub fills_by: Vec<Vec<Vec<ExtrusionPath>>>,
     /// Where on each layer a move to a fill line needs no retraction.
     pub shelter: Vec<Vec<ExPolygon>>,
+    /// What more sparse fill each layer was given for its time; empty where
+    /// none was asked for (`crate::short_layers`).
+    pub given: Vec<Option<edge_gcode::GivenFill>>,
     /// What the lines contoured in height are laid by, by filament in
     /// `used` and layer as the walls and fill are; empty without Z
     /// contouring. And whether a contoured move is slowed for its height.
@@ -1319,6 +1322,7 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let (is_project, trial, bake) = (job.is_project, job.trial, job.bake.take());
     let reads = job.settings.reads().cloned();
+    job.sharing = true;
     let shared = slice_once(job, watch)?;
     let map = match &shared.plate_facts.nozzles {
         Some(map) => map.extruders.clone(),
@@ -1358,6 +1362,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tools: put_on_tools,
         high_flow,
         trial,
+        sharing,
         again: _,
         bake,
     } = job;
@@ -2056,6 +2061,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .get(filament.checked_sub(1)?)
             .copied()
     })?;
+    let widths = settings.floats("nozzle_diameter")?.unwrap_or_default();
+    let insets = crate::mix_bias::Insets::of(&settings, &mixed, &mixed_used, |filament| {
+        let own = (nozzle_sizes.as_ref()).and_then(|sizes| sizes.get(filament - 1).copied());
+        own.or(widths.first().copied().flatten()).unwrap_or(0.4)
+    })?;
     let mixed_painted: Vec<usize> = (painted.iter().flat_map(|object| &object.facets))
         .map(|facet| usize::from(facet.filament))
         .filter(|filament| mixed_used.contains(filament))
@@ -2171,6 +2181,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         _ => BTreeSet::new(),
     };
+    // How many objects the plate has that are not copies of one another, and
+    // how often the one sliced next stands there: what more fill for short
+    // layers goes by (`crate::short_layers`).
+    let alike_on_plate = std::cell::Cell::new({
+        let mut first = first_alike.clone();
+        first.sort_unstable();
+        first.dedup();
+        (first.len().max(1), 1)
+    });
     #[allow(clippy::too_many_arguments)]
     let object_stage = |bodies: &[Body],
                         painted: &[edge_3mf::Painted],
@@ -2520,6 +2539,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             && (resized
                 || joins
                 || laid_over
+                || !insets.is_empty()
                 || !painted.is_empty()
                 || !fuzzy_painted.is_empty()
                 || elephant_layers > 0 && body_keys.iter().any(|key| *key != single))
@@ -2602,6 +2622,8 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let mut interfaces = asked.shells_apart || settings.flag("interface_shells")? == Some(true);
         // Each painted object's own outline, layer by layer.
         let mut painted_outlines: Vec<Vec<Vec<ExPolygon>>> = Vec::new();
+        // What of each is painted in a mix and is to be moved in, by layer.
+        let mut moved_patches: Vec<Vec<Vec<crate::mix_bias::Moved>>> = Vec::new();
         // And which those objects are: their size is not compensated.
         let mut as_cut: Vec<Option<usize>> = Vec::new();
         // And which regions what is painted lies over, by object.
@@ -2888,22 +2910,24 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     let refitted = !least.is_empty()
                         && edge_paint::refit(&outlines, &mut shares, least, same, &beside)
                             .map_err(|e| e.to_string())?;
+                    let mut moved = Vec::new();
                     if patch_by_patch {
-                        crate::mixed::give_over(
+                        moved = crate::mixed::give_over(
                             &mixed,
                             &together,
                             &thinner,
+                            &insets,
                             &mut shares,
                             &tops,
                             &thick,
                         )
                         .map_err(|e| e.to_string())?;
                     }
-                    Ok(((shares, refitted), own))
+                    Ok(((shares, refitted), (own, moved)))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             let (shares, outlines): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
-            painted_outlines = outlines;
+            (painted_outlines, moved_patches) = outlines.into_iter().unzip();
             as_cut.extend(painted.iter().map(|object| object.object));
             let (shares, refitted): (Vec<_>, Vec<_>) = shares.into_iter().unzip();
             shared_anew |= refitted.contains(&true);
@@ -2932,6 +2956,90 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     crate::owners::together(layer, own, base)
                 })?;
+        }
+
+        // The surface of a mix with a bias is moved in where the one of its
+        // filaments is laid (`crate::mix_bias`).
+        if !insets.is_empty() {
+            let (tops, thick): (Vec<f64>, Vec<f64>) = (0..planes.len())
+                .map(|index| (lift + heights.top_of(index), heights.height_of(index)))
+                .unzip();
+            let mut shown: BTreeSet<(usize, usize)> = BTreeSet::new();
+            for layer in &layers {
+                let one = [(single, layer.regions.clone())];
+                let own = match layer.by_filament.is_empty() {
+                    true => &one[..],
+                    false => &layer.by_filament[..],
+                };
+                for (key, _) in own.iter().filter(|(_, area)| !area.is_empty()) {
+                    if let Some(number) = insets.shown(&thinner, &mixed, regions, *key) {
+                        shown.insert((*key, number));
+                    }
+                }
+            }
+            let mut together = crate::mixed::Together::default();
+            for (key, number) in &shown {
+                let made_of: Vec<usize> = mixed.made_of(*number).into_iter().take(1).collect();
+                let laid =
+                    crate::nozzle_process::merging(settings, &on_plate, &made_of, layer_height)?;
+                if let Some(laying) = laid.as_ref().and_then(|own| own.first()) {
+                    together.add((*number, regions.home(*key)), laying, &tops, &thick);
+                }
+            }
+            let mut turns = crate::mixed::Turns::new(&mixed, &together, &tops, &thick);
+            let cut = crate::mixed::Cut {
+                planes: &planes,
+                heights: &thick,
+                parts: solid_parts(bodies),
+            };
+            for (key, number) in shown
+                .iter()
+                .filter(|(_, number)| mixed.is_gradient(*number))
+            {
+                // Over all the object has, as where its lines are given out.
+                let home = regions.home(*key);
+                let has = |layer: &edge_slice::LayerRegions| match layer.by_filament.is_empty() {
+                    true => !layer.regions.is_empty() && regions.home(single) == home,
+                    false => (layer.by_filament.iter())
+                        .any(|(key, area)| regions.home(*key) == home && !area.is_empty()),
+                };
+                let count = layers.iter().rposition(has).map_or(0, |last| last + 1);
+                turns.over(*number, home, count, &cut.runs(home, |layer| layer < count));
+            }
+            let by = |layer: usize, key: usize| {
+                let number = insets.shown(&thinner, &mixed, regions, key)?;
+                insets.by(number, turns.at_wall(number, regions.home(key), layer, 0))
+            };
+            let patches = |object: usize, layer: usize| {
+                (moved_patches.get(object))
+                    .and_then(|own: &Vec<Vec<crate::mix_bias::Moved>>| own.get(layer))
+                    .map_or(&[][..], Vec::as_slice)
+            };
+            let stayed = (layers.par_iter_mut().enumerate())
+                .map(|(index, layer)| {
+                    let Some(owners) = crowded else {
+                        let all: Vec<_> = (0..moved_patches.len())
+                            .flat_map(|object| patches(object, index).iter().cloned())
+                            .collect();
+                        return insets.move_in(layer, &all, |key| by(index, key), single);
+                    };
+                    let mut own = owners.split(layer, index)?;
+                    let mut stayed = 0;
+                    for (at, own) in own.iter_mut().enumerate() {
+                        let all: Vec<_> = (painted.iter().enumerate())
+                            .filter(|(_, object)| {
+                                let place = object.object.and_then(|place| owners.at(place));
+                                place.unwrap_or(0) == at
+                            })
+                            .flat_map(|(object, _)| patches(object, index).iter().cloned())
+                            .collect();
+                        stayed += insets.move_in(own, &all, |key| by(index, key), single)?;
+                    }
+                    crate::owners::together(layer, own, single)?;
+                    Ok(stayed)
+                })
+                .collect::<Result<Vec<usize>, edge_clip::ClipError>>()?;
+            paint_notes.extend(crate::mix_bias::stayed(stayed.into_iter().sum()));
         }
 
         // Where fuzzy skin is painted on, layer by layer: a band along the
@@ -5551,57 +5659,67 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         // them; what meets no other region's, its own; and in place of either
         // the region that has their walls, where its fill is alike. Laid by
         // the first of all, an object's fill would come before its walls.
+        //
+        // `more` is what the layer's sparse fill is laid with in place of its
+        // own lines and density (`crate::short_layers`).
         let count = layers.len();
-        let filled: Vec<Vec<ExtrusionPath>> = (0..bridged_by.len() * count)
-            .into_par_iter()
-            .map(|at| {
-                let (filament, index) = (at / count, at % count);
-                let own_height = heights.height_of(index);
-                let params =
-                    params_of(filament, index, own_height, false).map_err(|e| e.to_string())?;
-                // What this region lays of the surfaces of those it is laid
-                // alike with, each kind united, and what is inside all of
-                // their walls; none where another lays them.
-                type Shared = (Vec<edge_infill::Surface>, Vec<ExPolygon>);
-                let shared = |alike: &[usize],
-                              theirs: &[Cow<'_, [edge_infill::Surface]>]|
-                 -> Result<Option<Shared>, String> {
-                    let at = alike.iter().position(|slot| *slot == filament);
-                    let mine = crate::regions::fills_that_meet(
-                        &theirs.iter().map(|own| &**own).collect::<Vec<_>>(),
-                        // The region its walls are laid with, where that lays
-                        // fill alike.
-                        &(alike.iter().enumerate())
-                            .map(|(at, slot)| {
-                                let first = groups[*slot];
-                                let with = *walls_with.get(&(first, index)).unwrap_or(&first);
-                                let walls = alike.iter().position(|own| *own == with);
-                                walls.unwrap_or(at)
-                            })
-                            .collect::<Vec<_>>(),
-                        at.unwrap_or(0),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    if mine.iter().all(Vec::is_empty) {
-                        return Ok(None);
-                    }
-                    crate::regions::merge_surfaces(
-                        mine.iter().map(Vec::as_slice),
-                        (alike.iter().zip(&mine))
-                            .filter(|(_, surfaces)| !surfaces.is_empty())
-                            .map(|(slot, _)| walls_by[*slot][index].infill_no_overlap.as_slice()),
-                    )
-                    .map(Some)
-                    .map_err(|e| e.to_string())
-                };
-                // The sparse fill this layer lays for the layers under it
-                // too: laid as the layer's own is, turned by the group's
-                // count of layers (FillBase.cpp `_infill_direction`,
-                // `layer_id / thickness_layers`), each line as high as the
-                // layers together.
-                // Regions laid alike lay it as one too, those that lay it for
-                // as many layers.
-                let combined = |alike: &dyn Fn(edge_infill::SurfaceKind) -> Vec<usize>|
+        let lay_at = |at: usize,
+                      more: Option<crate::short_layers::Choice>|
+         -> Result<Vec<ExtrusionPath>, String> {
+            let (filament, index) = (at / count, at % count);
+            let own_height = heights.height_of(index);
+            let own_params = |slot: usize| -> Result<edge_infill::FillParams, String> {
+                let mut params =
+                    params_of(slot, index, own_height, false).map_err(|e| e.to_string())?;
+                if let Some(more) = more {
+                    more.put_in(&mut params, &stages[slot].infill);
+                }
+                Ok(params)
+            };
+            let params = own_params(filament)?;
+            // What this region lays of the surfaces of those it is laid
+            // alike with, each kind united, and what is inside all of
+            // their walls; none where another lays them.
+            type Shared = (Vec<edge_infill::Surface>, Vec<ExPolygon>);
+            let shared = |alike: &[usize],
+                          theirs: &[Cow<'_, [edge_infill::Surface]>]|
+             -> Result<Option<Shared>, String> {
+                let at = alike.iter().position(|slot| *slot == filament);
+                let mine = crate::regions::fills_that_meet(
+                    &theirs.iter().map(|own| &**own).collect::<Vec<_>>(),
+                    // The region its walls are laid with, where that lays
+                    // fill alike.
+                    &(alike.iter().enumerate())
+                        .map(|(at, slot)| {
+                            let first = groups[*slot];
+                            let with = *walls_with.get(&(first, index)).unwrap_or(&first);
+                            let walls = alike.iter().position(|own| *own == with);
+                            walls.unwrap_or(at)
+                        })
+                        .collect::<Vec<_>>(),
+                    at.unwrap_or(0),
+                )
+                .map_err(|e| e.to_string())?;
+                if mine.iter().all(Vec::is_empty) {
+                    return Ok(None);
+                }
+                crate::regions::merge_surfaces(
+                    mine.iter().map(Vec::as_slice),
+                    (alike.iter().zip(&mine))
+                        .filter(|(_, surfaces)| !surfaces.is_empty())
+                        .map(|(slot, _)| walls_by[*slot][index].infill_no_overlap.as_slice()),
+                )
+                .map(Some)
+                .map_err(|e| e.to_string())
+            };
+            // The sparse fill this layer lays for the layers under it
+            // too: laid as the layer's own is, turned by the group's
+            // count of layers (FillBase.cpp `_infill_direction`,
+            // `layer_id / thickness_layers`), each line as high as the
+            // layers together.
+            // Regions laid alike lay it as one too, those that lay it for
+            // as many layers.
+            let combined = |alike: &dyn Fn(edge_infill::SurfaceKind) -> Vec<usize>|
                  -> Result<Vec<ExtrusionPath>, String> {
                     if slabs.takes_part(filament) {
                         // As high as the slab's layers together, bridges
@@ -5733,155 +5851,265 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     }
                     Ok(paths)
                 };
-                // The regions that lay each kind of surface alike, kinds laid
-                // with the same regions together: by the kind, as a modifier
-                // that sets the sparse fill alone leaves the solid fill over
-                // it in one piece. Those with the same picture on their solid
-                // fill, whose walls are laid as one, have that filled as one
-                // whatever each is painted in.
-                type Kinds = Vec<edge_infill::SurfaceKind>;
-                let mut together: Vec<(Vec<usize>, Kinds)> = Vec::new();
-                if regions.any() {
-                    let settings_of = |slot: usize| {
-                        regions
-                            .own(keys[slot])
-                            .map_or(plate_settings, |region| &*region.settings)
+            // The regions that lay each kind of surface alike, kinds laid
+            // with the same regions together: by the kind, as a modifier
+            // that sets the sparse fill alone leaves the solid fill over
+            // it in one piece. Those with the same picture on their solid
+            // fill, whose walls are laid as one, have that filled as one
+            // whatever each is painted in.
+            type Kinds = Vec<edge_infill::SurfaceKind>;
+            let mut together: Vec<(Vec<usize>, Kinds)> = Vec::new();
+            if regions.any() {
+                let settings_of = |slot: usize| {
+                    regions
+                        .own(keys[slot])
+                        .map_or(plate_settings, |region| &*region.settings)
+                };
+                // Asked of the whole layer, so that all agree on who is
+                // laid with whom.
+                let mut kinds: Kinds = Vec::new();
+                for surface in bridged_by.iter().flat_map(|layers| &layers[index]) {
+                    if !kinds.contains(&surface.kind) {
+                        kinds.push(surface.kind);
+                    }
+                }
+                let landed = kinds.contains(&edge_infill::SurfaceKind::OverSupport);
+                // And what is laid for several layers.
+                for (slot, own) in combined_by.iter().enumerate() {
+                    let kind = match stages[slot].infill.combines_solid {
+                        Some(_) => edge_infill::SurfaceKind::InternalSolid,
+                        None => edge_infill::SurfaceKind::Sparse,
                     };
-                    // Asked of the whole layer, so that all agree on who is
-                    // laid with whom.
-                    let mut kinds: Kinds = Vec::new();
-                    for surface in bridged_by.iter().flat_map(|layers| &layers[index]) {
-                        if !kinds.contains(&surface.kind) {
-                            kinds.push(surface.kind);
-                        }
+                    if own[index].is_some() && !kinds.contains(&kind) {
+                        kinds.push(kind);
                     }
-                    let landed = kinds.contains(&edge_infill::SurfaceKind::OverSupport);
-                    // And what is laid for several layers.
-                    for (slot, own) in combined_by.iter().enumerate() {
-                        let kind = match stages[slot].infill.combines_solid {
-                            Some(_) => edge_infill::SurfaceKind::InternalSolid,
-                            None => edge_infill::SurfaceKind::Sparse,
-                        };
-                        if own[index].is_some() && !kinds.contains(&kind) {
-                            kinds.push(kind);
-                        }
+                }
+                let mut alike_in: Vec<Vec<usize>> = vec![vec![filament]; kinds.len()];
+                for other in 0..bridged_by.len() {
+                    if other == filament || slabs.takes_part(other) || slabs.takes_part(filament) {
+                        continue;
                     }
-                    let mut alike_in: Vec<Vec<usize>> = vec![vec![filament]; kinds.len()];
-                    for other in 0..bridged_by.len() {
-                        if other == filament
-                            || slabs.takes_part(other)
-                            || slabs.takes_part(filament)
+                    let (own, theirs) = (keys[filament], keys[other]);
+                    let pictured = groups[other] == groups[filament]
+                        && (stages[filament].infill.locked.as_ref())
+                            .is_none_or(|locked| !locked.all)
+                        && regions.one_picture_on_solid(theirs, own);
+                    let turned = regions.turn_alike(theirs, own);
+                    if !pictured && !turned {
+                        continue;
+                    }
+                    let set = (settings_of(other), settings_of(filament));
+                    let other_params = own_params(other)?;
+                    for (kind, alike) in kinds.iter().zip(&mut alike_in) {
+                        let sparse = *kind == edge_infill::SurfaceKind::Sparse;
+                        let named = turned
+                            && regions.laid(theirs).fill_of(*kind)
+                                == regions.laid(own).fill_of(*kind)
+                            || pictured && !sparse;
+                        if named
+                            && other_params.alike(&params, *kind)
+                            && crate::regions::fill_written_alike(set.0, set.1, *kind)
+                            && (!landed || crate::regions::landed_alike(set.0, set.1))
                         {
-                            continue;
-                        }
-                        let (own, theirs) = (keys[filament], keys[other]);
-                        let pictured = groups[other] == groups[filament]
-                            && (stages[filament].infill.locked.as_ref())
-                                .is_none_or(|locked| !locked.all)
-                            && regions.one_picture_on_solid(theirs, own);
-                        let turned = regions.turn_alike(theirs, own);
-                        if !pictured && !turned {
-                            continue;
-                        }
-                        let set = (settings_of(other), settings_of(filament));
-                        let other_params = params_of(other, index, own_height, false)
-                            .map_err(|e| e.to_string())?;
-                        for (kind, alike) in kinds.iter().zip(&mut alike_in) {
-                            let sparse = *kind == edge_infill::SurfaceKind::Sparse;
-                            let named = turned
-                                && regions.laid(theirs).fill_of(*kind)
-                                    == regions.laid(own).fill_of(*kind)
-                                || pictured && !sparse;
-                            if named
-                                && other_params.alike(&params, *kind)
-                                && crate::regions::fill_written_alike(set.0, set.1, *kind)
-                                && (!landed || crate::regions::landed_alike(set.0, set.1))
-                            {
-                                alike.push(other);
-                            }
-                        }
-                    }
-                    for (kind, mut alike) in kinds.into_iter().zip(alike_in) {
-                        alike.sort_unstable();
-                        match (together.iter_mut()).find(|(with, _)| *with == alike) {
-                            Some((_, kinds)) => kinds.push(kind),
-                            None => together.push((alike, vec![kind])),
+                            alike.push(other);
                         }
                     }
                 }
-                // The top surfaces of the layer above, in every filament,
-                // where the solid fill under them is laid apart
-                // (`undertop_surface_pattern`).
-                let upper_tops: Vec<ExPolygon> = if params.under_top.is_some() {
-                    bridged_by
-                        .iter()
-                        .filter_map(|layers| layers.get(index + 1))
-                        .flatten()
-                        .filter(|surface| surface.kind == edge_infill::SurfaceKind::Top)
-                        .map(|surface| surface.area.clone())
+                for (kind, mut alike) in kinds.into_iter().zip(alike_in) {
+                    alike.sort_unstable();
+                    match (together.iter_mut()).find(|(with, _)| *with == alike) {
+                        Some((_, kinds)) => kinds.push(kind),
+                        None => together.push((alike, vec![kind])),
+                    }
+                }
+            }
+            // The top surfaces of the layer above, in every filament,
+            // where the solid fill under them is laid apart
+            // (`undertop_surface_pattern`).
+            let upper_tops: Vec<ExPolygon> = if params.under_top.is_some() {
+                bridged_by
+                    .iter()
+                    .filter_map(|layers| layers.get(index + 1))
+                    .flatten()
+                    .filter(|surface| surface.kind == edge_infill::SurfaceKind::Top)
+                    .map(|surface| surface.area.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let lay = |alike: &[usize], with: &dyn Fn(edge_infill::SurfaceKind) -> bool| {
+                let own = |slot: usize| -> Cow<'_, [edge_infill::Surface]> {
+                    let all = &bridged_by[slot][index];
+                    if all.iter().all(|surface| with(surface.kind)) {
+                        return Cow::Borrowed(all);
+                    }
+                    (all.iter().filter(|surface| with(surface.kind)))
+                        .cloned()
                         .collect()
-                } else {
-                    Vec::new()
                 };
-                let lay = |alike: &[usize], with: &dyn Fn(edge_infill::SurfaceKind) -> bool| {
-                    let own = |slot: usize| -> Cow<'_, [edge_infill::Surface]> {
-                        let all = &bridged_by[slot][index];
-                        if all.iter().all(|surface| with(surface.kind)) {
-                            return Cow::Borrowed(all);
-                        }
-                        (all.iter().filter(|surface| with(surface.kind)))
-                            .cloned()
-                            .collect()
-                    };
-                    let fill = |surfaces: &[edge_infill::Surface], no_overlap: &[ExPolygon]| {
-                        edge_infill::fill_layer(
-                            surfaces,
-                            &upper_tops,
-                            &reinforced[index],
-                            number(index),
-                            &params,
-                            &frame_on(index),
-                            no_overlap,
-                        )
-                        .map_err(|e| e.to_string())
-                    };
-                    if alike.len() == 1 {
-                        // What is inside this filament's walls on the layer,
-                        // for the fill's own gap fill.
-                        return fill(&own(filament), &walls_by[filament][index].infill_no_overlap);
-                    }
-                    let theirs: Vec<Cow<'_, [edge_infill::Surface]>> =
-                        alike.iter().map(|slot| own(*slot)).collect();
-                    let Some((merged, no_overlap)) = shared(alike, &theirs)? else {
-                        return Ok(Vec::new());
-                    };
-                    fill(&merged, &no_overlap)
+                let fill = |surfaces: &[edge_infill::Surface], no_overlap: &[ExPolygon]| {
+                    edge_infill::fill_layer(
+                        surfaces,
+                        &upper_tops,
+                        &reinforced[index],
+                        number(index),
+                        &params,
+                        &frame_on(index),
+                        no_overlap,
+                    )
+                    .map_err(|e| e.to_string())
                 };
-                let mut paths = if together.len() < 2 {
-                    let alone = vec![filament];
-                    lay(together.first().map_or(&alone, |(alike, _)| alike), &|_| {
-                        true
-                    })?
-                } else {
-                    let mut paths = Vec::new();
-                    // Sparse fill last, where it is laid by itself.
-                    let sparse = [edge_infill::SurfaceKind::Sparse];
-                    together.sort_by_key(|(_, kinds)| *kinds == sparse);
-                    for (alike, kinds) in &together {
-                        let own = lay(alike, &|kind| kinds.contains(&kind))?;
-                        edge_infill::append_parts(&mut paths, own);
-                    }
-                    paths
+                if alike.len() == 1 {
+                    // What is inside this filament's walls on the layer,
+                    // for the fill's own gap fill.
+                    return fill(&own(filament), &walls_by[filament][index].infill_no_overlap);
+                }
+                let theirs: Vec<Cow<'_, [edge_infill::Surface]>> =
+                    alike.iter().map(|slot| own(*slot)).collect();
+                let Some((merged, no_overlap)) = shared(alike, &theirs)? else {
+                    return Ok(Vec::new());
                 };
-                let alike = |kind: edge_infill::SurfaceKind| {
-                    (together.iter())
-                        .find(|(_, kinds)| kinds.contains(&kind))
-                        .map_or_else(|| vec![filament], |(alike, _)| alike.clone())
-                };
-                edge_infill::append_parts(&mut paths, combined(&alike)?);
-                Ok(paths)
-            })
+                fill(&merged, &no_overlap)
+            };
+            let mut paths = if together.len() < 2 {
+                let alone = vec![filament];
+                lay(together.first().map_or(&alone, |(alike, _)| alike), &|_| {
+                    true
+                })?
+            } else {
+                let mut paths = Vec::new();
+                // Sparse fill last, where it is laid by itself.
+                let sparse = [edge_infill::SurfaceKind::Sparse];
+                together.sort_by_key(|(_, kinds)| *kinds == sparse);
+                for (alike, kinds) in &together {
+                    let own = lay(alike, &|kind| kinds.contains(&kind))?;
+                    edge_infill::append_parts(&mut paths, own);
+                }
+                paths
+            };
+            let alike = |kind: edge_infill::SurfaceKind| {
+                (together.iter())
+                    .find(|(_, kinds)| kinds.contains(&kind))
+                    .map_or_else(|| vec![filament], |(alike, _)| alike.clone())
+            };
+            edge_infill::append_parts(&mut paths, combined(&alike)?);
+            Ok(paths)
+        };
+        let mut filled: Vec<Vec<ExtrusionPath>> = (0..bridged_by.len() * count)
+            .into_par_iter()
+            .map(|at| lay_at(at, None))
             .collect::<Result<_, String>>()?;
+        // Short layers get more sparse fill where the profile asks.
+        let mut given: Vec<Option<edge_gcode::GivenFill>> = Vec::new();
+        {
+            let settings_of = |slot: usize| {
+                (regions.own(keys[slot])).map_or(plate_settings, |region| &*region.settings)
+            };
+            let own: Vec<_> = (0..keys.len())
+                .map(|slot| (settings_of(slot), &stages[slot].infill))
+                .collect();
+            let mut printing: Vec<usize> = (used.iter().copied())
+                .chain(support_filament.iter().flatten().copied())
+                .filter(|filament| *filament > 0)
+                .collect();
+            printing.sort_unstable();
+            printing.dedup();
+            let (objects_there, copies) = alike_on_plate.get();
+            match crate::short_layers::asked(plate_settings, &own, &printing, objects_there)? {
+                crate::short_layers::Asked::Nothing => {}
+                crate::short_layers::Asked::Not(why) => quality_notes.push(why),
+                crate::short_layers::Asked::More { mut room, from } => {
+                    let tower = TowerSettings::from_settings(plate_settings, plate)?;
+                    let prints = (0..keys.len())
+                        .map(|slot| PrintSettings::for_filament(settings_of(slot), used[slot] - 1))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if let Some(loops) = tower.time_loops.filter(|_| tower.enabled) {
+                        let filaments: Vec<usize> =
+                            printing.iter().map(|filament| filament - 1).collect();
+                        let ground = edge_tower::Ground {
+                            bed: print.bed.unwrap_or_default(),
+                            nozzles: crate::nozzle_process::rack_sizes(plate_settings, &filaments)?,
+                            filaments,
+                            layer_height,
+                            first_layer_height,
+                            height: f64::from(max[2] - min[2]),
+                            purge_factor: 1.0,
+                        };
+                        if let Some(size) =
+                            edge_tower::estimated_size(plate_settings, &tower, &ground)?
+                        {
+                            let speed = prints.first().map_or(0.0, |own| own.outer_wall_speed);
+                            room.reserve = crate::short_layers::tower_visit(
+                                [size.width, size.depth],
+                                loops,
+                                speed,
+                            );
+                        }
+                    }
+                    let guesses: Vec<_> = (0..keys.len())
+                        .map(|slot| {
+                            let filament = used[slot] - 1;
+                            let print = &prints[slot];
+                            crate::short_layers::Guess::new(settings_of(slot), print, filament)
+                        })
+                        .collect();
+                    let beneath: Vec<Option<edge_gcode::Beneath>> = (0..count)
+                        .map(|index| {
+                            Some(edge_gcode::Beneath::new(outlines[index.checked_sub(1)?]))
+                        })
+                        .collect();
+                    // Region by region, the walls and then the fill; as often
+                    // as the object stands there.
+                    let time = |filled: &[Vec<ExtrusionPath>], index: usize| {
+                        let mut clock = crate::short_layers::Clock::default();
+                        for (slot, guess) in guesses.iter().enumerate() {
+                            guess.walls(
+                                &mut clock,
+                                &walls_by[slot][index],
+                                beneath[index].as_ref(),
+                            );
+                            guess.lines(&mut clock, &filled[slot * count + index]);
+                        }
+                        [clock.layer, clock.sparse].map(|time| time * copies as f64)
+                    };
+                    let taken: Vec<_> = (0..count)
+                        .map(|index| {
+                            let [layer, sparse] = time(&filled, index);
+                            crate::short_layers::Taken {
+                                controlled: number(index) + 1 >= from,
+                                layer,
+                                sparse,
+                            }
+                        })
+                        .collect();
+                    let chosen = room.choose(&taken, |again| {
+                        let laid: Vec<(usize, Vec<ExtrusionPath>)> = (again.par_iter())
+                            .flat_map_iter(|(index, choice)| {
+                                (0..keys.len()).map(move |slot| (slot * count + index, *choice))
+                            })
+                            .map(|(at, choice)| Ok((at, lay_at(at, Some(choice))?)))
+                            .collect::<Result<_, String>>()?;
+                        for (at, lines) in laid {
+                            filled[at] = lines;
+                        }
+                        let layer = |(index, _): &(usize, _)| time(&filled, *index)[0];
+                        Ok::<_, String>(again.iter().map(layer).collect())
+                    })?;
+                    given = (chosen.into_iter())
+                        .map(|chosen| {
+                            let own = room.own();
+                            let crate::short_layers::Chosen { choice, time } = chosen;
+                            time.map(|time| edge_gcode::GivenFill {
+                                lines: (choice.lines != own.lines).then_some(choice.lines),
+                                density: (choice.density > own.density + 1e-6)
+                                    .then_some(choice.density),
+                                time,
+                            })
+                        })
+                        .collect();
+                }
+            }
+        }
         let mut filled = filled.into_iter();
         for (surfaces, perimeters) in bridged_by.into_iter().zip(&walls_by) {
             let mut fills: Vec<Vec<ExtrusionPath>> = filled.by_ref().take(count).collect();
@@ -6065,10 +6293,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         let cut = crate::mixed::Cut {
             planes: &planes,
             heights: &thick,
-            parts: (bodies.iter())
-                .filter_map(|body| Some((body.object, body.solid.bounds()?)))
-                .map(|(object, (low, high))| (object, low[2].into(), high[2].into()))
-                .collect(),
+            parts: solid_parts(bodies),
         };
         size_notes.extend((mixed_used.iter()).filter_map(|number| turns.lopsided(*number)));
         for number in mixed_used
@@ -6466,6 +6691,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             walls_by,
             surfaces_by,
             fills_by,
+            given,
             rises,
             mixes,
             shelter,
@@ -6536,6 +6762,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         mut walls_by,
         mut surfaces_by,
         mut fills_by,
+        given,
         rises,
         mixes,
         shelter,
@@ -6621,6 +6848,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                 let theirs: Vec<Body> =
                     (bodies.iter().filter(|body| mine(body.object)).cloned()).collect();
                 let meshes: Vec<Mesh> = set.places.iter().map(|at| objects[*at].clone()).collect();
+                alike_on_plate.set((sets.len(), 1 + set.copies.len()));
                 let mut stage = object_stage(
                     &theirs,
                     &of(&painted),
@@ -7332,7 +7560,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             return Err(edge_tower::CLEARANCE_ERROR.into());
         }
     }
-    let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
+    // Not where the map is what this slice is for.
+    let by_plate_map =
+        !sharing && crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
     crate::rack::hotends_followed(&settings, &tools)?;
     // Of two such nozzles, the filaments that lay something where one does
     // not reach, kept off it (`crate::reach`), and the supports there left
@@ -7458,6 +7688,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .chain(without)
             .collect();
     }
+    // What the first copy starts with where nothing of it ends with the first
+    // layer (`crate::by_object::turns_of`), from 0.
+    let copy_begins = match sequence.is_some() && !layers.is_empty() && tools.len() > 1 {
+        true => ranking(&tools)?.first().map(|filament| filament - 1),
+        false => None,
+    };
     if on_bed.is_empty()
         && let Some(tool) = first_of_all.and_then(|filament| tools.binary_search(&filament).ok())
     {
@@ -8041,7 +8277,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map(|tool| (tools[*tool] - 1) as u32)
                     .collect()
             };
-            let tower = if tower_on && !by_plate_map {
+            let tower = if tower_on && !by_plate_map && sequence.is_none() {
                 let ground = ground_with(purge_factor);
                 edge_tower::estimated_size(&settings, &tower_settings, &ground)?
                     .map(|size| size.bounds((tower_settings.x, tower_settings.y)))
@@ -8072,9 +8308,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // Where a rack's hotends count as extruders one object after
             // another is grouped in the plate's own mode, over the layers of
             // each object in the order they print, an object with copies
-            // once (ToolOrdering.cpp `group_print_by_object_hotends`).
-            let each_object =
-                (by_plate_map && settings.hotends_as_extruders()?).then_some(sequence.as_ref());
+            // once (ToolOrdering.cpp `group_print_by_object_hotends`). So is
+            // a map that is made before the nozzles' own walls are laid
+            // (FilamentMapDecision.cpp `plan_filament_use`).
+            let each_object = (sharing || by_plate_map && settings.hotends_as_extruders()?)
+                .then_some(sequence.as_ref());
             let lists = match each_object.flatten() {
                 Some(sequence) => {
                     let lists = lists_by_object(sequence);
@@ -8514,10 +8752,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     remarks.extend(beds.left_out_notes(&settings, names)?);
     order_notes.extend(tower_moved);
     order_notes.extend(quality_notes);
-    order_notes.extend(crate::unfollowed::notes(&settings, tools.len()));
+    order_notes.extend(crate::unfollowed::notes(&settings));
+    order_notes.extend(crate::unfollowed::even_notes(&settings, &tools));
     order_notes.extend(crate::object_values::notes(
         &valued,
-        print.even.is_some(),
+        (print.even).is_some_and(|even| !even.by_object && tools.len() == 1),
         names,
     )?);
     order_notes.append(&mut object_temperature.notes);
@@ -9464,7 +9703,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     None => tower_settings.change_cost(old, new),
                 },
             };
-            crate::by_object::turns_of(&copies, &fixed, &washes, &costs)
+            crate::by_object::turns_of(&copies, &fixed, copy_begins, &washes, &costs)
         }
     };
     // The filament each object begins with there: its brim is cut for it.
@@ -10107,7 +10346,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         // The turn it begins with goes first.
         if let (Some(layer), Some(first)) = (
-            beside.first_mut(),
+            (beside.iter_mut()).find(|layer| !layer.filaments.is_empty()),
             begun.and_then(|copy| begin_with.get(&copy)),
         ) && let Some(at) = layer.filaments.iter().position(|own| own == first)
         {
@@ -10765,6 +11004,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         surfaces_by,
         fills_by,
         shelter,
+        given,
         contours,
         curved_blocks,
         contoured,
@@ -10954,6 +11194,9 @@ pub(crate) struct ObjectStage {
     pub(crate) walls_by: Vec<Vec<Perimeters>>,
     pub(crate) surfaces_by: Vec<Vec<Vec<Surface>>>,
     pub(crate) fills_by: Vec<Vec<Vec<ExtrusionPath>>>,
+    /// What more fill its short layers were given; empty where none is
+    /// asked for (`crate::short_layers`).
+    pub(crate) given: Vec<Option<edge_gcode::GivenFill>>,
     pub(crate) shelter: Vec<Vec<ExPolygon>>,
     pub(crate) contours: Vec<Vec<edge_contour::LayerProfiles>>,
     /// The curved tops laid, for the check of the finished file.
@@ -11061,6 +11304,7 @@ impl ObjectStage {
         for layers in &mut self.fills_by {
             raised(layers, under);
         }
+        raised(&mut self.given, under);
         for layers in &mut self.contours {
             raised(layers, under);
         }
@@ -12423,6 +12667,8 @@ impl Sliced {
                         false => &self.fills_by[*filament][index],
                     },
                     shelter: &self.shelter[index],
+                    // Of the layer once, as it starts.
+                    given: (self.given.get(index).copied().flatten()).filter(|_| starts),
                     below: beneath[entry],
                     held_by: match starts_in_air(entry) {
                         true => Some(&[]),
@@ -13024,6 +13270,14 @@ fn with_uneven_mixes(
         }
     }
     found
+}
+
+/// The object of each solid part, with its bottom and its top.
+fn solid_parts(bodies: &[Body]) -> Vec<(Option<usize>, f64, f64)> {
+    (bodies.iter())
+        .filter_map(|body| Some((body.object, body.solid.bounds()?)))
+        .map(|(object, (low, high))| (object, low[2].into(), high[2].into()))
+        .collect()
 }
 
 /// The mixed filaments something on the plate is set to or painted in.

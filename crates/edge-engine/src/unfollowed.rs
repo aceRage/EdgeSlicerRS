@@ -72,6 +72,10 @@ const SILENT: &[Silent] = &[
         with: Some(("gcode_flavor", Is("klipper"))),
         ..silent("silent_mode", Is("0"))
     },
+    // Taken out of the reference with 2.4.9.15, for the wait of consistent
+    // layer time (PrintConfig.cpp `handle_legacy`): a project or preset from
+    // before may still ask for it.
+    silent("min_layer_time_pause", Is("0")),
     // Speed and motion.
     // EdgeSlicer's nozzle rack (ToolSlots.cpp); not in edge-config's lists
     // of settings.
@@ -175,9 +179,8 @@ fn groups_onto_nozzles(settings: &Settings) -> bool {
     crate::pipeline::groups_onto_nozzles(&own)
 }
 
-/// What `settings` ask for that nothing follows, for a print in
-/// `printing` filaments.
-pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
+/// What `settings` ask for that nothing follows.
+pub(crate) fn notes(settings: &Settings) -> Vec<String> {
     SILENT
         .iter()
         .filter(|silent| {
@@ -194,7 +197,6 @@ pub(crate) fn notes(settings: &Settings, printing: usize) -> Vec<String> {
         })
         .chain(leveling_note(settings))
         .chain(scripts_note(settings))
-        .chain(even_notes(settings, printing))
         .collect()
 }
 
@@ -269,9 +271,25 @@ pub(crate) fn stabilizer_notes<'a>(
     notes
 }
 
-/// What `consistent_layer_time` does not do on this print (Print.cpp
-/// `validate`).
-fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
+/// The longest one of the filaments `printing`, counted from 1, is slowed
+/// down for (`consistent_layer_time_cooling_floor`).
+pub(crate) fn cooling_floor(settings: &Settings, printing: &[usize]) -> f64 {
+    let of = |key: &str, filament: usize| match settings.unnoted(key) {
+        Some(Value::Many(entries)) => {
+            (entries.get(filament - 1).or(entries.first())).map_or("", |text| text.trim())
+        }
+        Some(Value::One(text)) => text.trim(),
+        None => "",
+    };
+    (printing.iter())
+        .filter(|filament| matches!(of("slow_down_for_layer_cooling", **filament), "1" | "true"))
+        .filter_map(|filament| of("slow_down_layer_time", *filament).parse::<f64>().ok())
+        .fold(0.0, f64::max)
+}
+
+/// What `consistent_layer_time` does not do on this print, in the filaments
+/// `printing`, from 1 (Print.cpp `validate`).
+pub(crate) fn even_notes(settings: &Settings, printing: &[usize]) -> Vec<String> {
     let text = |key: &str| match settings.unnoted(key) {
         Some(Value::One(text)) => text.trim(),
         Some(Value::Many(entries)) => entries.first().map_or("", |text| text.trim()),
@@ -281,40 +299,28 @@ fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
     if !on("consistent_layer_time") {
         return Vec::new();
     }
-    let off = if on("spiral_mode") {
-        Some("in spiral vase mode")
-    } else if text("print_sequence") == "by object" {
-        Some("printing by object")
-    } else if printing > 1 {
-        Some("with more filaments than one in the print")
-    } else {
-        None
-    };
-    if let Some(off) = off {
-        return vec![format!("consistent_layer_time: does nothing {off}")];
+    if on("spiral_mode") {
+        return vec!["consistent_layer_time: does nothing in spiral vase mode".to_owned()];
+    }
+    let floor = cooling_floor(settings, printing);
+    let own_target = (text("consistent_layer_time_target").parse::<f64>()).unwrap_or(0.0);
+    let by_object = text("print_sequence") == "by object";
+    if by_object || printing.len() > 1 {
+        return wait_notes(
+            text("consistent_layer_time_wait"),
+            text("consistent_layer_time_target"),
+            [own_target, floor],
+            by_object,
+            on("enable_prime_tower"),
+        );
     }
     let mut notes = Vec::new();
-    let number = |key: &str| text(key).parse::<f64>().unwrap_or(0.0);
-    let target = number("consistent_layer_time_target");
-    if printing == 1 && target > 0.0 {
-        let floors = match settings.unnoted("slow_down_layer_time") {
-            Some(Value::Many(entries)) => entries.iter().collect::<Vec<_>>(),
-            Some(Value::One(text)) => vec![text],
-            None => Vec::new(),
-        };
-        // Which filament prints is not known here: said where all agree.
-        let mut floors = floors.iter().filter_map(|floor| floor.parse::<f64>().ok());
-        if let Some(first) = floors.next()
-            && floors.all(|floor| floor == first)
-            && on("slow_down_for_layer_cooling")
-            && first > target + 1e-3
-        {
-            notes.push(format!(
-                "consistent_layer_time_target \"{}\": the filament's minimum layer time is \
-                 longer; layers are brought to {first} s",
-                text("consistent_layer_time_target")
-            ));
-        }
+    if own_target > 0.0 && floor > own_target + 1e-3 {
+        notes.push(format!(
+            "consistent_layer_time_target \"{}\": the filament's minimum layer time is \
+             longer; layers are brought to {floor} s",
+            text("consistent_layer_time_target")
+        ));
     }
     // For the photos of a smooth timelapse there is one in one filament too,
     // and for the time its loops take.
@@ -340,6 +346,55 @@ fn even_notes(settings: &Settings, printing: usize) -> Vec<String> {
              the head waits away from the print"
                 .to_owned(),
         );
+    }
+    notes
+}
+
+/// What is said where the layers cannot be brought to one time and the short
+/// ones only wait: for the target set or the longest `floor`, whichever is
+/// longer.
+fn wait_notes(
+    wait: &str,
+    asked: &str,
+    [target, floor]: [f64; 2],
+    by_object: bool,
+    tower: bool,
+) -> Vec<String> {
+    let longest = target.max(floor);
+    let why = match by_object {
+        true => "printing by object",
+        false => "with more filaments than one in the print",
+    };
+    if wait == "off" {
+        return vec![format!(
+            "consistent_layer_time: does nothing {why} with consistent_layer_time_wait \"off\""
+        )];
+    }
+    if longest <= 0.0 {
+        return vec![format!(
+            "consistent_layer_time: does nothing {why} with the automatic target (0), as no \
+             filament has a minimum layer time to use instead; set consistent_layer_time_target"
+        )];
+    }
+    let place = match () {
+        () if by_object => "beside the object",
+        () if tower && wait != "away" => "over the prime tower",
+        () => "away from the print",
+    };
+    let mut notes = vec![format!(
+        "consistent_layer_time: the speeds are not evened out {why}; layers shorter than \
+         {longest} s wait {place}"
+    )];
+    if target <= 0.0 {
+        notes.push(format!(
+            "consistent_layer_time_target \"{asked}\": there is no automatic target {why}; \
+             {longest} s, the longest minimum layer time of the filaments, is used"
+        ));
+    } else if longest > target + 1e-3 {
+        notes.push(format!(
+            "consistent_layer_time_target \"{asked}\": the longest minimum layer time of the \
+             filaments is longer; layers wait for {longest} s"
+        ));
     }
     notes
 }
@@ -398,17 +453,17 @@ mod tests {
             .unwrap()
         };
         let one = r#""Direct Drive Standard", "Direct Drive Standard""#;
-        assert_eq!(notes(&set(one), 2).len(), 2);
+        assert_eq!(notes(&set(one)).len(), 2);
         let several = r#""Direct Drive Standard,Direct Drive High Flow", "Direct Drive Standard""#;
-        assert_eq!(notes(&set(several), 2), Vec::<String>::new());
+        assert_eq!(notes(&set(several)), Vec::<String>::new());
     }
 
     #[test]
     fn nothing_is_said_of_settings_left_off() {
-        assert!(notes(&Settings::default(), 1).is_empty());
+        assert!(notes(&Settings::default()).is_empty());
         // The reference's own defaults are each at the value that does
         // nothing.
-        let said = notes(edge_config::reference_defaults(), 1);
+        let said = notes(edge_config::reference_defaults());
         assert!(said.is_empty(), "{said:?}");
         // Turned off in other words, nothing either.
         let off = Settings::from_json(
@@ -417,7 +472,7 @@ mod tests {
                 "prime_volume_mode": "Saving"}"#,
         )
         .unwrap();
-        let said = notes(&off, 1);
+        let said = notes(&off);
         assert!(said.is_empty(), "{said:?}");
     }
 
@@ -425,7 +480,7 @@ mod tests {
     fn what_would_happen_to_the_finished_file_is_said() {
         let set = r#"{"post_process": ["", "/usr/bin/tidy -x"], "silent_mode": "1",
             "gcode_add_line_number": "1", "gcode_flavor": "marlin"}"#;
-        let said = notes(&Settings::from_json(set).unwrap(), 1);
+        let said = notes(&Settings::from_json(set).unwrap());
         assert!(said.iter().any(|note| note.starts_with(
             "post_process \"/usr/bin/tidy -x\": post-processing scripts are not run"
         )));
@@ -434,7 +489,7 @@ mod tests {
         }
         // Klipper has no silent mode.
         let klipper = r#"{"silent_mode": "1", "gcode_flavor": "klipper", "post_process": ""}"#;
-        assert!(notes(&Settings::from_json(klipper).unwrap(), 1).is_empty());
+        assert!(notes(&Settings::from_json(klipper).unwrap()).is_empty());
     }
 
     #[test]
@@ -446,7 +501,7 @@ mod tests {
             r#"{"tree_support_auto_brim": "0", "tree_support_brim_width": "10"}"#,
         )
         .unwrap();
-        assert!(notes(&set, 1).is_empty());
+        assert!(notes(&set).is_empty());
     }
 
     #[test]
@@ -456,7 +511,7 @@ mod tests {
                 "post_process": "first\nline and second"}"#,
         )
         .unwrap();
-        let said = notes(&on, 2);
+        let said = notes(&on);
         assert_eq!(
             said,
             [
@@ -478,7 +533,7 @@ mod tests {
         let reads = edge_config::Reads::default();
         let mut noted = on.clone();
         noted.noted_by(&reads);
-        let _ = notes(&noted, 1);
+        let _ = notes(&noted);
         assert!(reads.keys().is_empty());
     }
 
@@ -486,11 +541,11 @@ mod tests {
     fn what_tool_changes_are_told_to_flush_is_followed() {
         // What multiACE is told to flush (edge-gcode's `ace_purge`).
         let set = Settings::from_json(r#"{"multiace_purge_from_flush_volumes": "1"}"#).unwrap();
-        assert!(notes(&set, 2).is_empty());
+        assert!(notes(&set).is_empty());
         // Fast flushes are followed on two nozzles too.
         let fast = r#"{"prime_volume_mode": "Fast", "support_fast_purge_mode": "1",
             "nozzle_diameter": ["0.4", "0.4"]}"#;
-        assert!(notes(&Settings::from_json(fast).unwrap(), 2).is_empty());
+        assert!(notes(&Settings::from_json(fast).unwrap()).is_empty());
     }
 
     #[test]
@@ -538,7 +593,7 @@ mod tests {
     /// different layers.
     #[test]
     fn what_a_plate_asks_that_no_single_value_tells_is_said() {
-        let said = |json: &str| notes(&Settings::from_json(json).unwrap(), 2);
+        let said = |json: &str| notes(&Settings::from_json(json).unwrap());
         let two = r#""nozzle_diameter": ["0.4", "0.4"]"#;
         let uses = r#""machine_start_gcode": "T{bed_leveling_extruder}""#;
         let level = |tool: u32, gcode: &str| {
@@ -566,12 +621,12 @@ mod tests {
 
     #[test]
     fn what_keeps_the_layers_from_one_time_is_said() {
-        let said = |more: &str, printing: usize| {
+        let said = |more: &str, printing: &[usize]| {
             let json = format!(
                 r#"{{"consistent_layer_time": "1", "consistent_layer_time_tower": "1",
                     "consistent_layer_time_wait": "away", "enable_prime_tower": "0"{more}}}"#
             );
-            notes(&Settings::from_json(&json).unwrap(), printing)
+            even_notes(&Settings::from_json(&json).unwrap(), printing)
         };
         // The time tower: why there is none.
         let without = |why: &str| {
@@ -580,18 +635,41 @@ mod tests {
                  lacks, as {why}"
             )
         };
-        assert_eq!(said("", 1), [without("enable_prime_tower is off")]);
+        assert_eq!(said("", &[1]), [without("enable_prime_tower is off")]);
+        // Nothing to wait for: no target, and no filament slowed for one.
+        let nothing = said("", &[1, 2]);
+        assert_eq!(nothing.len(), 1);
+        assert!(
+            nothing[0].contains("set consistent_layer_time_target"),
+            "{nothing:?}"
+        );
+        // The longest of the filaments that print, and only of those.
+        let cooled = r#", "slow_down_layer_time": ["8", "12", "30"],
+            "slow_down_for_layer_cooling": ["1", "1", "1"]"#;
         assert_eq!(
-            said("", 2),
-            ["consistent_layer_time: does nothing with more filaments than one in the print"]
+            said(cooled, &[1, 2]),
+            [
+                "consistent_layer_time: the speeds are not evened out with more filaments than \
+                 one in the print; layers shorter than 12 s wait away from the print",
+                "consistent_layer_time_target \"\": there is no automatic target with more \
+                 filaments than one in the print; 12 s, the longest minimum layer time of the \
+                 filaments, is used"
+            ]
+        );
+        let object = format!(
+            r#"{cooled}, "print_sequence": "by object", "consistent_layer_time_target": "20""#
         );
         assert_eq!(
-            said(r#", "print_sequence": "by object""#, 1),
-            ["consistent_layer_time: does nothing printing by object"]
+            said(&object, &[1]),
+            [
+                "consistent_layer_time: the speeds are not evened out printing by object; layers \
+              shorter than 20 s wait beside the object"
+            ]
         );
+        assert_eq!(said(&object, &[1, 3]).len(), 2);
         let floor = r#", "consistent_layer_time_target": "6", "slow_down_layer_time": ["8"],
             "slow_down_for_layer_cooling": ["1"]"#;
-        let floor = said(floor, 1);
+        let floor = said(floor, &[1]);
         assert_eq!(floor.len(), 2, "{floor:?}");
         assert!(floor[0].ends_with("layers are brought to 8 s"), "{floor:?}");
         // A wait over a tower that is not there, and over the one that a
@@ -602,7 +680,7 @@ mod tests {
                     "consistent_layer_time_wait": "prime_tower",
                     "enable_prime_tower": "1", "wipe_tower_type": "type1"{more}}}"#
             );
-            notes(&Settings::from_json(&json).unwrap(), 1)
+            even_notes(&Settings::from_json(&json).unwrap(), &[1])
         };
         assert_eq!(over("").len(), 1);
         assert_eq!(over(r#", "timelapse_type": "1""#), [""; 0]);
@@ -611,7 +689,7 @@ mod tests {
         let tower = |more: &str| {
             let json =
                 format!(r#"{{"consistent_layer_time": "1", "enable_prime_tower": "1"{more}}}"#);
-            notes(&Settings::from_json(&json).unwrap(), 1)
+            even_notes(&Settings::from_json(&json).unwrap(), &[1])
         };
         for kind in ["type1", "type2"] {
             let kind = format!(r#", "wipe_tower_type": "{kind}""#);

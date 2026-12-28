@@ -111,6 +111,9 @@ pub struct Session {
     /// "Cut"'s curved previews: the copy's parts made ready for them, the
     /// one under way (to stop), the last made.
     cut_preview: Mutex<edit::Previews>,
+    /// The plates last written for Bambu Connect, by the URL that hands
+    /// them over, until it is opened.
+    handing: Mutex<Option<(String, print_history::Sending)>>,
     /// The mesh operation under way and the last result ("Simplify").
     mesh_jobs: Mutex<mesh::Jobs>,
     step: Mutex<step::Held>,
@@ -203,6 +206,8 @@ struct Project {
     opened: Option<Arc<File>>,
     /// The edits made to its model, to take back, and those taken back.
     history: edit::History,
+    /// What its plates have been through ("Print history"), outside undo.
+    prints: print_history::Prints,
     /// The plate it is on, by number; none for a file without plates.
     plate: Option<u32>,
     choices: Choices,
@@ -248,6 +253,9 @@ struct Project {
     /// The values of its file that were put to the installed presets' when
     /// it was opened, until they are kept or it is opened anew.
     put_back: Option<older_projects::PutBack>,
+    /// Whether to say that it asks for the minimum layer time pause, which
+    /// is no more; until that is put aside.
+    removed_pause: bool,
     /// The process settings the last change of printer took along.
     taken: printers::taken::Taken,
     /// The bed its model is laid out for: the printer's, from when it is
@@ -478,8 +486,6 @@ fn shown(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The profiles this build was made beside, when they are still there:
-/// the reference's, in the repository.
 /// The system's language from the environment, for when the page gives
 /// none: `LC_ALL`, `LC_MESSAGES`, then `LANG`, as the C library reads them.
 fn system_language() -> Option<String> {
@@ -489,10 +495,34 @@ fn system_language() -> Option<String> {
         .find(|value| !value.is_empty() && value != "C" && value != "POSIX")
 }
 
+/// The profiles that came with the app (`tools/package.py`): in a Mac
+/// bundle's `Resources`, else beside the program. The other resources
+/// (fonts, calibration models, HMS texts) are found from them.
+fn profiles_packed(program: &Path) -> Option<PathBuf> {
+    let beside = program.parent()?;
+    [
+        beside.join("../Resources/resources/profiles"),
+        beside.join("resources/profiles"),
+    ]
+    .into_iter()
+    .find(|dir| dir.is_dir())
+}
+
+/// The profiles that came with the app, else those this build was made
+/// beside, when they are still there: the reference's, in the repository.
 fn profiles_beside() -> Option<PathBuf> {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles");
-    dir.is_dir().then(|| dir.canonicalize().unwrap_or(dir))
+    let packed = std::env::current_exe()
+        .ok()
+        .and_then(|program| profiles_packed(&program));
+    let dir = packed.unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/EdgeSlicer/resources/profiles")
+    });
+    // Windows would answer with a `\\?\` path, which its shell does not open.
+    match dir.is_dir() {
+        true if cfg!(windows) => Some(std::path::absolute(&dir).unwrap_or(dir)),
+        true => Some(dir.canonicalize().unwrap_or(dir)),
+        false => None,
+    }
 }
 
 /// Two spellings of one file are one project: separators and, on Windows,
@@ -548,6 +578,7 @@ mod crossing;
 mod head_risk;
 mod held;
 pub mod i18n;
+mod print_history;
 mod print_host;
 mod printers;
 mod settings;
@@ -687,6 +718,7 @@ impl Project {
             file: None,
             opened: None,
             history: edit::History::default(),
+            prints: print_history::Prints::default(),
             plate: None,
             choices: Choices {
                 from_presets: true,
@@ -711,6 +743,7 @@ impl Project {
             dropped: Vec::new(),
             replaced: None,
             put_back: None,
+            removed_pause: false,
             taken: printers::taken::Taken::default(),
             bed: None,
         }
@@ -724,7 +757,7 @@ impl Project {
             (None, None) => false,
             _ => true,
         };
-        edited || !self.choices.settle_as(&self.baseline)
+        edited || self.prints.unsaved() || !self.choices.settle_as(&self.baseline)
     }
 
     /// New, empty and untouched: opening a file takes its place.
@@ -825,6 +858,7 @@ impl Project {
         // Where a project's objects stand is on the bed of its own printer.
         self.bed = file.settings.as_deref().and_then(bed_of);
         self.baseline = self.choices.clone();
+        self.prints = print_history::Prints::of(&file.model);
         self.opened = Some(file.clone());
         self.file = Some(file);
         self.history = edit::History::default();
@@ -875,6 +909,7 @@ impl Project {
                 .count(),
             // What was put to the presets' values as it was opened.
             "put_back": self.put_back.as_ref().map(older_projects::PutBack::said),
+            "removed_pause": self.removed_pause.then(older_projects::removed_pause),
         })
     }
 
@@ -902,6 +937,8 @@ impl Project {
                             "sliced": self.has_print(Some(plate.id)),
                             "failed": self.failures.get(&plate.id),
                             "locked": held.is_some_and(|held| held.locked()),
+                            // For its history's icon: green once it was sent.
+                            "was_sent": self.prints.was_sent(held.map(|held| held.key())),
                             // What it sets for itself ("Customize current
                             // plate"), and whether it sets anything
                             // (PartPlate.cpp `render_icons`,
@@ -1255,6 +1292,18 @@ fn over(args: &Value, key: &str, least: f64) -> Result<Option<Option<f64>>, Stri
     }
 }
 
+/// What the person is told of an excluded bed area that a project came with
+/// and that says nothing (Plater.cpp l.16918).
+fn excluded_notice() -> Value {
+    let wrong = i18n::tr(
+        "The excluded bed area is invalid. It must be a simple, non-self-intersecting polygon.",
+    );
+    let gone = i18n::tr(
+        "The invalid area has been removed, so please define it again using a valid polygon.",
+    );
+    json!({ "title": i18n::tr("Error"), "text": format!("{wrong}\n{gone}") })
+}
+
 impl Session {
     /// A session that keeps its settings where this user's are kept. A
     /// test build keeps them for the run only, so no test reads or
@@ -1335,6 +1384,7 @@ impl Session {
             baking: Mutex::new(None),
             image_fill: image_fill::Chosen::default(),
             seen: file_colours::Seen::default(),
+            handing: Mutex::default(),
             mesh_jobs: Mutex::default(),
             step: Mutex::default(),
             bringing: Mutex::default(),
@@ -1379,11 +1429,60 @@ impl Session {
     /// Answers the page. An error is a sentence to show as it is.
     pub fn call(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value, String> {
         let language = lock(&self.language).clone();
-        let answer = i18n::with(language, || self.answer(name, args));
+        let answer = i18n::with(language, || {
+            self.answer(name, args).map(|answer| self.with_bias(answer))
+        });
         if self.traced && !matches!(name, "status" | "projects" | "print_queue") {
             match &answer {
                 Ok(_) => eprintln!("call {name}: ok"),
                 Err(error) => eprintln!("call {name}: {error}"),
+            }
+        }
+        answer
+    }
+
+    /// An answer that shows a project's mixed filaments, with the colours their
+    /// bias gives them. Whether it is used, and on what nozzles, is told by the
+    /// settings a slice reads, which a project alone does not know.
+    fn with_bias(&self, mut answer: Value) -> Value {
+        let within = match &answer["project"] {
+            project if project["mixed"].is_array() => Some(project["id"].as_u64()),
+            _ if answer["mixed"].is_array() => None,
+            project if answer["colours"].is_array() => Some(project.as_u64()),
+            _ => return answer,
+        };
+        let id = within.unwrap_or_else(|| answer["id"].as_u64());
+        let (choices, file) = {
+            let state = lock(&self.state);
+            let at = id.and_then(|id| state.index_of(id as u32));
+            let Some(project) = at.map(|at| &state.projects[at]) else {
+                return answer;
+            };
+            let Some(file) = project.file.clone() else {
+                return answer;
+            };
+            if !mixed::any_bias(&file.model) {
+                return answer;
+            }
+            (project.choices.clone(), file)
+        };
+        let bias = mixed::Bias::of(self.sliced_with(&choices, Some(&file)).as_ref());
+        if !bias.is_used() {
+            return answer;
+        }
+        let colours = json!(mixed::colours_with(&file.model, &bias));
+        let give = |shown: &mut Value| {
+            if shown["colours"].is_array() {
+                shown["colours"] = colours.clone();
+            }
+            if shown["mixed"].is_array() {
+                shown["mixed"] = json!(mixed::listed_with(&file.model, &bias));
+            }
+        };
+        give(&mut answer);
+        for part in ["project", "scene"] {
+            if let Some(part) = answer.get_mut(part).filter(|part| part.is_object()) {
+                give(part);
             }
         }
         answer
@@ -1422,7 +1521,10 @@ impl Session {
         }
         match name {
             "crossing" => Ok(self.crossing(args).unwrap_or_default()),
-            "startup" => Ok(json!({ "model": self.startup.as_deref().map(shown) })),
+            // `build`: which nightly this is, in a packaged one (tools/package.py).
+            "startup" => Ok(
+                json!({ "model": self.startup.as_deref().map(shown), "build": option_env!("EDGE_BUILD") }),
+            ),
             "language" => self.language(args),
             "language_set" => self.language_set(args),
             "layout" => Ok(self.layout()),
@@ -1572,6 +1674,7 @@ impl Session {
             }
             "unsaved" => Ok(self.unsaved()),
             "project_keep_values" => self.keep_values(args),
+            "project_removed_pause_seen" => self.removed_pause_seen(args),
             "project_set" => {
                 let before = {
                     let state = lock(&self.state);
@@ -1649,8 +1752,14 @@ impl Session {
                 };
                 let (text, notes) = gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
                 let path = Path::new(needed(args, "path")?);
+                let sending = self.sending(
+                    args,
+                    &[(plate, done.clone())],
+                    &print_history::Way::file(path),
+                )?;
                 // Whole or not at all.
                 menu::write_whole(path, &text)?;
+                self.sent(sending, None);
                 Ok(json!({ "path": shown(path), "bytes": text.len(), "notes": notes }))
             }
             name if gcode_pictures::JSON.contains(&name) => self.gcode_pictures(args),
@@ -1694,6 +1803,7 @@ impl Session {
             name if ticks::JSON.contains(&name) => self.ticks_json(name, args),
             name if filaments::JSON.contains(&name) => self.filaments_json(name, args),
             name if print_host::JSON.contains(&name) => self.print_host_json(name, args),
+            name if print_history::JSON.contains(&name) => self.print_history_json(name, args),
             name if bambu_lan::JSON.contains(&name) => self.bambu_lan_json(name, args),
             name if bambu_account::JSON.contains(&name) => self.bambu_account_json(name, args),
             name if device::JSON.contains(&name) => self.device_json(name, args),
@@ -1881,10 +1991,13 @@ impl Session {
         // Only for a person looking at it, who is told and can keep them.
         let told = args.get("brought").is_some()
             || args.get("questions").and_then(Value::as_bool) == Some(true);
+        let removed_pause = told && model.asks_for_the_removed_pause();
         let (model, put_back) = match told {
             true => self.caught_up(model),
             false => (model, None),
         };
+        let mut model = model;
+        let crossed = model.drop_invalid_excluded();
         let (file, repaired) = self.with_flushing_read(File::of(model))?;
         let file = Arc::new(file);
         let mut state = lock(&self.state);
@@ -1900,20 +2013,27 @@ impl Session {
         state.projects[at].load(file);
         let id = state.projects[at].id;
         state.projects[at].put_back = put_back;
+        state.projects[at].removed_pause = removed_pause;
         if changed {
             state.projects[at].opened = None;
         }
-        if !repaired {
-            return Ok(match notice {
-                Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
-                None => state.listing_with(json!({ "id": id })),
-            });
+        let mut notices: Vec<Value> = notice.into_iter().collect();
+        if repaired || crossed {
+            // It differs from its file now.
+            state.projects[at].opened = None;
         }
-        // It differs from its file now, and new projects on its printer
-        // start with the volumes as they are.
-        state.projects[at].opened = None;
-        printers::remember(&mut state, at, &json!({ "colours": true }));
-        Ok(state.listing_with(json!({ "id": id, "notice": flushing::notice() })))
+        if repaired {
+            // New projects on its printer start with the volumes as they are.
+            printers::remember(&mut state, at, &json!({ "colours": true }));
+            notices.push(flushing::notice());
+        }
+        if crossed {
+            notices.push(excluded_notice());
+        }
+        Ok(match bringing::together(notices) {
+            Some(notice) => state.listing_with(json!({ "id": id, "notice": notice })),
+            None => state.listing_with(json!({ "id": id })),
+        })
     }
 
     /// A backup opened as a project of its own (Preferences' "Auto-Backup"):
@@ -3047,6 +3167,33 @@ mod tests {
     const BARE: &str = "resources/handy_models/OrcaToleranceTest.stl";
     const MACHINE: &str = "Snapmaker U1 (0.4 nozzle)";
 
+    /// A packaged app reads what came with it, wherever it is put.
+    #[test]
+    fn a_packaged_app_has_its_profiles_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mac = dir.path().join("EdgeSlicerRS.app/Contents");
+        let windows = dir.path().join("EdgeSlicerRS");
+        for (program, profiles) in [
+            (
+                mac.join("MacOS/edge-desktop"),
+                mac.join("Resources/resources/profiles"),
+            ),
+            (
+                windows.join("EdgeSlicerRS.exe"),
+                windows.join("resources/profiles"),
+            ),
+        ] {
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            assert_eq!(profiles_packed(&program), None);
+            std::fs::create_dir_all(&profiles).unwrap();
+            let found = profiles_packed(&program).unwrap();
+            assert_eq!(
+                found.canonicalize().unwrap(),
+                profiles.canonicalize().unwrap()
+            );
+        }
+    }
+
     fn reference(path: &str) -> String {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../reference/EdgeSlicer")
@@ -3196,7 +3343,10 @@ mod tests {
         );
         assert_eq!(answer["language"], "de_DE");
         assert_eq!(answer["catalog"], "de");
-        assert_eq!(answer["table"]["messages"]["Advance"], "Erweitert");
+        assert_eq!(
+            answer["table"]["messages"]["Lay on face"],
+            "Auf Fläche legen"
+        );
         let names: Vec<&str> = answer["languages"]
             .as_array()
             .unwrap()
@@ -3227,7 +3377,7 @@ mod tests {
         // English is a language like the others: its table is the en
         // catalog's.
         let answer = ask(&session, "language_set", json!({ "language": "en_GB" }));
-        assert_eq!(answer["table"]["messages"]["Advance"], "Advanced");
+        assert_eq!(answer["table"]["messages"]["Lay on face"], "Lay on Face");
         let kept = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
         assert!(kept.contains("\"language\": \"en_GB\""), "{kept}");
     }
@@ -3247,7 +3397,7 @@ mod tests {
         let german = i18n::with(i18n::catalog(i18n::find("de").unwrap()), || {
             i18n::tr("Plate bed types reset")
         });
-        assert_eq!(german, "Plate bed types reset", "not in the catalogs yet");
+        assert_eq!(german, "Druckbetttypen der Druckplatten zurückgesetzt");
         let said = session
             .call(
                 "process_set",

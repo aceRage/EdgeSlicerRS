@@ -18,7 +18,8 @@
 //! ([`Cools`]), a temperature line names the filament and not the
 //! extruder (`I2` for `T0`), and every visit's end is laid slower ([`Tail`]).
 //!
-//! Refused: more than two nozzles, and Edge's own tower interface options.
+//! Refused: a rack's hotends counted as extruders, and Edge's own tower
+//! interface options.
 
 mod gaps;
 mod lay;

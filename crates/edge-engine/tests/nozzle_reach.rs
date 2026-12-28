@@ -506,6 +506,36 @@ fn a_nozzles_own_process_goes_with_the_automatic_map() {
     }
 }
 
+/// Objects one after another are shared out over nozzles of two sizes too,
+/// whatever map the last slice left; nozzles that lay a part alike keep it.
+#[test]
+fn objects_in_turn_are_shared_out_before_their_walls_are_laid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut plate = blocks(
+        dir.path(),
+        &[
+            ([4.0, 150.0, 0.0], [20.0, 166.0, 1.0], 2),
+            ([330.0, 150.0, 0.0], [346.0, 166.0, 1.0], 1),
+        ],
+    );
+    let whole = plate.objects()[0].id();
+    plate.split_to_objects(None, whole).unwrap();
+    assert_eq!(plate.objects().len(), 2);
+    let set = |own: &str| {
+        format!(
+            r#"{{"print_sequence": "by object", "enable_prime_tower": "0",
+                "filament_map": ["1", "2"]{own}}}"#
+        )
+    };
+    let shared = sliced(&plate, 2, &set(r#", "nozzle_diameter": ["0.4", "0.6"]"#)).unwrap();
+    assert_eq!(read(&shared).map, [2, 1]);
+    let widths = outer_walls(&shared);
+    let lays = |tool| (widths.iter()).find(|(own, _)| *own == tool).unwrap();
+    assert!(lays(0).1.starts_with("0.62") && lays(1).1.starts_with("0.42"));
+    let refused = sliced(&plate, 2, &set("")).unwrap_err();
+    assert!(refused.contains("reach"), "{refused}");
+}
+
 /// So do a filament's values for the nozzle it is put on, and a process
 /// read by tool.
 #[test]

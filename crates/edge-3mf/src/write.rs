@@ -39,7 +39,8 @@ use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 use crate::{
     Error, Extras, Object, Part, PartKind, Plate, Project,
     inside::InsidePreset,
-    kept::{self, Carry, Entry, Kept, Left, ObjectKept, Picture},
+    kept::{self, Carry, DUAL_NOZZLE_CONFIRM, Entry, Kept, Left, ObjectKept, Picture},
+    print_history::PRINT_HISTORY,
     sliced::{self, SlicedFile, SlicedPlate},
 };
 
@@ -50,7 +51,7 @@ use crate::{
 /// plates, settings and presets) only when its `Application` names
 /// EdgeSlicer, Snapmaker Orca or Bambu Studio (bbs_3mf.cpp
 /// `_handle_end_metadata`), and this is the reference's own layout.
-pub const REFERENCE_VERSION: &str = "2.4.9.14";
+pub const REFERENCE_VERSION: &str = "2.4.9.15";
 
 const MODEL: &str = "3D/3dmodel.model";
 const MODEL_RELS: &str = "3D/_rels/3dmodel.model.rels";
@@ -97,11 +98,11 @@ pub struct Written {
     pub entries: Vec<String>,
 }
 
-/// The settings a project's file names that would reach a printer: the
-/// reference takes them out of a project it saves
-/// (PresetBundle.cpp `full_config_secure`) and does not read them from one
-/// (Preset.cpp `load_external_preset`).
-pub const SECRETS: [&str; 7] = [
+/// The settings a project's file names that would reach a printer or say
+/// whose it is: the reference takes them out of a project it saves, its
+/// presets among them, and does not read them from one (PrintConfig.cpp
+/// `printer_identity_keys`).
+pub const SECRETS: [&str; 8] = [
     "print_host",
     "print_host_webui",
     "printhost_apikey",
@@ -109,6 +110,7 @@ pub const SECRETS: [&str; 7] = [
     "printhost_user",
     "printhost_password",
     "printhost_port",
+    "flashforge_serial_number",
 ];
 
 /// `Metadata/project_settings.config` for settings, as the reference
@@ -1248,7 +1250,12 @@ fn package<W: Write + Seek>(
                     file.carry != Carry::Preset && !crate::bambu::left_out(&file.name)
                 });
             if wanted && file.name != PROJECT_SETTINGS && !zip.entries.contains(&file.name) {
-                zip.add(&file.name, &file.bytes)?;
+                match file.carry {
+                    Carry::Preset => {
+                        zip.add(&file.name, &crate::inside::without_the_printer(&file.bytes))?
+                    }
+                    _ => zip.add(&file.name, &file.bytes)?,
+                }
             }
         }
     }
@@ -1835,6 +1842,15 @@ fn plate_settings(
     match &plate.kept {
         Some(own) => {
             let mut entries = own.entries.clone();
+            // What was done with the plate, and the printer it was
+            // confirmed for by its serial number, are the project's to
+            // keep: a sliced file is handed on.
+            if sliced.is_some() {
+                entries.retain(|entry| {
+                    !(entry.key())
+                        .is_some_and(|key| [PRINT_HISTORY, DUAL_NOZZLE_CONFIRM].contains(&key))
+                });
+            }
             // One filament map entry for each filament, as the reference
             // writes it.
             if let Some(Entry::Meta { value, .. }) = entries

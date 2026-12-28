@@ -1,8 +1,10 @@
 //! What a person is told of a project's settings when they open it: values
 //! of it that were put to the installed presets'
 //! ([`edge_engine::Model::catch_up`], Plater.cpp
-//! `notify_project_value_resets`), with "Keep project values"; and G-code in
-//! it that is not the vendors' (PresetBundle.cpp `validate_presets`).
+//! `notify_project_value_resets`), with "Keep project values"; G-code in it
+//! that is not the vendors' (PresetBundle.cpp `validate_presets`); and that
+//! it asks for a setting there is no more (Plater.cpp
+//! `notify_removed_min_layer_time_pause`).
 
 use std::sync::Arc;
 
@@ -25,6 +27,16 @@ pub(super) struct PutBack {
     /// What the project stood on before it was put on the person's own
     /// printer as it was opened, and that printer ([`Session::kept_printer`]).
     pub(super) before: Option<(Choices, String)>,
+}
+
+/// The words on a project that asks for the minimum layer time pause, and
+/// the setting its link goes to.
+pub(super) fn removed_pause() -> Value {
+    json!({
+        "text": tr("This project uses \"Minimum layer time (pause)\". That setting was removed and is ignored. Use \"Consistent layer time\" instead (Process > Speed > Layer time control)."),
+        "show": tr("Show setting"),
+        "key": "consistent_layer_time",
+    })
 }
 
 /// How many settings of one preset are named.
@@ -123,6 +135,14 @@ impl Session {
         Ok(state.listing_with(json!({
             "said": tr("The project's own values are kept (on its own printer); the presets show them as changes."),
         })))
+    }
+
+    /// The notice of the removed pause was put aside.
+    pub(super) fn removed_pause_seen(&self, args: &Value) -> Result<Value, String> {
+        let mut state = lock(&self.state);
+        let at = state.target(args)?;
+        state.projects[at].removed_pause = false;
+        Ok(state.listing())
     }
 
     /// What to tell of the G-code in a project's presets before it is

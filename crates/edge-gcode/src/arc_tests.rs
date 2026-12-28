@@ -82,6 +82,7 @@ fn layer<'a>(
     paths: &'a [ExtrusionPath],
 ) -> Layer<'a> {
     Layer {
+        given: None,
         region: None,
         pass: None,
         z,

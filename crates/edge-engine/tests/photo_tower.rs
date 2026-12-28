@@ -295,3 +295,49 @@ fn the_wait_over_a_toolchangers_tower_goes_to_and_fro() {
     );
     assert!(layers(&without).iter().all(|layer| layer.tower == 0.0));
 }
+
+/// Short layers get more sparse infill where the profile allows it, one line
+/// more from a layer to the next at most, and the file says how much of what.
+#[test]
+fn what_a_layer_lacks_goes_into_its_infill_first() {
+    let base = r#""consistent_layer_time": "1", "consistent_layer_time_target": "25",
+        "enable_prime_tower": "0", "sparse_infill_pattern": "crosshatch",
+        "sparse_infill_density": "15%""#;
+    let given = |more: &str| -> (String, Vec<usize>) {
+        let gcode = on_a_p2s(&format!("{base}{more}"));
+        let lines = (gcode.lines())
+            .filter_map(|line| line.strip_prefix("; CLT_INFILL lines="))
+            .map(|rest| rest.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        (gcode, lines)
+    };
+    let (plain, none) = given("");
+    assert_eq!(none, Vec::<usize>::new());
+    let (more, lines) = given(r#", "consistent_layer_time_infill_lines_max": "3""#);
+    // Not on the first layer. 0 is for the layer's own.
+    assert_eq!(lines.len(), 49);
+    assert!(lines.contains(&3), "{lines:?}");
+    let steps = |pair: &[usize]| pair[0].max(1).abs_diff(pair[1].max(1));
+    assert!(lines.windows(2).all(|pair| steps(pair) <= 1), "{lines:?}");
+    // What of the filament the sparse infill takes, and the walls the same.
+    let laid = |gcode: &str, kind: &str| -> f64 {
+        let mut on = false;
+        let mut sum = 0.0;
+        for line in gcode.lines() {
+            if let Some(name) = line.strip_prefix("; FEATURE: ") {
+                on = name == kind;
+            } else if on
+                && line.starts_with("G1 X")
+                && let Some(fed) = line.split(" E").nth(1)
+            {
+                let fed = fed.split(' ').next().unwrap();
+                sum += fed.parse::<f64>().unwrap().max(0.0);
+            }
+        }
+        sum
+    };
+    let sparse = laid(&more, "Sparse infill") / laid(&plain, "Sparse infill");
+    assert!((2.0..3.05).contains(&sparse), "{sparse}");
+    let walls = laid(&more, "Outer wall") - laid(&plain, "Outer wall");
+    assert!(walls.abs() < 0.1, "{walls}");
+}

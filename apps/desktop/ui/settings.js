@@ -20,7 +20,7 @@
 // Loaded before app.js, whose `call`, `$`, `el`, `state`, `listbox`,
 // `say` and the rest are used once the page runs.
 
-// The "Advance" switch, one for every page as the reference's is.
+// The "Advanced" switch, one for every page as the reference's is.
 const settingsMode = { advanced: false };
 
 // The words over the "Speed" page (Tab.cpp `refresh_flow_variant_view`,
@@ -502,7 +502,9 @@ function showSettingsRow(book, name, { force = false, row: given = null } = {}) 
   row.follow.hidden = !said;
   row.follow.title = said;
   row.follow.setAttribute('aria-label', said);
-  const tip = [said, shared ? TOOL_WORDS.shared : '', fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
+  // Some say why they are greyed out.
+  const grey = (off && answer.grey && answer.grey[key]) || '';
+  const tip = [grey, said, shared ? TOOL_WORDS.shared : '', fixed || '', nil ? OVERRIDE_OFF[option.override] : '', option.tooltip, `${PARAMETER}: ${key}`].filter(Boolean).join('\n\n');
   row.label.title = tip;
 }
 
@@ -659,7 +661,7 @@ function buildSettingsPage(book, page) {
   return { node, groups };
 }
 
-// Whether an option is shown in the mode the "Advance" switch is in.
+// Whether an option is shown in the mode the "Advanced" switch is in.
 // Developer options are shown with it on in Preferences' "Develop mode"
 // (`user_mode` "develop", GUI_App.cpp `save_mode`).
 const inMode = (option) => option.mode === 'simple'
@@ -1194,7 +1196,11 @@ async function settingsPut(book, answer, asked) {
   }
   // Before the project is read: it may take a nozzle's process off.
   await refreshNozzleProcesses();
+  const before = sidebarOf(state.project);
   state.project = await call('project', { project: state.project.id });
+  // Another number of extruders, or a nozzle of another size: the sidebar
+  // has the nozzles, and a filament more for each that came.
+  if (book === printerPages && sidebarOf(state.project) !== before) await showSidebar();
   refreshHeld();
   // The lists' "* " follows what is now set over each preset.
   Presets.refreshMarks();

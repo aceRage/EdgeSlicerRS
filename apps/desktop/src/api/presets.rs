@@ -27,7 +27,7 @@ use super::{
     Choices, Session, State,
     i18n::{fill, tr, trc, trn},
     lock, needed, printers,
-    settings::{Book, flows, kept},
+    settings::{Book, extruder_count, flows, kept},
     text,
 };
 
@@ -895,7 +895,8 @@ impl Session {
         let mut preset = self.resolve_in(&shelf, kind, &current, &choices.inside)?;
         if book == Book::Process && choices.over.contains_key(flows::SEPARATE) {
             let printer = self.resolve_in(&shelf, Kind::Machine, &machine, &choices.inside)?;
-            let nozzles = (printer.texts("nozzle_diameter")).map_or(1, <[String]>::len);
+            let printer = extruder_count::counted(&printer, &choices.printer_over);
+            let nozzles = edge_config::extruders::extruder_count(&printer);
             if let Some(laid) = flows::switched(&preset, &choices.over, nozzles) {
                 preset = laid;
             }
@@ -1250,7 +1251,7 @@ impl Session {
             return Ok(json!({
                 "deleted": false,
                 "title": fill(&tr("%1% Preset"), &[&action]),
-                "ask": fill(&tr("Are you sure to %1% the selected preset?"), &[&action]),
+                "ask": tr("Are you sure to delete the selected preset?"),
             }));
         }
         let (vendor, machine) =
@@ -1431,7 +1432,7 @@ impl Session {
                     "Are you sure to delete the selected preset? \nIf the preset corresponds to a filament currently in use on your printer, please reset the filament information for that slot.",
                 )
             } else {
-                fill(&tr("Are you sure to %1% the selected preset?"), &[&action])
+                tr("Are you sure to delete the selected preset?")
             };
             let used = self.used_by(book, &name, args)?;
             if !used.is_empty() {
@@ -1815,13 +1816,20 @@ impl Session {
                 }
             }
         }
-        let keys: Vec<&str> = args
+        let mut keys: Vec<&str> = args
             .get("keys")
             .and_then(Value::as_array)
             .ok_or("keys were not given")?
             .iter()
             .filter_map(Value::as_str)
             .collect();
+        // The number of extruders before what is theirs, and before it
+        // whether all filaments go through one, which locks it.
+        keys.sort_by_key(|key| match *key {
+            extruder_count::ONE_NOZZLE => 0,
+            extruder_count::COUNT => 1,
+            _ => 2,
+        });
         let mut set = 0;
         for key in keys {
             let Some(value) = values.get(key) else {

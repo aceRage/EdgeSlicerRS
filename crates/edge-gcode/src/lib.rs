@@ -106,6 +106,7 @@ pub use fan_mover::FanTiming;
 pub use flow_table::FlowTable;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
+pub use overhang::Beneath;
 pub use overhang_ramp::Asked as OverhangRamp;
 pub use pre_heating::PreHeating;
 pub use precise_seam::{PreciseSeam, SeamHelper, Troubles as SeamTroubles};
@@ -295,6 +296,8 @@ pub struct Layer<'a> {
     /// it left this one's (Print.cpp `consistent_layer_time_conditioning`);
     /// 0 where no wall says.
     pub time_tower: Option<f64>,
+    /// What more sparse fill the layer was given for its time.
+    pub given: Option<GivenFill>,
     /// On Bambu's tower (edge-tower `type1`): the tower's visits this part
     /// starts with, as its writer wrote them, in place of `ram`, `wipe` and
     /// `tower` (GCode.cpp `append_tcr`, once for each).
@@ -380,6 +383,18 @@ pub struct Layer<'a> {
     pub pass: Option<Pass>,
 }
 
+/// What the sparse fill of a layer that is brought to one time with the
+/// others was laid with in place of its own, and how long the layer was
+/// guessed to take with it (`Layer::clt_infill_pred`), in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GivenFill {
+    /// How many lines lie side by side, where more than by the settings.
+    pub lines: Option<usize>,
+    /// The share of the area covered, where more than by the settings.
+    pub density: Option<f64>,
+    pub time: f64,
+}
+
 impl Layer<'static> {
     /// A layer with nothing on it, its top `z` mm up and `height` mm thick.
     pub fn empty(z: f64, height: f64) -> Self {
@@ -396,6 +411,7 @@ impl Layer<'static> {
             tower_z: None,
             tower_first: false,
             time_tower: None,
+            given: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -511,7 +527,7 @@ pub struct Summary {
     pub timed: Option<TimeModel>,
     /// Layers slowed down to give them time to cool.
     pub slowed_layers: usize,
-    /// Layers paused to make up a minimum layer time (`pause.rs`).
+    /// Layers that end with a wait for the time they lack (`pause.rs`).
     pub paused_layers: usize,
     /// How the layers brought to one time came out
     /// (`consistent_layer_time`).
@@ -1337,6 +1353,7 @@ fn pass(
         factor: None,
         reaches: Vec::new(),
         evens_out: false,
+        paused: false,
         tower_last: false,
         loop_rate: None,
         wall_speeds: Vec::new(),
@@ -1426,7 +1443,8 @@ fn pass(
         spiral_layer: false,
         object_layer: None,
         current_run: None,
-        pause_target: 0.0,
+        wait_target: 0.0,
+        waits: even::Waits::of(layers, settings),
         photos,
     };
     let several = layers.iter().any(|layer| layer.filament > 0);
@@ -1696,7 +1714,10 @@ fn pass(
         let mut layer = Some(LaidLayer {
             index,
             own: writer.number(writer.object_layer.map_or(index, |(number, _)| number)),
-            slowed: !writer.slowdowns.is_empty() || !writer.held_walls.is_empty(),
+            // One that waited is as long as it should be too.
+            slowed: !writer.slowdowns.is_empty()
+                || !writer.held_walls.is_empty()
+                || (writer.waits.is_some() && writer.paused),
             joins: !parts.iter().any(|part| part.has_object()) && !writer.of_a_raft(&parts),
         });
         // Extrusion rate smoothing holds each layer until it has seen the
@@ -2659,8 +2680,10 @@ struct Writer<'a> {
     even: Option<even::Run>,
     factor: Option<f64>,
     reaches: Vec<Option<even::Reach>>,
-    /// Whether the pause laid out at the layer's end is the wait for that.
+    /// Whether the layer may end with a wait for that.
     evens_out: bool,
+    /// Whether the layer just written ends with a wait.
+    paused: bool,
     /// Whether the layer ends with the tower that is there for the time its
     /// loops take.
     tower_last: bool,
@@ -2754,9 +2777,12 @@ struct Writer<'a> {
     /// The timelapse photos of a Bambu Lab printer of two nozzles
     /// (`timelapse`); none elsewhere.
     photos: Option<timelapse::Photos>,
-    /// The minimum layer time the layer being laid is paused to make up,
-    /// in seconds (`pause.rs`); 0 where it is not paused.
-    pause_target: f64,
+    /// The time the layer being laid may wait up to at its end, in seconds
+    /// (`pause.rs`); 0 where it does not wait.
+    wait_target: f64,
+    /// What short layers wait for where the layers are not brought to one
+    /// time.
+    waits: Option<even::Waits>,
 }
 
 /// What the file says about the print outside its G-code.
@@ -5630,17 +5656,14 @@ impl<'a> Writer<'a> {
             self.lies_on(layer);
         }
 
-        // A layer that may still be too short once slowed ends with a
-        // pause laid out for it, kept or dropped once its time is known
-        // (GCode.cpp `process_layer`, `min_layer_time_pause`): not on the
-        // first layer or the last, nor in spiral vase mode; as long as the
-        // longest any region on the layer asks for.
         let last = match self.object_layer {
             Some((number, count)) => number + 1 == count,
             None => index + 1 == self.layer_count,
         };
-        // One brought to the time all the layers are to take waits for that
-        // instead, where it may (`even.rs`).
+        // A layer brought to the time all the layers are to take waits for
+        // what it still lacks at its end, where it may (`even.rs`): the
+        // wait is laid out with the layer, kept or dropped once its time is
+        // known. Not on the first layer or the last.
         let controlled = self.even.as_ref().filter(|even| even.controls(own));
         let target = controlled.map(|even| even.target(index));
         // The tower that is there for the time its loops take comes last
@@ -5655,19 +5678,30 @@ impl<'a> Writer<'a> {
             && (parts.iter()).all(|part| part.filament == self.state.tool);
         self.evens_out =
             own > 0 && !last && controlled.is_some_and(|even| even.asked.wait != even::Wait::Off);
-        self.pause_target = if own == 0 || last || s.spiral.is_some() {
-            0.0
-        } else if self.evens_out {
-            target.unwrap_or(0.0).max(1.0)
-        } else {
-            (parts.iter())
-                .map(|part| {
-                    (part.region.and_then(|at| self.regions.get(at)))
-                        .or_else(|| self.all.get(part.filament))
-                        .map_or(0.0, |own| own.min_layer_time_pause)
-                })
-                .fold(0.0, f64::max)
+        // Where the layers are not brought to one time a short one of an
+        // object only waits.
+        let short = (self.waits)
+            .filter(|waits| own > 0 && !last && waits.holds(own))
+            .filter(|_| parts.iter().any(|part| part.has_object()));
+        self.wait_target = match short {
+            Some(waits) => waits.target,
+            None if self.evens_out => target.unwrap_or(0.0).max(1.0),
+            None => 0.0,
         };
+
+        // What fill it was given for its time, to set beside what it takes.
+        if let Some(given) = (parts.iter())
+            .find_map(|part| part.given)
+            .filter(|_| self.even.is_some())
+        {
+            writeln!(
+                self.out,
+                "; CLT_INFILL lines={} density={:.0} pred={:.2}",
+                given.lines.unwrap_or(0),
+                given.density.unwrap_or(0.0) * 100.0,
+                given.time,
+            )?;
+        }
 
         // Lay the layer out to see how long it takes; if that is too short
         // for it to cool, lay it out again, slower.
@@ -5736,7 +5770,7 @@ impl<'a> Writer<'a> {
                     .map(|s| s.fan_cooling_layer_time),
             )
             .chain((self.regions.iter().filter(own_slows)).map(|s| s.slow_down_layer_time))
-            .fold(self.pause_target, f64::max);
+            .fold(self.wait_target, f64::max);
         let longest = match self.even {
             // How long every layer takes is told in the end.
             Some(_) => f64::INFINITY,
@@ -5843,10 +5877,15 @@ impl<'a> Writer<'a> {
                 (None, Some(seconds)) => Some(pause::waited(text, false, seconds)),
                 (None, None) => None,
             };
-            pause::settle_by(&mut self.out, head, |_| waited.clone())
+            pause::settle(&mut self.out, head, waited.as_deref())
+        } else if let Some(waits) = short {
+            let target = pause::target_as_read(waits.target);
+            let waited = waits.missing(target, asked.longest_layer_time(), seconds);
+            pause::settle(&mut self.out, head, waited.map(pause::wait).as_deref())
         } else {
-            self.pause_target > 0.0 && pause::settle(&mut self.out, head, seconds)
+            false
         };
+        self.paused = paused;
         if paused {
             self.state.summary.paused_layers += 1;
         }
@@ -6555,8 +6594,8 @@ impl<'a> Writer<'a> {
             self.flush_labels()?;
             self.travel(over, false, None)?;
         }
-        if self.pause_target > 0.0 {
-            self.pause_block()?;
+        if self.wait_target > 0.0 {
+            self.wait_block()?;
         }
         if over.is_some() {
             self.out.extend_from_slice(clock::ONLY_END);
@@ -6621,12 +6660,13 @@ impl<'a> Writer<'a> {
             bed: s.bed,
             bed_outline: s.bed_outline.clone(),
             objects: s.plate.objects.clone(),
-            tower: s.tower_footprint,
+            // A copy's own is no taller than the copy is by then.
+            tower: s.tower_footprint.filter(|_| !s.plate.own_towers),
             exclusions: s.bed_exclusions.clone(),
         }
     }
 
-    /// The minimum layer time pause laid out at the layer's end, after its
+    /// The wait laid out at the layer's end, after its
     /// last line and before any picture taken there, between the markers
     /// [`pause::settle`] keeps or drops it by (GCode.cpp
     /// `min_layer_time_pause_block`, GCodeWriter.cpp `park_and_return`):
@@ -6635,37 +6675,20 @@ impl<'a> Writer<'a> {
     /// Nothing of it counts in the layer's time, and it leaves the writer
     /// as it found it. Not laid where the head is not known to be
     /// anywhere, or no free spot is found to park at.
-    fn pause_block(&mut self) -> io::Result<()> {
+    fn wait_block(&mut self) -> io::Result<()> {
         let s = self.settings;
         let (Some(at), Some(head_z)) = (self.state.position, self.state.height) else {
             return Ok(());
         };
-        let current = self.current_run.and_then(|run| {
-            let copy = self.all[0].plate.by_object.get(run)?.copy;
-            let hull = &self.copies().get(copy)?.hull;
-            (hull.iter().map(|p| [unscaled(p.x), unscaled(p.y)])).fold(
-                None,
-                |b: Option<[f64; 4]>, [x, y]| {
-                    Some(match b {
-                        None => [x, y, x, y],
-                        Some([a, b, c, d]) => [
-                            f64::min(a, x),
-                            f64::min(b, y),
-                            f64::max(c, x),
-                            f64::max(d, y),
-                        ],
-                    })
-                },
-            )
-        });
         let sites = self.sites();
         let from = [unscaled(at.x), unscaled(at.y)];
-        // A layer brought to one time waits over the prime tower where it
-        // may, else where the pause parks.
+        // Over the prime tower where it may, else away from the print.
         let even = self.even.as_ref().filter(|_| self.evens_out);
+        let asked = even.map(|even| even.asked);
+        let asked = asked.or(self.waits.map(|waits| waits.asked));
         let cools = even.is_some() && self.tower_last;
-        let over_tower = even
-            .filter(|even| even.asked.wait == even::Wait::PrimeTower && current.is_none())
+        let over_tower = asked
+            .filter(|asked| asked.wait == even::Wait::PrimeTower && !asked.by_object)
             .and_then(|_| sites.over_tower());
         // Over the tower that is there for its loops the wait may be a slow
         // way to and fro, 1 mm inside the tower's body at most, whichever
@@ -6687,13 +6710,28 @@ impl<'a> Writer<'a> {
                 ],
                 ..way
             });
-        let park = over_tower.or_else(|| sites.park_point(s.pause_park, from, current));
+        // Object by object beside the copy being printed, clear of those that
+        // stand there already.
+        let park = match (asked.filter(|asked| asked.by_object)).and(self.current_run) {
+            Some(run) => {
+                let runs = &s.plate.by_object;
+                let towers = (runs.iter().enumerate())
+                    .filter(|(at, _)| *at != run)
+                    .filter_map(|(_, run)| run.tower.as_ref()?.ground())
+                    .collect::<Vec<_>>();
+                sites.beside(runs[run].copy, &towers, s.head_clearance, from)
+            }
+            None if asked.is_some_and(|asked| asked.by_object) => {
+                sites.beside(0, &[], s.head_clearance, from)
+            }
+            None => over_tower.or_else(|| sites.park_point(from)),
+        };
         let Some(park) = park else {
             return Ok(());
         };
         // Pulled back further there, and given back there before the way
         // back (GCodeWriter.cpp `park_and_return`, `extra_retract`).
-        let further = (even.map(|even| even.asked.wait_retract))
+        let further = (asked.map(|asked| asked.wait_retract))
             .filter(|length| *length > 1e-4 && s.firmware_retraction.is_none());
         let nominal = self.state.z;
         let clearance = s.z_hop.max(1.0);
@@ -6768,7 +6806,7 @@ impl<'a> Writer<'a> {
         writeln!(
             self.out,
             "{:.3} {:.0}",
-            pause::target_as_read(self.pause_target),
+            pause::target_as_read(self.wait_target),
             self.state.feedrate.abs()
         )?;
         self.out.extend_from_slice(there.as_bytes());

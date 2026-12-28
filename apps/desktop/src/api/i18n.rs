@@ -3,8 +3,8 @@
 //! reference's catalogs (`src/api/i18n/<language>.json`).
 //!
 //! The C++ application shows every message id through gettext, English
-//! included: English loads the `en` catalog, which words 520 of them
-//! otherwise than the source does ("Advance" reads "Advanced"). So here:
+//! included: English loads the `en` catalog, which words some 470 of them
+//! otherwise than the source does ("Lay on face" reads "Lay on Face"). So here:
 //! a message id is written as the C++ source writes it, and [`tr`] gives
 //! the current language's translation of it, or the message id itself
 //! when the table has none. [`trc`] is the same for a message id with a

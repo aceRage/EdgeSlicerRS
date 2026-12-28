@@ -10,9 +10,8 @@
 // `filament_manager`, `filament_enable`). Loaded before app.js, whose
 // `call`, `$`, `el`, `state` and the rest are used once the page runs.
 //
-// The guide's own words (its text.js: "Filament Selection", "error",
-// "yes", "no") are written as they are: they are not message ids of the
-// reference's catalog, and read in English here.
+// The guide's own "error" (its text.js) is written as it is: it is not a
+// message id of the reference's catalog, and reads in English here.
 
 const Setup = (() => {
   // ---- Filament Selection ----
@@ -177,13 +176,13 @@ const Setup = (() => {
     { key: 'vendor', label: () => t('Vendor'), sort: 'vendor', filter: 'set', cell: (row) => [row.vendor || '—', row.vendor] },
     { key: 'name', label: () => t('Name'), sort: 'name', filter: 'text', cls: 'name' },
     { key: 'type', label: () => t('Type'), sort: 'type', filter: 'set', cell: (row) => [row.type || '—', row.type] },
-    { key: 'source', label: () => 'Source', sort: 'source', filter: 'set', cell: (row) => [row.source === 'User' ? t('User') : 'System'] },
-    { key: 'printers', label: () => 'Printers', sort: 'printers', filter: 'set', cell: (row) => [fmPrinters(row), row.printers.join('\n')] },
+    { key: 'source', label: () => t('Source'), sort: 'source', filter: 'set', cell: (row) => [row.source === 'User' ? t('User') : 'System'] },
+    { key: 'printers', label: () => t('Printers'), sort: 'printers', filter: 'set', cell: (row) => [fmPrinters(row), row.printers.join('\n')] },
     { key: 'nozzle_t', label: () => 'Nozzle °C', cls: 'num', sort: 'nozzle_t', filter: 'range', tip: t('Nozzle temperature'),
       cell: (row) => [fmTemp(row.nozzle_t), row.nozzle_lo !== null && row.nozzle_hi !== null ? `Range ${fmTemp(row.nozzle_lo)}–${fmTemp(row.nozzle_hi)} °C` : ''] },
     { key: 'bed_t', label: () => 'Bed °C', cls: 'num', sort: 'bed_t', filter: 'range', tip: 'Bed temperature for the current plate type',
       cell: (row) => [fmTemp(row.bed_t)] },
-    { key: 'mtime', label: () => 'Modified', sort: 'mtime',
+    { key: 'mtime', label: () => t('Modified'), sort: 'mtime',
       cell: (row) => [fmDate(row.mtime), row.mtime === null && row.version ? `Vendor bundle ${row.version}` : ''] },
     { key: 'actions', label: () => t('Actions'), cls: 'actions' },
   ];
@@ -480,7 +479,7 @@ const Setup = (() => {
     const values = fm.values.printers || [];
     const excluded = new Set((fm.filters.printers || {}).exclude || []);
     const shown = values.filter((value) => !excluded.has(value));
-    const options = [new Option('All printers', ''), ...values.map((value) => new Option(fmLabel({ key: 'printers' }, value), value))];
+    const options = [new Option(t('All printers'), ''), ...values.map((value) => new Option(fmLabel({ key: 'printers' }, value), value))];
     if (shown.length > 1 && shown.length < values.length) options.push(new Option(`${shown.length} printers`, '\u0000several'));
     select.replaceChildren(...options);
     select.value = shown.length === values.length ? '' : shown.length === 1 ? shown[0] : '\u0000several';

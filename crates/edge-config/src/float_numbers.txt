@@ -266,9 +266,6 @@ max_volumetric_extrusion_rate_slope_segment_length
 min_exposure_time
 min_initial_exposure_time
 min_layer_height
-min_layer_time_pause
-min_layer_time_pause_park_x
-min_layer_time_pause_park_y
 min_length_factor
 min_resonance_avoidance_speed
 min_skirt_length

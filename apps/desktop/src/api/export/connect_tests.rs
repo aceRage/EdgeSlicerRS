@@ -155,7 +155,7 @@ fn a_sliced_plate_goes_to_bambu_connect_as_the_reference_hands_it() {
     // (`BambuStudio-<version>`), as "Export plate sliced file" does.
     assert!(
         text(&all, "3D/3dmodel.model")
-            .contains(r#"<metadata name="Application">BambuStudio-2.4.9.14</metadata>"#),
+            .contains(r#"<metadata name="Application">BambuStudio-2.4.9.15</metadata>"#),
         "{}",
         text(&all, "3D/3dmodel.model")
     );
@@ -191,6 +191,21 @@ fn a_sliced_plate_goes_to_bambu_connect_as_the_reference_hands_it() {
     // "Send all plates": the one plate there is.
     let all_answer = ask(&session, "bambu_connect_send", json!({ "all": true }));
     assert_eq!(all_answer["path"], answer["path"]);
+    // On the plate's list once Bambu Connect was opened with it, once.
+    let history = || ask(&session, "print_history", json!({}))["entries"].clone();
+    assert_eq!(history(), json!([]));
+    let url = all_answer["url"].as_str().unwrap();
+    session.handed_over("bambu-connect://another");
+    assert_eq!(history(), json!([]));
+    session.handed_over(url);
+    session.handed_over(url);
+    assert_eq!(history().as_array().unwrap().len(), 1);
+    assert_eq!(history()[0]["said"], "Uploaded only");
+    assert!(
+        !history()
+            .to_string()
+            .contains(&*dir.path().to_string_lossy())
+    );
     FOLDER_IN_TEST.with(|folder| *folder.borrow_mut() = None);
     CONNECT_IN_TEST.with(|installed| installed.set(Installed::Yes));
 }
