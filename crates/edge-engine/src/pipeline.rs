@@ -1644,10 +1644,15 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         }
         let towers =
             (own_towers.as_ref()).map_or_else(Vec::new, |plan| plan.outlines(copies.len()));
-        // One copy is printed the same either way.
-        let order =
-            crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
-                .filter(|order| order.len() > 1);
+        // One copy is printed the same either way. (A copy in the way of
+        // another, or on ground kept clear, says nothing of the tower.)
+        let order = match only_tower {
+            true => None,
+            false => {
+                crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
+                    .filter(|order| order.len() > 1)
+            }
+        };
         if let Some(order) = &order {
             for copy in crate::sequential::beside_the_gantry(&settings, &copies, &towers, order)? {
                 let object = instance_labels[copies_at[copy]].object;
@@ -2051,7 +2056,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
     }
     if only_tower {
         // Copies printed one after another have none but their own.
-        if sequence.is_some() || copies_at.len() > 1 && crate::sequential::by_object(&settings) {
+        if copies_at.len() > 1 && crate::sequential::by_object(&settings) {
             return Ok(Ran::Tower(None));
         }
         let filaments = crate::plate_tower::filaments(&settings, &printed)?;

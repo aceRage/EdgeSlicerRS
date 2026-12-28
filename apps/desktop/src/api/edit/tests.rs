@@ -2,6 +2,8 @@ use std::path::Path;
 
 use super::*;
 
+mod plate_towers;
+
 const SMALL: &str = "tests/data/support_corpus/twopart_groups.3mf";
 const THREE_PLATES: &str = "tests/mcbrim_test.3mf";
 const BARE: &str = "resources/handy_models/OrcaToleranceTest.stl";

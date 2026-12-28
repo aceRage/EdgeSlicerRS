@@ -895,4 +895,5 @@
   Scene.filamentColour = filamentColour;
   Scene.dark = dark;
   GL.Scene = Scene;
+  GL.filamentColour = filamentColour;
 })(window.EdgeGL);

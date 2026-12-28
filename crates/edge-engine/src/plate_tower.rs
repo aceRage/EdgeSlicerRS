@@ -8,7 +8,6 @@
 use std::collections::BTreeSet;
 
 use edge_config::Settings;
-use edge_extrusion::ExtrusionPath;
 use edge_geom::{ExPolygon, Point2, Polygon, scaled, unscaled};
 use edge_mesh::Mesh;
 use edge_tower::{Ground, Ladder, Moved, Size, TowerSettings};
@@ -28,6 +27,9 @@ pub struct PlateTower {
     /// at `corner`, and whether it had to go onto an object.
     pub moved_from: Option<[f64; 2]>,
     pub onto_objects: bool,
+    /// Where that size starts from the corner before it is turned: ribs stand
+    /// out in front of it and to its left.
+    pub offset: [f64; 2],
     /// How big it is before it is turned, its brim and a cone round it
     /// apart, and how far those reach beyond it.
     pub width: f64,
@@ -314,6 +316,7 @@ impl Plate<'_> {
             corner: [tower.x, tower.y],
             moved_from: moved.map(|_| saved),
             onto_objects: moved.is_some_and(|moved| moved.onto_objects),
+            offset: [0.0; 2],
             width: size.width,
             depth: size.depth,
             brim: size.brim,
@@ -347,7 +350,7 @@ impl Sliced {
         let top_of =
             |index: usize| (self.tower.layers[index].z).unwrap_or_else(|| self.top_of(index));
         let height = top_of(last);
-        let ground = outline_of(&self.tower.layers[first].finish)?;
+        let ground = outline_of(&self.tower.layers[first])?;
         // The brim is laid on the first layer; the walls are looked at from
         // the one over it on.
         let walls: Vec<usize> = match &laid[1..] {
@@ -361,7 +364,7 @@ impl Sliced {
         };
         let mut slabs: Vec<Slab> = Vec::with_capacity(walls.len());
         for (at, index) in walls.iter().enumerate() {
-            let outline = outline_of(&self.tower.layers[*index].finish)?;
+            let outline = outline_of(&self.tower.layers[*index])?;
             let top = walls.get(at + 1).map_or(height, |next| top_of(*next));
             match slabs.last_mut() {
                 Some(below) if alike(&below.outline, &outline) => below.top = top,
@@ -399,6 +402,7 @@ impl Sliced {
             corner: [own.x, own.y],
             moved_from: None,
             onto_objects: false,
+            offset: [left, front],
             width: right - left,
             depth: back - front,
             brim: left - low,
@@ -411,11 +415,12 @@ impl Sliced {
     }
 }
 
-/// The outline round a layer of a tower, by the lines of its wall and fill,
-/// the gaps left in the wall closed.
-fn outline_of(paths: &[ExtrusionPath]) -> Result<Vec<[f64; 2]>, Failure> {
+/// The outline round a layer of a tower, by its lines, the gaps left in the
+/// wall and between the lines closed.
+fn outline_of(layer: &edge_tower::TowerLayer) -> Result<Vec<[f64; 2]>, Failure> {
+    let changes = (layer.changes.iter()).flat_map(|change| change.lines.iter().chain(&change.fill));
     let mut lines = Vec::new();
-    for path in paths {
+    for path in layer.finish.iter().chain(&layer.before).chain(changes) {
         let half = path.flow.width / 2.0;
         for ends in path.points.windows(2) {
             let [a, b] = [ends[0], ends[1]].map(|p| [unscaled(p.x), unscaled(p.y)]);
@@ -442,9 +447,11 @@ fn outline_of(paths: &[ExtrusionPath]) -> Result<Vec<[f64; 2]>, Failure> {
     }
     let closed = edge_clip::closing(
         &edge_clip::union_ex(&lines)?,
-        scaled(1.5),
+        scaled(2.5),
         edge_clip::Join::MITER,
     )?;
+    // Where a line ends is nothing to look at.
+    let closed = edge_clip::simplify(&closed, scaled(0.1))?;
     Ok((closed.iter())
         .max_by(|a, b| {
             (a.contour.signed_area_mm2().abs()).total_cmp(&b.contour.signed_area_mm2().abs())
