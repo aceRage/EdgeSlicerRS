@@ -32,6 +32,27 @@
     return kept;
   }
 
+  // An outline that runs counter-clockwise as triangles that do not lie on one
+  // another, by cutting off a corner at a time; seen through, one that does
+  // would show.
+  function ears(outline) {
+    const left = outline.slice();
+    const triangles = [];
+    const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    while (left.length > 2) {
+      const round = (at) => [left[(at + left.length - 1) % left.length], left[at], left[(at + 1) % left.length]];
+      const at = left.findIndex((_, index) => {
+        const [a, b, c] = round(index);
+        const area = turn(a, b, c);
+        return area === 0 || (area > 0 && !left.some((p) => turn(a, b, p) > 0 && turn(b, c, p) > 0 && turn(c, a, p) > 0));
+      });
+      if (at < 0) break;
+      triangles.push(round(at));
+      left.splice(at, 1);
+    }
+    return triangles;
+  }
+
   const towers = {
     stage: null,
     key: '',
@@ -72,7 +93,6 @@
       const [sin, cos] = [Math.sin(tower.turned * Math.PI / 180), Math.cos(tower.turned * Math.PI / 180)];
       const [x, y] = tower.corner;
       const onBed = (right, back) => [x + right * cos - back * sin, y + right * sin + back * cos];
-      const middle = onBed(tower.offset[0] + tower.width / 2, tower.offset[1] + tower.depth / 2);
       // How far back a point is from the tower's front.
       const back = (point) => (point[1] - y) * cos - (point[0] - x) * sin - tower.offset[1];
       const fan = (points, z) => points.slice(2).flatMap((point, at) => [...points[0], z, ...points[at + 1], z, ...point, z]);
@@ -86,7 +106,7 @@
           const from = front === -Infinity ? polygon : half(polygon, (point) => back(point) - front);
           return end === Infinity ? from : half(from, (point) => end - back(point));
         };
-        const top = tower.slabs.flatMap((slab) => round(slab.outline, (a, b) => fan(inside([middle, a, b]), slab.top)));
+        const top = tower.slabs.flatMap((slab) => ears(inside(slab.outline)).flatMap((three) => fan(three, slab.top)));
         const side = tower.slabs.flatMap((slab) => round(slab.outline, (a, b) => {
           const line = inside([a, b]);
           if (line.length < 2) return [];
@@ -105,7 +125,7 @@
       tower.meshes = {
         bands,
         brim: r.triangles([
-          ...round(tower.ground, (a, b) => fan([middle, a, b], BRIM_HIGH)),
+          ...ears(tower.ground).flatMap((three) => fan(three, BRIM_HIGH)),
           ...round(tower.ground, (a, b) => [...a, 0, ...b, 0, ...b, BRIM_HIGH, ...a, 0, ...b, BRIM_HIGH, ...a, BRIM_HIGH]),
         ]),
         edges: r.lines([...round(last.outline, (a, b) => [...a, last.top, ...b, last.top]), ...corners(last)]),
