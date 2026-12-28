@@ -408,7 +408,7 @@ Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another
 Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
 Filament %d: slot %s holds another spool than when its arrangement was confirmed.
 Filament %d is another one than when slot %s was confirmed for it.
-Each is matched to a slot by colour and type instead. Check it, or change the filament arrangement.
+The slots are matched by colour and type instead. Check them, or change the filament arrangement.
 Slot %s feeds another kind of nozzle than the %s one its filament was sliced for.
 Nozzle rack
 In the extruder

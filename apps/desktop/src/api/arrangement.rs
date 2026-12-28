@@ -929,7 +929,7 @@ impl Session {
         }
         if !said.is_empty() {
             said.push(tr(
-                "Each is matched to a slot by colour and type instead. Check it, or change the filament arrangement.",
+                "The slots are matched by colour and type instead. Check them, or change the filament arrangement.",
             ));
         }
         said

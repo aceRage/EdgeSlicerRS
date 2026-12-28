@@ -304,7 +304,7 @@ fn offered(probe: &Probe, id: u64) -> (Vec<i64>, Vec<String>) {
     )
 }
 
-const INSTEAD: &str = "Each is matched to a slot by colour and type instead. Check it, or change the filament arrangement.";
+const INSTEAD: &str = "The slots are matched by colour and type instead. Check them, or change the filament arrangement.";
 
 #[test]
 fn a_plate_is_sent_from_the_slots_confirmed() {
