@@ -17,6 +17,7 @@ const bambuState = {
   dialog: null,
   picked: null,
   sendTimer: null,
+  asked: 0,             // its last question; answers of those before are late
   task: null,
   // Device was looked at once with this printer: it was connected then.
   dialled: new Set(),
@@ -367,6 +368,7 @@ async function openBambuSend() {
   const crossing = await crossingAsked({ project });
   if (crossing === null) return;
   bambuState.crossing = crossing;
+  bambuState.dialog = null;
   bambuState.picked = null;
   bambuState.task = null;
   $('bambu-send-progress').hidden = true;
@@ -396,15 +398,17 @@ async function refreshBambuSend(connect = false, devId = null) {
     args.flow_cali = $('bambu-opt-flow').checked;
   }
   if (bambuState.picked) args.mapping = bambuState.picked;
+  const number = ++bambuState.asked;
   let answer;
   try {
     answer = await call('bambu_send_prepare', args);
   } catch (error) {
+    if (number !== bambuState.asked) return;
     $('bambu-send-status').textContent = error.message;
     $('bambu-send-status').className = 'error';
     return;
   }
-  if (!dialog.open || bambuState.task) return;
+  if (number !== bambuState.asked || !dialog.open || bambuState.task) return;
   const first = !bambuState.dialog;
   bambuState.dialog = answer;
   drawBambuPrinterChoices($('bambu-send-printer'), answer.printers, answer.account_printers, answer.printer);
@@ -507,6 +511,8 @@ $('bambu-send-cancel').addEventListener('click', () => attempt(async () => {
   $('bambu-send-dialog').close();
 }));
 $('bambu-send-dialog').addEventListener('close', () => {
+  // Told late, the dialog may be open again: its refresh goes on.
+  if ($('bambu-send-dialog').open) return;
   clearTimeout(bambuState.sendTimer);
   bambuState.dialog = null;
 });
@@ -525,7 +531,9 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
       nozzle_offset_cali: $('bambu-opt-offset').checked,
     },
   };
+  // The slots as the dialog shows them: from others nothing is sent.
   if (bambuState.picked) args.mapping = bambuState.picked;
+  else args.shown = ((bambuState.dialog || {}).filaments || []).map((f) => f.tray);
   if (!args.dev_id || args.dev_id.startsWith('@')) return;
   args.pictures = await window.slicedPictures(project, false).catch(() => ({}));
   args.crossing = bambuState.crossing;
@@ -537,6 +545,7 @@ $('bambu-send-go').addEventListener('click', () => attempt(async () => {
   while (answer && answer.confirm) {
     const text = answer.confirm.lines.join('\n');
     if (answer.confirm.blocking || !answer.confirm.answer) {
+      refreshBambuSend(false);
       await inform(answer.confirm.title, text);
       return;
     }

@@ -381,6 +381,54 @@ fn a_plate_is_sent_from_the_slots_confirmed() {
     );
 }
 
+/// Confirmed anew, both the dialog and the send go by it at once, and what
+/// is sent is what the dialog showed.
+#[test]
+fn a_new_confirmation_counts_at_once() {
+    let (mock, probe) = with("O1D", samples::h2d());
+    let id = two_colours(&probe);
+    let picked = act(&probe, &look(&probe), json!({ "slot": 2, "at": [0, 1] }));
+    confirm(&probe, &picked);
+    probe.sliced_again(id);
+    let mut report = samples::h2d();
+    report["ams"]["ams"][0]["tray"][1]["tray_color"] = json!("112233FF");
+    push(&mock, &probe, report);
+    assert_eq!(offered(&probe, id).0, [512, 3]);
+
+    let shown = |trays: Value, more: Value| {
+        let mut args = json!({ "project": id, "shown": trays });
+        (args.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+        probe.ask("bambu_send", args)
+    };
+    let picked = act(&probe, &look(&probe), json!({ "slot": 2, "at": [0, 1] }));
+    // The slice stays, so nothing is waited for.
+    assert_eq!(confirm(&probe, &picked)["project"]["sliced"], true);
+    assert_eq!(offered(&probe, id), (vec![512, 1], vec![]));
+    let asked = shown(json!([512, 1]), json!({}));
+    assert_eq!(asked["confirm"]["answer"], "printer", "{asked}");
+
+    // The dialog still showed the slots before: nothing is sent from the new
+    // ones, not even with the question answered already.
+    for more in [json!({}), json!({ "confirmed": "warning" })] {
+        let asked = shown(json!([512, 3]), more);
+        assert_eq!(asked["confirm"]["blocking"], true, "{asked}");
+        let line = asked["confirm"]["lines"][0].as_str().unwrap();
+        assert!(line.contains("Nothing was sent"), "{asked}");
+    }
+    assert!(mock.requests("start_local_print").is_empty());
+
+    // Picked by hand, they are what is asked for.
+    let by_hand = json!({ "mapping": [512, 3], "confirmed": "warning" });
+    let task = shown(json!([512, 1]), by_hand)["task"].as_u64().unwrap();
+    assert_eq!(probe.task_end(task)["ok"], true);
+    let sent = mock.requests("start_local_print");
+    let units = sent[0]["params"]["ams_mapping2"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(units).unwrap(),
+        json!([{ "ams_id": 128, "slot_id": 0 }, { "ams_id": 0, "slot_id": 3 }])
+    );
+}
+
 /// The holder of the right nozzle, on another printer, and a slot that
 /// feeds the other nozzle by now.
 #[test]

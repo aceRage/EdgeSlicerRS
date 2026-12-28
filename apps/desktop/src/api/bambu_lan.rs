@@ -1559,6 +1559,19 @@ impl Session {
         if !status.can_send {
             return Err(status.message);
         }
+        // Reckoned anew here: only the slots the dialog showed are sent from.
+        // Those picked by hand are the ones asked for.
+        if use_ams
+            && args.get("mapping").is_none()
+            && let Some(shown) = args.get("shown").and_then(Value::as_array)
+            && !(shown.iter().map(Value::as_i64)).eq(mapped.iter().map(|m| Some(m.tray_id)))
+        {
+            return Ok(json!({ "confirm": {
+                "title": tr("Send print job to"),
+                "lines": [tr("The filament slots have changed since they were shown. Nothing was sent: check them and send again.")],
+                "blocking": true,
+            } }));
+        }
         // `on_ok_btn`.
         let mut lines: Vec<String> = unslotted;
         let mut blocking = false;
