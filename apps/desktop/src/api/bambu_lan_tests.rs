@@ -339,6 +339,19 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
         end["message"],
         "Successfully sent. Will automatically jump to the device page in 3s"
     );
+    // On the plate's list, by the printer's name and never its serial.
+    let history = probe.ask("print_history", json!({ "project": project }));
+    assert_eq!(history["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(history["entries"][0]["said"], "Sent and started");
+    assert_eq!(
+        history["entries"][0]["lines"][0],
+        json!(["Printer", "Workshop P1S"])
+    );
+    assert_eq!(
+        history["entries"][0]["lines"][2],
+        json!(["Connection", "Bambu LAN"])
+    );
+    assert!(!history.to_string().contains(SERIAL), "{history}");
     // What the bridge was asked: the access-code check, then the print.
     let checks = mock.requests("start_send_gcode_to_sdcard");
     assert_eq!(checks.len(), 1);
@@ -833,6 +846,9 @@ fn a_failed_upload_of_the_print_says_its_proven_cause() {
     );
     assert_eq!(end["refused"], false);
     assert_eq!(mock.requests("start_send_gcode_to_sdcard").len(), 1);
+    // Nothing is on the plate's list of a send that failed.
+    let history = probe.ask("print_history", json!({ "project": project }));
+    assert_eq!(history["entries"], json!([]));
     probe.never_said_a_code();
 }
 

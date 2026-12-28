@@ -20,6 +20,9 @@ edge-extrusion = { path = "../../crates/edge-extrusion" }
 edge-gcode = { path = "../../crates/edge-gcode" }
 edge-geom = { path = "../../crates/edge-geom" }
 edge-text = { path = "../../crates/edge-text" }
+# The clock here against UTC, for when a plate was sent (`print_history`).
+# Already in the tree through Tauri.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The Centauri Carbon is sent the MD5 of each file it is sent (ElegooLink.cpp).
 md-5 = "0.10.6"
 rayon = "1"

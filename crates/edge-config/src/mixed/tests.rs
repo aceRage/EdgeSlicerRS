@@ -559,3 +559,90 @@ fn three_or_more_share_a_layer_and_owe_each_other() {
     ];
     assert_eq!(laid("1,2,1,1,50,0,g123,w60/30/10,m0,z2", 3), third);
 }
+
+/// The reference's own figures (test_mixed_filament.cpp).
+#[test]
+fn a_bias_is_the_second_filaments_above_nothing_and_the_firsts_below() {
+    let with = |inset_a: f32, inset_b: f32| Row {
+        inset_a,
+        inset_b,
+        ..Row::pair(1, 2, 50)
+    };
+    let seconds = [
+        (0.0, 0.0),
+        (0.0, 0.02),
+        (0.02, 0.0),
+        (-0.02, 0.0),
+        (0.0, -0.02),
+    ]
+    .map(|(a, b)| with(a, b).apparent(0.4).1);
+    assert_eq!(seconds, [50, 45, 55, 45, 55]);
+    let set = |bias: f32| {
+        let mut row = with(1.0, 1.0);
+        row.set_bias(bias, 0.4);
+        ([row.inset_a, row.inset_b], row.bias_within(0.4))
+    };
+    assert_eq!(set(0.06), ([0.0, 0.06], 0.06));
+    assert_eq!(set(-0.06), ([0.06, 0.0], -0.06));
+    assert_eq!(set(0.4), ([0.0, 0.35], 0.35));
+    assert_eq!(set(-0.4), ([0.35, 0.0], -0.35));
+    assert_eq!(set(0.00005), ([0.0, 0.0], 0.0));
+    // A finer nozzle allows less.
+    assert_eq!(with(0.0, 0.3).bias_within(0.2), 0.2);
+    assert_eq!(with(0.0, 0.05).apparent(0.2), (75, 25));
+}
+
+/// A pair moved in by an eighth of its nozzle looks like that much less of the
+/// one moved in; more than two, and an order by hand, look as without.
+#[test]
+fn a_bias_shows_in_the_colour() {
+    let colours = ["#FF0000", "#FFFF00", "#0000FF"].map(str::to_owned);
+    let of = |rows: &str| {
+        let mixed = Mixed::parse(rows, 3);
+        let plain = mixed.colour(4, &colours, 2).unwrap();
+        (plain, mixed.colour_with_bias(4, &colours, 2, 0.4).unwrap())
+    };
+    let (plain, moved) = of("1,2,1,1,50,0,xb0.1");
+    assert_ne!(plain, moved);
+    let quarter = Mixed::parse("1,2,1,1,25", 3);
+    assert_eq!(Some(moved), quarter.colour(4, &colours, 2));
+    for same in [
+        "1,2,1,1,50",
+        "1,2,1,1,50,0,112,xb0.1",
+        "1,2,1,1,50,0,g123,m0,xb0.1",
+    ] {
+        let (plain, moved) = of(same);
+        assert_eq!(plain, moved, "{same}");
+    }
+}
+
+/// `z`, the most thinner layers, holds the turns of three filaments short: with
+/// 2 the same two share every layer, with 4 two pairs take turns, and from 6 on
+/// all three do.
+#[test]
+fn a_rows_own_limit_holds_its_turns_short() {
+    let how = Splitting {
+        least: 0.04,
+        most: 0.16,
+        asked: [0.0; 2],
+        direct: false,
+    };
+    let pairs = |limit: &str| -> Vec<Vec<usize>> {
+        let mixed = over(&format!("1,2,1,1,50,0,g123,w50/25/25,m0{limit}"), 3);
+        let mut turn = Turn::default();
+        (0..4)
+            .map(|_| {
+                let passes = mixed.split_up(4, &how, 0.2, None, true, &mut turn);
+                let mut made: Vec<usize> = passes.iter().map(|pass| pass.filament).collect();
+                made.sort_unstable();
+                made.dedup();
+                made
+            })
+            .collect()
+    };
+    let (ab, ac, bc) = (vec![1, 2], vec![1, 3], vec![2, 3]);
+    assert_eq!(pairs(",z2"), [&ab, &ab, &ab, &ab].map(Vec::clone));
+    assert_eq!(pairs(",z4"), [&ab, &ac, &ab, &ac].map(Vec::clone));
+    assert_eq!(pairs(",z6"), [&ab, &ac, &bc, &ab].map(Vec::clone));
+    assert_eq!(pairs(""), pairs(",z6"));
+}

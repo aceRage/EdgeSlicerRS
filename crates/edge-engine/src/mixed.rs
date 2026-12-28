@@ -354,15 +354,17 @@ impl<'a> Turns<'a> {
 /// wall and a gradient are left for [`Turns`], which know the walls and the
 /// object's height, and what is laid in `thinner` layers for
 /// [`crate::sublayers`]. Layers laid `together` (of no object here) count as
-/// one.
+/// one. The patches of each layer whose surface `insets` move in are given back.
 pub(crate) fn give_over(
     mixed: &Mixed,
     together: &Together,
     thinner: &crate::sublayers::Asked,
+    insets: &crate::mix_bias::Insets,
     layers: &mut [Vec<Share>],
     tops: &[f64],
     heights: &[f64],
-) -> Result<(), ClipError> {
+) -> Result<Vec<Vec<crate::mix_bias::Moved>>, ClipError> {
+    let mut moved = vec![Vec::new(); layers.len()];
     let mut below: BTreeMap<u8, Vec<(ExPolygon, usize)>> = BTreeMap::new();
     for (layer, shares) in layers.iter_mut().enumerate() {
         if !shares
@@ -405,7 +407,11 @@ pub(crate) fn give_over(
                     if !is_sliver(&patch) {
                         next.entry(colour).or_default().push((patch.clone(), start));
                     }
-                    u8::try_from(mixed.at(number, place)).unwrap_or(colour)
+                    let filament = mixed.at(number, place);
+                    if let Some(by) = insets.by(number, filament) {
+                        moved[layer].push((patch.clone(), by));
+                    }
+                    u8::try_from(filament).unwrap_or(colour)
                 };
                 if !order.contains(&into) {
                     order.push(into);
@@ -419,7 +425,7 @@ pub(crate) fn give_over(
         }
         below = next;
     }
-    Ok(())
+    Ok(moved)
 }
 
 /// Whether an area is no wider than a hundredth of a millimetre on the whole.
@@ -573,7 +579,7 @@ pub(crate) fn notes(
     let shared = on("enable_mixed_color_sublayer")?;
     let split = on("dithering_local_z_mode")?;
     let parts = on("dithering_local_z_whole_objects")?;
-    let bias = on("mixed_filament_component_bias_enabled")?;
+    let bias = crate::mix_bias::asked(settings)?;
     let inset = settings
         .float("mixed_filament_surface_indentation")?
         .unwrap_or(0.0);
@@ -634,10 +640,22 @@ pub(crate) fn notes(
                 .unwrap_or_default();
             notes.push(format!("{name}: {what}{with}; {instead}"));
         }
-        if bias && (row.inset_a != 0.0 || row.inset_b != 0.0) {
-            notes.push(format!(
-                "{name}: mixed_filament_component_bias_enabled moves the surface in where each filament is laid; that is not done yet, and it stays where it is"
-            ));
+        if bias && row.bias() != 0.0 {
+            const STAYS: &str = "the surface stays where it is";
+            // Where each layer holds all of its filaments.
+            let whole_too = parts || gradient && thinner.shared(*number);
+            let split = thinner.paint(*number) && (on_paint || whole_too);
+            if let Some(why) = crate::mix_bias::hindered(settings, row)? {
+                notes.push(format!(
+                    "{name}: its bias (mixed_filament_component_bias_enabled) is not used {why}, \
+                     as in the reference; {STAYS}"
+                ));
+            } else if split {
+                notes.push(format!(
+                    "{name}: its bias (mixed_filament_component_bias_enabled) is not used where \
+                     each layer holds all of its filaments; {STAYS} there"
+                ));
+            }
         }
         if inset != 0.0 {
             notes.push(format!(
@@ -688,7 +706,17 @@ mod tests {
             let (tops, heights) = ([0.2, 0.4, 0.6, 0.8], [0.2; 4]);
             let thinner = crate::sublayers::Asked::default();
             let together = Together::default();
-            give_over(&mixed, &together, &thinner, &mut layers, &tops, &heights).unwrap();
+            let insets = crate::mix_bias::Insets::default();
+            give_over(
+                &mixed,
+                &together,
+                &thinner,
+                &insets,
+                &mut layers,
+                &tops,
+                &heights,
+            )
+            .unwrap();
             (layers[1..].iter()).map(|shares| shares[0].0).collect()
         };
         assert_eq!(laid(None), [1, 2, 1]);

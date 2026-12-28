@@ -99,6 +99,13 @@ fn gcode(session: &Arc<Session>, project: u64, dir: &Path) -> String {
         "export",
         json!({ "project": project, "path": path.to_string_lossy() }),
     );
+    // Written down in the plate's history, which would be something to save:
+    // these tests ask what an edit does to that.
+    ask(
+        session,
+        "print_history_clear",
+        json!({ "project": project, "plate": 1 }),
+    );
     let text = std::fs::read_to_string(path).unwrap();
     let kept: Vec<&str> = text
         .lines()

@@ -8,7 +8,9 @@
 # the system. Elsewhere run the app with `cargo run --release` in
 # apps/desktop.
 #
-# The bundle holds the binary and nothing else: the page is built into it,
+# With EDGE_RESOURCES naming a folder (tools/package.py makes one), that is
+# put in the bundle as its resources and the bundle works anywhere. Without
+# it the bundle holds the binary and nothing else: the page is built into it,
 # and it finds the profiles in this source tree (reference/EdgeSlicer, by
 # the path it was built from), so it works only while that tree is where it
 # was. Its settings are the app's own (~/Library/Application Support/
@@ -62,6 +64,9 @@ rm -rf "$out"
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
 cp "$binary" "$out/Contents/MacOS/edge-desktop"
 iconutil -c icns "$iconset" -o "$out/Contents/Resources/$name.icns"
+if [ -n "${EDGE_RESOURCES:-}" ]; then
+  cp -R "$EDGE_RESOURCES" "$out/Contents/Resources/resources"
+fi
 
 cat > "$out/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
