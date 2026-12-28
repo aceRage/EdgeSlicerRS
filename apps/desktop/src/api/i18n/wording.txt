@@ -458,3 +458,5 @@ The printer does not report this AMS.
 Turn on "%s" on %s?
 Turn off "%s" on %s?
 °C
+Pick how easily it pauses a print first.
+Change how %s watches a print?

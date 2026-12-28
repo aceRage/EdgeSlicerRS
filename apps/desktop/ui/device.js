@@ -415,6 +415,7 @@ const panels = { open: null, unit: null, on: null };
 function drawPanels(r) {
   const all = (r && r.panels) || {};
   $('dv-ams-settings').hidden = !all.ams;
+  $('dv-print-options').hidden = !all.print;
   if (!panels.open) return;
   const same = JSON.stringify(onDevice()) === panels.on;
   if (panels.open === 'dry') {
@@ -451,10 +452,29 @@ function drawSwitches(panel) {
       const on = box.checked;
       // Shown as it is until the printer says otherwise.
       box.checked = !on;
-      attempt(() => deviceCommand({ action: 'set', key: one.key, on, unit: amsShown() }));
+      send(on, null);
     });
+    const send = (on, level) => attempt(() => deviceCommand({ action: 'set', key: one.key, on, unit: amsShown(), level }));
+    let levels = '';
+    if (one.levels) {
+      const select = el('select', { id: `switch-${one.key}-level`, disabled: box.disabled || !one.on });
+      select.append(...one.levels.values.map(({ value, label }) => new Option(label, value)));
+      if (!one.levels.values.some(({ value }) => value === one.level)) select.prepend(new Option('', ''));
+      select.value = one.levels.values.some(({ value }) => value === one.level) ? one.level : '';
+      select.addEventListener('change', () => {
+        const level = select.value;
+        select.value = one.levels.values.some(({ value }) => value === one.level) ? one.level : '';
+        send(true, level);
+      });
+      levels = el('label', { className: 'dv-level' }, el('span', { className: 'quiet', textContent: one.levels.label }), select);
+      // With none told, one can be picked before it is turned on.
+      if (!one.on && !select.value && !box.disabled) {
+        select.disabled = false;
+      }
+    }
     return el('div', { className: 'dv-switch' },
       el('label', { className: 'check' }, box, el('span', { textContent: one.label })),
+      levels,
       one.note ? el('p', { className: 'quiet', textContent: one.note }) : '',
       one.why ? el('p', { className: 'quiet', textContent: one.why }) : '');
   }));
@@ -546,6 +566,7 @@ $('dry-form').addEventListener('submit', (event) => {
 $('dry-close').addEventListener('click', () => $('dry-dialog').close());
 $('switches-close').addEventListener('click', () => $('switches-dialog').close());
 $('dv-ams-settings').addEventListener('click', () => openSwitches('ams'));
+$('dv-print-options').addEventListener('click', () => openSwitches('print'));
 
 // "AMS Materials Setting": the filaments made for the printer, a colour;
 // the nozzle temperatures are the preset's, shown as in the reference.

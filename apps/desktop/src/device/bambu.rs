@@ -599,6 +599,7 @@ impl Device for Bambu {
             withdraw: bambu_ams::withdraw(&m),
             panels: json!({
                 "ams": bambu_options::ams(&m),
+                "print": bambu_options::print(&m),
                 "drying": bambu_drying::units(&m),
             }),
             camera: None,
