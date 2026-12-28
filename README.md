@@ -3856,7 +3856,10 @@ rack may hold Standard and High Flow nozzles together
 (`0.4,0.4:high_flow`, or a "Hybrid" extruder's counts), and each filament
 prints with the process and filament values of the nozzle it lands on or is
 kept to (`filament_volume_map`), where the reference goes by the
-extruder's flow whatever the place holds, on purpose. A nozzle for 2.85 mm
+extruder's flow whatever the place holds, on purpose. A nozzle of a kind the
+printer's presets have no values for (a TPU High Flow one on an H2C) may be
+in the rack and prints nothing, where the reference prints from it at
+Standard values. A nozzle for 2.85 mm
 filament (`0.4:tpu285`, the H3C's eighth place) takes that alone. Filaments set to a rack nozzle of another
 size than the extruder's print with the process for that size, on an H3C or
 P3C as on the H2C; two sizes on one plate are refused. The H3C and P3C have one extruder,

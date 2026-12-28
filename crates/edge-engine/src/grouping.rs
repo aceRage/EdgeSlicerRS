@@ -217,9 +217,18 @@ fn machine(settings: &Settings) -> Result<Machine, Failure> {
             *size = (*size).max(filaments);
         }
     }
+    let closed = (nozzles.iter().enumerate())
+        .filter(|(_, nozzle)| {
+            let extruder = nozzle.extruder_id.max(0) as usize;
+            racks.get(extruder).is_some_and(|rack| !rack.is_empty())
+                && crate::rack::closed(settings, extruder, nozzle.volume_type)
+        })
+        .map(|(place, _)| place)
+        .collect();
     Ok(Machine {
         extruders,
         nozzles,
+        closed,
         master_extruder: settings.integer("master_extruder_id")?.unwrap_or(1) as i32 - 1,
         max_group_size,
         // ToolOrdering.cpp `build_filament_group_context`.
@@ -951,14 +960,71 @@ mod tests {
         let why = by_hand(&sized).err().unwrap().to_string();
         assert!(why.contains("rack nozzles of two sizes"), "{why}");
         // The same where the printer names no such place itself (the H3C with
-        // 0.2 mm nozzles); one of another kind is a rack of mixed kinds.
+        // 0.2 mm nozzles). One it has no values for stays in the rack with
+        // nothing printed from it.
         h3c.insert("default_nozzle_volume_type", many(&["Standard"]));
         assert!(by_hand(&h3c).is_ok());
         h3c.insert(
             "extruder_rack_nozzle_override",
             many(&["0.4:high_flow,0.4,0.4"]),
         );
+        h3c.remove("filament_rack_nozzle_slot");
+        crate::rack::validate(&h3c, &[0, 1]).unwrap();
+        let on = (by_hand(&h3c).unwrap().grouping.unwrap().result).nozzle_map();
+        assert!(on == [1, 2] || on == [2, 1], "{on:?}");
+        h3c.insert("filament_rack_nozzle_slot", many(&["0", "1"]));
+        let why = by_hand(&h3c).err().unwrap().to_string();
+        assert!(
+            why.contains("Filament 2 would print from a High Flow nozzle"),
+            "{why}"
+        );
+        h3c.insert(
+            "extruder_rack_nozzle_override",
+            many(&["0.4:high_flow,0.4:high_flow"]),
+        );
         assert!(crate::rack::validate(&h3c, &[0, 1]).is_err());
+    }
+
+    /// An H2C's rack as the printer reports it, with a TPU High Flow nozzle
+    /// its presets have no values for: on an automatic map too no filament
+    /// goes there, at one size or two (the reference groups onto it).
+    #[test]
+    fn no_filament_goes_to_a_kind_there_are_no_values_for() {
+        let mut rack = h2d();
+        for (key, values) in [
+            ("extruder_max_nozzle_count", &["1", "6"][..]),
+            ("nozzle_volume_type", &["Standard", "Standard"]),
+            (
+                "extruder_variant_list",
+                &["Direct Drive Standard,Direct Drive High Flow"; 2],
+            ),
+            (
+                "extruder_rack_nozzle_override",
+                &["", "0.4:tpu_high_flow,0.4,0.4:high_flow"],
+            ),
+            ("filament_colour", &["#FFFFFF", "#202020", "#C12E1F"]),
+            ("filament_diameter", &["1.75"; 3]),
+            ("filament_map", &["2", "2", "2"]),
+        ] {
+            rack.insert(key, many(values));
+        }
+        let flush: Vec<&str> = (0..9)
+            .map(|at| if at % 4 == 0 { "0" } else { "199" })
+            .collect();
+        rack.insert("flush_volumes_matrix", many(&flush));
+        for mode in ["Auto For Flush", "Manual"] {
+            rack.insert("filament_map_mode", edge_config::Value::One(mode.into()));
+            for places in [
+                "0.4:tpu_high_flow,0.4,0.4:high_flow",
+                "0.4:tpu_high_flow,0.6,0.4:high_flow,0.4",
+            ] {
+                rack.insert("extruder_rack_nozzle_override", many(&["", places]));
+                crate::rack::validate(&rack, &[0, 1, 2]).unwrap();
+                let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, false, &[]);
+                let on = (grouped.unwrap().grouping.unwrap().result).nozzle_map();
+                assert!(!on.contains(&1), "{mode} {places}: {on:?}");
+            }
+        }
     }
 
     /// A rack of Standard and High Flow places, map and kinds set by hand:
