@@ -79,6 +79,10 @@ pub struct Machine {
     /// one, the H2C's right extruder): its nozzles are each a place a
     /// filament can be grouped onto (`has_multiple_nozzle`).
     pub multi_nozzle: bool,
+    /// Nozzles, by their place in `nozzles`, that no filament is grouped
+    /// onto: a rack's of a kind the printer has no settings for. The
+    /// reference groups onto those too, and prints them at Standard values.
+    pub closed: Vec<usize>,
 }
 
 /// What the grouping goes by.
@@ -413,8 +417,9 @@ impl Context<'_> {
             let diameter = self.input.diameters.get(*filament as usize).copied();
             let kind = self.input.kinds.get(*filament as usize).copied().flatten();
             let mut refused: Vec<i32> = (nozzles.iter().enumerate())
-                .filter(|(_, nozzle)| {
-                    unexpected.contains(&nozzle.extruder_id)
+                .filter(|(index, nozzle)| {
+                    self.machine.closed.contains(index)
+                        || unexpected.contains(&nozzle.extruder_id)
                         || kind.is_some_and(|kind| kind != nozzle.volume_type)
                         || diameter
                             .is_some_and(|d| !diameter_matches(d, nozzle.volume_type, has_tpu285))
@@ -706,6 +711,7 @@ mod tests {
             max_group_size: vec![1, 1],
             prefer_non_model: vec![false, false],
             multi_nozzle: false,
+            closed: Vec::new(),
         }
     }
 
@@ -828,6 +834,7 @@ mod tests {
             max_group_size: vec![1],
             prefer_non_model: vec![false],
             multi_nozzle: true,
+            closed: Vec::new(),
         };
         let mut manual = input(3);
         manual.mode = Mode::Manual;
@@ -858,6 +865,7 @@ mod tests {
             max_group_size: vec![1, 1],
             prefer_non_model: vec![false, false],
             multi_nozzle: true,
+            closed: Vec::new(),
         }
     }
 
