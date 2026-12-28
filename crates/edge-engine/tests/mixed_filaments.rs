@@ -1583,3 +1583,134 @@ fn object_by_object_the_other_objects_have_no_say_in_the_order() {
     let (gcode, _) = sliced(&both, &set(r#", "print_sequence": "by object""#));
     assert_eq!(turns_in_order(&gcode), alone);
 }
+
+/// How far back the front of the outer walls of each layer is, in hundredths of
+/// a millimetre behind the frontmost of layers past the first, by filament.
+fn fronts(gcode: &str) -> Vec<std::collections::BTreeMap<usize, i64>> {
+    let mut layers: Vec<std::collections::BTreeMap<usize, f64>> = Vec::new();
+    let (mut tool, mut outer) = (1, false);
+    for line in gcode.lines() {
+        if line.starts_with(";LAYER_CHANGE") {
+            layers.push(Default::default());
+        } else if let Some(kind) = line.strip_prefix(";TYPE:") {
+            outer = kind == "Outer wall";
+        } else if let Some(Ok(number)) = line.strip_prefix('T').map(str::parse::<usize>) {
+            tool = number + 1;
+        } else if let Some(layer) = layers.last_mut()
+            && outer
+            && line.starts_with("G1 X")
+            && line.contains(" E")
+            && !line.contains(" E-")
+        {
+            let y = (line.split(' ')).find_map(|word| word.strip_prefix('Y')?.parse().ok());
+            if let Some(y) = y {
+                let front = layer.entry(tool).or_insert(f64::MAX);
+                *front = front.min(y);
+            }
+        }
+    }
+    let least = (layers.iter().skip(1))
+        .flat_map(|layer| layer.values().copied())
+        .fold(f64::MAX, f64::min);
+    (layers.iter())
+        .map(|layer| {
+            (layer.iter())
+                .map(|(tool, front)| (*tool, ((front - least) * 100.0).round() as i64))
+                .collect()
+        })
+        .collect()
+}
+
+const BIAS: &str = r#"{"mixed_filament_component_bias_enabled": "1"}"#;
+
+/// The reference's own places of the walls: 0.1, 0.2 and at most 0.35 mm
+/// further in on the layers of the one filament, those of the other as before.
+#[test]
+fn a_bias_moves_the_surface_in_where_the_one_filament_is_laid() {
+    let of = |row: &str, set: &str| {
+        let mut model = blocks(&[1.0], row);
+        let block = ids(&model)[0];
+        model.set_filament(None, block, 4).unwrap();
+        let (gcode, said) = sliced(&model, set);
+        let fronts = fronts(&gcode)[1..].to_vec();
+        let one = |layer: &std::collections::BTreeMap<usize, i64>| {
+            assert_eq!(layer.len(), 1);
+            layer.iter().next().map(|(tool, at)| (*tool, *at)).unwrap()
+        };
+        (fronts.iter().map(one).collect::<Vec<_>>(), said)
+    };
+    let laid = |by: [i64; 2]| [(2, by[1]), (1, by[0]), (2, by[1]), (1, by[0])];
+    for (row, by) in [
+        ("1,2,1,1,50,0,xb0.1", [0, 10]),
+        ("1,2,1,1,50,0,xa0.2", [20, 0]),
+        ("1,2,1,1,50,0,xb0.9", [0, 35]),
+    ] {
+        assert_eq!(of(row, BIAS), (laid(by).to_vec(), Vec::new()), "{row}");
+        assert_eq!(of(row, "{}").0, laid([0, 0]), "{row} without the setting");
+    }
+    // What has none, as the reference says of it.
+    let (at, said) = of("1,2,1,1,50,0,12,21,xb0.1", BIAS);
+    assert_eq!(at.iter().map(|(_, at)| *at).collect::<Vec<_>>(), [0; 4]);
+    assert!(
+        said.iter()
+            .any(|own| own.contains("is not used where each wall")),
+        "{said:?}"
+    );
+    let split = r#"{"mixed_filament_component_bias_enabled": "1", "dithering_local_z_mode": "1"}"#;
+    let (at, said) = of("1,2,1,1,50,0,xb0.1", split);
+    assert_eq!(at, laid([0, 0]));
+    assert!(
+        said.iter()
+            .any(|own| own.contains("is not used with dithering")),
+        "{said:?}"
+    );
+}
+
+/// Paint counts its turns from where it begins, here an odd layer, and the
+/// bias goes with the filament that is laid.
+#[test]
+fn a_bias_moves_paint_in_on_the_layers_of_its_filament() {
+    let (gcode, said) = sliced(&painted_block("1,2,1,1,50,0,xb0.1"), BIAS);
+    assert_eq!(said, Vec::<String>::new());
+    let at = fronts(&gcode);
+    for (layer, own) in at.iter().enumerate().take(9).skip(3) {
+        let (tool, by) = if layer % 2 == 1 { (1, 0) } else { (2, 10) };
+        assert_eq!(own.get(&tool), Some(&by), "layer {layer}: {own:?}");
+        assert!(!own.contains_key(&(3 - tool)), "layer {layer}: {own:?}");
+    }
+    // Two filaments in every layer: nothing to move, and it says so.
+    let set =
+        r#"{"mixed_filament_component_bias_enabled": "1", "enable_mixed_color_sublayer": "1"}"#;
+    let (gcode, said) = sliced(&painted_block("1,2,1,1,50,0,xb0.1"), set);
+    let at = fronts(&gcode);
+    for filament in [1, 2] {
+        let mut own = at
+            .iter()
+            .filter_map(|layer| layer.get(&filament))
+            .peekable();
+        assert!(own.peek().is_some() && own.all(|at| *at == 0), "{at:?}");
+    }
+    assert!(
+        said.iter()
+            .any(|own| own.contains("holds all of its filaments")),
+        "{said:?}"
+    );
+}
+
+/// A gradient takes its filaments by height, not in even turns.
+#[test]
+fn a_bias_goes_with_a_gradients_filaments() {
+    let mut model = blocks(&[4.0], "1,2,1,1,50,0,r1/0.8/0.2,xa0.1");
+    let block = ids(&model)[0];
+    model.set_filament(None, block, 4).unwrap();
+    let at = fronts(&sliced(&model, BIAS).0);
+    let (mut first, mut second) = (0, 0);
+    for own in &at[1..] {
+        match own.iter().next() {
+            Some((1, 10)) => first += 1,
+            Some((2, 0)) => second += 1,
+            _ => panic!("{own:?}"),
+        }
+    }
+    assert!(first > 5 && second > 5, "{first} and {second}");
+}

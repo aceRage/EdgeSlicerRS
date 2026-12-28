@@ -30,7 +30,8 @@
 //!
 //! What is refused here, each with what to do: a rack text on an extruder
 //! that holds fewer nozzles (the reference takes the text as it is), a
-//! place of a kind the extruder does not take, a pin no extruder can take on an automatic filament map
+//! filament on a place of a kind the extruder has no values for
+//! ([`closed`]), a pin no extruder can take on an automatic filament map
 //! ([`check_automatic`]), and a grouping that puts one extruder's
 //! filaments on rack nozzles of two sizes ([`check_one_size`]), which the
 //! reference only warns of.
@@ -446,9 +447,27 @@ pub(crate) fn kept_kind(settings: &Settings, filament: usize) -> Option<VolumeTy
 }
 
 /// Refuses a grouping that put a filament on a nozzle of another kind than
-/// it is kept to ([`kind_pin`]): no nozzle of it was left for it.
+/// it is kept to ([`kind_pin`]): no nozzle of it was left for it. And one
+/// that put it on a nozzle there are no values for ([`closed`]), where it
+/// is set to that place.
 pub(crate) fn check_kinds(settings: &Settings, result: &GroupResult) -> Result<(), Failure> {
+    let counts = counts(settings);
     for filament in &result.used {
+        if let Some(nozzle) = result.nozzle_for(i64::from(*filament)) {
+            let extruder = nozzle.extruder_id.max(0) as usize;
+            if counts.get(extruder).is_some_and(|holds| *holds > 1)
+                && closed(settings, extruder, nozzle.volume_type)
+            {
+                return Err(format!(
+                    "Filament {} would print from a {} nozzle, which the printer's presets have \
+                     no settings for (extruder_variant_list). Set it to another nozzle of the \
+                     rack. (filament_rack_nozzle_slot); no G-code was written",
+                    filament + 1,
+                    nozzle.volume_type.name()
+                )
+                .into());
+            }
+        }
         let Some(kind) = kind_pin(settings, *filament as usize) else {
             continue;
         };
@@ -673,10 +692,22 @@ pub(crate) fn kinds_taken(settings: &Settings, extruder: usize) -> Vec<VolumeTyp
         .collect()
 }
 
+/// Whether nothing is printed from a nozzle of `kind` in `extruder`'s rack:
+/// the extruder's presets have no values for that kind
+/// (`extruder_variant_list`; an H2C's name none for a TPU High Flow
+/// nozzle). The rack may hold one, as the printer reports it; the filaments
+/// go to the others. The reference groups onto it and prints at Standard
+/// values. A place for 2.85 mm filament is kept to that ([`check_thick`]).
+pub(crate) fn closed(settings: &Settings, extruder: usize, kind: VolumeType) -> bool {
+    kind != extruder_kind(settings, extruder)
+        && kind != VolumeType::TPU_285
+        && !kinds_taken(settings, extruder).contains(&kind)
+}
+
 /// ToolSlots.cpp `validate_rack_nozzle_diameters`, which Print::validate
 /// refuses a slice with (Print.cpp l.3442), and what this engine refuses
-/// besides: a rack text of more nozzles than its extruder holds, and
-/// nozzles of a kind the extruder does not take (`extruder_variant_list`).
+/// besides: a rack text of more nozzles than its extruder holds, and one of
+/// nothing but nozzles it has no values for ([`closed`]).
 /// `used` are the filaments the plate prints, from 0.
 pub(crate) fn validate(settings: &Settings, used: &[u32]) -> Result<(), Failure> {
     let racks = racks(settings);
@@ -698,23 +729,20 @@ pub(crate) fn validate(settings: &Settings, used: &[u32]) -> Result<(), Failure>
             )
             .into());
         }
-        let own = extruder_kind(settings, extruder);
-        let taken = kinds_taken(settings, extruder);
-        // No 1.75 mm filament is grouped onto a place for 2.85 mm TPU (the
-        // H3C's eighth), nor printed from it ([`check_thick`]).
-        let other = (rack.iter().map(|nozzle| nozzle.kind))
-            .find(|kind| *kind != own && *kind != VolumeType::TPU_285 && !taken.contains(kind));
-        if let Some(other) = other {
+        let open: Vec<&RackNozzle> = (rack.iter())
+            .filter(|nozzle| !closed(settings, extruder, nozzle.kind))
+            .collect();
+        if open.is_empty() {
             return Err(format!(
-                "{key}: extruder {}'s rack holds a {} nozzle, which that extruder does not take \
-                 (extruder_variant_list); no G-code was written",
+                "{key}: extruder {}'s rack holds {} nozzles alone, which that extruder has no \
+                 settings for (extruder_variant_list); no G-code was written",
                 extruder + 1,
-                other.name()
+                rack[0].kind.name()
             )
             .into());
         }
         let own = nozzles.get(extruder).copied().unwrap_or(0.0);
-        if !rack.iter().any(|nozzle| same(nozzle.diameter, own)) {
+        if !open.iter().any(|nozzle| same(nozzle.diameter, own)) {
             return Err(format!(
                 "Extruder {}: its nozzle diameter {} mm is not one of its rack nozzle \
                  diameters. ({key}); no G-code was written",
@@ -1151,6 +1179,7 @@ pub(crate) fn pin(settings: &Settings, result: &mut GroupResult) -> usize {
             .filter(|n| {
                 let nozzle = &result.nozzles[*n];
                 nozzle.extruder_id == extruder
+                    && !closed(settings, extruder.max(0) as usize, nozzle.volume_type)
                     && kept.is_none_or(|kind| kind == nozzle.volume_type)
                     && positive(&nozzle.diameter).is_some_and(|d| same(d, want))
             })
@@ -1521,8 +1550,18 @@ mod tests {
                 "Direct Drive Standard,Direct Drive High Flow",
             ]),
         );
+        // A kind its presets have no values for may be in the rack, not be
+        // all there is.
+        validate(&settings, &[0]).unwrap();
+        settings.insert(
+            "extruder_rack_nozzle_override",
+            many(&["", "0.4:e3d_high_flow"]),
+        );
         let said = validate(&settings, &[0]).unwrap_err().to_string();
-        assert!(said.contains("holds a E3D High Flow nozzle"), "{said}");
+        assert!(
+            said.contains("rack holds E3D High Flow nozzles alone"),
+            "{said}"
+        );
         settings.insert("extruder_rack_nozzle_override", many(&["0.4,0.4", ""]));
         let said = validate(&settings, &[0]).unwrap_err().to_string();
         assert!(said.contains("lists 2 nozzles, but it holds 1"), "{said}");

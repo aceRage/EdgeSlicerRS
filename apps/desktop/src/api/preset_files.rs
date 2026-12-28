@@ -133,7 +133,7 @@ fn kind_word(kind: Kind) -> &'static str {
 
 /// Seconds since 1970 for what is stamped now: `SOURCE_DATE_EPOCH` when
 /// set, so two exports can be compared byte for byte.
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|text| text.trim().parse().ok())
