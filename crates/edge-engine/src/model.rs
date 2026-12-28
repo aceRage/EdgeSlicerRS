@@ -728,6 +728,11 @@ impl ModelPlate {
 /// The settings that say where each plate's prime tower is put.
 pub const TOWER_PLACE: [&str; 2] = ["wipe_tower_x", "wipe_tower_y"];
 
+/// Where a new plate's prime tower goes, and on a printer whose bed moves
+/// (PartPlate.cpp `WIPE_TOWER_DEFAULT_X_POS`, `I3_WIPE_TOWER_DEFAULT_X_POS`).
+const NEW_TOWER: [f64; 2] = [13.0, 214.5];
+const I3_TOWER: [f64; 2] = [0.0, 250.0];
+
 /// What a plate's slice depends on: equal for two models exactly when the
 /// plate would slice alike in both.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -929,6 +934,29 @@ impl Model {
     /// Whether the project says where its prime towers stand.
     pub fn has_tower_places(&self) -> bool {
         (self.underlying()).is_some_and(|own| own.texts(TOWER_PLACE[0]).is_some())
+    }
+
+    /// Changes where the towers of the plates are put, one for each plate and
+    /// axis, where the project says it; one that does not has them all at the
+    /// default.
+    pub(crate) fn change_tower_places(&mut self, change: impl Fn(&mut Vec<f64>, usize)) {
+        if !self.has_tower_places() {
+            return;
+        }
+        let mut places = self.tower_places(self.plates.len());
+        for (axis, places) in places.iter_mut().enumerate() {
+            places.truncate(self.plates.len().max(1));
+            change(places, axis);
+        }
+        self.put_towers(places);
+    }
+
+    /// Where the tower of a new plate goes (`WIPE_TOWER_DEFAULT_X_POS`, and
+    /// `I3_WIPE_TOWER_DEFAULT_X_POS` for a bed that moves); a slice holds it
+    /// to the bed.
+    fn new_tower_place(&self) -> [f64; 2] {
+        let i3 = (self.underlying()).is_some_and(|own| own.text("printer_structure") == Some("i3"));
+        if i3 { I3_TOWER } else { NEW_TOWER }
     }
 
     /// Writes where the prime towers of the plates are put.
@@ -2753,6 +2781,14 @@ impl Model {
             read: None,
             custom_gcode: None,
         });
+        // Its tower goes where a new project's does, not where the first
+        // plate's was put (`set_default_wipe_tower_pos_for_plate`).
+        let default = self.new_tower_place();
+        self.change_tower_places(|places, axis| {
+            if let Some(last) = places.last_mut() {
+                *last = default[axis];
+            }
+        });
         self.gather(bed);
         Ok(id)
     }
@@ -2769,6 +2805,9 @@ impl Model {
         if self.plates.len() <= 1 {
             return Err(refused("the last plate cannot be removed"));
         }
+        self.change_tower_places(|places, _| {
+            places.remove(index);
+        });
         let gone = self.plates.remove(index);
         let (x, y) = bed.map_or((0.0, 0.0), |bed| bed.aside(self.plates.len()));
         for copy in gone.order {
