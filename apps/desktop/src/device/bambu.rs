@@ -12,7 +12,7 @@
 use crate::ultranet::client::{CAMERA, FILES, UPDATE};
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -20,13 +20,13 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    Caps, Command, Device, FanCap, Heater, HeaterCap, Hms, JogCap, Reading, Slot, SpeedCap,
+    Caps, Command, Device, FanCap, Heater, HeaterCap, Hms, JogCap, RackNozzle, Reading, Slot,
+    SpeedCap,
 };
 use crate::api::i18n::{fill, tr};
 use crate::ultranet::{
     client::{Client, Session as Link, sequence},
-    machine::Machine,
-    mapping,
+    machine::{Machine, Nozzle, Tray},
 };
 
 pub struct Bambu {
@@ -43,6 +43,75 @@ pub struct Bambu {
 const NOZZLE_MAX: f64 = 300.0;
 const BED_MAX: f64 = 120.0;
 const CHAMBER_MAX: f64 = 60.0;
+
+/// An extruder as the printer counts them: 0 the right, 1 the left.
+fn extruder_name(id: i64) -> String {
+    tr(if id == 1 {
+        "Left extruder"
+    } else {
+        "Right extruder"
+    })
+}
+
+fn slot(name: String, active: bool, tray: &Tray) -> Slot {
+    Slot {
+        name,
+        kind: tray.display_type(),
+        color: if tray.color.len() >= 6 {
+            format!("#{}", &tray.color[..6])
+        } else {
+            String::new()
+        },
+        loaded: tray.exists,
+        active,
+        remain: tray.remain,
+        detail: tray.sub_brands.clone(),
+    }
+}
+
+/// `rack_heaters` (BambuRackTemps.hpp): one entry for each place of a rack
+/// that says how warm its nozzles are, in order; none for any other. The
+/// nozzle in the extruder has no reading of its own there.
+fn rack(m: &Machine) -> Vec<RackNozzle> {
+    let on_rack = |n: &Nozzle| (n.id >> 4) & 0xF == 1;
+    if !m.nozzles.iter().any(|n| on_rack(n) && n.temp.is_some()) {
+        return Vec::new();
+    }
+    let mut places = BTreeMap::new();
+    for n in &m.nozzles {
+        let mounted = !on_rack(n);
+        let Some(place) = n.addr.or((!mounted).then_some(n.id & 0xF)) else {
+            continue;
+        };
+        if !(0..=15).contains(&place) || (!mounted && places.contains_key(&place)) {
+            continue;
+        }
+        let temp = n.temp.filter(|_| n.exists && !mounted);
+        let state = match (temp, n.heating) {
+            // Only the H3C's kind of rack has these bits.
+            (Some(_), state) if m.is_rack() => {
+                ["idle", "heating", "holding", "cooling"][(state & 3) as usize]
+            }
+            _ => "",
+        };
+        places.insert(
+            place,
+            RackNozzle {
+                name: (place + 1).to_string(),
+                size: if n.diameter > 0.0 {
+                    format!("{} mm", n.diameter)
+                } else {
+                    String::new()
+                },
+                present: mounted || n.exists,
+                mounted,
+                temp,
+                state,
+            },
+        );
+    }
+    places.into_values().collect()
+}
 
 /// `get_stage_string` (DeviceManager.cpp l.59-137): the stage a print is on.
 fn stage(stage: i64) -> Option<String> {
@@ -224,20 +293,30 @@ impl Bambu {
 impl Device for Bambu {
     fn caps(&self) -> Result<Caps, String> {
         let m = self.machine()?;
-        let mut heaters = vec![
-            HeaterCap {
+        // Of two extruders the left first, by the printer's own number.
+        let mut heaters: Vec<HeaterCap> = if m.is_two() {
+            [1, 0]
+                .map(|id| HeaterCap {
+                    id: format!("nozzle{id}"),
+                    label: extruder_name(id),
+                    max: NOZZLE_MAX,
+                    settable: true,
+                })
+                .into()
+        } else {
+            vec![HeaterCap {
                 id: "nozzle".into(),
                 label: tr("Nozzle"),
                 max: NOZZLE_MAX,
                 settable: true,
-            },
-            HeaterCap {
-                id: "bed".into(),
-                label: tr("Bed"),
-                max: BED_MAX,
-                settable: true,
-            },
-        ];
+            }]
+        };
+        heaters.push(HeaterCap {
+            id: "bed".into(),
+            label: tr("Bed"),
+            max: BED_MAX,
+            settable: true,
+        });
         if m.chamber.is_some() {
             heaters.push(HeaterCap {
                 id: "chamber".into(),
@@ -267,6 +346,27 @@ impl Device for Bambu {
                 settable: true,
             });
         }
+        // An H2's fans are named by its air duct, and take a message of
+        // their own; without that report what a fan of these printers takes
+        // is not certain, so it is only shown.
+        let special = m.is_two() || m.is_rack();
+        if special {
+            match m.airduct {
+                Some(reported) => {
+                    fans = [("part", "Part"), ("aux", "Aux"), ("chamber", "Cham")]
+                        .into_iter()
+                        .zip(reported)
+                        .filter(|(_, percent)| percent.is_some())
+                        .map(|((id, label), _)| FanCap {
+                            id: id.into(),
+                            label: tr(label),
+                            settable: true,
+                        })
+                        .collect();
+                }
+                None => fans.iter_mut().for_each(|fan| fan.settable = false),
+            }
+        }
         Ok(Caps {
             family: "bambu",
             pause: true,
@@ -289,7 +389,9 @@ impl Device for Bambu {
                 } else {
                     tr("Bed")
                 },
-                extrude: true,
+                // `G0 E10` does not say which of two extruders, or which
+                // slot of a rack, it moves.
+                extrude: !special,
             }),
             slots: Some("ams"),
             camera: false,
@@ -327,7 +429,18 @@ impl Device for Bambu {
             _ => super::state_said(state),
         };
         let mut heaters = Vec::new();
-        if let Some((now, target)) = m.nozzle {
+        for hotend in m.hotends.iter().filter(|_| m.is_two()) {
+            if let Some((now, target)) = hotend.temp {
+                heaters.push(Heater {
+                    id: format!("nozzle{}", hotend.id),
+                    now,
+                    target,
+                });
+            }
+        }
+        // A newer printer says it of its extruder alone.
+        let nozzle = m.nozzle.or(m.hotends.first().and_then(|e| e.temp));
+        if let Some((now, target)) = nozzle.filter(|_| !m.is_two()) {
             heaters.push(Heater {
                 id: "nozzle".into(),
                 now,
@@ -345,7 +458,7 @@ impl Device for Bambu {
             heaters.push(Heater {
                 id: "chamber".into(),
                 now,
-                target: 0.0,
+                target: m.chamber_target,
             });
         }
         let mut fans = Vec::new();
@@ -360,7 +473,14 @@ impl Device for Bambu {
                 fans.push((id.to_owned(), fan_percent(value)));
             }
         }
-        let slots = m
+        if let Some(reported) = m.airduct.filter(|_| m.is_two() || m.is_rack()) {
+            fans = ["part", "aux", "chamber"]
+                .into_iter()
+                .zip(reported)
+                .filter_map(|(id, percent)| Some((id.to_owned(), percent? as u32)))
+                .collect();
+        }
+        let mut slots: Vec<(String, Vec<Slot>)> = m
             .ams
             .iter()
             .map(|ams| {
@@ -369,25 +489,34 @@ impl Device for Bambu {
                     .trays
                     .iter()
                     .map(|tray| {
-                        let id = unit * 4 + tray.id.parse::<i64>().unwrap_or(0);
-                        Slot {
-                            name: mapping::tray_name(id),
-                            kind: tray.display_type(),
-                            color: if tray.color.len() >= 6 {
-                                format!("#{}", &tray.color[..6])
-                            } else {
-                                String::new()
-                            },
-                            loaded: tray.exists,
-                            active: m.tray_now == id.to_string(),
-                            remain: tray.remain,
-                            detail: tray.sub_brands.clone(),
-                        }
+                        let id = m.number(&ams.id, &tray.id);
+                        slot(m.tray_name(id), m.loaded(id), tray)
                     })
                     .collect();
-                (format!("{} {}", tr("AMS"), unit + 1), trays)
+                let name = match () {
+                    () if m.is_two() => {
+                        format!("{} · {}", m.unit_name(ams), extruder_name(ams.extruder))
+                    }
+                    () if ams.is_rack() || unit >= 128 => m.unit_name(ams),
+                    () => format!("{} {}", tr("AMS"), unit + 1),
+                };
+                (name, trays)
             })
             .collect();
+        if m.is_two() || m.is_rack() {
+            // "Ext-L" before "Ext-R", "1-Ext" before "9-Ext".
+            let mut holders: Vec<(i64, &Tray)> = (m.holders.iter())
+                .filter_map(|tray| Some((tray.id.parse().ok()?, tray)))
+                .collect();
+            holders.sort_by_key(|(id, _)| if m.is_two() { *id } else { -id });
+            let held: Vec<Slot> = holders
+                .into_iter()
+                .map(|(id, tray)| slot(m.tray_name(id), m.loaded(id), tray))
+                .collect();
+            if !held.is_empty() {
+                slots.push((tr("Ext Spool"), held));
+            }
+        }
         let hms = m
             .hms
             .iter()
@@ -420,6 +549,7 @@ impl Device for Bambu {
                 String::new()
             },
             heaters,
+            rack: rack(&m),
             fans,
             speed: m.speed_level,
             light: m.light,
@@ -459,7 +589,18 @@ impl Device for Bambu {
             Command::Stop => print("stop"),
             // `command_set_nozzle`, `command_set_bed`, `command_set_chamber`.
             Command::Temperature { heater, target } => match heater.as_str() {
-                "nozzle" => self.gcode(&format!("M104 S{}\n", target.round())),
+                "nozzle" if !m.is_two() => self.gcode(&format!("M104 S{}\n", target.round())),
+                // `command_set_nozzle_new`, by the printer's own number.
+                "nozzle0" | "nozzle1" if m.is_two() => {
+                    let id = i64::from(heater == "nozzle1");
+                    if !m.hotends.iter().any(|e| e.id == id && e.hotend) {
+                        return Err(fill(
+                            &tr("%s hotend not detected. Cannot set nozzle temperature."),
+                            &[&extruder_name(id)],
+                        ));
+                    }
+                    self.publish(json!({ "print": { "sequence_id": sequence(), "command": "set_nozzle_temp", "extruder_index": id, "target_temp": target.round() as i64 } }))
+                }
                 "bed" => self.gcode(&format!("M140 S{}\n", target.round())),
                 "chamber" => self.publish(json!({ "print": { "sequence_id": sequence(), "command": "set_ctt", "ctt_val": target.round() as i64 } })),
                 _ => Err(tr(super::NOT_HERE)),
@@ -473,6 +614,10 @@ impl Device for Bambu {
                     "chamber" => 3,
                     _ => return Err(tr(super::NOT_HERE)),
                 };
+                // BambuFans.hpp `set_fan_command`: percent, in tens.
+                if (m.is_two() || m.is_rack()) && m.airduct.is_some() {
+                    return self.publish(json!({ "print": { "sequence_id": sequence(), "command": "set_fan", "fan_index": index, "speed": percent / 10 * 10 } }));
+                }
                 let byte = (f64::from(*percent / 10) * 25.5).floor() as i64;
                 self.gcode(&format!("M106 P{index} S{byte} \n"))
             }
@@ -496,6 +641,11 @@ impl Device for Bambu {
                 ))
             }
             // RecenterDialog's "Go Home" (`command_go_home`).
+            // `command_go_home2` where the printer says it knows it; the
+            // others are left as they are.
+            Command::Home if (m.is_two() || m.is_rack()) && m.homing => self.publish(
+                json!({ "print": { "command": "back_to_center", "sequence_id": sequence() } }),
+            ),
             Command::Home => self.gcode("G28 \n"),
             // `command_axis_control("E", 1.0, ±10, 900)`: StatusPanel.cpp
             // l.3636-3662, the reference's own extruder buttons.

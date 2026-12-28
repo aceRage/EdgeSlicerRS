@@ -593,6 +593,18 @@ printers on 127.0.0.1. None was ever sent to a printer.
   to 20; below 170 °C the extruder asks the reference's question with
   "Still load" / "Still unload"; a jog on an axis not homed adds the
   RecenterDialog's sentence.
+- **Bambu with two extruders (H2D, H2D Pro, X2D, H2C) or a rack (H3C,
+  P3C)**: "Left extruder" and "Right extruder" with a target each
+  (`set_nozzle_temp`, refused in the reference's words where no hotend is
+  in), the nozzles of a rack that says how warm they are, looked at only as
+  in the reference (BambuRackTemps.hpp), each AMS by its model and the
+  extruder it feeds, a rack's slots by number, the spool holders, and the
+  slot whose filament is in each extruder. The fans follow the air duct's
+  report and take `set_fan`; without that report they are only shown.
+  "Go Home" is `back_to_center` where the printer says it knows it.
+  **differs**: the extruder's ±10 mm is left out, as `G0 E10` does not say
+  which extruder or slot it moves (the reference sends it). Not here: what
+  a rack's nozzles hold and their wear, the rack's own commands, drying.
 - **Bambu** (`src/device/bambu.rs`), re-seated from the UltraNet pass's
   panel: the printer list, Add, Remove, Connect, the bridge's and the
   access codes' notes stay over the bar (`bambu.js`); the panel's

@@ -1822,6 +1822,7 @@ Nozzles in this project	GUI/Tab.cpp:8841
 The nozzle size and type each extruder carries in the current project, and the nozzles in a nozzle rack. The printer preset is not changed. Saved with the project and remembered for this printer model. Also in the Prepare sidebar's nozzle strip, or synced from a connected printer.	GUI/Tab.cpp:8842
 Left extruder	GUI/ExtruderSettingsDialog.cpp:295
 Right extruder	GUI/ExtruderSettingsDialog.cpp:295
+%s hotend not detected. Cannot set nozzle temperature.	GUI/StatusPanel.cpp:3901
 Toolhead T%d	GUI/ExtruderSettingsDialog.cpp:297
 nozzle rack	GUI/ExtruderSettingsDialog.cpp:299
 Nozzle %d	GUI/ExtruderSettingsDialog.cpp:310
@@ -2290,3 +2291,5 @@ This app cannot send to a printer fed by spool holders alone yet.
 Slot %s feeds a nozzle for 1.75 mm filament, and its filament is 2.85 mm thick. Choose a slot that feeds a TPU285 nozzle.
 Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another slot.
 Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.
+Nozzle rack
+In the extruder

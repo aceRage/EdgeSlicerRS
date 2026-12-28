@@ -159,6 +159,12 @@ pub struct Nozzle {
     /// The second letter of `type`, upper case: 'S' standard, 'H' high
     /// flow, 'U' TPU high flow, 'T' TPU285, 'E' E3D high flow.
     pub flow: char,
+    /// Whether it is there (its bit of `exist`).
+    pub exists: bool,
+    /// (now, target), °C: a rack that heats its nozzles says it of each.
+    pub temp: Option<(f64, f64)>,
+    /// `stat` bits 3 and 4: 0 idle, 1 heating, 2 holding, 3 cooling.
+    pub heating: i64,
 }
 
 impl Nozzle {
@@ -187,6 +193,26 @@ pub fn holder_extruder(id: i64) -> Option<i64> {
     }
 }
 
+/// One extruder of `device.extruder.info` (`Extder`), as the printer counts
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extruder {
+    pub id: i64,
+    /// (now, target), °C.
+    pub temp: Option<(f64, f64)>,
+    /// The slot whose filament is in it: (unit, slot).
+    pub loaded: Option<(i64, i64)>,
+    /// Whether a hotend is in it: it takes no target else.
+    pub hotend: bool,
+}
+
+/// Two numbers in one, as `device` has every temperature: now in the low 16
+/// bits, the target in the high ones.
+fn packed(value: &Value) -> Option<(f64, f64)> {
+    let v = value.as_i64().filter(|v| *v >= 0)?;
+    Some(((v & 0xFFFF) as f64, ((v >> 16) & 0xFFFF) as f64))
+}
+
 /// What is known of a printer (`MachineObject`).
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
@@ -208,6 +234,7 @@ pub struct Machine {
     pub nozzle: Option<(f64, f64)>,
     pub bed: Option<(f64, f64)>,
     pub chamber: Option<f64>,
+    pub chamber_target: f64,
     /// `sdcard`: whether a card is in.
     pub sdcard: Option<bool>,
     /// From `fun` bit 29: Developer Mode off (DeviceManager.cpp
@@ -231,6 +258,13 @@ pub struct Machine {
     pub extruders: Option<i64>,
     /// `device.extruder.info`: (the extruder, its nozzle's id in `nozzles`).
     pub mounted: Vec<(i64, i64)>,
+    /// Each extruder's temperature and loaded slot.
+    pub hotends: Vec<Extruder>,
+    /// `device.airduct`: the part, auxiliary and chamber fan in percent
+    /// (BambuFans.hpp `parse_airduct_fans`), those it names.
+    pub airduct: Option<[Option<i64>; 3]>,
+    /// `fun` bit 32 (`is_support_command_homing`).
+    pub homing: bool,
     /// `tray_now`.
     pub tray_now: String,
     /// Push reports read (`m_push_count`).
@@ -383,6 +417,32 @@ impl Machine {
     fn holds(&self, number: i64) -> bool {
         (self.is_rack() && is_holder(number))
             || (self.is_two() && holder_extruder(number).is_some())
+    }
+
+    /// Whether a slot's filament is in an extruder now: by each extruder's
+    /// own slot where there are two or a rack, else by `tray_now`.
+    pub fn loaded(&self, number: i64) -> bool {
+        if !(self.is_two() || self.is_rack()) || self.hotends.is_empty() {
+            return self.tray_now == number.to_string();
+        }
+        (self.hotends.iter())
+            .filter_map(|e| e.loaded)
+            .any(|(unit, slot)| self.number(&unit.to_string(), &slot.to_string()) == number)
+    }
+
+    /// What an AMS unit is called: by its model and the letter its slots
+    /// have (AMSDryCtrlDialog.cpp l.336), a rack's by its model alone.
+    pub fn unit_name(&self, ams: &Ams) -> String {
+        let id: i64 = ams.id.parse().unwrap_or(0);
+        let letter = char::from(b'A' + ((if id >= 128 { id - 128 } else { id }) % 26) as u8);
+        match ams.kind {
+            2 | 5 => format!("AMS lite {letter}"),
+            3 => format!("AMS 2 Pro {letter}"),
+            4 => format!("AMS HT {letter}"),
+            6 => "AMS 3H".into(),
+            7 => "AMS 3P".into(),
+            _ => format!("AMS {letter}"),
+        }
     }
 
     /// `has_nozzle_rack`: a nozzle sits in a rack.
@@ -644,6 +704,11 @@ impl Machine {
         {
             self.secured = Some(secured);
         }
+        if let Some(fun) = p["fun"].as_str()
+            && let Ok(bits) = u64::from_str_radix(fun.trim().trim_start_matches("0x"), 16)
+        {
+            self.homing = (bits >> 32) & 1 == 1;
+        }
         if let Some(fun2) = p["fun2"].as_str() {
             let digits = fun2.trim().trim_start_matches("0x");
             self.emmc = digits
@@ -733,12 +798,20 @@ impl Machine {
     /// `device`: its nozzles and how many extruders it has (l.6666-6733).
     fn read_device(&mut self, device: &Value) {
         if let Some(list) = device["nozzle"]["info"].as_array() {
+            let exist = device["nozzle"]["exist"].as_i64();
             self.nozzles = list
                 .iter()
                 .filter_map(|item| {
                     let kind = item["type"].as_str().unwrap_or_default();
+                    let id = integer(&item["id"])?;
                     Some(Nozzle {
-                        id: integer(&item["id"])?,
+                        id,
+                        // BambuRackTemps.hpp: there, unless its bit says no.
+                        exists: exist
+                            .filter(|_| (0..31).contains(&id))
+                            .is_none_or(|bits| (bits >> id) & 1 == 1),
+                        temp: packed(&item["temp"]),
+                        heating: (item["stat"].as_i64().unwrap_or(0) >> 3) & 3,
                         addr: item["addr_id"].as_i64().filter(|addr| *addr >= 0),
                         snow: item["snow"].as_i64(),
                         diameter: item["diameter"].as_f64().unwrap_or(0.0),
@@ -760,6 +833,44 @@ impl Machine {
                 .iter()
                 .filter_map(|item| Some((item["id"].as_i64()?, item["hnow"].as_i64()?)))
                 .collect();
+        }
+        if let Some(list) = device["extruder"]["info"].as_array() {
+            self.hotends = list
+                .iter()
+                .filter_map(|item| {
+                    Some(Extruder {
+                        id: item["id"].as_i64()?,
+                        temp: packed(&item["temp"]),
+                        // Slot 255 is "nothing" (`slot_is_loaded`).
+                        loaded: (item["snow"].as_i64())
+                            .map(|snow| ((snow >> 8) & 0xFF, snow & 0xFF))
+                            .filter(|(_, slot)| *slot != 255),
+                        hotend: item["info"].as_i64().is_some_and(|v| (v >> 3) & 1 == 1),
+                    })
+                })
+                .collect();
+        }
+        if let Some(bed) = packed(&device["bed_temp"]) {
+            self.bed = Some(bed);
+        }
+        if let Some((now, target)) =
+            packed(&device["ctc"]["info"]["temp"]).or_else(|| packed(&device["cham_temp"]))
+        {
+            self.chamber = Some(now);
+            self.chamber_target = target;
+        }
+        if let Some(parts) = device["airduct"]["parts"].as_array() {
+            let mut fans = [None; 3];
+            for part in parts {
+                if let (Some(id), Some(state)) = (part["id"].as_i64(), part["state"].as_i64())
+                    && let Some(fan) = usize::try_from(((id >> 4) & 0x1FF) - 1)
+                        .ok()
+                        .and_then(|at| fans.get_mut(at))
+                {
+                    *fan = Some((state & 0xFF).min(100));
+                }
+            }
+            self.airduct = Some(fans);
         }
     }
 

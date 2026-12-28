@@ -138,6 +138,7 @@ function drawDevice(answer) {
   $('device-native').classList.toggle('waiting', !caps);
   if (!caps) return;
   drawHeaters(caps, r);
+  drawRack(r);
   drawFans(caps, r);
   drawSpeed(caps, r);
   $('dv-light-row').hidden = !caps.light;
@@ -208,6 +209,18 @@ function drawHeaters(caps, r) {
   }
 }
 
+// A rack's nozzles (H3C, P3C): each with how warm it is, looked at only.
+function drawRack(r) {
+  const rack = r ? r.rack : [];
+  $('dv-rack').hidden = !rack.length;
+  $('dv-rack').replaceChildren(el('span', { className: 'dv-label', textContent: t('Nozzle rack') }), el('div', { className: 'dv-rack' }, ...rack.map((n) => {
+    const warm = n.now === null ? '' : `${Math.round(n.now)}${n.target ? ` / ${Math.round(n.target)}` : ''} °C`;
+    const said = n.mounted ? t('In the extruder') : (n.present ? warm || t('N/A') : t('Empty'));
+    return el('div', { className: `dv-nozzle${n.mounted ? ' active' : ''}${n.present ? '' : ' empty'}${n.state === 'heating' ? ' heating' : ''}`, title: [n.name, n.size, said].filter(Boolean).join(' ') },
+      el('span', { className: 'num', textContent: n.name }), el('span', { textContent: said }));
+  })));
+}
+
 function drawFans(caps, r) {
   const box = $('dv-fans');
   if (box.dataset.for !== JSON.stringify(caps.fans)) {
@@ -225,7 +238,7 @@ function drawFans(caps, r) {
         select.value = '';
         await deviceCommand({ action: 'fan', fan: fan.id, percent });
       }));
-      return el('div', { className: 'dv-row' }, el('span', { className: 'dv-label', textContent: fan.label }), now, select);
+      return el('div', { className: 'dv-row' }, el('span', { className: 'dv-label', textContent: fan.label }), now, ...(fan.settable ? [select] : []));
     }));
   }
   for (const fan of caps.fans) {

@@ -122,6 +122,21 @@ pub struct Slot {
     pub detail: String,
 }
 
+/// One nozzle of a rack (BambuRackTemps.hpp `rack_heaters`): looked at only,
+/// the reference sets none of them either.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RackNozzle {
+    pub name: String,
+    /// "0.4 mm", or empty.
+    pub size: String,
+    pub present: bool,
+    /// In the extruder: its temperature is the extruder's.
+    pub mounted: bool,
+    pub temp: Option<(f64, f64)>,
+    /// "heating", "holding", "cooling", "idle", or empty where not told.
+    pub state: &'static str,
+}
+
 /// One HMS message of a Bambu printer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hms {
@@ -148,6 +163,8 @@ pub struct Reading {
     /// The printer's own message (an error, a stage).
     pub message: String,
     pub heaters: Vec<Heater>,
+    /// The nozzles of a rack that says how warm each is.
+    pub rack: Vec<RackNozzle>,
     /// (fan id, percent).
     pub fans: Vec<(String, u32)>,
     /// The level or the percent in force.
@@ -657,6 +674,10 @@ pub fn reading_json(reading: &Reading) -> Value {
         "message": reading.message,
         "heaters": reading.heaters.iter().map(|h| json!({ "id": h.id, "now": h.now, "target": h.target })).collect::<Vec<_>>(),
         "fans": reading.fans.iter().map(|(id, percent)| json!({ "id": id, "percent": percent })).collect::<Vec<_>>(),
+        "rack": reading.rack.iter().map(|n| json!({
+            "name": n.name, "size": n.size, "present": n.present, "mounted": n.mounted,
+            "now": n.temp.map(|t| t.0), "target": n.temp.map(|t| t.1), "state": n.state,
+        })).collect::<Vec<_>>(),
         "speed": reading.speed,
         "light": reading.light,
         "homed": reading.homed,
