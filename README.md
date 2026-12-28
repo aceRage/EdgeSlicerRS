@@ -3124,11 +3124,18 @@ Known gap: typed settings (values are text until a stage needs them).
     `enable_arc_fitting` is on. Its moves are written as the reference's
     tower writer writes them: travel inside the tower at the speed in
     force, `G4 S0` when the new filament is in and when the block is
-    done, no acceleration and no temperature of its own (the change
+    done (not on Klipper), its lines marked as the printer's others are,
+    no acceleration and no temperature of its own (the change
     G-code's, and its "reheat before wipe"; the cooling before it is ten
     degrees more where a filament switcher feeds a Bowden and a direct
     drive, `has_filament_switcher`), the filament changed where
-    the nozzle is and the tower reached after. In a smooth timelapse it stands on every
+    the nozzle is and the tower reached after. On a printer with a
+    toolhead for each filament that is not Bambu's (2026-12-28; the
+    Snapmaker U1, Prusa XL, Flashforge Creator 5) nothing is rammed, and
+    each purges at its own nozzle's width inside a wall as wide as the
+    finest nozzle a filament of the project is on lays; the reference
+    counts empty toolheads in too, and before every purge heats the first
+    toolhead, whichever is in hand. In a smooth timelapse it stands on every
     layer, for a print in one filament too (below). Above the first
     layer its lines take `prime_tower_acceleration` where one is set, and
     the ways between them the travel acceleration (WipeTower.cpp

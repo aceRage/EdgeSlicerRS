@@ -1186,11 +1186,16 @@ impl Layer<'_> {
     }
 
     /// The nozzle a temperature line names for `filament`: its extruder, or
-    /// where rack hotends count as extruders the filament.
+    /// where rack hotends count as extruders the filament. On a toolchanger
+    /// that is not Bambu's the tool that prints it, as every other line
+    /// there does; the reference names the first toolhead for all of them,
+    /// which stands beside the bed then (WipeTower.cpp `reheat_extruder`).
     fn heated(&self, filament: usize) -> String {
-        match self.settings.hotend_as_extruder {
+        let own = self.settings;
+        match own.hotend_as_extruder {
             true => format!("I{filament}"),
-            false => format!("T{}", self.settings.physical_extruder(filament)),
+            false if !own.bambu && own.nozzles > 1 => format!("T{filament}"),
+            false => format!("T{}", own.physical_extruder(filament)),
         }
     }
 
@@ -3030,6 +3035,38 @@ mod tests {
         );
         // No wipe back along the last line: the travel took its place.
         assert!(ramming.wipe_path.is_empty());
+    }
+
+    /// A toolchanger's own change G-code cools nothing before the tower, so
+    /// nothing is heated again; where it does, it is the tool that primes.
+    #[test]
+    fn a_toolchanger_reheats_the_tool_that_was_cooled() {
+        let reheats = |gcode: &str| -> Vec<String> {
+            let more = format!(
+                r#""change_filament_gcode": "{gcode}",
+                "filament_cooling_before_tower": ["10", "10"], "nozzle_temperature""#
+            );
+            let four = super::super::plan::tests::H2D_TWO
+                .replace("Bambu Lab H2D", "Snapmaker U1")
+                .replace(r#"["0.4", "0.4"]"#, r#"["0.4", "0.4", "0.4", "0.4"]"#)
+                .replace(
+                    r#""filament_map": ["1", "2"]"#,
+                    r#""filament_map": ["1", "1"]"#,
+                )
+                .replace(r#""nozzle_temperature""#, &more);
+            let s = Settings::from_settings(&Config::from_json(&four).unwrap(), 0).unwrap();
+            let planned = plan(&s, &layers(4), 0).unwrap();
+            let visits = lay(&planned, &s).unwrap();
+            (visits.iter().flatten())
+                .flat_map(|visit| visit.gcode.lines())
+                .filter(|line| line.contains("reheat before wipe"))
+                .map(|line| line.split(" S").next().unwrap_or("").to_owned())
+                .collect()
+        };
+        assert_eq!(reheats("T[next_extruder]"), Vec::<String>::new());
+        let named = reheats("M104 S{filament_cooling_before_tower[0]}");
+        assert!(named.contains(&"M104 T0".to_owned()), "{named:?}");
+        assert!(named.contains(&"M104 T1".to_owned()), "{named:?}");
     }
 
     #[test]

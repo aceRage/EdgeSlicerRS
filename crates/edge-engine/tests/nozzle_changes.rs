@@ -685,3 +685,50 @@ fn the_nozzles_a_file_is_for_are_listed() {
         all("0.4", "0.6")
     );
 }
+
+/// Bambu's prime tower on a printer of four toolheads: each primes in lines
+/// of its own nozzle over the finest one's wall, and no toolhead that stands
+/// beside the bed is heated for it.
+#[test]
+fn bambus_tower_is_laid_by_four_toolheads() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = two_blocks(dir.path());
+    let tower = |more: &str| {
+        let plate = format!(
+            r#"{{"enable_prime_tower": "1", "wipe_tower_type": "type1", "prime_volume": "15"{more}}}"#
+        );
+        let gcode = sized(&model, &plate);
+        assert!(!gcode.contains("reheat before wipe"), "{more}");
+        // In the marks of the printer's other lines.
+        assert!(!gcode.contains("; FEATURE: ") && !gcode.contains("; LINE_WIDTH: "));
+        assert!(!gcode.contains("G4 S0"), "{more}");
+        let widths = [1, 2].map(|tool| {
+            let (mut on, mut tower, mut width) = (0, false, String::new());
+            let mut found = BTreeSet::new();
+            for line in gcode.lines() {
+                match line {
+                    "T0" => on = 1,
+                    "T1" => on = 2,
+                    _ if line.starts_with(";TYPE:") => tower = line == ";TYPE:Prime tower",
+                    _ => {}
+                }
+                if let Some(own) = line.strip_prefix(";WIDTH:") {
+                    width = own.to_owned();
+                }
+                let lays = line.starts_with("G1 ") && line.contains(" X") && line.contains(" E");
+                if on == tool && tower && lays && !line.contains(" E-") {
+                    found.insert(width.clone());
+                }
+            }
+            found
+        });
+        (gcode, widths)
+    };
+    let (gcode, widths) = tower("");
+    assert!(gcode.contains("; CP TOOLCHANGE WIPE"));
+    let fine = BTreeSet::from(["0.500000".to_owned()]);
+    assert_eq!(widths, [fine.clone(), fine]);
+    let (_, [first, second]) = tower(r#", "nozzle_diameter_override": ["0", "0.6", "0", "0"]"#);
+    assert_eq!(first, BTreeSet::from(["0.500000".to_owned()]));
+    assert!(second.contains("0.750000"), "{second:?}");
+}

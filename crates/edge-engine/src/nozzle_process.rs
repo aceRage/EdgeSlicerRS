@@ -3095,15 +3095,16 @@ pub(crate) fn filament_sizes(settings: &Settings) -> Result<Option<Vec<f64>>, Fa
 /// `nozzle_diameter_for_filament`). None where the settings serve as they
 /// are.
 ///
-/// On a toolchanger, whose tower is the reference's Type 2, the finest
-/// nozzle among the filaments that print (`used`, from 1): the reference
+/// On a toolchanger with the reference's Type 2 tower, the finest nozzle
+/// among the filaments that print (`used`, from 1): the reference
 /// lays the tower's structure at that one's width and each purge at its own
 /// nozzle's ([`tower_nozzles`]; WipeTower2.cpp `set_extruder`).
 pub(crate) fn tower_view(settings: &Settings, used: &[usize]) -> Result<Option<Settings>, Failure> {
     let Some(tools) = mixed(settings)?.filter(|tools| !tools.one_size) else {
         return Ok(None);
     };
-    let size = if crate::pipeline::groups_onto_nozzles(settings) {
+    let bambus = edge_tower::is_bambu_tower(settings);
+    let size = if bambus || crate::pipeline::groups_onto_nozzles(settings) {
         let Some(size) = tools.sizes.first().copied() else {
             return Ok(None);
         };

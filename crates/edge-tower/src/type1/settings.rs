@@ -561,7 +561,17 @@ impl Settings {
         let retract = overridden("retraction_length")?;
         let retract_speed = overridden("retraction_speed")?;
         let iron = list("filament_tower_ironing_area")?;
-        let cooling = list("filament_cooling_before_tower")?;
+        // Bambu's change G-code leaves the nozzle that much cooler, and the
+        // tower heats it again. On a toolchanger that is not Bambu's nothing
+        // has cooled it unless its own G-code reads the setting.
+        let cooling = match crate::is_bambu_printer(config)
+            || list("nozzle_diameter")?.len() < 2
+            || (config.text("change_filament_gcode"))
+                .is_some_and(|gcode| gcode.contains("filament_cooling_before_tower"))
+        {
+            true => list("filament_cooling_before_tower")?,
+            false => Vec::new(),
+        };
         let curves: Vec<String> = config
             .texts("filament_prime_tower_speed_factor_curve")
             .map(<[String]>::to_vec)
@@ -1028,7 +1038,8 @@ mod tests {
     #[test]
     fn a_switcher_on_a_bowden_and_a_direct_drive_cools_ten_degrees_more() {
         let cooling = |more: &str| {
-            let head = r#"{"nozzle_diameter": ["0.4", "0.4"], "filament_diameter": ["1.75", "1.75"],
+            let head = r#"{"printer_model": "Bambu Lab X2D", "nozzle_diameter": ["0.4", "0.4"],
+                "filament_diameter": ["1.75", "1.75"],
                 "filament_cooling_before_tower": ["5", "nil"]"#;
             let read = read(&format!("{head}{more}}}"));
             [0, 1].map(|filament| read.filaments[filament].cooling_before_tower)

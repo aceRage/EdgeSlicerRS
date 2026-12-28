@@ -1380,7 +1380,9 @@ pub fn plan(settings: &Settings, layers: &[LayerIn], start_tool: usize) -> Resul
     let changes = layers.iter().any(|layer| !layer.changes.is_empty());
     // Rack hotends count as extruders on a printer of one extruder (H3C, P3C).
     let racks = settings.hotend_as_extruder && settings.nozzles > 1;
-    if changes && (racks || settings.nozzles > 2) {
+    // A toolchanger that is not Bambu's changes filament by another
+    // toolhead: nothing is rammed, and each primes at its own nozzle's width.
+    if changes && (racks || settings.bambu && settings.nozzles > 2) {
         let what = if racks {
             "a printer of several extruders whose rack hotends count as extruders".to_owned()
         } else {
@@ -2784,6 +2786,11 @@ pub(crate) mod tests {
             super::plan(&three, &layers(2, &[0, 1]), 0),
             Err(PlanError::Unsupported(_))
         ));
+        // As many toolheads as there are where they are not Bambu's.
+        let u1 = settings(
+            r#"{"printer_model": "Snapmaker U1", "nozzle_diameter": ["0.4", "0.4", "0.4", "0.4"]}"#,
+        );
+        assert!(super::plan(&u1, &layers(2, &[0, 1]), 0).is_ok());
         // Two of one size, or of two sizes, are planned.
         for nozzles in [r#"["0.4", "0.4"]"#, r#"["0.4", "0.6"]"#] {
             let h2d = settings(&format!(
