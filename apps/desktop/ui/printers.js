@@ -431,12 +431,19 @@ function showNozzleProcesses() {
   const parts = [];
   const head = el('div', { className: 'np-head' }, el('span', { id: 'nozzle-processes-title', textContent: t('Process per nozzle') }));
   parts.push(head);
-  if (fitted.mixed && tiles.some(ownTool)) {
+  if (fitted.mixed && [...tiles, ...fitted.rack_sizes].some(ownTool)) {
     const reset = el('button', { type: 'button', className: 'quiet', textContent: TOOL_WORDS.reset });
     reset.addEventListener('click', () => attempt(resetTools));
     head.append(reset);
   }
-  if (shown) parts.push(...tiles.map(nozzleProcess));
+  // A rack's other sizes each print with a process of their own.
+  if (shown) {
+    parts.push(...tiles.flatMap((tile, index) => [
+      nozzleProcess(tile, String(index + 1), { nozzle: index + 1 }),
+      ...fitted.rack_sizes.filter((place) => place.process && place.nozzle === index + 1)
+        .map((place) => nozzleProcess(place, `${place.nozzle}:${place.size}`, { nozzle: place.nozzle, size: Number(place.size) })),
+    ]));
+  }
   if (shown && fitted.by_hand_only && fitted.mixed) {
     parts.push(el('p', { className: 'np-note warn', textContent: NOZZLE_WORDS.byHand }));
   }
@@ -453,12 +460,14 @@ const NOZZLE_WORDS = {
   plates: 'Prints the plate\'s layers, not its own of %s mm',
 };
 
-function nozzleProcess(tile, index) {
+// The row of a nozzle, or of another size in its rack: `key` tells it from
+// the others, `where` is what it is set by.
+function nozzleProcess(tile, key, where) {
   const { process } = tile;
   const label = el('span', { className: 'np-nozzle' }, el('small', { textContent: tile.label }), el('b', { textContent: tile.size }));
   label.title = `${tile.name}: ${tile.size} mm`;
   const row = el('div', { className: 'np-row' }, label);
-  row.dataset.nozzle = index + 1;
+  row.dataset.nozzle = key;
   const offered = process.inside.length + process.user.length + process.choices.length;
   const automatic = process.plate || process.picked === null ? t("The plate's process") : process.picked;
   if (!process.name && !offered) {
@@ -478,12 +487,12 @@ function nozzleProcess(tile, index) {
   list.title = process.name || '';
   list.addEventListener('change', () => attempt(async () => {
     try {
-      await nozzlesChanged(call('nozzle_set', { project: activeId(), nozzle: index + 1, process: list.value }));
+      await nozzlesChanged(call('nozzle_set', { project: activeId(), ...where, process: list.value }));
     } catch (error) {
       showNozzleProcesses();
       throw error;
     }
-    const again = $('nozzle-processes').querySelector(`[data-nozzle="${index + 1}"] [role="combobox"]`);
+    const again = $('nozzle-processes').querySelector(`[data-nozzle="${key}"] [role="combobox"]`);
     if (again) again.focus();
   }));
   const field = el('span', { className: 'np-field' }, list);

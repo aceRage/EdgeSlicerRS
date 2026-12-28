@@ -90,6 +90,7 @@ impl Reserve {
             &self.tower,
             &edge_tower::Ground {
                 bed: self.bed,
+                nozzles: crate::nozzle_process::rack_sizes(&self.settings, &filaments)?,
                 filaments,
                 layer_height: Some(number("layer_height"))
                     .filter(|height| *height > 0.0)

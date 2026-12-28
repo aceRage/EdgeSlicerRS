@@ -417,6 +417,16 @@ pub fn scrape_reach(config: &Config) -> Result<f64, ConfigError> {
     Ok(side_scrape(config)?.map_or(0.0, |scrape| f64::from(scrape.reach())))
 }
 
+/// How wide a nozzle lays the tower's lines on a rack of two sizes
+/// (`multi_nozzle_prime_tower_line_width`): 0.4 mm for one of 0.2 mm, 0.8 mm
+/// for one of 0.4, 0.6 or 0.8 mm, none for any other.
+pub(crate) fn rack_line_width(nozzle: f32) -> Option<f32> {
+    [(0.2, 0.4), (0.4, 0.8), (0.6, 0.8), (0.8, 0.8)]
+        .into_iter()
+        .find(|(size, _): &(f32, f32)| (nozzle - size).abs() < 1e-3)
+        .map(|(_, width)| width)
+}
+
 impl Settings {
     /// Reads what is present; anything absent keeps the reference's
     /// default. The tower's place is kept per plate, and `plate` picks
@@ -918,7 +928,14 @@ impl Settings {
     /// (WipeTower.hpp `tool_line_width`): `prime_tower_line_width`, else
     /// its nozzle's diameter times 1.25. With nozzles of one size that is
     /// the structure width, the same number.
+    ///
+    /// Where a printer of one extruder prints from rack nozzles of two sizes,
+    /// Bambu's own table of the common ones goes before both
+    /// (WipeTower.cpp `set_extruder`, `multi_nozzle_prime_tower_line_width`).
     pub fn tool_line_width(&self, filament: usize) -> f32 {
+        if let Some(width) = self.rack_line_width(filament) {
+            return width;
+        }
         if self.tower_line_width > 0.0 {
             return self.tower_line_width;
         }
@@ -927,6 +944,25 @@ impl Settings {
             nozzle * WIDTH_TO_NOZZLE
         } else {
             self.line_width
+        }
+    }
+
+    /// The tower line width of the table: 0.4 mm for a 0.2 mm nozzle, 0.8 mm
+    /// for one of 0.4, 0.6 or 0.8 mm; none on any other nozzle or tower.
+    fn rack_line_width(&self, filament: usize) -> Option<f32> {
+        if self.slabs.is_none() || !self.hotend_as_extruder {
+            return None;
+        }
+        rack_line_width(self.nozzle_of(filament))
+    }
+
+    /// How much faster or slower than its plastic flows `filament` is
+    /// purged: `prime_tower_feedrate_factor`, but 1 for the nozzles of
+    /// [`Self::rack_line_width`]'s table, whose lines are wider.
+    pub fn feedrate_factor(&self, filament: usize) -> f32 {
+        match self.rack_line_width(filament) {
+            Some(_) => 1.0,
+            None => self.feedrate_factor,
         }
     }
 
@@ -1031,6 +1067,37 @@ mod tests {
 
     fn read(json: &str) -> Settings {
         Settings::from_settings(&Config::from_json(json).unwrap(), 0).unwrap()
+    }
+
+    /// Rack nozzles of two sizes on one extruder: the tower's lines are of
+    /// Bambu's table (0.4 mm for a 0.2 mm nozzle, 0.8 mm for 0.4 to 0.8),
+    /// whatever the process says, and purged at the filament's own pace.
+    #[test]
+    fn a_rack_of_two_sizes_has_the_tables_line_widths() {
+        let json = r#"{"nozzle_diameter": ["0.4"], "filament_diameter": ["1.75", "1.75", "1.75", "1.75"],
+            "handle_hotend_as_extruder": "1", "prime_tower_line_width": "0.6",
+            "prime_tower_feedrate_factor": "0.7", "printer_model": "Bambu Lab H3C"}"#;
+        let mut s = Settings::from_settings(&Config::from_json(json).unwrap(), 0).unwrap();
+        let widths = |s: &Settings| [0, 1, 2, 3].map(|own| s.tool_line_width(own));
+        let sizes = [0.4, 0.2, 0.8, 0.5];
+        s.map_nozzles(&[0; 4], &sizes);
+        assert_eq!((widths(&s), s.line_width), ([0.6; 4], 0.6));
+        assert_eq!(s.feedrate_factor(0), 0.7);
+        s.slabs = Some(crate::type1::Slabs {
+            grid: 0.2,
+            foundation: true,
+            ladders: Vec::new(),
+        });
+        s.map_nozzles(&[0; 4], &sizes);
+        // A nozzle not in the table goes by the process.
+        assert_eq!((widths(&s), s.line_width), ([0.8, 0.4, 0.8, 0.6], 0.4));
+        assert_eq!(
+            [0, 1, 2, 3].map(|own| s.feedrate_factor(own)),
+            [1.0, 1.0, 1.0, 0.7]
+        );
+        // On two extruders each keeps its own.
+        s.hotend_as_extruder = false;
+        assert_eq!(widths(&s), [0.6; 4]);
     }
 
     /// The X2D's drives, as its preset lists them; a project the reference

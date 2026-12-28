@@ -159,17 +159,19 @@ pub(crate) fn is_on(tower: &TowerSettings, tools: usize) -> bool {
 
 impl Plate<'_> {
     /// What the tower's size and place are judged by.
-    pub(crate) fn ground(&self, finest_layer: f64, purge_factor: f64) -> Ground {
-        Ground {
+    pub(crate) fn ground(&self, finest_layer: f64, purge_factor: f64) -> Result<Ground, Failure> {
+        let filaments: Vec<usize> = (self.filaments.iter())
+            .map(|filament| filament - 1)
+            .collect();
+        Ok(Ground {
             bed: self.bed.unwrap_or_default(),
-            filaments: (self.filaments.iter())
-                .map(|filament| filament - 1)
-                .collect(),
+            nozzles: crate::nozzle_process::rack_sizes(self.settings, &filaments)?,
+            filaments,
             layer_height: finest_layer,
             first_layer_height: self.first_layer_height,
             height: self.height,
             purge_factor,
-        }
+        })
     }
 
     pub(crate) fn reckon(&self, tower: &TowerSettings) -> Result<Reckoned, Failure> {
@@ -194,7 +196,7 @@ impl Plate<'_> {
         // to keep clear of (`mixed_layering_shared_tower_footprint`).
         let apart = match mixed_tower {
             Some(_) if may_share && tower.enabled => {
-                let ground = self.ground(finest_layer, purge_factor);
+                let ground = self.ground(finest_layer, purge_factor)?;
                 edge_tower::estimated_size(settings, tower, &ground)?
             }
             _ => None,
@@ -262,7 +264,7 @@ impl Plate<'_> {
         // (PrintApply.cpp), so by the height the project states.
         let ground = Ground {
             first_layer_height: self.stated_first_layer_height,
-            ..self.ground(reckoned.finest_layer, reckoned.purge_factor)
+            ..self.ground(reckoned.finest_layer, reckoned.purge_factor)?
         };
         Ok(edge_tower::relocate(
             self.settings,
@@ -281,7 +283,7 @@ impl Plate<'_> {
             return Ok(None);
         }
         let reckoned = self.reckon(&tower)?;
-        let ground = self.ground(reckoned.finest_layer, reckoned.purge_factor);
+        let ground = self.ground(reckoned.finest_layer, reckoned.purge_factor)?;
         let Some(size) = edge_tower::estimated_size(self.settings, &tower, &ground)? else {
             return Ok(None);
         };

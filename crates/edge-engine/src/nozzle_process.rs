@@ -302,7 +302,7 @@ impl Tools {
             None => format!("T{}", tool + 1),
             Some(size) => {
                 let (extruder, diameter) = self.size_tools[size];
-                format!("T{}:{}", extruder + 1, size_text(diameter))
+                rack_size_id(extruder, diameter)
             }
         }
     }
@@ -1527,6 +1527,9 @@ pub(crate) fn replaced(
 pub struct NozzleProcesses {
     /// Each extruder's nozzle size.
     pub sizes: Vec<f64>,
+    /// The other sizes the extruders' racks hold, each once: extruder, from
+    /// 0, and size. What prints from one has that size's process.
+    pub rack: Vec<(usize, f64)>,
     /// Whether the nozzles are of more than one size, or all of another
     /// than their printer's preset: a process chosen for one lays layers
     /// of its own height then, as many of the plate's as make it up. On
@@ -1574,6 +1577,19 @@ impl NozzleProcesses {
             Some(tools) => waits_for_grouping(&settings, tools)?,
             None => !placed(&settings),
         };
+        let mut rack: Vec<(usize, f64)> = Vec::new();
+        for (extruder, places) in crate::rack::racks(&settings).iter().enumerate() {
+            for place in places {
+                let known = |size: f64| crate::rack::same(size, place.diameter);
+                if !sizes.get(extruder).is_none_or(|own| known(*own))
+                    && !rack
+                        .iter()
+                        .any(|(on, size)| *on == extruder && known(*size))
+                {
+                    rack.push((extruder, place.diameter));
+                }
+            }
+        }
         let mut read = Settings::default();
         for key in [
             "print_settings_id",
@@ -1592,11 +1608,13 @@ impl NozzleProcesses {
             by_hand_only: waits && !shared_out_first(&settings, sizes.len()),
             mixed: tools.is_some(),
             sizes,
+            rack,
             read,
         }))
     }
 
-    /// What each nozzle can print with. Reads the vendor's processes.
+    /// What each nozzle can print with, and after them each of `rack`.
+    /// Reads the vendor's processes.
     /// `own` are the person's own, and `offered` says which of the
     /// vendor's go with the printer chosen.
     pub fn offers(
@@ -1606,9 +1624,11 @@ impl NozzleProcesses {
         offered: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<NozzleOffer>, Failure> {
         let mut plate = PlateProcess::of(&self.read, profiles)?;
-        Ok((self.sizes.iter())
-            .map(|size| {
-                let plates = !self.mixed || plate.fits(*size);
+        let nozzles = self.sizes.iter().map(|size| (size, !self.mixed));
+        let rack = self.rack.iter().map(|(_, size)| (size, false));
+        Ok((nozzles.chain(rack))
+            .map(|(size, plates)| {
+                let plates = plates || plate.fits(*size);
                 let mut choices: Vec<String> = (plate.made().iter())
                     .filter(|made| {
                         let same = made.size > 0.0 && (made.size - size).abs() <= EPSILON;
@@ -1632,6 +1652,12 @@ impl NozzleProcesses {
             })
             .collect())
     }
+}
+
+/// The name of a size in an extruder's rack, from 0: "T2:0.6"
+/// (NozzleProcess.cpp `nozzle_size_group_id`).
+pub fn rack_size_id(extruder: usize, size: f64) -> String {
+    format!("T{}:{}", extruder + 1, size_text(size))
 }
 
 /// The tool's name in messages: "Left (T1)", "Right (T2)" on Bambu's
@@ -2553,6 +2579,22 @@ pub(crate) fn two_sizes(settings: &Settings, used: &[usize]) -> Result<bool, Fai
     let mut sizes = used.iter().map(|filament| tools.size_of(*filament));
     let first = sizes.next().unwrap_or(0.0);
     Ok(sizes.any(|size| (size - first).abs() > EPSILON))
+}
+
+/// The size of the nozzle each of `filaments`, from 0, prints from, where they
+/// are rack nozzles of two sizes on a printer whose rack hotends count as
+/// extruders; else none: what the prime tower's place is worked out with
+/// (WipeTowerEstimate.cpp).
+pub(crate) fn rack_sizes(settings: &Settings, filaments: &[usize]) -> Result<Vec<f64>, Failure> {
+    let used: Vec<usize> = filaments.iter().map(|filament| filament + 1).collect();
+    if !settings.hotends_as_extruders()? || !two_sizes(settings, &used)? {
+        return Ok(Vec::new());
+    }
+    Ok(mixed(settings)?.map_or_else(Vec::new, |tools| {
+        used.iter()
+            .map(|filament| tools.size_of(*filament))
+            .collect()
+    }))
 }
 
 /// The nozzle `filament` (from 1) prints from, as the changes of its

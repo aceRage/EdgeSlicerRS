@@ -77,11 +77,15 @@ const RACKS: [&str; 2] = [
     "extruder_rack_nozzle_diameter",
 ];
 
-/// The process chosen for each nozzle and what is changed of single
+/// The process chosen for each nozzle, for each other size of a rack, and what is changed of single
 /// nozzles' processes, saved where there is any (PresetBundle.cpp
 /// `set_nozzle_process`, `set_nozzle_process_edits` keep them with the
 /// project).
-const PROCESSES: [&str; 2] = ["nozzle_process_presets", crate::nozzle_edits::KEY];
+const PROCESSES: [&str; 3] = [
+    "nozzle_process_presets",
+    "nozzle_slot_process_presets",
+    crate::nozzle_edits::KEY,
+];
 
 /// A printer's address, its keys and what is for a plugin: a preset's, but
 /// not for a file that is passed on.

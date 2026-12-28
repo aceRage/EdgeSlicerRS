@@ -3882,7 +3882,18 @@ in the rack and prints nothing, where the reference prints from it at
 Standard values. A nozzle for 2.85 mm
 filament (`0.4:tpu285`, the H3C's eighth place) takes that alone. Filaments set to a rack nozzle of another
 size than the extruder's print with the process for that size, on an H3C or
-P3C as on the H2C; two sizes on one plate are refused. The H3C and P3C have one extruder,
+P3C as on the H2C, and one plate may print from several: each filament with
+the widths, speeds and slabs of its nozzle and, on the H3C and P3C, a prime
+tower in slabs too, its lines 0.8 mm wide (0.4 mm for a 0.2 mm nozzle). The
+reference's warnings come with it: that nobody knows what the firmware makes
+of it and, on the H2C, that its firmware refuses such a change during a
+print. On 81 plates of the three printers (2 to 5 filaments; 0.4 mm with
+0.2, 0.6 and 0.8 mm; by hand and automatic, with tower and without, paint,
+parts, supports, object by object) the filament is the reference's to 0.05 %
+(0.5 % where paint splits an object, whose walls along a colour border run
+a little differently, as with one size), and so
+are the width and height of each tool's lines and the time of each layer
+(0.3 s; 1.5 s with paint). The H3C and P3C have one extruder,
 each hotend of whose rack keeps its filament and counts as an extruder
 (`Settings::hotends_as_extruders`): only a hotend that has to take another
 filament is flushed, one put away rams nothing and may cool on its way over
@@ -4032,7 +4043,8 @@ desktop app's "Process per nozzle"; one of another layer height has a larger
 nozzle lay that many of the plate's layers at a time, 0.4 mm on 0.1 mm
 layers four, where its size alone would say two; also one of the person's
 own, which the desktop app hands to the slice; the command line knows only
-the vendor's and says so), else one picked for its
+the vendor's and says so), and for another size of its rack the one named for
+that (`nozzle_slot_process_presets`), else one picked for its
 size: by the plate's process, or by the one
 a person's own process inherits. Single settings of one nozzle's process
 (`nozzle_process_edits`; the nozzle's page in the desktop app's Process
@@ -4260,9 +4272,7 @@ timelapse or with "No sparse layers" (every other tower, a U1's among them,
 stands on the layers that print and is the reference's to 0.1 mm of filament
 on five plates), a rotation template for the fill, Z contouring, ironing and
 counterbore bridging. Refused
-there too: an automatic filament map with a rack, filaments of one rack on
-nozzles of two sizes (the H2C's firmware refuses that change; the reference
-only warns), and the rest `nozzle_process.rs` and `rack.rs` list.
+there too: what else `nozzle_process.rs` and `rack.rs` list.
 The timelapse picture on two nozzles is taken as the reference
 takes it (`crates/edge-gcode/src/timelapse.rs`, below). The time
 estimate reads what the reference's does: `G28` as a move home, Bambu's

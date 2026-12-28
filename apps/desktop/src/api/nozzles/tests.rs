@@ -1503,6 +1503,84 @@ fn one_extruders_rack_is_set_and_filaments_go_on_its_places() {
     assert_eq!(shown(&session, id)["tiles"][0]["rack"]["sizes"], sizes);
 }
 
+/// The other sizes of a rack print with processes of their own: shown, one
+/// chosen, taken back, saved, sliced and taken off with their nozzles
+/// (PresetBundle.cpp `set_nozzle_process`, a rack slot's).
+#[test]
+fn a_size_of_a_rack_has_a_process_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let h3c = ("BBL", "Bambu Lab H3C");
+    let models = json!([{ "vendor": h3c.0, "model": h3c.1 }]);
+    ask(&session, "printers_save", json!({ "models": models }));
+    let id = new_project(&session);
+    select(&session, id, h3c);
+    let part = json!({ "project": id, "op": "add", "path": reference("resources/handy_models/OrcaToleranceTest.stl") });
+    ask(&session, "scene_edit", part);
+    let set = |mut args: Value| {
+        args["project"] = json!(id);
+        session.call("nozzle_set", &args)
+    };
+    let row = || shown(&session, id)["rack_sizes"][0].clone();
+    assert_eq!(shown(&session, id)["rack_sizes"], json!([]));
+    set(json!({ "nozzle": 1, "rack": ["0.4", "0.6"] })).unwrap();
+    let pin = json!({ "project": id, "op": "nozzle", "filament": 1, "nozzle": 1, "size": 0.6 });
+    ask(&session, "filament_edit", pin);
+
+    let (usual, thin) = (
+        "0.30mm Standard @BBL H3C 0.6 nozzle",
+        "0.18mm Balanced Quality @BBL H3C 0.6 nozzle",
+    );
+    let now = row();
+    assert_eq!((&now["nozzle"], &now["size"]), (&json!(1), &json!("0.6")));
+    assert_eq!(now["process"]["name"], usual);
+    assert_eq!(now["process"]["chosen"], false);
+    // A process of another size, and a size the rack has not got.
+    let four = "0.20mm Standard @BBL H3C";
+    assert!(set(json!({ "nozzle": 1, "size": 0.6, "process": four })).is_err());
+    assert!(set(json!({ "nozzle": 1, "size": 0.8, "process": thin })).is_err());
+    set(json!({ "nozzle": 1, "size": 0.6, "process": thin })).unwrap();
+    let chosen = |at: &Value| {
+        (
+            at["process"]["name"].clone(),
+            at["process"]["chosen"].clone(),
+        )
+    };
+    assert_eq!(chosen(&row()), (json!(thin), json!(true)));
+    // The extruder's own process is not touched.
+    assert_eq!(shown(&session, id)["tiles"][0]["process"]["chosen"], false);
+    ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(chosen(&row()), (json!(usual), json!(false)));
+    ask(&session, "redo", json!({ "project": id }));
+    assert_eq!(chosen(&row()), (json!(thin), json!(true)));
+
+    let gcode = slice(&session, id, &dir.path().join("thin.gcode"));
+    assert!(gcode.contains("0.18mm Balanced Quality @BBL H3C 0.6 nozzle"));
+    assert!(!gcode.contains(usual));
+    let file = dir.path().join("rack.3mf");
+    let args = json!({ "project": id, "path": file, "accept": true });
+    ask(&session, "project_save", args);
+    let fresh = self::session(&dir.path().join("other"));
+    let read = ask(&fresh, "project_open", json!({ "path": file }))["id"].as_u64();
+    let read = shown(&fresh, read.unwrap());
+    assert_eq!(chosen(&read["rack_sizes"][0]), (json!(thin), json!(true)));
+
+    // Without a 0.6 mm nozzle in the rack it goes, and that is said.
+    let all = json!({ "project": id, "op": "nozzle", "filament": 1, "nozzle": 0 });
+    ask(&session, "filament_edit", all);
+    set(json!({ "nozzle": 1, "rack": ["0.4", "0.8"] })).unwrap();
+    // One extruder's rack has a row for what prints from it.
+    assert_eq!(shown(&session, id)["rack_sizes"], json!([]));
+    let pin = json!({ "project": id, "op": "nozzle", "filament": 1, "nozzle": 1, "size": 0.8 });
+    ask(&session, "filament_edit", pin);
+    let now = shown(&session, id);
+    assert_eq!(now["rack_sizes"][0]["size"], "0.8");
+    assert_eq!(
+        now["dropped"],
+        json!([{ "nozzle": "T1:0.6", "process": thin }])
+    );
+}
+
 /// One nozzle's flow: chosen where the printer takes High Flow nozzles, and
 /// every filament prints at it.
 #[test]

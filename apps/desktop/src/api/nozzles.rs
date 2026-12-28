@@ -17,7 +17,8 @@
 //!   its layer height (PresetBundle.cpp `nozzle_process_candidates`). With
 //!   none chosen it prints with the plate's, or where that is made for
 //!   another size with the one the slice picks
-//!   ([`edge_engine::NozzleProcesses`]).
+//!   ([`edge_engine::NozzleProcesses`]). So is another size's in its rack
+//!   (`nozzle_slot_process_presets`).
 //!
 //! - A rack's nozzles are the project's (`extruder_rack_nozzle_override`):
 //!   a size and a flow for each slot. The page has a tile for each, and
@@ -52,7 +53,7 @@ use std::path::PathBuf;
 use edge_config::{Settings, Value as Setting};
 use edge_engine::{
     NozzleChoice, NozzleEdits, NozzleOffer, NozzleProcesses, OwnProcess, RackPlace, nozzle_id,
-    set_nozzles,
+    rack_size_id, set_nozzles,
 };
 use serde_json::{Value, json};
 
@@ -60,12 +61,13 @@ use super::settings::Basis;
 use super::{Choices, Project, Session, State, i18n, lock, needed, printers, settings};
 
 /// What is set of them, by the reference's names.
-pub(super) const KEYS: [&str; 6] = [
+pub(super) const KEYS: [&str; 7] = [
     "nozzle_diameter_override",
     "nozzle_volume_type",
     "filament_volume_type",
     RACKS,
     PROCESSES,
+    SLOTS,
     EDITS,
 ];
 
@@ -76,6 +78,11 @@ const RACKS: &str = "extruder_rack_nozzle_override";
 /// The process each nozzle prints with, by its preset's name; "" for the
 /// one picked for its size, or the plate's.
 const PROCESSES: &str = "nozzle_process_presets";
+
+/// The process each other size of a rack prints with: "T2:0.6" and the
+/// preset's name on the next line (NozzleProcess.cpp
+/// `serialize_nozzle_slot_process_names`).
+const SLOTS: &str = "nozzle_slot_process_presets";
 
 /// Single settings changed of one nozzle's process (`NozzleEdits`).
 const EDITS: &str = "nozzle_process_edits";
@@ -100,7 +107,8 @@ pub(super) struct Nozzles {
     flows: Option<Vec<String>>,
     /// Each nozzle's rack ([`RACKS`]).
     racks: Option<Vec<String>>,
-    /// Each nozzle's process ([`PROCESSES`]); empty for none chosen.
+    /// Each nozzle's process ([`PROCESSES`]), then those of the racks' other
+    /// sizes ([`SLOTS`]); empty for none chosen.
     processes: Option<Vec<String>>,
     /// What is changed of single nozzles' processes, as a project holds it
     /// ([`EDITS`]). Of the project alone, never kept with the printer
@@ -256,7 +264,7 @@ impl Nozzles {
                 Some(names) => names.clone(),
                 None => texts(project, PROCESSES),
             };
-            names.get(nozzle).cloned().unwrap_or_default()
+            split(names).0.get(nozzle).cloned().unwrap_or_default()
         };
         let had = before.edits_over(project);
         let mut edits = NozzleEdits::default();
@@ -294,9 +302,17 @@ impl Nozzles {
         json!([self.sizes, self.flows, self.racks])
     }
 
-    /// The processes chosen here.
+    /// The processes chosen here, those of a rack's sizes after their names.
     pub(super) fn processes(&self) -> &[String] {
         self.processes.as_deref().unwrap_or_default()
+    }
+
+    /// Their names alone.
+    pub(super) fn process_names(&self) -> impl Iterator<Item = &str> {
+        (self.processes.iter().flatten()).map(|name| {
+            name.split_once('\n')
+                .map_or(name.as_str(), |(_, name)| name)
+        })
     }
 
     /// Whether anything of it is set here.
@@ -375,7 +391,11 @@ impl Nozzles {
             }
         }
         if self.processes.is_some() {
-            let processes = set.map(|set| set.processes).unwrap_or_default();
+            let (processes, slots) =
+                set.map_or_else(Default::default, |set| (set.processes, set.slots));
+            if !slots.is_empty() || holds(SLOTS) {
+                settings.insert(SLOTS, many(&slots));
+            }
             // None chosen is stored as an empty list (PresetBundle.cpp
             // `nozzle_process_stored`).
             if processes.iter().any(|name| !name.is_empty()) {
@@ -402,6 +422,8 @@ struct Set {
     flows: Vec<String>,
     /// The process chosen for each, "" for none.
     processes: Vec<String>,
+    /// Those of the racks' other sizes ([`SLOTS`]).
+    slots: Vec<String>,
     /// Each nozzle's rack as the project has it, "" for the printer's own.
     racks: Vec<String>,
     /// Left and right (Bambu's two-nozzle printers) rather than numbered.
@@ -468,7 +490,8 @@ impl Set {
                 *flow = usual.map_or(STANDARD, String::as_str).to_owned();
             }
         }
-        let mut processes = (set.processes.clone()).unwrap_or_else(|| texts(project, PROCESSES));
+        let chosen = (set.processes.clone()).unwrap_or_else(|| all_processes(project));
+        let (mut processes, slots) = split(chosen);
         processes.resize(preset.len(), String::new());
         let mut racks = (set.racks.clone()).unwrap_or_else(|| texts(project, RACKS));
         racks.resize(preset.len(), String::new());
@@ -483,6 +506,7 @@ impl Set {
             own,
             flows,
             processes,
+            slots,
             racks,
             // PrintConfig.cpp `support_different_extruders`.
             sides: preset.len() == 2 && kinds.len() > 1,
@@ -871,6 +895,13 @@ impl Session {
                 .and_then(|project| project.text("print_settings_id"))
                 .map(str::to_owned),
         };
+        let slot_names: Vec<String> = (set.slots.iter())
+            .map(|slot| {
+                slot.split_once('\n')
+                    .map_or("", |(_, name)| name)
+                    .to_owned()
+            })
+            .collect();
         let process_kind = edge_config::Kind::Process;
         let hidden = self.hidden_processes();
         let finest = (0..count)
@@ -885,11 +916,29 @@ impl Session {
                 let (under, _) = basis.flows();
                 under.float("layer_height").ok().flatten()
             });
+        // The nozzles, then the other sizes of their racks.
+        let places: Vec<(usize, f64)> = (found.as_ref())
+            .map(|(nozzles, _)| nozzles.rack.clone())
+            .unwrap_or_default();
+        let none = String::new();
+        let size_of = |place: usize| match place.checked_sub(count) {
+            None => set.size(place),
+            Some(at) => places[at].1,
+        };
+        let named = |place: usize| match place.checked_sub(count) {
+            None => &set.processes[place],
+            Some(at) => {
+                let id = rack_size_id(places[at].0, places[at].1);
+                (set.slots.iter())
+                    .position(|slot| slot.split_once('\n').is_some_and(|(own, _)| own == id))
+                    .map_or(&none, |at| &slot_names[at])
+            }
+        };
         let process = |nozzle: usize| -> Value {
             let Some(offer) = (found.as_ref()).and_then(|(_, offers)| offers.get(nozzle)) else {
                 return Value::Null;
             };
-            let named = &set.processes[nozzle];
+            let named = named(nozzle);
             let chosen = offer.choices.contains(named) || offer.own.contains(named);
             let (inside, user): (Vec<&String>, Vec<&String>) =
                 (offer.own.iter()).partition(|name| !self.is_users(process_kind, name));
@@ -917,7 +966,7 @@ impl Session {
                 "user": user,
                 "choices": system,
                 "layers": layers,
-                "lays": layers.is_some() && set.size(nozzle) > finest + 1e-3,
+                "lays": layers.is_some() && size_of(nozzle) > finest + 1e-3,
             })
         };
         let tiles: Vec<Value> = (0..count)
@@ -946,8 +995,23 @@ impl Session {
                 })
             })
             .collect();
+        // The other sizes of the racks, each printing with a process of its
+        // own.
+        let rack_sizes: Vec<Value> = (places.iter().enumerate())
+            .map(|(at, (on, size))| {
+                let (label, name) = set.names(*on);
+                json!({
+                    "nozzle": on + 1,
+                    "label": label,
+                    "name": name,
+                    "size": shown(*size),
+                    "process": process(count + at),
+                })
+            })
+            .collect();
         json!({
             "tiles": tiles,
+            "rack_sizes": rack_sizes,
             "sizes": sizes.iter().map(|size| shown(*size)).collect::<Vec<_>>(),
             "flows": flows,
             "automatic": on.is_none(),
@@ -1223,8 +1287,13 @@ impl Session {
         let kind = edge_config::Kind::Process;
         let mut names = match &choices.nozzles.processes {
             Some(names) => names.clone(),
-            None => texts(project, PROCESSES),
+            None => all_processes(project),
         };
+        for name in &mut names {
+            if let Some((_, process)) = name.split_once('\n') {
+                *name = process.to_owned();
+            }
+        }
         names.retain(|name| !name.is_empty());
         names.sort();
         names.dedup();
@@ -1252,7 +1321,7 @@ impl Session {
         choices: &Choices,
         basis: &Basis,
     ) -> Result<Option<(NozzleProcesses, Vec<NozzleOffer>)>, String> {
-        if Set::of(choices, basis).is_none() {
+        if Set::placed(choices, basis).is_none() {
             return Ok(None);
         }
         let Some(profiles) = self.profiles() else {
@@ -1304,11 +1373,11 @@ impl Session {
         choices: &Choices,
         basis: &Basis,
     ) -> Option<(Choices, Vec<Dropped>)> {
-        let set = Set::of(choices, basis)?;
-        if set.processes.iter().all(String::is_empty) {
+        let set = Set::placed(choices, basis)?;
+        if set.processes.iter().all(String::is_empty) && set.slots.is_empty() {
             return None;
         }
-        let (_, offers) = self.nozzle_offers(choices, basis).ok().flatten()?;
+        let (nozzles, offers) = self.nozzle_offers(choices, basis).ok().flatten()?;
         let mut kept = set.processes.clone();
         let mut dropped = Vec::new();
         for (nozzle, name) in kept.iter_mut().enumerate() {
@@ -1318,6 +1387,29 @@ impl Session {
                 dropped.push(Dropped {
                     nozzle: set.names(nozzle).1,
                     process: std::mem::take(name),
+                });
+            }
+        }
+        // Those of a rack's sizes, where it still holds them.
+        let ids: Vec<String> = (nozzles.rack.iter())
+            .map(|(on, size)| rack_size_id(*on, *size))
+            .collect();
+        for slot in &set.slots {
+            let (id, name) = slot.split_once('\n').unwrap_or_default();
+            let offer = (ids.iter().position(|own| own == id))
+                .and_then(|at| offers.get(nozzles.sizes.len() + at));
+            if offer.is_some_and(|offer| {
+                offer
+                    .choices
+                    .iter()
+                    .chain(&offer.own)
+                    .any(|own| own == name)
+            }) {
+                kept.push(slot.clone());
+            } else {
+                dropped.push(Dropped {
+                    nozzle: id.to_owned(),
+                    process: name.to_owned(),
                 });
             }
         }
@@ -1372,7 +1464,7 @@ impl Session {
         &self,
         id: u32,
         processes: Vec<String>,
-        nozzle: Option<usize>,
+        nozzle: Option<&str>,
     ) -> Result<Value, String> {
         let mut state = lock(&self.state);
         let at = state
@@ -1383,7 +1475,7 @@ impl Session {
         let processes = Some(stored(processes));
         let mut edits = project.nozzle_edits();
         let going: Vec<(String, Settings)> = (edits.ids())
-            .filter(|id| nozzle.is_none_or(|nozzle| **id == nozzle_id(nozzle)))
+            .filter(|id| nozzle.is_none_or(|nozzle| *id == nozzle))
             .filter_map(|id| Some((id.to_owned(), edits.get(id)?.clone())))
             .collect();
         if before != processes || !going.is_empty() {
@@ -1407,7 +1499,8 @@ impl Session {
 
     /// Sets one nozzle (`nozzle`, from 1) of a project: its `size` in mm,
     /// its `flow`, or both; or its `process`, by the preset's name, "" for
-    /// the one picked for its size. Or every nozzle's size and flow at once
+    /// the one picked for its size, with `size` that of what prints from
+    /// this other size in its rack. Or every nozzle's size and flow at once
     /// (`nozzles`, a list in their order), as the "Extruder settings" window
     /// gives them: one after another they could be all alike on the way,
     /// which picks another preset. Answers the project.
@@ -1432,7 +1525,7 @@ impl Session {
         }
         let holds = numbers(basis.printer(), "extruder_max_nozzle_count");
         let racked = holds.first().is_some_and(|holds| *holds >= 2.0) && args.get("rack").is_some();
-        if count == 1 && args.get("flow").is_none() && !racked {
+        if count == 1 && args.get("flow").is_none() && args.get("process").is_none() && !racked {
             return Err("the printer has one nozzle".into());
         }
         let nozzle = (args.get("nozzle").and_then(Value::as_u64))
@@ -1442,10 +1535,20 @@ impl Session {
             - 1;
         if let Some(process) = args.get("process") {
             let process = process.as_str().ok_or("process is not a name")?;
-            let offered = match self.nozzle_offers(&choices, &basis)? {
-                Some((_, mut offers)) => offers.swap_remove(nozzle),
-                None => return Err("the printer has one nozzle".into()),
+            let Some((nozzles, mut offers)) = self.nozzle_offers(&choices, &basis)? else {
+                return Err("the printer has one nozzle".into());
             };
+            // Of the nozzle, or with a size of that other size in its rack.
+            let size = args.get("size").and_then(Value::as_f64);
+            let size = size.filter(|size| !same(*size, set.size(nozzle)));
+            let place = match size {
+                None => nozzle,
+                Some(size) => (nozzles.rack.iter())
+                    .position(|(on, own)| *on == nozzle && same(*own, size))
+                    .map(|at| nozzles.sizes.len() + at)
+                    .ok_or_else(|| format!("the rack holds no {size} mm nozzle"))?,
+            };
+            let offered = offers.swap_remove(place);
             let named = process.to_owned();
             if !named.is_empty()
                 && !offered.choices.contains(&named)
@@ -1457,8 +1560,24 @@ impl Session {
                 ));
             }
             let mut processes = set.processes;
-            process.clone_into(&mut processes[nozzle]);
-            return self.processes_put(id, processes, Some(nozzle));
+            let mut slots = set.slots;
+            let tool = match size {
+                None => {
+                    process.clone_into(&mut processes[nozzle]);
+                    nozzle_id(nozzle)
+                }
+                Some(size) => {
+                    let tool = rack_size_id(nozzle, size);
+                    slots.retain(|slot| slot.split_once('\n').is_none_or(|(own, _)| own != tool));
+                    if !process.is_empty() {
+                        slots.push(format!("{tool}\n{process}"));
+                        slots.sort();
+                    }
+                    tool
+                }
+            };
+            processes.extend(slots);
+            return self.processes_put(id, processes, Some(&tool));
         }
         let mut next = choices.nozzles.clone();
         if let Some(rack) = args.get("rack") {
@@ -1712,6 +1831,19 @@ impl Session {
         }
         Ok(detail)
     }
+}
+
+/// The processes a project names, for its nozzles and for its racks' sizes.
+fn all_processes(project: Option<&Settings>) -> Vec<String> {
+    let mut all = texts(project, PROCESSES);
+    all.extend(texts(project, SLOTS));
+    all
+}
+
+/// The nozzles' processes and those of their racks' sizes ("T2:0.6" and the
+/// name on the next line), which are held in one list.
+fn split(processes: Vec<String>) -> (Vec<String>, Vec<String>) {
+    (processes.into_iter()).partition(|name| !name.contains('\n'))
 }
 
 /// The processes as they are held: none at all where none is chosen.

@@ -145,6 +145,12 @@ pub enum Warning {
     },
     /// One skirt round everything is out of every nozzle's reach.
     SkirtPerObject,
+    /// Filaments print from left and right nozzles of different sizes.
+    LeftAndRight,
+    /// The nozzle rack holds nozzles of different sizes.
+    MixedRack,
+    /// Filaments print from two sizes of one of two extruders' rack.
+    TwoSizesOnOneRack,
 }
 
 /// What of its motion a printer is asked too much of.
@@ -354,6 +360,18 @@ impl Warning {
             Self::BridgedInLoops => tr(
                 "Partially bridged counterbore holes do not print well with the Contour Concentric and Spiral Inset external bridge patterns in most cases: \
                  the loops run along the open side of each strip and leave small gaps. Auto, Rectilinear or One-way Rectilinear suit them better.",
+            ),
+            Self::LeftAndRight => tr(
+                "Experimental: this print uses left and right nozzles of different diameters. Bambu firmware support for \
+                 this is not confirmed. Do a small test print first and watch the first layers.",
+            ),
+            Self::MixedRack => tr(
+                "Experimental: this printer's nozzle rack holds nozzles of different diameters. Each filament prints with the \
+                 rack nozzle size set for it. Bambu firmware support for this is not confirmed.",
+            ),
+            Self::TwoSizesOnOneRack => tr(
+                "This plate uses two nozzle diameters on the same extruder rack. H2C firmware currently refuses to change \
+                 nozzle diameter during a print. Split the plate by nozzle diameter or print the objects separately.",
             ),
             Self::Diameters => tr(
                 "Different filament diameters may not work well when the prime tower is enabled. \

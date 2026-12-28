@@ -278,6 +278,9 @@ pub struct Sliced {
     /// Whether a mixed filament is laid in layers thinner than the print's
     /// (`crate::sublayers`).
     pub(crate) thin_passes: bool,
+    /// The prime tower of a rack of two sizes is laid in slabs of several
+    /// layers, each saying its height, so that what is printed after one says its own again.
+    pub(crate) tower_in_slabs: bool,
     pub layer_height: f64,
     pub first_layer_height: f64,
     /// Each layer's own height and top: the two above, but for the last
@@ -1924,6 +1927,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         crate::refusal::check_flow_ratios(&settings, printing, names)?;
     }
     let two_nozzles = crate::nozzle_process::two_sizes(&settings, &on_plate.used)?;
+    let rack_of_two_sizes = two_nozzles && settings.hotends_as_extruders()?;
     let nozzles = crate::nozzle_process::filament_overrides(&settings)?.unwrap_or_default();
     let support_widths = match two_nozzles {
         true => None,
@@ -6078,9 +6082,12 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
                         .map(|slot| PrintSettings::for_filament(settings_of(slot), used[slot] - 1))
                         .collect::<Result<Vec<_>, _>>()?;
                     if let Some(loops) = tower.time_loops.filter(|_| tower.enabled) {
+                        let filaments: Vec<usize> =
+                            printing.iter().map(|filament| filament - 1).collect();
                         let ground = edge_tower::Ground {
                             bed: print.bed.unwrap_or_default(),
-                            filaments: printing.iter().map(|filament| filament - 1).collect(),
+                            nozzles: crate::nozzle_process::rack_sizes(plate_settings, &filaments)?,
+                            filaments,
                             layer_height,
                             first_layer_height,
                             height: f64::from(max[2] - min[2]),
@@ -7349,6 +7356,8 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         tower_on,
         names,
     ));
+    let untried = crate::rack::untried(&settings, &tools, print.bambu);
+    warnings.extend(untried.into_iter().map(|warning| (0, warning)));
     warnings.extend(uneven_mixes);
     warnings.extend(interface.warnings.into_iter().map(|warning| (0, warning)));
     warnings.extend(
@@ -7392,7 +7401,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         labels: &instance_labels,
     };
     let reckoned = tower_plate.reckon(&tower_settings)?;
-    let tower_ground = tower_plate.ground(reckoned.finest_layer, reckoned.purge_factor);
+    let tower_ground = tower_plate.ground(reckoned.finest_layer, reckoned.purge_factor)?;
     let mut tower_moved: Option<String> = None;
     let mut tower_moved_to = None;
     // How far beside it the nozzle goes down to scrape on its side.
@@ -8522,6 +8531,11 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         grouped,
         mut orders,
     } = settled;
+    if (grouped.as_ref().and_then(|own| own.grouping.as_ref()))
+        .is_some_and(|own| crate::rack::two_sizes_on_one_rack(&settings, &own.result))
+    {
+        warnings.push((0, crate::warnings::Warning::TwoSizesOnOneRack));
+    }
     // Where a slot lies in a layer, and where each turn of a layer does
     // (`crate::sublayers`): none of the second where nothing is laid in
     // thinner layers.
@@ -9004,6 +9018,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
     // Bambu's tower (WipeTower.cpp) is planned and laid by edge-tower's
     // `type1` and written as its visits; the other by `plan_changes`.
     let mut bambu_visits: Vec<Vec<edge_gcode::TowerVisit>> = Vec::new();
+    let mut tower_in_slabs = false;
     let mut flushes_zeroed = false;
     // The tower as it is laid: of the nozzle size the filaments print from
     // (`tower_view`), where it stands.
@@ -9208,8 +9223,10 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
                 .collect()
         });
         // A nozzle that lays a slab on the bed, or a first layer sized for
-        // it, has the tower laid in slabs too (Print.cpp `slab_tower`).
-        let laying = match raised_first_layer || !beds.slabs.is_empty() {
+        // it, has the tower laid in slabs too, as has a printer whose one
+        // extruder prints from rack nozzles of two sizes (Print.cpp
+        // `slab_tower`).
+        let laying = match raised_first_layer || !beds.slabs.is_empty() || rack_of_two_sizes {
             true => {
                 let all: Vec<usize> = (1..=tower_settings.filaments).collect();
                 crate::nozzle_process::layings(&settings, &on_plate, &all, layer_height)?
@@ -9233,6 +9250,9 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
             }
             None => None,
         };
+        // Bambu's machines of two extruders lay slabs of the tower too, with
+        // lines after them that do not say their height: as it was there.
+        tower_in_slabs = rack_of_two_sizes && slabs.is_some();
         let lay = |at: &TowerSettings| {
             crate::bambu_tower::plan(
                 tower_source,
@@ -9680,7 +9700,11 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         if !rises.is_empty() {
             let why = crate::object_towers::SUBLAYERS;
             warnings.push((0, crate::warnings::Warning::NoOwnTowers(why)));
-        } else if raised_first_layer || !beds.slabs.is_empty() || in_slabs.contains(&true) {
+        } else if raised_first_layer
+            || !beds.slabs.is_empty()
+            || rack_of_two_sizes
+            || in_slabs.contains(&true)
+        {
             order_notes.push(
                 "prime_tower_per_object: not done yet beside what a larger nozzle lays in slabs \
                  of several layers; the objects print without prime towers"
@@ -10899,6 +10923,7 @@ fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> 
         settings,
         tools: put_on_tools,
         thin_passes: !rises.is_empty(),
+        tower_in_slabs,
         layer_height,
         first_layer_height,
         heights,
@@ -11877,8 +11902,9 @@ impl Sliced {
     }
 
     /// Whether some lines are laid thinner or thicker than their layer while
-    /// the layers are the print's own: a mixed filament's passes, or infill
-    /// laid for several layers at once (`infill_combination`).
+    /// the layers are the print's own: a mixed filament's passes, infill laid
+    /// for several layers at once (`infill_combination`), or a prime tower in
+    /// slabs.
     fn lays_other_heights(&self) -> bool {
         let thicker = |(layer, paths): (usize, &Vec<ExtrusionPath>)| {
             let height = self.height_of(layer);
@@ -11890,6 +11916,7 @@ impl Sliced {
             })
         };
         self.thin_passes
+            || self.tower_in_slabs
             || (self.fills_by.iter()).any(|layers| layers.iter().enumerate().any(thicker))
     }
 

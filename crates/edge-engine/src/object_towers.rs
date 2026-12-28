@@ -487,6 +487,8 @@ pub(crate) fn plan(
         let ground = Ground {
             bed: box_of_bed,
             filaments: wish.filaments.clone(),
+            // Not laid beside a rack of two sizes.
+            nozzles: Vec::new(),
             layer_height: wish.layer_height,
             first_layer_height,
             height,
