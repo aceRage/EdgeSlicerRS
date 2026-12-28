@@ -21,6 +21,7 @@
 //! keeps the copies.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -614,6 +615,9 @@ impl ModelCopy {
 /// One plate of a model.
 #[derive(Clone, Debug)]
 pub struct ModelPlate {
+    /// What the plate goes by whatever its number and through undo: new
+    /// for a plate that is added or duplicated.
+    key: u64,
     id: u32,
     name: String,
     first_layer_sequence: Vec<u32>,
@@ -636,6 +640,12 @@ pub struct ModelPlate {
 }
 
 impl ModelPlate {
+    /// What tells the plate apart while it is open, wherever it is moved:
+    /// the same again when undo brings it back.
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
     /// The plate's number, from 1.
     pub fn id(&self) -> u32 {
         self.id
@@ -731,6 +741,13 @@ pub struct Model {
     /// those its file carried; none to leave the file's as they were
     /// ([`Model::set_inside`]).
     pub(crate) inside: Option<Arc<Vec<edge_3mf::InsidePreset>>>,
+    /// The key ([`ModelPlate::key`]) of the plate a model without plates
+    /// is given.
+    loose_key: u64,
+    /// What each plate has been through, by its key, to be written in
+    /// place of what its file said; none to leave that as it was
+    /// ([`Model::set_print_histories`]).
+    histories: Option<Arc<BTreeMap<u64, edge_3mf::PrintHistory>>>,
 }
 
 impl Default for Model {
@@ -754,6 +771,8 @@ impl Model {
             filaments_edited: false,
             filament_lists: None,
             inside: None,
+            loose_key: fresh(),
+            histories: None,
         }
     }
 
@@ -1279,6 +1298,7 @@ impl Model {
         self.placed = true;
         if self.plates.is_empty() {
             self.plates.push(ModelPlate {
+                key: self.loose_key,
                 id: 1,
                 name: String::new(),
                 first_layer_sequence: Vec::new(),
@@ -2577,6 +2597,7 @@ impl Model {
         self.settle(bed);
         let id = self.plates.iter().map(|plate| plate.id).max().unwrap_or(0) + 1;
         self.plates.push(ModelPlate {
+            key: fresh(),
             id,
             name: String::new(),
             first_layer_sequence: Vec::new(),
@@ -3064,6 +3085,8 @@ impl From<Opened> for Model {
                     filaments_edited: false,
                     filament_lists: None,
                     inside: None,
+                    loose_key: fresh(),
+                    histories: None,
                 }
             }
             Held::Project { project, .. } => {
@@ -3124,6 +3147,7 @@ impl From<Opened> for Model {
                     .iter()
                     .zip(origins)
                     .map(|(plate, origin)| ModelPlate {
+                        key: fresh(),
                         id: plate.id,
                         name: plate.name.clone(),
                         first_layer_sequence: plate.first_layer_sequence.clone(),
@@ -3150,6 +3174,8 @@ impl From<Opened> for Model {
                     filaments_edited: false,
                     filament_lists: None,
                     inside: None,
+                    loose_key: fresh(),
+                    histories: None,
                     loose_custom_gcode: if project.plates.is_empty() {
                         project.custom_gcode.get(&1).cloned()
                     } else {

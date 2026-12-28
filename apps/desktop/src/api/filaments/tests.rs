@@ -1442,3 +1442,133 @@ fn mixes_are_made_changed_and_deleted() {
         assert!(ask(&session, "mix_preview", wrong)["error"].is_string());
     }
 }
+
+/// "Bias" and "Limit Local-Z" of the mix's dialog: kept in the row, shown in
+/// its colour while the process has the bias used, and that switched in the
+/// same step of the history.
+#[test]
+fn a_mixs_own_limits_are_set_in_its_dialog() {
+    let session = Arc::new(Session::new(None));
+    let dir = tempfile::tempdir().unwrap();
+    let path = with_settings(dir.path(), |settings| {
+        settings.insert("filament_type".into(), json!(vec!["PLA"; 16]));
+        settings.remove("filament_is_support");
+        let rows = "1,2,1,1,50,0,g123,w50/25/25,m0,z4";
+        settings.insert("mixed_filament_definitions".into(), json!(rows));
+        settings.insert("nozzle_diameter".into(), json!(["0.4"]));
+    });
+    let id = open(&session, &path);
+    let shown = || ask(&session, "project", json!({ "project": id }));
+    let count = shown()["filament_count"].as_u64().unwrap() as usize;
+    let switched = || {
+        let state = super::lock(&session.state);
+        (state.projects[0].choices.over)
+            .get(super::super::mixed::BIAS)
+            .cloned()
+    };
+
+    // A pair: the bias is held to 0.35 mm and moves the second in above 0.
+    let mut pair = json!({
+        "op": "mix_add", "way": "ratio", "a": 1, "b": 2, "mix": 50, "bias": 0.1, "bias_on": true,
+    });
+    let seen = ask(&session, "mix_preview", pair.clone());
+    assert_eq!(
+        seen["bias"],
+        json!({ "asked": true, "most": 0.35, "split": false, "of": 2, "apparent": [75, 25] })
+    );
+    let plain = {
+        let mut plain = pair.clone();
+        plain["bias_on"] = json!(false);
+        ask(&session, "mix_preview", plain)
+    };
+    assert_eq!(plain["bias"]["apparent"], Value::Null);
+    assert_ne!(plain["colour"], seen["colour"]);
+
+    let answer = filaments(&session, id, pair.clone());
+    assert_eq!(switched().as_deref(), Some("1"));
+    let mix = &answer["project"]["mixed"][1];
+    assert_eq!(
+        (&mix["bias"], &mix["apparent"]),
+        (&json!(0.1), &json!([75, 25]))
+    );
+    // The same colour wherever the page is told of it.
+    let place = count + 1;
+    for colours in [
+        &answer["project"]["colours"],
+        &answer["scene"]["colours"],
+        &shown()["colours"],
+        &ask(&session, "scene", json!({ "project": id }))["colours"],
+    ] {
+        assert_eq!(colours[place], seen["colour"]);
+    }
+    // One step back takes both.
+    let answer = ask(&session, "undo", json!({ "project": id }));
+    assert_eq!(answer["project"]["mixed"].as_array().unwrap().len(), 1);
+    assert_eq!(switched(), None);
+    let answer = ask(&session, "redo", json!({ "project": id }));
+    assert_eq!(answer["project"]["mixed"][1]["colour"], seen["colour"]);
+    assert_eq!(switched().as_deref(), Some("1"));
+
+    // It is among the process's settings of mixes too, set there by the dialog.
+    let pages = ask(&session, "settings_pages", json!({ "kind": "process" }));
+    let of_mixes = (pages["pages"].as_array().unwrap().iter())
+        .flat_map(|page| page["groups"].as_array().unwrap())
+        .find(|group| group["title"] == "Color Mixing (Experimental)")
+        .unwrap();
+    let last = of_mixes["lines"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["keys"], json!([super::super::mixed::BIAS]));
+    let settings = ask(
+        &session,
+        "settings",
+        json!({ "project": id, "kind": "process" }),
+    );
+    assert_eq!(settings["set"][super::super::mixed::BIAS], "1");
+
+    // Below 0 it is the first's; a pattern has none.
+    pair["op"] = json!("mix_change");
+    pair["filament"] = json!(count + 2);
+    pair["bias"] = json!(-0.9);
+    pair.as_object_mut().unwrap().remove("bias_on");
+    assert_eq!(ask(&session, "mix_preview", pair.clone())["bias"]["of"], 1);
+    let answer = filaments(&session, id, pair);
+    assert_eq!(answer["project"]["mixed"][1]["bias"], -0.35);
+    assert_eq!(switched().as_deref(), Some("1"));
+    let cycle =
+        json!({ "op": "mix_change", "filament": count + 2, "way": "cycle", "pattern": "112" });
+    let answer = filaments(&session, id, cycle);
+    assert_eq!(answer["project"]["mixed"][1]["bias"], 0.0);
+
+    // Three by weight: how many thinner layers its turns take, 0 or 2 and more.
+    let three = &answer["project"]["mixed"][0];
+    assert_eq!(
+        (&three["way"], &three["limit"]),
+        (&json!("several"), &json!(4))
+    );
+    for (asked, kept) in [(2, 2), (1, 2), (5000, 999), (0, 0)] {
+        let edit = json!({
+            "op": "mix_change", "filament": count + 1, "way": "several", "limit": asked,
+            "method": "auto", "in_order": false,
+        });
+        assert!(ask(&session, "mix_preview", edit.clone())["error"].is_null());
+        let answer = filaments(&session, id, edit);
+        let three = &answer["project"]["mixed"][0];
+        assert_eq!(three["limit"], kept);
+        assert_eq!(three["weights"], json!([50, 25, 25]));
+    }
+
+    // Written with the project, as the reference reads it.
+    let pair = json!({
+        "op": "mix_change", "filament": count + 2, "way": "ratio", "a": 1, "b": 2, "mix": 50,
+        "bias": 0.12, "bias_on": true,
+    });
+    filaments(&session, id, pair);
+    let state = super::lock(&session.state);
+    let text = state.projects[0]
+        .file
+        .as_ref()
+        .unwrap()
+        .model
+        .mixed()
+        .text();
+    assert!(text.contains("xb0.12"), "{text}");
+}

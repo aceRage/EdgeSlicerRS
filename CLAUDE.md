@@ -120,6 +120,9 @@ they disagree. Run it after a change to a stage and say in the PR what moved.
 - `unsafe` is denied workspace-wide. A crate that needs it opts in locally
   with the reason and a benchmark showing the gain.
 - Tests also run on Windows: no hard-coded path separators or Unix-only APIs.
-- No hosted CI; run tests and clippy locally and quote the counts in PRs.
+- Hosted CI builds the nightlies only (`.github/workflows/nightly.yml`); run
+  tests and clippy locally and quote the counts in PRs. A folder of the
+  reference's resources the app newly reads goes in `RESOURCES` of
+  `tools/package.py`.
 - Licence is AGPL-3.0, so porting from libslic3r is allowed; note the source
   file in a comment when you do.

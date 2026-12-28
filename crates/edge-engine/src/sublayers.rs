@@ -146,7 +146,13 @@ impl Asked {
     /// Whether region `key` is laid so where it is in filament `number`: its
     /// walls and its solid fill are in it, unless it is painted
     /// (`region_walls_only_on_mixed_row`).
-    fn region(&self, mixed: &Mixed, regions: &Regions, key: usize, number: usize) -> bool {
+    pub(crate) fn region(
+        &self,
+        mixed: &Mixed,
+        regions: &Regions,
+        key: usize,
+        number: usize,
+    ) -> bool {
         if !self.rows.contains(&number) {
             return false;
         }

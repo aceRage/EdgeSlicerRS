@@ -119,6 +119,9 @@ struct Step {
     /// For a step that took the nozzles from the printer, what the project
     /// was sliced with on its far side.
     synced: Option<Box<super::nozzles::Synced>>,
+    /// For a step that gave the printer another number of extruders, what
+    /// was set over it on its far side.
+    counted: Option<super::settings::extruder_count::Counted>,
     /// The page's tool as it was on this side of the step, when the page
     /// said (`tool_state` of the edit, of undo and redo): the reference's
     /// snapshot keeps the open gizmo and its state with the model
@@ -149,6 +152,7 @@ pub(super) fn push_step(
         filaments,
         processes: None,
         synced: None,
+        counted: None,
         tool: None,
         other_tool: None,
     });
@@ -208,6 +212,19 @@ impl History {
             true
         } else {
             false
+        }
+    }
+
+    /// Gives the last step the name of the change of the number of
+    /// extruders it was part of, and what that changed over the printer.
+    pub(super) fn name_last(
+        &mut self,
+        name: &str,
+        counted: super::settings::extruder_count::Counted,
+    ) {
+        if let Some(step) = self.undo.last_mut() {
+            step.name = name.to_owned();
+            step.counted = Some(counted);
         }
     }
 
@@ -2790,6 +2807,7 @@ impl Session {
             let synced = (step.synced)
                 .map(|synced| Box::new(super::nozzles::swap_synced(&mut state, at, *synced)));
             let project = &mut state.projects[at];
+            let counted = step.counted.map(|counted| counted.swap(project));
             let history = &mut project.history;
             let onto = if back {
                 &mut history.redo
@@ -2802,6 +2820,7 @@ impl Session {
                 filaments: filaments.clone(),
                 processes,
                 synced,
+                counted,
                 // The tool on this side: as it was when the step was
                 // last here, else as the page has it now.
                 tool: step.other_tool.or_else(|| args.get("tool_state").cloned()),

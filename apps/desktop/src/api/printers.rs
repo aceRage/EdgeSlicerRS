@@ -781,7 +781,7 @@ impl Session {
             )
         };
         let project = &mut state.projects[at];
-        let choices = Choices {
+        let mut choices = Choices {
             from_presets: true,
             flushing,
             nozzles,
@@ -797,6 +797,7 @@ impl Session {
             project.forget();
         }
         if choices.machine != project.choices.machine {
+            super::settings::extruder_count::forget(&mut choices.printer_over);
             project.dropped.clear();
             project.replaced = None;
         }
