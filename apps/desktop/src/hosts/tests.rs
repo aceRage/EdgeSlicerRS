@@ -677,12 +677,14 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
         make(),
         "http://127.0.0.1/",
         "P",
+        None,
         upload("one.gcode", mock::gcode(1000), false),
     );
     let second = queue.add(
         make(),
         "http://127.0.0.1/",
         "P",
+        None,
         upload("two.gcode", mock::gcode(1000), false),
     );
     queue.cancel(second).unwrap();
@@ -719,6 +721,7 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
         Box::new(OctoPrint::new(&wrong, quick()).unwrap()),
         "x",
         "P",
+        None,
         upload("three.gcode", mock::gcode(10), false),
     );
     let listing = loop {

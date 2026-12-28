@@ -4,10 +4,14 @@
 //! "Print host upload queue", and the files on the printer for the Device
 //! tab. The requests themselves are made by `crate::hosts`.
 //!
-//! A connection is kept for each printer preset (`hosts::kept`); one that
-//! is not kept is the preset's own (`print_host` and the rest, which
-//! forty-seven vendor presets carry). The key is never answered, only
-//! whether there is one.
+//! The printers of a model are kept as its devices (`hosts::kept`,
+//! "Devices": PrintHostDevicesDialog.cpp); a model with none uses the
+//! preset's own connection (`print_host` and the rest, which forty-seven
+//! vendor presets carry). Every call here that reaches a printer takes
+//! `device`, the one meant; without it, it is the one last used. One that
+//! is not in the list any more is an error, never another printer. The key,
+//! and a user and password in an address, are never answered, only whether
+//! there are any.
 
 use std::sync::Arc;
 
@@ -18,15 +22,16 @@ use super::{Session, lock, needed};
 use crate::api::i18n::tr;
 use crate::hosts::{
     self, Connection, HOST_TYPES, Options, Toolhead, Upload, elegoo,
-    kept::{Key, Saved},
+    kept::{self, Device, Held},
     sdcp_files,
     snapmaker::{self, FileFilament},
 };
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 15] = [
+pub(super) const JSON: [&str; 16] = [
     "print_host",
     "print_host_set",
+    "print_host_pick",
     "print_host_test",
     "print_send_name",
     "print_send",
@@ -79,6 +84,39 @@ impl Printer {
             apikey: Some(self.text("printhost_apikey")).filter(|key| !key.is_empty()),
             printer_model: self.model(),
         }
+    }
+}
+
+/// The printer a call is about: one of its model's devices, or none and the
+/// connection is the preset's own.
+pub(super) struct Chosen {
+    /// Without a device's key and login (`Session::with_secrets`).
+    pub(super) connection: Connection,
+    pub(super) device: Option<Device>,
+    /// What to call it: the device's name, else the preset's.
+    pub(super) name: String,
+}
+
+impl Chosen {
+    /// The id its jobs and its kept facts go by.
+    pub(super) fn id(&self) -> Option<String> {
+        self.device.as_ref().map(|device| device.id.clone())
+    }
+}
+
+/// A device's connection, without its secrets.
+pub(super) fn connection_of(device: &Device) -> Connection {
+    Connection {
+        host_type: if device.host_type.is_empty() {
+            "octoprint".into()
+        } else {
+            device.host_type.clone()
+        },
+        print_host: device.print_host.clone(),
+        print_host_webui: device.print_host_webui.clone(),
+        printhost_cafile: device.printhost_cafile.clone(),
+        apikey: None,
+        printer_model: device.printer_model.clone(),
     }
 }
 
@@ -161,6 +199,7 @@ impl Session {
         match name {
             "print_host" => self.print_host(args),
             "print_host_set" => self.print_host_set(args),
+            "print_host_pick" => self.print_host_pick(args),
             "print_host_test" => self.print_host_test(args),
             "print_send_name" => self.print_send_name(args),
             "print_send" => self.print_send(args),
@@ -207,41 +246,107 @@ impl Session {
             .map(|name| Printer { name, settings }))
     }
 
-    /// The connection in force for a printer: the one kept, else the
-    /// preset's; and where it comes from.
-    pub(super) fn connection(&self, printer: &Printer) -> (Connection, &'static str) {
-        let kept = lock(&self.hosts.kept);
-        match kept.get(&printer.name) {
-            Some(saved) => (
-                Connection {
-                    host_type: saved.host_type.clone(),
-                    print_host: saved.print_host.clone(),
-                    print_host_webui: saved.print_host_webui.clone(),
-                    printhost_cafile: saved.printhost_cafile.clone(),
-                    apikey: kept.key(&printer.name).map(str::to_owned),
-                    printer_model: printer.model(),
+    /// The device a call is about: `device` of its arguments, else the one
+    /// in force for the printer, else none and the preset's connection.
+    /// Asks no store for a secret.
+    pub(super) fn chosen(&self, args: &Value, printer: &Printer) -> Result<Chosen, String> {
+        let model = printer.model();
+        let key = kept::model_key(&model, &printer.name);
+        let device = {
+            let mut kept = lock(&self.hosts.kept);
+            kept.adopt(&printer.name, &model);
+            match args.get("device").and_then(Value::as_str) {
+                Some(id) => Some(
+                    (kept.devices(&key).iter().find(|device| device.id == id))
+                        .cloned()
+                        .ok_or("That printer is not in the list of devices any more.")?,
+                ),
+                None => kept.chosen(&key, &printer.name).cloned(),
+            }
+        };
+        Ok(match device {
+            Some(device) => Chosen {
+                connection: Connection {
+                    printer_model: model,
+                    ..connection_of(&device)
                 },
-                "kept",
-            ),
-            None => (printer.preset(), "preset"),
-        }
+                name: device.shown().to_owned(),
+                device: Some(device),
+            },
+            None => Chosen {
+                connection: printer.preset(),
+                device: None,
+                name: printer.name.clone(),
+            },
+        })
     }
 
-    /// The host for the project's printer, and its address as shown.
-    pub(super) fn host(&self, args: &Value) -> Result<(Box<dyn hosts::Host>, String), String> {
+    /// A device's key and login, from the store (which may ask the person,
+    /// once a run); those an older build kept are moved there first.
+    pub(super) fn device_secrets(&self, device: &Device) -> Result<Held, String> {
+        if !device.has_key && !device.has_login {
+            return Ok(Held::default());
+        }
+        if device.old.is_some() {
+            let old = lock(&self.hosts.kept).old_held(device);
+            // Where it cannot be moved it is used from where it is.
+            if self.keep_secrets(&device.id, &old).is_ok() {
+                let _ = lock(&self.hosts.kept).moved(&device.id);
+            }
+            return Ok(old);
+        }
+        let mut store = lock(&self.bambu.kept);
+        let mut read = |there: bool, id: String| {
+            if there {
+                store.host_secret(&id)
+            } else {
+                Ok(None)
+            }
+        };
+        Ok(Held {
+            key: read(device.has_key, kept::key_id(&device.id))?,
+            login: read(device.has_login, kept::login_id(&device.id))?,
+        })
+    }
+
+    /// Puts a device's secrets in the store.
+    fn keep_secrets(&self, id: &str, held: &Held) -> Result<(), String> {
+        let mut store = lock(&self.bambu.kept);
+        store.set_host_secret(&kept::key_id(id), held.key.as_deref())?;
+        store.set_host_secret(&kept::login_id(id), held.login.as_deref())
+    }
+
+    /// The connection as a host is handed it, its secrets with it.
+    pub(super) fn with_secrets(&self, chosen: &Chosen) -> Result<Connection, String> {
+        let mut connection = chosen.connection.clone();
+        if let Some(device) = &chosen.device {
+            let held = self.device_secrets(device)?;
+            connection.print_host = kept::with_login(&connection.print_host, held.login.as_deref());
+            connection.apikey = held.key;
+        }
+        Ok(connection)
+    }
+
+    /// The project's printer and the device meant.
+    pub(super) fn target(&self, args: &Value) -> Result<(Printer, Chosen), String> {
         let printer = self
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;
-        let (connection, _) = self.connection(&printer);
-        let host = hosts::make(&connection, self.hosts.timeouts)?;
-        let shown = hosts::Address::parse(&connection.print_host)?
-            .shown()
-            .to_owned();
-        Ok((host, shown))
+        let chosen = self.chosen(args, &printer)?;
+        Ok((printer, chosen))
     }
 
-    /// `{ multiace, printer, model, from ("kept", "preset"), connection { host_type,
-    /// print_host, print_host_webui, printhost_cafile, has_api_key },
+    /// The host for the project's printer.
+    pub(super) fn host(&self, args: &Value) -> Result<Box<dyn hosts::Host>, String> {
+        let (_, chosen) = self.target(args)?;
+        hosts::make(&self.with_secrets(&chosen)?, self.hosts.timeouts)
+    }
+
+    /// `{ multiace, printer, model, from ("kept", "preset"), device (its id),
+    /// target (what to call the printer), devices [{ id, name, shown,
+    /// print_host, host_type, host_label, last_used, .. }], connection {
+    /// host_type, print_host, print_host_webui, printhost_cafile,
+    /// has_api_key, has_login },
     /// host_types [{ value, label, built }], built, can_send, can_start,
     /// device_url, route, offers { elegoo, unload }, bed_in_force, problem }`.
     fn print_host(&self, args: &Value) -> Result<Value, String> {
@@ -262,12 +367,22 @@ impl Session {
                 json!({ "printer": null, "host_types": host_types, "problem": problem, "bambu": bambu }),
             );
         };
-        let (connection, from) = self.connection(&printer);
+        let chosen = self.chosen(args, &printer)?;
+        let connection = &chosen.connection;
         let model = printer.model();
+        let key = kept::model_key(&model, &printer.name);
+        let devices: Vec<Value> = {
+            let kept = lock(&self.hosts.kept);
+            let last = kept.last_used(&key).map(|device| device.id.clone());
+            (kept.devices(&key).iter())
+                .map(|device| device_json(device, last.as_ref() == Some(&device.id)))
+                .collect()
+        };
+        let (address, login) = kept::split_login(&connection.print_host);
         let built = HOST_TYPES
             .iter()
             .any(|(key, _, built)| *built && *key == connection.host_type);
-        let made = hosts::make(&connection, self.hosts.timeouts);
+        let made = hosts::make(connection, self.hosts.timeouts);
         let route = match connection.host_type.as_str() {
             "octoprint" if snapmaker::is_u1(&model) => "snapmaker",
             other => other,
@@ -290,13 +405,19 @@ impl Session {
             "multiace": multiace,
             "printer": printer.name,
             "model": model,
-            "from": from,
+            "from": if chosen.device.is_some() { "kept" } else { "preset" },
+            "device": chosen.id(),
+            "target": chosen.name,
+            "devices": devices,
             "connection": {
                 "host_type": connection.host_type,
-                "print_host": connection.print_host,
-                "print_host_webui": connection.print_host_webui,
+                "print_host": address,
+                "print_host_webui": kept::split_login(&connection.print_host_webui).0,
                 "printhost_cafile": connection.printhost_cafile,
-                "has_api_key": connection.apikey.is_some(),
+                "has_api_key": (chosen.device.as_ref())
+                    .map_or(connection.apikey.is_some(), |device| device.has_key),
+                "has_login": (chosen.device.as_ref())
+                    .map_or(login.is_some(), |device| device.has_login),
             },
             "host_types": host_types,
             "built": built,
@@ -316,7 +437,7 @@ impl Session {
             "native": matches!(route, "snapmaker" | "octoprint")
                 || (route == "elegoolink" && !elegoo::is_cc2(&model))
                 || matches!(route, "prusalink" | "prusaconnect"),
-            "device_url": hosts::device_url(&connection),
+            "device_url": hosts::device_url(connection),
             "route": route,
             "offers": { "elegoo": elegoo, "unload": unload },
             "problem": problem,
@@ -345,18 +466,56 @@ impl Session {
         }
     }
 
-    /// Saves the connection of the project's printer: the fields given
-    /// (each as typed), `apikey` a new key ("" or null to clear it, left
-    /// out to keep it); or with `forget` goes back to the preset's.
+    /// The connection a call starts from, and the device it is about: with
+    /// `add` a new one, of the kind in force and without another printer's
+    /// address or key; else the one `chosen`.
+    fn base(
+        &self,
+        args: &Value,
+        printer: &Printer,
+    ) -> Result<(Connection, Option<Device>), String> {
+        let chosen = self.chosen(args, printer)?;
+        if args.get("add").and_then(Value::as_bool) == Some(true) {
+            let blank = Connection {
+                host_type: chosen.connection.host_type,
+                printer_model: chosen.connection.printer_model,
+                ..Connection::default()
+            };
+            return Ok((blank, None));
+        }
+        Ok((chosen.connection, chosen.device))
+    }
+
+    /// The user and password of an address as typed: those typed in it;
+    /// none typed keeps what is kept while the address is the same one.
+    fn typed_login(typed: &str, base: &Connection, kept: Option<String>) -> Option<String> {
+        let same = || kept::normal_address(typed) == kept::normal_address(&base.print_host);
+        kept::split_login(typed)
+            .1
+            .or_else(|| kept.filter(|_| same()))
+    }
+
+    /// Saves a device of the project's printer: the one `device` names, a
+    /// new one with `add`, else the one in force (with none, the first).
+    /// The fields given are as typed, `name` what to call it, `apikey` a new
+    /// key ("" or null to clear it, left out to keep it). With `forget` the
+    /// device is taken out of the list; a model without one goes back to
+    /// the preset's connection.
     fn print_host_set(&self, args: &Value) -> Result<Value, String> {
         let printer = self
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;
+        let shown = json!({ "project": args["project"] });
+        let (base, device) = self.base(args, &printer)?;
         if args.get("forget").and_then(Value::as_bool) == Some(true) {
-            lock(&self.hosts.kept).set(&printer.name, None, Key::Keep)?;
-            return self.print_host(args);
+            if let Some(device) = device {
+                lock(&self.hosts.kept).remove(&device.id)?;
+                if device.old.is_none() && (device.has_key || device.has_login) {
+                    self.keep_secrets(&device.id, &Held::default())?;
+                }
+            }
+            return self.print_host(&shown);
         }
-        let (base, from) = self.connection(&printer);
         let typed = Self::typed(args, &base);
         if !HOST_TYPES.iter().any(|(key, _, _)| *key == typed.host_type) {
             return Err(format!("{} is not a host type", typed.host_type));
@@ -364,34 +523,111 @@ impl Session {
         if !typed.print_host.is_empty() {
             hosts::Address::parse(&typed.print_host)?;
         }
-        if !typed.print_host_webui.is_empty() {
-            hosts::Address::parse(&typed.print_host_webui)?;
+        let webui = kept::split_login(&typed.print_host_webui).0;
+        if !webui.is_empty() {
+            hosts::Address::parse(&webui)?;
         }
-        let key = match args.get("apikey") {
-            Some(Value::String(key)) => Key::Set(key.clone()),
-            Some(Value::Null) => Key::Clear,
-            // Saved for the first time: the preset's key comes with it.
-            _ if from == "preset" => typed.apikey.clone().map_or(Key::Keep, Key::Set),
-            _ => Key::Keep,
+        let key = kept::model_key(&printer.model(), &printer.name);
+        let add = args.get("add").and_then(Value::as_bool) == Some(true);
+        let name = args.get("name").and_then(Value::as_str).map(str::trim);
+        let mut saved = Device {
+            name: match (&device, name) {
+                (_, Some(name)) => name.to_owned(),
+                (Some(device), None) => device.name.clone(),
+                // The connection given without a list: named by its preset,
+                // as the reference takes over a preset's own.
+                (None, None) if !add => printer.name.clone(),
+                (None, None) => String::new(),
+            },
+            host_type: typed.host_type.clone(),
+            print_host: kept::split_login(&typed.print_host).0,
+            print_host_webui: webui,
+            printhost_cafile: typed.printhost_cafile.clone(),
+            printer_model: printer.model(),
+            ..device.clone().unwrap_or_default()
         };
-        let saved = Saved {
-            host_type: typed.host_type,
-            print_host: typed.print_host,
-            print_host_webui: typed.print_host_webui,
-            printhost_cafile: typed.printhost_cafile,
-        };
-        lock(&self.hosts.kept).set(&printer.name, Some(saved), key)?;
-        self.print_host(args)
+        if device.is_none() {
+            saved.id = lock(&self.hosts.kept).new_id();
+        }
+        lock(&self.hosts.kept).check(&key, &saved)?;
+        // The secrets are read only where one of them changes.
+        let typed_login = kept::split_login(&typed.print_host).1.is_some();
+        let moved_away = saved.has_login
+            && Self::typed_login(&typed.print_host, &base, Some("".into())).is_none();
+        if device.is_none() || args.get("apikey").is_some() || typed_login || moved_away {
+            let was = match &device {
+                Some(device) => self.device_secrets(device)?,
+                // Saved for the first time: the preset's own come with it.
+                None => Held {
+                    key: base.apikey.clone(),
+                    login: kept::split_login(&base.print_host).1,
+                },
+            };
+            let held = Held {
+                key: match args.get("apikey") {
+                    Some(Value::String(key)) => Some(key.clone()).filter(|key| !key.is_empty()),
+                    Some(Value::Null) => None,
+                    _ => was.key.clone(),
+                },
+                login: Self::typed_login(&typed.print_host, &base, was.login.clone()),
+            };
+            if held != was || device.is_none() && held != Held::default() {
+                self.keep_secrets(&saved.id, &held)?;
+                if device.is_some() {
+                    lock(&self.hosts.kept).moved(&saved.id)?;
+                }
+                saved.old = None;
+            } else if let Some((_, now)) = lock(&self.hosts.kept).find(&saved.id) {
+                // `held` may have moved them.
+                saved.old = now.old.clone();
+            }
+            saved.has_key = held.key.is_some();
+            saved.has_login = held.login.is_some();
+        }
+        lock(&self.hosts.kept).put(&key, saved)?;
+        self.print_host(&shown)
     }
 
-    /// "Test": the connection as typed (what is not given is as saved).
-    /// `{ ok, message }`, the message the reference's.
+    /// "Printer:" in Device: the device its page, the next send and a sync
+    /// start with (`PrinterWebView::load_picked_device`, which remembers it
+    /// as the last used).
+    fn print_host_pick(&self, args: &Value) -> Result<Value, String> {
+        needed(args, "device")?;
+        let (printer, chosen) = self.target(args)?;
+        self.used(&printer, &chosen)?;
+        self.print_host(&json!({ "project": args["project"] }))
+    }
+
+    fn used(&self, printer: &Printer, chosen: &Chosen) -> Result<(), String> {
+        let Some(id) = chosen.id() else { return Ok(()) };
+        let key = kept::model_key(&printer.model(), &printer.name);
+        lock(&self.hosts.kept).used(&key, &printer.name, &id)
+    }
+
+    /// "Test": the connection as typed (what is not given is as saved), of
+    /// `device`, or with `add` of one not saved yet. `{ ok, message }`, the
+    /// message the reference's.
     fn print_host_test(&self, args: &Value) -> Result<Value, String> {
         let printer = self
             .printer(args)?
             .ok_or("No printer is chosen for the project.")?;
-        let (base, _) = self.connection(&printer);
-        let connection = Self::typed(args, &base);
+        let (base, device) = self.base(args, &printer)?;
+        let mut connection = Self::typed(args, &base);
+        let held = match &device {
+            Some(device) => self.device_secrets(device)?,
+            None => Held {
+                key: base.apikey.clone(),
+                login: kept::split_login(&base.print_host).1,
+            },
+        };
+        if args.get("apikey").is_none() {
+            connection.apikey = held.key;
+        }
+        let login = Self::typed_login(&connection.print_host, &base, held.login);
+        connection.print_host = kept::with_login(
+            &kept::split_login(&connection.print_host).0,
+            login.as_deref(),
+        );
         let host = match hosts::make(&connection, self.hosts.timeouts) {
             Ok(host) => host,
             Err(why) => return Ok(json!({ "ok": false, "message": why })),
@@ -483,10 +719,8 @@ impl Session {
         let start = args.get("start").and_then(Value::as_bool).unwrap_or(false);
         let (done, plate) = self.done(args)?;
         let (text, notes) = super::gcode_pictures::Drawn::of(args)?.put(&done, plate)?;
-        let printer = self
-            .printer(args)?
-            .ok_or("No printer is chosen for the project.")?;
-        let (connection, _) = self.connection(&printer);
+        let (printer, chosen) = self.target(args)?;
+        let connection = self.with_secrets(&chosen)?;
         // "Send to multiACE": the plate as sliced, to the changer's inbox at
         // the address given, whose own page starts the print.
         let inbox = args["multiace"].as_str();
@@ -534,7 +768,7 @@ impl Session {
                 &file,
                 &mapping,
                 &heads,
-                &printer.name,
+                &chosen.name,
                 flag("force"),
                 &done.sliced.settings,
             ) {
@@ -560,7 +794,9 @@ impl Session {
                 time_lapse: flag("time_lapse"),
             },
         };
-        let id = self.hosts.queue.add(host, &shown, &printer.name, upload);
+        let id = (self.hosts.queue).add(host, &shown, &chosen.name, chosen.id(), upload);
+        // It is sent whether or not it can be noted as the last used.
+        let _ = self.used(&printer, &chosen);
         Ok(json!({ "id": id, "queue": self.hosts.queue.listing(), "notes": notes }))
     }
 
@@ -573,10 +809,8 @@ impl Session {
     /// its `number` the project's.
     fn printer_toolheads(&self, args: &Value) -> Result<Value, String> {
         let (done, _) = self.done(args)?;
-        let (host, _) = self.host(args)?;
-        let printer = self
-            .printer(args)?
-            .ok_or("No printer is chosen for the project.")?;
+        let (_, chosen) = self.target(args)?;
+        let host = hosts::make(&self.with_secrets(&chosen)?, self.hosts.timeouts)?;
         let mut heads = host
             .toolheads()
             .ok_or("This printer does not say what its toolheads hold.")??;
@@ -595,14 +829,14 @@ impl Session {
         };
         let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
         Ok(json!({
-            "printer": printer.name,
+            "printer": chosen.name,
             "state": state,
             "toolheads": heads.iter().map(toolhead_json).collect::<Vec<_>>(),
             "filaments": file.iter().map(|f| json!({ "index": f.index, "number": f.number, "color": f.color, "type": f.filament_type, "used": f.used })).collect::<Vec<_>>(),
             "mapping": mapping,
             "warnings": snapmaker::mapping_warnings(&file, &mapping, &heads),
             "own_tools": done.sliced.tools.is_some(),
-            "problem": send_problem(&file, &mapping, &heads, &printer.name, force, &done.sliced.settings),
+            "problem": send_problem(&file, &mapping, &heads, &chosen.name, force, &done.sliced.settings),
         }))
     }
 
@@ -611,7 +845,7 @@ impl Session {
     /// nozzles }`, or `{ online: false, error }` when it does not answer.
     /// `{ known: false }` for a printer this app cannot ask.
     fn printer_status(&self, args: &Value) -> Result<Value, String> {
-        let (host, _) = self.host(args)?;
+        let host = self.host(args)?;
         let Some(answer) = host.status() else {
             return Ok(json!({ "known": false }));
         };
@@ -642,7 +876,7 @@ impl Session {
     /// nozzle_diameter, slicer, thumbnail }] }`. A printer that answers 404
     /// has no file API (the reference's `Status::NotSupported`).
     fn printer_files(&self, args: &Value) -> Result<Value, String> {
-        let (host, _) = self.host(args)?;
+        let host = self.host(args)?;
         let files = match host
             .files()
             .ok_or("The files on this printer cannot be listed from here yet.")?
@@ -673,7 +907,7 @@ impl Session {
     /// handed to the page as data (`data:image/png;base64,...`), never as an
     /// address: `{ picture }`, `null` when there is none.
     fn printer_file_thumbnail(&self, args: &Value) -> Result<Value, String> {
-        let (host, _) = self.host(args)?;
+        let host = self.host(args)?;
         let path = needed(args, "path")?;
         let Some(bytes) = host.thumbnail(path) else {
             return Ok(json!({ "picture": null }));
@@ -686,14 +920,12 @@ impl Session {
     /// The key a start from Storage is kept under: the printer's
     /// connection and the file.
     fn start_key(&self, args: &Value, name: &str) -> Result<String, String> {
-        let printer = self
-            .printer(args)?
-            .ok_or("No printer is chosen for the project.")?;
-        let (connection, _) = self.connection(&printer);
+        let (_, chosen) = self.target(args)?;
         Ok(format!(
-            "{}|{}|{name}",
-            connection.host_type,
-            connection.print_host.trim()
+            "{}|{}|{}|{name}",
+            chosen.id().unwrap_or_default(),
+            chosen.connection.host_type,
+            chosen.connection.print_host.trim()
         ))
     }
 
@@ -702,7 +934,7 @@ impl Session {
     /// `on_print`, `CheckStart`). `{ state, current, busy, advice }`. A free
     /// printer's plan is kept for the one start the person confirms.
     fn printer_file_check(&self, args: &Value) -> Result<Value, String> {
-        let (host, _) = self.host(args)?;
+        let host = self.host(args)?;
         let name = needed(args, "name")?;
         let check = host.start_check(name, &start_options(args))?;
         if !check.busy {
@@ -720,14 +952,14 @@ impl Session {
         let shown = lock(&self.devices.confirmed)
             .remove(&self.start_key(args, name)?)
             .ok_or("Confirm the print first.")?;
-        let (host, _) = self.host(args)?;
+        let host = self.host(args)?;
         host.print_confirmed(name, &start_options(args), &shown)?;
         Ok(json!({ "started": true }))
     }
 
     /// "Delete": `{ gone }` when it was not there any more (404).
     fn printer_file_delete(&self, args: &Value) -> Result<Value, String> {
-        let (host, _) = self.host(args)?;
+        let host = self.host(args)?;
         let gone = match host.delete(needed(args, "name")?) {
             Ok(()) => false,
             Err(error) if error.starts_with("HTTP 404") => true,
@@ -752,7 +984,7 @@ fn start_options(args: &Value) -> Options {
 
 impl Session {
     /// The origins of the printers' pages the page may frame: every
-    /// connection kept, and the address each open project's printer
+    /// device kept, and the address each open project's printer
     /// preset gives.
     pub fn frame_origins(&self) -> Vec<String> {
         let ids: Vec<u32> = lock(&self.state)
@@ -762,17 +994,11 @@ impl Session {
             .collect();
         let mut origins: Vec<String> = lock(&self.hosts.kept)
             .all()
-            .filter_map(|saved| {
-                hosts::device_url(&Connection {
-                    print_host: saved.print_host.clone(),
-                    print_host_webui: saved.print_host_webui.clone(),
-                    ..Connection::default()
-                })
-            })
+            .filter_map(|(_, device)| hosts::device_url(&connection_of(device)))
             .collect();
         for id in ids {
-            if let Ok(Some(printer)) = self.printer(&json!({ "project": id })) {
-                origins.extend(hosts::device_url(&self.connection(&printer).0));
+            if let Ok((_, chosen)) = self.target(&json!({ "project": id })) {
+                origins.extend(hosts::device_url(&chosen.connection));
             }
         }
         let mut origins: Vec<String> = origins.iter().filter_map(|url| origin(url)).collect();
@@ -780,6 +1006,23 @@ impl Session {
         origins.dedup();
         origins
     }
+}
+
+/// A device as the page lists it: never a key, a user or a password.
+pub(super) fn device_json(device: &Device, last_used: bool) -> Value {
+    json!({
+        "id": device.id,
+        "name": device.name,
+        "shown": device.shown(),
+        "host_type": device.host_type,
+        "host_label": hosts::label_of(&device.host_type),
+        "print_host": device.print_host,
+        "print_host_webui": device.print_host_webui,
+        "printhost_cafile": device.printhost_cafile,
+        "has_api_key": device.has_key,
+        "has_login": device.has_login,
+        "last_used": last_used,
+    })
 }
 
 fn toolhead_json(head: &Toolhead) -> Value {

@@ -50,6 +50,9 @@ struct Job {
     /// The printer's address as shown: never with a user or password.
     host: String,
     printer: String,
+    /// The device it was made for (`kept::Device`): it is sent there
+    /// whatever is picked, edited or removed since.
+    device: Option<String>,
     size: u64,
     start: bool,
     state: State,
@@ -82,7 +85,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Queue {
     /// Adds a file to send and comes straight back with its number.
-    pub fn add(&self, host: Box<dyn Host>, shown: &str, printer: &str, upload: Upload) -> u32 {
+    pub fn add(
+        &self,
+        host: Box<dyn Host>,
+        shown: &str,
+        printer: &str,
+        device: Option<String>,
+        upload: Upload,
+    ) -> u32 {
         let id = {
             let mut next = lock(&self.next);
             *next += 1;
@@ -97,6 +107,7 @@ impl Queue {
             name: upload.name.clone(),
             host: shown.to_owned(),
             printer: printer.to_owned(),
+            device,
             size: upload.data.len() as u64,
             start: upload.start,
             state: State::Queued,
@@ -148,7 +159,7 @@ impl Queue {
         lock(&self.jobs).retain(|job| !job.state.done());
     }
 
-    /// Every job, oldest first: `{ id, name, host, printer, size, start,
+    /// Every job, oldest first: `{ id, name, host, printer, device, size, start,
     /// state, said, progress (0–100), stage, message, page }`.
     pub fn listing(&self) -> Value {
         let jobs = lock(&self.jobs);
@@ -167,6 +178,7 @@ impl Queue {
                     "name": job.name,
                     "host": job.host,
                     "printer": job.printer,
+                    "device": job.device,
                     "size": job.size,
                     "start": job.start,
                     "state": format!("{:?}", job.state).to_lowercase(),

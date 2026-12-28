@@ -16,8 +16,10 @@ const deviceState = {
   caps: null,
   reading: null,
   timer: null,
-  // Which project, and whether its caps were asked afresh.
+  // Which project's printer (`onDevice`), and whether its caps were asked
+  // afresh.
   project: null,
+  device: undefined,
   fresh: false,
   busy: false,
   // Bambu's camera through the bridge: started, and the frame poll.
@@ -32,14 +34,18 @@ const heaterText = (h) => (h ? `${Math.round(h.now)} / ${Math.round(h.target)} �
 // looked at. `refresh` asks what the printer has again (Device opened).
 function watchDevice(refresh = false) {
   clearTimeout(deviceState.timer);
-  const project = activeId();
-  if (deviceState.project !== project) {
+  const { project, device } = onDevice();
+  if (deviceState.project !== project || deviceState.device !== device) {
     deviceState.project = project;
+    deviceState.device = device;
     deviceState.caps = null;
     deviceState.reading = null;
     refresh = true;
+    // Nothing of the printer before is left standing under this one's name
+    // while it is asked (one that is off takes seconds to say so).
+    drawDevice({ said: '…', error: '' });
   }
-  const looking = () => state.tab === 'device' && hostsState.native && activeId() === project;
+  const looking = () => state.tab === 'device' && hostsState.native && activeId() === project && onDevice().device === device;
   if (!looking()) {
     stopCamera();
     return;
@@ -47,7 +53,7 @@ function watchDevice(refresh = false) {
   deviceState.timer = setTimeout(async () => {
     let answer;
     try {
-      answer = await call('device_read', { project, refresh });
+      answer = await call('device_read', { project, device, refresh });
     } catch (error) {
       answer = { online: false, said: t('Offline'), error: error.message };
     }
@@ -124,11 +130,12 @@ function drawDevice(answer) {
   // The state over the tabs, as the reference's printer header says it.
   const line = $('device-status');
   line.hidden = false;
-  line.className = online ? `state-${r.state}` : 'error';
+  line.className = online ? `state-${r.state}` : (answer.error ? 'error' : 'quiet');
   line.textContent = online ? [r.said, r.file].filter(Boolean).join(' · ') : answer.said;
   line.title = online ? (r.message || '') : (answer.error || '');
   $('device-native').classList.toggle('offline', !online);
   drawProgress(caps, r, answer);
+  $('device-native').classList.toggle('waiting', !caps);
   if (!caps) return;
   drawHeaters(caps, r);
   drawFans(caps, r);
@@ -386,13 +393,14 @@ $('dv-update-btn').addEventListener('click', () => attempt(() => deviceCommand({
 // Asked first, as the session words it; sent only once confirmed. The page
 // is drawn again from the printer's answer right after.
 async function deviceCommand(args) {
-  const project = activeId();
-  const asked = await call('device_command', { project, ...args });
+  // The printer shown when the button was pressed, to the end.
+  const on = onDevice();
+  const asked = await call('device_command', { ...on, ...args });
   if (!asked.confirm) return;
   if (!await confirmBox(asked.confirm.title, asked.confirm.lines.join('\n\n'), asked.confirm.ok, t('Cancel'))) return;
   deviceState.busy = true;
   try {
-    await call('device_command', { project, ...args, confirmed: true });
+    await call('device_command', { ...on, ...args, confirmed: true });
     say(t('Sent to the printer.'));
   } finally {
     deviceState.busy = false;

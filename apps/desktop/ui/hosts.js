@@ -1,7 +1,7 @@
 'use strict';
 
 // Sending a sliced plate to a printer, and the printer's own page in
-// Device: "Physical Printer" (the connection), "Send G-code to printer
+// Device: "Devices" (the printers of a model), "Send G-code to printer
 // host", "Print host upload queue", and Device's "Printer page" and
 // "Storage". Everything goes through `call`; the requests to the printer
 // are made by the session (src/hosts), never by this page. The page is
@@ -24,7 +24,15 @@ const hostsState = {
   toolheads: null,
   mapping: [],
   native: false,
+  // The printer the send dialog is for: its `print_host`.
+  send: null,
 };
+
+// The project and the printer of its model that Device shows: what every
+// call about that printer is made with, so that it goes to the one looked at
+// whatever is picked elsewhere meanwhile.
+const onDevice = () => ({ project: activeId(), device: (!isBambu() && hostsState.info && hostsState.info.device) || undefined });
+const deviceLabel = (device) => (device.name && device.name !== device.print_host ? `${device.name}  ${device.print_host}` : device.print_host);
 
 // The printer's address may be framed in this document: the served page
 // lists the origins its policy allows (serve.rs), the window allows any
@@ -67,15 +75,160 @@ function canSend() {
   return [true, ''];
 }
 
-// ---- "Physical Printer" ----
+// ---- "Devices" ----
+
+// The rows' states as last asked, by the device's id; the row selected.
+const devicesState = { status: new Map(), selected: null, turn: 0 };
+
+const deviceSelected = () => ((hostsState.info && hostsState.info.devices) || []).find((device) => device.id === devicesState.selected);
+
+function renderDevices() {
+  const info = hostsState.info;
+  const devices = info.devices || [];
+  if (!deviceSelected()) devicesState.selected = devices.length ? (info.device || devices[0].id) : null;
+  $('devices-model').textContent = info.model
+    ? fmt(t('The printers of %1%, by address. One plate can go to any of them.'), info.model)
+    : t('The printers of this model, by address.');
+  $('devices-table').hidden = !devices.length;
+  $('devices-none').hidden = devices.length > 0;
+  $('devices-none').textContent = info.connection.print_host
+    ? `No printer has been added. The preset's own address is used: ${info.connection.print_host}`
+    : 'No printer has been added.';
+  $('devices-body').replaceChildren(...devices.map((device) => {
+    const said = devicesState.status.get(device.id) || { text: t('unknown'), title: '' };
+    const name = device.last_used ? `${device.shown} ${t('(last used)')}` : device.shown;
+    const row = el('tr', { className: device.id === devicesState.selected ? 'on' : '' },
+      el('td', { className: 'cut', textContent: name, title: name }),
+      el('td', { className: 'cut', textContent: device.print_host, title: device.print_host }),
+      el('td', { className: 'cut', textContent: t(device.host_label) }),
+      el('td', { className: `cut${said.offline ? ' error' : ''}`, textContent: said.text, title: said.title }));
+    row.tabIndex = 0;
+    row.dataset.id = device.id;
+    row.setAttribute('aria-selected', String(device.id === devicesState.selected));
+    row.addEventListener('click', () => selectDevice(device.id));
+    row.addEventListener('dblclick', () => attempt(() => openConnection(device.id)));
+    return row;
+  }));
+  for (const id of ['devices-edit', 'devices-remove', 'devices-test']) $(id).disabled = !deviceSelected();
+}
+
+// The row picked, without drawing the rows anew: the second click of a
+// double one has to find the row the first one hit.
+function selectDevice(id) {
+  if (devicesState.selected !== id) devicesResult(null);
+  devicesState.selected = id;
+  for (const row of $('devices-body').children) {
+    const on = row.dataset.id === id;
+    row.classList.toggle('on', on);
+    row.setAttribute('aria-selected', String(on));
+  }
+}
+
+// "Status": each printer asked on its own while the list is open, so that
+// one that does not answer holds up only its own row.
+function askDevices() {
+  const turn = ++devicesState.turn;
+  const project = activeId();
+  for (const device of hostsState.info.devices || []) {
+    devicesState.status.set(device.id, { text: '…', title: '' });
+    call('device_read', { project, device: device.id }).then((answer) => {
+      if (answer.reading) return { text: answer.reading.said, title: answer.reading.file || '' };
+      if (answer.native === false) return { text: t('unknown'), title: '' };
+      return { text: answer.said, title: answer.error || '', offline: true };
+    }, (error) => ({ text: t('unknown'), title: error.message })).then((said) => {
+      if (turn !== devicesState.turn || !$('devices-dialog').open) return;
+      devicesState.status.set(device.id, said);
+      const cell = $('devices-body').querySelector(`tr[data-id="${CSS.escape(device.id)}"] td:last-child`);
+      if (!cell) return;
+      cell.textContent = said.text;
+      cell.title = said.title;
+      cell.classList.toggle('error', Boolean(said.offline));
+    });
+  }
+}
+
+function devicesResult(ok, text = '') {
+  const result = $('devices-result');
+  result.hidden = ok === null;
+  result.className = ok ? 'ok' : 'error';
+  result.textContent = ok ? `${t('Success!')}\n${text}` : text;
+}
+
+async function openDevices() {
+  await refreshPrintHost();
+  if (!hostsState.info || !hostsState.info.printer) return;
+  devicesState.selected = hostsState.info.device;
+  devicesResult(null);
+  askDevices();
+  renderDevices();
+  $('devices-dialog').showModal();
+  // A model without a printer: the one thing to do here.
+  if (!hostsState.info.devices.length) $('devices-add').focus();
+}
+
+for (const id of ['printer-connect', 'device-connect', 'device-setup']) $(id).addEventListener('click', () => attempt(openDevices));
+$('devices-close').addEventListener('click', () => $('devices-dialog').close());
+$('devices-dialog').addEventListener('close', () => { devicesState.turn += 1; });
+$('devices-body').addEventListener('keydown', (event) => {
+  const devices = (hostsState.info && hostsState.info.devices) || [];
+  const at = devices.findIndex((device) => device.id === devicesState.selected);
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const next = devices[Math.max(0, Math.min(devices.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))];
+    selectDevice(next.id);
+    $('devices-body').querySelector('tr.on').focus();
+  } else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    const row = event.target.closest('tr');
+    if (row.dataset.id !== devicesState.selected) selectDevice(row.dataset.id);
+    else if (event.key === 'Enter') attempt(() => openConnection(row.dataset.id));
+  } else if (event.key === 'Delete') {
+    event.preventDefault();
+    attempt(removeDevice);
+  }
+});
+$('devices-add').addEventListener('click', () => attempt(() => openConnection(null)));
+$('devices-edit').addEventListener('click', () => attempt(() => openConnection(devicesState.selected)));
+$('devices-remove').addEventListener('click', () => attempt(removeDevice));
+$('devices-test').addEventListener('click', () => attempt(async () => {
+  const device = deviceSelected();
+  if (!device) return;
+  const button = $('devices-test');
+  button.disabled = true;
+  const result = $('devices-result');
+  result.hidden = false;
+  result.className = 'quiet';
+  result.textContent = 'Testing…';
+  try {
+    const tested = await call('print_host_test', { project: activeId(), device: device.id });
+    if (devicesState.selected === device.id) devicesResult(tested.ok, tested.message);
+  } finally {
+    button.disabled = !deviceSelected();
+  }
+}));
+
+async function removeDevice() {
+  const device = deviceSelected();
+  if (!device) return;
+  if (!await confirmBox(t('Devices'), fmt(t('Remove "%1%" from this printer\'s devices?'), device.shown), t('Yes'), t('No'))) return;
+  hostsState.info = await call('print_host_set', { project: activeId(), device: device.id, forget: true });
+  devicesState.selected = null;
+  devicesResult(null);
+  renderDevices();
+  await refreshPrintHost();
+}
+
+// ---- a device's connection ----
 
 let hostKeyCleared = false;
+// The device the dialog is about; null: a new one. And how it is now.
+let hostDevice = null;
+let hostNow = null;
 // The page's own list for the host type.
 listbox($('host-type'), { bare: true });
 
-function hostTypes(info) {
+function hostTypes(info, current) {
   const select = $('host-type');
-  const current = info.connection.host_type;
   // The types this app can send to, and the one in force if it is not
   // one of them (said under the fields).
   const offered = info.host_types.filter((type) => type.built || type.value === current);
@@ -93,14 +246,14 @@ function hostNote() {
     notes.push('A Snapmaker U1 is sent to over its Moonraker on the local network, as the reference sends to one there; it asks for no key.');
   }
   if (type === 'elegoolink') notes.push('The Centauri Carbon is started over its websocket, on port 3030 of the same address.');
-  notes.push(info.from === 'kept'
-    ? 'Kept for this printer preset in this app\'s data folder, never in a project.'
-    : 'As the printer preset gives it. OK keeps it for this printer preset in this app\'s data folder, never in a project.');
+  notes.push('Kept for this printer model in this app\'s data folder, never in a project.');
   $('host-note').textContent = notes.join(' ');
 }
 
 function typedConnection() {
   const typed = {
+    ...(hostDevice ? { device: hostDevice } : { add: true }),
+    name: $('host-name').value.trim(),
     host_type: $('host-type').value,
     print_host: $('host-address').value.trim(),
     print_host_webui: $('host-webui').value.trim(),
@@ -113,31 +266,35 @@ function typedConnection() {
 }
 
 function showKeyField() {
-  const info = hostsState.info;
-  const set = info.connection.has_api_key && !hostKeyCleared;
+  const set = hostNow.has_api_key && !hostKeyCleared;
   $('host-key').placeholder = set ? 'Set (type to change it)' : '';
   $('host-key-clear').hidden = !set;
 }
 
-async function openConnection() {
-  await refreshPrintHost();
+async function openConnection(id) {
   const info = hostsState.info;
   if (!info || !info.printer) return;
+  const device = id ? info.devices.find((one) => one.id === id) : null;
+  hostDevice = device ? device.id : null;
+  // A new one starts from the kind in force (`on_add`).
+  hostNow = device || { name: '', host_type: info.connection.host_type, print_host: '', print_host_webui: '', printhost_cafile: '', has_api_key: false, has_login: false };
   hostKeyCleared = false;
-  $('host-printer').textContent = `For the printer preset "${info.printer}".`;
-  hostTypes(info);
-  $('host-address').value = info.connection.print_host;
-  $('host-webui').value = info.connection.print_host_webui;
+  $('host-title').textContent = device ? t('Edit the device') : t('Add a device');
+  $('host-printer').textContent = info.model || info.printer;
+  hostTypes(info, hostNow.host_type);
+  $('host-name').value = hostNow.name;
+  $('host-address').value = hostNow.print_host;
+  $('host-address').placeholder = hostNow.has_login ? 'Its user and password are kept' : '';
+  $('host-webui').value = hostNow.print_host_webui;
   $('host-key').value = '';
-  $('host-cafile').value = info.connection.printhost_cafile;
-  $('host-forget').hidden = info.from !== 'kept';
+  $('host-cafile').value = hostNow.printhost_cafile;
   $('host-result').hidden = true;
   showKeyField();
   hostNote();
   const dialog = $('host-dialog');
   dialog.returnValue = 'cancel';
   dialog.showModal();
-  $('host-address').focus();
+  $(device ? 'host-address' : 'host-name').focus();
 }
 
 function hostResult(ok, text) {
@@ -147,9 +304,6 @@ function hostResult(ok, text) {
   result.textContent = ok ? `${t('Success!')}\n${text}` : text;
 }
 
-$('printer-connect').addEventListener('click', () => attempt(openConnection));
-$('device-connect').addEventListener('click', () => attempt(openConnection));
-$('device-setup').addEventListener('click', () => attempt(openConnection));
 $('host-type').addEventListener('change', hostNote);
 $('host-key').addEventListener('input', () => { if ($('host-key').value) hostKeyCleared = false; });
 $('host-key-clear').addEventListener('click', () => {
@@ -179,17 +333,12 @@ $('host-test').addEventListener('click', () => attempt(async () => {
     button.disabled = false;
   }
 }));
-$('host-forget').addEventListener('click', () => attempt(async () => {
-  hostsState.info = await call('print_host_set', { project: activeId(), forget: true });
-  $('host-dialog').close('cancel');
-  await refreshPrintHost();
-}));
 // OK keeps what is typed; a mistake keeps the dialog open with it said.
 $('host-form').addEventListener('submit', (event) => {
   if (event.submitter && event.submitter.value !== 'ok') return;
   event.preventDefault();
   attempt(async () => {
-    const before = hostsState.info && hostsState.info.device_url;
+    const before = new Set((hostsState.info.devices || []).map((device) => device.id));
     try {
       hostsState.info = await call('print_host_set', { project: activeId(), ...typedConnection() });
     } catch (error) {
@@ -197,15 +346,12 @@ $('host-form').addEventListener('submit', (event) => {
       return;
     }
     $('host-dialog').close('ok');
+    const added = hostsState.info.devices.find((device) => !before.has(device.id));
+    if (added) devicesState.selected = added.id;
+    devicesResult(null);
+    askDevices();
+    renderDevices();
     await refreshPrintHost();
-    const url = hostsState.info.device_url;
-    // The served page's policy names the printers it may frame when it is
-    // loaded: one it does not name yet needs the page again (the session,
-    // and every project, stay as they are).
-    if (url && url !== before && !framable(url)) {
-      say('The printer\'s page is shown after the page is loaded again.');
-      location.reload();
-    }
   });
 });
 
@@ -268,10 +414,32 @@ async function openSend() {
   const crossing = await crossingAsked({ project: project.id, plate: project.plate ?? undefined });
   if (crossing === null) return;
   hostsState.crossing = crossing;
-  const info = hostsState.info;
   const { name } = await call('print_send_name', { project: project.id, plate: project.plate ?? undefined });
   const field = $('send-name');
   field.value = name;
+  $('send-device').checked = remembered.get('open_device_tab_post_upload') !== '0';
+  for (const id of ['send-bed-level', 'send-flow', 'send-time-lapse']) $(id).checked = false;
+  // The printer first (`build_device_ui`): the one last used is offered.
+  const { devices, device } = hostsState.info;
+  $('send-printer-row').hidden = devices.length < 2;
+  fill($('send-printer'), devices.map((one) => one.id), device, devices.map(deviceLabel));
+  showSend(hostsState.info, project);
+
+  const dialog = $('send-dialog');
+  dialog.returnValue = 'cancel';
+  const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+  dialog.showModal();
+  // The name's stem selected, as the reference selects it.
+  const dot = field.value.lastIndexOf('.');
+  field.setSelectionRange(0, dot > 0 ? dot : field.value.length);
+  field.focus();
+  await closed;
+}
+
+// The dialog for one printer: what it offers, and nothing kept from the
+// one shown before it.
+function showSend(info, project) {
+  hostsState.send = info;
   // The unload box: Snapmaker's tool changers, ticked as the preset says.
   const unload = info.offers.unload;
   $('send-unload-row').hidden = !unload;
@@ -295,48 +463,62 @@ async function openSend() {
   $('send-plate-b').onchange = plateWarn;
   plateWarn();
   // A U1: the toolheads for "Upload and Print", read from the printer
-  // while the dialog is open; the preferences off, as its page starts them.
+  // while the dialog is open.
   const u1 = Boolean(info.toolheads && info.can_start);
+  toolheadTurn += 1;
   hostsState.toolheads = null;
   hostsState.mapping = [];
-  for (const id of ['send-bed-level', 'send-flow', 'send-time-lapse']) $(id).checked = false;
-  $('send-device').checked = remembered.get('open_device_tab_post_upload') !== '0';
   // With multiACE the plate goes to its inbox; the toolhead map is one
   // button away, for a plate on T0 to T3.
   const route = (ace) => {
     $('send-multiace').hidden = !ace;
     // Off too: Enter presses the form's first button that is not.
     $('send-ace').hidden = !ace;
-    $('send-ace').disabled = !ace;
+    $('send-ace').disabled = !ace || !info.can_send;
     $('send-snapmaker').hidden = !ace;
     $('send-upload').hidden = ace;
+    $('send-upload').disabled = !info.can_send;
     $('send-print').hidden = ace || !info.can_start;
+    $('send-print').disabled = !info.can_send;
     $('send-u1').hidden = ace || !u1;
     $('send-unload-row').hidden = ace || !unload;
     if (!ace && u1) loadToolheads(project.id, project.plate ?? undefined);
   };
   $('send-ace-address').title = t('The printer\'s IP address or host name, as in http://<printer>/multiace/. EdgeSlicer sends no password or key: multiACE\'s inbox is open on the local network.');
-  $('send-ace-address').value = remembered.get('multiace_host') || info.connection.print_host.replace(/:7125\/?$/, '');
+  $('send-ace-address').value = multiaceAddress(info);
   $('send-snapmaker').onclick = () => route(false);
   route(Boolean(info.multiace));
-  $('send-to').textContent = `To ${info.printer}, at ${info.connection.print_host}.`;
-
-  const dialog = $('send-dialog');
-  dialog.returnValue = 'cancel';
-  const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
-  dialog.showModal();
-  // The name's stem selected, as the reference selects it.
-  const dot = field.value.lastIndexOf('.');
-  field.setSelectionRange(0, dot > 0 ? dot : field.value.length);
-  field.focus();
-  await closed;
+  $('send-to').className = info.can_send ? 'quiet' : 'error';
+  $('send-to').textContent = info.can_send ? `To ${info.target}, at ${info.connection.print_host}.` : info.why_not;
 }
 
+// The inbox last typed for this printer, else its own address. The one
+// remembered before there were several is a lone printer's.
+function multiaceAddress(info) {
+  const typed = info.device && remembered.get(`multiace_host:${info.device}`);
+  return typed || (info.devices.length < 2 && remembered.get('multiace_host')) || info.connection.print_host.replace(/:7125\/?$/, '');
+}
+
+listbox($('send-printer'), { bare: true });
+$('send-printer').addEventListener('change', () => attempt(async () => {
+  const project = state.project;
+  const device = $('send-printer').value;
+  // Nothing is sent while the dialog still shows the printer before.
+  hostsState.send = null;
+  for (const id of ['send-ace', 'send-upload', 'send-print']) $(id).disabled = true;
+  const info = await call('print_host', { project: project.id, device });
+  if ($('send-printer').value === device) showSend(info, project);
+}));
+
 // ---- a U1's toolheads ----
+
+let toolheadTurn = 0;
 
 const swatch = (color) => el('span', { className: 'swatch', style: color ? `background:${color}` : '' });
 
 async function loadToolheads(project, plate, mapping) {
+  const turn = ++toolheadTurn;
+  const device = (hostsState.send && hostsState.send.device) || undefined;
   const note = $('send-map-note');
   if (!mapping) {
     note.className = 'quiet';
@@ -345,13 +527,15 @@ async function loadToolheads(project, plate, mapping) {
   }
   let answer;
   try {
-    answer = await call('printer_toolheads', { project, plate, mapping });
+    answer = await call('printer_toolheads', { project, device, plate, mapping });
   } catch (error) {
+    if (turn !== toolheadTurn) return;
     hostsState.toolheads = null;
     note.className = 'error';
     note.textContent = `What the toolheads hold could not be read: ${error.message}`;
     return;
   }
+  if (turn !== toolheadTurn) return;
   hostsState.toolheads = answer;
   hostsState.mapping = answer.mapping;
   showToolheads();
@@ -408,7 +592,8 @@ $('send-form').addEventListener('submit', (event) => {
   event.preventDefault();
   attempt(async () => {
     const name = $('send-name').value.trim();
-    if (!name) return;
+    const info = hostsState.send;
+    if (!name || !info) return;
     if (!(await nameAccepted(name))) return;
     const start = how === 'print';
     const multiace = how === 'multiace' ? $('send-ace-address').value.trim() : undefined;
@@ -440,7 +625,7 @@ $('send-form').addEventListener('submit', (event) => {
     const toDevice = $('send-device').checked;
     remembered.set('open_device_tab_post_upload', toDevice ? '1' : '0');
     const project = state.project;
-    const which = { project: project.id, plate: project.plate ?? undefined };
+    const which = { project: project.id, device: info.device || undefined, plate: project.plate ?? undefined };
     const sent = await callOut('print_send', {
       ...which,
       gcode_pictures: await window.gcodePictures(which),
@@ -451,12 +636,14 @@ $('send-form').addEventListener('submit', (event) => {
       crossing: hostsState.crossing,
     });
     if (!sent) return;
-    if (multiace) remembered.set('multiace_host', multiace);
+    if (multiace) remembered.set(info.device ? `multiace_host:${info.device}` : 'multiace_host', multiace);
     $('send-dialog').close('ok');
     hostsState.watching.add(sent.id);
     hostsState.queue = sent.queue;
     say([`${start ? 'Uploading and printing' : 'Uploading'} ${name}…`, ...sent.notes].join(' '));
     watchQueue();
+    // Device goes to the printer it was sent to.
+    await refreshPrintHost();
     if (toDevice) await selectTab('device');
     else await openQueue();
   });
@@ -478,7 +665,7 @@ function renderQueue() {
       el('td', { className: 'num', textContent: String(job.id) }),
       progress,
       el('td', { textContent: status }),
-      el('td', { className: 'cut', textContent: job.host, title: job.host }),
+      el('td', { className: 'cut', textContent: job.host, title: `${job.printer}\n${job.host}` }),
       el('td', { className: 'num', textContent: sizeText(job.size) }),
       el('td', { className: 'cut', textContent: job.name, title: job.name }),
       el('td', { className: 'cut', textContent: job.message.replace(/\n/g, ' '), title: job.message }));
@@ -585,8 +772,12 @@ function showPrinterPage() {
     return;
   }
   if (!has[hostsState.deviceTab]) hostsState.deviceTab = native ? 'status' : 'page';
-  $('device-address').textContent = url || '';
-  $('device-address').title = url ? (info.from === 'kept' ? 'Kept for this printer preset' : 'As the printer preset gives it') : '';
+  // "Printer:" with several of the model; each says its own address.
+  const several = Boolean(url) && info.devices.length > 1;
+  $('device-pick').hidden = !several;
+  if (several) fill($('device-choice'), info.devices.map((device) => device.id), info.device, info.devices.map(deviceLabel));
+  $('device-address').textContent = several ? '' : url || '';
+  $('device-address').title = url ? (info.from === 'kept' ? info.target : 'As the printer preset gives it') : '';
   $('device-reload').hidden = !url;
   $('device-connect').hidden = !url;
   $('device-status').hidden = !native;
@@ -614,6 +805,20 @@ function showPrinterPage() {
   if (native && typeof watchDevice === 'function') watchDevice(true);
 }
 
+listbox($('device-choice'), { bare: true });
+$('device-choice').addEventListener('change', () => attempt(async () => {
+  const device = $('device-choice').value;
+  hostsState.info = await call('print_host_pick', { project: activeId(), device });
+  // Nothing of the printer before is left to act on.
+  storageTurn += 1;
+  storagePictureTurn += 1;
+  storageFiles = [];
+  storageSelected = '';
+  storagePictures.clear();
+  renderStorage();
+  await refreshPrintHost();
+}));
+
 for (const name of DEVICE_TABS) $(`device-tab-${name}`).addEventListener('click', () => { hostsState.deviceTab = name; showPrinterPage(); });
 $('device-reload').addEventListener('click', () => {
   if (hostsState.deviceTab === 'storage') {
@@ -633,6 +838,8 @@ let storageTurn = 0;
 let storageFiles = [];
 let storageSelected = '';
 let storageBusy = false;
+// The printer the files listed are on: what is done to one is done there.
+let storageOn = {};
 // The preview pictures, fetched by the session (the printer's key stays
 // there) and handed over as data: by their path on the printer, `null`
 // for one that could not be had. Pictures of files gone are dropped.
@@ -686,7 +893,7 @@ async function showStorage() {
   if (storageBusy) return;
   const turn = ++storageTurn;
   const info = hostsState.info;
-  $('storage-title').textContent = info ? fmt(t('Files on %s'), info.printer) : t('Files on the printer');
+  $('storage-title').textContent = info ? fmt(t('Files on %s'), info.target || info.printer) : t('Files on the printer');
   $('storage-kind').hidden = !isBambu();
   if (isBambu()) {
     showBambuStorage(turn);
@@ -699,9 +906,11 @@ async function showStorage() {
     return;
   }
   storageNote(t('Reading the printer\'s files...'));
+  storageOn = { ...onDevice(), target: info ? info.target || info.printer : '' };
+  const on = { project: storageOn.project, device: storageOn.device };
   let files;
   try {
-    ({ files } = await call('printer_files', { project: activeId() }));
+    ({ files } = await call('printer_files', on));
   } catch (error) {
     if (turn !== storageTurn) return;
     storageFiles = [];
@@ -837,9 +1046,12 @@ function renderStorageDetails() {
   $('storage-delete').disabled = storageBusy;
 }
 
+const storageCall = () => ({ project: storageOn.project, device: storageOn.device });
+
 // The pictures, one at a time: the selected file's first, then the rows in
 // the order shown (the reference fetches the visible rows and a margin).
 async function loadStoragePictures() {
+  const on = storageCall();
   const turn = ++storagePictureTurn;
   const files = storageSorted();
   const selected = files.find((file) => file.name === storageSelected);
@@ -848,7 +1060,7 @@ async function loadStoragePictures() {
     if (!file.thumbnail || storagePictures.has(file.thumbnail)) continue;
     let picture = null;
     try {
-      ({ picture } = await call('printer_file_thumbnail', { project: activeId(), path: file.thumbnail }));
+      ({ picture } = await call('printer_file_thumbnail', { ...on, path: file.thumbnail }));
     } catch {
       picture = null;
     }
@@ -913,14 +1125,15 @@ async function storageDelete() {
     await bambuStorageDelete(file);
     return;
   }
-  const printer = hostsState.info ? hostsState.info.printer : '';
+  const printer = storageOn.target;
+  const on = storageCall();
   const yes = await confirmBox(t('Delete file'), fmt(t('Delete "%s" from %s?\nThis cannot be undone.'), file.name, printer), t('Delete'), t('Cancel'));
   if (!yes) return;
   storageSetBusy(true);
   storageNote(fmt(t('Deleting %s...'), file.name));
   let answer;
   try {
-    answer = await call('printer_file_delete', { project: activeId(), name: file.name });
+    answer = await call('printer_file_delete', { ...on, name: file.name });
   } catch (error) {
     storageSetBusy(false);
     storageNote('');
@@ -971,13 +1184,14 @@ function storageStartOptions() {
 async function storagePrint() {
   const file = storageFiles.find((one) => one.name === storageSelected);
   if (storageBusy || !file || !file.printable) return;
-  const printer = hostsState.info ? hostsState.info.printer : '';
+  const printer = storageOn.target;
+  const on = storageCall();
   storageSetBusy(true);
   storageNote(t('Asking the printer whether it is free...'));
   const options = storageStartOptions();
   let check;
   try {
-    check = await call('printer_file_check', { project: activeId(), name: file.name, options });
+    check = await call('printer_file_check', { ...on, name: file.name, options });
   } catch (error) {
     storageSetBusy(false);
     storageNote('');
@@ -1003,7 +1217,7 @@ async function storagePrint() {
   storageSetBusy(true);
   storageNote(fmt(t('Starting %s...'), file.name));
   try {
-    await call('printer_file_print', { project: activeId(), name: file.name, options });
+    await call('printer_file_print', { ...on, name: file.name, options });
   } catch (error) {
     storageSetBusy(false);
     storageNote('');

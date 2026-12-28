@@ -356,16 +356,14 @@ impl Session {
         if !choices.from_presets {
             return problem(OWN_SETTINGS);
         }
-        let printer = self
-            .printer(args)?
-            .ok_or("No printer is chosen for the project.")?;
-        let (connection, _) = self.connection(&printer);
-        if connection.print_host.trim().is_empty() {
+        // The device picked in Device, or the one named.
+        let (_, chosen) = self.target(args)?;
+        if chosen.connection.print_host.trim().is_empty() {
             return problem(
                 "No printer is connected. Please connect your U1 from the Device page before syncing.",
             );
         }
-        let (host, _) = self.host(args)?;
+        let host = self.host(args)?;
         let Some(heads) = host.toolheads() else {
             return problem(
                 "The connected printer is not U1. Unable to sync filament information. Please switch to U1 and try again.",
@@ -406,7 +404,7 @@ impl Session {
             })
             .collect();
         Ok(json!({
-            "printer": printer.name,
+            "printer": chosen.name,
             "toolheads": toolheads,
             "filaments": (filaments.iter()).map(|(kind, colour)| json!({ "type": kind, "colour": colour })).collect::<Vec<_>>(),
             "mapping": matched(&filaments, &heads),

@@ -1866,6 +1866,17 @@ Sign out of your Bambu Lab account	GUI/MainFrame.cpp:3809
 Sign in to your Bambu Lab account to see your cloud printers	GUI/MainFrame.cpp:3814
 Login failed. Please try again.	GUI/WebUserLoginDialog.cpp:391 (a literal there, not through _L)
 
+# "Devices": the printers of a model (hosts.js, index.html).
+Devices	GUI/PrintHostDevicesDialog.cpp:182
+The printers of %1%, by address. One plate can go to any of them.	GUI/PrintHostDevicesDialog.cpp:194
+The printers of this model, by address.	GUI/PrintHostDevicesDialog.cpp:193
+(last used)	GUI/PrintHostDevicesDialog.cpp:293
+Add a device	GUI/PrintHostDevicesDialog.cpp:333
+Edit the device	GUI/PrintHostDevicesDialog.cpp:428
+Remove "%1%" from this printer's devices?	GUI/PrintHostDevicesDialog.cpp:445
+# Which of them, in Device's bar and the send dialog (`_L("Printer") + ":"`).
+Printer:	GUI/PrinterWebView.cpp:158
+
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.
@@ -1921,7 +1932,6 @@ The printer unloads the toolheads this print used once it has finished, skipping
 The profile turns these on. The print goes ahead without them.
 There are no objects in the project. "Add" [Ctrl+I] over the plate puts a model on it.
 This table cannot be read and is not used: "%1%"
-Use the preset's connection
 View type
 Zoom to the objects [Z]
 
@@ -1936,7 +1946,7 @@ Save the G-code as (a full path)
 Save the project as (a full path)
 Path of the CA certificate file (crt or pem)
 The project names no process.
-Send the plate to ${hostsState.info.printer}
+Send the plate to ${hostsState.info.target || hostsState.info.printer}
 Slicing failed.
 ${listing.max_open} projects are open, the most this window keeps. Close one to open another:
 Layer preview
@@ -1967,17 +1977,14 @@ No printer is chosen for the project.
 This app cannot send to a ${known.label} host yet.
 A Snapmaker U1 is sent to over its Moonraker on the local network, as the reference sends to one there; it asks for no key.
 The Centauri Carbon is started over its websocket, on port 3030 of the same address.
-Kept for this printer preset in this app's data folder, never in a project.
-As the printer preset gives it. OK keeps it for this printer preset in this app's data folder, never in a project.
+Kept for this printer model in this app's data folder, never in a project.
 Set (type to change it)
-For the printer preset "${info.printer}".
 The printer's page is shown after the page is loaded again.
 Send the plate to the printer
 ${start ? 'Uploading and printing' : 'Uploading'} ${name}…
 ${job.name} was uploaded to ${job.host} and the print was started.
 ${job.name} was uploaded to ${job.host}.
 The upload of ${job.name} was canceled.
-Kept for this printer preset
 As the printer preset gives it
 Reading the printer's files...
 No objects on this plate.

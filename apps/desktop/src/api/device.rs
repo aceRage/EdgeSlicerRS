@@ -12,7 +12,7 @@ use std::{collections::HashMap, sync::Mutex};
 
 use serde_json::{Value, json};
 
-use super::{Session, lock};
+use super::{Session, lock, print_host::Chosen};
 use crate::api::i18n::tr;
 use crate::device::{self, Caps, Device};
 use crate::hosts::{self, Connection, Http, snapmaker};
@@ -133,16 +133,27 @@ impl Session {
                 name: printer.name,
             }));
         }
-        let printer = self
-            .printer(args)?
-            .ok_or("No printer is chosen for the project.")?;
-        let (connection, _) = self.connection(&printer);
-        if connection.print_host.trim().is_empty() {
+        let (_, chosen) = self.target(args)?;
+        self.page_of(&chosen)
+    }
+
+    /// The page of a print host: a device of any model, or a preset's own
+    /// connection.
+    fn page_of(&self, chosen: &Chosen) -> Result<Option<Found>, String> {
+        if chosen.connection.print_host.trim().is_empty() {
             return Err(tr(
                 "Please set up your printer connection to view the device.",
             ));
         }
-        let key = format!("{}|{}", connection.host_type, connection.print_host.trim());
+        // Two devices are never taken for one another, wherever they are.
+        let key = format!(
+            "{}|{}|{}|{}",
+            chosen.id().unwrap_or_default(),
+            chosen.connection.host_type,
+            chosen.connection.printer_model,
+            chosen.connection.print_host.trim()
+        );
+        let connection = self.with_secrets(chosen)?;
         let timeouts = self.hosts.timeouts;
         let device: Box<dyn Device> = match connection.host_type.as_str() {
             "octoprint" if snapmaker::is_u1(&connection.printer_model) => {
@@ -173,7 +184,7 @@ impl Session {
         Ok(Some(Found {
             device,
             key,
-            name: printer.name,
+            name: chosen.name.clone(),
         }))
     }
 
@@ -187,7 +198,8 @@ impl Session {
         let Some(printer) = self.printer(args)? else {
             return Ok(json!({ "native": false, "family": null }));
         };
-        let (connection, _) = self.connection(&printer);
+        let chosen = self.chosen(args, &printer)?;
+        let connection = &chosen.connection;
         let family = match connection.host_type.as_str() {
             "octoprint" if snapmaker::is_u1(&connection.printer_model) => "u1",
             "octoprint" => "octo_klipper",
@@ -195,11 +207,11 @@ impl Session {
             "prusalink" | "prusaconnect" => "prusalink",
             _ => {
                 return Ok(
-                    json!({ "native": false, "family": connection.host_type, "printer": printer.name }),
+                    json!({ "native": false, "family": connection.host_type, "printer": chosen.name }),
                 );
             }
         };
-        Ok(json!({ "native": true, "family": family, "printer": printer.name }))
+        Ok(json!({ "native": true, "family": family, "printer": chosen.name }))
     }
 
     /// `{ caps, reading }`, or `{ online: false, error }` when the printer
