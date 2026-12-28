@@ -1346,6 +1346,34 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
 
 /// [`slice`], once.
 fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
+    match run(job, watch, false)? {
+        Ran::Sliced(sliced) => Ok(*sliced),
+        Ran::Tower(_) => unreachable!("only asked for on its own"),
+    }
+}
+
+/// [`crate::plate_tower::plate_tower`].
+pub(crate) fn tower_before_slicing(
+    mut job: Job,
+) -> Result<Option<crate::plate_tower::PlateTower>, Failure> {
+    // What else the plate would be refused for is not asked here: it may be
+    // put right with the tower in sight.
+    job.trial = true;
+    match run(job, &crate::Unwatched, true)? {
+        Ran::Tower(tower) => Ok(tower),
+        Ran::Sliced(_) => unreachable!("stopped before it slices"),
+    }
+}
+
+/// What [`run`] came to.
+enum Ran {
+    Sliced(Box<Sliced>),
+    Tower(Option<crate::plate_tower::PlateTower>),
+}
+
+/// Slices the plate of `job`, or with `only_tower` stops where everything
+/// its prime tower is reckoned by is settled, before anything is cut.
+fn run(job: Job, watch: &dyn Watcher, only_tower: bool) -> Result<Ran, Failure> {
     let Job {
         mut loaded,
         is_project,
@@ -1619,10 +1647,15 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
         let towers =
             (own_towers.as_ref()).map_or_else(Vec::new, |plan| plan.outlines(copies.len()));
-        // One copy is printed the same either way.
-        let order =
-            crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
-                .filter(|order| order.len() > 1);
+        // One copy is printed the same either way. (A copy in the way of
+        // another, or on ground kept clear, says nothing of the tower.)
+        let order = match only_tower {
+            true => None,
+            false => {
+                crate::sequential::validate(&settings, &copies, &towers, calibration.is_some())?
+                    .filter(|order| order.len() > 1)
+            }
+        };
         if let Some(order) = &order {
             for copy in crate::sequential::beside_the_gantry(&settings, &copies, &towers, order)? {
                 let object = instance_labels[copies_at[copy]].object;
@@ -1834,7 +1867,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         print.seam,
         settings.flag("seam_prefer_part_joints")?.unwrap_or(true),
     );
-    let measuring = (rayon::current_num_threads() > 1).then(|| {
+    let measuring = (rayon::current_num_threads() > 1 && !only_tower).then(|| {
         let seams = Arc::clone(&seams);
         // On threads of its own, half as many as slicing has, so that
         // neither waits on the other's work queued ahead of its own.
@@ -2024,6 +2057,31 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             used.dedup();
             object.filaments = used;
         }
+    }
+    if only_tower {
+        // Copies printed one after another have none but their own.
+        if copies_at.len() > 1 && crate::sequential::by_object(&settings) {
+            return Ok(Ran::Tower(None));
+        }
+        let filaments = crate::plate_tower::filaments(&settings, &printed)?;
+        let plate_of = crate::plate_tower::Plate {
+            settings: &settings,
+            bed: print.bed,
+            bambu: print.bambu,
+            filaments: &filaments,
+            layer_height,
+            first_layer_height,
+            stated_first_layer_height,
+            height: f64::from(max[2] - min[2]),
+            mixed: layering.mixed.as_ref(),
+            by_layer: true,
+            codes: (custom_gcode.iter()).any(|info| !info.items.is_empty()),
+            objects: &objects,
+            bodies: &bodies,
+            own: &own,
+            labels: &instance_labels,
+        };
+        return Ok(Ran::Tower(plate_of.tower(plate)?));
     }
     // An object's own supports are refused in vase mode as the plate's.
     if vase {
@@ -7277,31 +7335,13 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             None => on_layer(*slot, *index),
         })
         .collect();
-    // Nozzles of two sizes with every filament on one of them: the tower is
-    // laid as on a printer of that size alone (`crate::nozzle_process::tower_view`).
-    // Where it stands, and how big it is estimated to be before it is
-    // planned, stays the plate's first nozzle's, as the reference's
-    // estimate takes it (measured: h2_mix_four_2, its brim estimated
-    // 0.686 mm wide, the 0.4 nozzle's).
     // The tower's layers are the plate's and every filament purges into it.
     if settings.flag("enable_prime_tower")? == Some(true) && tools.len() > 1 {
         crate::nozzle_set::check_height(&settings, &tools, first_layer_height, true)?;
         crate::nozzle_set::check_height(&settings, &tools, layer_height, false)?;
     }
-    let tower_view = crate::nozzle_process::tower_view(&settings, &tools)?;
-    let tower_source: &Settings = tower_view.as_ref().unwrap_or(&settings);
-    // A toolchanger's stands where one of that size would.
-    let tower_place = if groups_onto_nozzles(&settings) {
-        &settings
-    } else {
-        tower_source
-    };
-    let mut tower_settings = TowerSettings::from_settings(tower_place, plate)?;
-    // One filament's alone is there for the time its loops take.
-    if tools.len() > 1 {
-        tower_settings.several();
-    }
-    let tower_on = tower_settings.enabled && (tools.len() > 1 || tower_settings.idle);
+    let (tower_view, mut tower_settings) = crate::plate_tower::laid_by(&settings, &tools, plate)?;
+    let tower_on = crate::plate_tower::is_on(&tower_settings, tools.len());
     if let Some(refused) = layering.tower_refused.filter(|_| tower_on) {
         return Err(refused.into());
     }
@@ -7334,91 +7374,34 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         return Err(format!("{said}\n{}", crate::heatless_bed::WHAT_TO_DO).into());
     }
     remarks.extend(heatless);
-    // Objects of different layer heights share the tower: its layers follow
-    // the finest one's.
-    let ladder = tower_ladder(&settings, layering.mixed.as_ref())?;
     let mixed_tower = layering.mixed.as_ref().filter(|mixed| mixed.tower);
     // Print.cpp `mixed_layering_tower_exclusion`.
     if mixed_tower.is_some() && tower_settings.time_loops.is_some() {
         return Err(TIMED_TOWER_OF_MIXED_LAYERS.into());
     }
-    let (finest_layer, purge_factor) = match mixed_tower {
-        Some(mixed) => (
-            mixed.finest,
-            edge_tower::purge_factor(&ladder, &mixed.objects, false),
-        ),
-        None => (layer_height, 1.0),
-    };
-    // Layers of different objects printed in one pass (`crate::shared_pass`).
-    let may_share = layering.mixed.is_some()
-        && sequence.is_none()
-        && crate::shared_pass::allowed(&settings, tools.len(), print.bambu)?;
     let codes_at: Vec<f64> = (custom_gcode.iter())
         .flat_map(|info| &info.items)
         .map(|item| item.print_z)
         .collect();
-    let model_hulls: Vec<Polygon> = if may_share {
-        (objects.iter())
-            .map(|mesh| {
-                edge_geom::convex_hull(
-                    (mesh.vertices.iter())
-                        .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
-                )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let sharing_objects = |hulls: Vec<Polygon>| -> Vec<crate::shared_pass::SharingObject> {
-        let of = layering.mixed.iter().flat_map(|mixed| &mixed.objects);
-        (hulls.into_iter().zip(of))
-            .map(|(hull, object)| crate::shared_pass::SharingObject {
-                hull,
-                filaments: object.filaments.clone(),
-            })
-            .collect()
-    };
-    let tower_filaments: Vec<usize> = tools.iter().map(|filament| filament - 1).collect();
-    let rack_sizes = crate::nozzle_process::rack_sizes(&settings, &tower_filaments)?;
-    let ground_with = |purge_factor: f64| edge_tower::Ground {
-        bed: print.bed.unwrap_or_default(),
-        filaments: tower_filaments.clone(),
-        nozzles: rack_sizes.clone(),
-        layer_height: finest_layer,
+    let tower_plate = crate::plate_tower::Plate {
+        settings: &settings,
+        bed: print.bed,
+        bambu: print.bambu,
+        filaments: &tools,
+        layer_height,
         first_layer_height,
+        stated_first_layer_height,
         height: f64::from(max[2] - min[2]),
-        purge_factor,
+        mixed: layering.mixed.as_ref(),
+        by_layer: sequence.is_none(),
+        codes: !codes_at.is_empty(),
+        objects: &objects,
+        bodies: &bodies,
+        own: &own,
+        labels: &instance_labels,
     };
-    // The tower as it would be with no pass shared: what the objects are to
-    // keep clear of (`mixed_layering_shared_tower_footprint`).
-    let apart_size = match mixed_tower {
-        Some(_) if may_share && tower_settings.enabled => {
-            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
-        }
-        _ => None,
-    };
-    // Sized for shared passes where they are sure to be made
-    // (`Print::estimate_plate_wipe_tower_footprint`).
-    let purge_factor = match (mixed_tower, apart_size) {
-        (Some(mixed), Some(size))
-            if purge_factor > 1.0
-                && codes_at.is_empty()
-                && !(0..objects.len()).any(|place| {
-                    has_supports(&settings, own.iter().find(|own| own.object == place))
-                })
-                && crate::shared_pass::sure(
-                    &settings,
-                    &sharing_objects(model_hulls.clone()),
-                    &(instance_labels.iter())
-                        .map(|label| label.object)
-                        .collect::<Vec<_>>(),
-                    &size.outline((tower_settings.x, tower_settings.y), 0.0),
-                )? =>
-        {
-            edge_tower::purge_factor(&ladder, &mixed.objects, true)
-        }
-        _ => purge_factor,
-    };
+    let reckoned = tower_plate.reckon(&tower_settings)?;
+    let tower_ground = tower_plate.ground(reckoned.finest_layer, reckoned.purge_factor)?;
     let mut tower_moved: Option<String> = None;
     let mut tower_moved_to = None;
     // How far beside it the nozzle goes down to scrape on its side.
@@ -7426,61 +7409,40 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         true => edge_tower::type1::scrape_reach(&settings)?,
         false => 0.0,
     };
-    // A tower whose saved place no longer fits it is moved onto the bed
-    // as the reference's command line moves it before slicing
-    // (Snapmaker_Orca.cpp, PartPlate.cpp `estimate_wipe_tower_polygon`).
-    if print.bed.is_some() && tower_on {
-        let meshes: Vec<&Mesh> = if objects.is_empty() {
-            bodies.iter().map(|body| &body.solid).collect()
-        } else {
-            objects.iter().collect()
-        };
-        // It does so before a first layer is raised for its nozzle
-        // (PrintApply.cpp), so by the height the project states.
-        let ground = edge_tower::Ground {
-            first_layer_height: stated_first_layer_height,
-            ..ground_with(purge_factor)
-        };
-        if let Some(moved) = edge_tower::relocate(
-            &settings,
-            &tower_settings,
-            &ground,
-            crate::model::arrange::skirt_reach(&settings),
-            || tower_obstacles(&settings, &meshes, &own),
-        )? {
-            tower_moved = Some(format!(
-                "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
+    // A tower whose saved place no longer fits it is moved onto the bed.
+    if tower_on && let Some(moved) = tower_plate.moved(&tower_settings, &reckoned)? {
+        tower_moved = Some(format!(
+            "wipe_tower_x, wipe_tower_y: the prime tower no longer fits at {:.3} x {:.3} and is \
                  moved to {:.3} x {:.3}{}, {}",
-                tower_settings.x,
-                tower_settings.y,
-                moved.x,
-                moved.y,
-                if moved.onto_objects {
-                    ", onto an object, as no free space is left"
-                } else {
-                    ""
-                },
-                if scrape_reach > 0.0 {
-                    "with room for the nozzle to scrape on its side"
-                } else if edge_tower::BedEdge::of(&settings).is_some() {
-                    "with room for the skirt on a bed that is no box"
-                } else {
-                    "as the reference moves it"
-                }
-            ));
-            tower_settings.x = moved.x;
-            tower_settings.y = moved.y;
-            tower_moved_to = Some((plate, moved.x, moved.y));
-        }
+            tower_settings.x,
+            tower_settings.y,
+            moved.x,
+            moved.y,
+            if moved.onto_objects {
+                ", onto an object, as no free space is left"
+            } else {
+                ""
+            },
+            if scrape_reach > 0.0 {
+                "with room for the nozzle to scrape on its side"
+            } else if edge_tower::BedEdge::of(&settings).is_some() {
+                "with room for the skirt on a bed that is no box"
+            } else {
+                "as the reference moves it"
+            }
+        ));
+        tower_settings.x = moved.x;
+        tower_settings.y = moved.y;
+        tower_moved_to = Some((plate, moved.x, moved.y));
     }
+    let ladder = reckoned.ladder.clone();
     // Nor may it stand on ground the printer keeps clear (Print.cpp
     // `layered_print_cleareance_valid`), nor the nozzle go down there to
     // scrape on its side.
     if print.bed.is_some()
         && tower_on
         && settings.texts("bed_exclude_area").is_some()
-        && let Some(size) =
-            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
+        && let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &tower_ground)?
         && crate::excluded::meets(
             &settings,
             size.outline((tower_settings.x, tower_settings.y), scrape_reach),
@@ -7527,8 +7489,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         Vec::new()
     };
     if scrape_reach > 0.0
-        && let Some(size) =
-            edge_tower::estimated_size(&settings, &tower_settings, &ground_with(purge_factor))?
+        && let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &tower_ground)?
     {
         let place = (tower_settings.x, tower_settings.y);
         let one_region = |contour: Polygon| ExPolygon {
@@ -7547,18 +7508,16 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             ));
         }
     }
-    if let Some(clearance) = &clearance {
-        let ground = ground_with(purge_factor);
-        if let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &ground)?
-            && !edge_tower::estimate_clears(
-                clearance,
-                (tower_settings.x, tower_settings.y),
-                size,
-                &clearance_objects,
-            )?
-        {
-            return Err(edge_tower::CLEARANCE_ERROR.into());
-        }
+    if let Some(clearance) = &clearance
+        && let Some(size) = edge_tower::estimated_size(&settings, &tower_settings, &tower_ground)?
+        && !edge_tower::estimate_clears(
+            clearance,
+            (tower_settings.x, tower_settings.y),
+            size,
+            &clearance_objects,
+        )?
+    {
+        return Err(edge_tower::CLEARANCE_ERROR.into());
     }
     // Not where the map is what this slice is for.
     let by_plate_map =
@@ -8278,7 +8237,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .collect()
             };
             let tower = if tower_on && !by_plate_map && sequence.is_none() {
-                let ground = ground_with(purge_factor);
+                let ground = tower_ground.clone();
                 edge_tower::estimated_size(&settings, &tower_settings, &ground)?
                     .map(|size| size.bounds((tower_settings.x, tower_settings.y)))
             } else {
@@ -8498,8 +8457,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         }
     }
     let mut passes = crate::shared_pass::Passes::alone(layers.len());
-    if let Some(mixed) = layering.mixed.as_ref().filter(|_| may_share) {
-        let tower = apart_size.map(|size| size.outline((tower_settings.x, tower_settings.y), 0.0));
+    if let Some(mixed) = layering.mixed.as_ref().filter(|_| reckoned.may_share) {
+        let tower =
+            (reckoned.apart).map(|size| size.outline((tower_settings.x, tower_settings.y), 0.0));
         let tops: Vec<f64> = (0..layers.len())
             .map(|index| heights.top_of(index))
             .collect();
@@ -10956,7 +10916,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     });
     let seams_wait = waiting.elapsed();
-    Ok(Sliced {
+    Ok(Ran::Sliced(Box::new(Sliced {
         bodies,
         bounds: (min, max),
         sequence,
@@ -11058,12 +11018,12 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         beds,
         map_mode: None,
         flow_settings,
-    })
+    })))
 }
 
 /// What the prime tower keeps clear of on the bed: each object's outline with
 /// its brim and a millimetre round it (`PartPlate::wipe_tower_obstacles`).
-fn tower_obstacles(
+pub(crate) fn tower_obstacles(
     settings: &Settings,
     meshes: &[&Mesh],
     own: &[crate::OwnObject],
@@ -13643,7 +13603,7 @@ fn state_tower_place(config: &mut [(String, String)], plate: usize, x: f64, y: f
 
 /// Whether an object has supports, or may have them where it is painted or
 /// marked so (`uses_support_filament`).
-fn has_supports(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
+pub(crate) fn has_supports(plate: &Settings, own: Option<&crate::OwnObject>) -> bool {
     let on = |key: &str| {
         (own.and_then(|own| own.settings.iter().find(|(name, _)| name == key)))
             .map(|(_, value)| value.as_str())
@@ -13766,7 +13726,7 @@ fn sharing_layers(
 /// The rule by which the print's layers make up the prime tower's: from the
 /// printer's limits on a layer's height, and the heights of objects whose
 /// layers differ (`mixed_layering_tower_params`).
-fn tower_ladder(
+pub(crate) fn tower_ladder(
     settings: &Settings,
     mixed: Option<&crate::layering::Mixed>,
 ) -> Result<edge_tower::Ladder, Failure> {

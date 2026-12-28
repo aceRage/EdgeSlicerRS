@@ -49,6 +49,7 @@ mod mixed;
 mod nozzles;
 mod older_projects;
 mod paint;
+mod plate_towers;
 mod prefs;
 mod preset_files;
 mod presets;
@@ -108,6 +109,8 @@ pub struct Session {
     memory_floor: AtomicU64,
     /// What the head's room on a plate goes by, for the drags on it.
     rooms: Mutex<clearances::Rooms>,
+    /// The plates' prime towers as last reckoned.
+    plate_towers: Mutex<plate_towers::Towers>,
     /// What the objects weigh, as it was last summed.
     masses: Mutex<masses::Store>,
     /// The trees of the meshes last looked at for where they meet.
@@ -1389,6 +1392,7 @@ impl Session {
             compared: Mutex::default(),
             memory_floor: AtomicU64::new(memory::floor()),
             rooms: Mutex::default(),
+            plate_towers: Mutex::default(),
             masses: Mutex::default(),
             touching: Mutex::default(),
             paint: paint::Cache::default(),
@@ -1788,6 +1792,7 @@ impl Session {
             name if reopening::JSON.contains(&name) => self.reopening_json(name),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
             name if towers::JSON.contains(&name) => self.object_towers(args),
+            name if plate_towers::JSON.contains(&name) => self.plate_towers(args),
             name if clearances::JSON.contains(&name) => self.clearances(args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),
             name if settings::flow_curves::JSON.contains(&name) => {

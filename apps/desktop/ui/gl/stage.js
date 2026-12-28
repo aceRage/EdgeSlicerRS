@@ -259,6 +259,7 @@
         if (mine.camera) this.camera.load(mine.camera);
       }
       this.wantScene();
+      if (GL.plateTowers && model.tab === 'prepare') GL.plateTowers.want(this, this.sceneKey);
       if (GL.towers && model.tab === 'prepare') GL.towers.want(this, this.sceneKey);
       if (GL.clearances && model.tab === 'prepare') GL.clearances.want(this, this.sceneKey);
       const preview = model.tab === 'preview';
@@ -365,6 +366,7 @@
       if (!this.model || !this.model.project || this.model.project.id !== project.id) return;
       this.model.project = project;
       this.sceneKey = this.keyOf(project, this.model.settled);
+      if (GL.plateTowers) GL.plateTowers.want(this, this.sceneKey);
       if (GL.towers) GL.towers.want(this, this.sceneKey);
       if (GL.clearances) GL.clearances.want(this, this.sceneKey);
       const turn = ++this.sceneTurn;
@@ -1417,6 +1419,7 @@
         if (this.surfaceFree()) this.touching.draw(frame);
         this.scene.drawSunk(frame, this.camera.zoom, GL.edit && GL.edit.held ? mine.selection : new Set());
         if (GL.clearances && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.clearances.draw(frame);
+        if (GL.plateTowers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.plateTowers.draw(frame);
         if (GL.towers && !(GL.painter && GL.painter.active()) && !this.scene.isolated) GL.towers.draw(frame);
         this.scene.drawSelection(frame, mine.selection, mine.parts, GL.edit && mine.parts && mine.parts.size ? GL.edit.partBox() : null);
         if (GL.edit) GL.edit.draw(frame);

@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use edge_config::{Kind, Settings, Vendor};
-use edge_engine::{Chosen, Model, Overrides, Unwatched};
+use edge_engine::{Chosen, Job, Model, Overrides, PlateTower, Unwatched};
 use edge_mesh::{Mesh, primitives::cuboid};
 
 /// Three blocks one on the other: 2.4 mm in filament 1, 0.4 mm in filament
@@ -32,8 +32,8 @@ fn stack(dir: &Path) -> Model {
     model
 }
 
-/// The G-code on the Snapmaker U1, and the notes.
-fn slice(set: &str) -> (String, Vec<String>) {
+/// The plate on the Snapmaker U1.
+fn job(set: &str) -> Job {
     let profiles = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../reference/EdgeSlicer")
         .join("resources/profiles");
@@ -58,8 +58,23 @@ fn slice(set: &str) -> (String, Vec<String>) {
         settings: Settings::from_json(&set).unwrap(),
         ..Overrides::default()
     };
-    let job = edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap();
-    let sliced = edge_engine::slice(job, &Unwatched).unwrap();
+    edge_engine::prepare(model.place(None).unwrap(), &chosen, &overrides).unwrap()
+}
+
+/// Where its tower is said to stand before it is sliced.
+fn before(set: &str) -> Option<PlateTower> {
+    edge_engine::plate_tower(job(set)).unwrap()
+}
+
+/// The tower as it was laid.
+fn laid(set: &str) -> PlateTower {
+    let sliced = edge_engine::slice(job(set), &Unwatched).unwrap();
+    sliced.laid_tower().unwrap().unwrap()
+}
+
+/// The G-code on the Snapmaker U1, and the notes.
+fn slice(set: &str) -> (String, Vec<String>) {
+    let sliced = edge_engine::slice(job(set), &Unwatched).unwrap();
     let gcode = sliced.gcode("2001-01-01 at 00:00:00").unwrap();
     let notes = sliced.notes().cloned().collect();
     (String::from_utf8(gcode.text).unwrap(), notes)
@@ -242,4 +257,99 @@ fn the_towers_wall_goes_as_fast_as_walls_do() {
         "{wall:?}"
     );
     assert!(inside.contains(&2400.0), "{inside:?}");
+}
+
+/// The box round an outline.
+fn round(points: &[[f64; 2]]) -> [f64; 4] {
+    points.iter().fold(
+        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+        |[left, front, right, back], [x, y]| {
+            [left.min(*x), front.min(*y), right.max(*x), back.max(*y)]
+        },
+    )
+}
+
+#[test]
+fn a_tower_is_drawn_where_it_is_then_printed() {
+    let turned = format!(r#"{PLACE}, "wipe_tower_rotation_angle": "90""#);
+    let off = r#", "wipe_tower_wall_type": "rectangle",
+        "wipe_tower_x": ["400"], "wipe_tower_y": ["100"]"#;
+    let brimmed = format!(r#"{PLACE}, "prime_tower_brim_width": "4""#);
+    let ribbed = r#", "wipe_tower_wall_type": "rib",
+        "wipe_tower_x": ["200"], "wipe_tower_y": ["100"]"#;
+    for set in [PLACE, &turned, off, &brimmed, ribbed] {
+        let tower = before(set).unwrap();
+        assert_eq!(tower.filaments, [1, 2, 3], "{set}");
+        assert!((tower.height - 4.0).abs() < 1e-4, "{set}");
+        let (text, _) = slice(set);
+        let printed = boxes(&text, "Prime tower");
+        // The ground kept for it holds what is laid there, which may be
+        // less deep, and starts at the same corner.
+        let ([left, front, right, back], laid) = (round(&tower.ground), printed[0]);
+        let held = left < laid[0] + 0.01
+            && front < laid[1] + 0.01
+            && right > laid[2] - 0.01
+            && back > laid[3] - 0.01;
+        assert!(held, "{set}: {:?} {laid:?}", tower.ground);
+        // Turned a quarter its corner is the right one.
+        let side = match tower.turned == 90.0 {
+            true => right - laid[2],
+            false => laid[0] - left,
+        };
+        assert!(
+            side < 1.0 && laid[1] - front < 1.0,
+            "{set}: {:?} {laid:?}",
+            tower.ground
+        );
+    }
+    let tower = before(off).unwrap();
+    assert_eq!(tower.moved_from, Some([400.0, 100.0]));
+    assert!(tower.corner[0] < 270.0 && !tower.onto_objects);
+}
+
+#[test]
+fn a_tower_is_drawn_only_where_one_is_printed() {
+    let none = |set: &str| before(&format!("{PLACE}, {set}")).is_none();
+    assert!(!none(r#""skirt_loops": "1""#));
+    assert!(none(r#""enable_prime_tower": "0""#));
+    // One object printed by object has the plate's.
+    assert!(!none(r#""print_sequence": "by object""#));
+}
+
+#[test]
+fn a_laid_tower_is_drawn_at_its_real_size() {
+    let brimmed = format!(r#"{PLACE}, "prime_tower_brim_width": "4""#);
+    let turned = format!(r#"{brimmed}, "wipe_tower_rotation_angle": "30""#);
+    for set in [PLACE, &brimmed, &turned] {
+        let (tower, (text, _)) = (laid(set), slice(set));
+        // To the middles of the outermost lines there, so half a line more.
+        let printed = boxes(&text, "Prime tower");
+        let ground = round(&tower.ground);
+        for (at, sign) in [-1.0, -1.0, 1.0, 1.0].into_iter().enumerate() {
+            let more = (ground[at] - printed[0][at]) * sign;
+            assert!(
+                (-0.01..1.0).contains(&more),
+                "{set}: {ground:?} {printed:?}"
+            );
+        }
+        assert_eq!(tower.corner, [200.0, 100.0]);
+        assert!((tower.width - 30.0).abs() < 1.0, "{set}: {}", tower.width);
+        assert!(tower.depth < 12.0, "{set}: {}", tower.depth);
+        assert_eq!(tower.filaments, [1, 2, 3]);
+        assert!(tower.slabs.last().unwrap().bottom < 2.5, "{set}");
+    }
+    assert!((laid(&brimmed).brim - 4.0).abs() < 1.0);
+    let cone = r#", "wipe_tower_wall_type": "cone", "wipe_tower_cone_angle": "90",
+        "prime_tower_width": "15", "prime_volume": "5",
+        "wipe_tower_x": ["200"], "wipe_tower_y": ["100"]"#;
+    let tower = laid(cone);
+    let deep = |at: usize| {
+        let [_, front, _, back] = round(&tower.slabs[at].outline);
+        back - front
+    };
+    assert!(deep(0) > deep(tower.slabs.len() - 1) + 1.0);
+    let ends = (tower.slabs.windows(2)).all(|two| two[0].top == two[1].bottom);
+    assert!(ends && tower.slabs[0].bottom == 0.0);
+    // The room kept for it is deeper than so low a cone.
+    assert_eq!(before(cone).unwrap().slabs.len(), 1);
 }
