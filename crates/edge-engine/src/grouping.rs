@@ -1130,15 +1130,10 @@ mod tests {
         let grouping = grouped.grouping.unwrap();
         assert_eq!(grouping.result.nozzle_map(), [2, 0, 0]);
         assert_eq!(grouping.filament_map, [2, 1, 1]);
-        // Both sizes on the right: refused (the reference warns).
+        // Both sizes on the right: each on a place of its own size.
         rack.insert("filament_map", many(&["2", "2", "1"]));
-        let said = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, false, &[])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            said.contains("two nozzle diameters on the same extruder rack"),
-            "{said}"
-        );
+        let grouped = group(&rack, vec![vec![0, 1, 2]; 3], &NONE, None, false, &[]).unwrap();
+        assert_eq!(grouped.grouping.unwrap().result.nozzle_map(), [2, 1, 0]);
         // A pin on an automatic map (rules P and P2): the saved map puts
         // filament 1 on the left, which has no 0.6; it goes right, onto a
         // 0.6, the others kept off the right (RULE.md example 4).

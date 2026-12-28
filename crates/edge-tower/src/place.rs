@@ -261,10 +261,16 @@ fn footprint(
                         false if i == longest => ramming,
                         false => 0.0,
                     },
-                    nozzle_diameter: two_sizes.then(|| ground.nozzles[i] as f32).unwrap_or(0.0),
-                    line_width: two_sizes
-                        .then(|| own_width(ground.nozzles[i]))
-                        .unwrap_or(0.0),
+                    nozzle_diameter: if two_sizes {
+                        ground.nozzles[i] as f32
+                    } else {
+                        0.0
+                    },
+                    line_width: if two_sizes {
+                        own_width(ground.nozzles[i])
+                    } else {
+                        0.0
+                    },
                     filament_diameter: at("filament_diameter", ground.filaments[i])
                         .and_then(|text| text.trim().parse().ok())
                         .unwrap_or(1.75),

@@ -3859,7 +3859,8 @@ of it and, on the H2C, that its firmware refuses such a change during a
 print. On 81 plates of the three printers (2 to 5 filaments; 0.4 mm with
 0.2, 0.6 and 0.8 mm; by hand and automatic, with tower and without, paint,
 parts, supports, object by object) the filament is the reference's to 0.05 %
-(0.5 % where paint splits an object, in the bridges under its fill), and so
+(0.5 % where paint splits an object, whose walls along a colour border run
+a little differently, as with one size), and so
 are the width and height of each tool's lines and the time of each layer
 (0.3 s; 1.5 s with paint). The H3C and P3C have one extruder,
 each hotend of whose rack keeps its filament and counts as an extruder
