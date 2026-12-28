@@ -20,8 +20,10 @@
 //!   ([`edge_engine::NozzleProcesses`]).
 //!
 //! - A rack's nozzles are the project's (`extruder_rack_nozzle_override`):
-//!   a size for each slot, all of the extruder's flow (a rack of mixed
-//!   flows the engine does not print yet).
+//!   a size and a flow for each slot. The page has a tile for each, and
+//!   the extruder's own flow is that of the first nozzle of its size. One
+//!   the printer reports that its presets have no values for stays in the
+//!   rack, with no filament put on it.
 //!
 //! All are kept with the printer, as its flushing multiplier is.
 //! - Single settings of one nozzle's process are the project's alone
@@ -533,6 +535,42 @@ impl Set {
         }
     }
 
+    /// The place in the rack of nozzle `nozzle`, whose places are `places`,
+    /// that `filament` (from 0) on that nozzle prints from: the slot it is
+    /// put on, or the only one of its size and flow. None where the slice
+    /// picks among several (NozzleStripModel.cpp
+    /// `place_nozzle_strip_filaments` shows the first of them).
+    fn place_of(
+        &self,
+        basis: &Basis,
+        places: &[RackPlace],
+        nozzle: usize,
+        filament: usize,
+    ) -> Option<usize> {
+        let project = basis.project.as_deref();
+        let pin = |project| edge_engine::rack_pins(project, filament + 1).pop();
+        let (size, slot) = project.and_then(pin).unwrap_or_default();
+        if slot > 0 {
+            return Some(slot - 1);
+        }
+        let kind = project
+            .and_then(|project| edge_engine::kind_pins(project, filament + 1).pop())
+            .flatten();
+        let size = if size > 0.0 { size } else { self.size(nozzle) };
+        let thick = (numbers(project, "filament_diameter").get(filament)).is_some_and(|d| *d > 2.5);
+        let takes = basis
+            .printer()
+            .map_or_else(Vec::new, |printer| edge_engine::rack_kinds(printer, nozzle));
+        let mut fit = (places.iter().enumerate()).filter(|(_, place)| {
+            let usual = takes.contains(&place.kind) || place.kind == self.flows[nozzle];
+            (if thick { place.kind == THICK } else { usual })
+                && (thick || same(place.size, size))
+                && kind.is_none_or(|kind| kind == place.kind)
+        });
+        let (place, _) = fit.next()?;
+        fit.next().is_none().then_some(place)
+    }
+
     /// The flows a nozzle can be given, and those it has.
     fn offered(&self) -> Vec<String> {
         let mut flows = vec![STANDARD.to_owned()];
@@ -747,7 +785,9 @@ impl Session {
     ///
     /// A tile's `rack` is null for a nozzle that is the only one of its
     /// extruder, else `holds`, how many it can, `sizes` and `kinds`, those
-    /// in it by slot, and `takes`, the kinds a place may be of. `pins` says
+    /// in it by slot, `takes`, the kinds a place may be of, and `filaments`,
+    /// by slot those that print from it as far as that is known before
+    /// slicing. `pins` says
     /// what of a rack each filament is pinned to: `size` and `kind` ("" for
     /// none) or `slot` (0 for none).
     pub(super) fn nozzles_json(&self, choices: &Choices, basis: &Basis) -> Value {
@@ -771,6 +811,23 @@ impl Session {
         sizes.extend(places.iter().flatten().map(|place| place.size));
         sizes.sort_by(f64::total_cmp);
         sizes.dedup_by(|a, b| same(*a, *b));
+        // The filaments of each place, where that is known before slicing.
+        let known = |nozzle: usize| -> Vec<Vec<usize>> {
+            let mut on_place = vec![Vec::new(); places[nozzle].len()];
+            for filament in 0..basis.filaments.max(1) {
+                let here = match &on {
+                    Some(on) => on.get(filament) == Some(&nozzle),
+                    None => count == 1 || by_hand.get(filament) == Some(&(nozzle + 1)),
+                };
+                let place = here
+                    .then(|| set.place_of(basis, &places[nozzle], nozzle, filament))
+                    .flatten();
+                if let Some(on) = place.and_then(|place| on_place.get_mut(place)) {
+                    on.push(filament + 1);
+                }
+            }
+            on_place
+        };
         let rack = |nozzle: usize| {
             let holds = holds.get(nozzle).map_or(1, |holds| *holds as usize);
             let sizes: Vec<String> = places[nozzle].iter().map(|at| shown(at.size)).collect();
@@ -778,8 +835,12 @@ impl Session {
             let takes = basis
                 .printer()
                 .map(|printer| edge_engine::rack_kinds(printer, nozzle));
-            (holds > 1)
-                .then(|| json!({ "holds": holds, "sizes": sizes, "kinds": kinds, "takes": takes }))
+            (holds > 1).then(|| {
+                json!({
+                    "holds": holds, "sizes": sizes, "kinds": kinds, "takes": takes,
+                    "filaments": known(nozzle),
+                })
+            })
         };
         let pins: Vec<Value> = basis
             .project
@@ -1401,7 +1462,7 @@ impl Session {
         }
         let mut next = choices.nozzles.clone();
         if let Some(rack) = args.get("rack") {
-            Self::rack_put(&mut next, &set, &basis, nozzle, rack)?;
+            Self::rack_put(&mut next, &mut set, &basis, nozzle, rack, false)?;
         }
         Self::nozzle_put(&mut next, &mut set, &basis, nozzle, args)?;
         self.nozzles_fit(id, &choices, &basis, next, &set)
@@ -1505,13 +1566,17 @@ impl Session {
 
     /// Puts the sizes in a nozzle's rack, by slot, those left empty as 0 or
     /// null. The extruder's own size stays one of them, else becomes the
-    /// first (NozzleStripModel.cpp `nozzle_strip_edit_set_rack`).
+    /// first; its flow is that of the first nozzle of its size
+    /// (NozzleStripModel.cpp `nozzle_strip_edit_set_rack`). `reported`: the
+    /// printer has them, so one of a kind its presets have no values for
+    /// is taken too (no filament is put on it when slicing).
     fn rack_put(
         next: &mut Nozzles,
-        set: &Set,
+        set: &mut Set,
         basis: &Basis,
         nozzle: usize,
         rack: &Value,
+        reported: bool,
     ) -> Result<(), String> {
         let holds = numbers(basis.printer(), "extruder_max_nozzle_count");
         let holds = holds.get(nozzle).map_or(1, |holds| *holds as usize);
@@ -1526,6 +1591,7 @@ impl Session {
             .map_or_else(Vec::new, |printer| edge_engine::rack_kinds(printer, nozzle));
         let own_kind = edge_engine::rack_place(&format!("1:{}", set.flows[nozzle]), STANDARD)
             .map_or(STANDARD, |place| place.kind);
+        let held = set.places(basis).swap_remove(nozzle);
         let mut sizes: Vec<RackPlace> = Vec::new();
         for size in rack.as_array().ok_or("rack is not a list")? {
             let text = match size {
@@ -1538,7 +1604,10 @@ impl Session {
             }
             match edge_engine::rack_place(&text, own_kind) {
                 Some(place) if plausible(place.size) => {
-                    let taken = takes.contains(&place.kind) || thick && place.kind == THICK;
+                    let taken = reported
+                        || takes.contains(&place.kind)
+                        || thick && place.kind == THICK
+                        || held.iter().any(|held| held.kind == place.kind);
                     if place.kind != own_kind && !taken {
                         return Err(format!("the rack takes no {} nozzle here", place.kind));
                     }
@@ -1548,8 +1617,9 @@ impl Session {
             }
         }
         // The extruder's own size is that of a nozzle for usual filament.
+        let usual_one = |place: &RackPlace| takes.contains(&place.kind) || place.kind == own_kind;
         let first = (sizes.iter())
-            .find(|place| place.kind != THICK)
+            .find(|place| usual_one(place))
             .ok_or("an extruder needs a nozzle")?
             .size;
         if sizes.len() > holds {
@@ -1557,8 +1627,7 @@ impl Session {
         }
         let mut own = set.own.clone();
         let mut size = set.size(nozzle);
-        let holds_own = |at: &RackPlace| at.kind != THICK && same(at.size, size);
-        if !sizes.iter().any(holds_own) {
+        if !(sizes.iter()).any(|at| usual_one(at) && same(at.size, size)) {
             // One nozzle's size is its preset's.
             if set.alone() {
                 return Err(format!(
@@ -1574,9 +1643,16 @@ impl Session {
             };
         }
         next.sizes = Some(own.clone());
+        set.own = own;
+        let flow = (sizes.iter())
+            .find(|at| usual_one(at) && same(at.size, size))
+            .map_or(own_kind, |at| at.kind);
+        if flow != own_kind {
+            flow.clone_into(&mut set.flows[nozzle]);
+            next.flows = Some(set.flows.clone());
+        }
         // What the printer's own comes to is not written.
         let mut plain = set.clone();
-        plain.own = own;
         plain.racks[nozzle].clear();
         let usual = plain.places(basis).swap_remove(nozzle);
         let is_usual = usual.len() == sizes.len()
@@ -1585,8 +1661,9 @@ impl Session {
         racks[nozzle] = if is_usual {
             String::new()
         } else {
-            edge_engine::rack_text(&sizes, own_kind)
+            edge_engine::rack_text(&sizes, flow)
         };
+        set.racks.clone_from(&racks);
         next.racks = Some(racks);
         Ok(())
     }

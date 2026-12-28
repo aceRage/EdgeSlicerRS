@@ -373,6 +373,35 @@ fn an_h2cs_rack_starts_with_the_nozzle_in_the_extruder() {
     );
 }
 
+/// A rack of three kinds, one of them a TPU High Flow nozzle the H2C's
+/// presets have no values for: each place has the kind reported, and the
+/// plate prints from the others.
+#[test]
+fn a_rack_of_several_kinds_comes_as_it_is() {
+    let mut report = samples::h2c();
+    let list = report["device"]["nozzle"]["info"].as_array_mut().unwrap();
+    list[2]["type"] = json!("HU00");
+    list[3]["type"] = json!("HH01");
+    let (_mock, probe) = with("O1C2", report);
+    let project = probe.sliced_for("Bambu Lab H2C 0.4 nozzle", PLA);
+    let done = probe.ask("nozzle_sync", json!({}));
+    assert_eq!(done["changed"], true, "{done}");
+    let kinds = tiles(&probe)[1].2[1].clone();
+    let all = kinds.as_array().unwrap();
+    let count = |kind: &str| all.iter().filter(|one| *one == kind).count();
+    assert_eq!(
+        (
+            count("TPU High Flow"),
+            count("High Flow"),
+            count("Standard")
+        ),
+        (1, 1, 4),
+        "{kinds}"
+    );
+    assert_eq!(probe.ask("nozzle_sync", json!({}))["changed"], false);
+    probe.sliced_again(project);
+}
+
 #[test]
 fn a_printer_with_one_nozzle_brings_its_preset() {
     let mut report = one_ams(json!([slot("0", "GFA00", "PLA", "FF0000FF")]));

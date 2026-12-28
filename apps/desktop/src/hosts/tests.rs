@@ -673,12 +673,19 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
     let make = || {
         Box::new(OctoPrint::new(&connection("octoprint", &printer.address(), ""), quick()).unwrap())
     };
+    // Told of what went there alone, and whether it was started.
+    let (heard, hears) = std::sync::mpsc::channel();
+    let told = |name: &'static str| -> super::queue::OnSent {
+        let heard = heard.clone();
+        Box::new(move |started| heard.send((name, started)).unwrap())
+    };
     let first = queue.add(
         make(),
         "http://127.0.0.1/",
         "P",
         None,
         upload("one.gcode", mock::gcode(1000), false),
+        told("one"),
     );
     let second = queue.add(
         make(),
@@ -686,6 +693,7 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
         "P",
         None,
         upload("two.gcode", mock::gcode(1000), false),
+        told("two"),
     );
     queue.cancel(second).unwrap();
     let listing = loop {
@@ -723,6 +731,7 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
         "P",
         None,
         upload("three.gcode", mock::gcode(10), false),
+        told("three"),
     );
     let listing = loop {
         let listing = queue.listing();
@@ -736,6 +745,7 @@ fn the_queue_sends_one_after_another_and_calls_off_one_waiting() {
         listing["jobs"][0]["message"],
         "Error uploading to print host:\nHTTP 403: Invalid API key"
     );
+    assert_eq!(hears.try_iter().collect::<Vec<_>>(), [("one", false)]);
 }
 
 // ---- the U1 end to end, against the mock U1 ----

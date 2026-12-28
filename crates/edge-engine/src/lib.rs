@@ -62,6 +62,7 @@ mod layering;
 mod load;
 pub mod mass;
 mod missing_filaments;
+mod mix_bias;
 mod mixed;
 mod mixed_heights;
 mod older_project;
@@ -159,6 +160,7 @@ pub use edge_3mf::{
     InlineAnchor, InlineShape, InlineSource, MAX_INLINE_SHAPES, MAX_INLINE_USES, add_inline,
     inline_entry_name, inline_from_json, inline_to_json, is_inline_code,
 };
+pub use edge_3mf::{PRINT_HISTORY, PrintAction, PrintEntry, PrintHistory};
 pub use edge_gcode::{PlannedSeam, Seam};
 pub use edge_mesh::Transform;
 /// Stops a mesh boolean under way (a curved cut's preview).

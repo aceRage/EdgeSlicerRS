@@ -516,6 +516,31 @@ impl Session {
         Ok(mixed::preview(&file.model, args, settled.as_ref()))
     }
 
+    /// What has to be set over the process for the bias of mixes to be used, or
+    /// not: None where that is so already, and in it None where the process's
+    /// own value says it.
+    fn bias_switched(
+        &self,
+        choices: &Choices,
+        file: Option<&File>,
+        asked: bool,
+    ) -> Option<Option<String>> {
+        let used = |choices: &Choices| {
+            let settled = self.sliced_with(choices, file);
+            (settled
+                .as_ref()
+                .and_then(|settled| settled.text(mixed::BIAS)))
+            .is_some_and(|text| text.trim() == "1")
+        };
+        if used(choices) == asked {
+            return None;
+        }
+        let mut without = choices.clone();
+        without.over.remove(mixed::BIAS);
+        let said = if asked { "1" } else { "0" };
+        Some((used(&without) != asked).then(|| said.to_owned()))
+    }
+
     /// The process preset the project is sliced with, where one is chosen.
     fn process_preset(&self, choices: &Choices, file: Option<&File>) -> Option<Settings> {
         if !choices.from_presets {
@@ -891,6 +916,7 @@ impl Session {
         let mut moved: Option<Vec<usize>> = None;
         let mut used_colours = 0;
         // What the dialog sets the multiplier to is kept with the printer.
+        let mut bias_on = None;
         let mut set_multiplier = None;
         let done = match op {
             "add" | "file_colours" => {
@@ -1070,6 +1096,11 @@ impl Session {
             "mix_add" | "mix_change" | "mix_delete" => {
                 let settled = self.sliced_with(&choices, stage.file.as_deref());
                 let (rows, done) = mixed::edited(&model, op, args, settled.as_ref())?;
+                if let Some(asked) = args.get("bias_on").and_then(Value::as_bool)
+                    && op != "mix_delete"
+                {
+                    bias_on = self.bias_switched(&choices, stage.file.as_deref(), asked);
+                }
                 moved = Some(model.renumbered_by_mixing(&rows));
                 model
                     .set_mixed(bed.as_ref(), rows)
@@ -1118,6 +1149,10 @@ impl Session {
                     values: renamed(over, preset.as_ref(), &map),
                 });
             }
+        }
+        // Whether the bias of mixes is used is the process's to say.
+        if let (Some(value), Some(own)) = (bias_on, wanted.named.first_mut()) {
+            own.values.insert(mixed::BIAS.to_owned(), value);
         }
         wanted.over = tidied(wanted.over);
         if !named {

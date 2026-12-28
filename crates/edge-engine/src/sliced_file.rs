@@ -145,15 +145,16 @@ fn per_extruder(settings: &Settings, key: &str, names: &[&str], extruders: usize
     values
 }
 
-/// The nozzle a filament prints from on a printer with a nozzle rack, as the
-/// slice's own grouping settled it (MultiNozzleUtils.hpp `NozzleInfo`).
+/// The nozzle a filament prints from on a printer whose filaments are grouped
+/// onto nozzles, as the slice settled it (MultiNozzleUtils.hpp `NozzleInfo`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintedNozzle {
     /// The project's filament, from 0.
     pub filament: usize,
     /// The slicer's extruder, from 0 (left).
     pub extruder: usize,
-    /// Its number among all the printer's nozzles (`group_id`).
+    /// Its number among all the printer's nozzles (`group_id`): with no rack
+    /// the extruder's.
     pub group: u32,
     /// Its place among its extruder's, from 1 (a rack's slot).
     pub place: usize,
@@ -163,22 +164,45 @@ pub struct PrintedNozzle {
 }
 
 impl Sliced {
-    /// The nozzle of each filament the plate prints with; empty on a printer
-    /// without a nozzle rack, and where nothing was grouped onto one.
+    /// The nozzle of each filament the plate prints with, on a printer the
+    /// reference groups filaments onto nozzles for (`groups_onto_nozzles`: a
+    /// Bambu Lab printer of two extruders, with a nozzle rack, or whose one
+    /// nozzle comes in several kinds); empty on any other. That it names any
+    /// does not say the printer has a rack ([`crate::rack_places`] does).
     pub fn printed_nozzles(&self) -> Vec<PrintedNozzle> {
-        let Some(map) = &self.plate_facts.nozzles else {
-            return Vec::new();
+        let kinds = (self.settings.texts("nozzle_volume_type")).unwrap_or_default();
+        let sizes = (self.settings.texts("nozzle_diameter")).unwrap_or_default();
+        // The one nozzle of an extruder without a rack
+        // (ToolOrdering.cpp `build_default_nozzle_list`).
+        let own = |extruder: usize| -> Option<(&str, &str)> {
+            Some((
+                sizes.get(extruder)?.as_str(),
+                kinds.get(extruder).map_or("Standard", String::as_str),
+            ))
         };
         let places = crate::rack_places(&self.settings);
         let printed: std::collections::BTreeSet<usize> = (self.used.iter())
             .filter_map(|filament| filament.checked_sub(1))
             .collect();
+        let map = self.plate_facts.nozzles.as_ref();
+        if map.is_none() && !self.on_its_one_nozzle() {
+            return Vec::new();
+        }
         printed
             .into_iter()
             .filter_map(|filament| {
-                let group = u32::try_from(*map.nozzles.get(filament)?).ok()?;
-                let (diameter, kind) = map.rack.get(group as usize)?;
-                let extruder = map.extruder(filament);
+                let (extruder, group) = match map {
+                    Some(map) => (
+                        map.extruder(filament),
+                        u32::try_from(*map.nozzles.get(filament)?).ok()?,
+                    ),
+                    None => (0, 0),
+                };
+                let (diameter, kind) = match map.filter(|map| !map.rack.is_empty()) {
+                    Some(map) => (map.rack.get(group as usize))
+                        .map(|(diameter, kind)| (diameter.as_str(), kind.as_str()))?,
+                    None => own(extruder)?,
+                };
                 let before: usize = (places.iter().take(extruder))
                     .map(|rack| rack.len().max(1))
                     .sum();
@@ -192,6 +216,34 @@ impl Sliced {
                 })
             })
             .collect()
+    }
+
+    /// Whether the reference groups the plate's filaments onto the single
+    /// nozzle of its one extruder (the P2S, H2S), which settles nothing here:
+    /// not where several objects are printed one after another
+    /// (ToolOrdering.cpp `reorder_extruders_for_minimum_flush_volume`,
+    /// `is_sequential`), and then its file names no nozzle.
+    fn on_its_one_nozzle(&self) -> bool {
+        let one = (self.settings.texts("nozzle_diameter")).is_some_and(|sizes| sizes.len() == 1);
+        let objects: std::collections::BTreeSet<usize> = (self.plate_facts.labels.iter())
+            .map(|label| label.object)
+            .collect();
+        one && crate::pipeline::groups_onto_nozzles(&self.settings)
+            && !(crate::sequential::by_object(&self.settings) && objects.len() > 1)
+    }
+
+    /// The extruder of each of the project's `filaments`, from 1, as the
+    /// slice settled it: on an automatic map the project's own says nothing
+    /// of the plate (PartPlate.cpp `store_to_3mf_structure`: the print's
+    /// `filament_map`, which the grouping wrote).
+    fn filament_extruders(&self, filaments: usize) -> Vec<u32> {
+        let mut maps = match &self.plate_facts.nozzles {
+            Some(map) => map.extruders.clone(),
+            None if self.on_its_one_nozzle() => Vec::new(),
+            None => return filament_maps(&self.settings, filaments),
+        };
+        maps.resize(filaments.max(1), 1);
+        maps
     }
 }
 
@@ -239,7 +291,7 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
     };
     let colours = settings.texts("filament_colour").unwrap_or_default();
     let filaments = colours.len().max(1);
-    let maps = filament_maps(settings, filaments);
+    let maps = slice.sliced.filament_extruders(filaments);
     let notes = notes(slice.gcode);
 
     // What each filament laid, for objects and for supports.
@@ -261,30 +313,34 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
         }
     }
     let mut sequence = taken_up(&path);
-    // The nozzle of each filament where one of two extruders has a rack
-    // (the H2C): the printer finds a filament's nozzle by it.
-    let racked: Vec<PrintedNozzle> = match diameters.len() {
-        2 => slice.sliced.printed_nozzles(),
-        _ => Vec::new(),
-    };
-    let nozzle_of = |filament: usize| racked.iter().find(|n| n.filament == filament);
-    // One filament taken up is no order to keep (GCode.cpp records a
-    // change only where there is one); on nozzles that are grouped it
-    // records the first one too (`_do_export`, beside ";VT").
-    if racked.is_empty()
-        && sequence
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            < 2
-    {
+    // The nozzle of each filament where they are grouped onto nozzles: the
+    // printer finds a filament's nozzle by it.
+    let grouped = slice.sliced.printed_nozzles();
+    let nozzle_of = |filament: usize| grouped.iter().find(|n| n.filament == filament);
+    // The project's first filament alone is no order to keep (GCode.cpp
+    // records a change only where there is one); on nozzles that are grouped
+    // the reference records the first one too (`_do_export`, beside ";VT").
+    // On a printer of one extruder it then records that one again as it is
+    // loaded (`set_extruder`: "_do_export already recorded it" is asked on
+    // two extruders alone); here it is taken up once, as it is.
+    if grouped.is_empty() && sequence.iter().all(|filament| *filament == 1) {
         sequence.clear();
     }
-    let nozzle_sequence: Vec<u32> = match racked.is_empty() {
+    let nozzle_sequence: Vec<u32> = match grouped.is_empty() {
         true => Vec::new(),
         false => (sequence.iter())
             .map(|filament| nozzle_of(*filament as usize - 1).map_or(0, |n| n.group))
             .collect(),
+    };
+    // The kind of nozzle on an extruder, from 1, where nothing is grouped.
+    // The reference gives every filament the first extruder's, though its
+    // `<nozzle>` lines name each toolhead's own.
+    let kinds = settings.texts("nozzle_volume_type").unwrap_or_default();
+    let kind_of = |extruder: u32| {
+        (kinds.get(extruder as usize - 1).or(kinds.first()))
+            .and_then(|kind| edge_group::VolumeType::from_name(kind))
+            .unwrap_or(edge_group::VolumeType::STANDARD)
+            .name()
     };
 
     let text = |key: &str, at: usize| {
@@ -317,15 +373,13 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
                     .copied()
                     .unwrap_or(diameters[0]),
             ),
-            volume_type: nozzle.map_or("Standard", |n| n.kind).into(),
+            volume_type: nozzle.map_or(kind_of(extruder), |n| n.kind).into(),
             used_for_object: for_object[at + 1],
             used_for_support: for_support[at + 1],
         });
     }
-    // Every toolhead the map names, on a printer of several alike
-    // (bbs_3mf.cpp: "Build the same list from the reported map").
     let mut nozzles: Vec<SliceNozzle> = Vec::new();
-    // With a rack, the nozzles printed from (`get_used_nozzles_in_extruder`).
+    // Grouped, the nozzles printed from (`get_used_nozzles_in_extruder`).
     let mut diameters = diameters;
     for filament in &used {
         let Some(own) = nozzle_of(filament.id as usize - 1) else {
@@ -355,7 +409,9 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
             *size = first.diameter;
         }
     }
-    if racked.is_empty() && diameters.len() >= 2 {
+    // Every toolhead the map names, on a printer of several alike
+    // (bbs_3mf.cpp: "Build the same list from the reported map").
+    if grouped.is_empty() && diameters.len() >= 2 {
         let named: std::collections::BTreeSet<u32> = maps.iter().copied().collect();
         for extruder in named {
             nozzles.push(SliceNozzle {
@@ -365,7 +421,7 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
                     .get(extruder as usize - 1)
                     .copied()
                     .unwrap_or(diameters[0]),
-                volume_type: "Standard".into(),
+                volume_type: kind_of(extruder).into(),
             });
         }
     }
@@ -380,7 +436,14 @@ pub fn sliced_plate<'a>(slice: &PlateSlice<'a>, copies: &[(u32, String)]) -> Sli
         nozzle_volume_types: per_extruder(
             settings,
             "nozzle_volume_type",
-            &["Standard", "High Flow"],
+            &[
+                "Standard",
+                "High Flow",
+                "Hybrid",
+                "TPU High Flow",
+                "TPU285",
+                "E3D High Flow",
+            ],
             extruders,
         ),
         printer_model_id: slice.printer_model_id.clone().unwrap_or_default(),
