@@ -1,0 +1,16 @@
+/* "Spool Manager" (spoolman.js): a table in a large dialog, as the upload queue. */
+
+#spools-dialog { width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: var(--space-4); display: none; flex-direction: column; gap: var(--space-3); }
+#spools-dialog[open] { display: flex; }
+#spools-dialog h2 { font-size: var(--size-title); }
+.spools-bar { display: flex; align-items: center; gap: var(--space-2); }
+.spools-bar .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.spools-scroll { min-height: 160px; max-height: 56vh; overflow: auto; border: 1px solid var(--line-2); border-radius: var(--radius-l); background: var(--surface-well); }
+#spools-table tbody tr { cursor: default; }
+#spools-table th:nth-child(2) { width: 88px; }
+#spools-table th:nth-child(3) { width: 104px; }
+#spools-table th:nth-child(4) { width: 96px; padding-right: var(--space-3); }
+#spools-table th:nth-child(5) { width: 128px; }
+#spools-table th:nth-child(6) { width: 112px; }
+#spools-table .lb { display: block; }
+.spool-missing td:first-child { color: var(--text-3); }

@@ -407,9 +407,9 @@ pub static GENERAL: [(&str, &[Pref]); 7] = [
     ),
 ];
 
-/// "Extras": the reference's Project, Slicing and Cost groups, as far as they are
-/// built.
-pub static EXTRAS: [(&str, &[Pref]); 3] = [
+/// "Extras": the reference's Project, Slicing, Cost and Spool Manager groups, as far
+/// as they are built.
+pub static EXTRAS: [(&str, &[Pref]); 4] = [
     (
         "Project",
         &[
@@ -516,6 +516,34 @@ pub static EXTRAS: [(&str, &[Pref]); 3] = [
                 kind: Kind::Text(8),
                 default: "$",
                 under: None,
+            },
+        ],
+    ),
+    // Preferences.cpp l.3104 (`spoolman.rs`).
+    (
+        "Spool Manager",
+        &[
+            flag(
+                super::spoolman::ENABLED,
+                "Enable Spoolman integration",
+                "Connect to a self-hosted Spoolman server for spool inventory and filament-usage tracking.",
+                false,
+            ),
+            Pref {
+                key: super::spoolman::ADDRESS,
+                label: "Server URL",
+                tip: "Spoolman server address, e.g. http://10.0.0.5:7912",
+                kind: Kind::Text(300),
+                default: "",
+                under: Some(super::spoolman::ENABLED),
+            },
+            Pref {
+                key: super::spoolman::DEDUCT,
+                label: "Deduct filament usage when sending a print",
+                tip: "After a job is sent to the printer, subtract the sliced filament weight from the spools bound to each slot in the Spool Manager.",
+                kind: Kind::Flag,
+                default: "true",
+                under: Some(super::spoolman::ENABLED),
             },
         ],
     ),
@@ -779,6 +807,10 @@ impl Session {
                 let key = super::needed(args, "key")?;
                 let value = args.get("value").ok_or("value was not given")?;
                 let kept = match find(key) {
+                    // A user and password in it are not kept in the settings.
+                    Some(pref) if pref.key == super::spoolman::ADDRESS => {
+                        self.keep_spoolman_address(&checked(pref, value)?)?
+                    }
                     Some(pref) => checked(pref, value)?,
                     None if KEPT_QUIETLY.contains(&key) => value
                         .as_str()

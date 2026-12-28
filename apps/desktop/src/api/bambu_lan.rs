@@ -1928,10 +1928,12 @@ impl Session {
             file: project_name,
         };
         let sending = self.sending(args, &ready.plates(), &way)?;
+        let used = self.spools_used(&ready.plates());
         let session = Arc::downgrade(self);
         let sent = move || {
             if let Some(session) = session.upgrade() {
                 session.sent(sending, None);
+                session.take_off_spools(used);
             }
         };
         let language = lock(&self.language).clone();
