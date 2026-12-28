@@ -74,6 +74,7 @@ fn print(
     settings: &PrintSettings,
 ) -> (String, Summary) {
     let layers = [Layer {
+        given: None,
         region: None,
         pass: None,
         z: 0.2,

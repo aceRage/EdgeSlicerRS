@@ -106,6 +106,7 @@ pub use fan_mover::FanTiming;
 pub use flow_table::FlowTable;
 pub use labels::label_outline;
 pub use layer_time::{LayerTimeMode, LayerTimes};
+pub use overhang::Beneath;
 pub use overhang_ramp::Asked as OverhangRamp;
 pub use pre_heating::PreHeating;
 pub use precise_seam::{PreciseSeam, SeamHelper, Troubles as SeamTroubles};
@@ -295,6 +296,8 @@ pub struct Layer<'a> {
     /// it left this one's (Print.cpp `consistent_layer_time_conditioning`);
     /// 0 where no wall says.
     pub time_tower: Option<f64>,
+    /// What more sparse fill the layer was given for its time.
+    pub given: Option<GivenFill>,
     /// On Bambu's tower (edge-tower `type1`): the tower's visits this part
     /// starts with, as its writer wrote them, in place of `ram`, `wipe` and
     /// `tower` (GCode.cpp `append_tcr`, once for each).
@@ -380,6 +383,18 @@ pub struct Layer<'a> {
     pub pass: Option<Pass>,
 }
 
+/// What the sparse fill of a layer that is brought to one time with the
+/// others was laid with in place of its own, and how long the layer was
+/// guessed to take with it (`Layer::clt_infill_pred`), in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GivenFill {
+    /// How many lines lie side by side, where more than by the settings.
+    pub lines: Option<usize>,
+    /// The share of the area covered, where more than by the settings.
+    pub density: Option<f64>,
+    pub time: f64,
+}
+
 impl Layer<'static> {
     /// A layer with nothing on it, its top `z` mm up and `height` mm thick.
     pub fn empty(z: f64, height: f64) -> Self {
@@ -396,6 +411,7 @@ impl Layer<'static> {
             tower_z: None,
             tower_first: false,
             time_tower: None,
+            given: None,
             visits: &[],
             around: &[],
             support: &[],
@@ -5672,6 +5688,20 @@ impl<'a> Writer<'a> {
             None if self.evens_out => target.unwrap_or(0.0).max(1.0),
             None => 0.0,
         };
+
+        // What fill it was given for its time, to set beside what it takes.
+        if let Some(given) = (parts.iter())
+            .find_map(|part| part.given)
+            .filter(|_| self.even.is_some())
+        {
+            writeln!(
+                self.out,
+                "; CLT_INFILL lines={} density={:.0} pred={:.2}",
+                given.lines.unwrap_or(0),
+                given.density.unwrap_or(0.0) * 100.0,
+                given.time,
+            )?;
+        }
 
         // Lay the layer out to see how long it takes; if that is too short
         // for it to cool, lay it out again, slower.
