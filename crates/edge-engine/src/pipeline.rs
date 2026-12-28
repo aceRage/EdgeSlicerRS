@@ -278,8 +278,8 @@ pub struct Sliced {
     /// Whether a mixed filament is laid in layers thinner than the print's
     /// (`crate::sublayers`).
     pub(crate) thin_passes: bool,
-    /// The prime tower is laid in slabs of several layers, each saying its
-    /// height, so that what is printed after one says its own again.
+    /// The prime tower of a rack of two sizes is laid in slabs of several
+    /// layers, each saying its height, so that what is printed after one says its own again.
     pub(crate) tower_in_slabs: bool,
     pub layer_height: f64,
     pub first_layer_height: f64,
@@ -9051,7 +9051,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             }
             None => None,
         };
-        tower_in_slabs = slabs.is_some();
+        // Bambu's machines of two extruders lay slabs of the tower too, with
+        // lines after them that do not say their height: as it was there.
+        tower_in_slabs = rack_of_two_sizes && slabs.is_some();
         let lay = |at: &TowerSettings| {
             crate::bambu_tower::plan(
                 tower_source,
