@@ -31,10 +31,14 @@
 //! What is refused here, each with what to do: a rack text on an extruder
 //! that holds fewer nozzles (the reference takes the text as it is), a
 //! filament on a place of a kind the extruder has no values for
-//! ([`closed`]), a pin no extruder can take on an automatic filament map
-//! ([`check_automatic`]), and a grouping that puts one extruder's
-//! filaments on rack nozzles of two sizes ([`check_one_size`]), which the
-//! reference only warns of.
+//! ([`closed`]) and a pin no extruder can take on an automatic filament map
+//! ([`check_automatic`]).
+//!
+//! Filaments of one plate may print from rack nozzles of two sizes, each with
+//! the process of its own (`crate::nozzle_process`), what a larger nozzle
+//! lays taking several layers together (`crate::slabs`) and, on a printer of
+//! one extruder, the prime tower too. The reference's warnings come with it
+//! ([`untried`], [`two_sizes_on_one_rack`]).
 //!
 //! Two rules are the reference's since aceRage/EdgeSlicer#1163:
 //! filaments pinned to a size spread over free nozzles of it ([`pin`],
@@ -52,6 +56,7 @@ use edge_config::Settings;
 use edge_group::{GroupResult, NozzleInfo, VolumeType};
 
 use crate::Failure;
+use crate::warnings::Warning;
 
 /// Two diameters are one size (ToolSlots.cpp `same_nozzle_diameter`).
 pub(crate) fn same(a: f64, b: f64) -> bool {
@@ -985,9 +990,8 @@ pub(crate) fn check_automatic(settings: &Settings, used: &[u32]) -> Result<(), F
 ///   of one size d keeps off it every other used filament that would print
 ///   there with another size (a pinned one, forced or free, its pinned
 ///   size; any other the extruder's own), unless
-///   that would leave it no extruder; then it is left free and the plate is
-///   refused for two sizes on one rack ([`check_one_size`]) if the grouping
-///   puts it there. The H2C's firmware will not change between rack
+///   that would leave it no extruder; then it is left free, with a warning
+///   ([`two_sizes_on_one_rack`]) if the grouping puts it there. The H2C's firmware will not change between rack
 ///   nozzles of two sizes in a print, so this keeps a pin on an automatic
 ///   map printable.
 ///
@@ -1293,69 +1297,53 @@ pub(crate) fn check(settings: &Settings, result: &GroupResult) -> Result<(), Fai
     Ok(())
 }
 
-/// Refuses a grouping that puts one extruder's filaments on rack nozzles of
-/// two sizes. The reference writes the file with a warning
-/// (GCode.cpp l.5142 `rack_group_mixes_nozzle_diameters`, its own words
-/// below): the H2C's firmware refuses to change between rack hotends of
-/// different sizes in a print, so the file would stop the printer at the
-/// first such change. Refused here instead, as G-code goes to a real
-/// printer (owner: "the rack_group_mixes_nozzle_diameters refusal").
-/// On one extruder with a rack (the H3C, the P3C) too: the reference slices
-/// it as "Experimental: this printer's nozzle rack holds nozzles of
-/// different diameters. [...] Bambu firmware support for this is not
-/// confirmed.", with a prime tower that rams and purges at each nozzle's own
-/// widths (WipeTower.cpp), which the tower here does not do for one extruder.
-pub(crate) fn check_one_size(settings: &Settings, result: &GroupResult) -> Result<(), Failure> {
+/// Whether a grouping has the filaments of one extruder of two on rack
+/// nozzles of two sizes, which the H2C's firmware refuses to change between
+/// in a print (ToolSlots.cpp `rack_group_mixes_nozzle_diameters`): sliced as
+/// the reference does, with its warning. False on a printer of one extruder
+/// (the H3C, the P3C), of which that is not known.
+pub(crate) fn two_sizes_on_one_rack(settings: &Settings, result: &GroupResult) -> bool {
     let counts = counts(settings);
-    if counts.len() > 2 {
-        return Ok(());
+    if numbers(settings, "nozzle_diameter").len() != 2 {
+        return false;
     }
-    for (extruder, count) in counts.iter().enumerate() {
-        if *count < 2 {
-            continue;
-        }
-        let mut sizes: Vec<f64> = Vec::new();
-        for filament in &result.used {
-            let Some(nozzle) = result.nozzle_for(i64::from(*filament)) else {
-                continue;
-            };
-            if nozzle.extruder_id != extruder as i32 {
-                continue;
-            }
-            if let Some(d) = positive(&nozzle.diameter)
-                && !sizes.iter().any(|size| same(*size, d))
-            {
-                sizes.push(d);
-            }
-        }
-        if sizes.len() >= 2 && counts.len() == 1 {
-            let sizes: Vec<String> = sizes.iter().map(|size| size_text(*size)).collect();
-            return Err(format!(
-                "This plate uses rack nozzles of two sizes ({} mm). A change of nozzle size \
-                 during a print is not done yet on a printer of one extruder. Set its filaments \
-                 to nozzles of one size, or split the plate by nozzle diameter. \
-                 (filament_rack_nozzle_diameter); no G-code was written",
-                sizes.join(" and ")
+    (0..2).any(|extruder| {
+        let sizes: Vec<f64> = (result.used.iter())
+            .filter_map(|filament| result.nozzle_for(i64::from(*filament)))
+            .filter(|nozzle| nozzle.extruder_id == extruder)
+            .filter_map(|nozzle| positive(&nozzle.diameter))
+            .collect();
+        counts
+            .get(extruder as usize)
+            .is_some_and(|count| *count > 1)
+            && sizes.iter().any(|size| !same(*size, sizes[0]))
+    })
+}
+
+/// What there is to say of nozzles of two sizes on a Bambu Lab printer whose
+/// firmware is not known to take them (Print.cpp `validate`): the filaments
+/// `used`, from 1, print from a left and a right nozzle that differ (known to
+/// work on the H2D), and the rack holds nozzles that do. The reference says
+/// the first of two filaments of one rack too.
+pub(crate) fn untried(settings: &Settings, used: &[usize], bambu: bool) -> Vec<Warning> {
+    let racks = racks(settings);
+    let h2d = (settings.text("printer_model")).is_some_and(|own| own.starts_with("Bambu Lab H2D"));
+    let nozzles: Vec<(usize, f64)> = (used.iter())
+        .filter_map(|filament| filament.checked_sub(1))
+        .map(|at| {
+            (
+                extruder_of(settings, at),
+                filament_size(settings, &racks, at),
             )
-            .into());
-        }
-        if sizes.len() >= 2 {
-            return Err(format!(
-                "This plate uses two nozzle diameters on the same extruder rack ({} mm on \
-                 extruder {}). H2C firmware currently refuses to change nozzle diameter during \
-                 a print. Split the plate by nozzle diameter or print the objects separately.; \
-                 no G-code was written",
-                sizes
-                    .iter()
-                    .map(|size| size_text(*size))
-                    .collect::<Vec<_>>()
-                    .join(" and "),
-                extruder + 1
-            )
-            .into());
-        }
-    }
-    Ok(())
+        })
+        .collect();
+    let sides = bambu
+        && !h2d
+        && (nozzles.iter())
+            .any(|one| (nozzles.iter()).any(|other| one.0 != other.0 && !same(one.1, other.1)));
+    (sides.then_some(Warning::LeftAndRight).into_iter())
+        .chain(mixed_sizes(&racks).then_some(Warning::MixedRack))
+        .collect()
 }
 
 /// ToolSlots.cpp `physical_nozzle_properties`, for a printer with a rack
@@ -1800,8 +1788,10 @@ mod tests {
         assert_eq!(pin(&settings, &mut result), 2);
         assert_eq!(result.map, [2, 1, 0]);
         check(&settings, &result).unwrap();
-        let said = check_one_size(&settings, &result).unwrap_err().to_string();
-        assert!(said.contains("0.6 and 0.4 mm on extruder 2"), "{said}");
+        assert!(two_sizes_on_one_rack(&settings, &result));
+        let mut one_extruder = settings.clone();
+        one_extruder.insert("nozzle_diameter", many(&["0.4"]));
+        assert!(!two_sizes_on_one_rack(&one_extruder, &result));
         // The file's list of every nozzle (h2c3_mix2_211_pn, the reference's).
         assert_eq!(
             physical_nozzles(&settings).unwrap(),
@@ -1814,7 +1804,7 @@ mod tests {
         let mut result = GroupResult::create(vec![3, 2, 0], list, vec![0, 1, 2]).unwrap();
         assert_eq!(pin(&settings, &mut result), 2);
         assert_eq!(result.map, [1, 1, 0]);
-        check_one_size(&settings, &result).unwrap();
+        assert!(!two_sizes_on_one_rack(&settings, &result));
     }
 
     fn four_filaments(sizes: &[&str], slots: &[&str]) -> Settings {

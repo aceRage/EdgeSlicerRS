@@ -908,7 +908,14 @@ impl Settings {
     /// (WipeTower.hpp `tool_line_width`): `prime_tower_line_width`, else
     /// its nozzle's diameter times 1.25. With nozzles of one size that is
     /// the structure width, the same number.
+    ///
+    /// Where a printer of one extruder prints from rack nozzles of two sizes,
+    /// Bambu's own table of the common ones goes before both
+    /// (WipeTower.cpp `set_extruder`, `multi_nozzle_prime_tower_line_width`).
     pub fn tool_line_width(&self, filament: usize) -> f32 {
+        if let Some(width) = self.rack_line_width(filament) {
+            return width;
+        }
         if self.tower_line_width > 0.0 {
             return self.tower_line_width;
         }
@@ -917,6 +924,29 @@ impl Settings {
             nozzle * WIDTH_TO_NOZZLE
         } else {
             self.line_width
+        }
+    }
+
+    /// The tower line width of the table: 0.4 mm for a 0.2 mm nozzle, 0.8 mm
+    /// for one of 0.4, 0.6 or 0.8 mm; none on any other nozzle or tower.
+    fn rack_line_width(&self, filament: usize) -> Option<f32> {
+        if self.slabs.is_none() || !self.hotend_as_extruder {
+            return None;
+        }
+        let nozzle = self.nozzle_of(filament);
+        [(0.2, 0.4), (0.4, 0.8), (0.6, 0.8), (0.8, 0.8)]
+            .into_iter()
+            .find(|(size, _): &(f32, f32)| (nozzle - size).abs() < 1e-3)
+            .map(|(_, width)| width)
+    }
+
+    /// How much faster or slower than its plastic flows `filament` is
+    /// purged: `prime_tower_feedrate_factor`, but 1 for the nozzles of
+    /// [`Self::rack_line_width`]'s table, whose lines are wider.
+    pub fn feedrate_factor(&self, filament: usize) -> f32 {
+        match self.rack_line_width(filament) {
+            Some(_) => 1.0,
+            None => self.feedrate_factor,
         }
     }
 

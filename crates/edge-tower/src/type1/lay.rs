@@ -280,7 +280,7 @@ impl Layer<'_> {
         }
         let e = self.max_e_speed.get(tool).copied().unwrap_or(f32::MAX);
         if self.settings.hotend_as_extruder {
-            return (60.0 * e / flow * self.settings.feedrate_factor)
+            return (60.0 * e / flow * self.settings.feedrate_factor(tool))
                 .min(self.settings.machine_max_speed);
         }
         (60.0 * e / flow).min(max)
@@ -2559,8 +2559,17 @@ pub fn lay(plan: &Plan, settings: &Settings) -> Result<Vec<Vec<Visit>>, PlanErro
         }
         // Loops for the time they take keep the outer wall's flow to the end.
         let paced = settings.time_loops.is_some();
-        if let Some(tail) = settings.tail.filter(|_| !paced && !state.is_first_layer()) {
+        if let Some(tail) = settings.tail.filter(|_| !paced) {
             for visit in &mut visits {
+                // Not what stands on the bed: the layer, or in slabs what the
+                // visit's own nozzle lays, which may reach down to it.
+                let height = match settings.slabs {
+                    Some(_) => state.slab(visit.new_tool),
+                    None => state.height,
+                };
+                if state.on_bed(height) {
+                    continue;
+                }
                 let area = settings
                     .filaments
                     .get(visit.new_tool)
