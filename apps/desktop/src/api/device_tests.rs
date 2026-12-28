@@ -693,6 +693,49 @@ fn a_bambu_print_is_paused_resumed_and_stopped_only_when_it_can_be() {
     probe.never_said(CODE);
 }
 
+/// "Printers": of the Bambu printers added only the one with the bridge's
+/// session is live, and is told what to do; no code is in the answer.
+#[test]
+fn printers_shows_the_bambu_printer_connected_live_and_the_others_to_connect() {
+    let mock = Mock::new(Setup::default());
+    let probe = bambu_connected(&mock);
+    probe.ask(
+        "bambu_printer_add",
+        json!({ "name": "Second", "ip": "192.168.1.21", "access_code": "87654321", "serial": "01P09C470100143", "model": "C12" }),
+    );
+    let rows = probe.ask("all_printers", json!({}))["printers"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{rows}");
+    assert_eq!(rows[0]["name"], "Workshop P1S");
+    assert_eq!(rows[0]["kind"], "bambu");
+    assert_eq!(rows[0]["connect"], false);
+    assert_eq!(rows[0]["answer"]["reading"]["state"], "idle");
+    assert_eq!(rows[1]["name"], "Second");
+    assert_eq!(rows[1]["connect"], true);
+    assert_eq!(rows[1]["answer"], Value::Null);
+
+    mock.seen.lock().unwrap().state = "RUNNING".into();
+    mock.report(json!({ "gcode_state": "RUNNING", "mc_percent": 40, "subtask_name": "cube" }));
+    let row = rows[0]["row"].clone();
+    probe.until("printing", || {
+        let rows = probe.ask("all_printers", json!({}));
+        (rows["printers"][0]["answer"]["reading"]["state"] == "printing").then_some(())
+    });
+    let sent = mock.requests("send_message_to_printer").len();
+    // The other is selected on Device: the card's command still goes to its
+    // own printer, and one without a session is told nothing.
+    probe.confirmed(json!({ "row": row, "action": "pause" }));
+    let after = mock.requests("send_message_to_printer");
+    assert_eq!(after.len(), sent + 1);
+    assert_eq!(after[sent]["dev_id"], "01P09C470100142");
+    probe.refused(
+        "device_command",
+        json!({ "row": rows[1]["row"], "action": "pause", "confirmed": true }),
+    );
+    assert_eq!(mock.requests("send_message_to_printer").len(), sent + 1);
+    probe.never_said(CODE);
+    probe.never_said("87654321");
+}
+
 #[test]
 fn a_bambu_printer_not_in_developer_mode_or_not_connected_is_sent_nothing() {
     let mock = Mock::new(Setup {
