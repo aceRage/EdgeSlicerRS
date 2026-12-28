@@ -196,6 +196,7 @@ impl Device for Sdcp {
                 .map(|n| n as u32),
             total_layers: total_layers.map(|n| n as u32),
             message: String::new(),
+            rack: Vec::new(),
             heaters,
             fans,
             speed: info["PrintSpeedPct"]

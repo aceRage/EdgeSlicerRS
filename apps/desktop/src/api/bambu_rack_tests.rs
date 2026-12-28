@@ -135,6 +135,30 @@ fn a_slot_that_feeds_the_wrong_nozzle_blocks_the_send() {
     assert!(mock.requests("start_local_print").is_empty());
 }
 
+/// A slot that feeds a High Flow nozzle, for a filament sliced for a
+/// Standard one: asked about, not refused.
+#[test]
+fn a_slot_that_feeds_another_kind_of_nozzle_is_warned_of() {
+    let mut report = samples::h3c();
+    report["device"]["nozzle"]["info"][1]["type"] = json!("HH01");
+    let (_mock, probe) = with("N10", report);
+    let project = probe.sliced_for(H3C, PLA);
+    for (slot, warned) in [(28, false), (29, true)] {
+        let asked = probe.ask(
+            "bambu_send",
+            json!({ "project": project, "mapping": [slot] }),
+        );
+        assert_eq!(asked["confirm"]["blocking"], false, "{asked}");
+        assert_eq!(
+            asked["confirm"]["lines"]
+                .to_string()
+                .contains("Slot 2 feeds another kind of nozzle than the Standard one"),
+            warned,
+            "{asked}"
+        );
+    }
+}
+
 #[test]
 fn a_printer_this_app_does_not_map_is_never_sent_to() {
     let refuses = |model: &str, report: Value, preset: &str, said: &str| {
@@ -271,4 +295,209 @@ fn the_nozzle_of_the_side_that_prints_is_checked() {
         assert_eq!(lines.contains("nozzle memorized: 0.6"), warned, "{lines}");
         assert_eq!(lines.contains("reports another kind"), warned, "{lines}");
     }
+}
+
+// ---- Device: these printers looked at (pretend_printer_tests.cpp's
+// reports, bambu_rack_temps_tests.cpp's rack) ----
+
+fn device(probe: &Probe, model: &str) -> Value {
+    let preset = match model {
+        "O1D" => H2D,
+        _ => H3C,
+    };
+    let project = probe.sliced_for(preset, PLA);
+    json!({ "project": project })
+}
+
+fn look(probe: &Probe, args: &Value) -> Value {
+    probe.until("the page", || {
+        let read = probe.ask("device_read", args.clone());
+        read["reading"].is_object().then_some(read)
+    })
+}
+
+fn command(probe: &Probe, args: &Value, command: Value) -> Result<Value, String> {
+    let mut asked = args.clone();
+    for (key, value) in command.as_object().unwrap() {
+        asked[key] = value.clone();
+    }
+    asked["confirmed"] = json!(true);
+    probe.session.call("device_command", &asked)
+}
+
+fn names(list: &Value, key: &str) -> Vec<String> {
+    (list.as_array().unwrap().iter())
+        .map(|v| v[key].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_h2d_is_drawn_with_both_sides() {
+    let mut report = samples::h2d();
+    // The left at 220 of 240, the right at 30, off; a hotend in the left
+    // alone.
+    report["device"]["extruder"]["info"][0]["temp"] = json!(30);
+    report["device"]["extruder"]["info"][1]["temp"] = json!((240 << 16) | 220);
+    report["device"]["extruder"]["info"][1]["info"] = json!(0b1010);
+    report["device"]["airduct"] =
+        json!({ "parts": [{ "id": 1 << 4, "state": 40 }, { "id": 3 << 4, "state": 70 }] });
+    let (mock, probe) = with("O1D", report);
+    let args = device(&probe, "O1D");
+    let read = look(&probe, &args);
+    let (caps, r) = (&read["caps"], &read["reading"]);
+    assert_eq!(
+        names(&caps["heaters"], "label")[..2],
+        ["Left extruder", "Right extruder"]
+    );
+    let heater = |id: &str| {
+        (r["heaters"].as_array().unwrap().iter())
+            .find(|h| h["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        heater("nozzle1"),
+        json!({ "id": "nozzle1", "now": 220.0, "target": 240.0 })
+    );
+    assert_eq!(
+        heater("nozzle0"),
+        json!({ "id": "nozzle0", "now": 30.0, "target": 0.0 })
+    );
+    assert_eq!(r["rack"], json!([]));
+    assert_eq!(
+        names(&r["slots"], "name"),
+        [
+            "AMS 2 Pro A · Right extruder",
+            "AMS B · Right extruder",
+            "AMS HT A · Left extruder",
+            "Ext Spool"
+        ]
+    );
+    assert_eq!(names(&r["slots"][3]["slots"], "name"), ["Ext-L", "Ext-R"]);
+    // Each extruder's own slot: A2 in the right, the AMS HT's in the left.
+    let active: Vec<String> = (r["slots"].as_array().unwrap().iter())
+        .flat_map(|unit| unit["slots"].as_array().unwrap().clone())
+        .filter(|slot| slot["active"] == true)
+        .map(|slot| slot["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(active, ["A2", "A"]);
+    assert_eq!(
+        r["fans"],
+        json!([{ "id": "part", "percent": 40 }, { "id": "chamber", "percent": 70 }])
+    );
+    assert_eq!(caps["jog"]["extrude"], false);
+
+    let last = || mock.seen.lock().unwrap().messages.last().unwrap()["print"].clone();
+    command(
+        &probe,
+        &args,
+        json!({ "action": "temperature", "heater": "nozzle1", "target": 210 }),
+    )
+    .unwrap();
+    let sent = last();
+    assert_eq!(
+        (
+            &sent["command"],
+            &sent["extruder_index"],
+            &sent["target_temp"]
+        ),
+        (&json!("set_nozzle_temp"), &json!(1), &json!(210))
+    );
+    command(
+        &probe,
+        &args,
+        json!({ "action": "fan", "fan": "chamber", "percent": 50 }),
+    )
+    .unwrap();
+    let sent = last();
+    assert_eq!(
+        (&sent["command"], &sent["fan_index"], &sent["speed"]),
+        (&json!("set_fan"), &json!(3), &json!(50))
+    );
+    let before = mock.seen.lock().unwrap().messages.len();
+    let said = command(
+        &probe,
+        &args,
+        json!({ "action": "temperature", "heater": "nozzle0", "target": 210 }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        said,
+        "Right extruder hotend not detected. Cannot set nozzle temperature."
+    );
+    for refused in [
+        json!({ "action": "temperature", "heater": "nozzle", "target": 210 }),
+        json!({ "action": "extrude", "mm": 10 }),
+    ] {
+        command(&probe, &args, refused).unwrap_err();
+    }
+    let sent = mock.seen.lock().unwrap().messages[before..].to_vec();
+    assert!(sent.iter().all(|m| m["print"].is_null()), "{sent:?}");
+}
+
+#[test]
+fn an_h3c_is_drawn_with_its_rack() {
+    let word = |now: i64, target: i64| json!((target << 16) | now);
+    let mut report = samples::h3c();
+    // bambu_rack_temps_tests.cpp's: place 1 heats to 200, 2 is idle, 3 is
+    // in the extruder, 4 is empty.
+    report["device"]["nozzle"] = json!({ "state": 0, "exist": (1 << 0) | (1 << 16) | (1 << 17) | (1 << 18), "info": [
+        { "id": 0, "type": "HS01", "diameter": 0.4, "addr_id": 2, "temp": word(220, 220), "stat": 0 },
+        { "id": 16, "type": "HS01", "diameter": 0.4, "addr_id": 0, "temp": word(181, 200), "stat": 1 << 3 },
+        { "id": 17, "type": "HH01", "diameter": 0.6, "addr_id": 1, "temp": word(26, 0), "stat": 0 },
+        { "id": 19, "type": "", "addr_id": 3 },
+    ] });
+    let (_mock, probe) = with("N10", report);
+    let args = device(&probe, "N10");
+    let read = look(&probe, &args);
+    let r = &read["reading"];
+    let rack = &r["rack"];
+    assert_eq!(names(rack, "name"), ["1", "2", "3", "4"]);
+    assert_eq!(names(rack, "state"), ["heating", "idle", "", ""]);
+    assert_eq!(
+        (&rack[0]["now"], &rack[0]["target"]),
+        (&json!(181.0), &json!(200.0))
+    );
+    assert_eq!(rack[1]["size"], "0.6 mm");
+    assert_eq!(
+        (&rack[2]["mounted"], &rack[2]["now"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(
+        (&rack[3]["present"], &rack[3]["now"]),
+        (&json!(false), &Value::Null)
+    );
+
+    // The unit by its model, its slots by number, the one that is loaded
+    // (8193: unit 32, slot 1), and the holders from "1-Ext".
+    assert_eq!(names(&r["slots"], "name"), ["AMS 3H", "Ext Spool"]);
+    let slots = &r["slots"][0]["slots"];
+    assert_eq!(names(slots, "name")[..3], ["1", "2", "3"]);
+    assert_eq!(
+        (&slots[0]["active"], &slots[1]["active"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(names(&r["slots"][1]["slots"], "name")[0], "1-Ext");
+    // Without the air duct's report no fan of it is set from here.
+    let fans = read["caps"]["fans"].as_array().unwrap();
+    assert!(fans.iter().all(|fan| fan["settable"] == false));
+    command(
+        &probe,
+        &args,
+        json!({ "action": "fan", "fan": "part", "percent": 50 }),
+    )
+    .unwrap_err();
+}
+
+/// A rack that says no temperature (H2C), and two extruders that do, have
+/// no rack to show.
+#[test]
+fn a_rack_that_tells_nothing_is_not_drawn() {
+    let mut report = samples::h3c();
+    for nozzle in report["device"]["nozzle"]["info"].as_array_mut().unwrap() {
+        nozzle.as_object_mut().unwrap().remove("temp");
+    }
+    let (_mock, probe) = with("N10", report);
+    let args = device(&probe, "N10");
+    assert_eq!(look(&probe, &args)["reading"]["rack"], json!([]));
 }

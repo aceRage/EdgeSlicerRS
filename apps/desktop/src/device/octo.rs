@@ -197,6 +197,7 @@ impl Device for Octo {
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
+            rack: Vec::new(),
             heaters,
             fans: Vec::new(),
             speed: None,

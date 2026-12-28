@@ -49,7 +49,7 @@ pub(super) fn quick() -> Timeouts {
 
 /// A session and every answer it gave, to search for the code.
 pub(super) struct Probe {
-    session: Arc<Session>,
+    pub(super) session: Arc<Session>,
     answers: Mutex<Vec<String>>,
     _dir: tempfile::TempDir,
 }

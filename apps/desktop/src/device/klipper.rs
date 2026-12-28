@@ -303,6 +303,7 @@ impl Device for Klipper {
             total_layers: (status.total_layers > 0 && (on_job || state == "finished"))
                 .then_some(status.total_layers),
             message: status.message,
+            rack: Vec::new(),
             heaters,
             fans,
             speed: number(&s["gcode_move"]["speed_factor"]).map(|f| (f * 100.0).round() as i64),

@@ -54,6 +54,21 @@ fn sent(machine: &Machine, job: &[Filament]) -> (Vec<Mapped>, String, String, St
     (result, v0, v1, info)
 }
 
+/// Extruder 0xE is an AMS not set up yet, but of a rack's it is the one
+/// extruder (DeviceManager.cpp l.3762).
+#[test]
+fn an_ams_3h_that_names_no_extruder_is_read_all_the_same() {
+    let mut report = samples::h3c();
+    report["ams"]["ams"][0]["info"] = json!("e06");
+    let machine = read(report);
+    assert_eq!(machine.ams.len(), 1);
+    let (_, v0, _, _) = sent(&machine, &[pla(0, "#000000FF"), pla(1, "#DE4343FF")]);
+    assert_eq!(v0, "[28,29]");
+    let mut plain = samples::h2d();
+    plain["ams"]["ams"][1]["info"] = json!("e01");
+    assert!(read(plain).ams.iter().all(|ams| ams.id != "1"));
+}
+
 #[test]
 fn an_ams_3h_is_read_with_its_nine_slots() {
     let machine = read(samples::h3c());

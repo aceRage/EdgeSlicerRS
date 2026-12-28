@@ -25,6 +25,11 @@
 .dv-row > select, .dv-row > input, #dv-speed-box > * { width: 100%; }
 .dv-label, .dv-row > label { color: var(--text-2); }
 .dv-now { text-align: right; }
+.dv-rack { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); margin-top: var(--space-1); }
+.dv-nozzle { display: flex; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--line-2); border-radius: var(--radius-m); background: var(--surface-well); font-size: var(--size-small); }
+.dv-nozzle.active { border-color: var(--accent); }
+.dv-nozzle.heating { border-color: var(--warn); }
+.dv-nozzle.empty { color: var(--text-off); }
 #dv-light-row { grid-template-columns: 1fr; }
 
 #dv-camera { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: var(--radius-m); background: var(--cover-plate); }

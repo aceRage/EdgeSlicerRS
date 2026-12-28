@@ -130,6 +130,7 @@ impl Device for PrusaLink {
             left: number(&job["time_remaining"])
                 .filter(|t| *t >= 0.0 && on_job)
                 .map(|t| t as u32),
+            rack: Vec::new(),
             heaters,
             ..Reading::default()
         })
