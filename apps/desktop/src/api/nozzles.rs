@@ -1949,7 +1949,7 @@ pub(super) fn dropped_json(project: &Project) -> Value {
 }
 
 mod sync;
-pub(super) use sync::{Synced, swap_synced};
+pub(super) use sync::{Synced, kind, swap_synced};
 
 #[cfg(test)]
 mod tests;

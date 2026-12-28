@@ -16,7 +16,7 @@ const P1S: &str = "Bambu Lab P1S 0.4 nozzle";
 const PLA: &str = "Bambu PLA Basic";
 
 /// A printer of `model` added and connected, that has pushed `report`.
-fn with(model: &str, report: Value) -> (Mock, Probe) {
+pub(super) fn with(model: &str, report: Value) -> (Mock, Probe) {
     let mock = Mock::new(Setup::default());
     let probe = Probe::new(Some(&mock));
     probe.ask(
@@ -29,7 +29,7 @@ fn with(model: &str, report: Value) -> (Mock, Probe) {
 }
 
 /// Pushes a report and waits until it is read.
-fn push(mock: &Mock, probe: &Probe, mut report: Value) {
+pub(super) fn push(mock: &Mock, probe: &Probe, mut report: Value) {
     static MARK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mark = MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     report["subtask_name"] = json!(format!("mark {mark}"));

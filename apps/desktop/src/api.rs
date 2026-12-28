@@ -17,6 +17,7 @@
 mod all_printers;
 mod ams_sync;
 mod arrange;
+mod arrangement;
 mod bake;
 mod bambu_account;
 mod bambu_ams;
@@ -112,6 +113,8 @@ pub struct Session {
     rooms: Mutex<clearances::Rooms>,
     /// The plates' prime towers as last reckoned.
     plate_towers: Mutex<plate_towers::Towers>,
+    /// Which nozzles a plate's filaments are kept off, as last worked out.
+    arrangement: Mutex<Option<arrangement::Kept>>,
     /// What the objects weigh, as it was last summed.
     masses: Mutex<masses::Store>,
     /// The trees of the meshes last looked at for where they meet.
@@ -1394,6 +1397,7 @@ impl Session {
             memory_floor: AtomicU64::new(memory::floor()),
             rooms: Mutex::default(),
             plate_towers: Mutex::default(),
+            arrangement: Mutex::default(),
             masses: Mutex::default(),
             touching: Mutex::default(),
             paint: paint::Cache::default(),
@@ -1794,6 +1798,8 @@ impl Session {
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
             name if towers::JSON.contains(&name) => self.object_towers(args),
             name if plate_towers::JSON.contains(&name) => self.plate_towers(args),
+            "arrangement" => self.arrangement(args),
+            "arrangement_due" => self.arrangement_due(args),
             name if clearances::JSON.contains(&name) => self.clearances(args),
             name if edit::primitives::JSON.contains(&name) => self.primitives_json(name, args),
             name if settings::flow_curves::JSON.contains(&name) => {

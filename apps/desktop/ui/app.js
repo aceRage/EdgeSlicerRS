@@ -1322,6 +1322,8 @@ async function slice(all = state.sliceAll, own = false) {
   const project = state.project;
   if (!project || project.empty) return;
   try {
+    // A plate whose arrangement no longer fits is asked about first, too.
+    if (!own && !await Arrangement.settled(project, all)) return;
     const risk = await call('curved_tops_risk', { project: project.id });
     if (risk) {
       if (own || !await confirmBox(risk.title, risk.text, risk.ok, risk.cancel)) return;
@@ -1347,6 +1349,7 @@ $('slice-more').addEventListener('click', (event) => {
   showMenu(box.right - 180, box.bottom + 4, [
     [t('Slice all'), choose(true), { checked: state.sliceAll }],
     [t('Slice plate'), choose(false), { checked: !state.sliceAll }],
+    ...Arrangement.entry(),
   ]);
 });
 $('cancel').addEventListener('click', () => call('cancel', { project: activeId() }).catch(() => {}));

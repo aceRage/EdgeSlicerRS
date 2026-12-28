@@ -47,6 +47,8 @@ mod plates;
 #[path = "filaments.rs"]
 pub(crate) mod filaments;
 
+#[path = "arrangement.rs"]
+pub(crate) mod arrangement;
 #[path = "filament_nozzles.rs"]
 pub(crate) mod filament_nozzles;
 
