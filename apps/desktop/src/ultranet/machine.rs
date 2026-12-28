@@ -438,6 +438,8 @@ pub struct Machine {
     /// `support_update_remain`, `support_filament_backup`.
     pub has_remain: bool,
     pub has_backup: bool,
+    /// "Calibration" (`Calibration`).
+    pub calibration: Calibration,
     /// "Print Options" (`Watch`).
     pub watch: Watch,
     /// `fun2` bit 5: an AMS dries when told from here
@@ -473,6 +475,22 @@ pub struct Machine {
     pub modules: Vec<(String, String, String, String)>,
     /// `upgrade_state` (DeviceManager.cpp l.4580-4670).
     pub upgrade: Upgrade,
+}
+
+/// What a printer can calibrate of itself, and what it says while it does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Calibration {
+    /// `support_lidar_calibration`, `support_auto_leveling`,
+    /// `support_motor_noise_cali` (`home_flag` bit 21, `fun` bit 10).
+    pub lidar: bool,
+    pub leveling: bool,
+    pub noise: bool,
+    /// `stg`: the stages it goes through, by number.
+    pub stages: Vec<i64>,
+    /// `mc_print_stage`: 1 idle, 2 printing, 3 paused.
+    pub at: Option<i64>,
+    /// `calibration_done`: the last job was one, and is over.
+    pub done: bool,
 }
 
 /// What a printer watches a print for: whether it can (`support_*`, or a
@@ -651,6 +669,47 @@ impl Machine {
             self.print_status.as_str(),
             "PAUSE" | "RUNNING" | "SLICING" | "PREPARE"
         )
+    }
+
+    /// `is_calibration_running`.
+    pub fn calibrating(&self) -> bool {
+        self.own_calibration() && self.stage.is_some_and(|stage| stage != 0) && self.printing()
+    }
+
+    /// The file on it is its own calibration.
+    fn own_calibration(&self) -> bool {
+        self.gcode_file.contains("auto_cali_for_user")
+    }
+
+    /// `parse_state_changed_event`, once the rest of a report is read.
+    fn read_calibration(&mut self, p: &Value) {
+        for (key, has) in [
+            ("support_lidar_calibration", &mut self.calibration.lidar),
+            ("support_auto_leveling", &mut self.calibration.leveling),
+            ("support_motor_noise_cali", &mut self.calibration.noise),
+        ] {
+            if let Some(v) = p[key].as_bool() {
+                *has = v;
+            }
+        }
+        if let Some(fun) = p["fun"].as_str().filter(|_| self.newer)
+            && let Ok(bits) = u64::from_str_radix(fun.trim().trim_start_matches("0x"), 16)
+        {
+            self.calibration.noise = (bits >> 10) & 1 == 1;
+        } else if let Some(v) = integer(&p["home_flag"]).filter(|v| *v >= 0 && !self.newer) {
+            self.calibration.noise = (v >> 21) & 1 == 1;
+        }
+        if let Some(list) = p["stg"].as_array() {
+            self.calibration.stages = list.iter().filter_map(integer).collect();
+        }
+        if let Some(at) = integer(&p["mc_print_stage"])
+            && self.calibration.at.replace(at) != Some(at)
+        {
+            self.calibration.done = at == 1 && self.own_calibration();
+        }
+        if !self.own_calibration() && self.stage.is_some_and(|stage| stage != 0) {
+            self.calibration.done = false;
+        }
     }
 
     /// `can_resume`.
@@ -1027,6 +1086,7 @@ impl Machine {
         if let Some(v) = integer(&p["stg_cur"]) {
             self.stage = Some(v);
         }
+        self.read_calibration(p);
         let pair = |now: &Value, target: &Value, was: Option<(f64, f64)>| match (
             number(now),
             number(target),

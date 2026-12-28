@@ -75,8 +75,12 @@ pub enum Order {
     },
     /// "AMS Dryness Control".
     Dry(super::bambu_drying::Dry),
-    /// A switch of "AMS Settings".
+    /// A switch of "AMS Settings" or "Print Options".
     Set(super::bambu_options::Set),
+    /// "Calibration": the steps.
+    Calibrate(Vec<String>),
+    /// "Printer Parts".
+    Nozzle(super::bambu_service::Nozzle),
 }
 
 /// What can be done with a slot: why not, or nothing where it can.
@@ -363,6 +367,8 @@ pub fn order(m: &Machine, order: &Order, printer: &str) -> Result<(Confirm, Valu
     Ok(match order {
         Order::Dry(dry) => return super::bambu_drying::order(m, dry, printer),
         Order::Set(set) => return super::bambu_options::order(m, set, printer),
+        Order::Calibrate(steps) => return super::bambu_service::calibrate(m, steps, printer),
+        Order::Nozzle(nozzle) => return super::bambu_service::set_nozzle(m, nozzle, printer),
         Order::Load { unit, slot } => {
             refuse(cannot_load(m, *unit, *slot))?;
             let line = fill(
@@ -461,6 +467,8 @@ pub fn read(action: &str, args: &Value) -> Result<Option<Order>, String> {
         },
         "withdraw" => Order::Withdraw,
         "dry" => Order::Dry(super::bambu_drying::read(args)?),
+        "calibrate" => Order::Calibrate(super::bambu_service::read_steps(args)?),
+        "nozzle" => Order::Nozzle(super::bambu_service::read_nozzle(args)?),
         "set" => Order::Set(super::bambu_options::read(args)?),
         _ => return Ok(None),
     }))

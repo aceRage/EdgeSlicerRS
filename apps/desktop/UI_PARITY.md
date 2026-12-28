@@ -472,7 +472,7 @@ it.
 | "Lamp" | "Lamp" | `ledctrl` `chamber_light` on/off; `lights_report` | built |
 | Axes: ±1 / ±10 mm X, Y, "Bed"/"Z", home | "Bed", "Go Home", the RecenterDialog text | `G91 G1 ... F3000`, Z F900 as `command_axis_control` writes it; `G28`; `home_flag` | built; refused while printing and not paused |
 | "Extruder" up / down, "Unload" | "Extruder", "Please heat the nozzle to above 170°C before loading or unloading filament.", "Still load", "Still unload" | `M83 G0 E±10 F900`; "Unload" `ams_change_filament` 255 | built (with the 170 °C question; "Unload" as `can_unload_filament` shows it) |
-| "Calibration", "Print Options", "Printer Parts" | as named | `calibration`, `xcam_control_set`, `print_option`, `set_accessories` | **not built** (a later pass) |
+| "Calibration", "Print Options", "Printer Parts" | as named | `calibration`, `xcam_control_set`, `print_option`, `set_accessories` | **built** (below) |
 | AMS: trays (type, colour, remain, active), humidity, "Load" / "Unload", "AMS Settings", drying | as named | `ams` block; `ams_change_filament`, `ams_user_setting`, `ams_filament_drying` | **built** ("The AMS on Device", below) |
 | "HMS": level, text, code | "Fatal", "Serious", "Common", "Info", "Unknown" | `hms` [{attr, code}] in the report, the text from `resources/hms/hms_<lang>_<serial prefix>.json` | built (the contract carries it) |
 | "Update": model, serial, versions, "Update firmware" | "Model:", "Serial:", "Version:", "Update firmware", "Updating", "Update failed", "Update successful", "Are you sure you want to update? This will take about 10 minutes. Do not turn off the power while the printer is updating." | `info.get_version` answer (`module`); `upgrade_state` of the reports; `upgrade_confirm` (`command_upgrade_confirm`) | versions built; "Update firmware" **built against the proposal** (section 15's `firmware_upgrade`): offered only when the printer reports it found a newer firmware (`dis_state` 1), the versions shown in the question, the version shown checked again, refused while a job is on the printer, never automatic; unavailable, with why, on a bridge of protocol 1.0. **differs**: the reference lets the button be pressed while printing (the printer decides); here it is refused. The cloud's firmware list (`upgrade` `start` with a URL) is not built |
@@ -630,7 +630,7 @@ printers on 127.0.0.1. None was ever sent to a printer.
   reference's sentence before anything is sent. The camera, "Storage" and
   firmware updating are built (pass 2) against ULTRANET_BRIDGE.md section
   15, proposed, and unavailable with why on a bridge of protocol 1.0.
-  **not built**: "Calibration", "Printer Parts", the thumbnail.
+  **not built**: the thumbnail.
 - **The AMS on Device** (`src/device/bambu_ams.rs`, `src/api/bambu_ams.rs`;
   StatusPanel.cpp l.3264-3400 and l.3975-4130, AMSMaterialsSetting.cpp,
   FilamentCommands.hpp): a slot is picked with a click, an external spool
@@ -667,6 +667,19 @@ printers on 127.0.0.1. None was ever sent to a printer.
   switch the printer has not told the state of cannot be turned, nor one
   whose message would carry such a value. "Air Printing Detection" is off
   in the reference's code too.
+- **"Calibration"** and **"Printer Parts"** (`src/device/bambu_service.rs`;
+  Calibration.cpp, PrintOptionsDialog.cpp `PrinterPartsDialog`): buttons on
+  the Control card. The steps the printer reports (Micro lidar with
+  `support_ai_monitoring` and `support_lidar_calibration`, bed leveling with
+  `support_auto_leveling`, motor noise; vibration always) go out as
+  `calibration` `option`, or as the old G-code file to an X1 whose
+  `rv1126` is older than 00.00.15.79; the stages (`stg`) are followed to
+  "Completed". The nozzle's material and size go out as `set_accessories`.
+  **differs**: asked first; no calibration while anything prints (the
+  reference's button comes back on by a slip) or before the printer has
+  told its state and firmware; the nozzle is sent once both are picked, not
+  with each pick; on two extruders and on a rack it is off, for the message
+  names no nozzle.
 - **"Print Options"** (`src/device/bambu_options.rs`;
   PrintOptionsDialog.cpp): a button on the Control card, there when the
   printer reports one of them: AI monitoring with "Sensitivity of pausing

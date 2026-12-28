@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::{
     Caps, Command, Confirm, Device, FanCap, Heater, HeaterCap, Hms, JogCap, RackNozzle, Reading,
-    Slot, SpeedCap, bambu_ams, bambu_drying, bambu_options,
+    Slot, SpeedCap, bambu_ams, bambu_drying, bambu_options, bambu_service,
 };
 use crate::api::i18n::{fill, tr};
 use crate::ultranet::{
@@ -128,7 +128,7 @@ fn rack(m: &Machine) -> Vec<RackNozzle> {
 }
 
 /// `get_stage_string` (DeviceManager.cpp l.59-137): the stage a print is on.
-fn stage(stage: i64) -> Option<String> {
+pub(super) fn stage(stage: i64) -> Option<String> {
     Some(tr(match stage {
         1 => "Auto bed leveling",
         2 => "Heatbed preheating",
@@ -600,6 +600,8 @@ impl Device for Bambu {
             panels: json!({
                 "ams": bambu_options::ams(&m),
                 "print": bambu_options::print(&m),
+                "calibration": bambu_service::calibration(&m),
+                "parts": bambu_service::parts(&m),
                 "drying": bambu_drying::units(&m),
             }),
             camera: None,

@@ -423,7 +423,7 @@
           </div>
           <div class="dv-column">
             <section class="card dv-card">
-              <div class="dv-card-head"><h3 class="caps">Control</h3><button type="button" id="dv-print-options" hidden>Print Options</button></div>
+              <div class="dv-card-head"><h3 class="caps">Control</h3><button type="button" id="dv-parts" hidden>Printer Parts</button><button type="button" id="dv-print-options" hidden>Print Options</button><button type="button" id="dv-calibration" hidden>Calibration</button></div>
               <div id="dv-heaters" class="dv-rows"></div>
               <div id="dv-rack" hidden></div>
               <div id="dv-fans" class="dv-rows"></div>
@@ -613,6 +613,33 @@
   <h2 id="switches-title"></h2>
   <div id="switches-list" class="dv-switches"></div>
   <div class="row end"><button type="button" id="switches-close">Close</button></div>
+</dialog>
+<!-- "Calibration" (Calibration.cpp): the steps the printer reports, and what it goes through. -->
+<dialog id="calibration-dialog" aria-labelledby="calibration-title">
+  <form id="calibration-form" method="dialog">
+    <h2 id="calibration-title">Calibration</h2>
+    <p id="calibration-about" class="quiet dv-lines"></p>
+    <div id="calibration-steps" class="dv-switches"></div>
+    <ol id="calibration-flow" class="dv-flow" aria-label="Calibration Flow"></ol>
+    <p id="calibration-why" class="quiet dv-lines" role="status"></p>
+    <div class="row end">
+      <button type="submit" id="calibration-go" class="primary">Start Calibration</button>
+      <button type="button" id="calibration-close">Close</button>
+    </div>
+  </form>
+</dialog>
+<!-- "Printer Parts" (PrinterPartsDialog): the nozzle the printer is told it has. -->
+<dialog id="parts-dialog" aria-labelledby="parts-title">
+  <form id="parts-form" method="dialog">
+    <h2 id="parts-title">Printer Parts</h2>
+    <label class="fill-row"><span>Nozzle Type</span><select id="parts-steel"></select></label>
+    <label class="fill-row"><span>Nozzle Diameter</span><select id="parts-size"></select></label>
+    <p id="parts-why" class="quiet dv-lines" role="status"></p>
+    <div class="row end">
+      <button type="submit" id="parts-go" class="primary">Confirm</button>
+      <button type="button" id="parts-close">Close</button>
+    </div>
+  </form>
 </dialog>
 <!-- "AMS Dryness Control" (AMSDryCtrlDialog.cpp). -->
 <dialog id="dry-dialog" aria-labelledby="dry-title">

@@ -2253,3 +2253,53 @@ fn a_print_option_is_sent_only_once_confirmed() {
         ]
     );
 }
+
+#[test]
+fn a_calibration_and_a_nozzle_are_sent_only_once_confirmed() {
+    let mock = Mock::new(Setup::default());
+    let probe = bambu_connected(&mock);
+    let steps = json!({ "action": "calibrate", "steps": ["vibration"] });
+    let nozzle = json!({ "action": "nozzle", "steel": "hardened_steel", "size": 0.6 });
+    probe.until("the firmware version", || {
+        let read = probe.read();
+        read["reading"]["panels"]["calibration"]["why"]
+            .is_null()
+            .then_some(())
+    });
+    let asked = probe.ask("device_command", steps.clone());
+    assert_eq!(
+        asked["confirm"]["lines"][0],
+        "Calibrate Workshop P1S now? It moves and heats by itself until it is done."
+    );
+    let asked = probe.ask("device_command", nozzle.clone());
+    assert_eq!(
+        asked["confirm"]["lines"][0],
+        "Tell Workshop P1S that its nozzle is Hardened Steel, 0.6 mm?"
+    );
+    assert!(sent_as(&mock, "calibration").is_empty());
+    assert!(sent_as(&mock, "set_accessories").is_empty());
+    probe.confirmed(steps.clone());
+    probe.confirmed(nozzle);
+    assert_eq!(
+        sent_as(&mock, "calibration"),
+        [json!({ "command": "calibration", "option": 4 })]
+    );
+    assert_eq!(
+        sent_as(&mock, "set_accessories"),
+        [
+            json!({ "command": "set_accessories", "accessory_type": "nozzle", "nozzle_type": "hardened_steel", "nozzle_diameter": 0.6 })
+        ]
+    );
+    // Asked while idle, confirmed once a print runs: refused.
+    mock.report(json!({ "gcode_state": "RUNNING" }));
+    probe.until("the print", || {
+        (probe.read()["reading"]["state"] == "printing").then_some(())
+    });
+    let mut now = steps;
+    now["confirmed"] = json!(true);
+    assert_eq!(
+        probe.refused("device_command", now),
+        "The printer is printing: it cannot be calibrated now."
+    );
+    assert_eq!(sent_as(&mock, "calibration").len(), 1);
+}
