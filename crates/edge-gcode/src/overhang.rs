@@ -584,6 +584,26 @@ pub(crate) fn stretches(below: &Below, by: f64, points: &[Point2]) -> Vec<Stretc
         .collect()
 }
 
+/// What lies under a layer, for telling which of its walls hang over air
+/// before they are written.
+pub struct Beneath(Below);
+
+impl Beneath {
+    pub fn new(regions: &[ExPolygon]) -> Self {
+        const REACH: f64 = 2.0;
+        Self(Below::new(regions, REACH).unwrap_or_else(|| Below::nothing(REACH)))
+    }
+
+    /// A wall's line cut where it comes to hang clear and where it is held
+    /// again, each stretch with whether it hangs, for a nozzle of `nozzle`
+    /// mm.
+    pub fn cut(&self, points: &[Point2], nozzle: f64) -> Vec<(Vec<Point2>, bool)> {
+        (stretches(&self.0, 0.5 * nozzle, points).into_iter())
+            .map(|stretch| (stretch.points, stretch.clear))
+            .collect()
+    }
+}
+
 /// [`stretches`], each with the [`Below::signed_distance`] of its points,
 /// which the cutting asks for and the measuring after it wants again.
 pub(crate) fn stretches_measured(

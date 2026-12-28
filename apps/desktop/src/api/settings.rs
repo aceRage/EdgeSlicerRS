@@ -51,6 +51,7 @@ mod own_needs;
 pub(crate) mod plate_vase;
 mod printer_rules;
 mod rules;
+mod short_layers;
 pub(super) mod support_groups;
 pub(super) mod support_sets;
 mod tower_defaults;
@@ -688,6 +689,9 @@ pub(super) struct Basis {
     /// ([`extruder_count::laid`]): what its preset itself has there, by the
     /// pages' names; none where nothing of them is set.
     nozzles_were: Option<BTreeMap<String, String>>,
+    /// What objects, parts and height ranges have of their own of what
+    /// decides on more fill for short layers.
+    own_fill: short_layers::OwnFill,
 }
 
 impl Basis {
@@ -938,6 +942,7 @@ impl Session {
             own_processes,
             relaid,
             nozzles_were,
+            own_fill: file.map_or_else(Vec::new, |file| short_layers::own_fill(&file.model)),
         })
     }
 
@@ -1746,6 +1751,7 @@ fn fingerprint(id: u32, asked: Asked, choices: &Choices, basis: &Basis, filament
         choices.from_presets,
         &choices.bed_type,
         &basis.profiles,
+        &basis.own_fill,
     )
         .hash(&mut hasher);
     choices.over.hash(&mut hasher);
@@ -1849,11 +1855,20 @@ fn worked_out(
             (values_in(asked, Some(process)).into_iter()).filter(|(name, _)| of_nozzle(name)),
         );
     }
+    // Why a field is greyed out, for those that say so.
+    let mut grey: BTreeMap<&str, String> = BTreeMap::new();
     let (toggles, labels) = match asked.book {
-        Book::Process => (
-            rules::toggles(&layout.as_seen(&settled, asked.view), filaments, true),
-            BTreeMap::new(),
-        ),
+        Book::Process => {
+            let seen = layout.as_seen(&settled, asked.view);
+            let mut toggles = rules::toggles(&seen, filaments, true);
+            let mut whole = edge_config::reference_defaults().clone();
+            whole.overlay(&seen);
+            for (key, why) in short_layers::greyed(&rules::Config(&whole), &basis.own_fill) {
+                toggles.field(key, false);
+                grey.insert(key, why);
+            }
+            (toggles, BTreeMap::new())
+        }
         Book::Filament => filament_rules::toggles(&settled, asked.filament),
         Book::Printer => (printer_rules::toggles(&settled), BTreeMap::new()),
     };
@@ -2058,6 +2073,7 @@ fn worked_out(
         "set": own,
         "hidden": hidden,
         "off": off,
+        "grey": grey,
         "unread": unread,
         // The flow a filament's values are for, where it is not Standard.
         "reads": reads,

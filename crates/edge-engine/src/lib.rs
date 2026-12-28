@@ -113,6 +113,7 @@ mod scene;
 pub mod seam_paint;
 mod sequential;
 mod shared_pass;
+mod short_layers;
 mod shrinkage;
 mod side_pins;
 mod skirt_nozzles;
