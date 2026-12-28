@@ -4,7 +4,8 @@
 //! (ConsistentLayerTimeInfill.cpp `consistent_layer_time_infill_page_blocks`,
 //! `consistent_layer_time_infill_field_note`). One that the process has no
 //! use for can still be set where an object, a part or a height range is
-//! laid in a pattern of its own that has.
+//! laid in a pattern of its own that has, or a plate is printed layer by
+//! layer, or not as a vase, by settings of its own.
 
 use std::collections::BTreeMap;
 
@@ -25,10 +26,16 @@ const OF_A_PART: [&str; 5] = [
     "adaptive_infill_mode",
 ];
 
-/// What each object, part and height range that sets one of
-/// [`OF_A_PART`] for itself has of them, the object's own under its parts'
-/// and those under the ranges'.
-pub(super) type OwnFill = Vec<BTreeMap<String, String>>;
+/// What a project sets for less than all of it.
+#[derive(Default, Hash)]
+pub(super) struct OwnFill {
+    /// What each object, part and height range that sets one of
+    /// [`OF_A_PART`] for itself has of them, the object's own under its
+    /// parts' and those under the ranges'.
+    parts: Vec<BTreeMap<String, String>>,
+    /// Each plate's own print sequence and "Spiral vase", where it has one.
+    plates: Vec<(Option<String>, Option<bool>)>,
+}
 
 pub(super) fn own_fill(model: &Model) -> OwnFill {
     let over = |under: &BTreeMap<String, String>, own: &[(String, String)]| {
@@ -42,7 +49,7 @@ pub(super) fn own_fill(model: &Model) -> OwnFill {
         }
         any.then_some(all)
     };
-    let mut found = OwnFill::new();
+    let mut found = Vec::new();
     for object in model.objects() {
         let whole = over(&BTreeMap::new(), &object.settings());
         let base = whole.clone().unwrap_or_default();
@@ -61,7 +68,16 @@ pub(super) fn own_fill(model: &Model) -> OwnFill {
     }
     found.sort_unstable();
     found.dedup();
-    found
+    let plates = (model.plates().iter())
+        .map(|plate| {
+            let own = plate.settings();
+            (own.print_sequence.clone(), own.spiral_mode)
+        })
+        .collect();
+    OwnFill {
+        parts: found,
+        plates,
+    }
 }
 
 /// Why a field does nothing.
@@ -129,18 +145,29 @@ pub(super) fn greyed(config: &Config<'_>, own: &OwnFill) -> Vec<(&'static str, S
         // Neither is shown.
         return Vec::new();
     }
-    let whole = match () {
-        () if config.on("spiral_mode") => Some(Block::Vase),
-        () if config.is("print_sequence", "by object") => Some(Block::ByObject),
+    let print = |vase: bool, by_object: bool| match () {
+        () if vase => Some(Block::Vase),
+        () if by_object => Some(Block::ByObject),
         () if config.number("consistent_layer_time_target") <= 0.0 => Some(Block::NoTarget),
         () => None,
     };
+    let (vase, by_object) = (
+        config.on("spiral_mode"),
+        config.is("print_sequence", "by object"),
+    );
+    // One plate they do something on is enough.
+    let whole = print(vase, by_object).filter(|_| {
+        !own.plates.iter().any(|(sequence, spiral)| {
+            let by_object = (sequence.as_deref()).map_or(by_object, |own| own == "by object");
+            print(spiral.unwrap_or(vase), by_object).is_none()
+        })
+    });
     let mut why = match whole {
         Some(block) => [Some(block); 2],
         None => blocks(|key| config.text(key)),
     };
     if whole.is_none() {
-        for part in own {
+        for part in &own.parts {
             let theirs = blocks(|key| part.get(key).map_or(config.text(key), |text| text.trim()));
             for (why, theirs) in why.iter_mut().zip(theirs) {
                 *why = why.and(theirs).and(*why);
@@ -198,7 +225,7 @@ mod tests {
 
     #[test]
     fn a_field_the_process_has_no_use_for_says_why() {
-        let none = OwnFill::new();
+        let none = OwnFill::default();
         let of = |pattern: &str| format!(r#", "sparse_infill_pattern": "{pattern}""#);
         let [lines, density] = said("", &none);
         assert_eq!(lines, None);
@@ -243,15 +270,49 @@ mod tests {
     #[test]
     fn an_objects_own_pattern_keeps_a_field_open() {
         let own = |pattern: &str| {
-            vec![BTreeMap::from([(
+            let parts = vec![BTreeMap::from([(
                 "sparse_infill_pattern".to_owned(),
                 pattern.to_owned(),
-            )])]
+            )])];
+            OwnFill {
+                parts,
+                ..OwnFill::default()
+            }
         };
         assert_eq!(said("", &own("line")), [None, None]);
         assert!(said("", &own("grid"))[1].is_some());
         // Not where the print has no use for either.
         let vase = r#", "spiral_mode": "1""#;
         assert!(said(vase, &own("line")).iter().all(Option::is_some));
+    }
+    /// A plate printed in another way than the project's keeps them open,
+    /// and one that is not does not.
+    #[test]
+    fn a_plate_with_a_sequence_of_its_own_keeps_a_field_open() {
+        let plates = |plates: &[(Option<&str>, Option<bool>)]| OwnFill {
+            plates: (plates.iter())
+                .map(|(sequence, spiral)| (sequence.map(str::to_owned), *spiral))
+                .collect(),
+            ..OwnFill::default()
+        };
+        let lines = r#", "sparse_infill_pattern": "rectilinear""#;
+        let by_object = format!(r#"{lines}, "print_sequence": "by object""#);
+        let vase = format!(r#"{lines}, "spiral_mode": "1""#);
+        let open = [None, None];
+        assert_eq!(
+            said(
+                &by_object,
+                &plates(&[(None, None), (Some("by layer"), None)])
+            ),
+            open
+        );
+        assert_eq!(said(&vase, &plates(&[(None, Some(false))])), open);
+        // Of a vase only the sequence changed, or the other way round.
+        assert!(said(&vase, &plates(&[(Some("by layer"), None)]))[0].is_some());
+        assert!(said(&by_object, &plates(&[(None, Some(true))]))[0].is_some());
+        // Nor without a target; and a plate of its own closes none.
+        let no_target = format!(r#"{by_object}, "consistent_layer_time_target": "0""#);
+        assert!(said(&no_target, &plates(&[(Some("by layer"), None)]))[0].is_some());
+        assert_eq!(said(lines, &plates(&[(Some("by object"), None)])), open);
     }
 }

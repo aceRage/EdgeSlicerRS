@@ -942,7 +942,9 @@ impl Session {
             own_processes,
             relaid,
             nozzles_were,
-            own_fill: file.map_or_else(Vec::new, |file| short_layers::own_fill(&file.model)),
+            own_fill: file.map_or_else(short_layers::OwnFill::default, |file| {
+                short_layers::own_fill(&file.model)
+            }),
         })
     }
 
