@@ -62,6 +62,8 @@ pub struct Remembered {
     pub nozzle_process_presets: Option<String>,
 }
 
+const AMS_FILAMENTS: &str = "ams_filament_ids";
+
 /// Everything kept.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Data {
@@ -97,6 +99,11 @@ pub struct Data {
     /// checked them (`head_risk.rs`): what was accepted, and when, as the
     /// reference keeps it in its `curved_tops_acknowledged` section.
     pub curved_tops: BTreeMap<String, String>,
+    /// What each Bambu Lab printer's slots held when the filaments were last
+    /// taken from them, by its serial: the reference's `ams_filament_ids`
+    /// section (Plater.cpp `Sidebar::sync_ams_list`). Each by the slot's
+    /// name ("A1=GFA00"), where the reference goes by its place in the list.
+    pub ams_filaments: BTreeMap<String, String>,
     /// The page's own layout (`layout` in the file, [`super::layout`]):
     /// the sidebar's width as it was dragged, none for its usual width.
     pub sidebar_width: Option<u32>,
@@ -278,6 +285,7 @@ impl Data {
         data.arrange = section("arrange");
         data.fill_bed = section("fill_bed");
         data.curved_tops = section("curved_tops_acknowledged");
+        data.ams_filaments = section(AMS_FILAMENTS);
         if let Some(layout) = root.get("layout") {
             data.sidebar_width = layout
                 .get("sidebar_width")
@@ -351,6 +359,7 @@ impl Data {
             "arrange",
             "fill_bed",
             "curved_tops_acknowledged",
+            AMS_FILAMENTS,
             "layout",
         ] {
             root.remove(known);
@@ -436,6 +445,9 @@ impl Data {
         }
         if !self.curved_tops.is_empty() {
             root.insert("curved_tops_acknowledged".into(), json!(self.curved_tops));
+        }
+        if !self.ams_filaments.is_empty() {
+            root.insert(AMS_FILAMENTS.into(), json!(self.ams_filaments));
         }
         if let Some(filaments) = &self.filaments {
             let section: Map<String, Value> = filaments

@@ -30,10 +30,10 @@ use super::flushing::{self, Multiplier};
 use super::i18n::tr;
 use super::printers::machine_of;
 use super::{Choices, File, Project, Session, lock, needed, settings, whole};
-use super::{filament_sync, file_colours, matching, mixed};
+use super::{ams_sync, filament_sync, file_colours, matching, mixed};
 
 /// The calls answered here.
-pub(super) const JSON: [&str; 10] = [
+pub(super) const JSON: [&str; 11] = [
     "filament_edit",
     "file_colours",
     "file_picture",
@@ -44,6 +44,7 @@ pub(super) const JSON: [&str; 10] = [
     "mix_preview",
     "filament_match",
     "filament_sync",
+    "ams_sync",
 ];
 
 /// The choices a step of the history carries for the filaments: the
@@ -428,6 +429,7 @@ impl Session {
             "mix_preview" => self.mix_preview(args),
             "filament_match" => self.filament_match(args),
             "filament_sync" => self.filament_sync(args),
+            "ams_sync" => self.ams_sync(args),
             other => Err(format!("there is no call named {other}")),
         }
     }
@@ -814,7 +816,8 @@ impl Session {
     ///   printed in the colours of its file, in filaments of the project's
     ///   and new ones ([`file_colours`]).
     /// - `sync` (`filaments`, `override`): what the printer's toolheads hold
-    ///   ([`filament_sync`]).
+    ///   ([`filament_sync`]); with `ams` (`{ dev_id, slots }`), what a Bambu
+    ///   Lab printer's slots hold ([`super::ams_sync`]).
     /// - `flush` (`matrix`, `multiplier`): the "Flushing volumes" dialog's
     ///   OK: the volumes before the multiplier, n × n, and the multiplier.
     ///
@@ -1059,7 +1062,10 @@ impl Session {
                 let volumes = self.preferred("auto_calculate");
                 let table = asked.apply(&mut model, &mut wanted, bed.as_ref(), &basis, volumes)?;
                 moved = Some(table);
-                "Sync Filament Information"
+                match args["ams"].is_object() {
+                    true => ams_sync::TITLE,
+                    false => "Sync Filament Information",
+                }
             }
             "mix_add" | "mix_change" | "mix_delete" => {
                 let settled = self.sliced_with(&choices, stage.file.as_deref());
@@ -1165,6 +1171,9 @@ impl Session {
                     data.printers.entry(machine).or_default().flush_multiplier = multiplier;
                 });
             }
+        }
+        if op == "sync" && args["ams"].is_object() {
+            self.ams_taken(&args["ams"]);
         }
         self.edited(stage.id, json!({ "done": done }))
     }
