@@ -15,6 +15,9 @@ use super::{Session, lock, settings, slot};
 /// The call, answered with JSON.
 pub(super) const JSON: [&str; 1] = ["plate_towers"];
 
+/// The edit that moves one.
+pub(super) const MOVE: &str = "plate_tower_move";
+
 /// The towers reckoned last, by project and plate, so that an edit on one
 /// plate has only that one's reckoned anew.
 pub(super) type Towers = HashMap<(u32, u32), Kept>;
@@ -71,12 +74,20 @@ impl Session {
                 .flatten()
                 .map(Arc::new);
             let is_laid = laid.is_some();
-            let tower = laid
-                .or_else(|| self.reckoned(stage.id, id, model, &global, &basis.chosen, &overrides));
-            let Some(tower) = tower else { continue };
+            // Where it may stand goes by what it is reckoned to take, laid or
+            // not, as the next slice does.
+            let reckoned = self.reckoned(stage.id, id, model, &global, &basis.chosen, &overrides);
+            let room = reckoned.as_ref().and_then(|tower| tower.room.clone());
+            let Some(tower) = laid.or(reckoned) else {
+                continue;
+            };
             let origin = grid.origin(index, plates.len());
             let mm = |value: f64| (value * 1e3).round() / 1e3;
             let on_scene = |[x, y]: [f64; 2]| [mm(x + origin.0), mm(y + origin.1)];
+            let room = room.map(|room| {
+                let [left, front, right, back] = room.corner;
+                [on_scene([left, front]), on_scene([right, back])]
+            });
             let line = |outline: &[[f64; 2]]| -> Vec<[f64; 2]> {
                 outline.iter().map(|at| on_scene(*at)).collect()
             };
@@ -102,9 +113,44 @@ impl Session {
                 "slabs": slabs,
                 "filaments": tower.filaments,
                 "laid": is_laid,
+                "room": room,
             }));
         }
         Ok(json!({ "project": stage.id, "towers": towers }))
+    }
+
+    /// The edit `plate_tower_move`: the corner of the tower of `plate` was let
+    /// go of at `corner` in the scene. It is held to the bed as the slice
+    /// would hold it, so that it is printed where it is then shown.
+    pub(super) fn move_plate_tower(&self, model: &mut Model, args: &Value) -> Result<(), String> {
+        let stage = self.stage_of(args)?;
+        let grid = stage.bed().ok_or("no printer is chosen")?;
+        let plate = (args.get("plate").and_then(Value::as_u64))
+            .and_then(|plate| u32::try_from(plate).ok())
+            .ok_or("plate was not given")?;
+        let corner = (args.get("corner").and_then(Value::as_array))
+            .and_then(|both| both.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>())
+            .and_then(|both| <[f64; 2]>::try_from(both).ok())
+            .filter(|both| both.iter().all(|at| at.is_finite() && at.abs() < 1e5))
+            .ok_or("corner is not two numbers")?;
+        let index = (model.plates().iter().position(|held| held.id() == plate))
+            .ok_or_else(|| format!("there is no plate {plate}"))?;
+        let origin = grid.origin(index, model.plates().len());
+        let global = self.items_global(stage.id)?;
+        let choices = {
+            let state = lock(&self.state);
+            state.projects[state.target(args)?].choices.clone()
+        };
+        let basis = self.basis(&choices, stage.file.as_deref())?;
+        let overrides = settings::overrides(&choices, &basis);
+        let room = self
+            .reckoned(stage.id, plate, model, &global, &basis.chosen, &overrides)
+            .and_then(|tower| tower.room.clone())
+            .ok_or("this plate has no prime tower")?;
+        let at = room.hold([corner[0] - origin.0, corner[1] - origin.1]);
+        model
+            .place_tower(plate, at)
+            .map_err(|error| error.to_string())
     }
 
     /// The tower of a plate that is not sliced; none for a plate that gets

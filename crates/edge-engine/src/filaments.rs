@@ -350,8 +350,9 @@ impl Model {
         true
     }
 
-    /// Whether the filaments have been changed since the file was read:
-    /// its own settings, as they were, no longer say what they are.
+    /// Whether the filaments, or where a prime tower stands, have been changed
+    /// since the file was read: its own settings, as they were, no longer say
+    /// what they are.
     pub fn filaments_edited(&self) -> bool {
         self.filaments_edited
     }

@@ -1633,7 +1633,8 @@
       // With Ctrl or Shift a click adds to what is selected; it is no drag.
       if (event.ctrlKey || event.metaKey || event.shiftKey) return null;
       const frame = this.stage.matrices();
-      const hit = this.stage.scene.pick(this.stage.camera, frame, x, y, { plates: false });
+      const hit = this.stage.scene.pick(this.stage.camera, frame, x, y, { plates: false, towers: Boolean(GL.plateTowers) });
+      if (hit && hit.tower) return GL.plateTowers.grab(hit.tower, x, y);
       if (!hit || hit.placing === undefined) return GL.towers ? GL.towers.grab(x, y) : null;
       const placing = this.data().placings[hit.placing];
       // With Alt the part under the pointer is taken, and moved within
@@ -1718,6 +1719,7 @@
       if (grab.kind === 'cut') { GL.cutter.drag(grab, x, y, event); return; }
       if (grab.kind === 'ears') { GL.ears.drag(grab, x, y); return; }
       if (grab.kind === 'tower') { GL.towers.drag(grab, x, y); return; }
+      if (grab.kind === 'plateTower') { GL.plateTowers.drag(grab, x, y); return; }
       if (grab.kind === 'shape') { this.held = grab; GL.shaper.drag(grab, x, y); return; }
       if (!grab.begun && !this.begin(grab)) { grab.cancelled = true; return; }
       const set = (matrixOf) => {
@@ -1823,6 +1825,7 @@
       if (grab.kind === 'cut') { GL.cutter.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'ears') { GL.ears.drop(grab, done); this.stage.frame(); return; }
       if (grab.kind === 'tower') { await GL.towers.drop(grab, done, (args) => this.commit(args)); return; }
+      if (grab.kind === 'plateTower') { await GL.plateTowers.drop(grab, done, (args) => this.commit(args)); return; }
       if (grab.kind === 'shape') { GL.shaper.drop(grab, done); this.stage.frame(); return; }
       if (GL.clearances) GL.clearances.still(done && grab.begun && !grab.cancelled);
       if (!grab.begun || grab.cancelled) { this.stage.frame(); return; }

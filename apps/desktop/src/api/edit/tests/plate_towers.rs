@@ -102,3 +102,112 @@ fn a_sliced_plates_tower_is_shown_as_it_was_laid() {
     set(&session, project, "sparse_infill_density", "33%");
     assert_eq!(towers(&session, project)[0], before);
 }
+
+/// Drops the tower of `plate` with its corner at `corner` in the scene.
+fn dropped(session: &Arc<Session>, plate: u64, corner: [f64; 2]) -> Value {
+    let args = json!({ "op": "plate_tower_move", "plate": plate, "corner": corner });
+    edit(session, args)
+}
+
+#[test]
+fn a_tower_moved_by_hand_is_that_plates_alone_and_printed_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    set(&session, project, "enable_prime_tower", "1");
+    set(&session, project, "wipe_tower_wall_type", "rectangle");
+    edit(&session, json!({ "op": "plate_duplicate", "plate": 1 }));
+    let corners = || -> Vec<Vec<f64>> {
+        (towers(&session, project).iter())
+            .map(|tower| numbers(&tower["corner"]))
+            .collect()
+    };
+    let count = || ask(&session, "project", json!({}))["filament_count"].clone();
+    let (before, filaments) = (corners(), count());
+    for plate in [1, 2] {
+        sliced(&session, project, Some(plate));
+    }
+    let done = || -> Vec<bool> {
+        let project = ask(&session, "project", json!({ "project": project }));
+        (project["plates"].as_array().unwrap().iter())
+            .map(|plate| plate["sliced"] == true)
+            .collect()
+    };
+    assert_eq!(done(), [true, true]);
+    // The second plate's goes; the first plate keeps its place and its slice.
+    let to = [before[1][0] + 40.0, before[1][1] - 60.0];
+    dropped(&session, 2, to);
+    assert_eq!(corners(), [before[0].clone(), to.to_vec()]);
+    assert_eq!(done(), [true, false]);
+    assert_eq!(count(), filaments);
+    // It is printed where it was dropped.
+    sliced(&session, project, Some(2));
+    let tower = &towers(&session, project)[1];
+    assert_eq!(tower["laid"], true);
+    assert_eq!(numbers(&tower["corner"]), to);
+    // A step of the history, there and back.
+    ask(&session, "undo", json!({ "project": project }));
+    assert_eq!(corners(), before);
+    ask(&session, "redo", json!({ "project": project }));
+    assert_eq!(corners()[1], to);
+    // Saved with the project, one place for each plate.
+    let saved = dir.path().join("moved.3mf");
+    ask(
+        &session,
+        "project_save",
+        json!({ "project": project, "path": saved }),
+    );
+    let again = Arc::new(Session::new(None));
+    let opened = ask(&again, "project_open", json!({ "path": saved }));
+    let there = towers(&again, opened["id"].as_u64().unwrap());
+    assert_eq!(numbers(&there[1]["corner"]), to);
+    assert_eq!(numbers(&there[0]["corner"]), before[0]);
+    // And moved in a project that came with settings of its own.
+    let to = [to[0] + 10.0, to[1] + 5.0];
+    dropped(&again, 2, to);
+    let project = opened["id"].as_u64().unwrap();
+    ask(
+        &again,
+        "project_save",
+        json!({ "project": project, "path": saved }),
+    );
+    let third = Arc::new(Session::new(None));
+    let opened = ask(&third, "project_open", json!({ "path": saved }));
+    let there = towers(&third, opened["id"].as_u64().unwrap());
+    assert_eq!(numbers(&there[1]["corner"]), to);
+    assert_eq!(numbers(&there[0]["corner"]), before[0]);
+}
+
+#[test]
+fn a_tower_dropped_off_the_bed_is_held_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    set(&session, project, "enable_prime_tower", "1");
+    let bed = numbers(&ask(&session, "scene", json!({}))["bed"]["box"]);
+    for (corner, turned) in [
+        ([-50.0, -50.0], "0"),
+        ([900.0, 900.0], "0"),
+        ([900.0, -50.0], "30"),
+    ] {
+        set(&session, project, "wipe_tower_rotation_angle", turned);
+        dropped(&session, 1, corner);
+        let tower = towers(&session, project)[0].clone();
+        let ground = tower["ground"].as_array().unwrap();
+        for axis in [0, 1] {
+            let at: Vec<f64> = ground.iter().map(|at| numbers(at)[axis]).collect();
+            let low = at.iter().copied().fold(f64::MAX, f64::min);
+            let high = at.iter().copied().fold(f64::MIN, f64::max);
+            // A millimetre from the edge it was dragged over, brim and all.
+            let gap = if corner[axis] < 0.0 {
+                low - bed[axis]
+            } else {
+                bed[axis + 2] - high
+            };
+            assert!((0.99..1.1).contains(&gap), "{gap} {corner:?} {turned}");
+        }
+        let held = numbers(&tower["corner"]);
+        sliced(&session, project, Some(1));
+        assert_eq!(numbers(&towers(&session, project)[0]["corner"]), held);
+    }
+}

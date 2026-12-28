@@ -95,8 +95,8 @@ pub use clearance::{
 pub use interface::{Interfaces, Material, Trigger};
 pub use ladder::{Ladder, ObjectTops, PlateObject, Stand, members, plan_standing, purge_factor};
 pub use place::{
-    Ground, Moved, PlaceError, Size, cone_reach, estimated_size, placement_box, relocate,
-    relocate_laid,
+    Ground, Moved, PlaceError, Room, Size, cone_reach, estimated_size, placement_box, relocate,
+    relocate_laid, room,
 };
 pub use priming::{Primed, priming};
 pub use shared::{SharedLayer, hulls_clear, shared_clearance, shared_groups, shared_tool_changes};

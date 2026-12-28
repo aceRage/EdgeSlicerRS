@@ -18,7 +18,7 @@ use crate::{Failure, Job, Sliced};
 
 /// The prime tower of a plate where it stands on it, in mm from the plate's
 /// corner.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PlateTower {
     /// Its corner, which `wipe_tower_x` and `wipe_tower_y` say and which it
     /// is turned about.
@@ -27,6 +27,8 @@ pub struct PlateTower {
     /// at `corner`, and whether it had to go onto an object.
     pub moved_from: Option<[f64; 2]>,
     pub onto_objects: bool,
+    /// Where its corner may be put by hand; none for one that is laid.
+    pub room: Option<edge_tower::Room>,
     /// Where that size starts from the corner before it is turned: ribs stand
     /// out in front of it and to its left.
     pub offset: [f64; 2],
@@ -244,6 +246,16 @@ impl Plate<'_> {
             .collect()
     }
 
+    /// The ground the reference places the tower by: before a first layer is
+    /// raised for its nozzle (PrintApply.cpp), so by the height the project
+    /// states.
+    fn stated_ground(&self, reckoned: &Reckoned) -> Result<Ground, Failure> {
+        Ok(Ground {
+            first_layer_height: self.stated_first_layer_height,
+            ..self.ground(reckoned.finest_layer, reckoned.purge_factor)?
+        })
+    }
+
     /// Where the tower goes when its saved place no longer fits it, as the
     /// reference's command line moves it before slicing (Snapmaker_Orca.cpp,
     /// PartPlate.cpp `estimate_wipe_tower_polygon`).
@@ -260,12 +272,7 @@ impl Plate<'_> {
         } else {
             self.objects.iter().collect()
         };
-        // It does so before a first layer is raised for its nozzle
-        // (PrintApply.cpp), so by the height the project states.
-        let ground = Ground {
-            first_layer_height: self.stated_first_layer_height,
-            ..self.ground(reckoned.finest_layer, reckoned.purge_factor)?
-        };
+        let ground = self.stated_ground(reckoned)?;
         Ok(edge_tower::relocate(
             self.settings,
             tower,
@@ -289,6 +296,15 @@ impl Plate<'_> {
         };
         let moved = self.moved(&tower, &reckoned)?;
         let saved = [tower.x, tower.y];
+        let room = match self.bed {
+            Some(_) => edge_tower::room(
+                self.settings,
+                &tower,
+                &self.stated_ground(&reckoned)?,
+                crate::model::arrange::skirt_reach(self.settings),
+            )?,
+            None => None,
+        };
         if let Some(moved) = moved {
             (tower.x, tower.y) = (moved.x, moved.y);
         }
@@ -318,6 +334,7 @@ impl Plate<'_> {
             corner: [tower.x, tower.y],
             moved_from: moved.map(|_| saved),
             onto_objects: moved.is_some_and(|moved| moved.onto_objects),
+            room,
             offset: [0.0; 2],
             width: size.width,
             depth: size.depth,
@@ -404,6 +421,7 @@ impl Sliced {
             corner: [own.x, own.y],
             moved_from: None,
             onto_objects: false,
+            room: None,
             offset: [left, front],
             width: right - left,
             depth: back - front,

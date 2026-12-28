@@ -1158,17 +1158,11 @@ impl Model {
             }
         }
         if let Some((plate, stands)) = tower_at {
-            let mut own = own.as_deref().cloned().unwrap_or_default();
-            for (key, at) in ["wipe_tower_x", "wipe_tower_y"].into_iter().zip(stands) {
-                let mut places = config.texts(key);
-                let first = places.first().cloned().unwrap_or_default();
-                if places.len() <= plate {
-                    places.resize(plate + 1, first);
-                }
-                places[plate] = format!("{at}");
-                own.insert(key, edge_config::Value::Many(places));
+            let mut places = self.tower_places(self.plates.len().max(plate + 1));
+            for (places, at) in places.iter_mut().zip(stands) {
+                places[plate] = at;
             }
-            self.set_underlying(own);
+            self.put_towers(places);
         }
 
         // Each bed's plate: the plates arranged onto, then plates added
