@@ -2146,11 +2146,26 @@ fn run(job: Job, watch: &dyn Watcher, until: Until) -> Result<Ran, Failure> {
                 }));
             }
         }
+        // What may stick out of it.
+        let mut supported = Vec::new();
+        for outline in &outlines {
+            let own_of = own.iter().find(|own| own.object == outline.3);
+            let value = |key: &str| {
+                (own_of.and_then(|own| own.settings.iter().find(|(name, _)| name == key)))
+                    .map(|(_, value)| value.as_str())
+                    .or_else(|| settings.text(key))
+            };
+            let beside = crate::beside::any(&settings, own_of);
+            if let Some(out) = crate::model::arrangement::supports_come(outline.2, &value, beside) {
+                supported.push((outline.clone(), out));
+            }
+        }
         let found = crate::model::arrangement::Printing {
             settings: &settings,
             filaments,
             bodies: outlines,
             also,
+            supported,
             tower: tower.map(|tower| tower.bounds()),
         };
         return Ok(Ran::KeptOff(Box::new(found.kept_off()?)));

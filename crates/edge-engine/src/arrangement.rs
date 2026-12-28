@@ -15,10 +15,13 @@
 //! - It foresees the walls, the fill and the paint by regions cut from the
 //!   model; here a part's whole outline counts for each filament of it, and
 //!   a painted facet for the filament it is painted for.
-//! - It keeps filaments off for a brim or a support without a filament of
-//!   its own too. Here such a brim is cut where the nozzle does not reach,
-//!   and such a support is given to a filament that does, as on any map set
-//!   by hand.
+//! - It foresees supports by the overhangs of the regions, grown by a margin.
+//!   Here a plate whose supports may stick out of what a nozzle reaches is
+//!   sliced with everything on that nozzle ([`kept_off_with_supports`]): the
+//!   slice refuses such a support only there, since one that names no
+//!   filament goes to any on the other nozzle.
+//! - It keeps filaments off for a brim too. Here a brim is cut where the
+//!   nozzle does not reach, as on any map set by hand, and refuses nothing.
 //! - A filament pinned to a nozzle of the rack is kept off the side that
 //!   does not have it, as on an automatic map (`crate::rack::pin_bars`).
 
@@ -47,6 +50,12 @@ pub struct KeptOff {
     /// What it answers of the prime tower where anything is put on that
     /// nozzle, `%1%` standing for the filaments' numbers.
     pub tower: [Option<String>; 2],
+    /// What it answers of a support where every filament is on that nozzle
+    /// ([`kept_off_with_supports`]).
+    pub support: [Option<String>; 2],
+    /// The filaments (from 1) of the objects whose supports may stick out of
+    /// what each nozzle reaches, by how far supports come at most.
+    pub(crate) in_doubt: [BTreeSet<usize>; 2],
 }
 
 /// A body's filament (from 0), outline points, top and object (from 0).
@@ -66,6 +75,46 @@ pub(crate) fn outline(body: &edge_3mf::Body, bed: f32) -> Option<Outline> {
     ))
 }
 
+/// How far, in mm, the supports of an object `top` mm high may come out of
+/// its outline at most; none where it has none. `value` reads a setting as
+/// the object has it.
+pub(crate) fn supports_come<'a>(
+    top: f64,
+    value: &dyn Fn(&str) -> Option<&'a str>,
+    beside: bool,
+) -> Option<f64> {
+    let number = |key: &str| -> f64 {
+        (value(key).and_then(|text| text.trim().trim_end_matches('%').parse().ok())).unwrap_or(0.0)
+    };
+    let any = ["enable_support", "enforce_support_layers", "raft_layers"]
+        .iter()
+        .any(|key| number(key) > 0.0);
+    if !any && !beside {
+        return None;
+    }
+    let grown: f64 = [
+        "support_expansion",
+        "raft_expansion",
+        "raft_first_layer_expansion",
+    ]
+    .iter()
+    .map(|key| number(key).max(0.0))
+    .sum();
+    // The branches of a tree lean.
+    let leaning = match value("support_type").is_some_and(|kind| kind.starts_with("normal")) {
+        true => 0.0,
+        false => [
+            "tree_support_branch_angle",
+            "tree_support_branch_angle_organic",
+        ]
+        .iter()
+        .map(|key| number(key).clamp(0.0, 80.0).to_radians().tan() * top)
+        .fold(0.0, f64::max),
+    };
+    // Lines, a base's brim and what rounding does.
+    Some(10.0 + grown + leaning)
+}
+
 /// What a plate's filaments are kept off by, as `pipeline::run` has it before
 /// anything is cut.
 pub(crate) struct Printing<'a> {
@@ -76,6 +125,8 @@ pub(crate) struct Printing<'a> {
     pub bodies: Vec<Outline>,
     /// The same outlines for the other filaments their lines are laid in.
     pub also: Vec<Outline>,
+    /// Those of `bodies` that have supports, and how far these may come out.
+    pub supported: Vec<(Outline, f64)>,
     /// The prime tower's box.
     pub tower: Option<[f64; 4]>,
 }
@@ -112,6 +163,24 @@ impl Printing<'_> {
                     if reach.on_map(&map, std::slice::from_ref(body)).is_err() {
                         found.off[side].insert(body.0 as usize + 1);
                     }
+                }
+            }
+        }
+        // Everything on one nozzle is refused already where any of it is.
+        for side in (0..2).filter(|side| found.refused[*side].is_empty()) {
+            let Some(reach) = &reach else { break };
+            let map = vec![side as i32 + 1; count.max(1)];
+            for ((filament, points, top, object), out) in &self.supported {
+                let [mut low, mut high] = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+                for at in points {
+                    low = [low[0].min(at[0] - out), low[1].min(at[1] - out)];
+                    high = [high[0].max(at[0] + out), high[1].max(at[1] + out)];
+                }
+                let grown = vec![low, [high[0], low[1]], high, [low[0], high[1]]];
+                // A raft lifts what stands on it.
+                let grown = (*filament, grown, top + 10.0, *object);
+                if reach.on_map(&map, &[grown]).is_err() {
+                    found.in_doubt[side].insert(*filament as usize + 1);
                 }
             }
         }
@@ -176,6 +245,40 @@ fn said(refusal: &Failure) -> String {
 /// before it is sliced.
 pub fn kept_off(job: Job) -> Result<KeptOff, Failure> {
     crate::pipeline::kept_off_before_slicing(job)
+}
+
+/// [`kept_off`], with the supports that name no filament of their own: where
+/// some may stick out of what a nozzle reaches, `on` makes the job with every
+/// filament on that side (0 left, 1 right), which is sliced to see.
+pub fn kept_off_with_supports(
+    job: Job,
+    on: impl Fn(usize) -> Result<Job, Failure>,
+) -> Result<KeptOff, Failure> {
+    let mut found = kept_off(job)?;
+    for side in 0..2 {
+        if !found.in_doubt[side].is_empty() && found.tower[side].is_none() {
+            found.support[side] = out_of_reach(on(side)?);
+        }
+    }
+    // Not where neither nozzle reaches them all.
+    if let [Some(_), None] | [None, Some(_)] = &found.support {
+        let away = usize::from(found.support[1].is_some());
+        let own = std::mem::take(&mut found.in_doubt[away]);
+        let free = own.difference(&found.off[1 - away]).copied();
+        let free: Vec<usize> = free.collect();
+        found.off[away].extend(free);
+    }
+    Ok(found)
+}
+
+/// What a slice of `job` is refused with for something out of its nozzle's
+/// reach. Whatever else it is refused for does not go by the arrangement.
+fn out_of_reach(job: Job) -> Option<String> {
+    let refusal = match crate::slice(job, &crate::Unwatched) {
+        Ok(sliced) => sliced.gcode("").err()?,
+        Err(refusal) => refusal,
+    };
+    (refusal.is::<crate::reach::OutOfReach>()).then(|| said(&refusal))
 }
 
 impl crate::ModelPlate {

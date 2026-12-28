@@ -432,3 +432,59 @@ fn an_h2c_is_sent_to_from_the_slots_confirmed() {
     probe.sliced_again(id);
     assert_eq!(offered(&probe, id), (vec![2], vec![]));
 }
+
+/// Supports that name no filament, out of the right nozzle's reach beside an
+/// object within it: with everything there the slice refuses the plate, and
+/// the window says so before it is confirmed.
+#[test]
+fn supports_count_where_a_plate_is_arranged() {
+    let (_mock, probe) = with("O1D", samples::h2d());
+    let id = two_colours(&probe);
+    for (key, value) in [
+        ("enable_support", "1"),
+        ("support_type", "normal(auto)"),
+        ("support_expansion", "3"),
+    ] {
+        probe.ask(
+            "settings_set",
+            json!({ "project": id, "key": key, "value": value }),
+        );
+    }
+    let own = probe.ask("scene", json!({ "project": id }))["placings"][0].clone();
+    let mut matrix: Vec<f64> = serde_json::from_value(own["matrix"].clone()).unwrap();
+    matrix[12] -= own["box"][0][0].as_f64().unwrap() - 25.3;
+    probe.ask(
+        "scene_edit",
+        json!({ "op": "transform", "copies": [{ "id": own["id"], "matrix": matrix }] }),
+    );
+    let now = look(&probe);
+    assert_eq!(now["wrong"], json!([]));
+    let mut right = now.clone();
+    for filament in [1, 2] {
+        right = act(&probe, &right, json!({ "move": filament, "side": 2 }));
+    }
+    let wrong = right["wrong"][0].as_str().unwrap().to_owned();
+    assert!(
+        wrong.contains("is assigned to the right nozzle, but"),
+        "{wrong}"
+    );
+    // One of them on the left lays them there.
+    let one = act(&probe, &right, json!({ "move": 2, "side": 1 }));
+    assert_eq!(one["wrong"], json!([]));
+    assert_eq!(
+        put(&act(&probe, &right, json!("auto")))
+            .iter()
+            .filter(|own| own.1 == 2)
+            .count(),
+        0
+    );
+    confirm(&probe, &one);
+    probe.sliced_again(id);
+    confirm(&probe, &right);
+    probe.ask("slice", json!({ "project": id }));
+    let said = probe.until("the slice", || {
+        let status = probe.ask("status", json!({ "project": id }));
+        (status["state"] != "slicing").then_some(status)
+    });
+    assert!(said.to_string().contains(&wrong), "{said}");
+}

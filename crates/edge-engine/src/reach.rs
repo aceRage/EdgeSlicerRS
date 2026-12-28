@@ -665,30 +665,42 @@ impl Reach {
         let name = self.name(extruder);
         let [x0, y0, x1, y1] = self.bounds(extruder);
         if self.areas.len() > 2 {
-            return format!(
+            return OutOfReach(format!(
                 "Filament {} is printed with {name}, but {what} is outside what that nozzle can \
                  reach (X:{x0:.0}-{x1:.0}, Y:{y0:.0}-{y1:.0}, Z:0-{:.0}). Move the object into \
                  the area it reaches, or print it in a filament of another nozzle.; no G-code \
                  was written",
                 filament + 1,
                 self.heights[extruder],
-            )
+            ))
             .into();
         }
         let or = match self.tied.contains(&filament) {
             true => "remove the filament's rack nozzle size",
             false => "assign the filament to the other nozzle",
         };
-        format!(
+        OutOfReach(format!(
             "Filament {} is assigned to the {name} nozzle, but {what} is outside what that nozzle \
              can reach (X:{x0:.0}-{x1:.0}, Y:{y0:.0}-{y1:.0}, Z:0-{:.0}). Move the object into the \
              area the {name} nozzle reaches, or {or}.; no G-code was written",
             filament + 1,
             self.heights[extruder],
-        )
+        ))
         .into()
     }
 }
+
+/// The refusal of something a nozzle that is to print it does not reach.
+#[derive(Debug)]
+pub(crate) struct OutOfReach(String);
+
+impl std::fmt::Display for OutOfReach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OutOfReach {}
 
 /// The part of a step from one of `ends` to the other that lies `in_by` mm
 /// or more inside the convex polygon `area`, if there is one.
