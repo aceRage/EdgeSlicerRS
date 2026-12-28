@@ -254,17 +254,18 @@ fn an_arrangement_is_kept_off_what_its_slice_refuses() {
     let sets = |found: &edge_engine::KeptOff| {
         [0, 1].map(|side| found.off[side].iter().copied().collect::<Vec<_>>())
     };
-    let plates: [(&[Block], &str, [&[usize]; 2]); 5] = [
-        (&[LEFT, MIDDLE], "{}", [&[], &[1]]),
-        (&[of(RIGHT, 2), of(MIDDLE, 1)], "{}", [&[2], &[]]),
-        (&[LEFT, of(RIGHT, 2)], "{}", [&[2], &[1]]),
+    type Plate<'a> = (&'a [Block], [&'a [usize]; 2]);
+    let plates: [Plate; 5] = [
+        (&[LEFT, MIDDLE], [&[], &[1]]),
+        (&[of(RIGHT, 2), of(MIDDLE, 1)], [&[2], &[]]),
+        (&[LEFT, of(RIGHT, 2)], [&[2], &[1]]),
         // Out of reach of both: neither is better.
-        (&[LEFT, RIGHT, MIDDLE], "{}", [&[], &[]]),
-        (&[of(MIDDLE, 1), MIDDLE], "{}", [&[], &[]]),
+        (&[LEFT, RIGHT, MIDDLE], [&[], &[]]),
+        (&[of(MIDDLE, 1), MIDDLE], [&[], &[]]),
     ];
-    for (parts, set, off) in plates {
+    for (parts, off) in plates {
         let model = blocks(dir.path(), parts);
-        let found = edge_engine::kept_off(ready(&model, 2, set).unwrap()).unwrap();
+        let found = edge_engine::kept_off(ready(&model, 2, "{}").unwrap()).unwrap();
         assert_eq!(sets(&found), off.map(<[usize]>::to_vec), "{parts:?}");
         for map in [[1, 1], [1, 2], [2, 1], [2, 2]] {
             let set = format!(
