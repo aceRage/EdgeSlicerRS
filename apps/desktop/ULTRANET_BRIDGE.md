@@ -311,7 +311,7 @@ empty string, 0, false; `extruder_cali_manual_mode` 0).
 | `extra_options` | string | "" |
 | `auto_bed_leveling`, `auto_flow_cali` | int | 0 |
 | `auto_offset_cali` | int | 2 with "Nozzle Offset Calibration" on a printer with two extruders, else 0 |
-| `nozzle_mapping_request` | string | "" (only an H2C needs one, and this app does not send to it) |
+| `nozzle_mapping_request` | string | what the bridge asks a printer with a nozzle rack beside two extruders (H2C) as it sends, `get_auto_nozzle_mapping` as JSON; "" for any other printer, and where only the left extruder prints. A refusal or no answer does not stop the job |
 | `extruder_cali_manual_mode` | int | 0 |
 
 The access-code check (`start_send_gcode_to_sdcard`) sends the same fields

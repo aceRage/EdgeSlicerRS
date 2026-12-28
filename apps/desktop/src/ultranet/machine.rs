@@ -165,11 +165,36 @@ pub struct Nozzle {
     pub temp: Option<(f64, f64)>,
     /// `stat` bits 3 and 4: 0 idle, 1 heating, 2 holding, 3 cooling.
     pub heating: i64,
+    /// `stat` whole.
+    pub stat: i64,
+    pub wear: i64,
+    /// The filament last in it (`fila_id`) and its colour (`color_m`).
+    pub filament_id: String,
+    pub color: String,
 }
 
 impl Nozzle {
     fn on_rack(&self) -> bool {
         (self.id >> 4) & 0xF == 1 || self.addr.is_some()
+    }
+
+    /// `is_normal`: the printer calls it fit to print with.
+    pub fn normal(&self) -> bool {
+        (self.stat >> 1) & 3 == 0
+    }
+
+    /// Its number in what the printer is asked (`add_reported_nozzles`): the
+    /// extruder it is on, or 16 and its place in the rack; none for a place
+    /// the printer names and says is empty.
+    pub fn position(&self) -> Option<i64> {
+        if (self.id >> 4) & 0xF != 1 {
+            return Some(self.id & 0xF);
+        }
+        match self.addr.filter(|addr| *addr < 0x10) {
+            Some(_) if !self.exists => None,
+            Some(addr) => Some(0x10 + addr),
+            None => Some(0x10 + (self.id & 0xF)),
+        }
     }
 
     fn place(&self) -> i64 {
@@ -265,6 +290,8 @@ pub struct Machine {
     pub airduct: Option<[Option<i64>; 3]>,
     /// `fun` bit 32 (`is_support_command_homing`).
     pub homing: bool,
+    /// `fun` bit 60: it has a nozzle rack (`is_support_nozzle_rack`).
+    pub rack_told: bool,
     /// `tray_now`.
     pub tray_now: String,
     /// Push reports read (`m_push_count`).
@@ -445,8 +472,14 @@ impl Machine {
         }
     }
 
-    /// `has_nozzle_rack`: a nozzle sits in a rack.
+    /// `has_nozzle_rack`: the printer says it has one, or names a nozzle in
+    /// it.
     pub fn has_rack(&self) -> bool {
+        self.rack_told || self.rack_named()
+    }
+
+    /// Whether the report names any place of a rack.
+    pub fn rack_named(&self) -> bool {
         self.nozzles.iter().any(|n| (n.id >> 4) & 0xF == 1)
     }
 
@@ -708,6 +741,7 @@ impl Machine {
             && let Ok(bits) = u64::from_str_radix(fun.trim().trim_start_matches("0x"), 16)
         {
             self.homing = (bits >> 32) & 1 == 1;
+            self.rack_told = (bits >> 60) & 1 == 1;
         }
         if let Some(fun2) = p["fun2"].as_str() {
             let digits = fun2.trim().trim_start_matches("0x");
@@ -812,6 +846,10 @@ impl Machine {
                             .is_none_or(|bits| (bits >> id) & 1 == 1),
                         temp: packed(&item["temp"]),
                         heating: (item["stat"].as_i64().unwrap_or(0) >> 3) & 3,
+                        stat: item["stat"].as_i64().unwrap_or(0),
+                        wear: item["wear"].as_i64().unwrap_or(0),
+                        filament_id: text(&item["fila_id"]).unwrap_or_default(),
+                        color: text(&item["color_m"]).unwrap_or_default(),
                         addr: item["addr_id"].as_i64().filter(|addr| *addr >= 0),
                         snow: item["snow"].as_i64(),
                         diameter: item["diameter"].as_f64().unwrap_or(0.0),

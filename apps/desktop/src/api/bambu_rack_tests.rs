@@ -11,6 +11,7 @@ use crate::ultranet::{
 
 const H3C: &str = "Bambu Lab H3C 0.4 nozzle";
 const H2D: &str = "Bambu Lab H2D 0.4 nozzle";
+const H2C: &str = "Bambu Lab H2C 0.4 nozzle";
 const P1S: &str = "Bambu Lab P1S 0.4 nozzle";
 const PLA: &str = "Bambu PLA Basic";
 
@@ -31,6 +32,19 @@ fn with(model: &str, report: Value) -> (Mock, Probe) {
         (ams["id"] == unit && ams["trays"].as_array().unwrap().len() == trays).then_some(())
     });
     (mock, probe)
+}
+
+/// A plate sliced for an H2C with its filament on nozzle `side` (1 left, 2
+/// right), set to `slot` of the rack there (0 to none), as the page does it.
+fn for_h2c(probe: &Probe, side: u64, slot: u64) -> u64 {
+    let project = probe.sliced_for(H2C, PLA);
+    let mut edit = json!({ "project": project, "op": "nozzle", "filament": 1, "nozzle": side });
+    if slot > 0 {
+        edit["slot"] = json!(slot);
+    }
+    probe.ask("filament_edit", edit);
+    probe.sliced_again(project);
+    project
 }
 
 fn status(probe: &Probe, project: u64) -> Value {
@@ -88,6 +102,8 @@ fn a_plate_goes_to_the_slots_of_a_rack() {
         assert_eq!(probe.task_end(task)["ok"], true);
         let params = &mock.requests("start_local_print")[0]["params"];
         assert_eq!(params["ams_mapping"], format!("[{},-1]", first + 1));
+        // One extruder: the printer is asked nothing of its rack.
+        assert_eq!(params["nozzle_mapping_request"], "");
         assert_eq!(
             params["ams_mapping2"],
             r#"[{"ams_id":32,"slot_id":1},{"ams_id":255,"slot_id":255}]"#
@@ -181,11 +197,17 @@ fn a_printer_this_app_does_not_map_is_never_sent_to() {
     // report alone.
     refuses("O1D", plain(), H2D, "do not both have two extruders");
     refuses("C12", samples::h2d(), P1S, "do not both have two extruders");
-    // The H2C, whatever it reports, and a rack beside two extruders.
-    refuses("O1C2", samples::h2d(), "Bambu Lab H2C 0.4 nozzle", "(H2C)");
-    let mut racked = samples::h2d();
-    racked["device"]["nozzle"]["info"][1]["id"] = json!(16);
-    refuses("O1D", racked, H2D, "(H2C)");
+    // The H2C that names no nozzle of its rack, or not its extruders', and
+    // a rack beside two extruders for a plate sliced without one.
+    refuses("O1C2", samples::h2d(), H2C, "which nozzles are in its rack");
+    let mut told = samples::h2d();
+    told["fun"] = json!("1000000000000000");
+    refuses("O1C2", told, H2C, "which nozzles are in its rack");
+    let mut unnamed = samples::h2c();
+    unnamed["device"]["extruder"]["info"] = json!([]);
+    refuses("O1C2", unnamed, H2C, "Which extruder prints each filament");
+    refuses("O1C2", plain(), H2C, "do not both have two extruders");
+    refuses("O1D", samples::h2c(), H2D, "without one");
     let mut unnamed = samples::h2d();
     unnamed["device"]["extruder"]["info"] = json!([]);
     refuses("O1D", unnamed, H2D, "Which extruder prints each filament");
@@ -264,6 +286,224 @@ fn a_plate_goes_to_the_side_it_was_sliced_for() {
         assert_eq!(params["nozzle_mapping_request"], "");
         assert_eq!(params["task_use_ams"], true);
     }
+}
+
+/// A plate on an H2C: as on two extruders, and the bridge is given what to
+/// ask the printer for the rack's nozzle.
+#[test]
+fn a_plate_goes_to_an_h2c_with_its_nozzles_asked_for() {
+    let mut report = samples::h2c();
+    let nozzles = &mut report["device"]["nozzle"]["info"];
+    nozzles[2]["wear"] = json!(12);
+    nozzles[2]["fila_id"] = json!("GFA00");
+    nozzles[2]["color_m"] = json!("00AE42FF");
+    // Not fit to print with.
+    nozzles[7]["stat"] = json!(0b100);
+    let (mock, probe) = with("O1C2", report);
+    let project = for_h2c(&probe, 2, 0);
+    let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
+    assert_eq!(dialog["status"]["key"], "ams_mapping_success", "{dialog}");
+    assert_eq!(dialog["filaments"][0]["side"], "right");
+    assert_eq!(dialog["options"]["nozzle_offset_cali"]["shown"], true);
+    let said = probe.refused(
+        "bambu_send",
+        json!({ "project": project, "mapping": [512], "confirmed": "warning" }),
+    );
+    assert!(said.contains("sliced for the right extruder"), "{said}");
+    let asked = probe.ask(
+        "bambu_send",
+        json!({ "project": project, "mapping": [1], "confirmed": "warning", "options": { "flow_cali": true } }),
+    );
+    let task = asked["task"].as_u64().expect("a task");
+    assert_eq!(probe.task_end(task)["ok"], true);
+    let params = &mock.requests("start_local_print")[0]["params"];
+    let read =
+        |key: &str| -> Value { serde_json::from_str(params[key].as_str().unwrap()).unwrap() };
+    assert_eq!(read("ams_mapping")[0], 1);
+    assert_eq!(
+        read("ams_mapping2")[0],
+        json!({ "ams_id": 0, "slot_id": 1 })
+    );
+    assert_eq!(read("ams_mapping_info")[0]["nozzleId"], 0);
+    assert_eq!(read("nozzles_info").as_array().unwrap().len(), 2);
+    assert_eq!(params["auto_offset_cali"], 2);
+    let request = &read("nozzle_mapping_request")["print"];
+    assert_eq!(request["command"], "get_auto_nozzle_mapping");
+    assert_eq!(request["calibration"], 1);
+    assert_eq!(request["filament_seq"], json!([-1, 0]));
+    assert_eq!(request["ams_mapping"][1], 1);
+    assert_eq!(
+        request["fila_info"],
+        json!([{ "id": 1, "direction": 2, "group": 1, "nozzle_d": "0.40", "nozzle_v": "Standard", "cate": "GFA00", "color": "00AE42FF" }])
+    );
+    let list = request["nozzle_info"].as_array().unwrap();
+    let positions: Vec<i64> = list.iter().map(|n| n["pos"].as_i64().unwrap()).collect();
+    assert_eq!(positions, [0, 1, 16, 17, 18, 19, 20]);
+    assert_eq!(
+        list[2],
+        json!({ "pos": 16, "nozzle_d": "0.40", "nozzle_v": "Standard", "wear": 12.0, "cate": "GFA00", "color": "00AE42FF" })
+    );
+}
+
+/// The left extruder has no rack: nothing to ask.
+#[test]
+fn an_h2c_printing_on_the_left_is_asked_nothing() {
+    let (mock, probe) = with("O1C2", samples::h2c());
+    let project = for_h2c(&probe, 1, 0);
+    let task = probe.ask(
+        "bambu_send",
+        json!({ "project": project, "mapping": [512], "confirmed": "warning" }),
+    )["task"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(probe.task_end(task)["ok"], true);
+    let params = &mock.requests("start_local_print")[0]["params"];
+    assert_eq!(params["nozzle_mapping_request"], "");
+}
+
+/// What an H2C's rack lacks refuses the send, in the reference's words.
+#[test]
+fn an_h2c_without_the_nozzles_of_the_plate_is_refused() {
+    let change = |diameter: f64, kind: &str| {
+        let mut report = samples::h2c();
+        for nozzle in report["device"]["nozzle"]["info"].as_array_mut().unwrap() {
+            // The left extruder's stays.
+            if nozzle["id"] != 1 {
+                nozzle["diameter"] = json!(diameter);
+                nozzle["type"] = json!(kind);
+            }
+        }
+        report
+    };
+    for (report, slot, said) in [
+        (
+            change(0.6, "HS01"),
+            0,
+            "that extruder: T2 0.4 mm (printer: 0.6 mm). Change",
+        ),
+        (
+            change(0.6, "HS01"),
+            3,
+            "Right slot 3 needs a 0.4 mm nozzle, but the printer reports none of that size on this extruder (it has 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6 mm). Mount a 0.4 mm nozzle, or change the slot's size.",
+        ),
+        (
+            change(0.4, "HH01"),
+            0,
+            "sliced for a Standard nozzle of 0.4 mm on the right extruder",
+        ),
+    ] {
+        let (mock, probe) = with("O1C2", report);
+        let project = for_h2c(&probe, 2, slot);
+        let asked = probe.ask(
+            "bambu_send",
+            json!({ "project": project, "mapping": [1], "confirmed": "warning" }),
+        );
+        assert_eq!(asked["confirm"]["blocking"], true, "{said}: {asked}");
+        let lines = asked["confirm"]["lines"].as_array().unwrap();
+        assert!(
+            lines.iter().any(|l| l.as_str().unwrap().contains(said)),
+            "{said}: {asked}"
+        );
+        // The refusal, and nothing else but the opening and closing words.
+        assert_eq!(lines.len(), 3, "{asked}");
+        assert!(mock.requests("start_local_print").is_empty());
+    }
+}
+
+fn on_the_rack(printed: Vec<edge_engine::sliced_file::PrintedNozzle>) -> super::PlateInfo {
+    super::PlateInfo {
+        filaments: Vec::new(),
+        filament_ids: Vec::new(),
+        project_filaments: 3,
+        hrc: Vec::new(),
+        bed: String::new(),
+        model_id: None,
+        nozzle_diameter: None,
+        plate: 1,
+        extruders: 2,
+        rack: true,
+        rack_needs: Vec::new(),
+        sides: None,
+        diameters: vec![0.4, 0.4],
+        flows: Vec::new(),
+        printed,
+        pinned: Vec::new(),
+    }
+}
+
+/// A filament too hard for every nozzle of its size and kind on the right
+/// refuses the send; one hard enough there, or one of unknown steel, will do.
+#[test]
+fn a_filament_too_hard_for_the_whole_rack_is_found() {
+    use crate::ultranet::{
+        machine::Machine,
+        mapping::{Filament, Sides},
+    };
+    let sides = Sides::new(vec![2], &[1, 0], &[0]).unwrap();
+    let mut plate = on_the_rack(vec![edge_engine::sliced_file::PrintedNozzle {
+        filament: 0,
+        extruder: 1,
+        group: 1,
+        place: 1,
+        diameter: 0.4,
+        kind: "Standard",
+    }]);
+    plate.filaments = vec![Filament::default()];
+    plate.hrc = vec![("PET-CF".into(), 40)];
+    for (last, found) in [("HS00", true), ("HS01", false), ("HS", false)] {
+        let mut report = samples::h2c();
+        for nozzle in report["device"]["nozzle"]["info"].as_array_mut().unwrap() {
+            nozzle["type"] = json!("HS00");
+        }
+        report["device"]["nozzle"]["info"][7]["type"] = json!(last);
+        let mut machine = Machine::default();
+        machine.read(&json!({ "print": report }).to_string());
+        let said = super::too_hard(&plate, &sides, &machine);
+        assert_eq!(
+            said.is_some_and(|(kind, _)| kind == "PET-CF"),
+            found,
+            "{last}"
+        );
+    }
+}
+
+/// More places set by number than the printer has nozzles of the size
+/// (test_nozzle_rack_slots.cpp's rule): those set by number each need one,
+/// the others of a size can share.
+#[test]
+fn places_of_a_rack_are_counted() {
+    use crate::ultranet::{machine::Machine, mapping::Sides};
+    use edge_engine::sliced_file::PrintedNozzle;
+    let mut machine = Machine::default();
+    let mut report = samples::h2c();
+    let info = report["device"]["nozzle"]["info"].as_array_mut().unwrap();
+    info[7]["diameter"] = json!(0.6);
+    machine.read(&json!({ "print": report }).to_string());
+    let on = |filament: usize, place: usize, diameter: f64| PrintedNozzle {
+        filament,
+        extruder: 1,
+        group: place as u32,
+        place,
+        diameter,
+        kind: "Standard",
+    };
+    let sides = Sides::new(vec![2, 2, 2], &[1, 0], &[0, 1, 2]).unwrap();
+    let problems = |printed: Vec<PrintedNozzle>, pinned: &[usize]| {
+        let mut plate = on_the_rack(printed);
+        plate.pinned = pinned.to_vec();
+        super::rack_problems(&plate, &sides, &machine)
+    };
+    let two = || vec![on(0, 5, 0.6), on(1, 6, 0.6), on(2, 1, 0.4)];
+    assert_eq!(
+        problems(two(), &[0, 1]),
+        [
+            "Right slot 5, Right slot 6: this job prints with 2 separate 0.6 mm nozzles, but the printer reports 1 (it has 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.6 mm). Mount another 0.6 mm nozzle, or pin those filaments to one slot."
+        ]
+    );
+    // Not set by number, or both to one place.
+    assert!(problems(two(), &[0]).is_empty());
+    assert!(problems(two(), &[]).is_empty());
+    assert!(problems(vec![on(0, 6, 0.6), on(1, 6, 0.6)], &[0, 1]).is_empty());
 }
 
 /// The side comes from the file sent, not from the project's settings.
@@ -500,4 +740,48 @@ fn a_rack_that_tells_nothing_is_not_drawn() {
     let (_mock, probe) = with("N10", report);
     let args = device(&probe, "N10");
     assert_eq!(look(&probe, &args)["reading"]["rack"], json!([]));
+}
+
+/// The H2C's rack beside its two extruders: each place by what it holds.
+#[test]
+fn an_h2c_is_drawn_with_both_sides_and_its_rack() {
+    let mut report = samples::h2c();
+    let nozzle = &mut report["device"]["nozzle"];
+    nozzle["info"][3]["type"] = json!("HH01");
+    nozzle["info"][3]["diameter"] = json!(0.6);
+    // The last place holds none.
+    nozzle["exist"] = json!(0x1F0003);
+    let (mock, probe) = with("O1C2", report);
+    let args = json!({ "project": probe.sliced_for(H2C, PLA) });
+    let read = look(&probe, &args);
+    let r = &read["reading"];
+    assert_eq!(
+        names(&read["caps"]["heaters"], "label")[..2],
+        ["Left extruder", "Right extruder"]
+    );
+    assert_eq!(names(&r["rack"], "name"), ["1", "2", "3", "4", "5", "6"]);
+    assert_eq!(r["rack"][0]["size"], "0.4 mm Standard");
+    assert_eq!(r["rack"][1]["size"], "0.6 mm High Flow");
+    assert_eq!(r["rack"][1]["now"], Value::Null);
+    assert_eq!(
+        (&r["rack"][4]["present"], &r["rack"][5]["present"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(
+        names(&r["slots"], "name"),
+        [
+            "AMS 2 Pro A · Right extruder",
+            "AMS B · Right extruder",
+            "AMS HT A · Left extruder",
+            "Ext Spool"
+        ]
+    );
+    let before = mock.seen.lock().unwrap().messages.len();
+    command(
+        &probe,
+        &args,
+        json!({ "action": "temperature", "heater": "nozzle", "target": 210 }),
+    )
+    .unwrap_err();
+    assert_eq!(mock.seen.lock().unwrap().messages.len(), before);
 }

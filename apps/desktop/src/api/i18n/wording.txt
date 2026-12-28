@@ -821,6 +821,7 @@ Use High-flow values	GUI/Tab.cpp:1134
 The nozzle (tool) this filament prints on. It slices with that nozzle's diameter, line widths and process.	GUI/GUI_Factories.cpp:2780
 Print on	GUI/GUI_Factories.cpp:2824
 High Flow	GUI/ExtruderSettingsDialog.cpp:162
+This job was sliced for nozzle sizes the printer does not have on that extruder: %s. Change the nozzle sizes in the Prepare sidebar (or sync them from the printer) and slice again.	GUI/SelectMachine.cpp:2397
 # The process each nozzle prints with (ui/printers.js, src/api/nozzles.rs).
 Process per nozzle	GUI/Tab.cpp:4479
 The plate's process	GUI/Tab.cpp:4624
@@ -2280,7 +2281,11 @@ The nozzle of the rack this filament prints with.
 The mixed filaments are deleted with the filaments they are made of.
 No preset for it: the one there is stays
 # Bambu Lab printers with a nozzle rack or two extruders (bambu_lan.rs).
-This app cannot send to a printer with two extruders and a nozzle rack (H2C) yet: it does not choose the rack's nozzles. Export the plate's sliced file and print it another way.
+The printer has not said which nozzles are in its rack, so the plate cannot be sent.
+Which nozzle prints each filament is not known, so the plate cannot be sent.
+%1% needs a %2% mm nozzle, but the printer reports none of that size on this extruder (it has %3% mm). Mount a %2% mm nozzle, or change the slot's size.
+%1%: this job prints with %4% separate %2% mm nozzles, but the printer reports %5% (it has %3% mm). Mount another %2% mm nozzle, or pin those filaments to one slot.
+The plate was sliced for a %s nozzle of %g mm on the right extruder, and the printer reports none of that kind there.
 The printer and the plate do not both have two extruders, by what the printer reports and what the plate was sliced for.
 Which extruder prints each filament is not known, so the plate cannot be sent.
 The plate was sliced for a %s nozzle on the %s extruder, and the printer reports another kind.

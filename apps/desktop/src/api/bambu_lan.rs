@@ -22,6 +22,7 @@ use std::{
     time::Duration,
 };
 
+use edge_engine::sliced_file::PrintedNozzle;
 use serde_json::{Value, json};
 
 use super::{Session, lock, needed};
@@ -31,6 +32,7 @@ use crate::ultranet::{
     machine::{Machine, Nozzle, is_holder, time_dhm},
     mapping::{self, Filament, Mapped, Sides},
     printers::{self, Kept, Model, Options, Printer},
+    rack_request,
     send::{self, Plan, Progress},
 };
 
@@ -234,6 +236,10 @@ struct PlateInfo {
     sides: Option<Sides>,
     diameters: Vec<f64>,
     flows: Vec<String>,
+    /// With a rack, the nozzle the slice has each used filament on, and the
+    /// filaments set to a place of the rack by its number.
+    printed: Vec<PrintedNozzle>,
+    pinned: Vec<usize>,
 }
 
 /// The extruder each filament prints from as the file itself says it, its
@@ -272,11 +278,10 @@ fn same_flow(sliced: &str, nozzle: &Nozzle) -> bool {
 /// report, the printer's model and the plate's preset, whichever says so: a
 /// printer with two extruders needs all of them to agree on which side
 /// each slot feeds, a rack that the printer has said which slot feeds which
-/// nozzle. The H2C has both, and asks for a mapping of its rack's nozzles
-/// (`get_auto_nozzle_mapping`) that this app does not make yet.
+/// nozzle. The H2C has both: any slot of the right side feeds any nozzle of
+/// its rack, and which nozzle each filament prints from is the slice's.
 fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Option<String> {
-    const BOTH: &str = "O1C2";
-    const TWO: [&str; 3] = ["O1D", "O1E", "N6"];
+    const TWO: [&str; 4] = ["O1D", "O1E", "N6", "O1C2"];
     const RACK: [&str; 2] = ["N10", "N11"];
     let model = |ids: &[&str]| {
         ids.contains(&printer.model.as_str())
@@ -286,11 +291,6 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
                 .is_some_and(|id| ids.contains(&id))
     };
     let two = machine.is_two() || plate.extruders > 1 || model(&TWO);
-    if model(&[BOTH]) || (two && (plate.rack || machine.has_rack())) {
-        return Some(tr(
-            "This app cannot send to a printer with two extruders and a nozzle rack (H2C) yet: it does not choose the rack's nozzles. Export the plate's sliced file and print it another way.",
-        ));
-    }
     if machine.ams.iter().any(|ams| ams.kind > 7) {
         return Some(tr(
             "The printer has an AMS this app does not know, so its slots cannot be chosen here.",
@@ -310,6 +310,26 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
         if !machine.has_ams() {
             return Some(tr(
                 "This app cannot send to a printer fed by spool holders alone yet.",
+            ));
+        }
+        if machine.has_rack() && !plate.rack {
+            return Some(tr(
+                "The printer has a nozzle rack and the plate was sliced for a printer without one.",
+            ));
+        }
+        if plate.rack && !machine.rack_named() {
+            return Some(tr(
+                "The printer has not said which nozzles are in its rack, so the plate cannot be sent.",
+            ));
+        }
+        // The slice's grouping and the side its file names must agree.
+        let known = |f: &Filament| {
+            let nozzle = plate.printed.iter().find(|n| n.filament == f.id);
+            nozzle.map(|n| n.extruder) == plate.sides.as_ref().map(|sides| sides.side(f.id))
+        };
+        if plate.rack && !plate.filaments.iter().all(known) {
+            return Some(tr(
+                "Which nozzle prints each filament is not known, so the plate cannot be sent.",
             ));
         }
         return None;
@@ -333,6 +353,120 @@ fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Optio
         ));
     }
     None
+}
+
+/// What a printer with two extruders and a nozzle rack lacks for a plate:
+/// each refuses the send (SelectMachine.cpp l.2385, NozzleOverride.cpp
+/// `rack_nozzle_size_mismatches`, ToolSlots.cpp `rack_slot_send_problems`).
+/// Gone by is the nozzle the slice has each filament on; the reference takes
+/// the filaments' numbers for extruders' in the first of the two.
+fn rack_problems(plate: &PlateInfo, sides: &Sides, machine: &Machine) -> Vec<String> {
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let mut lines = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    // By size, the rack's places the plate is set to: (place, set by number).
+    let mut places: Vec<(f64, Vec<(usize, bool)>)> = Vec::new();
+    let mut kinds: Vec<(f64, &str)> = Vec::new();
+    let there = [0, 1].map(|side| rack_request::on_side(machine, sides, side));
+    for nozzle in &plate.printed {
+        let side = nozzle.extruder.min(1);
+        let has = |size: f64| there[side].iter().any(|n| same(n.diameter, size));
+        let own = (plate.diameters.get(side)).is_none_or(|own| same(*own, nozzle.diameter));
+        let pinned = plate.pinned.contains(&nozzle.filament);
+        if side == 1 && (pinned || !own) {
+            let at = places
+                .iter()
+                .position(|(size, _)| same(*size, nozzle.diameter));
+            let at = at.unwrap_or_else(|| {
+                places.push((nozzle.diameter, Vec::new()));
+                places.len() - 1
+            });
+            let list = &mut places[at].1;
+            match list.iter_mut().find(|(place, _)| *place == nozzle.place) {
+                Some((_, by_number)) => *by_number |= pinned,
+                None => list.push((nozzle.place, pinned)),
+            }
+        } else if let Some(first) = there[side].first().filter(|_| !has(nozzle.diameter)) {
+            let said = format!(
+                "T{} {} mm (printer: {} mm)",
+                side + 1,
+                nozzle.diameter,
+                first.diameter
+            );
+            if !missing.contains(&said) {
+                missing.push(said);
+            }
+        }
+        // The reference does not look at the kind of a rack's nozzles.
+        if side == 1
+            && has(nozzle.diameter)
+            && !(there[side].iter())
+                .any(|n| same(n.diameter, nozzle.diameter) && same_flow(nozzle.kind, n))
+            && !kinds.contains(&(nozzle.diameter, nozzle.kind))
+        {
+            kinds.push((nozzle.diameter, nozzle.kind));
+        }
+    }
+    if !missing.is_empty() {
+        lines.push(
+            tr("This job was sliced for nozzle sizes the printer does not have on that extruder: %s. Change the nozzle sizes in the Prepare sidebar (or sync them from the printer) and slice again.")
+                .replacen("%s", &missing.join(", "), 1),
+        );
+    }
+    let sizes: Vec<String> = (there[1].iter()).map(|n| n.diameter.to_string()).collect();
+    places.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (size, mut list) in places {
+        let have = there[1].iter().filter(|n| same(n.diameter, size)).count();
+        // One set by number needs a nozzle of its own; the others of a size
+        // can share one.
+        let want = list.iter().filter(|(_, pinned)| *pinned).count().max(1);
+        if sizes.is_empty() || have >= want {
+            continue;
+        }
+        list.sort_unstable();
+        let names: Vec<String> = (list.iter())
+            .map(|(place, _)| format!("Right slot {place}"))
+            .collect();
+        let said = if have == 0 {
+            tr(
+                "%1% needs a %2% mm nozzle, but the printer reports none of that size on this extruder (it has %3% mm). Mount a %2% mm nozzle, or change the slot's size.",
+            )
+        } else {
+            tr(
+                "%1%: this job prints with %4% separate %2% mm nozzles, but the printer reports %5% (it has %3% mm). Mount another %2% mm nozzle, or pin those filaments to one slot.",
+            )
+        };
+        lines.push(
+            said.replace("%1%", &names.join(", "))
+                .replace("%2%", &size.to_string())
+                .replace("%3%", &sizes.join(", "))
+                .replace("%4%", &want.to_string())
+                .replace("%5%", &have.to_string()),
+        );
+    }
+    for (size, kind) in kinds {
+        lines.push(
+            tr("The plate was sliced for a %s nozzle of %g mm on the right extruder, and the printer reports none of that kind there.")
+                .replacen("%s", &tr(kind), 1)
+                .replacen("%g", &size.to_string(), 1),
+        );
+    }
+    lines
+}
+
+/// The filament too hard for every nozzle of the right extruder it could be
+/// printed from, and the nozzle; none while the steel of one is not told.
+fn too_hard(plate: &PlateInfo, sides: &Sides, machine: &Machine) -> Option<(String, String)> {
+    let there = rack_request::on_side(machine, sides, 1);
+    (plate.filaments.iter().zip(&plate.hrc)).find_map(|(filament, (material, hrc))| {
+        let nozzle = (plate.printed.iter())
+            .find(|nozzle| nozzle.filament == filament.id && nozzle.extruder == 1)?;
+        let fit: Vec<&&Nozzle> = (there.iter())
+            .filter(|n| (n.diameter - nozzle.diameter).abs() < 1e-3 && same_flow(nozzle.kind, n))
+            .collect();
+        let soft = |n: &&&Nozzle| !n.steel.is_empty() && hrc.abs() > nozzle_hrc(n.steel);
+        (!fit.is_empty() && fit.iter().all(soft)).then(|| (material.clone(), steel(fit[0].steel)))
+    })
 }
 
 impl Session {
@@ -784,6 +918,11 @@ impl Session {
         let shared = flows
             .next()
             .filter(|first| flows.all(|flow| flow == *first));
+        let pinned = (used.iter().copied())
+            .filter(|index| {
+                (slots.get(*index)).is_some_and(|v| v.trim().parse::<f64>().is_ok_and(|v| v > 0.0))
+            })
+            .collect();
         let rack_needs = used
             .iter()
             .map(|&index| {
@@ -848,6 +987,8 @@ impl Session {
             sides: sides.filter(|_| extruders == 2),
             diameters,
             flows,
+            printed: done.sliced.printed_nozzles(),
+            pinned,
         })
     }
 
@@ -1356,7 +1497,26 @@ impl Session {
         // Of two extruders each has its own nozzle (`is_same_nozzle_diameters`,
         // `is_same_nozzle_type`), looked at when it prints anything.
         if let Some(sides) = plate.sides.as_ref().filter(|_| machine.is_two()) {
+            // One extruder has a rack beside it: any of its nozzles will do,
+            // and a size or kind it lacks altogether refuses the send.
+            let racked = machine.has_rack();
+            if racked {
+                let lacks = rack_problems(&plate, sides, machine);
+                blocking |= !lacks.is_empty();
+                lines.extend(lacks);
+                if let Some((material, kind)) = too_hard(&plate, sides, machine) {
+                    blocking = true;
+                    lines.push(
+                        tr("Printing high temperature material (%s material) with %s may cause nozzle damage")
+                            .replacen("%s", &material, 1)
+                            .replacen("%s", &kind, 1),
+                    );
+                }
+            }
             for side in 0..2 {
+                if racked && sides.physical(side) == 0 {
+                    continue;
+                }
                 let own = |f: &Filament| sides.side(f.id) == side;
                 let Some(nozzle) = machine.nozzle_on(sides.physical(side)) else {
                     continue;
@@ -1365,6 +1525,7 @@ impl Session {
                     continue;
                 }
                 if let Some(sliced) = plate.diameters.get(side)
+                    && !racked
                     && nozzle.diameter > 0.0
                     && (sliced - nozzle.diameter).abs() > 1e-6
                 {
@@ -1557,6 +1718,23 @@ impl Session {
             });
             (String::new(), String::new(), info.unwrap_or_default())
         };
+        // Asked of a printer with a rack beside two extruders alone.
+        let nozzle_mapping_request =
+            match use_ams && rack_request::applies(machine, &plate.printed, &mapped) {
+                true => {
+                    let (done, _) = self.done(args)?;
+                    let gcode = (done.gcode.as_ref())
+                        .map_err(|_| tr("Cannot send the print job for empty plate"))?;
+                    rack_request::build(&rack_request::Request {
+                        calibration: flow_cali,
+                        order: &edge_engine::sliced_file::filament_order(&gcode.text),
+                        mapped: &mapped,
+                        printed: &plate.printed,
+                        nozzles: &machine.nozzles,
+                    })
+                }
+                false => String::new(),
+            };
         let models = self.bambu_models();
         let ftp_folder = models
             .iter()
@@ -1594,7 +1772,7 @@ impl Session {
             "task_bed_type": bed_gcode(&plate.bed),
             "extra_options": "",
             "auto_bed_leveling": 0, "auto_flow_cali": 0, "auto_offset_cali": if machine.is_two() && offset_cali { 2 } else { 0 },
-            "nozzle_mapping_request": "",
+            "nozzle_mapping_request": nozzle_mapping_request,
             "extruder_cali_manual_mode": 0,
         });
         // No card, and the printer prints from its internal storage: no
