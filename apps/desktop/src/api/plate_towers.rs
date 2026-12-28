@@ -10,10 +10,16 @@ use edge_config::Settings;
 use edge_engine::{Chosen, Model, Overrides, PlateStamp, PlateTower};
 use serde_json::{Value, json};
 
-use super::{Session, lock, settings, slot};
+use super::{Choices, File, Session, i18n::tr, lock, settings, slot};
 
 /// The call, answered with JSON.
 pub(super) const JSON: [&str; 1] = ["plate_towers"];
+
+// The reference's words (Print.cpp, GLCanvas3D.cpp), as the catalogs have them.
+const EXCLUDED: &str = " is too close to exclusion area, and collisions will be caused.\n";
+const CLOSE: &str = " is too close to others, and collisions may be caused.\n";
+const MOVED: &str = "The prime tower on plate %1% no longer fits where it was placed, so it was moved to free space on the plate.";
+const ONTO: &str = "The prime tower on plate %1% no longer fits where it was placed. There is no free space left on the plate for it, so it was moved onto an object.";
 
 /// The edit that moves one.
 pub(super) const MOVE: &str = "plate_tower_move";
@@ -48,27 +54,18 @@ impl Session {
         let (Some(file), Some(grid)) = (&stage.file, stage.bed()) else {
             return Ok(none);
         };
-        // With no printer chosen, or settings that do not slice, there is
-        // nothing to reckon by; the slice says what is wrong with them.
-        let Ok(global) = self.items_global(stage.id) else {
-            return Ok(none);
-        };
         let (choices, results) = {
             let state = lock(&self.state);
             let project = &state.projects[state.target(args)?];
             (project.choices.clone(), project.results.clone())
         };
-        let Ok(basis) = self.basis(&choices, Some(file)) else {
+        let Some(reckoner) = self.reckoner(stage.id, &choices, file) else {
             return Ok(none);
         };
-        let overrides = settings::overrides(&choices, &basis);
         let (model, plates) = (&file.model, file.model.plates());
         let mut towers = Vec::new();
         for (index, plate) in plates.iter().enumerate() {
             let id = plate.id();
-            if !possible(model, id, &global) {
-                continue;
-            }
             let laid = (results.get(&slot(Some(id))))
                 .and_then(|done| done.sliced.laid_tower().ok())
                 .flatten()
@@ -76,11 +73,20 @@ impl Session {
             let is_laid = laid.is_some();
             // Where it may stand goes by what it is reckoned to take, laid or
             // not, as the next slice does.
-            let reckoned = self.reckoned(stage.id, id, model, &global, &basis.chosen, &overrides);
-            let room = reckoned.as_ref().and_then(|tower| tower.room.clone());
-            let Some(tower) = laid.or(reckoned) else {
+            let Some(reckoned) = reckoner.tower(id, model) else {
                 continue;
             };
+            let room = reckoned.room.clone();
+            // Said once by the page of a place that no longer fits, where the
+            // project says one (GLCanvas3D.cpp `settle_wipe_tower`).
+            let moved = (reckoned.moved_from)
+                .filter(|_| model.has_tower_places())
+                .map(|_| {
+                    tr(if reckoned.onto_objects { ONTO } else { MOVED })
+                        .replace("%1%", &id.to_string())
+                });
+            let wrong = reckoned.on_excluded || reckoned.in_objects;
+            let tower = laid.unwrap_or(reckoned);
             let origin = grid.origin(index, plates.len());
             let mm = |value: f64| (value * 1e3).round() / 1e3;
             let on_scene = |[x, y]: [f64; 2]| [mm(x + origin.0), mm(y + origin.1)];
@@ -114,6 +120,8 @@ impl Session {
                 "filaments": tower.filaments,
                 "laid": is_laid,
                 "room": room,
+                "wrong": wrong,
+                "moved": moved,
             }));
         }
         Ok(json!({ "project": stage.id, "towers": towers }))
@@ -136,15 +144,13 @@ impl Session {
         let index = (model.plates().iter().position(|held| held.id() == plate))
             .ok_or_else(|| format!("there is no plate {plate}"))?;
         let origin = grid.origin(index, model.plates().len());
-        let global = self.items_global(stage.id)?;
         let choices = {
             let state = lock(&self.state);
             state.projects[state.target(args)?].choices.clone()
         };
-        let basis = self.basis(&choices, stage.file.as_deref())?;
-        let overrides = settings::overrides(&choices, &basis);
-        let room = self
-            .reckoned(stage.id, plate, model, &global, &basis.chosen, &overrides)
+        let file = stage.file.as_deref().ok_or("the project is empty")?;
+        let room = (self.reckoner(stage.id, &choices, file))
+            .and_then(|reckoner| reckoner.tower(plate, model))
             .and_then(|tower| tower.room.clone())
             .ok_or("this plate has no prime tower")?;
         let at = room.hold([corner[0] - origin.0, corner[1] - origin.1]);
@@ -153,39 +159,81 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    /// The tower of a plate that is not sliced; none for a plate that gets
-    /// none, or that cannot be sliced.
-    fn reckoned(
+    /// What the towers of a project go by. With no printer chosen, or settings
+    /// that do not slice, there is none; the slice says what is wrong with
+    /// them.
+    pub(super) fn reckoner(
         &self,
         project: u32,
-        plate: u32,
-        model: &Model,
-        global: &Settings,
-        chosen: &Chosen,
-        overrides: &Overrides,
-    ) -> Option<Arc<PlateTower>> {
+        choices: &Choices,
+        file: &File,
+    ) -> Option<Reckoner<'_>> {
+        let basis = self.basis(choices, Some(file)).ok()?;
+        Some(Reckoner {
+            session: self,
+            project,
+            global: self.items_global(project).ok()?,
+            overrides: settings::overrides(choices, &basis),
+            chosen: basis.chosen,
+        })
+    }
+}
+
+/// Reckons the towers of a project's plates as they would be sliced.
+pub(super) struct Reckoner<'a> {
+    session: &'a Session,
+    project: u32,
+    global: Settings,
+    chosen: Chosen,
+    overrides: Overrides,
+}
+
+impl Reckoner<'_> {
+    /// The tower of a plate; none for a plate that gets none, or that cannot
+    /// be sliced.
+    pub(super) fn tower(&self, plate: u32, model: &Model) -> Option<Arc<PlateTower>> {
+        if !possible(model, plate, &self.global) {
+            return None;
+        }
         let stamp = model.stamp(Some(plate));
-        if let Some(kept) = lock(&self.plate_towers).get(&(project, plate))
+        if let Some(kept) = lock(&self.session.plate_towers).get(&(self.project, plate))
             && kept.stamp == stamp
-            && kept.settings == *global
+            && kept.settings == self.global
         {
             return kept.tower.clone();
         }
-        let tower = (model.place_for(Some(plate), chosen, overrides))
-            .and_then(|loaded| edge_engine::prepare(loaded, chosen, overrides))
+        let tower = (model.place_for(Some(plate), &self.chosen, &self.overrides))
+            .and_then(|loaded| edge_engine::prepare(loaded, &self.chosen, &self.overrides))
             .and_then(edge_engine::plate_tower)
             .ok()
             .flatten()
             .map(Arc::new);
-        let mut all = lock(&self.plate_towers);
+        let mut all = lock(&self.session.plate_towers);
         // Only of the project worked on.
-        all.retain(|(held, _), _| *held == project);
+        all.retain(|(held, _), _| *held == self.project);
         let kept = Kept {
             stamp,
-            settings: global.clone(),
+            settings: self.global.clone(),
             tower: tower.clone(),
         };
-        all.insert((project, plate), kept);
+        all.insert((self.project, plate), kept);
         tower
+    }
+}
+
+/// What is said of a tower that would not be printed as it stands, and of one
+/// that may not be: whether it is refused, and the words.
+pub(super) fn said_of(tower: &PlateTower) -> Option<(bool, String)> {
+    let said = |rest: &str| {
+        format!("{}{}", tr("Prime Tower"), tr(rest))
+            .trim_end()
+            .to_owned()
+    };
+    if tower.on_excluded {
+        Some((true, said(EXCLUDED)))
+    } else if tower.in_objects {
+        Some((false, said(CLOSE)))
+    } else {
+        None
     }
 }

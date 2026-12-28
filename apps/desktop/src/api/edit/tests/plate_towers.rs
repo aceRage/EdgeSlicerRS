@@ -211,3 +211,92 @@ fn a_tower_dropped_off_the_bed_is_held_to_it() {
         assert_eq!(numbers(&towers(&session, project)[0]["corner"]), held);
     }
 }
+
+#[test]
+fn what_is_wrong_with_a_towers_place_is_said_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    set(&session, project, "enable_prime_tower", "1");
+    let said = || {
+        let held = ask(&session, "held", json!({ "project": project }));
+        let of = |kind: &str| held[kind]["1"].as_str().unwrap_or_default().to_owned();
+        (of("plates"), of("warned"))
+    };
+    let tower = || towers(&session, project)[0].clone();
+    assert_eq!(
+        (said(), &tower()["wrong"]),
+        (Default::default(), &json!(false))
+    );
+    // In the block in the middle of the plate: told, but not held back.
+    dropped(&session, 1, [130.0, 130.0]);
+    let (refused, warned) = said();
+    assert_eq!(refused, "");
+    assert_eq!(
+        warned,
+        "Prime Tower is too close to others, and collisions may be caused."
+    );
+    assert_eq!(tower()["wrong"], true);
+    // On ground the printer keeps clear the slice would refuse it.
+    dropped(&session, 1, [10.0, 10.0]);
+    assert_eq!(said(), Default::default());
+    let kept_clear = json!({
+        "project": project, "kind": "printer", "key": "bed_exclude_area",
+        "value": "0x0,60x0,60x60,0x60",
+    });
+    ask(&session, "settings_set", kept_clear);
+    let (refused, _) = said();
+    assert_eq!(
+        refused,
+        "Prime Tower is too close to an exclusion area, and collisions will be caused."
+    );
+    assert_eq!(tower()["wrong"], true);
+}
+
+/// A tower grown too large for its place is moved, which is said, and the
+/// rings the head goes round it stand where it is drawn.
+#[test]
+fn a_tower_that_no_longer_fits_is_said_to_be_moved_and_ringed_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let (project, _) = two_colours(&session, dir.path());
+    let set = |key: &str, value: &str| set(&session, project, key, value);
+    set("enable_prime_tower", "1");
+    set("wipe_tower_no_sparse_layers", "1");
+    set("wipe_tower_wall_type", "rectangle");
+    set("prime_tower_width", "20");
+    let tower = || towers(&session, project)[0].clone();
+    // Moved from the default place of a new project nothing is said.
+    assert_eq!(tower()["moved"], Value::Null);
+    dropped(&session, 1, [900.0, 100.0]);
+    assert_eq!(tower()["moved"], Value::Null);
+    set("prime_tower_width", "60");
+    let moved = tower();
+    assert_eq!(
+        moved["moved"],
+        "The prime tower on plate 1 no longer fits where it was placed, so it was moved to free space on the plate."
+    );
+    let span = |outline: &Value| {
+        let at: Vec<f64> = (outline.as_array().unwrap().iter())
+            .map(|at| numbers(at)[0])
+            .collect();
+        let low = at.iter().copied().fold(f64::MAX, f64::min);
+        (low, at.iter().copied().fold(f64::MIN, f64::max))
+    };
+    let around = ask(
+        &session,
+        "clearances",
+        json!({ "project": project, "plate": 1 }),
+    );
+    let rings = around["rings"].as_array().unwrap();
+    assert!(!rings.is_empty());
+    let (left, right) = span(&moved["ground"]);
+    for ring in rings {
+        let (low, high) = span(ring);
+        // As far out on either side.
+        assert!(
+            ((left - low) - (high - right)).abs() < 0.1,
+            "{ring} {moved}"
+        );
+    }
+}

@@ -27,6 +27,12 @@ pub struct PlateTower {
     /// at `corner`, and whether it had to go onto an object.
     pub moved_from: Option<[f64; 2]>,
     pub onto_objects: bool,
+    /// Whether it stands on ground the printer keeps clear: the slice refuses
+    /// the plate then.
+    pub on_excluded: bool,
+    /// Whether it stands in an object's outline. The slice does not refuse
+    /// it for that, as it may be the hollow of one, but for paths that cross.
+    pub in_objects: bool,
     /// Where its corner may be put by hand; none for one that is laid.
     pub room: Option<edge_tower::Room>,
     /// Where that size starts from the corner before it is turned: ribs stand
@@ -246,6 +252,55 @@ impl Plate<'_> {
             .collect()
     }
 
+    /// Whether a tower stands on ground the printer keeps clear, or the nozzle
+    /// goes down there to scrape on its side (Print.cpp
+    /// `layered_print_cleareance_valid`).
+    pub(crate) fn on_excluded(
+        &self,
+        tower: &TowerSettings,
+        ground: &Ground,
+    ) -> Result<bool, Failure> {
+        if self.settings.texts("bed_exclude_area").is_none() {
+            return Ok(false);
+        }
+        let Some(size) = edge_tower::estimated_size(self.settings, tower, ground)? else {
+            return Ok(false);
+        };
+        let scrape = edge_tower::type1::scrape_reach(self.settings)?;
+        crate::excluded::meets(self.settings, size.outline((tower.x, tower.y), scrape))
+    }
+
+    /// Whether a tower of `size` stands in the outline of an object, by the
+    /// same rule of the reference.
+    fn in_objects(&self, tower: &TowerSettings, size: Size) -> Result<bool, Failure> {
+        let region = |contour: Polygon| edge_geom::ExPolygon {
+            contour,
+            holes: Vec::new(),
+        };
+        let scrape = edge_tower::type1::scrape_reach(self.settings)?;
+        let around = [region(size.outline((tower.x, tower.y), scrape))];
+        let hulls: Vec<edge_geom::ExPolygon> = (self.meshes().iter())
+            .map(|mesh| {
+                edge_geom::convex_hull(
+                    (mesh.vertices.iter())
+                        .map(|v| Point2::from_mm(f64::from(v[0]), f64::from(v[1]))),
+                )
+            })
+            .filter(|hull| hull.points.len() >= 3)
+            .map(region)
+            .collect();
+        Ok(!edge_clip::intersection(&hulls, &around)?.is_empty())
+    }
+
+    /// What stands on the plate.
+    fn meshes(&self) -> Vec<&Mesh> {
+        if self.objects.is_empty() {
+            self.bodies.iter().map(|body| &body.solid).collect()
+        } else {
+            self.objects.iter().collect()
+        }
+    }
+
     /// The ground the reference places the tower by: before a first layer is
     /// raised for its nozzle (PrintApply.cpp), so by the height the project
     /// states.
@@ -267,11 +322,7 @@ impl Plate<'_> {
         if self.bed.is_none() {
             return Ok(None);
         }
-        let meshes: Vec<&Mesh> = if self.objects.is_empty() {
-            self.bodies.iter().map(|body| &body.solid).collect()
-        } else {
-            self.objects.iter().collect()
-        };
+        let meshes = self.meshes();
         let ground = self.stated_ground(reckoned)?;
         Ok(edge_tower::relocate(
             self.settings,
@@ -334,6 +385,8 @@ impl Plate<'_> {
             corner: [tower.x, tower.y],
             moved_from: moved.map(|_| saved),
             onto_objects: moved.is_some_and(|moved| moved.onto_objects),
+            on_excluded: self.bed.is_some() && self.on_excluded(&tower, &ground)?,
+            in_objects: self.in_objects(&tower, size)?,
             room,
             offset: [0.0; 2],
             width: size.width,
@@ -421,6 +474,8 @@ impl Sliced {
             corner: [own.x, own.y],
             moved_from: None,
             onto_objects: false,
+            on_excluded: false,
+            in_objects: false,
             room: None,
             offset: [left, front],
             width: right - left,
