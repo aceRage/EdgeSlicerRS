@@ -1069,6 +1069,24 @@ impl Job<'_> {
             .unwrap_or_else(|| self.height_of(index))
     }
 
+    /// The height the lines of layer `index` are laid out by. Slim, strong
+    /// and hybrid trees go by the layer as it is (TreeSupport.cpp
+    /// `generate_toolpaths`, `ts_layer->height`): lines side by side are
+    /// further apart in a thin layer than in a thick one. All others go by
+    /// `layer_height`, and only the plastic by the layer (SupportCommon.cpp,
+    /// `with_height`).
+    pub fn laid_by(&self, index: usize) -> f64 {
+        let usual = self.height_of(index);
+        match self.settings.style {
+            Style::OlderTree(_) => {
+                // Summed up, a layer may be off by a hair.
+                Some(self.thickness_of(index)).filter(|own| (own - usual).abs() > 1e-9)
+            }
+            Style::Normal | Style::Tree => None,
+        }
+        .unwrap_or(usual)
+    }
+
     /// How far apart the lines of a body are, laid with `flow`: by a layer
     /// as thick as the part's whatever that one is, so that they lie over
     /// one another (SupportCommon.cpp `generate_support_toolpaths`).

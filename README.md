@@ -1489,8 +1489,21 @@ Working:
   on an object with a height profile. Dense layers are counted in layers, as
   there. Organic trees count the gaps in layers of `layer_height` on height
   ranges, as the reference does; the slice says so.
-  So does what is measured in lines, as the shells under and over a slope,
-  the reach of top and bottom surfaces and internal bridges
+  Slim, strong and hybrid trees lay their lines by the layer they are in
+  (TreeSupport.cpp `generate_toolpaths`; since 2026-12-27, by `layer_height`
+  before): how far apart the dense lines and those in a wide column are, and
+  how far the walls keep from the edge. Between dense lines there is what
+  `support_interface_spacing` asks for on every layer. The reference takes
+  that as a share of the lines at `layer_height`: 0.47 mm for 0.5 where
+  0.27 mm layers lie in an object of 0.16 mm ones, on purpose not here. On
+  89 U1 plates of one nozzle size (45 with trees that stand on the part or
+  the bed, 44 found before) supports were 0.42 and 0.76 % off the
+  reference's by kind and layer and are 0.08 and 0.42 %; with that share and
+  the reference's rounding of the gap below copied in a trial all but the
+  four on a raft and one more are its own to 0.05 %. The lines of normal
+  supports and organic trees go by `layer_height`, as there.
+  By the layer goes too what is measured in lines, as the shells under and
+  over a slope, the reach of top and bottom surfaces and internal bridges
   (`LayerRegion::flow`; since 2026-12-26: under a height range of 0.12 mm
   layers with more walls the solid ring was 1 to 4 % too narrow).
   Objects of different layer heights share one prime tower of the
