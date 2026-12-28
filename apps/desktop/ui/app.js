@@ -1127,6 +1127,7 @@ Filaments.init();
 Mixes.init();
 ImageFills.init();
 Matching.init();
+Spools.init();
 FileColours.init();
 Setup.init();
 $('process').addEventListener('change', () => attempt(async () => {
@@ -1411,6 +1412,8 @@ async function refreshProject() {
 // After a plate was sent or written to a file: its history is longer and
 // the project has something to save.
 async function refreshSent() {
+  // What it takes off the spools is told when it is known.
+  Spools.watch();
   await refreshStrip();
   await refreshProject();
   window.EdgeGL.plateTools.refresh();

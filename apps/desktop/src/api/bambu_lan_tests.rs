@@ -327,6 +327,17 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
     assert_eq!(picked["status"]["key"], "ams_mapping_invalid");
     assert_eq!(picked["status"]["can_send"], false);
 
+    // A spool of the Spool Manager in the filament's slot.
+    let spoolman =
+        crate::hosts::mock::Printer::start(Box::new(|_, _| (200, "{}".to_owned())), None);
+    for (key, value) in [
+        ("spoolman_enabled", "true".to_owned()),
+        ("spoolman_url", spoolman.address()),
+    ] {
+        probe.ask("preference_set", json!({ "key": key, "value": value }));
+    }
+    probe.ask("spoolman_bind", json!({ "spool": 21, "slot": 1 }));
+
     let sent = probe.ask(
         "bambu_send",
         json!({ "project": project, "options": { "bed_leveling": false, "flow_cali": true, "timelapse": false, "use_ams": true }, "confirmed": "printer" }),
@@ -334,6 +345,11 @@ fn a_plate_goes_to_the_printer_and_prints_to_its_end() {
     let task = sent["task"].as_u64().unwrap_or_else(|| panic!("{sent}"));
     let end = probe.task_end(task);
     assert_eq!(end["ok"], true, "{end}");
+    // What the print weighs is taken off it, once.
+    probe.until("the weight", || {
+        (probe.ask("spoolman_said", json!({}))["pending"] == false).then_some(())
+    });
+    assert_eq!(spoolman.asked(), ["PUT /api/v1/spool/21/use"]);
     assert_eq!(end["percent"], 100);
     assert_eq!(
         end["message"],

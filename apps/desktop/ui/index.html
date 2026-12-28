@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="setup.css">
 <link rel="stylesheet" href="calib.css">
 <link rel="stylesheet" href="compare.css">
+<link rel="stylesheet" href="spoolman.css">
 <!-- The words first: it asks for the language's table, puts this page in it,
      then loads the page's scripts (i18n.js). -->
 <script src="i18n.js"></script>
@@ -138,7 +139,7 @@
         </section>
 
         <section class="fold" id="s-filament">
-          <h2 class="with-tools"><button type="button" class="fold-title" title="Click to collapse / expand" aria-expanded="true">Filament Management</button><button type="button" id="filament-sync" class="icon tool" title="Sync Filament Information" aria-label="Sync Filament Information" hidden></button></h2>
+          <h2 class="with-tools"><button type="button" class="fold-title" title="Click to collapse / expand" aria-expanded="true">Filament Management</button><button type="button" id="filament-sync" class="icon tool" title="Sync Filament Information" aria-label="Sync Filament Information" hidden></button><button type="button" id="spools-open" class="icon tool" title="Spool Manager" aria-label="Spool Manager"></button></h2>
           <div class="fold-body">
             <!-- The list of filaments (filaments.js): its head with what adds and takes away, a row for each. -->
             <div class="filaments-head">
@@ -1223,6 +1224,27 @@
     <p data-no-t class="quiet">Licence: AGPL-3.0.</p>
     <div class="row end"><button type="submit" value="ok" class="primary">OK</button></div>
   </form>
+</dialog>
+
+<!-- "Spool Manager" (SpoolmanDialog.cpp): spoolman.js. -->
+<dialog id="spools-dialog" aria-labelledby="spools-title">
+  <h2 id="spools-title">Spool Manager</h2>
+  <div class="spools-bar">
+    <span id="spools-status" class="grow quiet" role="status"></span>
+    <button type="button" id="spools-deduct" title="Subtract the current plate's sliced filament usage from the spools bound to each slot">Deduct last slice</button>
+    <button type="button" id="spools-refresh">Refresh</button>
+  </div>
+  <div class="spools-scroll">
+    <table class="data-table" id="spools-table" hidden>
+      <thead><tr><th>Spool</th><th>Material</th><th>Color</th><th class="num">Remaining</th><th>Location</th><th>Bound to</th></tr></thead>
+      <tbody id="spools-body"></tbody>
+    </table>
+  </div>
+  <p class="quiet">A slot keeps its spool in every project. Bindings are used when deducting usage.</p>
+  <div class="dialog-foot">
+    <span class="grow"></span>
+    <button type="button" id="spools-close" class="primary">Close</button>
+  </div>
 </dialog>
 
 <!-- "Preferences": of the reference's (Preferences.cpp), what this app has. -->

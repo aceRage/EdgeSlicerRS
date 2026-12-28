@@ -814,12 +814,18 @@ impl Session {
             },
             file: upload.name.clone(),
         };
-        let sending = self.sending(args, &[(plate, done.clone())], &way)?;
+        let plates = [(plate, done.clone())];
+        let sending = self.sending(args, &plates, &way)?;
+        let used = self.spools_used(&plates);
         let session = Arc::downgrade(self);
         let sent = Box::new(move |started: bool| {
             if let Some(session) = session.upgrade() {
                 let became = started.then_some(PrintAction::SentAndStarted);
                 session.sent(sending, became);
+                // A file that was only uploaded has used nothing yet.
+                if started {
+                    session.take_off_spools(used);
+                }
             }
         });
         let id = (self.hosts.queue).add(host, &shown, &chosen.name, chosen.id(), upload, sent);

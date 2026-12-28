@@ -17,7 +17,7 @@ fn cents(value: f64) -> f64 {
 }
 
 /// What a filament of `settings` has in the list `key`, by its slot from 0.
-fn of(settings: &Settings, key: &str, slot: usize) -> Option<f64> {
+pub(super) fn of(settings: &Settings, key: &str, slot: usize) -> Option<f64> {
     settings.floats(key).ok()??.get(slot).copied().flatten()
 }
 

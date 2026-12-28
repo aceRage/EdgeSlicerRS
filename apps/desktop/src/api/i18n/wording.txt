@@ -470,3 +470,19 @@ It goes by this for every print. Only say what is really in it.
 The printer is calibrating already.
 The printer is printing: it cannot be calibrated now.
 The printer has not said its firmware version yet.
+# "Spool Manager": what the reference only logs, freezes on or cannot do
+# (spoolman.rs, hosts/spoolman.rs, spoolman.js).
+Spoolman is not configured (Preferences > Extras)
+The answer is no list of spools. Is this the address of a Spoolman server?
+Spoolman could not be reached at its address.
+Spoolman's HTTPS certificate is not trusted.
+Spoolman's answer is too long.
+Spoolman did not answer.
+Spoolman did not answer: look there whether it was deducted
+The password of the Spoolman server could not be read. Type its address again in Preferences.
+The password of the Spoolman server could not be saved: its address was left as it was.
+Spool Manager: not deducted: %1%
+Not deducted: %1%
+the filament has no density
+The server does not list this spool.
+A slot keeps its spool in every project. Bindings are used when deducting usage.

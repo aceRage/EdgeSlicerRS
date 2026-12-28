@@ -46,6 +46,7 @@ pub mod octoprint;
 pub mod queue;
 pub mod sdcp_files;
 pub mod snapmaker;
+pub mod spoolman;
 #[cfg(test)]
 mod tests;
 
@@ -640,6 +641,30 @@ impl Http {
             }
             Err(error) => Err(said(error)),
         }
+    }
+
+    /// A GET, or with a JSON body a PUT, answered within `ask`: the status
+    /// and at most `limit` bytes, or the error as it is, for a server that
+    /// is no printer and has words of its own ([`spoolman`]).
+    pub fn ask_raw(
+        &self,
+        path: &str,
+        body: Option<&Value>,
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>), ureq::Error> {
+        let agent = self.agent(Some(self.timeouts.ask));
+        let url = self.address.url(path);
+        let mut response = match body {
+            Some(body) => (self.headers(agent.put(url)))
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
+            None => self.headers(agent.get(url)).call(),
+        }?;
+        let status = response.status().as_u16();
+        let body = (response.body_mut().with_config())
+            .limit(limit as u64)
+            .read_to_vec()?;
+        Ok((status, body))
     }
 
     pub fn delete(&self, path: &str) -> Result<Answer, String> {

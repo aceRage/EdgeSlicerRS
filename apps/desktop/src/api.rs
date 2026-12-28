@@ -154,6 +154,8 @@ pub struct Session {
     hosts: Hosts,
     /// Bambu Lab printers on the LAN, through the UltraNet bridge.
     bambu: bambu_lan::Bambu,
+    /// The weights being taken off the spools of the Spool Manager.
+    spools: spoolman::Taking,
     /// What each printer's Device page has.
     /// Shared with the threads that ask the printers of "Printers".
     devices: Arc<device::Devices>,
@@ -601,6 +603,7 @@ mod print_history;
 mod print_host;
 mod printers;
 mod settings;
+mod spoolman;
 mod step;
 mod store;
 mod towers;
@@ -1421,6 +1424,7 @@ impl Session {
                 timeouts: crate::hosts::Timeouts::default(),
             },
             bambu,
+            spools: spoolman::Taking::default(),
             devices: Arc::default(),
             language: Mutex::new(language),
             offers: Mutex::default(),
@@ -1794,6 +1798,7 @@ impl Session {
             name if menu::JSON.contains(&name) => self.menu_json(name, args),
             name if export::JSON.contains(&name) => self.export_json(name, args),
             name if prefs::JSON.contains(&name) => self.prefs_json(name, args),
+            name if spoolman::JSON.contains(&name) => self.spoolman_json(name, args),
             name if reopening::JSON.contains(&name) => self.reopening_json(name),
             name if edit::ears::JSON.contains(&name) => self.ears_json(name, args),
             name if towers::JSON.contains(&name) => self.object_towers(args),
