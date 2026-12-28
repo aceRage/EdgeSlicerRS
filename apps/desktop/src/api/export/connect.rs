@@ -177,8 +177,7 @@ impl Session {
             &Way {
                 action: PrintAction::UploadedOnly,
                 connection: "bambu_connect",
-                printer: String::new(),
-                file: display.clone(),
+                ..Way::file(&path)
             },
         )?;
         ready

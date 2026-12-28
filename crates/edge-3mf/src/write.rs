@@ -39,8 +39,8 @@ use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 use crate::{
     Error, Extras, Object, Part, PartKind, Plate, Project,
     inside::InsidePreset,
+    kept::{self, Carry, DUAL_NOZZLE_CONFIRM, Entry, Kept, Left, ObjectKept, Picture},
     print_history::PRINT_HISTORY,
-    kept::{self, DUAL_NOZZLE_CONFIRM, Carry, Entry, Kept, Left, ObjectKept, Picture},
     sliced::{self, SlicedFile, SlicedPlate},
 };
 

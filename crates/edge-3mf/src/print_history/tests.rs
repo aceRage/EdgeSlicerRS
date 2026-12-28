@@ -63,7 +63,15 @@ fn what_is_not_known_is_not_written() {
 
 #[test]
 fn what_cannot_be_read_is_left_out() {
-    for text in ["", "no json", "[]", "7", "{}", r#"{"entries":4}"#, r#"{"entries":[4,{}]}"#] {
+    for text in [
+        "",
+        "no json",
+        "[]",
+        "7",
+        "{}",
+        r#"{"entries":4}"#,
+        r#"{"entries":[4,{}]}"#,
+    ] {
         assert!(PrintHistory::read(text).is_empty(), "{text}");
     }
     for time in [
@@ -112,7 +120,10 @@ fn an_export_is_no_send() {
     assert!(!history.changed_since_sent("bb"));
     history.add(at(2, PrintAction::UploadedOnly, "aa"));
     history.add(at(3, PrintAction::Exported, "bb"));
-    assert_eq!(history.last_sent().unwrap().action, PrintAction::UploadedOnly);
+    assert_eq!(
+        history.last_sent().unwrap().action,
+        PrintAction::UploadedOnly
+    );
     assert!(history.changed_since_sent("bb"));
     assert!(!history.changed_since_sent("aa"));
     // Not known, now or then.

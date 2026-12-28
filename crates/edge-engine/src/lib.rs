@@ -146,7 +146,6 @@ pub use clearances::{Clearance, Clearances};
 pub use clock::timestamp;
 pub use conflicts::Conflict;
 pub use edge_3mf::plate_gcodes;
-pub use edge_3mf::{PRINT_HISTORY, PrintAction, PrintEntry, PrintHistory};
 pub use edge_3mf::{Band, Gap, GapUse, HeightPattern, Source, SourceUnit};
 pub use edge_3mf::{
     CustomGcode, CustomItem, CustomKind, CustomMode, CutRecipe, EmbossBend, InsidePreset,
@@ -159,6 +158,7 @@ pub use edge_3mf::{
     InlineAnchor, InlineShape, InlineSource, MAX_INLINE_SHAPES, MAX_INLINE_USES, add_inline,
     inline_entry_name, inline_from_json, inline_to_json, is_inline_code,
 };
+pub use edge_3mf::{PRINT_HISTORY, PrintAction, PrintEntry, PrintHistory};
 pub use edge_gcode::{PlannedSeam, Seam};
 pub use edge_mesh::Transform;
 /// Stops a mesh boolean under way (a curved cut's preview).

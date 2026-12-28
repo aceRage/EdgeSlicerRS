@@ -521,7 +521,11 @@ fn too_hard(plate: &PlateInfo, sides: &Sides, machine: &Machine) -> Option<(Stri
 }
 
 impl Session {
-    pub(super) fn bambu_lan_json(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value, String> {
+    pub(super) fn bambu_lan_json(
+        self: &Arc<Self>,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
         match name {
             "bambu_bridge" => {
                 if args.get("retry").and_then(Value::as_bool) == Some(true) {

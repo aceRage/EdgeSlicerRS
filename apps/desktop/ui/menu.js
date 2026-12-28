@@ -179,6 +179,7 @@ const Menu = (() => {
     const answer = await written('export_sliced', { project, all, path, pictures, gcode_pictures: await gcodePictures({ project, all }), crossing });
     if (!answer) return;
     say([`Saved ${answer.path} (${(answer.bytes / 1e6).toFixed(2)} MB).`, ...answer.notes].join(' '));
+    await window.refreshSent();
   }
 
   // The pictures of the plates a sliced file holds, drawn by the 3D view
@@ -251,6 +252,7 @@ const Menu = (() => {
       if (await confirmBox(title, text, t('Open Bambu Connect page'), t('Close'))) await connectPage('https://wiki.bambulab.com/en/software/bambu-connect');
       return;
     }
+    await window.refreshSent();
     say(fmt(t('Sent "%1%" to Bambu Connect. Choose the printer and start the print there.'), answer.name));
   }
   window.sendToBambuConnect = sendToBambuConnect;

@@ -1891,6 +1891,32 @@ Remove "%1%" from this printer's devices?	GUI/PrintHostDevicesDialog.cpp:445
 # Which of them, in Device's bar and the send dialog (`_L("Printer") + ":"`).
 Printer:	GUI/PrinterWebView.cpp:158
 
+# "Print history" of a plate (plates.js, print_history.rs).
+Bambu LAN	GUI/PlatePrintHistoryDialog.cpp:50
+Bambu cloud	GUI/PlatePrintHistoryDialog.cpp:51
+Snapmaker LAN	GUI/PlatePrintHistoryDialog.cpp:52
+Snapmaker cloud	GUI/PlatePrintHistoryDialog.cpp:53
+Phone hub	GUI/PlatePrintHistoryDialog.cpp:55
+(test stub, nothing sent)	GUI/PlatePrintHistoryDialog.cpp:57
+Sent to printer	GUI/PlatePrintHistoryDialog.cpp:78
+Sent and started	GUI/PlatePrintHistoryDialog.cpp:79
+Uploaded only	GUI/PlatePrintHistoryDialog.cpp:80
+Exported to file	GUI/PlatePrintHistoryDialog.cpp:81
+Print history - %s	GUI/PlatePrintHistoryDialog.cpp:87
+Clear history	GUI/PlatePrintHistoryDialog.cpp:106
+Not printed yet	GUI/PlatePrintHistoryDialog.cpp:151
+This plate was changed after it was last sent to a printer.	GUI/PlatePrintHistoryDialog.cpp:154
+Unknown time	GUI/PlatePrintHistoryDialog.cpp:169
+%.1f g	GUI/PlatePrintHistoryDialog.cpp:203
+Estimate	GUI/PlatePrintHistoryDialog.cpp:206
+Clear the print history of this plate? The list of sends recorded for it is removed, and this is not part of undo.	GUI/PlatePrintHistoryDialog.cpp:224
+%d h %d min	GUI/PlatePrintHistoryDialog.cpp:34
+%d min	GUI/PlatePrintHistoryDialog.cpp:36
+%d s	GUI/PlatePrintHistoryDialog.cpp:37
+Plate %d	GUI/Plater.cpp:32941
+Print history	GUI/PartPlate.cpp:1260
+Print history (this plate was sent to a printer)	GUI/PartPlate.cpp:1260
+
 [own]
 # This app's own words on the static page, with no counterpart in the
 # C++: shown in English in every language.

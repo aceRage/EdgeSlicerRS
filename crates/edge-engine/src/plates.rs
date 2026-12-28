@@ -385,7 +385,10 @@ impl Model {
             let now = histories.get(&plate.key).cloned().unwrap_or_default();
             if plate.read_history() != now {
                 let text = now.text();
-                plate.set(PRINT_HISTORY, Some(text.as_str()).filter(|text| !text.is_empty()));
+                plate.set(
+                    PRINT_HISTORY,
+                    Some(text.as_str()).filter(|text| !text.is_empty()),
+                );
             }
         }
     }

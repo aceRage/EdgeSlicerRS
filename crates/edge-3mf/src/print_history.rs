@@ -121,7 +121,10 @@ impl PrintEntry {
                 out[key] = json!(text);
             }
         }
-        for (key, number) in [("plate", self.plate_number), ("est_s", self.time_estimate_s)] {
+        for (key, number) in [
+            ("plate", self.plate_number),
+            ("est_s", self.time_estimate_s),
+        ] {
             if number > 0 {
                 out[key] = json!(number);
             }
@@ -195,8 +198,9 @@ impl PrintHistory {
     /// Whether the plate is not what was last sent of it, `now` being its
     /// [`fingerprint`]. Not known is no.
     pub fn changed_since_sent(&self, now: &str) -> bool {
-        self.last_sent()
-            .is_some_and(|last| !last.input_hash.is_empty() && !now.is_empty() && last.input_hash != now)
+        self.last_sent().is_some_and(|last| {
+            !last.input_hash.is_empty() && !now.is_empty() && last.input_hash != now
+        })
     }
 
     /// As the project file has it; empty for none.
@@ -265,7 +269,11 @@ fn date_of(days: i64) -> (i64, i64, i64) {
     let of_year = of_era - (365 * year + year / 4 - year / 100);
     let shifted = (5 * of_year + 2) / 153;
     let day = of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
     (year + era * 400 + i64::from(month <= 2), month, day)
 }
 
@@ -351,7 +359,8 @@ fn of_copy(object: &Object, copy: &Transform) -> u64 {
         let placed = part.transform.then(copy);
         // The turn and the scale, row by row.
         let corner = placed.apply([0.0; 3]);
-        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| placed.apply(axis));
+        let axes =
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| placed.apply(axis));
         for row in 0..3 {
             for axis in &axes {
                 hasher.measure(axis[row] - corner[row], 1e-4);
@@ -411,12 +420,13 @@ fn kind_of(part: &Part) -> i64 {
 /// How many of a part's triangles are painted one way, and by how much is
 /// said of them (four bits a digit).
 fn painted(part: &Part, kinds: &[&str]) -> (i64, i64) {
-    let said = (extras_of(part).into_iter().flat_map(|extras| extras.iter())).filter_map(|(_, own)| {
-        kinds.iter().find_map(|kind| {
-            let (_, rest) = own.split_once(&format!(" {kind}=\""))?;
-            rest.split('"').next()
-        })
-    });
+    let said =
+        (extras_of(part).into_iter().flat_map(|extras| extras.iter())).filter_map(|(_, own)| {
+            kinds.iter().find_map(|kind| {
+                let (_, rest) = own.split_once(&format!(" {kind}=\""))?;
+                rest.split('"').next()
+            })
+        });
     (said.filter(|digits| !digits.is_empty())).fold((0, 0), |(count, bits), digits| {
         (count + 1, bits + 4 * digits.len() as i64)
     })
@@ -427,9 +437,8 @@ impl kept::PartKept {
     /// is another kind of part again.
     fn settings_in_force(&self) -> Vec<(String, String)> {
         let mut held = self.clone();
-        held.entries.retain(|entry| {
-            (entry.key()).is_none_or(|key| !key.starts_with(PRECISE_SEAM_PREFIX))
-        });
+        held.entries
+            .retain(|entry| (entry.key()).is_none_or(|key| !key.starts_with(PRECISE_SEAM_PREFIX)));
         held.settings()
     }
 }

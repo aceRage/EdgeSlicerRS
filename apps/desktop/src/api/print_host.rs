@@ -198,7 +198,11 @@ fn file_filaments(sliced: &edge_engine::Sliced) -> Vec<FileFilament> {
 }
 
 impl Session {
-    pub(super) fn print_host_json(self: &Arc<Self>, name: &str, args: &Value) -> Result<Value, String> {
+    pub(super) fn print_host_json(
+        self: &Arc<Self>,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
         match name {
             "print_host" => self.print_host(args),
             "print_host_set" => self.print_host_set(args),

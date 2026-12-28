@@ -518,9 +518,8 @@ fn a_bare_models_plate_is_known_before_it_is_made() {
     let mut model = Model::open(&reference("resources/handy_models/3DBenchy.3mf")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("block.stl");
-    let block = edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid(
-        [0.0; 3], [10.0; 3],
-    ));
+    let block =
+        edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid([0.0; 3], [10.0; 3]));
     std::fs::write(&path, edge_mesh::stl::to_binary(&block)).unwrap();
     for model in [&mut model, &mut Model::open(&path).unwrap()] {
         let key = model.plate_key(None).unwrap();
