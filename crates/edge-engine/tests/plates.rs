@@ -3,12 +3,14 @@
 //! and each followed by a slice as the reference follows it.
 
 use std::{
+    collections::BTreeMap,
     io::Read,
     path::{Path, PathBuf},
 };
 
 use edge_engine::{
-    Bed, Chosen, LAST_LAYER, LayerSequence, Model, Overrides, PlateSettings, Saving,
+    Bed, Chosen, LAST_LAYER, LayerSequence, Model, Overrides, PRINT_HISTORY, PlateSettings,
+    PrintAction, PrintEntry, PrintHistory, Saving,
 };
 
 fn reference(path: &str) -> PathBuf {
@@ -459,4 +461,72 @@ fn bed_types_another_printer_does_not_take_are_reset() {
         .map(|plate| plate.settings().bed_type)
         .collect();
     assert_eq!(beds, [Some("Textured PEI Plate".into()), None, None]);
+}
+
+/// What each plate has been through is kept by its key, which goes with
+/// the plate; it is written where the reference writes it and read back,
+/// and what a file says is written back as it was while nothing was added.
+#[test]
+fn a_plates_print_history_goes_with_the_plate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = mcbrim();
+    assert!(model.print_histories().is_empty());
+    let key = model.plate_key(Some(2)).unwrap();
+    let hash = model.plate_fingerprint(Some(&U1), Some(2));
+    assert_eq!(hash.len(), 16);
+    let mut history = PrintHistory::default();
+    history.add(PrintEntry {
+        time_utc: "2026-10-05T14:03:22Z".into(),
+        printer_name: "Workshop".into(),
+        action: PrintAction::SentAndStarted,
+        input_hash: hash.clone(),
+        ..PrintEntry::default()
+    });
+    let histories = BTreeMap::from([(key, history.clone())]);
+
+    // Moved it is the same plate; what is made of it is another.
+    model.move_plate_to_front(Some(&U1), 2).unwrap();
+    assert_eq!(model.plate_key(Some(1)), Some(key));
+    assert_eq!(model.plate_fingerprint(Some(&U1), Some(1)), hash);
+    let (copy, _) = model.duplicate_plate(Some(&U1), 1).unwrap();
+    assert_ne!(model.plate_key(Some(copy)), Some(key));
+    assert_eq!(model.plate_fingerprint(Some(&U1), Some(copy)), hash);
+
+    model.set_print_histories(histories);
+    let (again, text) = round_trip(&model, dir.path(), "history.3mf");
+    assert_eq!(text.matches(PRINT_HISTORY).count(), 1);
+    let (before, after) = text.split_once(PRINT_HISTORY).unwrap();
+    assert!(before.rfind("filament_maps") > before.rfind("<plate>"));
+    assert!(after.starts_with(r#"" value="{&quot;entries&quot;:[{&quot;action&quot;"#));
+    let read = again.print_histories();
+    assert_eq!(read.values().collect::<Vec<_>>(), [&history]);
+    assert_eq!(read.keys().next().copied(), again.plate_key(Some(1)));
+    // The same plate after a save.
+    assert_eq!(again.plate_fingerprint(Some(&U1), Some(1)), hash);
+
+    // Cleared, nothing is written of it.
+    let mut cleared = again.clone();
+    cleared.set_print_histories(BTreeMap::new());
+    let (none, text) = round_trip(&cleared, dir.path(), "cleared.3mf");
+    assert!(none.print_histories().is_empty() && !text.contains(PRINT_HISTORY));
+}
+
+/// A model without plates has a key and a fingerprint for the plate it
+/// would be given, and they are that plate's.
+#[test]
+fn a_bare_models_plate_is_known_before_it_is_made() {
+    let mut model = Model::open(&reference("resources/handy_models/3DBenchy.3mf")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("block.stl");
+    let block =
+        edge_mesh::Mesh::from_triangle_soup(edge_mesh::primitives::cuboid([0.0; 3], [10.0; 3]));
+    std::fs::write(&path, edge_mesh::stl::to_binary(&block)).unwrap();
+    for model in [&mut model, &mut Model::open(&path).unwrap()] {
+        let key = model.plate_key(None).unwrap();
+        let hash = model.plate_fingerprint(Some(&U1), None);
+        model.add_plate(Some(&U1)).unwrap();
+        assert_eq!(model.plate_key(Some(1)), Some(key));
+        assert_eq!(model.plate_fingerprint(Some(&U1), Some(1)), hash);
+        assert_eq!(model.plate_fingerprint(Some(&U1), Some(2)), "");
+    }
 }

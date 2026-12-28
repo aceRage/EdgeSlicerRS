@@ -115,6 +115,15 @@ a double click or `open target/EdgeSlicerRS.app`. The bundle finds the
 profiles in `reference/EdgeSlicer` of the source tree it was built from, so
 it works while that tree stays where it is; build it again after pulling.
 
+`tools/package.py --version <name>` packs the app with the resources it
+reads (profiles, fonts, calibration models, HMS texts), so that it runs
+anywhere: a zip with the bundle on a Mac, with the program and its folder on
+Windows. `tools/check_package.py <zip>` starts one from a new folder, slices
+with it and opens its window. `.github/workflows/nightly.yml` does both each
+night `main` has changed, after the tests on both systems, and replaces the
+files of the `nightly` pre-release. Those are not signed, and hold no
+UltraNet bridge.
+
 A first pass at the C++ application's main window, not yet the
 application: `apps/desktop/UI_PARITY.md` lists, for each of its tabs and
 for the project strip, what the C++ offers, what is here, and what is
@@ -156,7 +165,9 @@ the controls it is built from are described in `apps/desktop/ui/STYLE.md`.
   `UI_PARITY.md`). An STL, OBJ, STEP, glTF, AMF or 3MF file opens
   as a project; "Save Project" and "Save Project as..." write it as a
   3MF the C++ application opens as its own, asking first about anything
-  its file held that would not be kept (section 15).
+  its file held that would not be kept (section 15). Each plate's "Print
+  history", when, where and as what it was sent or written to a file, is
+  kept in the project, and either application reads the other's.
 - **Preview**: going there slices the plate. The print in 3D, read back
   from its G-code as the C++ application's is: every line as wide and
   as high as it is laid, by line type, filament, speed, acceleration,
@@ -249,8 +260,8 @@ layouts).
 
 It has no editing or saving of presets (a setting changed is the open
 project's) and no installer. The
-vendor profiles are found in `reference/EdgeSlicer` beside the source, or
-wherever `EDGE_PROFILES` points; the folder can be changed in the window,
+vendor profiles are those packed with the app, else found in
+`reference/EdgeSlicer` beside the source, or wherever `EDGE_PROFILES` points; the folder can be changed in the window,
 and is then kept.
 
 What the app keeps between runs is in a file of its own, `settings.json`:
@@ -1415,8 +1426,19 @@ Working:
   beside a mix. Over a raft the thinner layers lie on it. The mixed slots of a
   Bambu Studio project are read as mixes. Refused: a mix of filaments on
   nozzles of two sizes. On two nozzles of one size (the H2D) what lies at one
-  height goes nozzle by nozzle. Not done yet, and said in a note: component
-  bias and surface indentation, which neither program has a control for. The desktop app lists them under the loaded filaments,
+  height goes nozzle by nozzle. A mix's own limits are kept: how many thinner
+  layers its turns take at most ("Max sublayers", `z` in its row), and its
+  bias (`crates/edge-engine/src/mix_bias.rs`), which with
+  `mixed_filament_component_bias_enabled` moves the object's surface in where
+  one of its pair is laid, up to 0.35 mm or its nozzle's width. The bias is
+  not used with `dithering_local_z_mode` or an order for each wall, as in the
+  reference, and that is said. On purpose it goes by the filament that is
+  laid, where the reference takes it from the number of the object's layer
+  and so moves the other one's layers of paint and gradients in as well; it
+  leaves no gap where the mix meets the rest of the object; and it is not used
+  where a layer holds each filament of the mix. Not done yet, and said in a
+  note: surface indentation, which neither program has a control for. The
+  desktop app lists them under the loaded filaments,
   makes and changes them, and offers them for objects, parts and paint in the
   colour they look like (filament_mixer_model.h).
 
@@ -3847,7 +3869,10 @@ rack may hold Standard and High Flow nozzles together
 (`0.4,0.4:high_flow`, or a "Hybrid" extruder's counts), and each filament
 prints with the process and filament values of the nozzle it lands on or is
 kept to (`filament_volume_map`), where the reference goes by the
-extruder's flow whatever the place holds, on purpose. A nozzle for 2.85 mm
+extruder's flow whatever the place holds, on purpose. A nozzle of a kind the
+printer's presets have no values for (a TPU High Flow one on an H2C) may be
+in the rack and prints nothing, where the reference prints from it at
+Standard values. A nozzle for 2.85 mm
 filament (`0.4:tpu285`, the H3C's eighth place) takes that alone. Filaments set to a rack nozzle of another
 size than the extruder's print with the process for that size, on an H3C or
 P3C as on the H2C; two sizes on one plate are refused. The H3C and P3C have one extruder,
@@ -4590,7 +4615,14 @@ filament takes such a piece where it is beside it already; it is not brought
 to a layer for one, unless no colour there can lay it and its line is the
 finer: a Benchy painted all over with a gradient changes filament 441 times,
 as in the reference. A mix is taken as one there, whichever filament has the
-layer.
+layer. A piece goes whole, to its very point, so the walls beside it run
+straight on, where the reference's go round a slit or leave a hole: up to 4 mm
+wide in the middle of a ball painted in patches. Where a border crosses the
+facets of a round part, two wedges of paint lie side by side: the lines the
+reference lays at the outside stay, and behind them one filament takes both,
+so its walls step across there (1.6 mm in, on a cylinder of 16 mm). What is
+left at a line's end inside the part, no longer than some lines are wide, stays
+empty, as there.
 And paint carried through the shell leaves the part's own
 outer wall room to stand in: the reference leaves that of the colour's
 nozzle, and a part from the 0.8 mm nozzle with its top painted in a filament

@@ -22,6 +22,15 @@ Edit all nozzles together again: every nozzle takes the values of the nozzle sho
 Use the %1% values for all nozzles? The other nozzles' own values will be discarded.	GUI/Tab.cpp:1364
 The process is edited by nozzle size. Link the sizes first to edit nozzles separately.	GUI/Tab.cpp:1531
 %1% takes its speeds, accelerations, jerk and its wall, infill, top surface, support and first-layer line widths from "%2%". Layer height, walls and infill settings come from this process.	GUI/Tab.cpp:1469
+# A mix's own limits, in its dialog (mixed.js).
+Limit Local-Z	GUI/Plater.cpp:8094
+Store a per-color Local-Z cadence cap. It applies when Local-Z dithering mode is enabled in print settings.	GUI/Plater.cpp:8098
+Max sublayers	GUI/Plater.cpp:8101
+Maximum number of Local-Z sublayers this color may use before its cadence repeats.	GUI/Plater.cpp:8109
+Bias	GUI/Plater.cpp:8035
+Positive bias recesses the second filament in the pair; negative bias recesses the first filament.\n\nThe color chip shows which filament the current value affects.\n\nGrouped wall patterns and Local-Z dithering ignore it.	GUI/Plater.cpp:8031
+Enable mixed filament bias	libslic3r/PrintConfig.cpp:8783
+Show and apply the per-row mixed filament Bias control.\n\nWhen enabled, the selected filament in a mixed pair is recessed slightly so the other component becomes more visible.\n\nBias is ignored for grouped wall patterns, same-layer pointillisme, and Local Z dithering.	libslic3r/PrintConfig.cpp:8785
 # A place of a rack, in a filament's menu (filaments.js).
 Slot %d	GUI/Plater.cpp:5516
 # A printer's excluded bed area as it is typed (settings.rs), and one a
@@ -804,6 +813,13 @@ Please input valid values:\n0 <= minimum < maximum <= 100\nlength >= 10 mm	GUI/c
 Marks every 20%% would be less than 10 mm apart: use a length of at least %1% mm.	GUI/calib_dlg.cpp:1965
 A band %1% mm long makes a test %2% mm long, which does not fit on the bed. Use at most %3% mm.	GUI/calib_dlg.cpp:1980
 The two-band ironing flow test does not fit on the bed in Y. Use a printer with a deeper bed.	GUI/calib_dlg.cpp:1987
+# "Synchronize nozzle information" of a Snapmaker U1 (src/api/nozzles/sync.rs, ui/printers.js).
+Printer not connected. Please go to the home page or the device page to connect the printer.	GUI/Plater.cpp:2749
+No nozzle information detected. Please go to the printer settings to configure the nozzle.	GUI/Plater.cpp:2783
+This printer reports different nozzle diameters on its tool heads. Pick the base nozzle size for the printer preset; you can then give each head its own diameter under Printer settings -> Extruder N, and route each feature to a head under Filaments for Features.	GUI/Plater.cpp:2826
+Set Nozzle Diameter	GUI/Plater.cpp:2829
+Nozzle settings synchronized successfully	GUI/Plater.cpp:2899
+Note	GUI/Plater.cpp:2751
 # The nozzle tiles of the Printer section (ui/printers.js).
 Click to change the nozzle.	GUI/Plater.cpp:6160
 Print on nozzle	GUI/GUI_Factories.cpp:2779
@@ -1822,6 +1838,10 @@ The nozzle in each rack slot (Printer settings > Extruder: Rack nozzles in this 
 slot %s	GUI/Plater.cpp:5622
 slots %s	GUI/Plater.cpp:5622
 slot %d	GUI/Plater.cpp:5691
+Extruder settings: the nozzle size and type of every extruder and rack slot in this project.	GUI/Widgets/NozzleStrip.cpp:341
+Empty slot	GUI/Plater.cpp:6228
+empty	GUI/Plater.cpp:6190
+Sync from printer	GUI/Plater.cpp:6253
 Extruder settings	GUI/ExtruderSettingsDialog.cpp:258
 The nozzles in this project. The printer preset is not changed.	GUI/ExtruderSettingsDialog.cpp:268
 Nozzles in this project	GUI/Tab.cpp:8841
@@ -1885,6 +1905,32 @@ Edit the device	GUI/PrintHostDevicesDialog.cpp:428
 Remove "%1%" from this printer's devices?	GUI/PrintHostDevicesDialog.cpp:445
 # Which of them, in Device's bar and the send dialog (`_L("Printer") + ":"`).
 Printer:	GUI/PrinterWebView.cpp:158
+
+# "Print history" of a plate (plates.js, print_history.rs).
+Bambu LAN	GUI/PlatePrintHistoryDialog.cpp:50
+Bambu cloud	GUI/PlatePrintHistoryDialog.cpp:51
+Snapmaker LAN	GUI/PlatePrintHistoryDialog.cpp:52
+Snapmaker cloud	GUI/PlatePrintHistoryDialog.cpp:53
+Phone hub	GUI/PlatePrintHistoryDialog.cpp:55
+(test stub, nothing sent)	GUI/PlatePrintHistoryDialog.cpp:57
+Sent to printer	GUI/PlatePrintHistoryDialog.cpp:78
+Sent and started	GUI/PlatePrintHistoryDialog.cpp:79
+Uploaded only	GUI/PlatePrintHistoryDialog.cpp:80
+Exported to file	GUI/PlatePrintHistoryDialog.cpp:81
+Print history - %s	GUI/PlatePrintHistoryDialog.cpp:87
+Clear history	GUI/PlatePrintHistoryDialog.cpp:106
+Not printed yet	GUI/PlatePrintHistoryDialog.cpp:151
+This plate was changed after it was last sent to a printer.	GUI/PlatePrintHistoryDialog.cpp:154
+Unknown time	GUI/PlatePrintHistoryDialog.cpp:169
+%.1f g	GUI/PlatePrintHistoryDialog.cpp:203
+Estimate	GUI/PlatePrintHistoryDialog.cpp:206
+Clear the print history of this plate? The list of sends recorded for it is removed, and this is not part of undo.	GUI/PlatePrintHistoryDialog.cpp:224
+%d h %d min	GUI/PlatePrintHistoryDialog.cpp:34
+%d min	GUI/PlatePrintHistoryDialog.cpp:36
+%d s	GUI/PlatePrintHistoryDialog.cpp:37
+Plate %d	GUI/Plater.cpp:32941
+Print history	GUI/PartPlate.cpp:1260
+Print history (this plate was sent to a printer)	GUI/PartPlate.cpp:1260
 
 [own]
 # This app's own words on the static page, with no counterpart in the

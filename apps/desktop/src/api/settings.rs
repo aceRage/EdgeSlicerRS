@@ -198,6 +198,26 @@ fn read(book: Book, all: &Value) -> Pages {
             });
         }
     }
+    // On none of the reference's pages, though its tooltip is written for one:
+    // here it comes after the other settings of mixes, and is in the dialog of
+    // a mix too (`mixed.rs`).
+    if book == Book::Process {
+        let groups = (json["pages"].as_array_mut().into_iter().flatten())
+            .flat_map(|page| page["groups"].as_array_mut().into_iter().flatten());
+        for lines in groups.filter_map(|group| group["lines"].as_array_mut()) {
+            let of_mixes = |line: &Value| line["keys"][0] == "dithering_local_z_infill";
+            if let Some(at) = lines.iter().position(of_mixes) {
+                lines.insert(at + 1, json!({ "keys": [super::mixed::BIAS] }));
+            }
+        }
+        json["options"][super::mixed::BIAS] = json!({
+            "label": "Enable mixed filament bias",
+            "type": "bool",
+            "tooltip": "Show and apply the per-row mixed filament Bias control.\n\nWhen enabled, the selected filament in a mixed pair is recessed slightly so the other component becomes more visible.\n\nBias is ignored for grouped wall patterns, same-layer pointillisme, and Local Z dithering.",
+            "mode": "advanced",
+            "default": "0",
+        });
+    }
     let options = json["options"]
         .as_object()
         .expect("options")
