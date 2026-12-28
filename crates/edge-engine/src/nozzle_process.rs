@@ -35,12 +35,11 @@
 //!
 //! A filament takes the process of the nozzle `filament_map` puts it on, as
 //! in the reference with a map set by hand since aceRage/EdgeSlicer#1167.
-//! On an automatic map, with no more filaments than nozzles, the reference
-//! still takes the nozzle of the filament's own number (PrintConfig.cpp
-//! `physical_extruder_for_filament`), as the map is settled after the walls
-//! are laid.
+//! An automatic map the reference makes before the walls are laid, from the
+//! model (FilamentMapDecision.cpp `decide_filament_map`, #1684), by layer and
+//! by object.
 //!
-//! Not so here: on an automatic map without a rack the plate is sliced twice,
+//! Here, on an automatic map without a rack, the plate is sliced twice for it:
 //! first with the plate's process for every nozzle ([`unsettle`]), which
 //! shares the filaments out, and then with each filament on its nozzle as
 //! if by hand (`crate::slice`), so that no nozzle prints with the other's

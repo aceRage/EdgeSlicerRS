@@ -1319,6 +1319,7 @@ pub fn slice(mut job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
     };
     let (is_project, trial, bake) = (job.is_project, job.trial, job.bake.take());
     let reads = job.settings.reads().cloned();
+    job.sharing = true;
     let shared = slice_once(job, watch)?;
     let map = match &shared.plate_facts.nozzles {
         Some(map) => map.extruders.clone(),
@@ -1358,6 +1359,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
         tools: put_on_tools,
         high_flow,
         trial,
+        sharing,
         again: _,
         bake,
     } = job;
@@ -7546,7 +7548,9 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             return Err(edge_tower::CLEARANCE_ERROR.into());
         }
     }
-    let by_plate_map = crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
+    // Not where the map is what this slice is for.
+    let by_plate_map =
+        !sharing && crate::sequential::by_object(&settings) && (sequence.is_some() || !tower_on);
     crate::rack::hotends_followed(&settings, &tools)?;
     // Of two such nozzles, the filaments that lay something where one does
     // not reach, kept off it (`crate::reach`), and the supports there left
@@ -8255,7 +8259,7 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
                     .map(|tool| (tools[*tool] - 1) as u32)
                     .collect()
             };
-            let tower = if tower_on && !by_plate_map {
+            let tower = if tower_on && !by_plate_map && sequence.is_none() {
                 let ground = ground_with(purge_factor);
                 edge_tower::estimated_size(&settings, &tower_settings, &ground)?
                     .map(|size| size.bounds((tower_settings.x, tower_settings.y)))
@@ -8286,9 +8290,11 @@ fn slice_once(job: Job, watch: &dyn Watcher) -> Result<Sliced, Failure> {
             // Where a rack's hotends count as extruders one object after
             // another is grouped in the plate's own mode, over the layers of
             // each object in the order they print, an object with copies
-            // once (ToolOrdering.cpp `group_print_by_object_hotends`).
-            let each_object =
-                (by_plate_map && settings.hotends_as_extruders()?).then_some(sequence.as_ref());
+            // once (ToolOrdering.cpp `group_print_by_object_hotends`). So is
+            // a map that is made before the nozzles' own walls are laid
+            // (FilamentMapDecision.cpp `plan_filament_use`).
+            let each_object = (sharing || by_plate_map && settings.hotends_as_extruders()?)
+                .then_some(sequence.as_ref());
             let lists = match each_object.flatten() {
                 Some(sequence) => {
                     let lists = lists_by_object(sequence);
