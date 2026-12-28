@@ -1,6 +1,6 @@
 //! "Print history": when, where and as what each plate of a project was
 //! sent or written to a file (PlatePrintHistoryDialog.cpp,
-//! PlateHistoryRecorder.cpp; the file's side is
+//! PlatePrintHistoryRecorder.cpp; the file's side is
 //! `edge_engine::PrintHistory`).
 //!
 //! A plate's history goes with the plate, by its key
@@ -411,7 +411,7 @@ fn shown(entry: &PrintEntry) -> Value {
 }
 
 /// The reference's word for the way to a print host: a U1's own, else by
-/// the host's name (PlateHistoryRecorder.cpp `connection_key_for_host`).
+/// the host's name (PlatePrintHistoryRecorder.cpp `connection_key_for_host`).
 pub(super) fn way_to(host_type: &str, printer_model: &str) -> &'static str {
     match host_type {
         "octoprint" if snapmaker::is_u1(printer_model) => "snapmaker_lan",

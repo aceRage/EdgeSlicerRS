@@ -195,13 +195,21 @@ fn a_list_goes_with_its_plate_through_undo_and_files() {
     slice(&other, 1);
     let sliced = dir.path().join("sliced.gcode.3mf");
     ask(&other, "export_sliced", json!({ "path": sliced }));
-    let holds = |path: &Path| {
+    let text_of = |path: &Path| {
         let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
         let mut entry = archive.by_name("Metadata/model_settings.config").unwrap();
         let mut text = String::new();
         std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
-        text.matches(edge_engine::PRINT_HISTORY).count()
+        text
     };
+    let holds = |path: &Path| text_of(path).matches(edge_engine::PRINT_HISTORY).count();
+    // Its keys in the order the reference writes them, here too.
+    let start = concat!(
+        r#"<metadata key="edgeslicer_print_history" value="{&quot;entries&quot;:[{"#,
+        r#"&quot;action&quot;:&quot;exported&quot;,&quot;conn&quot;:&quot;file&quot;,"#,
+        r#"&quot;est_s&quot;:"#
+    );
+    assert!(text_of(&saved).contains(start), "{}", text_of(&saved));
     assert_eq!((holds(&saved), holds(&sliced)), (1, 0));
 
     // Cleared, it is so in the file once it is saved, and undo is no way

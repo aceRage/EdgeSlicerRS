@@ -4,7 +4,7 @@
 //! one `edgeslicer_print_history` metadata of the plate, JSON as the
 //! reference writes it, so that either application reads the other's.
 
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use edge_mesh::Transform;
 use serde_json::{Value, json};
@@ -101,12 +101,14 @@ impl PrintEntry {
         )
     }
 
-    fn json(&self) -> Value {
-        let mut out = json!({
-            "t": self.time_utc,
-            "off": self.utc_offset_min,
-            "action": self.action.key(),
-        });
+    /// By key, as the reference's are written: a [`Value`] keeps its own
+    /// order where an application asks serde_json to.
+    fn json(&self) -> BTreeMap<&'static str, Value> {
+        let mut out = BTreeMap::from([
+            ("t", json!(self.time_utc)),
+            ("off", json!(self.utc_offset_min)),
+            ("action", json!(self.action.key())),
+        ]);
         for (key, text) in [
             ("id", &self.uid),
             ("printer", &self.printer_name),
@@ -118,7 +120,7 @@ impl PrintEntry {
             ("hash", &self.input_hash),
         ] {
             if !text.is_empty() {
-                out[key] = json!(text);
+                out.insert(key, json!(text));
             }
         }
         for (key, number) in [
@@ -126,11 +128,11 @@ impl PrintEntry {
             ("est_s", self.time_estimate_s),
         ] {
             if number > 0 {
-                out[key] = json!(number);
+                out.insert(key, json!(number));
             }
         }
         if self.filament_g > 0.0 {
-            out["fil_g"] = json!(self.filament_g);
+            out.insert("fil_g", json!(self.filament_g));
         }
         out
     }
@@ -208,8 +210,9 @@ impl PrintHistory {
         if self.is_empty() {
             return String::new();
         }
-        let entries: Vec<Value> = self.entries.iter().map(PrintEntry::json).collect();
-        json!({ "v": 1, "entries": entries }).to_string()
+        let entries: Vec<_> = self.entries.iter().map(PrintEntry::json).collect();
+        let entries = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
+        format!(r#"{{"entries":{entries},"v":1}}"#)
     }
 
     /// What can be read of a file's: nothing, or some, of what is no
