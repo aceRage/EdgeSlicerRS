@@ -974,6 +974,27 @@ mod tests {
             .collect()
     }
 
+    /// The extra sparse infill of short layers is not laid yet: a note says
+    /// so where consistent layer time is on, and nothing where it is off.
+    #[test]
+    fn the_infill_of_short_layers_is_noted_with_the_mode_on() {
+        let said = |on: &str| {
+            let settings = Settings::from_json(&format!(
+                r#"{{"consistent_layer_time": "{on}",
+                    "consistent_layer_time_infill_lines_max": "3",
+                    "consistent_layer_time_infill_density_max": "30%"}}"#
+            ))
+            .unwrap();
+            let notes = notes(&settings, 1);
+            ["lines_max", "density_max"].map(|key| {
+                let key = format!("consistent_layer_time_infill_{key}");
+                notes.iter().filter(|note| note.contains(&key)).count()
+            })
+        };
+        assert_eq!(said("1"), [1, 1]);
+        assert_eq!(said("0"), [0, 0]);
+    }
+
     #[test]
     fn no_setting_is_left_out_in_silence() {
         let named = named_by_a_stage();

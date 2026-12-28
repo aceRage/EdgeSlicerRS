@@ -1340,6 +1340,8 @@ pub(super) fn toggles(settled: &Settings, filaments: usize, global: bool) -> Tog
                 "consistent_layer_time_start_layer",
                 "consistent_layer_time_max_speedup",
                 "consistent_layer_time_max_slowdown",
+                "consistent_layer_time_infill_lines_max",
+                "consistent_layer_time_infill_density_max",
                 "consistent_layer_time_wait",
                 "consistent_layer_time_wait_retract",
                 "consistent_layer_time_dip",

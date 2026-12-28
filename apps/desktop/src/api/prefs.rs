@@ -125,11 +125,11 @@ const VIEW_CHOICES: [(&str, &str, &str); 17] = [
     ("pressure_advance", "Pressure Advance", ""),
 ];
 
-/// "General": the reference's General Settings, Presets, Project, Dark
-/// Mode and Develop mode, as far as they are built.
+/// "General": the reference's General, Presets, Project, Appearance
+/// and Develop mode, as far as they are built.
 pub static GENERAL: [(&str, &[Pref]); 6] = [
     (
-        "General Settings",
+        "General",
         &[
             Pref {
                 key: "use_inches",
@@ -351,7 +351,7 @@ pub static GENERAL: [(&str, &[Pref]); 6] = [
         ],
     ),
     (
-        "Dark Mode",
+        "Appearance",
         &[
             Pref {
                 key: "dark_color_mode",

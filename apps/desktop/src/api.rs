@@ -3196,7 +3196,7 @@ mod tests {
         );
         assert_eq!(answer["language"], "de_DE");
         assert_eq!(answer["catalog"], "de");
-        assert_eq!(answer["table"]["messages"]["Advance"], "Erweitert");
+        assert_eq!(answer["table"]["messages"]["Advanced"], "Erweitert");
         let names: Vec<&str> = answer["languages"]
             .as_array()
             .unwrap()
@@ -3227,7 +3227,7 @@ mod tests {
         // English is a language like the others: its table is the en
         // catalog's.
         let answer = ask(&session, "language_set", json!({ "language": "en_GB" }));
-        assert_eq!(answer["table"]["messages"]["Advance"], "Advanced");
+        assert_eq!(answer["table"]["messages"]["Lay on face"], "Lay on Face");
         let kept = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
         assert!(kept.contains("\"language\": \"en_GB\""), "{kept}");
     }
@@ -3247,7 +3247,7 @@ mod tests {
         let german = i18n::with(i18n::catalog(i18n::find("de").unwrap()), || {
             i18n::tr("Plate bed types reset")
         });
-        assert_eq!(german, "Plate bed types reset", "not in the catalogs yet");
+        assert_eq!(german, "Druckbetttypen der Druckplatten zurückgesetzt");
         let said = session
             .call(
                 "process_set",
