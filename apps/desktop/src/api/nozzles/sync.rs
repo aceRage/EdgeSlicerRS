@@ -92,7 +92,7 @@ pub(in crate::api) fn swap_synced(state: &mut State, at: usize, step: Synced) ->
 }
 
 /// The kind of a nozzle by the letter the printer gives it.
-fn kind(nozzle: &Nozzle) -> Option<&'static str> {
+pub(in crate::api) fn kind(nozzle: &Nozzle) -> Option<&'static str> {
     match nozzle.flow {
         'S' => Some(STANDARD),
         'H' | 'E' => Some(HIGH_FLOW),

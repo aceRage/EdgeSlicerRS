@@ -818,7 +818,10 @@ impl Model {
                 if gone <= entries.len() {
                     entries.remove(gone - 1);
                     let joined = entries.join(" ");
-                    plate.kept = Some(Arc::new(kept.with("filament_maps", Some(&joined))));
+                    let mapped = kept.with("filament_maps", Some(&joined));
+                    let kept = crate::model::arrangement::confirmed_without_slots(&mapped)
+                        .unwrap_or(mapped);
+                    plate.kept = Some(Arc::new(kept));
                 }
             }
             if let Some(info) = &mut plate.custom_gcode {

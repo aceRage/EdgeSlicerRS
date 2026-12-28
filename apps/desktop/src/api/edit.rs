@@ -2231,6 +2231,13 @@ impl Session {
                 name: "Move Object".into(),
                 ..Outcome::default()
             }
+        } else if op == super::arrangement::EDIT {
+            let changed = self.arrange_plate(&mut model, args)?;
+            Outcome {
+                name: super::arrangement::TITLE.into(),
+                unchanged: !changed,
+                ..Outcome::default()
+            }
         } else if op == super::plate_towers::TURN {
             let turned = self.turn_plate_towers(&mut model, args)?;
             Outcome {

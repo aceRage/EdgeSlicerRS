@@ -222,7 +222,10 @@ impl Model {
         // and is the project's from here on.
         for plate in &mut self.plates {
             let Some(kept) = &plate.kept else { continue };
-            if choice != NozzleChoice::Sides || kept.value(MODE) != Some("Manual") {
+            if choice != NozzleChoice::Sides
+                || kept.value(MODE) != Some("Manual")
+                || plate.confirmation().is_some()
+            {
                 continue;
             }
             if !by_hand(&settings)
@@ -246,6 +249,12 @@ impl Model {
         on[filament - 1] = if own && nozzle == filament { 0 } else { nozzle };
         put(&mut settings, choice, &on);
         self.set_underlying(settings);
+        // One arranged in its own window keeps its arrangement, this
+        // filament's side in it.
+        if choice == NozzleChoice::Sides {
+            let none_left = on.iter().all(|side| *side == 0);
+            self.arrange_again(filament, nozzle, none_left);
+        }
         Ok(())
     }
 
@@ -304,17 +313,19 @@ impl Model {
     }
 
     /// Takes every filament off the nozzle it was put on, for a printer
-    /// that has others (NozzleProcess.cpp `reset_filament_routing`).
-    /// Whether any was on one.
+    /// that has others (NozzleProcess.cpp `reset_filament_routing`), and
+    /// makes every plate's grouping automatically again (PartPlate.cpp
+    /// `reset_filament_routing`). Whether any was on one.
     pub fn clear_filament_nozzles(&mut self) -> bool {
+        let arranged = self.clear_arrangements();
         let Some(held) = self.underlying() else {
-            return false;
+            return arranged;
         };
         let set = |key| numbers(held, key).iter().any(|nozzle| *nozzle > 0);
         let kept = kind_pins(held, self.filament_count());
         let pinned = crate::rack::any_pins(held) || kept.iter().any(Option::is_some);
         if !set(TOOLS) && !set(PINS) && !by_hand(held) && !pinned {
-            return false;
+            return arranged;
         }
         let mut settings = (**held).clone();
         settings.insert(TOOLS, list(&[]));

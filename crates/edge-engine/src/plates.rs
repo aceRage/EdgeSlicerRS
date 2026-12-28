@@ -130,7 +130,7 @@ impl ModelPlate {
             .unwrap_or_default()
     }
 
-    fn set(&mut self, key: &str, value: Option<&str>) {
+    pub(super) fn set(&mut self, key: &str, value: Option<&str>) {
         let kept = self.kept_mut();
         *kept = kept.with(key, value);
     }
@@ -154,7 +154,7 @@ fn an_order(order: &[u32]) -> bool {
 }
 
 impl Model {
-    fn plate_at(&self, plate: u32) -> Result<usize, Failure> {
+    pub(super) fn plate_at(&self, plate: u32) -> Result<usize, Failure> {
         self.plate_index(plate)
             .ok_or_else(|| refused(format!("there is no plate {plate}")))
     }
