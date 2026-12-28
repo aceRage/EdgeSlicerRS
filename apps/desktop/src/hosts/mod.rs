@@ -355,6 +355,12 @@ pub trait Host: Send + Sync {
     fn toolheads(&self) -> Option<Result<Vec<Toolhead>, String>> {
         None
     }
+    /// The nozzle of each toolhead, when this host says: its size in mm (0
+    /// where that is not given or cannot be read) and its flow (`standard`,
+    /// `high_flow`, or empty).
+    fn nozzles(&self) -> Option<Result<Vec<(f64, String)>, String>> {
+        None
+    }
     /// What the printer is doing, when this host says. Asks only; never
     /// tells the printer anything.
     fn status(&self) -> Option<Result<Status, String>> {

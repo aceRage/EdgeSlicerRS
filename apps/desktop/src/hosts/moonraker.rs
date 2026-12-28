@@ -94,6 +94,46 @@ pub fn toolheads_of(status: &Value) -> Vec<Toolhead> {
         .collect()
 }
 
+/// The nozzle of each of `count` toolheads in a query's `status` object:
+/// its size, 0 where it is not given, and its flow.
+pub fn nozzles_of(status: &Value, count: usize) -> Vec<(f64, String)> {
+    (0..count)
+        .map(|i| {
+            let head = &status[extruder_key(i)];
+            let flow = head["nozzle_volume_type"].as_str().unwrap_or_default();
+            (size_of(&head["nozzle_diameter"]), flow.to_owned())
+        })
+        .collect()
+}
+
+/// A nozzle's size as a number or as text, "0.4" or "0.4 mm"; 0 for what is
+/// none from 0 to 2 mm (NozzleSync.cpp `parse_reported_diameter`).
+fn size_of(value: &Value) -> f64 {
+    let text = value.as_str().unwrap_or_default().trim().to_lowercase();
+    let text = text.strip_suffix("mm").unwrap_or(&text).trim_end();
+    number(value)
+        .or_else(|| text.parse().ok())
+        .filter(|size| *size > 0.0 && *size <= 2.0)
+        .unwrap_or(0.0)
+}
+
+/// The nozzles in the answer to `machine/system_info`
+/// (`system_info.product_info.nozzle_diameter`: one, or a list by
+/// toolhead). The reference leaves out what it cannot read there, so the
+/// sizes after it move up a toolhead (NozzleSync.cpp
+/// `parse_reported_nozzles`); here each keeps its place.
+pub fn product_nozzles(result: &Value) -> Vec<(f64, String)> {
+    let system = result.get("system_info").unwrap_or(result);
+    match &system["product_info"]["nozzle_diameter"] {
+        Value::Null => Vec::new(),
+        Value::Array(sizes) => sizes
+            .iter()
+            .map(|one| (size_of(one), String::new()))
+            .collect(),
+        one => vec![(size_of(one), String::new())],
+    }
+}
+
 /// The file the printer is on: `print_stats.filename`, else what follows
 /// `gcodes/` in `virtual_sdcard.file_path` (MoonrakerProgress.cpp
 /// `metadata_filename`).
@@ -410,6 +450,36 @@ mod tests {
         );
         assert_eq!(heads[0].sub_type, "Matte");
         assert!(toolheads_of(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn nozzles_keep_their_toolheads() {
+        let status = json!({
+            "extruder": { "nozzle_diameter": 0.4, "nozzle_volume_type": "high_flow" },
+            "extruder2": { "nozzle_diameter": "0.6 mm" },
+            "extruder3": { "nozzle_diameter": 9.0 },
+        });
+        let none = String::new;
+        assert_eq!(
+            nozzles_of(&status, 4),
+            [
+                (0.4, "high_flow".to_owned()),
+                (0.0, none()),
+                (0.6, none()),
+                (0.0, none())
+            ]
+        );
+        let product = |sizes: Value| {
+            let info = json!({ "system_info": { "product_info": { "nozzle_diameter": sizes } } });
+            let sizes = product_nozzles(&info);
+            sizes.into_iter().map(|(size, _)| size).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            product(json!(["0.4", "?", 0.6, "0.8mm"])),
+            [0.4, 0.0, 0.6, 0.8]
+        );
+        assert_eq!(product(json!(0.6)), [0.6]);
+        assert!(product(Value::Null).is_empty());
     }
 
     #[test]
