@@ -716,6 +716,69 @@ fn an_excluded_bed_area_that_crosses_itself_is_not_taken() {
     assert_eq!(now["set"]["bed_exclude_area"], strip);
 }
 
+/// Nor one a project comes with: it is let go of, and the person told.
+#[test]
+fn a_projects_excluded_bed_area_that_crosses_itself_is_removed_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Arc::new(Session::new(None));
+    let id = on_presets(&session);
+    let good = dir.path().join("good.3mf");
+    let strip = json!({ "project": id, "kind": "printer", "key": "bed_exclude_area",
+        "value": "0x0,6x0,6x100,0x100" });
+    ask(&session, "settings_set", strip);
+    let save = json!({ "project": id, "path": good, "accept": true });
+    ask(&session, "project_save", save);
+    // The same file with two corners changed about.
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&good).unwrap()).unwrap();
+    let crossed = dir.path().join("crossed.3mf");
+    let mut out = zip::ZipWriter::new(std::fs::File::create(&crossed).unwrap());
+    let mut changed = 0;
+    for at in 0..archive.len() {
+        let mut entry = archive.by_index(at).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        if name.ends_with("project_settings.config") {
+            let mut own: Value = serde_json::from_slice(&bytes).unwrap();
+            own["bed_exclude_area"] = json!(["0x0", "6x0", "1x100", "6x100"]);
+            bytes = serde_json::to_vec(&own).unwrap();
+            changed += 1;
+        }
+        let plain = zip::write::SimpleFileOptions::default();
+        out.start_file(name, plain).unwrap();
+        std::io::Write::write_all(&mut out, &bytes).unwrap();
+    }
+    out.finish().unwrap();
+    assert_eq!(changed, 1);
+
+    let open = |path: &Path| {
+        let copy = path.with_extension("copy.3mf");
+        std::fs::copy(path, &copy).unwrap();
+        ask(&session, "project_open", json!({ "path": copy }))
+    };
+    let area = |opened: &Value| {
+        let asked = json!({ "project": opened["id"], "kind": "printer" });
+        let page = ask(&session, "settings", asked);
+        let set = page["set"]["bed_exclude_area"].clone();
+        if set.is_null() {
+            page["values"]["bed_exclude_area"].clone()
+        } else {
+            set
+        }
+    };
+    let opened = open(&good);
+    assert_eq!(opened["notice"], Value::Null);
+    assert_eq!(area(&opened), "0x0,6x0,6x100,0x100");
+    let opened = open(&crossed);
+    let said = opened["notice"]["text"].as_str().unwrap();
+    assert!(
+        said.starts_with("The excluded bed area is invalid."),
+        "{said}"
+    );
+    assert!(said.contains("The invalid area has been removed"), "{said}");
+    assert_eq!(area(&opened), "0x0");
+}
+
 /// The lines that lay plastic or travel.
 fn moves(gcode: &str) -> Vec<String> {
     (gcode.lines())

@@ -1,0 +1,213 @@
+# Nightly builds of the desktop app, for Windows (x64) and macOS (Apple silicon).
+#
+# Once a day, if main has moved since the last nightly, the tests run on both systems and the app is
+# packed with its resources (tools/package.py), started and made to slice (tools/check_package.py).
+# Only when all of that passes do the packages replace those of ONE pre-release, tag `nightly`. No
+# other release or tag is touched.
+#
+# It publishes only from main: the scheduled run, or a manual one with "publish" ticked. Any other
+# run, and a pull request that changes the packaging, builds and checks the same and keeps the
+# packages as the run's artifacts. Nothing is signed, and no secret is used.
+name: Nightly
+
+on:
+  schedule:
+    - cron: '23 8 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to the nightly pre-release (from main only)'
+        type: boolean
+        default: false
+      force:
+        description: 'Build even if main has not changed since the last nightly'
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - tools/package.py
+      - tools/check_package.py
+      - tools/make_app.sh
+
+permissions:
+  contents: read
+
+# One at a time for each branch; a second one waits, so that no publishing is cut off half way. A
+# pull request's older run is of no more use.
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      about: ${{ steps.plan.outputs.about }}
+      sha: ${{ steps.plan.outputs.sha }}
+      reference: ${{ steps.plan.outputs.reference }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Decide
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PUBLISH: ${{ inputs.publish || false }}
+          FORCE: ${{ inputs.force || false }}
+          # Of a pull request its own last commit, not the merge made to test it.
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          here=false
+          [ "$GITHUB_REPOSITORY" = aceRage/EdgeSlicerRS ] && here=true
+          publish=false
+          if $here && [ "$GITHUB_REF" = refs/heads/main ]; then
+            if [ "$EVENT" = schedule ] || [ "$PUBLISH" = true ]; then publish=true; fi
+          fi
+          build=true
+          if [ "$EVENT" = schedule ] && ! $here; then build=false; fi
+          last=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null \
+            | sed -n 's/.*<!-- nightly-commit: \([0-9a-f]\{40\}\) -->.*/\1/p' | head -1 || true)
+          if [ "$EVENT" != pull_request ] && [ "$last" = "$SHA" ] && [ "$FORCE" != true ]; then
+            build=false
+            echo "::notice::main has not changed since the last nightly"
+          fi
+          {
+            echo "build=$build"
+            echo "publish=$publish"
+            echo "version=0.0.0-nightly.$(date -u +%Y%m%d)-${SHA:0:8}"
+            echo "about=nightly of $(date -u +%Y-%m-%d), ${SHA:0:8}"
+            echo "sha=$SHA"
+            echo "reference=$(git ls-tree HEAD reference/EdgeSlicer | awk '{print $3}')"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2025, macos-15]
+        part: [engine, app]
+    name: Test the ${{ matrix.part }} (${{ matrix.system }})
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 150
+    env:
+      # No test may need the system's store of secrets.
+      EDGE_SECRETS: file
+    steps:
+      - &unchanged
+        name: Files as they are in the repository
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+      - &reference
+        name: The reference's source and resources
+        env:
+          COMMIT: ${{ needs.plan.outputs.reference }}
+        run: |
+          set -euo pipefail
+          cd reference/EdgeSlicer
+          git init -q .
+          git remote add origin https://github.com/aceRage/EdgeSlicer.git
+          git sparse-checkout set resources src tests localization
+          git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
+          git checkout -q FETCH_HEAD
+          ls resources | wc -l
+      - name: Test
+        working-directory: ${{ matrix.part == 'app' && 'apps/desktop' || '.' }}
+        run: cargo test --locked --no-fail-fast ${{ matrix.part == 'engine' && '--workspace' || '' }}
+
+  package:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2025, macos-15]
+    name: Package (${{ matrix.system }})
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 90
+    steps:
+      - *unchanged
+      - uses: actions/checkout@v7
+      - *reference
+      - name: Build and pack
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ABOUT: ${{ needs.plan.outputs.about }}
+        run: python3 tools/package.py --version "$VERSION" --build "$ABOUT" --out dist
+      - name: Start it and slice
+        run: python3 tools/check_package.py dist/EdgeSlicerRS_*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.system }}
+          path: dist/*.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, test, package]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Replace the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          REFERENCE: ${{ needs.plan.outputs.reference }}
+        run: |
+          set -euo pipefail
+          [ "$(ls dist/*.zip | wc -l)" = 2 ] || { echo "::error::two packages were expected"; exit 1; }
+          (cd dist && sha256sum -- *.zip > SHA256SUMS && cat SHA256SUMS)
+          cat > body.md <<EOF
+          The newest build of EdgeSlicerRS, the Rust rewrite of EdgeSlicer. It is made by itself from \`main\` and replaced each night there is something new.
+
+          **Untested on printers.** Look through the G-code before you print it, and watch the first layers.
+
+          - **Windows 10/11 (x64):** unpack the whole folder and start \`EdgeSlicerRS.exe\`. It is not signed: SmartScreen warns, and "More info" then "Run anyway" starts it.
+          - **macOS (Apple silicon):** unpack, move the app to Applications and open it. It is not signed by Apple: after the first try, allow it in System Settings, Privacy & Security, "Open Anyway".
+
+          Sending to Bambu Lab printers needs the UltraNet bridge, which is not in these builds.
+
+          Source: [\`${SHA:0:8}\`](https://github.com/$GH_REPO/tree/$SHA), with the resources of [EdgeSlicer \`${REFERENCE:0:8}\`](https://github.com/aceRage/EdgeSlicer/tree/$REFERENCE). Licence: AGPL-3.0.
+
+          <!-- nightly-commit: $SHA -->
+          EOF
+          title="Nightly ${VERSION#0.0.0-nightly.}"
+          if ! gh release view nightly >/dev/null 2>&1; then
+            gh release create nightly --target "$SHA" --prerelease --latest=false --title "$title" --notes-file body.md
+          fi
+          # The new files first, then the last nightly's away: there is always a whole set.
+          gh release upload nightly --clobber dist/*
+          gh release view nightly --json assets --jq '.assets[].name' | while IFS= read -r name; do
+            [ -e "dist/$name" ] || gh release delete-asset nightly "$name" --yes
+          done
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$SHA" -F force=true >/dev/null
+          # The text last: it names the commit the next run compares with.
+          gh release edit nightly --prerelease --latest=false --title "$title" --notes-file body.md

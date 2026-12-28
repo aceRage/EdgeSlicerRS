@@ -289,6 +289,20 @@ impl Model {
         Ok(())
     }
 
+    /// After the printer got `nozzles` of them: takes every filament off
+    /// the nozzle it was put on where one was on a nozzle that is gone, or
+    /// where there is one left (Plater.cpp `fit_filament_maps`,
+    /// PartPlate.cpp `on_extruder_count_changed`). Whether any was.
+    pub fn fit_filament_nozzles(&mut self, nozzles: usize) -> bool {
+        let gone = self.underlying().is_some_and(|held| {
+            let on = |key| numbers(held, key).into_iter().max().unwrap_or(0);
+            let map = if by_hand(held) { on(MAP) } else { 0 };
+            let highest = on(TOOLS).max(on(PINS)).max(map);
+            highest > nozzles || nozzles < 2 && highest > 0
+        });
+        gone && self.clear_filament_nozzles()
+    }
+
     /// Takes every filament off the nozzle it was put on, for a printer
     /// that has others (NozzleProcess.cpp `reset_filament_routing`).
     /// Whether any was on one.
@@ -358,6 +372,23 @@ mod tests {
         // More filaments than tools: its own is said.
         let held = put_on(&mut model(5), 3, 3, choice);
         assert_eq!(held.texts(TOOLS).unwrap(), ["0", "0", "3", "0", "0"]);
+    }
+
+    #[test]
+    fn a_filament_leaves_a_nozzle_that_is_gone_and_only_then() {
+        let choice = NozzleChoice::Tools(4);
+        let mut three = model(3);
+        assert!(!three.fit_filament_nozzles(1), "none was put on one");
+        put_on(&mut three, 1, 3, choice);
+        assert!(!three.fit_filament_nozzles(5));
+        assert!(!three.fit_filament_nozzles(3));
+        assert_eq!(on(three.underlying().unwrap(), choice, 3), [3, 0, 0]);
+        assert!(three.fit_filament_nozzles(2));
+        assert_eq!(on(three.underlying().unwrap(), choice, 3), [0, 0, 0]);
+        // Of two, on the first: nothing to choose once it is the only one.
+        put_on(&mut three, 2, 1, choice);
+        assert!(!three.fit_filament_nozzles(2));
+        assert!(three.fit_filament_nozzles(1));
     }
 
     #[test]

@@ -1360,6 +1360,7 @@ async function exportGcode() {
     if (!written) return;
     exported.textContent = [`Saved ${written.path} (${number(written.bytes / 1e6, 2)} MB).`, ...written.notes].join(' ');
     exported.className = 'quiet';
+    await refreshSent();
   } catch (error) {
     exported.textContent = error.message;
     exported.className = 'error';
@@ -1374,6 +1375,15 @@ async function refreshProject() {
   showButtons();
   showPlates();
 }
+
+// After a plate was sent or written to a file: its history is longer and
+// the project has something to save.
+async function refreshSent() {
+  await refreshStrip();
+  await refreshProject();
+  window.EdgeGL.plateTools.refresh();
+}
+window.refreshSent = refreshSent;
 
 let settledNote = null;
 
@@ -2566,6 +2576,11 @@ stage3d.init({
   filamentColour: (summary, filament) => filamentColour(summary, filament),
 });
 
+// What is set over the printer that its nozzles go by.
+const nozzlesOver = (choices) => Object.entries(choices.printer_over || {}).filter(([name]) => /^(extruders_count|single_extruder_multi_material|nozzle_diameter)(#|$)/.test(name));
+// What the sidebar lists of a project: it is shown anew when this changes.
+const sidebarOf = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments, shown.choices.machine, shown.choices.nozzle_processes, shown.choices.nozzle_set, nozzlesOver(shown.choices)]) : '');
+
 // The tools that change what stands on the plates (scene-edit.js) and
 // the object list (objects.js). An edit answers with the project as it
 // then is, which `editApplied` puts on the rest of the page.
@@ -2589,8 +2604,7 @@ function editApplied(project) {
   $('empty').textContent = emptyText(project, state.tab === 'preview');
   // More or fewer filaments, or a project that is no longer empty: the
   // sidebar lists them.
-  const listed = (shown) => (shown ? JSON.stringify([shown.empty, shown.filament_count, shown.used, shown.colours, shown.placed, shown.choices.filaments, shown.choices.machine, shown.choices.nozzle_processes, shown.choices.nozzle_set]) : '');
-  if (listed(before) !== listed(project)) {
+  if (sidebarOf(before) !== sidebarOf(project)) {
     attempt(showSidebar);
     // The object list's lists of filaments, drawn before the project came.
     if (window.EdgeGL.objects) window.EdgeGL.objects.render();
