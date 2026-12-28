@@ -19,6 +19,16 @@ fn profiles() -> PathBuf {
 
 /// Two blocks side by side in filaments 1 and 2, or both in 2, on `printer`.
 fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, Vec<u8>) {
+    sliced_to(1.0, printer, [Some(first), Some(2)], settings)
+}
+
+/// The same of blocks `top` mm high in `filaments`, none for the plate's.
+fn sliced_to(
+    top: f64,
+    printer: &str,
+    filaments: [Option<usize>; 2],
+    settings: &str,
+) -> (edge_engine::Sliced, Vec<u8>) {
     let toolheads = printer == "U1";
     let vendor = match toolheads {
         true => "Snapmaker",
@@ -48,7 +58,7 @@ fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, 
     let dir = tempfile::tempdir().unwrap();
     let soup = [140.0, 170.0]
         .into_iter()
-        .flat_map(|left| cuboid([left, 140.0, 0.0], [left + 12.0, 152.0, 1.0]));
+        .flat_map(|left| cuboid([left, 140.0, 0.0], [left + 12.0, 152.0, top as f32]));
     let path = dir.path().join("blocks.stl");
     std::fs::write(
         &path,
@@ -59,9 +69,9 @@ fn sliced(printer: &str, first: usize, settings: &str) -> (edge_engine::Sliced, 
     let object = model.objects()[0].id();
     model.split_to_parts(None, object).unwrap();
     let parts = model.objects()[0].shape().part_ids().to_vec();
-    for (part, filament) in parts.iter().zip([first, 2]) {
+    for (part, filament) in parts.iter().zip(filaments) {
         model
-            .set_part_filament(None, object, &[*part], Some(filament))
+            .set_part_filament(None, object, &[*part], filament)
             .unwrap();
     }
     let overrides = Overrides {
@@ -338,31 +348,52 @@ fn a_rack_on_one_extruder_prints_from_two_sizes() {
 }
 
 /// The prime tower's slabs of a 0.8 mm nozzle say their height, and what the
-/// 0.4 mm nozzle prints after one says its own again (GCode.cpp `_extrude`,
-/// `last_was_wipe_tower`).
+/// nozzle prints after one says its own again (GCode.cpp `_extrude`,
+/// `last_was_wipe_tower`): each line's plastic is that of the width and
+/// height last said.
 #[test]
 fn lines_after_a_slab_of_the_tower_say_their_height() {
-    let (_, gcode) = sliced(
+    let (_, gcode) = sliced_to(
+        4.0,
         "H3C",
-        1,
+        [None, None],
         r#"{ "filament_map_mode": "Manual", "filament_map": ["1", "1"],
              "extruder_rack_nozzle_override": ["0.4,0.4,0.8,0.8"],
-             "filament_rack_nozzle_diameter": ["0", "0.8"] }"#,
+             "filament_rack_nozzle_diameter": ["0", "0.8"],
+             "sparse_infill_filament": "2", "top_shell_layers": "1",
+             "bottom_shell_layers": "1", "top_shell_thickness": "0",
+             "bottom_shell_thickness": "0" }"#,
     );
-    let (mut feature, mut height) = (String::new(), 0.0);
-    let (mut fine, mut slabs, mut lines) = (true, 0, 0);
+    let word = |line: &str, letter: char| {
+        (line.split_whitespace()).find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+    };
+    let (mut feature, mut width, mut height) = (String::new(), 0.0, 0.0);
+    let (mut at, mut slabs, mut lines) = ([0.0, 0.0], 0, 0);
     for line in String::from_utf8_lossy(&gcode).lines() {
         if let Some(own) = line.strip_prefix("; FEATURE: ") {
             feature = own.to_owned();
+        } else if let Some(own) = line.strip_prefix("; LINE_WIDTH: ") {
+            width = own.parse::<f64>().unwrap();
         } else if let Some(own) = line.strip_prefix("; LAYER_HEIGHT: ") {
             height = own.parse::<f64>().unwrap();
             slabs += usize::from(feature == "Prime tower" && height > 0.3);
-        } else if line == "T0" || line == "T1" {
-            fine = line == "T0";
-        } else if fine && line.starts_with("G1 ") && line.contains(" E") && feature == "Inner wall"
-        {
-            assert!((height - 0.2_f64).abs() < 1e-6, "{height}");
-            lines += 1;
+        } else if line.starts_with("G1 ") {
+            let to = [
+                word(line, 'X').unwrap_or(at[0]),
+                word(line, 'Y').unwrap_or(at[1]),
+            ];
+            let long = (to[0] - at[0]).hypot(to[1] - at[1]);
+            at = to;
+            let e = word(line, 'E').unwrap_or(0.0);
+            if e > 0.0 && long > 3.0 && matches!(feature.as_str(), "Inner wall" | "Sparse infill") {
+                let laid = e * 1.75_f64.powi(2) * std::f64::consts::FRAC_PI_4 / long;
+                let said = height * (width - height * (1.0 - std::f64::consts::FRAC_PI_4));
+                assert!(
+                    (laid / said - 1.0).abs() < 0.1,
+                    "{feature} {width} x {height}: {line}"
+                );
+                lines += 1;
+            }
         }
     }
     assert!(slabs > 0 && lines > 0, "{slabs} {lines}");
