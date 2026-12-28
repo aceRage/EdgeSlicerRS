@@ -392,6 +392,7 @@ async function refreshBambuSend(connect = false, devId = null) {
   if (bambuState.dialog) {
     args.use_ams = $('bambu-opt-ams').checked;
     args.timelapse = $('bambu-opt-timelapse').checked;
+    args.flow_cali = $('bambu-opt-flow').checked;
   }
   if (bambuState.picked) args.mapping = bambuState.picked;
   let answer;
@@ -425,6 +426,11 @@ async function refreshBambuSend(connect = false, devId = null) {
   $('bambu-send-status').textContent = status.message;
   $('bambu-send-status').className = status.warning ? 'warn' : 'quiet';
   $('bambu-send-go').disabled = !status.can_send;
+  // How the printer takes the plate's nozzles (H2C): told, never in the way.
+  const note = answer.note;
+  $('bambu-send-note').hidden = !note;
+  $('bambu-send-note').textContent = note ? note.message : '';
+  $('bambu-send-note').className = note && note.warning ? 'warn' : 'quiet';
   bambuState.sendTimer = setTimeout(() => refreshBambuSend(false), 2000);
 }
 

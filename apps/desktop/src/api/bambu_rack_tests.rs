@@ -345,6 +345,76 @@ fn a_plate_goes_to_an_h2c_with_its_nozzles_asked_for() {
     );
 }
 
+/// While the dialog is open the printer is asked once for each plate and
+/// mapping; what it answers is told and never stops the send.
+#[test]
+fn an_h2c_is_asked_before_the_send() {
+    let (mock, probe) = with("O1C2", samples::h2c());
+    let project = for_h2c(&probe, 2, 0);
+    let asked = || -> Vec<Value> {
+        (mock.seen.lock().unwrap().messages.iter())
+            .map(|message| message["print"].clone())
+            .filter(|print| print["command"] == "get_auto_nozzle_mapping")
+            .collect()
+    };
+    let look = |slot: i64| {
+        let dialog = probe.ask(
+            "bambu_send_prepare",
+            json!({ "project": project, "mapping": [slot] }),
+        );
+        assert_eq!(dialog["status"]["can_send"], slot != 512, "{dialog}");
+        dialog["note"].clone()
+    };
+    let waiting = json!({ "message": "Asking the printer how it maps the filaments to its nozzles...", "warning": false });
+    // A slot of the other side cannot be sent, so nothing is asked.
+    assert_eq!(look(512), Value::Null);
+    assert!(asked().is_empty());
+    assert_eq!(look(1), waiting);
+    assert_eq!(look(1), waiting);
+    let first = asked();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["filament_seq"], json!([-1, 0]));
+    assert_ne!(first[0]["sequence_id"], "0");
+    let answer = |sequence: &Value, result: &str| {
+        mock.say(json!({ "command": "get_auto_nozzle_mapping", "sequence_id": sequence, "result": result, "errno": if result == "fail" { 1 } else { 0 } }));
+    };
+    // The answer to another question is none to this one.
+    answer(&json!("1"), "fail");
+    answer(&first[0]["sequence_id"], "fail");
+    let note = probe.until("the refusal", || {
+        Some(look(1)).filter(|note| *note != waiting)
+    });
+    assert_eq!(note["warning"], true);
+    assert!(
+        note["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The printer did not confirm how it maps the filaments to its nozzles (fail 1). The job can still be sent"),
+        "{note}"
+    );
+    // Another slot is another question.
+    assert_eq!(look(2), waiting);
+    let second = asked();
+    assert_eq!(second.len(), 2);
+    answer(&second[1]["sequence_id"], "success");
+    probe.until("the answer", || look(2).is_null().then_some(()));
+    assert_eq!(asked().len(), 2);
+}
+
+/// An H2D is never asked, nor an H3C.
+#[test]
+fn a_printer_with_a_rack_or_two_extruders_alone_is_not_asked() {
+    for (model, preset, report) in [("O1D", H2D, samples::h2d()), ("N10", H3C, samples::h3c())] {
+        let (mock, probe) = with(model, report);
+        let project = probe.sliced_for(preset, PLA);
+        let dialog = probe.ask("bambu_send_prepare", json!({ "project": project }));
+        assert_eq!(dialog["status"]["can_send"], true, "{dialog}");
+        assert_eq!(dialog["note"], Value::Null);
+        let seen = mock.seen.lock().unwrap();
+        assert!((seen.messages.iter()).all(|m| m["print"]["command"] != "get_auto_nozzle_mapping"));
+    }
+}
+
 /// The left extruder has no rack: nothing to ask.
 #[test]
 fn an_h2c_printing_on_the_left_is_asked_nothing() {

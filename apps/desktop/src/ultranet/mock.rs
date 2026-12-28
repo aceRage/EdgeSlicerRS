@@ -265,15 +265,20 @@ impl Mock {
 
     /// Sends a report of the printer's, as the printer would push it.
     pub fn report(&self, print: Value) {
+        let mut body = print;
+        body["command"] = json!("push_status");
+        self.say(body);
+    }
+
+    /// Sends anything else the printer would say.
+    pub fn say(&self, print: Value) {
         let serial = lock(&self.setup).serial.clone();
         if let Some(out) = lock(&self.writer).clone() {
-            let mut body = print;
-            body["command"] = json!("push_status");
             send(
                 &out,
                 &event(
                     "local_message",
-                    json!({ "dev_id": serial, "msg": json!({ "print": body }).to_string() }),
+                    json!({ "dev_id": serial, "msg": json!({ "print": print }).to_string() }),
                 ),
             );
         }

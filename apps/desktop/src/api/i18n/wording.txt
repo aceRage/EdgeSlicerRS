@@ -821,6 +821,9 @@ Use High-flow values	GUI/Tab.cpp:1134
 The nozzle (tool) this filament prints on. It slices with that nozzle's diameter, line widths and process.	GUI/GUI_Factories.cpp:2780
 Print on	GUI/GUI_Factories.cpp:2824
 High Flow	GUI/ExtruderSettingsDialog.cpp:162
+Asking the printer how it maps the filaments to its nozzles...	GUI/SelectMachine.cpp:3546
+The job can still be sent: it goes out without a nozzle mapping, as before. To use other extruders or AMS slots, change the filament arrangement.	GUI/SelectMachine.cpp:3543
+The printer did not confirm how it maps the filaments to its nozzles	GUI/SelectMachine.cpp:3541
 This job was sliced for nozzle sizes the printer does not have on that extruder: %s. Change the nozzle sizes in the Prepare sidebar (or sync them from the printer) and slice again.	GUI/SelectMachine.cpp:2397
 # The process each nozzle prints with (ui/printers.js, src/api/nozzles.rs).
 Process per nozzle	GUI/Tab.cpp:4479

@@ -238,6 +238,18 @@ fn packed(value: &Value) -> Option<(f64, f64)> {
     Some(((v & 0xFFFF) as f64, ((v >> 16) & 0xFFFF) as f64))
 }
 
+/// The printer's answer to which of its nozzles a plate's go to
+/// (`NozzleMappingReply`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NozzleReply {
+    /// The number of what it answers.
+    pub sequence: String,
+    /// `reply_is_refusal`.
+    pub refused: bool,
+    /// Why, in the printer's words and with its number.
+    pub reason: String,
+}
+
 /// What is known of a printer (`MachineObject`).
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
@@ -292,6 +304,8 @@ pub struct Machine {
     pub homing: bool,
     /// `fun` bit 60: it has a nozzle rack (`is_support_nozzle_rack`).
     pub rack_told: bool,
+    /// The last answer to `get_auto_nozzle_mapping`, the bridge's or ours.
+    pub nozzle_reply: Option<NozzleReply>,
     /// `tray_now`.
     pub tray_now: String,
     /// Push reports read (`m_push_count`).
@@ -675,6 +689,25 @@ impl Machine {
                     self.refusals += 1;
                     self.secured = Some(true);
                 }
+                false
+            }
+            Some("get_auto_nozzle_mapping") => {
+                let said = |key: &str| text(&print[key]).unwrap_or_default();
+                let result = said("result");
+                let mut reason = said("reason");
+                if reason.is_empty() {
+                    reason.clone_from(&result);
+                }
+                if let Some(number) = print["errno"].as_i64().filter(|number| *number != 0) {
+                    reason = format!("{reason} {number}");
+                }
+                self.nozzle_reply = Some(NozzleReply {
+                    sequence: text(&print["sequence_id"])
+                        .or_else(|| integer(&print["sequence_id"]).map(|n| n.to_string()))
+                        .unwrap_or_default(),
+                    refused: ["fail", "failed"].contains(&result.to_lowercase().as_str()),
+                    reason,
+                });
                 false
             }
             _ => false,
