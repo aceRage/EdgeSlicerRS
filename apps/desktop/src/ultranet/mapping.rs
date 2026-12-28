@@ -1,6 +1,6 @@
 //! Which AMS tray feeds each filament of a plate: the reference's
 //! auto-match (DeviceManager.cpp `MachineObject::ams_filament_mapping`
-//! l.948, for a printer with one extruder), its check
+//! l.948, for a printer with one extruder, a nozzle rack's too), its check
 //! (`is_valid_mapping_result` l.1249), the three strings the print job
 //! carries (BambuSendMapping.cpp `compose`), the trays' names
 //! (GUI_App.cpp `transition_tridid`) and the AMS's list of filaments it
@@ -24,7 +24,7 @@
 
 use serde_json::{Value, json};
 
-use super::machine::Machine;
+use super::machine::{Machine, is_holder};
 
 /// A filament of the plate (`FilamentInfo` as the send dialog makes it).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,16 +160,22 @@ pub fn auto_map(machine: &Machine, filaments: &[Filament]) -> (i32, Vec<Mapped>)
     if filaments.is_empty() {
         return (-1, Vec::new());
     }
+    let feeds = if machine.is_rack() {
+        machine.offered()
+    } else {
+        Vec::new()
+    };
     // Every tray that says what it holds, by tray index.
     let mut offered: Vec<Offered> = Vec::new();
     for ams in &machine.ams {
-        let ams_number: i64 = ams.id.parse().unwrap_or(0);
         for tray in &ams.trays {
-            if !tray.ready() {
+            let number = machine.number(&ams.id, &tray.id);
+            // A rack's slot that feeds no nozzle cannot print.
+            if !tray.ready() || (ams.is_rack() && !feeds.contains(&number)) {
                 continue;
             }
             offered.push(Offered {
-                tray_id: ams_number * 4 + tray.id.parse::<i64>().unwrap_or(0),
+                tray_id: number,
                 color: tray.color.clone(),
                 kind: tray.filament_type(),
                 filament_id: tray.setting_id.clone(),
@@ -178,11 +184,25 @@ pub fn auto_map(machine: &Machine, filaments: &[Filament]) -> (i32, Vec<Mapped>)
             });
         }
     }
+    // A rack's spool holders are slots like any other.
+    for number in feeds.iter().copied().filter(|n| is_holder(*n)) {
+        if let Some(tray) = machine.tray(number).filter(|tray| tray.ready()) {
+            offered.push(Offered {
+                tray_id: number,
+                color: tray.color.clone(),
+                kind: tray.filament_type(),
+                filament_id: tray.setting_id.clone(),
+                ams_id: number.to_string(),
+                slot_id: "0".into(),
+            });
+        }
+    }
     offered.sort_by_key(|tray| tray.tray_id);
     // Every tray in order, for the order mapping, numbered as the
-    // reference numbers them (one after another).
+    // reference numbers them (one after another). Never a rack's: a place
+    // in a row is no number of its slots.
     let mut in_order: Vec<Offered> = Vec::new();
-    for ams in &machine.ams {
+    for ams in machine.ams.iter().filter(|ams| !ams.is_rack()) {
         for tray in &ams.trays {
             in_order.push(Offered {
                 tray_id: in_order.len() as i64,
@@ -323,27 +343,54 @@ pub fn is_valid(machine: &Machine, result: &mut [Mapped], check_empty: bool) -> 
     if result.is_empty() {
         return false;
     }
-    let mut valid = true;
+    let mut valid = strip_unfed(machine, result) == 0;
     for mapped in result.iter_mut() {
         if mapped.tray_id < 0 {
             valid = false;
             continue;
         }
-        let ams_id = (mapped.tray_id / 4).to_string();
+        if machine.is_rack() && is_holder(mapped.tray_id) {
+            continue; // `strip_unfed` has seen that it feeds a nozzle.
+        }
+        let (ams_id, slot) = machine.slot(mapped.tray_id);
         let Some(ams) = machine.ams.iter().find(|ams| ams.id == ams_id) else {
             mapped.tray_id = -1;
             valid = false;
             continue;
         };
-        if check_empty {
-            let slot = (mapped.tray_id % 4).to_string();
-            if !ams.trays.iter().any(|tray| tray.id == slot && tray.exists) {
-                mapped.tray_id = -1;
-                valid = false;
-            }
+        if check_empty && !ams.trays.iter().any(|tray| tray.id == slot && tray.exists) {
+            mapped.tray_id = -1;
+            valid = false;
         }
     }
     valid
+}
+
+/// `strip_blocked_mapping`: on a printer with a rack, an entry naming a
+/// rack's slot or holder gets that slot's own number (an AMS 3H's 28 and
+/// on, never `ams_id * 4 + slot`, the numbers of an AMS HT), and one that
+/// feeds no nozzle is set to none. Answers how many were.
+fn strip_unfed(machine: &Machine, result: &mut [Mapped]) -> usize {
+    if !machine.is_rack() {
+        return 0;
+    }
+    let fed = machine.offered();
+    let mut stripped = 0;
+    for mapped in result.iter_mut().filter(|m| m.tray_id >= 0) {
+        let unit = &mapped.ams_id;
+        let holder = unit.parse().is_ok_and(is_holder);
+        if !holder && !machine.ams.iter().any(|a| a.is_rack() && a.id == *unit) {
+            continue;
+        }
+        let number = machine.number(unit, &mapped.slot_id);
+        if fed.contains(&number) {
+            mapped.tray_id = number;
+        } else {
+            *mapped = Mapped::none(mapped.id);
+            stripped += 1;
+        }
+    }
+    stripped
 }
 
 /// The tray a person picked for a filament (`-1` none), read from the
@@ -352,14 +399,15 @@ pub fn picked(machine: &Machine, id: usize, tray_id: i64) -> Mapped {
     let Some(tray) = (tray_id >= 0).then(|| machine.tray(tray_id)).flatten() else {
         return Mapped::none(id);
     };
+    let (ams_id, slot_id) = machine.slot(tray_id);
     Mapped {
         id,
         tray_id,
         color: tray.color.clone(),
         kind: tray.filament_type(),
         filament_id: tray.setting_id.clone(),
-        ams_id: (tray_id / 4).to_string(),
-        slot_id: tray.id.clone(),
+        ams_id,
+        slot_id,
         distance: 0.0,
     }
 }
@@ -405,6 +453,11 @@ pub fn compose(
                 }
                 _ => json!({ "ams_id": 255, "slot_id": 255 }),
             };
+            // The first two spool holders go out as no tray in the list of
+            // trays; `ams_mapping2` names them (`is_external_spool`).
+            if matches!(tray_id, 254 | 255) && r.ams_id == tray_id.to_string() {
+                tray_id = -1;
+            }
         }
         v0.push(json!(tray_id));
         v1.push(item1);

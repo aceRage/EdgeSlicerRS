@@ -28,6 +28,27 @@ pub struct Tray {
 }
 
 impl Tray {
+    /// What a slot of a report says it holds.
+    fn read(&mut self, slot: &Value) {
+        match (text(&slot["tray_info_idx"]), text(&slot["tray_type"])) {
+            (Some(setting), Some(kind)) => {
+                self.kind = match setting.as_str() {
+                    "GFS00" => "PLA-S".into(),
+                    "GFS01" => "PA-S".into(),
+                    _ => kind,
+                };
+                self.setting_id = setting;
+            }
+            _ => {
+                self.setting_id.clear();
+                self.kind.clear();
+            }
+        }
+        self.sub_brands = text(&slot["tray_sub_brands"]).unwrap_or_default();
+        self.color = text(&slot["tray_color"]).unwrap_or_default();
+        self.remain = integer(&slot["remain"]).unwrap_or(-1);
+    }
+
     /// `AmsTray::is_tray_info_ready`: a colour and a type.
     pub fn ready(&self) -> bool {
         !self.color.is_empty() && !self.kind.is_empty()
@@ -57,13 +78,99 @@ impl Tray {
 }
 
 /// One AMS unit (`Ams`).
+/// The AMS 3H (H3C, nine slots) and the AMS 3P (P3C, seven): each slot
+/// feeds the nozzle of a rack (AmsTypes.hpp `RACK_A`, `RACK_B`).
+pub const RACK_A: i64 = 6;
+pub const RACK_B: i64 = 7;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ams {
     pub id: String,
-    /// 0 dummy, 1 AMS, 2 AMS lite, 3 N3F, 4 N3S (`info` bits 0-3).
+    /// 0 dummy, 1 AMS, 2 AMS lite, 3 N3F, 4 N3S, 5 AMS lite on an N9,
+    /// 6 AMS 3H, 7 AMS 3P (`info` bits 0-3, AmsTypes.hpp).
     pub kind: i64,
     pub exists: bool,
     pub trays: Vec<Tray>,
+}
+
+impl Ams {
+    /// `is_rack_ams`.
+    pub fn is_rack(&self) -> bool {
+        matches!(self.kind, RACK_A | RACK_B)
+    }
+}
+
+/// `unit_exist_bit`: the unit's bit in `ams_exist_bits`. (An AMS HT's is
+/// not read: it exists as its tray says, as before.)
+fn unit_bit(kind: i64, id: i64) -> Option<i64> {
+    match kind {
+        0..=3 => Some(id),
+        5 => Some(12),
+        RACK_A => Some(13),
+        RACK_B => Some(14),
+        _ => None,
+    }
+}
+
+/// `tray_bit`: the slot's bit in `tray_exist_bits`.
+fn slot_bit(kind: i64, id: i64, slot: i64) -> Option<i64> {
+    match kind {
+        0..=3 => Some(id * 4 + slot),
+        5 => Some(24 + slot),
+        RACK_A => Some(28 + slot),
+        RACK_B => Some(37 + slot),
+        _ => None,
+    }
+}
+
+fn bit(bits: i64, at: i64) -> bool {
+    (0..63).contains(&at) && (bits >> at) & 1 == 1
+}
+
+/// `mapping_tray_index`: the number a send names a slot by.
+fn slot_number(kind: i64, id: i64, slot: i64) -> i64 {
+    match kind {
+        RACK_A => 28 + slot,
+        RACK_B => 37 + slot,
+        _ => id * 4 + slot,
+    }
+}
+
+/// `is_rack_virtual_slot`: a spool holder of a rack, 255 (the first) down
+/// to 247.
+pub fn is_holder(id: i64) -> bool {
+    (247..=255).contains(&id)
+}
+
+/// One nozzle of `device.nozzle.info` (`struct Nozzle`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Nozzle {
+    pub id: i64,
+    /// `addr_id`: its place in the rack, from 0.
+    pub addr: Option<i64>,
+    /// `snow`: the slot feeding it, `ams_id << 8 | slot`.
+    pub snow: Option<i64>,
+    pub diameter: f64,
+    /// As `Machine::nozzle_type`; "" unknown.
+    pub steel: &'static str,
+    /// The second letter of `type`, upper case: 'S' standard, 'H' high
+    /// flow, 'U' TPU high flow, 'T' TPU285, 'E' E3D high flow.
+    pub flow: char,
+}
+
+impl Nozzle {
+    fn on_rack(&self) -> bool {
+        (self.id >> 4) & 0xF == 1 || self.addr.is_some()
+    }
+
+    fn place(&self) -> i64 {
+        self.addr.unwrap_or(self.id & 0xF)
+    }
+
+    /// Takes 2.85 mm filament, and that only (`nvtTPU285`).
+    pub fn thick(&self) -> bool {
+        self.flow == 'T'
+    }
 }
 
 /// What is known of a printer (`MachineObject`).
@@ -101,6 +208,13 @@ pub struct Machine {
     /// `support_print_without_sd`.
     pub without_sd: bool,
     pub ams: Vec<Ams>,
+    /// `vir_slot`: the external spool holders, one for each extruder of a
+    /// printer with two, one for each place of a rack.
+    pub holders: Vec<Tray>,
+    /// `device.nozzle.info`.
+    pub nozzles: Vec<Nozzle>,
+    /// `device.extruder.state` bits 0-3: how many extruders it has.
+    pub extruders: Option<i64>,
     /// `tray_now`.
     pub tray_now: String,
     /// Push reports read (`m_push_count`).
@@ -237,15 +351,143 @@ impl Machine {
             .any(|ams| ams.exists || !ams.trays.is_empty())
     }
 
-    /// The tray `ams_id * 4 + slot` of an AMS that is there.
-    pub fn tray(&self, tray_id: i64) -> Option<&Tray> {
-        let ams = self
+    /// `is_rack_printer`: each filament feeds a nozzle of its own (H3C,
+    /// P3C).
+    pub fn is_rack(&self) -> bool {
+        self.ams.iter().any(Ams::is_rack) || self.holders.len() > 2
+    }
+
+    /// `tray_index_of`: the number a send names a slot by.
+    pub fn number(&self, ams_id: &str, slot: &str) -> i64 {
+        let id: i64 = ams_id.parse().unwrap_or(0);
+        if self.is_rack() && is_holder(id) {
+            return id;
+        }
+        let kind = self
             .ams
             .iter()
-            .find(|ams| ams.id == (tray_id / 4).to_string())?;
-        ams.trays
+            .find(|ams| ams.id == ams_id)
+            .map_or(1, |ams| ams.kind);
+        slot_number(kind, id, slot.parse().unwrap_or(0))
+    }
+
+    /// `decode_tray_index`: the unit and slot a number names; a rack's
+    /// first, whose numbers would read as AMS 7 to 11.
+    pub fn slot(&self, number: i64) -> (String, String) {
+        for ams in self.ams.iter().filter(|ams| ams.is_rack()) {
+            let slot = (number - slot_number(ams.kind, 0, 0)).to_string();
+            if ams.trays.iter().any(|tray| tray.id == slot) {
+                return (ams.id.clone(), slot);
+            }
+        }
+        if self.is_rack() && is_holder(number) {
+            return (number.to_string(), "0".into());
+        }
+        ((number / 4).to_string(), (number % 4).to_string())
+    }
+
+    /// The tray a number names: of an AMS that is there, or a rack's spool
+    /// holder.
+    pub fn tray(&self, number: i64) -> Option<&Tray> {
+        let (unit, slot) = self.slot(number);
+        if self.is_rack() && is_holder(number) {
+            return self.holders.iter().find(|tray| tray.id == unit);
+        }
+        let ams = self.ams.iter().find(|ams| ams.id == unit)?;
+        ams.trays.iter().find(|tray| tray.id == slot)
+    }
+
+    /// What a slot is called: a rack's by its number ("1" to "9"), its
+    /// holders "1-Ext" to "9-Ext" (`rack_tray_label`), any other "A1".
+    pub fn tray_name(&self, number: i64) -> String {
+        if self.is_rack() {
+            match number {
+                28..=36 => return (number - 27).to_string(),
+                37..=45 => return (number - 36).to_string(),
+                247..=255 => return format!("{}-Ext", 256 - number),
+                _ => {}
+            }
+        }
+        super::mapping::tray_name(number)
+    }
+
+    /// `slot_reported`.
+    fn reported(&self, unit: i64, slot: i64) -> bool {
+        let (unit, slot) = (unit.to_string(), slot.to_string());
+        self.ams
             .iter()
-            .find(|tray| tray.id == (tray_id % 4).to_string())
+            .any(|ams| ams.id == unit && ams.trays.iter().any(|tray| tray.id == slot))
+            || self.holders.iter().any(|tray| tray.id == unit)
+    }
+
+    /// `rack_bound_slots` (AmsTypes.hpp `bound_slot`): for each nozzle of
+    /// the rack the slot it is fed from: the one it says; else its own of
+    /// a rack AMS with a slot for every nozzle (never a TPU285 nozzle's);
+    /// else its spool holder.
+    pub fn bound_slots(&self) -> Vec<(i64, i64, &Nozzle)> {
+        if !self.is_rack() {
+            return Vec::new();
+        }
+        let rack = self.ams.iter().find(|ams| ams.is_rack());
+        let size = self.nozzles.iter().filter(|n| n.on_rack()).count();
+        self.nozzles
+            .iter()
+            .filter(|nozzle| nozzle.on_rack())
+            .filter_map(|nozzle| {
+                if let Some(snow) = nozzle.snow.filter(|snow| *snow >= 0) {
+                    let (unit, slot) = ((snow >> 8) & 0xFF, snow & 0xFF);
+                    if self.reported(unit, slot) {
+                        return Some((unit, if is_holder(unit) { 0 } else { slot }, nozzle));
+                    }
+                }
+                let place = nozzle.place();
+                if let Some(rack) = rack.filter(|rack| !nozzle.thick() && rack.trays.len() == size)
+                    && let Ok(unit) = rack.id.parse()
+                    && self.reported(unit, place)
+                {
+                    return Some((unit, place, nozzle));
+                }
+                let holder = 255 - place;
+                self.reported(holder, 0).then_some((holder, 0, nozzle))
+            })
+            .collect()
+    }
+
+    /// The rack nozzle the slot with this number feeds.
+    pub fn nozzle_of(&self, number: i64) -> Option<&Nozzle> {
+        self.bound_slots()
+            .into_iter()
+            .find(|(unit, slot, _)| self.number(&unit.to_string(), &slot.to_string()) == number)
+            .map(|(_, _, nozzle)| nozzle)
+    }
+
+    /// The numbers of the slots a plate can be printed from: every AMS
+    /// slot; of a rack's AMS and holders those that feed a nozzle
+    /// (BambuReprint.cpp `trays_of`).
+    pub fn offered(&self) -> Vec<i64> {
+        let bound = self.bound_slots();
+        let feeds = |unit: i64, slot: i64| bound.iter().any(|(u, s, _)| (*u, *s) == (unit, slot));
+        let mut numbers = Vec::new();
+        for ams in &self.ams {
+            let unit: i64 = ams.id.parse().unwrap_or(0);
+            for tray in &ams.trays {
+                let slot: i64 = tray.id.parse().unwrap_or(0);
+                if !ams.is_rack() || feeds(unit, slot) {
+                    numbers.push(slot_number(ams.kind, unit, slot));
+                }
+            }
+        }
+        if self.is_rack() {
+            let mut holders: Vec<i64> = self
+                .holders
+                .iter()
+                .filter_map(|tray| tray.id.parse().ok())
+                .filter(|id| is_holder(*id) && feeds(*id, 0))
+                .collect();
+            holders.sort_unstable();
+            numbers.extend(holders);
+        }
+        numbers
     }
 
     /// Reads one report (`parse_json`). Answers whether it was a push
@@ -363,6 +605,22 @@ impl Machine {
         if let Some(ams) = p.get("ams") {
             self.read_ams(ams);
         }
+        // l.5387: the holders are the printer's whole list each time.
+        if let Some(list) = p["vir_slot"].as_array() {
+            self.holders = list
+                .iter()
+                .filter_map(|slot| {
+                    let mut tray = Tray {
+                        id: text(&slot["id"])?,
+                        ..Tray::default()
+                    };
+                    tray.read(slot);
+                    tray.exists = tray.ready();
+                    Some(tray)
+                })
+                .collect();
+        }
+        self.read_device(&p["device"]);
         // DeviceManager.cpp l.4383: `fan_gear` packs the three, else each.
         if let Some(gear) = integer(&p["fan_gear"]) {
             self.fan_chamber = Some((gear >> 16) & 0xFF);
@@ -410,6 +668,33 @@ impl Machine {
         }
         if let Some(u) = p.get("upgrade_state").filter(|u| u.is_object()) {
             self.read_upgrade(u);
+        }
+    }
+
+    /// `device`: its nozzles and how many extruders it has (l.6666-6733).
+    fn read_device(&mut self, device: &Value) {
+        if let Some(list) = device["nozzle"]["info"].as_array() {
+            self.nozzles = list
+                .iter()
+                .filter_map(|item| {
+                    let kind = item["type"].as_str().unwrap_or_default();
+                    Some(Nozzle {
+                        id: integer(&item["id"])?,
+                        addr: item["addr_id"].as_i64().filter(|addr| *addr >= 0),
+                        snow: item["snow"].as_i64(),
+                        diameter: item["diameter"].as_f64().unwrap_or(0.0),
+                        steel: match kind.get(2..4) {
+                            Some("00") => "stainless_steel",
+                            Some("01") => "hardened_steel",
+                            _ => "",
+                        },
+                        flow: kind.chars().nth(1).unwrap_or('S').to_ascii_uppercase(),
+                    })
+                })
+                .collect();
+        }
+        if let Some(state) = device["extruder"]["state"].as_i64() {
+            self.extruders = Some(state & 0xF);
         }
     }
 
@@ -529,9 +814,9 @@ impl Machine {
             let ams = &mut self.ams[index];
             ams.kind = kind;
             if let Some(bits) = ams_bits
-                && kind < 4
+                && let Some(at) = unit_bit(kind, id_number)
             {
-                ams.exists = bits & (1 << id_number) != 0;
+                ams.exists = bit(bits, at);
             }
             let Some(trays) = unit["tray"].as_array() else {
                 continue;
@@ -554,26 +839,10 @@ impl Machine {
                     }
                 };
                 let tray = &mut ams.trays[at];
-                match (text(&slot["tray_info_idx"]), text(&slot["tray_type"])) {
-                    (Some(setting), Some(kind)) => {
-                        tray.kind = match setting.as_str() {
-                            "GFS00" => "PLA-S".into(),
-                            "GFS01" => "PA-S".into(),
-                            _ => kind,
-                        };
-                        tray.setting_id = setting;
-                    }
-                    _ => {
-                        tray.setting_id.clear();
-                        tray.kind.clear();
-                    }
-                }
-                tray.sub_brands = text(&slot["tray_sub_brands"]).unwrap_or_default();
-                tray.color = text(&slot["tray_color"]).unwrap_or_default();
-                tray.remain = integer(&slot["remain"]).unwrap_or(-1);
-                let slot_number: i64 = tray_id.parse().unwrap_or(0);
-                tray.exists = match tray_bits {
-                    Some(bits) if kind < 4 => bits & (1 << (id_number * 4 + slot_number)) != 0,
+                tray.read(slot);
+                let at = slot_bit(kind, id_number, tray_id.parse().unwrap_or(0));
+                tray.exists = match (tray_bits, at) {
+                    (Some(bits), Some(at)) => bit(bits, at),
                     // A unit that says nothing: a tray it describes is there.
                     _ => tray.ready(),
                 };

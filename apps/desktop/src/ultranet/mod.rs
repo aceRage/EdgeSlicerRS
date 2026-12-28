@@ -12,6 +12,10 @@ pub mod mapping;
 #[cfg(test)]
 pub mod mock;
 pub mod printers;
+#[cfg(test)]
+mod rack_tests;
+#[cfg(test)]
+pub mod samples;
 pub mod send;
 #[cfg(test)]
 mod tests;

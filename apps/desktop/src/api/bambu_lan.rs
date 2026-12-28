@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 use super::{Session, lock, needed};
 use crate::api::i18n::tr;
 use crate::ultranet::{
-    client::{Client, Launcher, Session as Link, State, Timeouts, sequence},
-    machine::{Machine, time_dhm},
+    client::{Client, Launcher, Remote, Session as Link, State, Timeouts, sequence},
+    machine::{Machine, is_holder, time_dhm},
     mapping::{self, Filament, Mapped},
     printers::{self, Kept, Model, Options, Printer},
     send::{self, Plan, Progress},
@@ -222,6 +222,60 @@ struct PlateInfo {
     model_id: Option<String>,
     nozzle_diameter: Option<f64>,
     plate: u32,
+    /// How many extruders its preset has, and whether they feed a rack of
+    /// nozzles (`extruder_max_nozzle_count` over 1).
+    extruders: usize,
+    rack: bool,
+    /// Of each used filament: 2.85 mm thick, and the size of the rack
+    /// nozzle it was sliced for.
+    rack_needs: Vec<(bool, Option<f64>)>,
+}
+
+/// Why a plate cannot go to this printer from this app, in words: the slots
+/// of a printer with two extruders are not chosen rightly yet, and a rack's
+/// only once the printer has said which slot feeds which nozzle. By the
+/// report, the printer's model and the plate's preset, whichever says so;
+/// a rack must be on both sides.
+fn not_sent_to(printer: &Printer, plate: &PlateInfo, machine: &Machine) -> Option<String> {
+    // H2C, H2D, H2D Pro, X2D; H3C, P3C.
+    const TWO: [&str; 4] = ["O1C2", "O1D", "O1E", "N6"];
+    const RACK: [&str; 2] = ["N10", "N11"];
+    let model = |ids: &[&str]| {
+        ids.contains(&printer.model.as_str())
+            || plate
+                .model_id
+                .as_deref()
+                .is_some_and(|id| ids.contains(&id))
+    };
+    if machine.extruders.is_some_and(|n| n > 1) || plate.extruders > 1 || model(&TWO) {
+        return Some(tr(
+            "This app cannot send to a printer with two extruders yet: it does not choose the AMS slots of each side. Export the plate's sliced file and print it another way.",
+        ));
+    }
+    if machine.ams.iter().any(|ams| ams.kind > 7) {
+        return Some(tr(
+            "The printer has an AMS this app does not know, so its slots cannot be chosen here.",
+        ));
+    }
+    if !(machine.is_rack() || plate.rack || model(&RACK)) {
+        return None;
+    }
+    if !plate.rack {
+        return Some(tr(
+            "The printer has a nozzle rack and the plate was sliced for a printer without one.",
+        ));
+    }
+    if !machine.is_rack() || machine.bound_slots().is_empty() {
+        return Some(tr(
+            "The printer has not said which slot feeds each nozzle of its rack, so the plate cannot be sent.",
+        ));
+    }
+    if !machine.has_ams() {
+        return Some(tr(
+            "This app cannot send to a nozzle rack fed by spool holders alone yet.",
+        ));
+    }
+    None
 }
 
 impl Session {
@@ -569,9 +623,9 @@ impl Session {
                 json!({
                     "id": ams.id,
                     "trays": ams.trays.iter().map(|tray| {
-                        let id = ams.id.parse::<i64>().unwrap_or(0) * 4 + tray.id.parse::<i64>().unwrap_or(0);
+                        let id = m.number(&ams.id, &tray.id);
                         json!({
-                            "tray": id, "name": mapping::tray_name(id), "type": tray.display_type(),
+                            "tray": id, "name": m.tray_name(id), "type": tray.display_type(),
                             "color": tray.color, "exists": tray.exists, "remain": tray.remain,
                             "active": m.tray_now == id.to_string(),
                         })
@@ -654,6 +708,36 @@ impl Session {
                 )
             })
             .collect();
+        let (diameters, pins, slots) = (
+            texts("filament_diameter"),
+            texts("filament_rack_nozzle_diameter"),
+            texts("filament_rack_nozzle_slot"),
+        );
+        let places = edge_engine::rack_places(settings);
+        let own: Option<f64> = settings
+            .texts("nozzle_diameter")
+            .and_then(|all| all.first().and_then(|d| d.trim().parse().ok()));
+        let rack_needs = used
+            .iter()
+            .map(|&index| {
+                let number = |all: &[String]| {
+                    all.get(index)
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .filter(|v| *v > 0.0)
+                };
+                let place = number(&slots)
+                    .and_then(|slot| places.first()?.get(slot as usize - 1))
+                    .map(|place| place.size);
+                (
+                    number(&diameters).is_some_and(|d| d > 2.0),
+                    place.or(number(&pins)).or(own),
+                )
+            })
+            .collect();
+        let extruders = settings.texts("nozzle_diameter").map_or(1, <[String]>::len);
+        let rack = texts("extruder_max_nozzle_count")
+            .iter()
+            .any(|n| n.trim().parse::<i64>().is_ok_and(|n| n > 1));
         let model_id = {
             let state = lock(&self.state);
             state.library.as_ref().and_then(|library| {
@@ -675,10 +759,11 @@ impl Session {
                 .trim()
                 .to_owned(),
             model_id,
-            nozzle_diameter: settings
-                .texts("nozzle_diameter")
-                .and_then(|all| all.first().and_then(|d| d.trim().parse().ok())),
+            nozzle_diameter: own,
             plate: plate.unwrap_or(1),
+            extruders,
+            rack,
+            rack_needs,
         })
     }
 
@@ -719,6 +804,7 @@ impl Session {
     fn bambu_status(
         &self,
         printer: &Printer,
+        remote: &Remote,
         plate: Option<&PlateInfo>,
         use_ams: bool,
         timelapse: bool,
@@ -758,7 +844,6 @@ impl Session {
                 );
             }
         }
-        let remote = client.remote(&printer.dev_id);
         match &remote.session {
             Link::Connected => {}
             Link::Failed(_) if remote.refused => {
@@ -818,6 +903,9 @@ impl Session {
                 true,
                 false,
             );
+        }
+        if let Some(why) = not_sent_to(printer, plate, m) {
+            return Status::new("not_sent_to", why, true, false);
         }
         if m.printing() {
             return Status::new(
@@ -923,18 +1011,23 @@ impl Session {
         {
             let _ = self.bambu_connect(&json!({ "dev_id": printer.dev_id }));
         }
-        let machine = self.bambu.client.remote(&printer.dev_id).machine;
-        let use_ams =
-            machine.has_ams() && args.get("use_ams").and_then(Value::as_bool).unwrap_or(true);
+        // One look at the printer for the mapping and the checks alike.
+        let remote = self.bambu.client.remote(&printer.dev_id);
+        let machine = &remote.machine;
+        // Each filament of a rack is fed by a slot of its own: there is
+        // nothing to print from with the mapping off.
+        let use_ams = machine.has_ams()
+            && (machine.is_rack() || args.get("use_ams").and_then(Value::as_bool).unwrap_or(true));
         let timelapse = args
             .get("timelapse")
             .and_then(Value::as_bool)
             .unwrap_or(on(options.timelapse));
         let (mapped, valid) = match &plate {
-            Some(plate) if use_ams => self.bambu_mapping(args, &machine, plate),
+            Some(plate) if use_ams => self.bambu_mapping(args, machine, plate),
             _ => (Vec::new(), false),
         };
-        let status = self.bambu_status(&printer, plate.as_ref(), use_ams, timelapse, valid);
+        let status =
+            self.bambu_status(&printer, &remote, plate.as_ref(), use_ams, timelapse, valid);
         let filaments: Vec<Value> = plate
             .as_ref()
             .map(|plate| {
@@ -947,7 +1040,7 @@ impl Session {
                         json!({
                             "id": f.id, "color": f.color, "type": f.kind,
                             "tray": m.map_or(-1, |m| m.tray_id),
-                            "tray_name": mapping::tray_name(m.map_or(-1, |m| m.tray_id)),
+                            "tray_name": machine.tray_name(m.map_or(-1, |m| m.tray_id)),
                             "tray_color": m.map(|m| m.color.clone()),
                             "tray_type": m.map(|m| m.kind.clone()),
                         })
@@ -956,13 +1049,11 @@ impl Session {
             })
             .unwrap_or_default();
         let trays: Vec<Value> = machine
-            .ams
-            .iter()
-            .flat_map(|ams| {
-                ams.trays.iter().map(move |tray| {
-                    let id = ams.id.parse::<i64>().unwrap_or(0) * 4 + tray.id.parse::<i64>().unwrap_or(0);
-                    json!({ "tray": id, "name": mapping::tray_name(id), "type": tray.display_type(), "color": tray.color, "exists": tray.exists })
-                })
+            .offered()
+            .into_iter()
+            .filter_map(|id| {
+                let tray = machine.tray(id)?;
+                Some(json!({ "tray": id, "name": machine.tray_name(id), "type": tray.display_type(), "color": tray.color, "exists": tray.exists }))
             })
             .collect();
         let bed = plate.as_ref().map(|p| p.bed.clone()).unwrap_or_default();
@@ -981,10 +1072,10 @@ impl Session {
                 "bed_leveling": { "shown": true, "value": on(options.bed_leveling) },
                 "flow_cali": { "shown": true, "value": on(options.flow_cali) },
                 "timelapse": { "shown": true, "value": timelapse },
-                "use_ams": { "shown": machine.has_ams(), "value": use_ams },
+                "use_ams": { "shown": machine.has_ams() && !machine.is_rack(), "value": use_ams },
             },
             "status": { "key": status.key, "message": status.message, "warning": status.warning, "can_send": status.can_send },
-            "refused": self.bambu.client.remote(&printer.dev_id).refused,
+            "refused": remote.refused,
         }))
     }
 
@@ -1014,21 +1105,22 @@ impl Session {
             .bambu_code(&printer.dev_id)?
             .ok_or("Not sent: no access code has been entered for this printer.")?;
         let plate = self.bambu_plate(args)?;
-        let machine = self.bambu.client.remote(&printer.dev_id).machine;
+        let remote = self.bambu.client.remote(&printer.dev_id);
+        let machine = &remote.machine;
         let flag = |key: &str, default: bool| args["options"][key].as_bool().unwrap_or(default);
         let options = lock(&self.bambu.kept).options.clone();
-        let use_ams = machine.has_ams() && flag("use_ams", true);
+        let use_ams = machine.has_ams() && (machine.is_rack() || flag("use_ams", true));
         let (bed_leveling, flow_cali, timelapse) = (
             flag("bed_leveling", options.bed_leveling.unwrap_or(true)),
             flag("flow_cali", options.flow_cali.unwrap_or(true)),
             flag("timelapse", options.timelapse.unwrap_or(true)),
         );
         let (mapped, valid) = if use_ams {
-            self.bambu_mapping(args, &machine, &plate)
+            self.bambu_mapping(args, machine, &plate)
         } else {
             (Vec::new(), false)
         };
-        let status = self.bambu_status(&printer, Some(&plate), use_ams, timelapse, valid);
+        let status = self.bambu_status(&printer, &remote, Some(&plate), use_ams, timelapse, valid);
         if !status.can_send {
             return Err(status.message);
         }
@@ -1067,7 +1159,11 @@ impl Session {
             if let Some(entry) = mapping::blacklisted(&blacklist, brand, &m.kind.to_uppercase()) {
                 if entry.action == "warning" {
                     lines.push(tr(&entry.said));
-                } else if entry.action == "prohibition" {
+                } else if entry.action == "prohibition"
+                    // About feeding through an AMS, which a rack's spool
+                    // holder does not.
+                    && !(machine.is_rack() && is_holder(m.tray_id))
+                {
                     prohibited = Some(tr(&entry.said));
                 }
             }
@@ -1094,7 +1190,7 @@ impl Session {
         if let Some(kind) = machine
             .nozzle_type
             .as_deref()
-            .filter(|k| !k.is_empty() && *k != "undefine")
+            .filter(|k| !k.is_empty() && *k != "undefine" && !machine.is_rack())
         {
             if let (Some(sliced), Some(memorized)) =
                 (plate.nozzle_diameter, machine.nozzle_diameter)
@@ -1120,6 +1216,49 @@ impl Session {
                         .replacen("%s", material, 1)
                         .replacen("%s", &steel(kind), 1),
                 );
+            }
+        }
+        // The nozzle of a rack each filament is fed to (the reference looks
+        // at the extruder's one nozzle only, which a rack does not name).
+        if machine.is_rack() {
+            for (at, m) in mapped.iter().enumerate() {
+                let Some(nozzle) = machine.nozzle_of(m.tray_id) else {
+                    continue;
+                };
+                let slot = machine.tray_name(m.tray_id);
+                let (thick, size) = plate.rack_needs.get(at).copied().unwrap_or_default();
+                if thick != nozzle.thick() {
+                    blocking = true;
+                    let said = if thick {
+                        "Slot %s feeds a nozzle for 1.75 mm filament, and its filament is 2.85 mm thick. Choose a slot that feeds a TPU285 nozzle."
+                    } else {
+                        "Slot %s feeds a TPU285 nozzle, which takes 2.85 mm filament only. Choose another slot."
+                    };
+                    lines.push(tr(said).replacen("%s", &slot, 1));
+                }
+                if let Some(size) = size
+                    && nozzle.diameter > 0.0
+                    && (size - nozzle.diameter).abs() > 1e-6
+                {
+                    blocking = true;
+                    lines.push(
+                        tr("Slot %s feeds a %g mm nozzle, and its filament was sliced for one of %g mm.")
+                            .replacen("%s", &slot, 1)
+                            .replacen("%g", &nozzle.diameter.to_string(), 1)
+                            .replacen("%g", &size.to_string(), 1),
+                    );
+                }
+                if let Some((material, hrc)) = plate.hrc.get(at)
+                    && !nozzle.steel.is_empty()
+                    && hrc.abs() > nozzle_hrc(nozzle.steel)
+                {
+                    blocking = true;
+                    lines.push(
+                        tr("Printing high temperature material (%s material) with %s may cause nozzle damage")
+                            .replacen("%s", material, 1)
+                            .replacen("%s", &steel(nozzle.steel), 1),
+                    );
+                }
             }
         }
         let ask = send_ask(
@@ -1324,3 +1463,7 @@ impl Session {
 #[cfg(test)]
 #[path = "bambu_lan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bambu_rack_tests.rs"]
+mod rack_tests;
